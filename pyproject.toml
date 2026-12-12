@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2,<3"]
 mcp = ["mcp>=1.26,<2", "anyio>=4.8,<5"]
 dev = [
     "pytest>=8.0.0",
@@ -30,7 +31,11 @@ dev = [
     "twine>=5.0.0",
 ]
 
+[tool.setuptools.package-data]
+mini_harness = ["dashboard.html"]
+
 [project.scripts]
+mini-migrate = "mini_harness.workbench:main"
 mini-harness = "mini_harness.cli:main"
 
 [project.urls]

@@ -1,0 +1,238 @@
+"""Single-user migration dashboard. Only explicit POSTs start work."""
+import argparse
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing
+import json
+import logging
+from pathlib import Path
+import sqlite3
+import uuid
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import migration
+from .storage import SQLiteStore
+
+
+class Action(BaseModel):
+    # Never accept commands, paths or an edited manifest from the browser.
+    model_config = ConfigDict(extra="forbid")
+
+
+LABELS = {
+    "running": "开始处理", "waiting_human": "检测到冲突，等待处理",
+    "completed": "处理结束，请运行回归测试", "failed": "执行失败，请检查工作区",
+    "interrupted": "服务已重启，等待手动继续", "empty": "未找到可自动迁移的调用",
+}
+
+
+def create_app(root: Path, db: Path) -> FastAPI:
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Expected a workspace directory")
+    store = SQLiteStore(db)
+    scope = str(root)
+
+    def connection():
+        conn = sqlite3.connect(db, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def record(conn, task, state, message=None, error=None):
+        conn.execute("UPDATE migration_jobs SET status=?, error=? WHERE id=?", (state, error, task))
+        conn.execute("INSERT INTO migration_updates(task,message) VALUES (?,?)",
+                     (task, message or LABELS[state]))
+
+    @asynccontextmanager
+    async def lifespan(app):
+        with closing(connection()) as con, con:
+            con.executescript("""
+                CREATE TABLE IF NOT EXISTS migration_jobs(
+                    id TEXT PRIMARY KEY, root TEXT NOT NULL, manifest TEXT NOT NULL,
+                    status TEXT NOT NULL, error TEXT);
+                CREATE TABLE IF NOT EXISTS migration_updates(
+                    seq INTEGER PRIMARY KEY, task TEXT NOT NULL, message TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS updates_by_task ON migration_updates(task,seq);
+            """)
+            for row in con.execute("SELECT id FROM migration_jobs WHERE root=? AND status='running'",
+                                   (scope,)).fetchall():
+                # A crash may have occurred just before the skip decision committed.
+                session = store.get_session(row["id"])
+                pending = session and session["status"] == "waiting_human" and any(
+                    r["status"] in ("unknown", "waiting_human")
+                    for r in store.get_session_tool_calls(row["id"])
+                )
+                record(con, row["id"], "waiting_human" if pending else "interrupted")
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="migrate") as pool:
+            app.state.worker = pool
+            yield
+
+    app = FastAPI(title="Mini Harness · Migration", lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.middleware("http")
+    async def local_requests(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin and origin != f"http://{request.headers['host']}":
+            return JSONResponse({"detail": "仅允许本地同源请求"}, status_code=403)
+        if request.method == "POST" and request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return JSONResponse({"detail": "需要 JSON 请求"}, status_code=415)
+        return await call_next(request)
+
+    def get_job(con, task):
+        row = con.execute("SELECT * FROM migration_jobs WHERE id=? AND root=?", (task, scope)).fetchone()
+        if row is None:
+            raise HTTPException(404, "任务不存在")
+        return row
+
+    def updates(con, task, after=0):
+        return [dict(r) for r in con.execute(
+            "SELECT seq,message FROM migration_updates WHERE task=? AND seq>? ORDER BY seq", (task, after))]
+
+    @app.get("/", response_class=HTMLResponse)
+    def home():
+        return Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+
+    @app.get("/tasks/{task}")
+    def snapshot(task: str):
+        with closing(connection()) as con:
+            con.execute("BEGIN")
+            row = get_job(con, task)
+            events = updates(con, task)
+        calls = {json.loads(r["args_json"])["path"]: r for r in store.get_session_tool_calls(task)}
+        files = []
+        for item in json.loads(row["manifest"]):
+            call = calls.get(item["path"], {})
+            state = {"succeeded": "done", "executing": "running", "waiting_human": "conflict",
+                     "unknown": "conflict", "failed": "failed", "blocked_by_hook": "failed"}.get(
+                         call.get("status"), "pending")
+            if state == "failed" and call.get("error_text") == "skipped":
+                state = "skipped"
+            files.append(dict(item, status=state, attempts=call.get("attempt_count", 0)))
+        return dict(id=task, workspace=root.name, status=row["status"], error=row["error"],
+                    files=files, events=events)
+
+    @app.get("/tasks")
+    def history():
+        with closing(connection()) as con:
+            ids = con.execute("SELECT id FROM migration_jobs WHERE root=? ORDER BY rowid DESC LIMIT 20",
+                              (scope,)).fetchall()
+        return [snapshot(r["id"]) for r in ids]
+
+    @app.post("/tasks", status_code=201)
+    def scan(body: Action):
+        try:
+            items = migration.plan(root)
+            if sum(len(i["diff"].encode()) for i in items) > 1_000_000:
+                raise ValueError("变更预览超过 1 MB，请缩小工作目录")
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        task = uuid.uuid4().hex
+        with closing(connection()) as con, con:
+            con.execute("INSERT INTO migration_jobs VALUES (?,?,?,'planned',NULL)",
+                        (task, scope, json.dumps(items, ensure_ascii=False)))
+            if items:
+                record(con, task, "planned", f"生成迁移计划，共 {len(items)} 个文件")
+            else:
+                record(con, task, "empty")
+        return snapshot(task)
+
+    def work(task, items, skip):
+        try:
+            if skip:
+                conflict, = [r for r in store.get_session_tool_calls(task)
+                             if r["status"] in ("unknown", "waiting_human")]
+                store.record_human_resolution(task, conflict["call_id"], "failed", "skipped")
+
+            def progress():
+                with closing(connection()) as con, con:
+                    row = con.execute(
+                        "SELECT args_json,status FROM tool_calls WHERE session_id=? "
+                        "AND status IN ('succeeded','failed') ORDER BY rowid DESC LIMIT 1", (task,)
+                    ).fetchone()
+                    path = json.loads(row["args_json"])["path"]
+                    label = "已处理" if row["status"] == "succeeded" else "处理失败"
+                    con.execute("INSERT INTO migration_updates(task,message) VALUES (?,?)",
+                                (task, f"{label} · {path}"))
+
+            result = migration.execute(root, store, task, items, on_progress=progress)
+            state = result.status
+            calls = store.get_session_tool_calls(task)
+            if state == "completed" and (len(calls) != len(items) or any(
+                c["status"] != "succeeded" and c.get("error_text") != "skipped" for c in calls
+            )):
+                raise RuntimeError("部分文件未完成，请检查工作区")
+            if state not in ("completed", "waiting_human"):
+                raise RuntimeError(f"任务未完成：{state}")
+            with closing(connection()) as con, con:
+                record(con, task, state)
+        except Exception as exc:
+            logging.exception("Migration %s failed", task)
+            with closing(connection()) as con, con:
+                record(con, task, "failed", error=str(exc)[:300])
+
+    def submit(task, skip):
+        with closing(connection()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            job = get_job(con, task)
+            allowed = ("waiting_human",) if skip else ("planned", "interrupted")
+            if job["status"] not in allowed:
+                raise HTTPException(409, "当前状态不允许该操作，请刷新任务")
+            if con.execute("SELECT 1 FROM migration_jobs WHERE root=? AND status='running'", (scope,)).fetchone():
+                raise HTTPException(409, "已有迁移任务正在执行")
+            record(con, task, "running", "保留冲突文件并继续" if skip else None)
+        app.state.worker.submit(work, task, json.loads(job["manifest"]), skip)
+        return snapshot(task)
+
+    @app.post("/tasks/{task}/resume", status_code=202)
+    def resume(task: str, body: Action):
+        return submit(task, False)
+
+    @app.post("/tasks/{task}/skip", status_code=202)
+    def skip_conflict(task: str, body: Action):
+        return submit(task, True)
+
+    @app.get("/tasks/{task}/events")
+    def stream(task: str, after: int = 0, last_event_id: int | None = Header(None)):
+        with closing(connection()) as con:
+            get_job(con, task)
+
+        def poll(cursor):
+            with closing(connection()) as con:
+                con.execute("BEGIN")
+                running = get_job(con, task)["status"] == "running"
+                return running, updates(con, task, cursor)
+
+        async def feed():
+            cursor = max(after, last_event_id or 0)
+            while True:
+                running, rows = await asyncio.to_thread(poll, cursor)
+                for event in rows:
+                    cursor = event["seq"]
+                    yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+                if not running:
+                    return
+                await asyncio.sleep(0.35)
+
+        return StreamingResponse(feed(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+def main():
+    import uvicorn
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workspace", type=Path)
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    uvicorn.run(create_app(args.workspace, args.db), host="127.0.0.1", port=args.port)
+
+
+if __name__ == "__main__":
+    main()

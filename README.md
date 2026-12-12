@@ -37,6 +37,21 @@ mini-harness run "用 mcp__failed_tests 解析：FAILED tests/test_math.py::test
 
 只使用可信配置。stdio 服务从配置文件所在目录启动，拥有本机进程权限。单个服务通过 tools 列出允许的工具，注册时加 mcp__ 前缀，支持文本及结构化结果。可设 timeout_s（默认 30 秒）。带数据库运行时，外部调用超时或断连后暂停等待人工判断，不自动重放。恢复时传入相同配置。工具描述与参数校验不能保证服务实现未发生变化。
 
+## 本地批量迁移工作台
+
+[7 个文件的演示与回归测试](examples/migration_demo/README.md) · [架构、取舍与验收](docs/21-migration-workbench.md)
+
+在临时副本中预览 Python 的 `logging.warn` → `logging.warning` 差异，确认后逐文件执行。遇到外部修改时暂停，浏览器重连只补进度。迁移过程离线，另可发起只读模型复核。
+
+```sh
+python -m pip install -e '.[web]'
+demo=$(mktemp -d)
+cp -R examples/migration_demo/workspace "$demo/catalog-demo"
+mini-migrate "$demo/catalog-demo" --db "$demo/migration.db"
+```
+
+浏览器打开 http://127.0.0.1:8765/ 。重启时沿用原目录和数据库，只启动一个本地服务。
+
 ## 实验记录
 
 在 3 份 pytest 失败日志的两轮对照中，DeepSeek 都找到了全部失败用例及对应报错。相比只看首尾预览，按预算展示全文让请求总数从 23 次降至 6 次。
