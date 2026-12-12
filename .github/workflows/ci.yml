@@ -26,7 +26,7 @@ jobs:
           cache: pip
 
       - name: Install package + dev tooling
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,mcp]"
 
       - name: Unit tests (deterministic mock LLM)
         run: PYTHONPATH=src:. python -m pytest -q

@@ -25,6 +25,18 @@ python3 -m venv .venv
 .venv/bin/mini-harness resume demo --db session.db
 ```
 
+## 接入本地 MCP 工具（可选）
+
+在已激活的虚拟环境中运行。示例服务从 pytest 摘要提取失败用例，真实模型调用会产生费用。
+
+```bash
+python -m pip install -e '.[mcp]'
+mini-harness run "用 mcp__failed_tests 解析：FAILED tests/test_math.py::test_add - error" \
+  --mcp-config examples/mcp.json --model "<模型 ID>" --session-id demo-mcp --db session.db
+```
+
+只使用可信配置。stdio 服务从配置文件所在目录启动，拥有本机进程权限。单个服务通过 tools 列出允许的工具，注册时加 mcp__ 前缀，支持文本及结构化结果。可设 timeout_s（默认 30 秒）。带数据库运行时，外部调用超时或断连后暂停等待人工判断，不自动重放。恢复时传入相同配置。工具描述与参数校验不能保证服务实现未发生变化。
+
 ## 实验记录
 
 在 3 份 pytest 失败日志的两轮对照中，DeepSeek 都找到了全部失败用例及对应报错。相比只看首尾预览，按预算展示全文让请求总数从 23 次降至 6 次。
