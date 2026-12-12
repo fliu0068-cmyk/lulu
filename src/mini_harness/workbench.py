@@ -11,16 +11,26 @@ import uuid
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import migration
+from . import migration, semantic
 from .storage import SQLiteStore
 
 
 class Action(BaseModel):
     # Never accept commands, paths or an edited manifest from the browser.
     model_config = ConfigDict(extra="forbid")
+
+
+class Target(Action):
+    old: str = Field(min_length=1, max_length=64)
+    new: str = Field(min_length=1, max_length=64)
+    intent: str = Field(min_length=3, max_length=400)
+
+
+class Approval(Target):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 LABELS = {
@@ -30,7 +40,7 @@ LABELS = {
 }
 
 
-def create_app(root: Path, db: Path) -> FastAPI:
+def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAPI:
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Expected a workspace directory")
@@ -54,6 +64,8 @@ def create_app(root: Path, db: Path) -> FastAPI:
                 CREATE TABLE IF NOT EXISTS migration_jobs(
                     id TEXT PRIMARY KEY, root TEXT NOT NULL, manifest TEXT NOT NULL,
                     status TEXT NOT NULL, error TEXT);
+                CREATE TABLE IF NOT EXISTS migration_reviews(
+                    task TEXT PRIMARY KEY, details TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS migration_updates(
                     seq INTEGER PRIMARY KEY, task TEXT NOT NULL, message TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS updates_by_task ON migration_updates(task,seq);
@@ -103,6 +115,7 @@ def create_app(root: Path, db: Path) -> FastAPI:
             con.execute("BEGIN")
             row = get_job(con, task)
             events = updates(con, task)
+            meta = con.execute("SELECT details FROM migration_reviews WHERE task=?", (task,)).fetchone()
         calls = {json.loads(r["args_json"])["path"]: r for r in store.get_session_tool_calls(task)}
         files = []
         for item in json.loads(row["manifest"]):
@@ -114,7 +127,7 @@ def create_app(root: Path, db: Path) -> FastAPI:
                 state = "skipped"
             files.append(dict(item, status=state, attempts=call.get("attempt_count", 0)))
         return dict(id=task, workspace=root.name, status=row["status"], error=row["error"],
-                    files=files, events=events)
+                    files=files, events=events, review=json.loads(meta[0]) if meta else None)
 
     @app.get("/tasks")
     def history():
@@ -127,14 +140,50 @@ def create_app(root: Path, db: Path) -> FastAPI:
     def scan(body: Action):
         try:
             items = migration.plan(root)
-            if sum(len(i["diff"].encode()) for i in items) > 1_000_000:
-                raise ValueError("变更预览超过 1 MB，请缩小工作目录")
         except (OSError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
+        return save(items)
+
+    @app.get("/workspace")
+    def workspace():
+        return {"workspace": root.name, "model": model_name if planner else None}
+
+    def candidates(body):
+        try:
+            return semantic.collect(root, body.old, body.new, body.intent)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/candidates")
+    def preview(body: Target):
+        payload, _, digest = candidates(body)
+        return dict(payload=payload, digest=digest)
+
+    @app.post("/proposals", status_code=201)
+    def propose(body: Approval):
+        if planner is None:
+            raise HTTPException(409, "当前为离线模式，请用 --model 指定模型后启动")
+        payload, files, digest = candidates(body)
+        if body.digest != digest:
+            raise HTTPException(409, "文件或目标已改变，请重新检查片段")
+        try:
+            items, decisions = semantic.propose(planner, payload, files)
+        except (ValueError, SyntaxError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, "模型请求未完成，未写入任何文件") from exc
+        return save(items, dict(old=body.old, new=body.new, intent=body.intent,
+                                model=model_name, decisions=decisions))
+
+    def save(items, review=None):
+        if sum(len(i["diff"].encode()) for i in items) > 1_000_000:
+            raise HTTPException(422, "变更预览超过 1 MB，请缩小工作目录")
         task = uuid.uuid4().hex
         with closing(connection()) as con, con:
             con.execute("INSERT INTO migration_jobs VALUES (?,?,?,'planned',NULL)",
                         (task, scope, json.dumps(items, ensure_ascii=False)))
+            if review:
+                con.execute("INSERT INTO migration_reviews VALUES (?,?)", (task, json.dumps(review)))
             if items:
                 record(con, task, "planned", f"生成迁移计划，共 {len(items)} 个文件")
             else:
@@ -229,9 +278,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--model", help="Enable one opt-in model request per confirmed proposal")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    uvicorn.run(create_app(args.workspace, args.db), host="127.0.0.1", port=args.port)
+    planner = None
+    if args.model:
+        from dotenv import load_dotenv
+        from .loop import AnthropicLLMClient
+        load_dotenv()
+        planner = AnthropicLLMClient(model=args.model, max_tokens=2048)
+        planner._client = planner._client.with_options(max_retries=0, timeout=75)
+    uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

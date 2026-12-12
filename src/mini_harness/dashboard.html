@@ -1,374 +1,242 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>批量迁移 · Mini Harness</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mini Harness · 迁移审查</title>
 <style>
-:root{--ink:#192535;--muted:#596879;--line:#dce2e9;--blue:#3549ce;--bg:#f5f7fb;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
 *{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
-[hidden]{display:none!important}
-button,select{font:inherit;background:white;color:var(--ink);border:1px solid #ced6e0;border-radius:8px;padding:8px 15px;cursor:pointer}
-button{font-weight:550;white-space:nowrap}
-button:hover,select:hover{border-color:var(--blue);color:var(--blue)}
-button:focus-visible,select:focus-visible{outline:3px solid #adb9ff;outline-offset:2px}
-button:disabled,select:disabled{opacity:.56;cursor:wait}
-.primary,.primary:hover{background:var(--blue);border-color:var(--blue);color:white}
-.primary:hover{background:#293bb7}
-header{background:white;border-bottom:1px solid var(--line)}
-.wrap{width:min(1140px,92%);margin:auto}
-.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.between{justify-content:space-between}
-header .wrap{min-height:70px;padding:12px 0}
-.brand{font-size:18px;letter-spacing:-.4px;font-weight:690}
-.muted,.small{color:var(--muted)}
-.small{font-size:12px}
-code,.mono{font:13px/1.65 var(--mono)}
-main{padding:34px 0 58px}
-h1,h2,p,pre{margin:0}
-h1{font-size:28px;letter-spacing:-.7px}
-h2{font-size:15px}
-#workspace{overflow-wrap:anywhere;margin-top:5px}
-select{max-width:min(320px,90vw)}
-.panel{margin-top:20px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 3px 7px #182e5610;overflow:hidden}
-.inset{padding:22px 24px}
-.head{padding:15px 20px;border-bottom:1px solid var(--line);min-height:57px}
-.rule{gap:9px}
-.rule code{font-size:15px;padding:2px 7px;background:#f0f2fc;border-radius:5px;color:#2f40ac}
-.pill{font-size:12px;border-radius:6px;background:#edf0f4;color:#536175;padding:3px 8px;white-space:nowrap;font-weight:550}
-[data-state=completed],[data-state=done]{background:#e3f6ee;color:#0e6849}
-[data-state=running],[data-state=planned]{background:#ebeeff;color:#364ac6}
-[data-state=conflict],[data-state=waiting_human],[data-state=interrupted]{background:#fff0cf;color:#874812}
-[data-state=failed]{background:#ffe7e7;color:#9e2933}
-#intro{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:32px;padding:38px}
-#intro h2{font-size:21px;margin-bottom:10px}
-#intro p{max-width:32em}
-#intro button{margin-top:22px}
-.sample{background:#142034;color:#e6edfc;padding:22px;border-radius:10px;overflow:auto}
-.sample p{font-size:12px;color:#b0bdd4;margin-bottom:14px}
-.sample pre{color:#a5f2cd}
-.sample span{color:#ffb7b7}
-#alert,#notice{overflow-wrap:anywhere;border-radius:8px;padding:12px 16px;margin-top:15px;background:#fff4dc;color:#7a4813}
-#alert{background:#ffe9e8;color:#922730}
-#counts{margin-top:19px}
-progress{display:block;width:100%;height:7px;border:0;appearance:none;background:#ebeff5;border-radius:8px;overflow:hidden;margin:9px 0 14px}
-progress::-webkit-progress-bar{background:#ebeff5}
-progress::-webkit-progress-value{background:var(--blue)}
-progress::-moz-progress-bar{background:var(--blue)}
-.split{display:grid;grid-template-columns:minmax(255px,32%) minmax(0,1fr)}
-.list{border-right:1px solid var(--line)}
-#files{max-height:425px;overflow:auto}
-#files button{display:flex;align-items:center;gap:12px;justify-content:space-between;width:100%;text-align:left;border:0;border-bottom:1px solid #edf0f5;border-radius:0;padding:12px 18px}
-#files button:focus-visible{outline-offset:-3px}
-#files button:last-child{border-bottom:none}
-#files button[aria-pressed=true]{background:#eef1ff;box-shadow:inset 3px 0 var(--blue);color:#26399d}
-#files code{overflow:hidden;text-overflow:ellipsis;direction:rtl;unicode-bidi:plaintext}
-#filename{overflow-wrap:anywhere;font-weight:600}
-#diff{overflow:auto;max-height:425px;min-height:180px;background:#fcfdff;padding:12px 0;tab-size:4}
-#diff span{display:block;padding:1px 20px;width:max-content;min-width:100%}
-.plus{background:#e5f8ed;color:#095c39}
-.minus{background:#ffebea;color:#952a31}
-.hunk{background:#ebf1fc;color:#425886}
-#events{list-style:none;padding:0;margin:0;max-height:255px;overflow:auto}
-#events li{display:flex;gap:18px;align-items:baseline;padding:9px 20px;border-bottom:1px solid #edf0f4;overflow-wrap:anywhere}
-#events code{color:var(--muted);min-width:4ch}
-#connection::before{content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:#8693a6}
-#connection.live::before{background:#179268}
-@media(max-width:750px){
- main{padding-top:20px}
- #intro,.split{grid-template-columns:minmax(0,1fr)}
- #intro,.inset{padding:18px}
- .list{border-right:none;border-bottom:1px solid var(--line)}
- #files{max-height:196px}
- .head{padding:12px 16px}
- header .small{display:none}
- .rule code{font-size:13px}
- h1{font-size:24px}
+:root{--line:#dce0df;--ink:#202928;--dim:#606d70;--paper:#f6f7f7;--green:#146951;--mono:13px/1.65 Menlo,Consolas,monospace}
+body{margin:0;color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+header,.bar,footer,.row,h3{display:flex;align-items:center;gap:14px}
+header{background:#242a2b;color:white;padding:11px 22px}
+code,pre,.mono{font:var(--mono)}
+.logo{font:bold 17px monospace;color:#9cddbf}
+#workspace{color:#ced6d7;overflow:hidden;text-overflow:ellipsis}
+button,select,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #c8cece;border-radius:4px;padding:6px 12px}
+button,select{cursor:pointer}
+button:hover{background:#edf1ef}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#0d5440}
+.right{margin-left:auto}
+header button{background:transparent;border-color:#747d7c}
+header button:hover{background:#424d4b}
+.bar{padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+select{max-width:100%;font:var(--mono)}
+#state{font-weight:600}
+main{display:grid;grid-template-columns:245px minmax(0,1fr);min-height:calc(100vh - 125px)}
+aside{background:var(--paper);border-right:1px solid var(--line);padding:20px 0}
+h2{font-size:13px;margin:0 18px 12px}
+#tree button{display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:0;padding:8px 16px;text-align:left;background:transparent}
+#tree button:hover,#tree .selected{background:#e0ebe7;box-shadow:inset 3px 0 var(--green)}
+#tree code{overflow-wrap:anywhere}
+small,#info,#log,#goal{color:var(--dim)}
+small{white-space:nowrap}
+#log{margin:28px 16px 0;border-top:1px solid var(--line);padding-top:16px;font-size:12px;overflow-wrap:anywhere}
+#log div{margin:9px 0}
+article{min-width:0;padding:18px 26px 60px}
+#goal{margin-bottom:17px;overflow-wrap:anywhere}
+section{border:1px solid var(--line);margin-bottom:22px;scroll-margin-top:12px}
+h3{font:600 14px monospace;margin:0;padding:10px 15px;background:var(--paper);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.diff{overflow:auto}
+pre{margin:0;min-width:max-content;padding:0 12px 0 0;line-height:24px}
+pre span{display:inline-block;text-align:right;user-select:none;width:48px;padding-right:12px;border-right:1px solid #0001;color:#667579;margin-right:2px}
+.add{background:#ddf6e5}.del{background:#ffe5e1}
+.hunk{background:#eef4fa;color:#627486;padding-left:16px}
+.note{display:grid;grid-template-columns:86px 52px 1fr;padding:9px 14px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.keep{color:var(--dim)}.change{color:var(--green);font-weight:600}
+#error,#problem{color:#9c321f;background:#fff1ea;overflow-wrap:anywhere}
+#error:not(:empty),#problem:not(:empty){padding:10px 18px}
+dialog{width:min(660px,95vw);border:1px solid #ccc;border-radius:6px;padding:24px;color:inherit}
+dialog::backdrop{background:#141b1d66}
+dialog h2{font-size:18px;margin:0}
+dialog p{color:var(--dim)}
+input,textarea,label{display:block;width:100%}
+textarea{resize:vertical;margin-top:12px}
+#samples{max-height:38vh;overflow:auto}
+#samples pre{background:var(--paper);padding:8px;margin:5px 0 14px}
+footer{margin-top:18px}
+@media(max-width:740px){
+header,.bar{padding:10px;gap:8px}header button{white-space:nowrap}
+header strong{display:none}main{display:flex;flex-direction:column;min-height:auto}
+aside{padding:10px 0;display:contents}#tree{display:flex;overflow:auto;background:var(--paper)}
+#tree button{white-space:nowrap;width:auto}aside h2{display:none}
+#log{order:3;margin:0 10px}article{padding:12px 8px}
+.note{grid-template-columns:62px 40px 1fr;padding:8px}
+pre span{width:30px;padding-right:4px}select{width:100%}
 }
 </style>
-</head>
-<body>
-<header><div class="wrap row between">
-  <div class="row brand">
-    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="9" fill="#3549ce"/>
-      <path d="M7 22V10l9 10 9-10v12" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
-    </svg>
-    Mini Harness
-  </div>
-  <div class="row"><span class="small">本地工作区</span><button id="refresh">刷新</button></div>
-</div></header>
-<main class="wrap">
-  <div class="row between">
-    <h1>批量代码迁移</h1>
-    <div class="row" id="history" hidden>
-      <select id="tasks" aria-label="选择迁移任务"></select>
-      <button id="scan">重新扫描</button>
-    </div>
-  </div>
-  <div id="workspace" class="mono muted"></div>
-  <div id="alert" role="alert" hidden></div>
-  <section class="panel" id="intro" hidden>
-    <div>
-      <h2>更新 Python 日志调用</h2>
-      <p class="muted">先扫描工作区，检查每个文件的计划差异。只有点击执行后才会写入文件。中途退出后，可回到这里查看进度。</p>
-      <button id="start" class="primary">扫描并预览</button>
-    </div>
-    <div class="sample">
-      <p>迁移示例 · Python</p>
-      <pre class="mono"><span>− logging.warn("数据不完整")</span>
-+ logging.warning("数据不完整")</pre>
-    </div>
-  </section>
-  <div id="detail" hidden>
-    <section class="panel inset">
-      <div class="row between">
-        <div class="row rule">
-          <code>logging.warn</code><span>→</span><code>logging.warning</code>
-          <span class="pill" id="status"></span>
-        </div>
-        <button id="execute" class="primary" hidden></button>
-      </div>
-      <div id="notice" role="status" hidden></div>
-      <div id="counts" class="row between">
-        <strong id="processed"></strong>
-        <span id="metrics" class="muted"></span>
-      </div>
-      <progress id="bar" aria-label="文件处理进度" max="1" value="0"></progress>
-      <p class="muted" id="hint"></p>
-    </section>
-    <section class="panel split" id="changes">
-      <div class="list">
-        <div class="head row between"><h2>文件清单</h2><span id="size" class="small"></span></div>
-        <div id="files"></div>
-      </div>
-      <div>
-        <div class="head row between"><code id="filename"></code><span class="small" id="metadata"></span></div>
-        <pre class="mono" id="diff" tabindex="0" aria-label="计划差异"></pre>
-      </div>
-    </section>
-    <section class="panel">
-      <div class="head row between"><h2>执行记录</h2><span class="small" id="connection" role="status"></span></div>
-      <ol id="events"></ol>
-    </section>
-  </div>
-</main>
+<header><span class="logo">&gt;_</span><strong>Mini Harness</strong> / <code id="workspace"></code>
+<button class="right" id="create">＋ 新建迁移</button></header>
+<div class="bar"><select id="jobs" aria-label="迁移历史"></select><span id="state"></span><span id="info"></span>
+<button class="right" id="refresh">刷新</button><button id="apply" class="primary" hidden></button></div>
+<div role="alert" id="error"></div>
+<main><aside><h2>文件</h2><nav id="tree"></nav><div id="log"></div></aside>
+<article><div id="goal"></div><div id="files"></div></article></main>
+<dialog id="dialog">
+<div class="row"><h2>新建迁移</h2><select id="mode" class="right"><option value="semantic">模型筛选</option><option value="local">本地规则</option></select></div>
+<div id="fields">
+<p>按方法名查找 Python 调用，先在本地检查要发送的内容。</p>
+<div class="row"><label>原方法<input id="old" value="warn"></label> → <label>新方法<input id="new" value="warning"></label></div>
+<textarea id="intent" aria-label="迁移目标" rows="2" maxlength="400">只迁移 Python 标准库 logging 创建的日志对象。保留业务对象的方法。</textarea>
+<p id="notice"></p><div id="samples"></div>
+</div>
+<p id="offline">仅替换直接引用的 logging.warn 为 logging.warning。全程离线。</p>
+<div id="problem" role="alert"></div>
+<footer><button id="close" class="right">取消</button><button class="primary" id="plan"></button></footer>
+</dialog>
 <script>
-const el = id => document.getElementById(id);
-const labels = {
-  planned:'待执行', running:'执行中', interrupted:'已中断', waiting_human:'等待处理',
-  completed:'已完成', failed:'失败', empty:'无匹配', pending:'待处理', done:'已写入',
-  conflict:'冲突', skipped:'已跳过'
-};
-const hints = {
-  planned:'当前仅生成计划，请检查文件差异后再执行。',
-  running:'正在逐个处理文件。关闭页面不会停止任务，重连仅刷新状态。',
-  interrupted:'执行已中断。请先核对文件，再手动继续。',
-  waiting_human:'检测到冲突。请核对工作区，跳过后将保留当前文件并继续处理后续文件。',
-  completed:'处理结束，请运行项目测试确认行为。已处理数量包括跳过的文件。',
-  failed:'任务未完成，请检查执行记录和工作区。',
-  empty:'未找到可迁移的调用。'
-};
-let current = null, selected = null, stream = null, busy = false, revision = 0;
-const endpoint = id => '/tasks/' + encodeURIComponent(id);
-function message(id, text) {
-  el(id).textContent = text || '';
-  el(id).hidden = !text;
+const $=id=>document.getElementById(id)
+function add(parent,tag,text,cls=''){
+  const node=document.createElement(tag)
+  node.textContent=text
+  node.className=cls
+  parent.append(node)
+  return node
 }
-function status(node, state) {
-  node.dataset.state = state;
-  node.textContent = labels[state] || state;
+async function api(url,body){
+  const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const data=await r.json()
+  if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请检查方法名和迁移目标')
+  return data
 }
-async function request(path, method='GET') {
-  const response = await fetch(path, method === 'GET'
-    ? {cache:'no-store'}
-    : {method, headers:{'Content-Type':'application/json'}, body:'{}'});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || '请求失败 ' + response.status);
-  return data;
-}
-function connection(text, live=false) {
-  el('connection').textContent = text;
-  el('connection').classList.toggle('live', live);
-}
-function disconnect() {
-  if (stream) stream.close();
-  stream = null;
-}
-function subscribe(task) {
-  const last = task.events.at(-1)?.seq || 0;
-  const source = new EventSource(endpoint(task.id) + '/events?after=' + last);
-  stream = source;
-  // A reconnect may replay a batch of events. Coalesce them into one snapshot.
-  let pending = false;
-  function sync() {
-    if (pending) return;
-    pending = true;
-    setTimeout(() => {
-      pending = false;
-      if (source === stream) refreshCurrent();
-    }, 100);
-  }
-  connection('正在连接');
-  source.onopen = () => {
-    if (source !== stream) return;
-    connection('实时同步', true);
-    sync();
-  };
-  source.onmessage = sync;
-  source.onerror = () => {
-    if (source !== stream) return;
-    connection('尝试重连中，仅刷新进度');
-    sync();
-  };
-}
-function showDiff(file) {
-  selected = file.path;
-  for (const button of el('files').children) {
-    button.setAttribute('aria-pressed', String(button.title === selected));
-  }
-  el('filename').textContent = file.path;
-  el('metadata').textContent = '计划差异 · ' + file.changes + ' 处 · 已尝试 ' + file.attempts + ' 次';
-  if (el('diff').dataset.path === file.path) return;
-  el('diff').dataset.path = file.path;
-  const lines = file.diff.split('\n').map(line => {
-    const node = document.createElement('span');
-    node.className = line.startsWith('@@') ? 'hunk' : /^[+-]{3} /.test(line) ? 'muted'
-      : line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '';
-    node.textContent = line || ' ';
-    return node;
-  });
-  el('diff').replaceChildren(...lines);
-}
-function render(task) {
-  const previous = current;
-  if (previous?.id !== task.id) {
-    disconnect();
-    selected = null;
-    delete el('diff').dataset.path;
-  }
-  current = task;
-  const state = task.status;
-  el('intro').hidden = true;
-  el('detail').hidden = false;
-  el('workspace').textContent = task.workspace;
-  status(el('status'), state);
-  el('tasks').title = task.id;
-  el('tasks').selectedOptions[0].textContent = title(task);
-  const action = {planned:'执行迁移', interrupted:'继续处理', waiting_human:'跳过冲突文件并继续'}[state];
-  message('execute', action);
-  message('notice', task.error);
-  el('hint').textContent = hints[state] || '';
-  const files = task.files;
-  const total = files.length;
-  const count = name => files.filter(file => file.status === name).length;
-  const done = count('done'), skipped = count('skipped');
-  el('processed').textContent = '已处理 ' + (done + skipped) + ' / ' + total + ' 个文件';
-  el('metrics').textContent = '已写入 ' + done + '　跳过 ' + skipped + '　冲突 ' + count('conflict')
-    + (count('failed') ? '　失败 ' + count('failed') : '');
-  el('bar').max = total || 1;
-  el('bar').value = done + skipped;
-  el('changes').hidden = !total;
-  el('size').textContent = total + ' 个文件';
-  const scroll = el('files').scrollTop;
-  el('files').replaceChildren(...files.map(file => {
-    const b = document.createElement('button');
-    const path = document.createElement('code');
-    const badge = document.createElement('span');
-    b.title = path.textContent = file.path;
-    badge.className = 'pill';
-    status(badge, file.status);
-    b.append(path, badge);
-    b.onclick = () => showDiff(file);
-    return b;
-  }));
-  el('files').scrollTop = scroll;
-  const focus = files.find(file => file.status === 'conflict');
-  if (focus) {
-    el('hint').textContent = '冲突文件：' + focus.path + '。下方仅显示原计划，跳过将保留当前工作区内容并继续。';
-  }
-  if (total) showDiff((previous?.status !== state && focus) ||
-    files.find(file => file.path === selected) || focus || files[0]);
-  el('events').replaceChildren(...[...task.events].reverse().map(event => {
-    const li = document.createElement('li'), seq = document.createElement('code');
-    seq.textContent = '#' + event.seq;
-    li.append(seq, document.createTextNode(event.message));
-    return li;
-  }));
-  if (!task.events.length) {
-    const empty = document.createElement('li');
-    empty.textContent = '暂无执行记录';
-    el('events').append(empty);
-  }
-  if (state === 'running') {
-    if (!stream) subscribe(task);
-  } else {
-    disconnect();
-    connection('快照 · 仅在执行时订阅');
+const labels={planned:'待审查',running:'执行中',completed:'已完成',interrupted:'已中断',waiting_human:'存在冲突',failed:'失败',empty:'无变更',pending:'待写入',done:'已写入',skipped:'已跳过',conflict:'冲突',kept:'保留'}
+const actions={planned:'确认写入',interrupted:'继续迁移',waiting_human:'跳过冲突文件并继续'}
+let model,task,stream,version=0,preview,busy=false
+function diff(parent,text){
+  const box=add(parent,'div','','diff')
+  let a,b
+  for(const line of text.split('\n').slice(2)){
+    const h=line.match(/^@@ -(\d+).*?\+(\d+)/)
+    if(h){a=+h[1];b=+h[2];add(box,'pre',line,'hunk');continue}
+    const plus=line.startsWith('+'),minus=line.startsWith('-')
+    const row=add(box,'pre','',plus?'add':minus?'del':'')
+    add(row,'span',plus?'':a++)
+    add(row,'span',minus?'':b++)
+    row.append(' '+line)
   }
 }
-function title(task) {
-  return '任务 ' + task.id.slice(0, 8) + ' · ' + (labels[task.status] || task.status);
-}
-async function refreshCurrent() {
-  const token = ++revision;
-  try {
-    const task = await request(endpoint(current.id));
-    if (token === revision) {
-      render(task);
-      message('alert', '');
+function render(t){
+  task=t
+  for(const id of ['tree','files','log','goal','state','info','error'])$(id).replaceChildren()
+  $('apply').hidden=!actions[t?.status]
+  if(!t){$('goal').textContent='点击「新建迁移」扫描工作目录，审查差异后再写入。';return}
+  const review=t.review, decisions=review?.decisions||[]
+  $('state').textContent=labels[t.status]
+  $('info').textContent=t.files.length+' 个文件 · '+t.files.reduce((n,f)=>n+f.changes,0)+' 处修改'+(review?' · '+decisions.filter(d=>!d.change).length+' 处保留':'')
+  $('apply').textContent=actions[t.status]||''
+  $('goal').textContent=review?review.intent+'  /  '+review.model:'本地规则 · logging.warn → logging.warning'
+  $('error').textContent=t.error||''
+  const paths=new Set([...t.files.map(f=>f.path),...decisions.map(d=>d.path)])
+  for(const path of paths){
+    const file=t.files.find(f=>f.path===path)
+    const button=add($('tree'),'button','')
+    const section=add($('files'),'section','')
+    add(button,'code',path)
+    const label=t.status==='interrupted'&&file?.status==='running'?'待核对':labels[file?.status||'kept']
+    add(button,'small',label,'right')
+    button.onclick=()=>{
+      for(const node of $('tree').children)node.classList.toggle('selected',node===button)
+      section.scrollIntoView({block:'nearest'})
     }
-  } catch (error) {
-    if (token === revision) message('alert', error.message);
+    const head=add(section,'h3',path)
+    add(head,'small',file?file.changes+' 处修改 · '+label:'保留原文件','right')
+    if(file)diff(section,file.diff)
+    for(const d of decisions.filter(d=>d.path===path)){
+      const note=add(section,'div','','note')
+      add(note,'code','L'+d.line+':'+d.col,'keep')
+      add(note,'span',d.change?'修改':'保留',d.change?'change':'keep')
+      add(note,'span',d.reason)
+    }
+  }
+  if(!paths.size)add($('files'),'p','没有匹配的调用。')
+  add($('log'),'strong','执行记录')
+  for(const e of t.events)add($('log'),'div',e.message)
+}
+async function load(id){
+  const token=++version
+  stream?.close()
+  try{
+    const [cfg,jobs]=await Promise.all([api('/workspace'),api('/tasks')])
+    if(token!==version)return
+    model=cfg.model
+    $('workspace').textContent=cfg.workspace
+    $('jobs').replaceChildren()
+    if(!jobs.length)add($('jobs'),'option','暂无迁移记录')
+    for(const t of jobs){
+      const name=t.review?t.review.old+' → '+t.review.new:'logging.warn → warning'
+      add($('jobs'),'option',name+'   /   '+t.id.slice(0,7)+' · '+labels[t.status]).value=t.id
+    }
+    const current=jobs.find(t=>t.id===id)||jobs[0]
+    if(current)$('jobs').value=current.id
+    render(current)
+    if(current?.status==='running'){
+      stream=new EventSource('/tasks/'+current.id+'/events?after='+(current.events.at(-1)?.seq||0))
+      stream.onmessage=stream.onerror=()=>{if(token===version)load(current.id)}
+    }
+  }catch(e){$('error').textContent=e.message+' · 请刷新重试'}
+}
+$('jobs').onchange=()=>load($('jobs').value)
+$('refresh').onclick=()=>load(task?.id)
+$('apply').onclick=async()=>{
+  const current=task
+  $('apply').disabled=true
+  try{
+    await api('/tasks/'+current.id+(current.status==='waiting_human'?'/skip':'/resume'),{})
+    await load(current.id)
+  }catch(e){$('error').textContent=e.message}
+  finally{$('apply').disabled=false}
+}
+function reset(){
+  preview=null
+  $('samples').replaceChildren()
+  $('notice').textContent=model?'':'当前离线。可预览片段，发送需用 --model 启动服务。'
+  $('problem').textContent=''
+  $('fields').hidden=$('mode').value==='local'
+  $('offline').hidden=!$('fields').hidden
+  $('plan').disabled=false
+  $('plan').textContent=$('fields').hidden?'生成本地计划':'预览待发送片段'
+}
+$('create').onclick=()=>{
+  $('mode').value=model?'semantic':'local'
+  reset()
+  $('dialog').showModal()
+}
+$('dialog').oncancel=e=>{if(busy)e.preventDefault()}
+$('close').onclick=()=>$('dialog').close()
+$('dialog').oninput=reset
+$('plan').onclick=async()=>{
+  if(busy)return
+  busy=true
+  const controls=$('dialog').querySelectorAll('button,select,input,textarea')
+  controls.forEach(x=>x.disabled=true)
+  const body={old:$('old').value.trim(),new:$('new').value.trim(),intent:$('intent').value.trim()}
+  const local=$('fields').hidden
+  $('problem').textContent=''
+  const title=$('plan').textContent
+  $('plan').textContent='处理中…'
+  try{
+    if(!local&&!preview){
+      preview=await api('/candidates',body)
+      const calls=preview.payload.calls
+      $('notice').textContent=calls.length?calls.length+' 处调用。将发送方法名、目标、文件路径、位置和以下代码，可能产生费用。请先检查敏感信息。':'没有匹配的调用'
+      for(const c of calls){
+        add($('samples'),'code',c.path+' · L'+c.line+':'+c.col)
+        add($('samples'),'pre',c.context)
+      }
+      $('plan').textContent=model?'发送给 '+model+' 生成计划':'未启用模型'
+    }else{
+      const job=local?await api('/tasks',{}):await api('/proposals',{...body,digest:preview.digest})
+      $('dialog').close()
+      await load(job.id)
+    }
+  }catch(e){reset();$('problem').textContent=e.message}
+  finally{
+    busy=false
+    controls.forEach(x=>x.disabled=false)
+    if(preview&&(!model||!preview.payload.calls.length))$('plan').disabled=true
+    if($('plan').textContent==='处理中…')$('plan').textContent=title
   }
 }
-async function load(id) {
-  const tasks = await request('/tasks');
-  el('history').hidden = !tasks.length;
-  if (!tasks.length) {
-    current = null;
-    el('workspace').textContent = '';
-    el('detail').hidden = true;
-    el('intro').hidden = false;
-    return;
-  }
-  const task = tasks.find(item => item.id === id) || tasks[0];
-  el('tasks').replaceChildren(...tasks.map(item => new Option(title(item), item.id)));
-  el('tasks').value = task.id;
-  render(task);
-}
-async function perform(action) {
-  if (busy) return;
-  busy = true;
-  revision++;
-  disconnect();
-  const inputs = ['refresh','start','scan','tasks','execute'].map(el);
-  inputs.forEach(node => node.disabled = true);
-  message('alert', '');
-  try {
-    await action();
-  } catch (error) {
-    const reason = error.message;
-    try { await load(current?.id); } catch {}
-    message('alert', reason);
-  } finally {
-    inputs.forEach(node => node.disabled = false);
-    busy = false;
-  }
-}
-el('refresh').onclick = () => perform(() => load(current?.id));
-el('tasks').onchange = () => perform(() => load(el('tasks').value));
-el('start').onclick = el('scan').onclick = () => perform(async () => {
-  const task = await request('/tasks', 'POST');
-  await load(task.id);
-});
-el('execute').onclick = () => perform(async () => {
-  const action = current.status === 'waiting_human' ? 'skip' : 'resume';
-  await request(endpoint(current.id) + '/' + action, 'POST');
-  await load(current.id);
-});
-perform(() => load());
+load()
 </script>
-</body>
 </html>

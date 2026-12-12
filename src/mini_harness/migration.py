@@ -1,4 +1,4 @@
-"""Offline logging.warn migration. A deterministic planner feeds the existing tool ledger."""
+"""Local execution of fixed logging rules and reviewed method renames."""
 from __future__ import annotations
 
 import ast
@@ -87,10 +87,8 @@ def _target(root: Path, path: str) -> Path:
     return target
 
 
-def plan(workdir: Path) -> list[dict]:
-    """Preview only. Skip hidden, linked, oversized, unsupported and unparsable sources."""
+def _sources(workdir: Path):
     root = workdir.resolve(strict=True)
-    items = []
     scanned = 0
     for base, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in _IGNORED and not d.startswith("."))
@@ -104,16 +102,30 @@ def plan(workdir: Path) -> list[dict]:
             try:
                 target = _target(root, path)
                 before = target.read_bytes()
-                after, changes = _rewrite(before)
-            except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
+            except (OSError, ValueError, RuntimeError):
                 continue
-            if changes:
-                if len(items) >= _MAX_BATCH:
-                    raise ValueError(f"Select a smaller batch (maximum {_MAX_BATCH} migrations)")
-                diff = difflib.unified_diff(before.decode().splitlines(), after.decode().splitlines(),
-                                            fromfile=f"a/{path}", tofile=f"b/{path}", lineterm="")
-                items.append(dict(path=path, before_sha256=_digest(before), after_sha256=_digest(after),
-                                  changes=changes, diff="\n".join(diff)))
+            yield path, before
+
+
+def _item(path, before, after, changes):
+    diff = difflib.unified_diff(before.decode().splitlines(), after.decode().splitlines(),
+                               fromfile=f"a/{path}", tofile=f"b/{path}", lineterm="")
+    return dict(path=path, before_sha256=_digest(before), after_sha256=_digest(after),
+                changes=changes, diff="\n".join(diff))
+
+
+def plan(workdir: Path) -> list[dict]:
+    """Preview only. Skip hidden, linked, oversized, unsupported and unparsable sources."""
+    items = []
+    for path, before in _sources(workdir):
+        try:
+            after, changes = _rewrite(before)
+        except (SyntaxError, ValueError, RecursionError, RuntimeError):
+            continue
+        if changes:
+            if len(items) >= _MAX_BATCH:
+                raise ValueError(f"Select a smaller batch (maximum {_MAX_BATCH} migrations)")
+            items.append(_item(path, before, after, changes))
     return items
 
 
@@ -158,14 +170,19 @@ def execute(workdir: Path, store: SQLiteStore, session_id: str, items: list[dict
             return PreToolDecision(False, "pending_human", result.detail)
         return None
 
-    def migrate(path, before_sha256, after_sha256):
+    def migrate(path, before_sha256, after_sha256, rename=None):
         target = _target(root, path)
         raw = target.read_bytes()
         if _digest(raw) == after_sha256:
             return f"{path}: already updated"
         if _digest(raw) != before_sha256:
             raise TimeoutError("File changed before execution; recheck outcome")
-        replacement, count = _rewrite(raw)
+        if rename:
+            from .semantic import apply_rename
+            replacement = apply_rename(raw, **rename)
+            count = len(rename["locations"])
+        else:
+            replacement, count = _rewrite(raw)
         if not count or _digest(replacement) != after_sha256:
             raise ValueError("The transformation no longer matches the preview")
         stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
@@ -198,7 +215,7 @@ def execute(workdir: Path, store: SQLiteStore, session_id: str, items: list[dict
         raise ValueError("A new migration requires the original plan")
     if len(items) > _MAX_BATCH or len({i["path"] for i in items}) != len(items):
         raise ValueError("Invalid batch size or duplicate migration path")
-    payload = canonical_json([{k: item[k] for k in ("path", "before_sha256", "after_sha256")}
+    payload = canonical_json([{k: item[k] for k in ("path", "before_sha256", "after_sha256", "rename") if k in item}
                               for item in items])
     if session:
         # Interrupted between session creation and the initial user_input event.

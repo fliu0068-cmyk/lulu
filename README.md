@@ -41,7 +41,7 @@ mini-harness run "用 mcp__failed_tests 解析：FAILED tests/test_math.py::test
 
 [7 个文件的演示与回归测试](examples/migration_demo/README.md) · [架构、取舍与验收](docs/21-migration-workbench.md)
 
-在临时副本中预览 Python 的 `logging.warn` → `logging.warning` 差异，确认后逐文件执行。遇到外部修改时暂停，浏览器重连只补进度。迁移过程离线，另可发起只读模型复核。
+在临时副本中预览 Python 的 `logging.warn` → `logging.warning` 差异，确认后逐文件执行。遇到外部修改时暂停，浏览器重连只补进度。默认全程离线。
 
 ```sh
 python -m pip install -e '.[web]'
@@ -51,6 +51,26 @@ mini-migrate "$demo/catalog-demo" --db "$demo/migration.db"
 ```
 
 浏览器打开 http://127.0.0.1:8765/ 。重启时沿用原目录和数据库，只启动一个本地服务。
+
+### 同名方法筛选
+
+当日志对象和业务对象都有 `warn()` 时，可以让模型逐处判断。先配置兼容接口的 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_BASE_URL`，再在副本上启动。
+
+```sh
+demo=$(mktemp -d)
+cp -R examples/semantic_demo "$demo/orders"
+mini-migrate "$demo/orders" --db "$demo/orders.db" --model deepseek-flash
+```
+
+在「新建迁移」中选「模型筛选」，保留默认目标。先预览，再决定是否发送。发送会将目标、方法名、相对路径、位置和附近代码交给模型，可能产生费用。一次最多 16 处调用，命令行服务没有累计费用限制。请先检查片段，妥善保管含差异和判断理由的本地数据库。
+
+模型只选调用位置。程序在本地生成差异，点击「确认写入」后才修改文件。恢复时沿用已保存的计划。仅支持 Python 方法调用改名，不改参数、定义或导入。上下文有限，仍需人工核对。
+
+本次合成样例中，离线规则只识别直接的模块调用，匹配 0 处。DeepSeek 一次选中两个日志调用，保留两个业务调用。用下面的命令在副本中分别验证写入前后，结果从 2 项失败变为 2 项通过。这只能说明该样例可行。
+
+```sh
+(cd "$demo/orders" && python -m pytest -q -W error::DeprecationWarning)
+```
 
 ## 实验记录
 

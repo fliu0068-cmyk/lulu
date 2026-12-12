@@ -102,3 +102,85 @@ def test_review_reads_only_the_supplied_evidence(tmp_path):
     logs, diff, unknown = model.recorded_requests[1].messages[-1]["content"]
     assert "FAILED test_old" in logs["content"] and "logging.warning" in diff["content"]
     assert unknown["is_error"] and "warning" not in target.read_text()
+
+
+class Selector:
+    def __init__(self, rows):
+        self.rows = rows
+        self.requests = []
+
+    def complete(self, request):
+        from types import SimpleNamespace
+        self.requests.append(request)
+        return SimpleNamespace(text=json.dumps(self.rows))
+
+
+target = dict(old="warn", new="warning", intent="只迁移日志对象")
+change = dict(id=1, change=True, reason="logger")
+keep = dict(id=2, change=False, reason="business")
+
+
+def semantic_client(root, db, model):
+    return TestClient(create_app(root, db, planner=model, model_name="test"),
+                      base_url="http://127.0.0.1")
+
+
+def test_semantic_preview_approval_and_offline_execution(tmp_path):
+    model = Selector([keep, change])
+    db = tmp_path / "state.db"
+    path = tmp_path / "test.py"
+    raw = '\ufeff日志.warn("warn"); obj.warn(1)  # warn\r\n'.encode()
+    path.write_bytes(raw)
+    with semantic_client(tmp_path, db, model) as api:
+        data = api.post("/candidates", json=target).json()
+        approved = dict(**target, digest=data["digest"])
+        path.write_bytes(raw + b"# modified")
+        assert api.post("/proposals", json=approved).status_code == 409
+        path.write_bytes(raw)
+        assert api.post("/proposals", json=dict(approved, new="foo")).status_code == 409
+        assert not model.requests
+        job = api.post("/proposals", json=approved).json()
+        assert path.read_bytes() == raw
+        assert json.loads(model.requests[0].messages[0]["content"]) == data["payload"]
+        task = "/tasks/" + job["id"]
+    with client(tmp_path, db) as api:
+        assert api.get(task).json()["review"] == job["review"]
+        assert api.post(task + "/resume", json={}).status_code == 202
+        assert finish(api, task)["status"] == "completed"
+        assert path.read_bytes() == raw.replace(b"warn", b"warning", 1)
+        assert len(model.requests) == 1
+
+
+@pytest.mark.parametrize("rows", [
+    [change], [change, change], [change, dict(keep, id=3)],
+    [dict(change, change="true"), keep], [dict(change, code="print(1)"), keep],
+])
+def test_invalid_decisions_never_create_jobs(tmp_path, rows):
+    p = tmp_path / "a.py"
+    original = "a.warn(); b.warn()"
+    p.write_text(original)
+    with semantic_client(tmp_path, tmp_path / "db", Selector(rows)) as api:
+        digest = api.post("/candidates", json=target).json()["digest"]
+        assert api.post("/proposals", json=dict(**target, digest=digest)).status_code == 422
+        assert api.get("/tasks").json() == []
+        assert p.read_text() == original
+
+
+def test_semantic_conflict_and_all_kept(tmp_path):
+    model = Selector([dict(keep, id=1)])
+    p = tmp_path / "a.py"
+    p.write_text("a.warn()")
+    with semantic_client(tmp_path, tmp_path / "db", model) as api:
+        digest = api.post("/candidates", json=target).json()["digest"]
+        body = dict(**target, digest=digest)
+        empty = api.post("/proposals", json=body).json()
+        assert empty["status"] == "empty" and not empty["files"]
+        assert not empty["review"]["decisions"][0]["change"]
+        model.rows = [change]
+        task = "/tasks/" + api.post("/proposals", json=body).json()["id"]
+        p.write_text("a.warn(2)")
+        api.post(task + "/resume", json={})
+        assert finish(api, task)["status"] == "waiting_human"
+        api.post(task + "/skip", json={})
+        assert finish(api, task)["files"][0]["status"] == "skipped"
+        assert p.read_text() == "a.warn(2)"
