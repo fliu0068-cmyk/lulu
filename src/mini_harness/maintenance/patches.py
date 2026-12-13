@@ -100,7 +100,7 @@ def replace_fragment(root, path, read_ref, old_text, new_text):
     return raw, after
 
 
-def authorized_fragment(work, args, calls, scope, *, multiple=False):
+def authorized_fragment(work, args, calls, scope, *, multiple=False, allow_header=False):
     if not multiple and any(c["tool_name"] == "edit_file" and c["status"] == "succeeded" for c in calls):
         raise ValueError("每次只允许一处修改")
     before, after = replace_fragment(work, **args)
@@ -111,8 +111,9 @@ def authorized_fragment(work, args, calls, scope, *, multiple=False):
         if read["path"] != args["path"]:
             continue
         ref, body, _, _ = page(before, read["path"], read["line"], scope)
+        header = (c["result_text"] or "").partition("\n")[0]
         if (
-            ref == args["read_ref"]
+            (ref == args["read_ref"] or (allow_header and header == args["read_ref"]))
             and (c["result_text"] or "").startswith("read_ref=" + ref + " ")
             and args["old_text"].replace("\r\n", "\n") in body.replace("\r\n", "\n")
         ):
@@ -120,19 +121,38 @@ def authorized_fragment(work, args, calls, scope, *, multiple=False):
     raise ValueError("阅读引用失效或片段不在已读范围，请重新读取")
 
 
+def repair_reserve(job):
+    """Once there is a candidate, keep three decisions per remaining retry."""
+    if not job.get("guided_reads"):
+        return 0
+    return 3 * max(0, job.get("repair_limit", 0) - job.get("round", 0))
+
+
 def evidence(job, work, rows):
     """Derive a bounded dynamic tail, never use model text as an execution receipt."""
     scope = job["id"] + str(job.get("round", 0))
+    guided = job.get("guided_reads")
     reads, errors = [], []
+    seen = set()
+    stale = []
     for row in reversed(rows):
         tool = row["tool_name"]
-        if tool == "read_file" and row["status"] == "succeeded" and len(reads) < 4:
+        if tool == "read_file" and row["status"] == "succeeded" and len(reads) < (6 if guided else 4):
             args = json.loads(row["args_json"])
+            if guided:
+                key = (args["path"], args["line"])
+                if key in seen:
+                    continue
+                seen.add(key)
             try:
                 content = read_page(work, args["path"], args["line"], scope)
             except (ValueError, OSError, KeyError):
                 content = ""
             valid = content and content == row["result_text"]
+            if guided and not valid:
+                if len(stale) < 2:
+                    stale.append([args["path"][:160], "已过期，请重读"])
+                continue
             reads.append(
                 [str(args.get("path", ""))[:160], content.split("\n", 1)[0] if valid else "已过期，请重读"]
             )
@@ -141,7 +161,7 @@ def evidence(job, work, rows):
     note = dict(
         remaining=max(0, job.get("request_limit", 10) - job["requests"]),
         baseline=job["baseline"][:16],
-        reads=reads,
+        reads=reads + stale,
         historical_errors=errors,
     )
     if job.get("protocol") == 3:
@@ -151,6 +171,11 @@ def evidence(job, work, rows):
             for c in rows
             if c["side_effect"] == "keyed-idempotent" and c["status"] == "succeeded"
         ]
+    if guided:
+        note["tests"] = list(job["tests"])[:6]
+        note["reserve_for_repair"] = repair_reserve(job)
+        if note["remaining"] <= repair_reserve(job) + 4:
+            note["priority"] = "复用已有定位，优先提交完整修改，不要重复搜索。"
     if job.get("previous"):
         prev = job["previous"]
         note["failed_version"] = prev["digest"][:16]

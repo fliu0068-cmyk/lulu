@@ -111,6 +111,7 @@ class Service:
         if continuous:
             job["repair_limit"] = 2
             job["request_limit"] = 30
+            job["guided_reads"] = True
         job["status"] = "interrupted"
         self.save(job)
         return job
