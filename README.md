@@ -37,6 +37,22 @@ mini-harness run "用 mcp__failed_tests 解析：FAILED tests/test_math.py::test
 
 只使用可信配置。stdio 服务从配置文件所在目录启动，拥有本机进程权限。单个服务通过 tools 列出允许的工具，注册时加 mcp__ 前缀，支持文本及结构化结果。可设 timeout_s（默认 30 秒）。带数据库运行时，外部调用超时或断连后暂停等待人工判断，不自动重放。恢复时传入相同配置。工具描述与参数校验不能保证服务实现未发生变化。
 
+## 一句话修复 Python 方法兼容性
+
+安装 web 依赖、pytest 和目标项目测试所需依赖。配置上述模型接口，在可信项目的副本上启动。状态目录必须在项目之外，使用单个服务进程。
+
+```sh
+python -m pip install -e '.[web]' pytest
+mini-migrate /path/to/project --db /path/outside/project.db --model deepseek-flash --autonomous
+```
+
+打开 http://127.0.0.1:8765/ ，输入“帮我解决日志模块在 Python 3.12 下的测试失败，其他模块保持不变”。模型在副本中自主搜索 Python 文件、运行测试和改名。独立复核比较其选择的测试模块前后的用例 ID 及结果。确认后才写回。支持停止、丢弃、查看历史和继续中断任务。无法确认的操作可能需要人工检查。
+
+- 仅支持已有 Python 文件的方法改名。测试只允许部分等价 unittest 别名。不会安装依赖或任意改写业务逻辑。测试选择由模型决定，不能保证覆盖用户的全部目标。
+- 会向模型发送目标、源码片段和日志，每任务最多 10 次请求，命令行没有货币限额。请先清理敏感信息。排除部分隐藏文件、密钥文件和链接会影响运行环境。
+- 副本不提供安全沙箱。pytest 会执行本地代码，仍可访问网络及本机文件。只用可信、无需外部副作用的项目。多文件应用逐个替换，不保证整批原子性。丢弃副本后本地记录和账本仍可能保留代码片段。
+- 状态保存在 `<db>.jobs`。原手动工作台去掉 `--autonomous` 即可使用。[Tornado 实际记录](docs/27-first-autonomous-task.md)
+
 ## 本地批量迁移工作台
 
 [7 个文件的演示与回归测试](examples/migration_demo/README.md) · [架构、取舍与验收](docs/21-migration-workbench.md)

@@ -1,0 +1,196 @@
+"""Single-process task service. One private directory per job, outside the project."""
+import json
+import logging
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from ..migration import _digest, _target
+from ..storage import SQLiteStore
+from .engine import execute
+from .workspace import atomic, changes, check, snapshot, test_file, verified
+
+
+class Service:
+    def __init__(self, root, state, model, name):
+        self.root, self.state = root.resolve(strict=True), state.resolve()
+        if self.state.is_relative_to(self.root) or self.root.is_relative_to(self.state):
+            raise ValueError("任务目录必须与项目目录分开")
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.model, self.name = model, name
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.current = None
+        for file in self.state.glob("*/job.json"):
+            job = json.loads(file.read_text())
+            if job["root"] == str(self.root) and job["status"] in ("running", "applying"):
+                job["status"] = "interrupted" if job["status"] == "running" else "partial"
+                self.save(job)
+
+    def save(self, job):
+        folder = self.state / job["id"]
+        tmp = folder/"job.tmp"
+        tmp.write_text(json.dumps(job, ensure_ascii=False))
+        os.replace(tmp, folder/"job.json")
+
+    def get(self, key):
+        if not isinstance(key, str) or uuid.UUID(hex=key).hex != key:
+            raise ValueError("任务不存在")
+        job = json.loads((self.state/key/"job.json").read_text())
+        if job["root"] != str(self.root):
+            raise ValueError("项目不匹配")
+        return job
+
+    def history(self):
+        files = sorted(self.state.glob("*/job.json"), key=lambda p:p.stat().st_mtime, reverse=True)
+        jobs = [json.loads(p.read_text()) for p in files]
+        return [dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs
+                if j["root"] == str(self.root)][:20]
+
+    def launch(self, goal=None, key=None):
+        with self.lock:
+            if self.current:
+                raise ValueError("已有任务运行中")
+            if key:
+                job = self.get(key)
+                if job["status"] != "interrupted" or job["model"] != self.name:
+                    raise ValueError("当前任务不可恢复")
+                folder = self.state/key
+                job["resume"] = (folder/"ledger.db").exists() and bool(
+                    SQLiteStore(folder/"ledger.db").get_latest_turn(key))
+            else:
+                key = uuid.uuid4().hex
+                (self.state/key).mkdir(mode=0o700)
+                job = dict(id=key, root=str(self.root), goal=goal, model=self.name, events=[],
+                           requests=0, tests={}, files=[], results=[], applied=[])
+            job["status"] = "running"
+            self.save(job)
+            self.stop.clear()
+            self.current = key
+            self.pool.submit(self.run, job)
+            return key
+
+    def run(self, job):
+        folder = self.state/job["id"]
+        base, work = folder/"base", folder/"work"
+
+        def event(source, action, detail=""):
+            job["events"].append(dict(source=source, action=action, detail=str(detail)[:180]))
+            self.save(job)
+
+        def reserve():
+            if self.stop.is_set() or job["requests"] >= 10:
+                raise ValueError("已停止或达到 10 次模型请求上限")
+            job["requests"] += 1
+            self.save(job)
+
+        def tested(path, result):
+            job["tests"][path] = result["code"]
+            event("runner", "测试结果", f'{path} · {result["passed"]}/{result["total"]} 通过')
+
+        try:
+            if not job.get("resume"):
+                event("service", "准备独立副本")
+                for dest in (base, work):
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                snapshot(self.root, base)
+                shutil.copytree(base, work)
+            if not job.get("agent_done"):
+                event("service", "等待模型选择工具")
+                result = execute(folder, job, self.model, event, self.stop.is_set, tested, reserve)
+                job["report"] = result.final_text[:3000]
+                if result.status != "completed":
+                    raise ValueError(f"执行未完成 · {result.status}")
+                job["agent_done"] = True
+                self.save(job)
+            job["files"] = changes(base, work)
+            if any(f["path"] not in job["tests"] and test_file(f["path"]) for f in job["files"]):
+                raise ValueError("修改的测试模块未全部执行，不能应用")
+            if not job["tests"]:
+                raise ValueError("没有可独立复测的测试文件")
+            event("verifier", "在干净副本上独立复核")
+            job["results"] = []
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                candidate = shutil.copytree(base, Path(tmp)/"candidate")
+                for f in job["files"]:
+                    (candidate/f["path"]).write_bytes((work/f["path"]).read_bytes())
+                for path in job["tests"]:
+                    before = check(base, path, self.stop.is_set)
+                    after = check(candidate, path, self.stop.is_set)
+                    job["results"].append(dict(path=path, before=before["passed"], total=before["total"],
+                                              after=after["passed"], after_total=after["total"], ok=verified(before, after),
+                                              log=after["tail"]))
+                    self.save(job)
+            if not all(r["ok"] for r in job["results"]):
+                raise ValueError("复核未通过，测试项或结果不符合要求")
+            if job["files"] and not any(r["before"] < r["total"] for r in job["results"]):
+                raise ValueError("原测试已通过，未证实修改必要性")
+            job["status"] = "ready" if job["files"] else "unchanged"
+        except Exception as exc:
+            logging.exception("维护任务未完成 %s", job["id"])
+            job["error"] = str(exc)[:300] if type(exc) is ValueError else "任务中止，请查看本地服务日志"
+            job["status"] = "blocked"
+        finally:
+            with self.lock:
+                if self.stop.is_set():
+                    job["status"] = "cancelled"
+                self.save(job)
+                self.current = None
+
+    def action(self, key, op):
+        with self.lock:
+            if op == "resume":
+                return self.launch(key=key)
+            if op == "cancel" and self.current == key:
+                self.stop.set()
+                return
+            if self.current:
+                raise ValueError("任务仍在运行")
+            job = self.get(key)
+            folder = self.state/key
+            if op == "discard" and job["status"] in ("ready", "blocked", "interrupted", "unchanged", "cancelled"):
+                job["status"] = "discarded"
+                self.save(job)
+                for name in ("base", "work", "artifacts"):
+                    shutil.rmtree(folder/name, ignore_errors=True)
+                return
+            if op != "apply" or job["status"] not in ("ready", "partial"):
+                raise ValueError("当前状态不支持该操作")
+            for path in job["tests"]:
+                if path not in {item["path"] for item in job["files"]}:
+                    if _target(self.root, path).read_bytes() != (folder/"base"/path).read_bytes():
+                        raise ValueError("回归测试文件已变化，请重新验证")
+            edits = []
+            for item in job["files"]:
+                path = item["path"]
+                dest = _target(self.root, path)
+                current = _digest(dest.read_bytes())
+                raw = _target(folder/"work", path).read_bytes()
+                if _digest(raw) != item["after_sha256"]:
+                    raise ValueError("候选内容已变化，请重新运行")
+                if current == item["after_sha256"]:
+                    if path not in job["applied"]:
+                        job["applied"].append(path)
+                    continue
+                if current != item["before_sha256"] or path in job["applied"]:
+                    raise ValueError(f"{path} 已变化，暂停写入")
+                edits.append((dest, raw, item))
+            job["status"] = "applying"
+            self.save(job)
+            try:
+                for dest, raw, item in edits:
+                    atomic(dest, raw, item["before_sha256"])
+                    job["applied"].append(item["path"])
+                    self.save(job)
+                job["status"] = "applied"
+            except Exception:
+                job["status"] = "partial"
+                raise
+            finally:
+                self.save(job)

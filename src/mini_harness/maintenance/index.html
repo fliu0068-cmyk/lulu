@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mini Harness · Python 兼容性修复</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#232c30;font:15px/1.65 system-ui,sans-serif;background:#fbfbfa}
+header,.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header{background:#20282b;color:white;padding:12px 4vw;font-size:14px}
+header code{color:#b2cfc6}
+button,select,textarea{font:inherit;border:1px solid #cbd2d0;border-radius:5px;padding:7px 14px;background:white;color:inherit;max-width:100%}
+select,button{cursor:pointer}
+button:hover{border-color:#0b7257}
+button:disabled{opacity:.5;cursor:wait}
+header button,header select{background:#20282b;border-color:#5d696d;font-size:13px}
+select{max-width:min(295px,72vw)}
+.right{margin-left:auto}
+main{width:min(860px,92%);margin:48px auto 100px}
+form{max-width:700px;margin:10vh auto}
+h1{font-size:clamp(21px,3vw,28px);line-height:1.4;font-weight:620;margin:12px 0 18px}
+textarea{resize:vertical;width:100%;padding:16px;font-size:17px;min-height:138px}
+small,.muted,summary{color:#5c696e;font-size:14px}
+summary{cursor:pointer}
+.primary{background:#11634e;color:white;border-color:#11634e;font-weight:500}
+.primary:hover{background:#094d3b}
+details,.block{border-top:1px solid #dce1df;padding:14px 0}
+details[open]>summary{margin-bottom:12px}
+pre,code{font:13px/1.7 Menlo,monospace}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+pre div{padding:0 10px}
+.plus{background:#dcf5e4}.minus{background:#ffe5e2}
+h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
+#status{font-size:18px;font-weight:600;color:#11634e}
+#error,.warn{color:#a23e21}
+#goal,main,header{overflow-wrap:anywhere}
+#actions{margin:20px 0}
+#explain{border-left:3px solid #418870;padding-left:14px;margin-bottom:20px}
+#steps div{padding:5px 0}
+#steps code{margin-left:12px;color:#5c696e}
+#steps div:last-child{color:#11634e}
+@media(max-width:620px){main{margin:20px auto}header{gap:9px}form{margin:5vh auto}header select{order:3;max-width:100%;width:100%}}
+</style>
+<header><strong>Mini Harness</strong><code id="root"></code><select class="right" id="history" aria-label="历史任务"></select><button id="new">新任务</button></header>
+<main>
+<p role="alert" id="error"></p>
+<form id="form" hidden>
+<small id="path"></small>
+<h1>要修复哪个 Python 兼容性问题？</h1>
+<textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
+<p>Agent 会在副本里查找问题、调整旧方法调用并运行 pytest。你确认后才会写回项目。</p>
+<p class="muted" id="terms"></p>
+<div class="row"><button class="primary right" id="submit">授权并开始</button></div>
+</form>
+<section id="job" hidden>
+<small>Python 兼容性修复</small>
+<h1 id="title"></h1>
+<div id="status"></div><p id="explain"></p>
+<div id="results"></div><div id="actions" class="row"></div>
+<details id="patch"><summary>查看代码差异</summary><div id="files"></div></details>
+<details id="timeline"><summary id="counter"></summary><div id="steps"></div></details>
+<details id="note"><summary>模型说明 · 以实际变更和复测为准</summary><pre id="report"></pre></details>
+</section>
+</main>
+<script>
+const $=s=>document.getElementById(s)
+const labels={running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',rename_method:'尝试修改副本',pytest:'运行测试'}
+let stream,active
+function el(parent,tag,text,cls=''){
+ const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n
+}
+async function api(url,body){
+ const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+ const data=await r.json()
+ if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请检查任务内容')
+ return data
+}
+function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
+async function menu(){
+ const cfg=await api('/jobs')
+ $('root').textContent=cfg.root.split('/').pop()
+ $('path').textContent=cfg.root
+ $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，最多 10 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
+ $('history').replaceChildren()
+ el($('history'),'option','历史任务').value=''
+ for(const j of cfg.jobs) el($('history'),'option',labels[j.status]+' · '+j.goal).value=j.id
+ $('history').hidden=!cfg.jobs.length
+ return cfg.jobs[0]?.id
+}
+function home(){
+ stream?.close();active=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
+ $('error').textContent='';$('goal').value='';$('goal').focus()
+}
+function display(j){
+ $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
+ $('title').textContent=j.goal
+ $('status').textContent=labels[j.status]
+ const running=j.status==='running', last=j.events.at(-1)
+ $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
+ j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
+ for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
+ for(const f of j.files){
+   const block=el($('results'),'div','','block')
+   el(block,'code',f.path+' · '+f.changes+' 行')
+   const names=f.diff.split('\n').filter(s=>s.startsWith('-')&&!s.startsWith('---'))
+   const added=f.diff.split('\n').filter(s=>s.startsWith('+')&&!s.startsWith('+++'))
+   const methods=new Set()
+   for(const [i,old] of names.entries()){
+     const a=old.match(/\.([A-Za-z]\w*)\(/g)||[],b=added[i]?.match(/\.([A-Za-z]\w*)\(/g)||[]
+     if(a.length===b.length)for(let k=0;k<a.length;k++)if(a[k]!==b[k])methods.add(a[k].slice(1,-1)+' → '+b[k].slice(1,-1))
+   }
+   if(methods.size)el(block,'div',[...methods].join(' · '))
+ }
+ for(const r of j.results){
+   const block=el($('results'),'div','','block')
+   el(block,'code',r.path)
+   el(block,'div',r.before+' / '+r.total+' 通过 → '+r.after+' / '+(r.after_total??r.total)+' 通过 · '+(r.ok?'用例一致':'复核失败'))
+   const d=el(block,'details','');el(d,'summary','复测日志');el(d,'pre',r.log)
+ }
+ $('patch').hidden=!j.files.length
+ for(const f of j.files){
+   el($('files'),'h3',f.path)
+   const pre=el($('files'),'pre','')
+   for(const line of f.diff.split('\n').slice(2))el(pre,'div',line,line.startsWith('+')?'plus':line.startsWith('-')?'minus':'')
+ }
+ $('timeline').open=running
+ $('counter').textContent='执行记录 · '+j.requests+' 次模型请求'
+ for(const e of j.events)el(el($('steps'),'div',tools[e.action]||e.action),'code',e.detail)
+ $('note').hidden=!j.report;$('report').textContent=j.report||''
+ function action(op,text,cls=''){
+  const btn=el($('actions'),'button',text,cls)
+  btn.onclick=async()=>{
+   btn.disabled=true
+   try{await api('/jobs/'+j.id+'/'+op,{});await openJob(j.id)}
+   catch(e){await openJob(j.id);fail(e)}
+  }
+ }
+ if(running)action('cancel','停止任务')
+ if(['ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(j.status==='interrupted')action('resume','继续原任务','primary right')
+ if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
+}
+async function openJob(id){
+ stream?.close();active=id;$('error').textContent=''
+ const job=await api('/jobs/'+id)
+ if(active!==id)return
+ display(job)
+ if(job.status==='running'){
+   const s=stream=new EventSource('/jobs/'+id+'/events')
+   s.onmessage=e=>{
+     if(s!==stream||active!==id)return
+     const j=JSON.parse(e.data);display(j)
+     if(j.status!=='running'){s.close();menu().catch(fail)}
+   }
+ }else await menu()
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault();$('submit').disabled=true
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true});await menu();await openJob(j.id)}
+ catch(e){fail(e)}finally{$('submit').disabled=false}
+}
+$('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}
+$('new').onclick=home
+menu().then(id=>id?openJob(id):home()).catch(fail)
+</script>
+</html>

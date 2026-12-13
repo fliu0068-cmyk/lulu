@@ -1,0 +1,147 @@
+"""Private copies for trusted Python projects. This is not a process sandbox."""
+import ast
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from ..migration import _digest, _item, _target, _IGNORED
+from ..semantic import apply_rename, sites
+from ..tools.builtins import _stop_process_group
+
+
+def snapshot(root, dest):
+    total = 0
+    dest.mkdir(mode=0o700)
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _IGNORED and not d.startswith(".")
+                   and not (Path(base) / d).is_symlink()]
+        for name in names:
+            p = Path(base) / name
+            if (name.startswith(".") or p.is_symlink() or not p.is_file()
+                    or p.suffix.lower() in {".pem", ".key", ".p12", ".pyc", ".db", ".sqlite", ".env"}
+                    or name.lower() in {"credentials.json", "secrets.json", "id_rsa"}):
+                continue
+            total += p.stat().st_size
+            if total > 100_000_000:
+                raise ValueError("项目超过 100 MB，请选择较小的副本")
+            out = dest / p.relative_to(root)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, out)
+
+
+def test_file(path):
+    p = Path(path)
+    return (p.name.startswith("test_") or p.name.endswith("_test.py")
+            or any(part in ("test", "tests") for part in p.parts))
+
+
+# Only equivalent unittest aliases are editable in tests. Parameters, counts and
+# surrounding text must remain identical, including comments and skip markers.
+ALIASES = {"assertEquals": "assertEqual", "assertRegexpMatches": "assertRegex",
+           "assertRaisesRegexp": "assertRaisesRegex", "assertNotEquals": "assertNotEqual",
+           "assertNotRegexpMatches": "assertNotRegex"}
+
+
+def replacement(root, path, old, new, lines):
+    if Path(path).as_posix() != path or ".." in Path(path).parts:
+        raise ValueError("请使用规范的项目相对路径")
+    if Path(path).name in {"setup.py", "conftest.py", "__init__.py"}:
+        raise ValueError("不能修改初始化或测试配置")
+    if test_file(path) and ALIASES.get(old) != new:
+        raise ValueError("测试文件只允许等价的 unittest 断言升级")
+    if not isinstance(lines, list) or not lines or any(type(n) is not int or n <= 0 for n in lines):
+        raise ValueError("请提供明确的行号")
+    target = _target(root, path)
+    raw = target.read_bytes()
+    chosen = [loc for loc in sites(raw, old) if loc[0] in lines]
+    if len(chosen) != len(set(lines)) or {n for n, _ in chosen} != set(lines):
+        raise ValueError("每个指定行必须恰好有一个匹配的方法调用")
+    if test_file(path):
+        allowed = {(a.end_lineno, a.end_col_offset-len(old)) for a in ast.walk(ast.parse(raw))
+                   if isinstance(a, ast.Attribute) and a.attr == old
+                   and isinstance(a.value, ast.Name) and a.value.id == "self"}
+        if not set(chosen) <= allowed:
+            raise ValueError("仅允许修改 self 的旧断言")
+    return raw, apply_rename(raw, old, new, chosen)
+
+
+def atomic(path, raw, expected):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        f.write(raw)
+    try:
+        shutil.copymode(path, tmp)
+        if path.is_symlink() or _digest(path.read_bytes()) != expected:
+            raise ValueError("写入前文件发生变化，已停止")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def changes(base, work):
+    result = []
+    for p in sorted(work.rglob("*.py")):
+        path = p.relative_to(work).as_posix()
+        raw, after = (base / path).read_bytes(), p.read_bytes()
+        if raw != after:
+            count = sum(x != y for x, y in zip(raw.splitlines(), after.splitlines()))
+            result.append(_item(path, raw, after, count))
+    return result
+
+
+# Record actual pytest items and outcomes independently of the model's answer.
+_RUN = """
+import json,pytest,sys
+class Results:
+    def __init__(self):
+        self.rows={}
+    def pytest_collection_finish(self, session):
+        self.rows={i.nodeid: 'missing' for i in session.items}
+    def pytest_runtest_logreport(self, report):
+        if report.when=='call' or not report.passed:
+            self.rows[report.nodeid]='xfail' if hasattr(report,'wasxfail') else report.outcome
+r=Results()
+rc=pytest.main(['-q','--tb=short','--color=no','-p','no:cacheprovider','--',sys.argv[1]],plugins=[r])
+with open(sys.argv[2],'w') as f:json.dump(r.rows,f)
+sys.exit(rc)
+"""
+
+
+def check(source, path, stopped):
+    if not test_file(path):
+        raise ValueError("请选择具体的测试模块")
+    _target(source, path)
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryFile() as log:
+        wd = shutil.copytree(source, Path(d)/"repo")
+        report = Path(d)/"out.json"
+        env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
+        env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
+        cmd = [sys.executable, "-B", "-c", _RUN, "./"+path, str(report)]
+        with subprocess.Popen(cmd, cwd=wd, stdout=log, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, env=env, start_new_session=True) as proc:
+            for _ in range(240):
+                if stopped() or log.tell() > 5_000_000:
+                    break
+                try:
+                    proc.wait(timeout=.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.poll() is None:
+                _stop_process_group(proc)
+                raise ValueError("测试超时、取消或输出超过限制")
+            log.seek(max(0, log.tell()-6000))
+            text = log.read(6000).decode(errors="replace").replace(str(wd), ".")
+            rows = json.loads(report.read_text()) if report.exists() else {}
+            return dict(path=path, code=proc.returncode, rows=rows, tail=text,
+                        passed=list(rows.values()).count("passed"), total=len(rows))
+
+
+def verified(before, after):
+    return (bool(before["rows"]) and before["code"] in (0, 1)
+            and after["code"] == 0 and before["rows"].keys() == after["rows"].keys()
+            and all(v == "passed" for v in after["rows"].values()))

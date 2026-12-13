@@ -415,7 +415,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--model", help="Enable one opt-in model request per confirmed proposal")
+    parser.add_argument("--model", help="Model for suggestions or autonomous maintenance")
+    parser.add_argument("--autonomous", action="store_true", help="Goal-driven mode for trusted projects; state stored next to --db")
     parser.add_argument("--verify", metavar="TEST_PATH", help="Auto-run pytest after writing (trusted projects only)")
     parser.add_argument("--include", action="append", help="Limit migration to a relative Python path (repeatable)")
     parser.add_argument("--port", type=int, default=8765)
@@ -427,6 +428,14 @@ def main():
         load_dotenv()
         planner = AnthropicLLMClient(model=args.model, max_tokens=2048)
         planner._client = planner._client.with_options(max_retries=0, timeout=75)
+    if args.autonomous:
+        if not planner or args.verify or args.include:
+            parser.error("--autonomous requires --model and discovers its own test scope; omit --verify and --include")
+        from .maintenance.service import Service
+        from .maintenance.web import create_app as maintenance_app
+        service = Service(args.workspace, Path(str(args.db) + ".jobs"), planner, args.model)
+        uvicorn.run(maintenance_app(service), host="127.0.0.1", port=args.port)
+        return
     uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model,
                            verify=args.verify, paths=args.include), host="127.0.0.1", port=args.port)
 

@@ -1,0 +1,83 @@
+"""Local web entry point for the goal-driven engine."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+
+class Submit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    goal: str = Field(min_length=3, max_length=1500)
+    authorize: StrictBool
+
+
+def create_app(service):
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        service.pool.shutdown(wait=True)
+
+    app = FastAPI(lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.middleware("http")
+    async def local(request: Request, call_next):
+        if request.headers.get("origin") not in (None, "http://" + request.headers["host"]):
+            return JSONResponse({"detail": "仅限本地同源请求"}, 403)
+        if request.method == "POST" and request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return JSONResponse({"detail": "需要 JSON"}, 415)
+        return await call_next(request)
+
+    @app.exception_handler(ValueError)
+    async def conflict(request, exc):
+        return JSONResponse({"detail": str(exc)}, 409)
+
+    @app.exception_handler(OSError)
+    async def unavailable(request, exc):
+        return JSONResponse({"detail": "任务或文件不可用，请核对项目状态"}, 409)
+
+    @app.get("/", response_class=HTMLResponse)
+    def page():
+        return Path(__file__).with_name("index.html").read_text(encoding="utf8")
+
+    @app.get("/jobs")
+    def jobs():
+        return dict(root=str(service.root), model=service.name, jobs=service.history())
+
+    @app.post("/jobs", status_code=202)
+    def submit(body: Submit):
+        if not body.authorize:
+            raise HTTPException(403, "需确认外发片段与运行测试")
+        return dict(id=service.launch(body.goal))
+
+    @app.get("/jobs/{key}")
+    def detail(key: str):
+        return service.get(key)
+
+    @app.post("/jobs/{key}/{action}")
+    def act(key: str, action: str):
+        service.action(key, action)
+        return service.get(key)
+
+    @app.get("/jobs/{key}/events")
+    def events(key: str):
+        service.get(key)
+
+        async def stream():
+            last = None
+            while True:
+                job = await asyncio.to_thread(service.get, key)
+                data = json.dumps(job, ensure_ascii=False)
+                if data != last:
+                    yield f"data: {data}\n\n"
+                    last = data
+                if job["status"] != "running":
+                    return
+                await asyncio.sleep(.4)
+        return StreamingResponse(stream(), media_type="text/event-stream")
+    return app

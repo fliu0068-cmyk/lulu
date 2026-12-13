@@ -32,7 +32,7 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
-mini_harness = ["dashboard.html"]
+mini_harness = ["dashboard.html", "maintenance/index.html"]
 
 [project.scripts]
 mini-migrate = "mini_harness.workbench:main"
