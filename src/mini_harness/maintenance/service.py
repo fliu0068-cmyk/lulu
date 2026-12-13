@@ -15,6 +15,7 @@ from ..storage import SQLiteStore
 from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
 from .engine import execute
 from .patches import approval, manifest
+from .restricted import available
 from .workspace import (
     atomic,
     changes,
@@ -84,11 +85,12 @@ class Service:
             dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
         ][:20]
 
-    def stage(self, key, goal, patch=False):
+    def stage(self, key, goal, patch=False, continuous=False, restricted=False):
         (self.state / key).mkdir(mode=0o700)
         job = dict(
             id=key,
-            protocol=2 if patch else 1,
+            protocol=3 if continuous else 2 if patch else 1,
+            restricted=restricted,
             engine=self.engine,
             adapter=self.adapter,
             root=str(self.root),
@@ -110,7 +112,7 @@ class Service:
         root = self.state / job["id"]
         return root / "revision" if job.get("round") else root
 
-    def launch(self, goal=None, key=None, *, patch=False, consent=None):
+    def launch(self, goal=None, key=None, *, patch=False, consent=None, continuous=False, restricted=False):
         with self.lock:
             if self.current:
                 raise ValueError("已有任务运行中")
@@ -125,8 +127,10 @@ class Service:
                     SQLiteStore(folder / "ledger.db").get_session(key)
                 )
             else:
+                if restricted and (not continuous or not available()):
+                    raise ValueError("受限测试环境不可用，未启动任务")
                 key = uuid.uuid4().hex
-                job = self.stage(key, goal, patch)
+                job = self.stage(key, goal, patch, continuous, restricted)
             job["status"] = "queued" if self.batch else "running"
             self.save(job)
             self.stop.clear()
@@ -135,12 +139,41 @@ class Service:
             return key
 
     def run(self, job, consent=None):
-        patch = job.get("protocol") == 2
+        try:
+            if self._attempt(job, consent):
+                self._attempt(job, None)
+        finally:
+            with self.lock:
+                self.current = None
+
+    def _attempt(self, job, consent):
+        continuous = job.get("protocol") == 3
+        patch = job.get("protocol") in (2, 3)
+        restricted = job.get("restricted", False)
+        retry = False
         folder = self.attempt(job)
         base, work = folder / "base", folder / "work"
 
         def event(source, action, detail=""):
             job["events"].append(dict(source=source, action=action, detail=str(detail)[:180]))
+            if continuous:
+                if source == "verifier":
+                    job["phase"] = "复核改动"
+                elif action == "副本已更新":
+                    job.setdefault("modified", []).append(detail)
+                    job["phase"] = "整理修改"
+                elif action in ("edit_file", "upgrade_collections", "rename_method"):
+                    job["phase"] = "修改副本"
+                elif action == "pytest":
+                    job["phase"] = "检查测试范围" if job.get("modified") else "复现问题"
+                elif not job.get("modified"):
+                    job["phase"] = (
+                        "根据失败结果补修"
+                        if job.get("round")
+                        else "分析测试失败"
+                        if job.get("findings")
+                        else "定位问题"
+                    )
             self.save(job)
 
         def reserve():
@@ -151,6 +184,24 @@ class Service:
 
         def tested(path, result):
             job["tests"][path] = result["code"]
+            if continuous:
+                cases = [k[:150] for k, v in result["rows"].items() if v == "failed"]
+                reason = next(
+                    (
+                        line[1:].strip()[:200]
+                        for line in result["tail"].splitlines()
+                        if line.startswith("E ") and line[1:].strip()
+                    ),
+                    "",
+                )
+                job.setdefault("findings", {})[path] = dict(
+                    reason=reason,
+                    passed=result["passed"],
+                    total=result["total"],
+                    failed=len(cases),
+                    examples=cases[:3],
+                    code=result["code"],
+                )
             event(
                 "runner",
                 "测试结果",
@@ -163,6 +214,8 @@ class Service:
             folder.mkdir(mode=0o700, exist_ok=True)
             if self.stop.is_set():
                 return
+            if restricted and not available():
+                raise ValueError("受限环境不可用，已停止，未降级到直接执行")
             profile = job.get("pydantic", "")
             if profile and migration_profile(job["goal"]) != profile:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
@@ -247,10 +300,18 @@ class Service:
                         raise ValueError("候选目录与执行账本不一致")
                     if job["files"]:
                         edits = [
-                            c for c in calls if c["tool_name"] == "edit_file" and c["status"] == "succeeded"
+                            c
+                            for c in calls
+                            if c["side_effect"] == "keyed-idempotent" and c["status"] == "succeeded"
                         ]
-                        if len(edits) != 1 or any(c["status"] not in TERMINAL_TOOL_STATUSES for c in calls):
+                        if not 1 <= len(edits) <= (6 if continuous else 1) or any(
+                            c["status"] not in TERMINAL_TOOL_STATUSES for c in calls
+                        ):
                             raise ValueError("修改记录不完整")
+                        if consent is None and restricted and not job.get("approved"):
+                            job["nonce"] = uuid.uuid4().hex
+                            consent = approval(job, expected)
+                            event("verifier", "在受限进程中自动复核", f"{len(job['files'])} 个文件")
                         if consent is None:
                             job["nonce"] = uuid.uuid4().hex
                             job["approval"] = approval(job, expected)
@@ -262,13 +323,35 @@ class Service:
                         job["approved"] = consent
                         event("service", "已确认本次复测", consent[:12])
                 for path in job["tests"]:
-                    before = check(base, path, self.stop.is_set, profile, expected_tree=job.get("baseline"))
-                    after = check(candidate, path, self.stop.is_set, profile, expected_tree=expected)
+                    before = check(
+                        base,
+                        path,
+                        self.stop.is_set,
+                        profile,
+                        expected_tree=job.get("baseline"),
+                        restricted=restricted,
+                    )
+                    after = check(
+                        candidate,
+                        path,
+                        self.stop.is_set,
+                        profile,
+                        expected_tree=expected,
+                        restricted=restricted,
+                    )
                     alias = collection_alias(before, job["files"], calls, base)
                     reference = before
                     if alias:
                         event("verifier", "核对原测试范围", f"临时恢复 collections.{alias}")
-                        reference = check(base, path, self.stop.is_set, profile, compat=alias)
+                        reference = check(
+                            base,
+                            path,
+                            self.stop.is_set,
+                            profile,
+                            compat=alias,
+                            restricted=restricted,
+                            expected_tree=job.get("baseline"),
+                        )
                     issue = verification_issue(reference, after)
                     if alias and (reference["code"] or reference["passed"] != reference["total"]):
                         issue = "临时兼容环境下原测试未全部通过，无法确认迁移结果"
@@ -315,6 +398,10 @@ class Service:
                     and all(r["ok"] or r["repairable"] for r in job["results"])
                 ):
                     job["can_repair"] = True
+                    if restricted:
+                        self.begin_repair(job, folder)
+                        retry = True
+                        return True
                 raise ValueError(next(r["issue"] for r in job["results"] if not r["ok"]))
             if job["files"] and not any(r["compat"] or r["before"] < r["total"] for r in job["results"]):
                 raise ValueError("原测试已通过，未证实修改必要性")
@@ -327,8 +414,32 @@ class Service:
             with self.lock:
                 if self.stop.is_set():
                     job["status"] = "cancelled"
-                self.save(job)
-                self.current = None
+                if retry and not self.stop.is_set():
+                    job.update(status="running", resume=False)
+                    self.save(job)
+
+                else:
+                    self.save(job)
+
+    def begin_repair(self, job, folder):
+        digest = manifest(folder / "work")
+        if approval(job, digest) != job["approved"]:
+            raise ValueError("已验收的候选发生变化")
+        job["previous"] = dict(digest=digest, files=job["files"], results=job["results"])
+        for field in ("approved", "can_repair", "error", "candidate_stop", "agent_done", "nonce"):
+            job.pop(field, None)
+        job.update(
+            status="interrupted",
+            round=1,
+            files=[],
+            results=[],
+            report="",
+            modified=[],
+            phase="根据失败结果补修",
+        )
+        job["events"].append(
+            dict(source="service", action="根据失败证据补修", detail="保留首版，共用请求预算")
+        )
 
     def action(self, key, op):
         with self.lock:
@@ -346,13 +457,7 @@ class Service:
                     raise ValueError("补修或模型请求额度已耗尽")
                 if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
                     raise ValueError("执行配置变化")
-                digest = manifest(folder / "work")
-                if approval(job, digest) != job["approved"]:
-                    raise ValueError("已验收的候选发生变化")
-                job["previous"] = dict(digest=digest, files=job["files"], results=job["results"])
-                for field in ("approved", "can_repair", "error", "candidate_stop", "agent_done", "nonce"):
-                    job.pop(field, None)
-                job.update(status="interrupted", round=1, files=[], results=[], report="")
+                self.begin_repair(job, folder)
                 self.save(job)
                 return self.launch(key=key)
             if op.startswith("test-") and job["status"] == "review":
@@ -414,13 +519,18 @@ class Service:
                 raise ValueError("当前状态不支持该操作")
             if job.get("pydantic") and migration_profile(job["goal"]) != job["pydantic"]:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
-            if job.get("protocol") == 2:
+            if job.get("protocol") in (2, 3):
                 if job.get("approved") != approval(job, manifest(folder / "work")):
                     raise ValueError("候选变化，请重新确认")
                 with tempfile.TemporaryDirectory(dir=folder) as tmp:
                     current_root = Path(tmp) / "source"
                     snapshot(self.root, current_root)
-                    if manifest(current_root) not in (job["baseline"], manifest(folder / "work")):
+                    # A crash can leave any prefix already applied. Normalize only exact after-images.
+                    for item in job["files"]:
+                        dest = _target(current_root, item["path"])
+                        if _digest(dest.read_bytes()) == item["after_sha256"]:
+                            dest.write_bytes(_target(folder / "base", item["path"]).read_bytes())
+                    if manifest(current_root) != job["baseline"]:
                         raise ValueError("原项目在验证后发生变化")
             if test_config(self.root) != test_config(folder / "base"):
                 raise ValueError("测试配置已变化，请重新验证")

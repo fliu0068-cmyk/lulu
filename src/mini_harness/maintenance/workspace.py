@@ -197,7 +197,7 @@ sys.exit(rc)
 """
 
 
-def check(source, path, stopped, profile="", *, compat="", expected_tree=None):
+def check(source, path, stopped, profile="", *, compat="", expected_tree=None, restricted=False):
     if not test_file(path):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
@@ -207,6 +207,11 @@ def check(source, path, stopped, profile="", *, compat="", expected_tree=None):
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
         cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile, compat]
+        if restricted:
+            from .restricted import command
+
+            env["TMPDIR"] = d
+            cmd = command(Path(d), _RUN, "./" + path, str(report), profile, compat)
         if expected_tree and manifest(wd) != expected_tree:
             raise ValueError("最终运行副本与授权版本不一致")
         with subprocess.Popen(
@@ -231,7 +236,14 @@ def check(source, path, stopped, profile="", *, compat="", expected_tree=None):
                 raise ValueError("测试超时、取消或输出超过限制")
             log.seek(max(0, log.tell() - 48000))
             text = log.read(48000).decode(errors="replace").replace(str(wd), ".")
+            if report.is_symlink() or (
+                report.exists()
+                and (not report.is_file() or report.stat().st_nlink != 1 or report.stat().st_size > 8_388_608)
+            ):
+                raise ValueError("测试报告文件异常")
             data = json.loads(report.read_text()) if report.exists() else {}
+            if restricted and not data:
+                raise ValueError("受限测试未生成有效报告，已停止。请核对运行环境。")
             rows = data.get("rows", {})
             return dict(
                 path=path,

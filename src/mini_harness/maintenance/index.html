@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mini Harness · Python 兼容性修复</title>
+<title>Mini Harness · Python 代码维护</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;color:#232c30;font:15px/1.65 system-ui,sans-serif;background:#fbfbfa}
@@ -45,18 +45,17 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <p role="alert" id="error"></p>
 <form id="form" hidden>
 <small id="path"></small>
-<h1>要修复哪个 Python 兼容性问题？</h1>
+<h1>这个项目需要解决什么问题？</h1>
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
 <div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
-<p>在副本里修改代码并运行 pytest。你确认后才写回项目。</p>
-<label id="patchMode" hidden><input type="checkbox" id="localPatch"> 局部修复模式 · 由模型生成一处源码补丁，复测前先审查</label>
+<p id="policy"></p>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 </form>
 <section id="job" hidden>
-<small>Python 兼容性修复</small>
+<small>Python 代码维护</small>
 <h1 id="title"></h1>
-<div id="status"></div><p id="explain"></p>
+<div id="status" role="status"></div><p id="explain"></p>
 <div id="results"></div><div id="actions" class="row"></div>
 <details id="patch"><summary>查看代码差异</summary><div id="files"></div></details>
 <details id="timeline"><summary id="counter"></summary><div id="steps"></div></details>
@@ -67,7 +66,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 const $=s=>document.getElementById(s)
 const labels={review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
-let stream,active,selected=null,latestBatch,shownChild
+let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
  const passed=(n,total)=>total?n+'/'+total+' 通过':'未收集到用例'
  const after=passed(r.after,r.after_total??r.total)
@@ -91,10 +90,12 @@ function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
 async function menu(){
  const cfg=await api('/jobs')
  $('root').textContent=cfg.root.split('/').pop()
- $('patchMode').hidden=cfg.roots.length!==1
+ continuous=cfg.roots.length===1
+ restricted=continuous && !!cfg.restricted
+ $('policy').textContent=restricted?'在受限进程中运行原版和修改后的测试。失败时可自动补修一次，写回前由你确认。':continuous?'先在原项目副本复现问题，再集中展示修改。运行候选代码和写回都需要你确认。':'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
- $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':'授权并开始'
- $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
+ $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
+ $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
  $('history').replaceChildren()
  el($('history'),'option','历史任务').value=''
  for(const j of cfg.jobs) el($('history'),'option',labels[j.status]+' · '+j.goal).value=j.id
@@ -103,7 +104,7 @@ async function menu(){
 }
 function home(){
  stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
- $('error').textContent='';$('localPatch').checked=false;$('goal').value='';$('goal').focus()
+ $('error').textContent='';$('goal').value='';$('goal').focus()
 }
 function display(j){
  if(j.children){
@@ -154,10 +155,35 @@ function display(j){
  $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
  j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
  for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
+ if(j.protocol===3){
+   const findings=Object.entries(j.findings||{})
+   if(running){
+     $('status').textContent=j.phase||'准备副本'
+     $('explain').textContent=(j.round?'补修中 · ':'')+(j.modified?.length?'已暂存 '+new Set(j.modified).size+' 个文件。':'')+'可以关闭此页面，本地服务运行时任务会继续。'
+   }
+   if(j.status==='ready'){
+     const n=j.results.reduce((v,r)=>v+r.after,0)
+     $('explain').textContent=(j.round?'补修后，':'')+'所选 '+n+' 项测试已通过。请核对 '+j.files.length+' 个文件的差异，原项目尚未修改。'
+     $('patch').after($('actions'))
+   }
+   if(j.status==='interrupted')$('explain').textContent='服务已中断。继续后会先检查之前的修改和工具状态。'
+   if(j.status==='blocked' && j.round)$('explain').textContent+='。已用完一次补修，原项目未写入。'
+   if(j.status==='applied')$('explain').textContent='已写回 '+j.applied.length+' 个文件。可展开下方差异和复测日志核对。'
+   if(findings.length){
+     const section=el($('results'),'div','','block')
+     el(section,'strong','原项目检查')
+     for(const [path,r] of findings){
+       el(section,'div',path+' · '+(r.failed?r.failed+' 项失败':r.code?'测试未正常完成':r.passed+' 项通过'))
+       if(r.reason)el(section,'code',r.reason)
+       for(const item of r.examples)el(section,'small',item).style.display='block'
+     }
+   }
+   if(running && j.modified?.length)el($('results'),'div','已修改副本 · '+[...new Set(j.modified)].join('、'),'block')
+ }
  if(j.previous){
    const d=el($('results'),'details','')
    el(d,'summary','查看首次补丁与失败记录')
-   el(d,'pre',j.previous.files[0].diff)
+   for(const file of j.previous.files)el(d,'pre',file.diff)
    for(const r of j.previous.results)if(!r.ok)el(d,'pre',r.path+'\n'+r.log)
  }
  if(j.verify_only)el($('results'),'p','模型达到轮次上限。仅复核已有修改和已选测试，请核对是否覆盖完整目标。','warn')
@@ -191,7 +217,7 @@ function display(j){
    const pre=el($('files'),'pre','')
    for(const line of f.diff.split('\n').slice(2))el(pre,'div',line,line.startsWith('+')?'plus':line.startsWith('-')?'minus':'')
  }
- $('timeline').open=running
+ if(j.protocol!==3)$('timeline').open=running
  $('counter').textContent='执行记录 · '+j.requests+' 次模型请求'
  for(const e of j.events)el(el($('steps'),'div',tools[e.action]||e.action),'code',e.detail)
  $('note').hidden=!j.report;$('report').textContent=j.report||''
@@ -206,9 +232,9 @@ function display(j){
  if(j.status==='review'){
    $('patch').open=true
    $('patch').after($('actions'))
-   $('explain').textContent='请检查下方差异。复测会在本机执行模型生成的代码，可访问本机文件和网络。确认只适用于当前版本，写回另行确认。'
+   $('explain').textContent=j.restricted?'上次复核中断，重新运行前请确认。仍将使用受限进程。':'请检查下方差异。复测会在本机执行模型生成的代码，可访问本机文件和网络。确认只适用于当前版本，写回另行确认。'
    el($('results'),'p','将运行 '+Object.keys(j.tests).join('、')+' · 版本 '+j.approval.slice(0,12))
-   action('test-'+j.approval,'确认在本机运行测试','primary')
+   action('test-'+j.approval,j.restricted?'确认重新运行受限测试':'确认在本机运行测试','primary')
  }
  if(j.can_verify && j.status==='blocked'){
    $('explain').textContent='模型已达轮次上限。可以在本机重新执行已选测试，检查现有修改，不再请求模型。'
@@ -219,7 +245,7 @@ function display(j){
    action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){
-   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('localPatch').checked=j.protocol===2;$('goal').value=j.goal}
+   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
  }
  if(running)action('cancel','停止任务')
  if(j.status==='waiting_human'){
@@ -250,7 +276,7 @@ async function openJob(id){
 }
 $('form').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,patch:!$('patchMode').hidden&&$('localPatch').checked});await menu();await openJob(j.id)}
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,restricted});await menu();await openJob(j.id)}
  catch(e){fail(e)}finally{$('submit').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}

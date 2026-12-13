@@ -1,4 +1,5 @@
 """Local web entry point for the goal-driven engine."""
+
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -8,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from .restricted import available
 
 
 class Submit(BaseModel):
@@ -15,6 +17,8 @@ class Submit(BaseModel):
     goal: str = Field(min_length=3, max_length=1500)
     authorize: StrictBool
     patch: StrictBool = False
+    continuous: StrictBool = False
+    restricted: StrictBool = False
 
 
 def create_app(service):
@@ -30,7 +34,10 @@ def create_app(service):
     async def local(request: Request, call_next):
         if request.headers.get("origin") not in (None, "http://" + request.headers["host"]):
             return JSONResponse({"detail": "仅限本地同源请求"}, 403)
-        if request.method == "POST" and request.headers.get("content-type", "").split(";")[0] != "application/json":
+        if (
+            request.method == "POST"
+            and request.headers.get("content-type", "").split(";")[0] != "application/json"
+        ):
             return JSONResponse({"detail": "需要 JSON"}, 415)
         return await call_next(request)
 
@@ -48,12 +55,24 @@ def create_app(service):
 
     @app.get("/jobs")
     def jobs():
-        return dict(root=str(service.root), model=service.name, roots=getattr(service, "roots", [str(service.root)]), jobs=service.history())
+        return dict(
+            root=str(service.root),
+            model=service.name,
+            restricted=not hasattr(service, "roots") and available(),
+            roots=getattr(service, "roots", [str(service.root)]),
+            jobs=service.history(),
+        )
 
     @app.post("/jobs", status_code=202)
     def submit(body: Submit):
         if not body.authorize:
             raise HTTPException(403, "需确认外发片段与运行测试")
+        if body.continuous:
+            if body.patch or hasattr(service, "roots"):
+                raise HTTPException(409, "连续维护仅支持单仓任务")
+            return dict(id=service.launch(body.goal, continuous=True, restricted=body.restricted))
+        if body.restricted:
+            raise HTTPException(409, "受限执行仅支持连续维护")
         if body.patch:
             if hasattr(service, "roots"):
                 raise HTTPException(409, "局部补丁仅支持单仓任务")
@@ -83,6 +102,8 @@ def create_app(service):
                     last = data
                 if job["status"] != "running":
                     return
-                await asyncio.sleep(.4)
+                await asyncio.sleep(0.4)
+
         return StreamingResponse(stream(), media_type="text/event-stream")
+
     return app

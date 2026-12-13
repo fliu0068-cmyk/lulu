@@ -26,6 +26,7 @@ def approval(job, digest):
             [
                 job["id"],
                 job["protocol"],
+                *([job["restricted"]] if job["protocol"] == 3 else []),
                 job.get("round", 0),
                 job["nonce"],
                 job["baseline"],
@@ -99,8 +100,8 @@ def replace_fragment(root, path, read_ref, old_text, new_text):
     return raw, after
 
 
-def authorized_fragment(work, args, calls, scope):
-    if any(c["tool_name"] == "edit_file" and c["status"] == "succeeded" for c in calls):
+def authorized_fragment(work, args, calls, scope, *, multiple=False):
+    if not multiple and any(c["tool_name"] == "edit_file" and c["status"] == "succeeded" for c in calls):
         raise ValueError("每次只允许一处修改")
     before, after = replace_fragment(work, **args)
     for c in calls:
@@ -143,10 +144,17 @@ def evidence(job, work, rows):
         reads=reads,
         historical_errors=errors,
     )
+    if job.get("protocol") == 3:
+        note["candidate"] = manifest(work)[:16]
+        note["edits"] = [
+            json.loads(c["args_json"])["path"][:120]
+            for c in rows
+            if c["side_effect"] == "keyed-idempotent" and c["status"] == "succeeded"
+        ]
     if job.get("previous"):
         prev = job["previous"]
         note["failed_version"] = prev["digest"][:16]
-        note["previous_diff"] = prev["files"][0]["diff"][:1800]
+        note["previous_diff"] = [f["diff"][: max(300, 1800 // len(prev["files"]))] for f in prev["files"]]
         note["failed_tests"] = [
             [r["path"][:160], str(r["failed_cases"])[:480], r["log"][-720:]]
             for r in prev["results"]
