@@ -63,9 +63,9 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const labels={queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
-let stream,active
+let stream,active,selected=null
 function el(parent,tag,text,cls=''){
  const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n
 }
@@ -79,8 +79,8 @@ function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
 async function menu(){
  const cfg=await api('/jobs')
  $('root').textContent=cfg.root.split('/').pop()
- $('path').textContent=cfg.root
- $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，最多 10 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
+ $('path').textContent=cfg.roots.join(' · ')
+ $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
  $('history').replaceChildren()
  el($('history'),'option','历史任务').value=''
  for(const j of cfg.jobs) el($('history'),'option',labels[j.status]+' · '+j.goal).value=j.id
@@ -92,13 +92,39 @@ function home(){
  $('error').textContent='';$('goal').value='';$('goal').focus()
 }
 function display(j){
+ if(j.children){
+   if(selected!==null){
+     display(j.children[selected])
+     const back=el($('actions'),'button','返回所有项目')
+     back.onclick=()=>{selected=null;display(j)}
+     $('title').textContent=j.children[selected].root
+     return
+   }
+   $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
+   $('title').textContent=j.goal
+   $('status').textContent=labels[j.status]+' · '+j.requests+' 次模型请求'
+   $('explain').textContent='逐个查看验证结果，确认后单独写回。'
+   for(const k of ['patch','timeline','note'])$(k).hidden=true
+   $('actions').replaceChildren();$('results').replaceChildren()
+   j.children.forEach((child,i)=>{
+     const row=el($('results'),'div','','block')
+     el(row,'code',child.root)
+     el(row,'div',labels[child.status]+' · '+child.files.length+' 个文件')
+     if(child.error)el(row,'p',child.error,'warn')
+     el(row,'button','查看项目').onclick=()=>{selected=i;display(j)}
+   })
+   if(j.status==='running')el($('actions'),'button','停止全部').onclick=()=>api('/jobs/'+j.id+'/cancel',{}).catch(fail)
+   return
+ }
+ $('timeline').hidden=false
  $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
  $('title').textContent=j.goal
  $('status').textContent=labels[j.status]
- const running=j.status==='running', last=j.events.at(-1)
+ const running=['queued','running'].includes(j.status), last=j.events.at(-1)
  $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
  j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
  for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
+ if(j.pydantic)el($('results'),'p','Pydantic '+j.pydantic+' · 将 V2 弃用警告视为失败，仅迁移代码，不安装依赖。')
  for(const f of j.files){
    const block=el($('results'),'div','','block')
    el(block,'code',f.path+' · '+f.changes+' 行')
@@ -131,16 +157,23 @@ function display(j){
   const btn=el($('actions'),'button',text,cls)
   btn.onclick=async()=>{
    btn.disabled=true
-   try{await api('/jobs/'+j.id+'/'+op,{});await openJob(j.id)}
+   try{await api('/jobs/'+j.id+'/'+(selected===null?'':selected+'-')+op,{});await openJob(j.id)}
    catch(e){await openJob(j.id);fail(e)}
   }
  }
  if(running)action('cancel','停止任务')
- if(['ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(j.status==='waiting_human'){
+   const p=j.pending
+   $('explain').textContent=p.tool+' · '+p.path+' 的执行结果未知。重跑测试可能重复触发副作用。'
+   if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
+   action('failed-'+p.call,'记为失败并继续')
+ }
+ if(['waiting_human','ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
  if(j.status==='interrupted')action('resume','继续原任务','primary right')
  if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
 }
 async function openJob(id){
+ if(active!==id)selected=null
  stream?.close();active=id;$('error').textContent=''
  const job=await api('/jobs/'+id)
  if(active!==id)return

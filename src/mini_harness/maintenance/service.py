@@ -3,35 +3,49 @@
 import json
 import logging
 import os
-from pathlib import Path
 import shutil
 import tempfile
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from ..migration import _digest, _target
 from ..storage import SQLiteStore
 from .engine import execute
-from .workspace import atomic, changes, check, snapshot, test_file, verified, rebuild_candidate
+from .workspace import (
+    atomic,
+    changes,
+    check,
+    migration_profile,
+    rebuild_candidate,
+    snapshot,
+    test_file,
+    verified,
+)
 
 
 class Service:
-    def __init__(self, root, state, model, name, *, engine="native", adapter="native"):
+    def __init__(self, root, state, model, name, *, engine="native", adapter="native", pool=None):
         self.engine, self.adapter = engine, adapter
         self.root, self.state = root.resolve(strict=True), state.resolve()
         if self.state.is_relative_to(self.root) or self.root.is_relative_to(self.state):
             raise ValueError("任务目录必须与项目目录分开")
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.model, self.name = model, name
-        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.batch = pool is not None
+        self.pool = pool or ThreadPoolExecutor(max_workers=1)
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.current = None
         for file in self.state.glob("*/job.json"):
             job = json.loads(file.read_text())
-            if job["root"] == str(self.root) and job["status"] in ("running", "applying"):
-                job["status"] = "interrupted" if job["status"] == "running" else "partial"
+            if job["root"] == str(self.root) and job["status"] in (
+                "running",
+                "queued",
+                "applying",
+            ):
+                job["status"] = "interrupted" if job["status"] != "applying" else "partial"
                 self.save(job)
 
     def save(self, job):
@@ -55,6 +69,27 @@ class Service:
             dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
         ][:20]
 
+    def stage(self, key, goal):
+        (self.state / key).mkdir(mode=0o700)
+        job = dict(
+            id=key,
+            engine=self.engine,
+            adapter=self.adapter,
+            root=str(self.root),
+            goal=goal,
+            pydantic=migration_profile(goal),
+            model=self.name,
+            events=[],
+            requests=0,
+            tests={},
+            files=[],
+            results=[],
+            applied=[],
+        )
+        job["status"] = "interrupted"
+        self.save(job)
+        return job
+
     def launch(self, goal=None, key=None):
         with self.lock:
             if self.current:
@@ -71,22 +106,8 @@ class Service:
                 )
             else:
                 key = uuid.uuid4().hex
-                (self.state / key).mkdir(mode=0o700)
-                job = dict(
-                    id=key,
-                    engine=self.engine,
-                    adapter=self.adapter,
-                    root=str(self.root),
-                    goal=goal,
-                    model=self.name,
-                    events=[],
-                    requests=0,
-                    tests={},
-                    files=[],
-                    results=[],
-                    applied=[],
-                )
-            job["status"] = "running"
+                job = self.stage(key, goal)
+            job["status"] = "queued" if self.batch else "running"
             self.save(job)
             self.stop.clear()
             self.current = key
@@ -109,9 +130,20 @@ class Service:
 
         def tested(path, result):
             job["tests"][path] = result["code"]
-            event("runner", "测试结果", f"{path} · {result['passed']}/{result['total']} 通过")
+            event(
+                "runner",
+                "测试结果",
+                f"{path} · {result['passed']}/{result['total']} 通过",
+            )
 
         try:
+            if self.stop.is_set():
+                return
+            profile = job.get("pydantic", "")
+            if profile and migration_profile(job["goal"]) != profile:
+                raise ValueError("Pydantic 版本已变化，请重新验证")
+            job["status"] = "running"
+            self.save(job)
             if not job.get("resume"):
                 event("service", "准备独立副本")
                 for dest in (base, work):
@@ -123,6 +155,20 @@ class Service:
                 event("service", "等待模型选择工具")
                 result = execute(folder, job, self.model, event, self.stop.is_set, tested, reserve)
                 job["report"] = result.final_text[:3000]
+                if result.status == "waiting_human":
+                    ledger = SQLiteStore(folder / "ledger.db")
+                    row = next(
+                        r
+                        for r in ledger.get_session_tool_calls(job["id"])
+                        if r["status"] in ("unknown", "waiting_human")
+                    )
+                    job["pending"] = dict(
+                        call=row["call_id"],
+                        tool=row["tool_name"],
+                        path=json.loads(row["args_json"]).get("path", ""),
+                    )
+                    job["status"] = "waiting_human"
+                    return
                 if result.status != "completed":
                     raise ValueError(f"执行未完成 · {result.status}")
                 job["agent_done"] = True
@@ -141,8 +187,8 @@ class Service:
                 if changes(base, candidate) != job["files"]:
                     raise ValueError("存在未记录或不匹配的修改，停止验收")
                 for path in job["tests"]:
-                    before = check(base, path, self.stop.is_set)
-                    after = check(candidate, path, self.stop.is_set)
+                    before = check(base, path, self.stop.is_set, profile)
+                    after = check(candidate, path, self.stop.is_set, profile)
                     job["results"].append(
                         dict(
                             path=path,
@@ -182,12 +228,35 @@ class Service:
                 raise ValueError("任务仍在运行")
             job = self.get(key)
             folder = self.state / key
+            if job["status"] == "waiting_human" and op.startswith(("retry-", "failed-")):
+                decision, _, call = op.partition("-")
+                pending = job["pending"]
+                if call != pending["call"] or (decision == "retry" and pending["tool"] != "pytest"):
+                    raise ValueError("请核对待处理调用，仅允许重新运行测试")
+                if (self.name, self.engine, self.adapter) != (
+                    job["model"],
+                    job["engine"],
+                    job["adapter"],
+                ):
+                    raise ValueError("请沿用原模型和执行配置")
+                ledger = SQLiteStore(folder / "ledger.db")
+                row = next(r for r in ledger.get_session_tool_calls(key) if r["call_id"] == call)
+                # A crash between the SQL decision and job.json must not repeat the decision.
+                if row["status"] in ("unknown", "waiting_human"):
+                    ledger.record_human_resolution(key, call, decision, "workbench")
+                elif row["status"] != {"retry": "intent", "failed": "failed"}[decision]:
+                    raise ValueError("已保存不同的裁决，请沿用此前选择")
+                job.pop("pending")
+                job["status"] = "interrupted"
+                self.save(job)
+                return self.launch(key=key)
             if op == "discard" and job["status"] in (
                 "ready",
                 "blocked",
                 "interrupted",
                 "unchanged",
                 "cancelled",
+                "waiting_human",
             ):
                 job["status"] = "discarded"
                 self.save(job)
@@ -196,6 +265,8 @@ class Service:
                 return
             if op != "apply" or job["status"] not in ("ready", "partial"):
                 raise ValueError("当前状态不支持该操作")
+            if job.get("pydantic") and migration_profile(job["goal"]) != job["pydantic"]:
+                raise ValueError("Pydantic 版本已变化，请重新验证")
             for path in job["tests"]:
                 if path not in {item["path"] for item in job["files"]}:
                     if _target(self.root, path).read_bytes() != (folder / "base" / path).read_bytes():

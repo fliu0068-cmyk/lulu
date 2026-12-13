@@ -3,13 +3,15 @@
 import ast
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import version
+from pathlib import Path
 
-from ..migration import _digest, _item, _target, _IGNORED
+from ..migration import _IGNORED, _digest, _item, _target
 from ..semantic import apply_rename, sites
 from ..tools.builtins import _stop_process_group
 
@@ -114,6 +116,16 @@ def changes(base, work):
     return result
 
 
+def migration_profile(goal):
+    """Opt into stricter validation only for an explicit Pydantic v2 target."""
+    if not re.search(r"(?i)pydantic[ -]*(?:v|>=|==)? *2(?!\d)", goal):
+        return ""
+    installed = version("pydantic")
+    if not installed.startswith("2."):
+        raise ValueError("请在已安装 Pydantic 2 的环境中运行")
+    return installed
+
+
 # Record actual pytest items and outcomes independently of the model's answer.
 _RUN = """
 import json,pytest,sys
@@ -126,13 +138,19 @@ class Results:
         if report.when=='call' or not report.passed:
             self.rows[report.nodeid]='xfail' if hasattr(report,'wasxfail') else report.outcome
 r=Results()
-rc=pytest.main(['-q','--tb=short','--color=no','-p','no:cacheprovider','--',sys.argv[1]],plugins=[r])
+filters = []
+if sys.argv[3]:
+    import pydantic
+    if pydantic.__version__ != sys.argv[3]:
+        raise RuntimeError("Pydantic version mismatch")
+    filters = ['-W', 'error::pydantic.warnings.PydanticDeprecationWarning']
+rc=pytest.main(filters+['-q','--tb=short','--color=no','-p','no:cacheprovider','--',sys.argv[1]],plugins=[r])
 with open(sys.argv[2],'w') as f:json.dump(r.rows,f)
 sys.exit(rc)
 """
 
 
-def check(source, path, stopped):
+def check(source, path, stopped, profile=""):
     if not test_file(path):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
@@ -141,7 +159,7 @@ def check(source, path, stopped):
         report = Path(d) / "out.json"
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
-        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report)]
+        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile]
         with subprocess.Popen(
             cmd,
             cwd=wd,
@@ -273,7 +291,10 @@ def modernize_collections(root, path):
 
 def rebuild_candidate(candidate, rows):
     """Reconstruct only authorized transformations in a disposable clean tree."""
-    transforms = {"rename_method": replacement, "upgrade_collections": modernize_collections}
+    transforms = {
+        "rename_method": replacement,
+        "upgrade_collections": modernize_collections,
+    }
     for row in rows:
         if row["status"] != "succeeded" or row["tool_name"] not in transforms:
             continue

@@ -47,7 +47,7 @@ def create_app(service):
 
     @app.get("/jobs")
     def jobs():
-        return dict(root=str(service.root), model=service.name, jobs=service.history())
+        return dict(root=str(service.root), model=service.name, roots=getattr(service, "roots", [str(service.root)]), jobs=service.history())
 
     @app.post("/jobs", status_code=202)
     def submit(body: Submit):

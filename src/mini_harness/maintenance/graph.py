@@ -1,11 +1,11 @@
 """Optional graph engine. The graph owns control flow; SQL owns execution receipts."""
 
 import json
-from typing import TypedDict
 from dataclasses import dataclass
+from typing import TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import END, START, StateGraph
 
 from ..loop.executor import ToolExecutor
 from ..types import (
@@ -110,7 +110,10 @@ def run_graph(folder, job, runtime):
                 return {"status": status}
             if row["status"] != "intent":
                 ctx.record_recovery(
-                    row["call_id"], row["tool_name"], status, target=json.loads(row["args_json"]).get("path")
+                    row["call_id"],
+                    row["tool_name"],
+                    status,
+                    target=json.loads(row["args_json"]).get("path"),
                 )
             results.append(
                 dict(
@@ -121,7 +124,10 @@ def run_graph(folder, job, runtime):
                 )
             )
         store.finish_graph_tools(sid, turn)
-        history = state["history"] + [dict(role="assistant", content=raw), dict(role="user", content=results)]
+        history = state["history"] + [
+            dict(role="assistant", content=raw),
+            dict(role="user", content=results),
+        ]
         return dict(
             history=history,
             context=ctx.snapshot(history),
@@ -139,6 +145,11 @@ def run_graph(folder, job, runtime):
     with SqliteSaver.from_conn_string(str(folder / "graph.db")) as saver:
         app = graph.compile(checkpointer=saver)
         cp = app.get_state(config)
+        if cp.values.get("status") == "waiting_human" and not cp.next:
+            rows = store.get_turn_tool_calls(cp.values["turn"])
+            if not any(r["status"] in ("unknown", "waiting_human") for r in rows):
+                app.update_state(config, {"status": "tools"}, as_node="decide")
+                cp = app.get_state(config)
         if cp.values and not cp.next:
             state = cp.values
         else:

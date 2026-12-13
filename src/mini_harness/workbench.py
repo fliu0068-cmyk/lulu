@@ -416,6 +416,8 @@ def main():
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--model", help="Model for suggestions or autonomous maintenance")
+    parser.add_argument("--repo", type=Path, action="append", help="Additional trusted workspace (repeatable)")
+    parser.add_argument("--workers", type=int, choices=range(1, 5))
     parser.add_argument("--engine", choices=("native", "graph"), default="native")
     parser.add_argument("--adapter", choices=("native", "langchain"), default="native")
     parser.add_argument("--autonomous", action="store_true", help="Goal-driven mode for trusted projects; state stored next to --db")
@@ -423,6 +425,8 @@ def main():
     parser.add_argument("--include", action="append", help="Limit migration to a relative Python path (repeatable)")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    if (args.repo and not args.autonomous) or (args.workers and not args.repo):
+        parser.error("--repo requires --autonomous and --workers requires --repo")
     if not args.autonomous and (args.engine != "native" or args.adapter != "native"):
         parser.error("Use --autonomous to select an engine or adapter")
     if args.engine == "graph":
@@ -448,8 +452,14 @@ def main():
             parser.error("--autonomous requires --model and discovers its own test scope; omit --verify and --include")
         from .maintenance.service import Service
         from .maintenance.web import create_app as maintenance_app
-        service = Service(args.workspace, Path(str(args.db) + ".jobs"), planner, args.model,
-                          engine=args.engine, adapter=args.adapter)
+        state = Path(str(args.db) + ".jobs")
+        options = dict(engine=args.engine, adapter=args.adapter)
+        if args.repo:
+            from .maintenance.batch import Batch
+            service = Batch([args.workspace, *args.repo], state, planner, args.model,
+                            workers=args.workers or 2, **options)
+        else:
+            service = Service(args.workspace, state, planner, args.model, **options)
         uvicorn.run(maintenance_app(service), host="127.0.0.1", port=args.port)
         return
     uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model,
