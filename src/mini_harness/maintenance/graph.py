@@ -54,10 +54,13 @@ def run_graph(folder, job, runtime):
     def prepare(state):
         history = state["history"]
         ctx.restore(state.get("context"), history)
-        return ctx.prepare(system, pinned, history)
+        note = runtime.memory_provider(state["index"]) if runtime.memory_provider else None
+        return ctx.prepare(system, pinned, history, memory_note=note)
 
     def decide(state):
         index = state["index"]
+        if runtime.stop_before_turn and runtime.stop_before_turn(index):
+            return dict(status="candidate", text="")
         prepared = prepare(state)
         core = compute_core_prefix_hash(system, tools, pinned)
         full = compute_full_prefix_hash(system, tools, pinned, prepared.stable_history)

@@ -14,6 +14,7 @@ from ..migration import _digest, _target
 from ..storage import SQLiteStore
 from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
 from .engine import execute
+from .patches import approval, manifest
 from .workspace import (
     atomic,
     changes,
@@ -83,10 +84,11 @@ class Service:
             dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
         ][:20]
 
-    def stage(self, key, goal):
+    def stage(self, key, goal, patch=False):
         (self.state / key).mkdir(mode=0o700)
         job = dict(
             id=key,
+            protocol=2 if patch else 1,
             engine=self.engine,
             adapter=self.adapter,
             root=str(self.root),
@@ -104,7 +106,7 @@ class Service:
         self.save(job)
         return job
 
-    def launch(self, goal=None, key=None):
+    def launch(self, goal=None, key=None, *, patch=False, consent=None):
         with self.lock:
             if self.current:
                 raise ValueError("已有任务运行中")
@@ -120,15 +122,16 @@ class Service:
                 )
             else:
                 key = uuid.uuid4().hex
-                job = self.stage(key, goal)
+                job = self.stage(key, goal, patch)
             job["status"] = "queued" if self.batch else "running"
             self.save(job)
             self.stop.clear()
             self.current = key
-            self.pool.submit(self.run, job)
+            self.pool.submit(self.run, job, consent)
             return key
 
-    def run(self, job):
+    def run(self, job, consent=None):
+        patch = job.get("protocol") == 2
         folder = self.state / job["id"]
         base, work = folder / "base", folder / "work"
 
@@ -169,6 +172,9 @@ class Service:
                         shutil.rmtree(dest)
                 snapshot(self.root, base)
                 shutil.copytree(base, work)
+                if patch:
+                    job["baseline"] = manifest(base)
+                    self.save(job)
             if not job.get("agent_done") and not job.get("verify_only"):
                 event("service", "等待模型选择工具")
                 result = execute(folder, job, self.model, event, self.stop.is_set, tested, reserve)
@@ -187,14 +193,20 @@ class Service:
                     )
                     job["status"] = "waiting_human"
                     return
-                if result.status == "max_turns_reached":
+                if patch and result.status in ("candidate", "max_turns_reached"):
+                    job["candidate_stop"] = True
+                elif result.status == "max_turns_reached":
                     job["stop_reason"] = result.status
                     raise ValueError("已达模型轮次上限，任务未完成")
-                if result.status != "completed":
+                elif result.status != "completed":
                     raise ValueError(f"执行未完成 · {result.status}")
                 job["agent_done"] = True
                 self.save(job)
+            if patch and manifest(base) != job["baseline"]:
+                raise ValueError("基线已变化")
             job["files"] = changes(base, work)
+            if patch and not job["files"] and job.get("candidate_stop"):
+                raise ValueError("达到轮次上限，未生成修改")
             if job.get("verify_only") and not job["files"]:
                 raise ValueError("没有可复核的候选修改")
             if any(f["path"] not in job["tests"] and test_file(f["path"]) for f in job["files"]):
@@ -216,9 +228,30 @@ class Service:
                 rebuild_candidate(candidate, calls)
                 if changes(base, candidate) != job["files"]:
                     raise ValueError("存在未记录或不匹配的修改，停止验收")
+                expected = None
+                if patch:
+                    expected = manifest(candidate)
+                    if expected != manifest(work):
+                        raise ValueError("候选目录与执行账本不一致")
+                    if job["files"]:
+                        edits = [
+                            c for c in calls if c["tool_name"] == "edit_file" and c["status"] == "succeeded"
+                        ]
+                        if len(edits) != 1 or any(c["status"] not in TERMINAL_TOOL_STATUSES for c in calls):
+                            raise ValueError("修改记录不完整")
+                        if consent is None:
+                            job["nonce"] = uuid.uuid4().hex
+                            job["approval"] = approval(job, expected)
+                            job["status"] = "review"
+                            event("service", "等待确认运行候选代码")
+                            return
+                        if consent != approval(job, expected):
+                            raise ValueError("候选或运行配置已变化，请重新核对")
+                        job["approved"] = consent
+                        event("service", "已确认本次复测", consent[:12])
                 for path in job["tests"]:
-                    before = check(base, path, self.stop.is_set, profile)
-                    after = check(candidate, path, self.stop.is_set, profile)
+                    before = check(base, path, self.stop.is_set, profile, expected_tree=job.get("baseline"))
+                    after = check(candidate, path, self.stop.is_set, profile, expected_tree=expected)
                     alias = collection_alias(before, job["files"], calls, base)
                     reference = before
                     if alias:
@@ -273,6 +306,16 @@ class Service:
                 raise ValueError("任务仍在运行")
             job = self.get(key)
             folder = self.state / key
+            if op.startswith("test-") and job["status"] == "review":
+                token = op[5:]
+                if token != job["approval"] or token != approval(job, manifest(folder / "work")):
+                    raise ValueError("候选或审批已过期")
+                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                    raise ValueError("执行配置变化")
+                job["status"] = "interrupted"
+                job.pop("approval")
+                self.save(job)
+                return self.launch(key=key, consent=token)
             if op == "verify" and job["status"] == "blocked" and job.get("can_verify"):
                 if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
                     raise ValueError("请沿用原执行配置")
@@ -305,6 +348,7 @@ class Service:
                 return self.launch(key=key)
             if op == "discard" and job["status"] in (
                 "ready",
+                "review",
                 "blocked",
                 "interrupted",
                 "unchanged",
@@ -320,6 +364,14 @@ class Service:
                 raise ValueError("当前状态不支持该操作")
             if job.get("pydantic") and migration_profile(job["goal"]) != job["pydantic"]:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
+            if job.get("protocol") == 2:
+                if job.get("approved") != approval(job, manifest(folder / "work")):
+                    raise ValueError("候选变化，请重新确认")
+                with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                    current_root = Path(tmp) / "source"
+                    snapshot(self.root, current_root)
+                    if manifest(current_root) not in (job["baseline"], manifest(folder / "work")):
+                        raise ValueError("原项目在验证后发生变化")
             if test_config(self.root) != test_config(folder / "base"):
                 raise ValueError("测试配置已变化，请重新验证")
             for path in job["tests"]:

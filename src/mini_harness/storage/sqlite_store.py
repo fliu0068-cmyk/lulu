@@ -851,6 +851,19 @@ class SQLiteStore:
         finally:
             conn.close()
 
+    def previous_calls(self, session_id: str, index: int) -> list[dict[str, Any]]:
+        """Only completed turns preceding the decision being prepared."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT c.*, t.turn_index FROM tool_calls c JOIN turns t ON c.turn_id=t.turn_id "
+                "WHERE c.session_id=? AND t.turn_index<? AND t.status='completed' ORDER BY c.rowid",
+                (session_id, index),
+            )
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
     def get_session_tool_calls(self, session_id: str) -> list[dict[str, Any]]:
         conn = self._connect()
         try:

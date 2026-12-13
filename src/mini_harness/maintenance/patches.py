@@ -21,9 +21,22 @@ def manifest(root):
 
 
 def approval(job, digest):
-    return _digest(json.dumps([job["id"], job["protocol"], job.get("round", 0), job["nonce"],
-                               job["baseline"], digest, sorted(job["tests"]), job.get("pydantic"),
-                               sys.executable, sys.version]).encode())
+    return _digest(
+        json.dumps(
+            [
+                job["id"],
+                job["protocol"],
+                job.get("round", 0),
+                job["nonce"],
+                job["baseline"],
+                digest,
+                sorted(job["tests"]),
+                job.get("pydantic"),
+                sys.executable,
+                sys.version,
+            ]
+        ).encode()
+    )
 
 
 def page(raw, path, line, scope):
@@ -33,7 +46,7 @@ def page(raw, path, line, scope):
     start = max(0, line - 1)
     end = start
     body = ""
-    for item in lines[start:start+80]:
+    for item in lines[start : start + 80]:
         if len(body) + len(item) > 3400:
             break
         body += item
@@ -54,29 +67,40 @@ def replace_fragment(root, path, read_ref, old_text, new_text):
     from .workspace import test_file
 
     p = Path(path)
-    if p.as_posix() != path or test_file(path) or p.name in {"__init__.py","__main__.py","setup.py","conftest.py","sitecustomize.py","usercustomize.py"}:
+    if (
+        p.as_posix() != path
+        or test_file(path)
+        or p.name
+        in {"__init__.py", "__main__.py", "setup.py", "conftest.py", "sitecustomize.py", "usercustomize.py"}
+    ):
         raise ValueError("只能编辑普通业务源码")
     if any(part.startswith(".") for part in p.parts):
         raise ValueError("不支持隐藏路径")
     if not all(isinstance(x, str) for x in (read_ref, old_text, new_text)):
         raise ValueError("片段必须为文本")
-    if not old_text.strip() or max(len(x.splitlines()) for x in (old_text,new_text)) > 80 or len(new_text.encode()) > 8192:
+    if (
+        not old_text.strip()
+        or max(len(x.splitlines()) for x in (old_text, new_text)) > 80
+        or len(new_text.encode()) > 8192
+    ):
         raise ValueError("每次最多替换 80 行，新文本限 8 KiB")
-    raw = _target(root,path).read_bytes()
+    raw = _target(root, path).read_bytes()
     raw.decode("utf-8-sig")
+
     def encode(text):
-        text = text.replace("\r\n","\n")
-        return (text.replace("\n","\r\n") if b"\r\n" in raw else text).encode()
+        text = text.replace("\r\n", "\n")
+        return (text.replace("\n", "\r\n") if b"\r\n" in raw else text).encode()
+
     old, new = encode(old_text), encode(new_text)
     if old == new or raw.find(old) < 0 or raw.find(old) != raw.rfind(old):
         raise ValueError("旧片段须唯一匹配，且新旧内容应不同")
-    after = raw.replace(old,new,1)
-    compile(after,path,"exec")
-    return raw,after
+    after = raw.replace(old, new, 1)
+    compile(after, path, "exec")
+    return raw, after
 
 
 def authorized_fragment(work, args, calls, scope):
-    if any(c["tool_name"]=="edit_file" and c["status"]=="succeeded" for c in calls):
+    if any(c["tool_name"] == "edit_file" and c["status"] == "succeeded" for c in calls):
         raise ValueError("每次只允许一处修改")
     before, after = replace_fragment(work, **args)
     for c in calls:
@@ -86,7 +110,10 @@ def authorized_fragment(work, args, calls, scope):
         if read["path"] != args["path"]:
             continue
         ref, body, _, _ = page(before, read["path"], read["line"], scope)
-        if (ref == args["read_ref"] and (c["result_text"] or "").startswith("read_ref="+ref+" ")
-            and args["old_text"].replace("\r\n","\n") in body.replace("\r\n","\n")):
-            return before,after
+        if (
+            ref == args["read_ref"]
+            and (c["result_text"] or "").startswith("read_ref=" + ref + " ")
+            and args["old_text"].replace("\r\n", "\n") in body.replace("\r\n", "\n")
+        ):
+            return before, after
     raise ValueError("阅读引用失效或片段不在已读范围，请重新读取")

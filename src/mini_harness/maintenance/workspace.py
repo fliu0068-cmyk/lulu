@@ -443,7 +443,11 @@ def rebuild_candidate(candidate, rows):
         "upgrade_collections": modernize_collections,
     }
     for row in rows:
-        if row["status"] == "succeeded" and row.get("side_effect") == "keyed-idempotent" and row["tool_name"] not in transforms:
+        if (
+            row["status"] == "succeeded"
+            and row.get("side_effect") == "keyed-idempotent"
+            and row["tool_name"] not in transforms
+        ):
             raise ValueError("未知修改工具")
         if row["status"] != "succeeded" or row["tool_name"] not in transforms:
             continue

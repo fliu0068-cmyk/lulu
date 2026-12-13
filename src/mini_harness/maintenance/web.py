@@ -14,6 +14,7 @@ class Submit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     goal: str = Field(min_length=3, max_length=1500)
     authorize: StrictBool
+    patch: StrictBool = False
 
 
 def create_app(service):
@@ -53,6 +54,10 @@ def create_app(service):
     def submit(body: Submit):
         if not body.authorize:
             raise HTTPException(403, "需确认外发片段与运行测试")
+        if body.patch:
+            if hasattr(service, "roots"):
+                raise HTTPException(409, "局部补丁仅支持单仓任务")
+            return dict(id=service.launch(body.goal, patch=True))
         return dict(id=service.launch(body.goal))
 
     @app.get("/jobs/{key}")

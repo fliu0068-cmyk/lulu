@@ -79,6 +79,7 @@ class AgentHarness:
         workdir: Path | None = None,
         model_name: str = "mock",
         provider_name: str = "mock",
+        stop_before_turn: Callable[[int], bool] | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -89,6 +90,7 @@ class AgentHarness:
         self.on_turn_metrics = on_turn_metrics
         self.context_strategy: ContextStrategy = context_strategy or FullHistoryStrategy()
         self.memory_provider = memory_provider
+        self.stop_before_turn = stop_before_turn
         self.store = store
         self.fault_injector = fault_injector
         self.workdir = (workdir or Path(".")).resolve()
@@ -267,6 +269,9 @@ class AgentHarness:
         waiting_calls: list[dict[str, Any]] = []
 
         for turn_index in range(start_turn_index, self.max_turns + 1):
+            if self.stop_before_turn and self.stop_before_turn(turn_index):
+                status = "candidate"
+                break
             memory_note = self.memory_provider(turn_index) if self.memory_provider else None
             prepared = self.context_strategy.prepare(
                 base_system_prompt=self.system_prompt,

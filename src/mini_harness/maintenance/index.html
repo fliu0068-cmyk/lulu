@@ -49,6 +49,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
 <div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
 <p>在副本里修改代码并运行 pytest。你确认后才写回项目。</p>
+<label id="patchMode" hidden><input type="checkbox" id="localPatch"> 允许模型提交一处源码补丁，运行前先让我审查</label>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 </form>
@@ -64,8 +65,8 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
-const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
+const labels={review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild
 function resultText(r){
  const passed=(n,total)=>total?n+'/'+total+' 通过':'未收集到用例'
@@ -90,6 +91,7 @@ function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
 async function menu(){
  const cfg=await api('/jobs')
  $('root').textContent=cfg.root.split('/').pop()
+ $('patchMode').hidden=cfg.roots.length!==1
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':'授权并开始'
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
@@ -194,6 +196,12 @@ function display(j){
    catch(e){await openJob(j.id);fail(e)}
   }
  }
+ if(j.status==='review'){
+   $('patch').open=true
+   $('explain').textContent='请检查下方差异。复测会在本机执行模型生成的代码，可访问本机文件和网络。确认只适用于当前版本，写回另行确认。'
+   el($('results'),'p','将运行 '+Object.keys(j.tests).join('、')+' · 版本 '+j.approval.slice(0,12))
+   action('test-'+j.approval,'确认在本机运行测试','primary')
+ }
  if(j.can_verify && j.status==='blocked'){
    $('explain').textContent='模型已达轮次上限。可以在本机重新执行已选测试，检查现有修改，不再请求模型。'
    action('verify','只复核已有修改','primary')
@@ -208,7 +216,7 @@ function display(j){
    if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
    action('failed-'+p.call,'记为失败并继续')
  }
- if(['waiting_human','ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(['review','waiting_human','ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
  if(j.status==='interrupted')action('resume','继续原任务','primary right')
  if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
 }
@@ -230,7 +238,7 @@ async function openJob(id){
 }
 $('form').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true});await menu();await openJob(j.id)}
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,patch:!$('patchMode').hidden&&$('localPatch').checked});await menu();await openJob(j.id)}
  catch(e){fail(e)}finally{$('submit').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}
