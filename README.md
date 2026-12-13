@@ -48,10 +48,14 @@ mini-migrate /path/to/project --db /path/outside/project.db --model deepseek-fla
 
 打开 http://127.0.0.1:8765/ ，输入“帮我解决日志模块在 Python 3.12 下的测试失败，其他模块保持不变”。模型在副本中自主搜索 Python 文件、运行测试和改名。独立复核比较其选择的测试模块前后的用例 ID 及结果。确认后才写回。支持停止、丢弃、查看历史和继续中断任务。无法确认的操作可能需要人工检查。
 
-- 仅支持已有 Python 文件的方法改名。测试只允许部分等价 unittest 别名。不会安装依赖或任意改写业务逻辑。测试选择由模型决定，不能保证覆盖用户的全部目标。
+- 支持已有 Python 文件的方法改名和部分标准库 collections 抽象基类迁移。测试只允许部分等价 unittest 别名。不会安装依赖或任意改写业务逻辑。测试选择由模型决定，不能保证覆盖用户的全部目标。
 - 会向模型发送目标、源码片段和日志，每任务最多 10 次请求，命令行没有货币限额。请先清理敏感信息。排除部分隐藏文件、密钥文件和链接会影响运行环境。
 - 副本不提供安全沙箱。pytest 会执行本地代码，仍可访问网络及本机文件。只用可信、无需外部副作用的项目。多文件应用逐个替换，不保证整批原子性。丢弃副本后本地记录和账本仍可能保留代码片段。
 - 状态保存在 `<db>.jobs`。原手动工作台去掉 `--autonomous` 即可使用。[Tornado 实际记录](docs/27-first-autonomous-task.md)
+
+### 可选的执行引擎
+
+安装 `python -m pip install -e '.[web,graph]' pytest`。在上述自主模式命令后加 `--engine graph` 可使用 LangGraph，加 `--adapter langchain` 可使用 LangChain 的 ChatAnthropic 适配器。两项可独立选择，默认均为 native。恢复旧任务需使用原版本和配置。图引擎仍在验证中。[设计取舍和已知限制](docs/28-runtime-extraction.md)
 
 ## 本地批量迁移工作台
 

@@ -47,7 +47,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <small id="path"></small>
 <h1>要修复哪个 Python 兼容性问题？</h1>
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
-<p>Agent 会在副本里查找问题、调整旧方法调用并运行 pytest。你确认后才会写回项目。</p>
+<p>Agent 会在副本里查找问题、迁移旧方法及标准库引用并运行 pytest。你确认后才会写回项目。</p>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 </form>
@@ -64,7 +64,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <script>
 const $=s=>document.getElementById(s)
 const labels={running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
-const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',rename_method:'尝试修改副本',pytest:'运行测试'}
+const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active
 function el(parent,tag,text,cls=''){
  const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n

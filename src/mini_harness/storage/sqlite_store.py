@@ -612,6 +612,16 @@ class SQLiteStore:
                 (now, session_id),
             )
 
+    def finish_graph_tools(self, session_id: str, turn_id: str) -> None:
+        """Close the tool phase. LangGraph alone checkpoints the conversation."""
+        with self._tx_immediate() as conn:
+            statuses = {r["status"] for r in conn.execute(
+                "SELECT status FROM tool_calls WHERE session_id=? AND turn_id=?", (session_id, turn_id))}
+            if not statuses or not statuses <= TERMINAL_TOOL_STATUSES:
+                raise InvalidStateTransitionError("Graph turn has unfinished tools")
+            conn.execute("UPDATE turns SET status='completed', updated_at=? WHERE session_id=? AND turn_id=?",
+                         (utc_now_iso(), session_id, turn_id))
+
     def tx7_save_checkpoint(
         self,
         session_id: str,

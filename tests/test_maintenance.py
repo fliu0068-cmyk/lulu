@@ -42,7 +42,7 @@ def test_review_before_apply_and_conflict(tmp_path):
         assert source.read_text() == original
         assert not (tmp_path / "jobs" / key / "work" / ".env").exists()
         assert {t["name"] for t in model.recorded_requests[0].tools} == {
-            "glob", "read_file", "search", "pytest", "rename_method"}
+            "glob", "read_file", "search", "pytest", "rename_method", "upgrade_collections", "read_log"}
         if hasattr(__import__("unittest").TestCase, "assertEquals"):
             assert result["status"] == "blocked"  # Original already passed on Python 3.11.
             return

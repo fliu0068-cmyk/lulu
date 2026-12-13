@@ -1,4 +1,5 @@
 """Private copies for trusted Python projects. This is not a process sandbox."""
+
 import ast
 import json
 import os
@@ -17,13 +18,20 @@ def snapshot(root, dest):
     total = 0
     dest.mkdir(mode=0o700)
     for base, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in _IGNORED and not d.startswith(".")
-                   and not (Path(base) / d).is_symlink()]
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in _IGNORED and not d.startswith(".") and not (Path(base) / d).is_symlink()
+        ]
         for name in names:
             p = Path(base) / name
-            if (name.startswith(".") or p.is_symlink() or not p.is_file()
-                    or p.suffix.lower() in {".pem", ".key", ".p12", ".pyc", ".db", ".sqlite", ".env"}
-                    or name.lower() in {"credentials.json", "secrets.json", "id_rsa"}):
+            if (
+                name.startswith(".")
+                or p.is_symlink()
+                or not p.is_file()
+                or p.suffix.lower() in {".pem", ".key", ".p12", ".pyc", ".db", ".sqlite", ".env"}
+                or name.lower() in {"credentials.json", "secrets.json", "id_rsa"}
+            ):
                 continue
             total += p.stat().st_size
             if total > 100_000_000:
@@ -35,15 +43,22 @@ def snapshot(root, dest):
 
 def test_file(path):
     p = Path(path)
-    return (p.name.startswith("test_") or p.name.endswith("_test.py")
-            or any(part in ("test", "tests") for part in p.parts))
+    return (
+        p.name.startswith("test_")
+        or p.name.endswith("_test.py")
+        or any(part in ("test", "tests") for part in p.parts)
+    )
 
 
 # Only equivalent unittest aliases are editable in tests. Parameters, counts and
 # surrounding text must remain identical, including comments and skip markers.
-ALIASES = {"assertEquals": "assertEqual", "assertRegexpMatches": "assertRegex",
-           "assertRaisesRegexp": "assertRaisesRegex", "assertNotEquals": "assertNotEqual",
-           "assertNotRegexpMatches": "assertNotRegex"}
+ALIASES = {
+    "assertEquals": "assertEqual",
+    "assertRegexpMatches": "assertRegex",
+    "assertRaisesRegexp": "assertRaisesRegex",
+    "assertNotEquals": "assertNotEqual",
+    "assertNotRegexpMatches": "assertNotRegex",
+}
 
 
 def replacement(root, path, old, new, lines):
@@ -61,9 +76,14 @@ def replacement(root, path, old, new, lines):
     if len(chosen) != len(set(lines)) or {n for n, _ in chosen} != set(lines):
         raise ValueError("每个指定行必须恰好有一个匹配的方法调用")
     if test_file(path):
-        allowed = {(a.end_lineno, a.end_col_offset-len(old)) for a in ast.walk(ast.parse(raw))
-                   if isinstance(a, ast.Attribute) and a.attr == old
-                   and isinstance(a.value, ast.Name) and a.value.id == "self"}
+        allowed = {
+            (a.end_lineno, a.end_col_offset - len(old))
+            for a in ast.walk(ast.parse(raw))
+            if isinstance(a, ast.Attribute)
+            and a.attr == old
+            and isinstance(a.value, ast.Name)
+            and a.value.id == "self"
+        }
         if not set(chosen) <= allowed:
             raise ValueError("仅允许修改 self 的旧断言")
     return raw, apply_rename(raw, old, new, chosen)
@@ -88,8 +108,9 @@ def changes(base, work):
         path = p.relative_to(work).as_posix()
         raw, after = (base / path).read_bytes(), p.read_bytes()
         if raw != after:
-            count = sum(x != y for x, y in zip(raw.splitlines(), after.splitlines()))
-            result.append(_item(path, raw, after, count))
+            item = _item(path, raw, after, 0)
+            item["changes"] = sum(line.startswith("+") for line in item["diff"].splitlines()[2:])
+            result.append(item)
     return result
 
 
@@ -116,32 +137,149 @@ def check(source, path, stopped):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
     with tempfile.TemporaryDirectory() as d, tempfile.TemporaryFile() as log:
-        wd = shutil.copytree(source, Path(d)/"repo")
-        report = Path(d)/"out.json"
+        wd = shutil.copytree(source, Path(d) / "repo")
+        report = Path(d) / "out.json"
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
-        cmd = [sys.executable, "-B", "-c", _RUN, "./"+path, str(report)]
-        with subprocess.Popen(cmd, cwd=wd, stdout=log, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, env=env, start_new_session=True) as proc:
+        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report)]
+        with subprocess.Popen(
+            cmd,
+            cwd=wd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        ) as proc:
             for _ in range(240):
                 if stopped() or log.tell() > 5_000_000:
                     break
                 try:
-                    proc.wait(timeout=.25)
+                    proc.wait(timeout=0.25)
                     break
                 except subprocess.TimeoutExpired:
                     pass
             if proc.poll() is None:
                 _stop_process_group(proc)
                 raise ValueError("测试超时、取消或输出超过限制")
-            log.seek(max(0, log.tell()-6000))
-            text = log.read(6000).decode(errors="replace").replace(str(wd), ".")
+            log.seek(max(0, log.tell() - 48000))
+            text = log.read(48000).decode(errors="replace").replace(str(wd), ".")
             rows = json.loads(report.read_text()) if report.exists() else {}
-            return dict(path=path, code=proc.returncode, rows=rows, tail=text,
-                        passed=list(rows.values()).count("passed"), total=len(rows))
+            return dict(
+                path=path,
+                code=proc.returncode,
+                rows=rows,
+                tail=text,
+                passed=list(rows.values()).count("passed"),
+                total=len(rows),
+            )
 
 
 def verified(before, after):
-    return (bool(before["rows"]) and before["code"] in (0, 1)
-            and after["code"] == 0 and before["rows"].keys() == after["rows"].keys()
-            and all(v == "passed" for v in after["rows"].values()))
+    return (
+        bool(before["rows"])
+        and before["code"] in (0, 1)
+        and after["code"] == 0
+        and before["rows"].keys() == after["rows"].keys()
+        and all(v == "passed" for v in after["rows"].values())
+    )
+
+
+def modernize_collections(root, path):
+    """Upgrade supported ABC references, retaining aliases and unrelated imports."""
+    import collections.abc
+    import re
+
+    if (
+        test_file(path)
+        or Path(path).name in {"setup.py", "conftest.py", "__init__.py"}
+        or Path(path).as_posix() != path
+    ):
+        raise ValueError("仅允许迁移普通 Python 源码")
+    raw = _target(root, path).read_bytes()
+    tree = ast.parse(raw)
+    names = set(collections.abc.__all__)
+    aliases, edits = set(), []
+    bom = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            aliases.update(a.asname or a.name for a in node.names if a.name == "collections")
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module == "collections":
+            moved = [a for a in node.names if a.name in names]
+            if not moved:
+                continue
+            if len(moved) != len(node.names):
+                raise ValueError("混合导入需人工拆分")
+            line = raw.split(b"\n")[node.lineno - 1]
+            start = node.col_offset + (bom if node.lineno == 1 else 0)
+            match = re.match(rb"from[ \t]+collections\b", line[start:])
+            if not match:
+                raise ValueError("不支持跨行模块名")
+            edits.append((node.lineno, start + match.end(), b".abc"))
+    if aliases:
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    if isinstance(n, ast.Import) and n in tree.body and a.name == "collections":
+                        continue
+                    if a.name == "*" or (a.asname or a.name.split(".")[0]) in aliases:
+                        raise ValueError("存在重名导入")
+            if not isinstance(n, ast.alias) and getattr(n, "name", None) in aliases:
+                raise ValueError("存在重名定义")
+    need_import = False
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in aliases) or (
+            isinstance(n, ast.arg) and n.arg in aliases
+        ):
+            raise ValueError("模块名称被遮蔽")
+        if (
+            isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name)
+            and n.value.id in aliases
+            and n.attr in names
+            and isinstance(n.ctx, ast.Load)
+        ):
+            edits.append(
+                (
+                    n.value.end_lineno,
+                    n.value.end_col_offset + (bom if n.value.end_lineno == 1 else 0),
+                    b".abc",
+                )
+            )
+            need_import = True
+    if not edits:
+        raise ValueError("没有可迁移的 collections 抽象基类引用")
+    lines = raw.split(b"\n")
+    if need_import:
+        # Import the submodule without adding a new binding for aliased imports.
+        first = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.Import) and any(a.name == "collections" for a in n.names)
+        )
+        newline = b"\r\n" if b"\r\n" in raw else b"\n"
+        if first.col_offset or "collections" not in aliases:
+            raise ValueError("请人工核对别名或同行导入")
+        pos = first.lineno - 1
+        prefix = 3 if pos == 0 and raw.startswith(b"\xef\xbb\xbf") else 0
+        edits.append((first.lineno, prefix, b"import collections.abc" + newline))
+    for lineno, col, token in sorted(set(edits), reverse=True):
+        line = lines[lineno - 1]
+        lines[lineno - 1] = line[:col] + token + line[col:]
+    after = b"\n".join(lines)
+    compile(after, path, "exec")
+    return raw, after
+
+
+def rebuild_candidate(candidate, rows):
+    """Reconstruct only authorized transformations in a disposable clean tree."""
+    transforms = {"rename_method": replacement, "upgrade_collections": modernize_collections}
+    for row in rows:
+        if row["status"] != "succeeded" or row["tool_name"] not in transforms:
+            continue
+        args = json.loads(row["args_json"])
+        expected = json.loads(row["probe_meta_json"] or "{}")
+        before, after = transforms[row["tool_name"]](candidate, **args)
+        if expected != {"before": _digest(before), "after": _digest(after)}:
+            raise ValueError("变更与执行账本不一致，停止验收")
+        _target(candidate, args["path"]).write_bytes(after)

@@ -416,24 +416,40 @@ def main():
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--model", help="Model for suggestions or autonomous maintenance")
+    parser.add_argument("--engine", choices=("native", "graph"), default="native")
+    parser.add_argument("--adapter", choices=("native", "langchain"), default="native")
     parser.add_argument("--autonomous", action="store_true", help="Goal-driven mode for trusted projects; state stored next to --db")
     parser.add_argument("--verify", metavar="TEST_PATH", help="Auto-run pytest after writing (trusted projects only)")
     parser.add_argument("--include", action="append", help="Limit migration to a relative Python path (repeatable)")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    if not args.autonomous and (args.engine != "native" or args.adapter != "native"):
+        parser.error("Use --autonomous to select an engine or adapter")
+    if args.engine == "graph":
+        from .maintenance import graph  # noqa: F401
     planner = None
     if args.model:
         from dotenv import load_dotenv
         from .loop import AnthropicLLMClient
         load_dotenv()
-        planner = AnthropicLLMClient(model=args.model, max_tokens=2048)
-        planner._client = planner._client.with_options(max_retries=0, timeout=75)
+        if args.adapter == "langchain":
+            from langchain_anthropic import ChatAnthropic
+            from .loop.langchain_model import LangChainModel
+            import os
+            if os.getenv("ANTHROPIC_BASE_URL"):
+                os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
+            planner = LangChainModel(ChatAnthropic(model=args.model, max_tokens=2048,
+                base_url=os.getenv("ANTHROPIC_BASE_URL"), timeout=75, max_retries=0))
+        else:
+            planner = AnthropicLLMClient(model=args.model, max_tokens=2048)
+            planner._client = planner._client.with_options(max_retries=0, timeout=75)
     if args.autonomous:
         if not planner or args.verify or args.include:
             parser.error("--autonomous requires --model and discovers its own test scope; omit --verify and --include")
         from .maintenance.service import Service
         from .maintenance.web import create_app as maintenance_app
-        service = Service(args.workspace, Path(str(args.db) + ".jobs"), planner, args.model)
+        service = Service(args.workspace, Path(str(args.db) + ".jobs"), planner, args.model,
+                          engine=args.engine, adapter=args.adapter)
         uvicorn.run(maintenance_app(service), host="127.0.0.1", port=args.port)
         return
     uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model,

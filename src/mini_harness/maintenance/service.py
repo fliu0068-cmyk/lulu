@@ -1,4 +1,5 @@
 """Single-process task service. One private directory per job, outside the project."""
+
 import json
 import logging
 import os
@@ -12,11 +13,12 @@ from concurrent.futures import ThreadPoolExecutor
 from ..migration import _digest, _target
 from ..storage import SQLiteStore
 from .engine import execute
-from .workspace import atomic, changes, check, snapshot, test_file, verified
+from .workspace import atomic, changes, check, snapshot, test_file, verified, rebuild_candidate
 
 
 class Service:
-    def __init__(self, root, state, model, name):
+    def __init__(self, root, state, model, name, *, engine="native", adapter="native"):
+        self.engine, self.adapter = engine, adapter
         self.root, self.state = root.resolve(strict=True), state.resolve()
         if self.state.is_relative_to(self.root) or self.root.is_relative_to(self.state):
             raise ValueError("任务目录必须与项目目录分开")
@@ -34,23 +36,24 @@ class Service:
 
     def save(self, job):
         folder = self.state / job["id"]
-        tmp = folder/"job.tmp"
+        tmp = folder / "job.tmp"
         tmp.write_text(json.dumps(job, ensure_ascii=False))
-        os.replace(tmp, folder/"job.json")
+        os.replace(tmp, folder / "job.json")
 
     def get(self, key):
         if not isinstance(key, str) or uuid.UUID(hex=key).hex != key:
             raise ValueError("任务不存在")
-        job = json.loads((self.state/key/"job.json").read_text())
+        job = json.loads((self.state / key / "job.json").read_text())
         if job["root"] != str(self.root):
             raise ValueError("项目不匹配")
         return job
 
     def history(self):
-        files = sorted(self.state.glob("*/job.json"), key=lambda p:p.stat().st_mtime, reverse=True)
+        files = sorted(self.state.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         jobs = [json.loads(p.read_text()) for p in files]
-        return [dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs
-                if j["root"] == str(self.root)][:20]
+        return [
+            dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
+        ][:20]
 
     def launch(self, goal=None, key=None):
         with self.lock:
@@ -60,14 +63,29 @@ class Service:
                 job = self.get(key)
                 if job["status"] != "interrupted" or job["model"] != self.name:
                     raise ValueError("当前任务不可恢复")
-                folder = self.state/key
-                job["resume"] = (folder/"ledger.db").exists() and bool(
-                    SQLiteStore(folder/"ledger.db").get_latest_turn(key))
+                if job.get("engine", "native") != self.engine or job.get("adapter", "native") != self.adapter:
+                    raise ValueError("请沿用原执行引擎和模型适配器")
+                folder = self.state / key
+                job["resume"] = (folder / "ledger.db").exists() and bool(
+                    SQLiteStore(folder / "ledger.db").get_session(key)
+                )
             else:
                 key = uuid.uuid4().hex
-                (self.state/key).mkdir(mode=0o700)
-                job = dict(id=key, root=str(self.root), goal=goal, model=self.name, events=[],
-                           requests=0, tests={}, files=[], results=[], applied=[])
+                (self.state / key).mkdir(mode=0o700)
+                job = dict(
+                    id=key,
+                    engine=self.engine,
+                    adapter=self.adapter,
+                    root=str(self.root),
+                    goal=goal,
+                    model=self.name,
+                    events=[],
+                    requests=0,
+                    tests={},
+                    files=[],
+                    results=[],
+                    applied=[],
+                )
             job["status"] = "running"
             self.save(job)
             self.stop.clear()
@@ -76,8 +94,8 @@ class Service:
             return key
 
     def run(self, job):
-        folder = self.state/job["id"]
-        base, work = folder/"base", folder/"work"
+        folder = self.state / job["id"]
+        base, work = folder / "base", folder / "work"
 
         def event(source, action, detail=""):
             job["events"].append(dict(source=source, action=action, detail=str(detail)[:180]))
@@ -91,7 +109,7 @@ class Service:
 
         def tested(path, result):
             job["tests"][path] = result["code"]
-            event("runner", "测试结果", f'{path} · {result["passed"]}/{result["total"]} 通过')
+            event("runner", "测试结果", f"{path} · {result['passed']}/{result['total']} 通过")
 
         try:
             if not job.get("resume"):
@@ -117,15 +135,25 @@ class Service:
             event("verifier", "在干净副本上独立复核")
             job["results"] = []
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
-                candidate = shutil.copytree(base, Path(tmp)/"candidate")
-                for f in job["files"]:
-                    (candidate/f["path"]).write_bytes((work/f["path"]).read_bytes())
+                candidate = shutil.copytree(base, Path(tmp) / "candidate")
+                ledger = SQLiteStore(folder / "ledger.db")
+                rebuild_candidate(candidate, ledger.get_session_tool_calls(job["id"]))
+                if changes(base, candidate) != job["files"]:
+                    raise ValueError("存在未记录或不匹配的修改，停止验收")
                 for path in job["tests"]:
                     before = check(base, path, self.stop.is_set)
                     after = check(candidate, path, self.stop.is_set)
-                    job["results"].append(dict(path=path, before=before["passed"], total=before["total"],
-                                              after=after["passed"], after_total=after["total"], ok=verified(before, after),
-                                              log=after["tail"]))
+                    job["results"].append(
+                        dict(
+                            path=path,
+                            before=before["passed"],
+                            total=before["total"],
+                            after=after["passed"],
+                            after_total=after["total"],
+                            ok=verified(before, after),
+                            log=after["tail"][-6000:],
+                        )
+                    )
                     self.save(job)
             if not all(r["ok"] for r in job["results"]):
                 raise ValueError("复核未通过，测试项或结果不符合要求")
@@ -153,25 +181,31 @@ class Service:
             if self.current:
                 raise ValueError("任务仍在运行")
             job = self.get(key)
-            folder = self.state/key
-            if op == "discard" and job["status"] in ("ready", "blocked", "interrupted", "unchanged", "cancelled"):
+            folder = self.state / key
+            if op == "discard" and job["status"] in (
+                "ready",
+                "blocked",
+                "interrupted",
+                "unchanged",
+                "cancelled",
+            ):
                 job["status"] = "discarded"
                 self.save(job)
                 for name in ("base", "work", "artifacts"):
-                    shutil.rmtree(folder/name, ignore_errors=True)
+                    shutil.rmtree(folder / name, ignore_errors=True)
                 return
             if op != "apply" or job["status"] not in ("ready", "partial"):
                 raise ValueError("当前状态不支持该操作")
             for path in job["tests"]:
                 if path not in {item["path"] for item in job["files"]}:
-                    if _target(self.root, path).read_bytes() != (folder/"base"/path).read_bytes():
+                    if _target(self.root, path).read_bytes() != (folder / "base" / path).read_bytes():
                         raise ValueError("回归测试文件已变化，请重新验证")
             edits = []
             for item in job["files"]:
                 path = item["path"]
                 dest = _target(self.root, path)
                 current = _digest(dest.read_bytes())
-                raw = _target(folder/"work", path).read_bytes()
+                raw = _target(folder / "work", path).read_bytes()
                 if _digest(raw) != item["after_sha256"]:
                     raise ValueError("候选内容已变化，请重新运行")
                 if current == item["after_sha256"]:
