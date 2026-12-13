@@ -13,7 +13,7 @@ from pathlib import Path
 from ..migration import _digest, _target
 from ..storage import SQLiteStore
 from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
-from .engine import execute
+from .engine import PauseRequested, execute
 from .patches import approval, manifest
 from .restricted import available
 from .workspace import (
@@ -42,6 +42,7 @@ class Service:
         self.pool = pool or ThreadPoolExecutor(max_workers=1)
         self.lock = threading.RLock()
         self.stop = threading.Event()
+        self.pause = threading.Event()
         self.current = None
         for file in self.state.glob("*/job.json"):
             job = json.loads(file.read_text())
@@ -55,6 +56,7 @@ class Service:
 
     def save(self, job):
         job.pop("can_verify", None)  # Derived for the UI, never persist it as authorization.
+        job.pop("pausing", None)
         folder = self.state / job["id"]
         tmp = folder / "job.tmp"
         tmp.write_text(json.dumps(job, ensure_ascii=False))
@@ -76,6 +78,8 @@ class Service:
             and not job.get("verify_only")
         ):
             job["can_verify"] = True
+        if self.current == key and self.pause.is_set() and job["status"] == "running":
+            job["pausing"] = True
         return job
 
     def history(self):
@@ -104,21 +108,34 @@ class Service:
             results=[],
             applied=[],
         )
+        if continuous:
+            job["repair_limit"] = 2
         job["status"] = "interrupted"
         self.save(job)
         return job
 
     def attempt(self, job):
         root = self.state / job["id"]
+        if job.get("round", 0) > 1:
+            return root / "revision-2"
         return root / "revision" if job.get("round") else root
 
-    def launch(self, goal=None, key=None, *, patch=False, consent=None, continuous=False, restricted=False):
+    def launch(
+        self,
+        goal=None,
+        key=None,
+        *,
+        patch=False,
+        consent=None,
+        continuous=False,
+        restricted=False,
+    ):
         with self.lock:
             if self.current:
                 raise ValueError("已有任务运行中")
             if key:
                 job = self.get(key)
-                if job["status"] != "interrupted" or job["model"] != self.name:
+                if job["status"] not in ("paused", "interrupted") or job["model"] != self.name:
                     raise ValueError("当前任务不可恢复")
                 if job.get("engine", "native") != self.engine or job.get("adapter", "native") != self.adapter:
                     raise ValueError("请沿用原执行引擎和模型适配器")
@@ -134,14 +151,15 @@ class Service:
             job["status"] = "queued" if self.batch else "running"
             self.save(job)
             self.stop.clear()
+            self.pause.clear()
             self.current = key
             self.pool.submit(self.run, job, consent)
             return key
 
     def run(self, job, consent=None):
         try:
-            if self._attempt(job, consent):
-                self._attempt(job, None)
+            while self._attempt(job, consent):
+                consent = None
         finally:
             with self.lock:
                 self.current = None
@@ -240,7 +258,16 @@ class Service:
                     self.save(job)
             if not job.get("agent_done") and not job.get("verify_only"):
                 event("service", "等待模型选择工具")
-                result = execute(folder, job, self.model, event, self.stop.is_set, tested, reserve)
+                result = execute(
+                    folder,
+                    job,
+                    self.model,
+                    event,
+                    self.stop.is_set,
+                    tested,
+                    reserve,
+                    self.pause.is_set,
+                )
                 job["report"] = result.final_text[:3000]
                 if result.status == "waiting_human":
                     ledger = SQLiteStore(folder / "ledger.db")
@@ -294,7 +321,11 @@ class Service:
                 expected = None
                 if patch:
                     expected = manifest(candidate)
-                    if job.get("previous") and expected == job["previous"]["digest"]:
+                    if any(
+                        expected == prior["digest"]
+                        for prior in job.get("earlier", []) + [job.get("previous", {})]
+                        if prior
+                    ):
                         raise ValueError("补修没有改变候选，已停止")
                     if expected != manifest(work):
                         raise ValueError("候选目录与执行账本不一致")
@@ -311,7 +342,11 @@ class Service:
                         if consent is None and restricted and not job.get("approved"):
                             job["nonce"] = uuid.uuid4().hex
                             consent = approval(job, expected)
-                            event("verifier", "在受限进程中自动复核", f"{len(job['files'])} 个文件")
+                            event(
+                                "verifier",
+                                "在受限进程中自动复核",
+                                f"{len(job['files'])} 个文件",
+                            )
                         if consent is None:
                             job["nonce"] = uuid.uuid4().hex
                             job["approval"] = approval(job, expected)
@@ -342,7 +377,11 @@ class Service:
                     alias = collection_alias(before, job["files"], calls, base)
                     reference = before
                     if alias:
-                        event("verifier", "核对原测试范围", f"临时恢复 collections.{alias}")
+                        event(
+                            "verifier",
+                            "核对原测试范围",
+                            f"临时恢复 collections.{alias}",
+                        )
                         reference = check(
                             base,
                             path,
@@ -356,8 +395,23 @@ class Service:
                     if alias and (reference["code"] or reference["passed"] != reference["total"]):
                         issue = "临时兼容环境下原测试未全部通过，无法确认迁移结果"
 
+                    if (
+                        restricted
+                        and issue
+                        and any(
+                            marker in result["tail"]
+                            for result in (before, after)
+                            for marker in (
+                                "sandbox blocked",
+                                "PermissionError: [Errno 1] Operation not permitted",
+                            )
+                        )
+                    ):
+                        issue = "受限环境可能阻止加载依赖或创建子进程，请检查日志。未自动切换环境。"
+                        job["environment_blocked"] = True
                     comparable = (
-                        before["code"] in (0, 1)
+                        not job.get("environment_blocked")
+                        and before["code"] in (0, 1)
                         and after["code"] == 1
                         and before["rows"].keys() == after["rows"].keys()
                         and "failed" in after["rows"].values()
@@ -393,7 +447,7 @@ class Service:
                 if (
                     patch
                     and job.get("approved")
-                    and not job.get("round")
+                    and job.get("round", 0) < job.get("repair_limit", 1)
                     and job["requests"] <= 8  # Fresh read and edit require separate decisions.
                     and all(r["ok"] or r["repairable"] for r in job["results"])
                 ):
@@ -406,6 +460,9 @@ class Service:
             if job["files"] and not any(r["compat"] or r["before"] < r["total"] for r in job["results"]):
                 raise ValueError("原测试已通过，未证实修改必要性")
             job["status"] = "ready" if job["files"] else "unchanged"
+        except PauseRequested:
+            job.update(status="paused", phase="已暂停")
+            event("service", "已在工具轮次之间暂停")
         except Exception as exc:
             logging.exception("维护任务未完成 %s", job["id"])
             job["error"] = str(exc)[:300] if type(exc) is ValueError else "任务中止，请查看本地服务日志"
@@ -425,12 +482,21 @@ class Service:
         digest = manifest(folder / "work")
         if approval(job, digest) != job["approved"]:
             raise ValueError("已验收的候选发生变化")
+        if job.get("previous"):
+            job.setdefault("earlier", []).append(job["previous"])
         job["previous"] = dict(digest=digest, files=job["files"], results=job["results"])
-        for field in ("approved", "can_repair", "error", "candidate_stop", "agent_done", "nonce"):
+        for field in (
+            "approved",
+            "can_repair",
+            "error",
+            "candidate_stop",
+            "agent_done",
+            "nonce",
+        ):
             job.pop(field, None)
         job.update(
             status="interrupted",
-            round=1,
+            round=job.get("round", 0) + 1,
             files=[],
             results=[],
             report="",
@@ -438,13 +504,23 @@ class Service:
             phase="根据失败结果补修",
         )
         job["events"].append(
-            dict(source="service", action="根据失败证据补修", detail="保留首版，共用请求预算")
+            dict(
+                source="service",
+                action="根据失败证据补修",
+                detail="保留历次差异，共用请求预算",
+            )
         )
 
     def action(self, key, op):
         with self.lock:
             if op == "resume":
                 return self.launch(key=key)
+            if op == "pause" and self.current == key:
+                job = self.get(key)
+                if job.get("protocol") != 3 or job["status"] != "running" or job.get("agent_done"):
+                    raise ValueError("当前阶段无法暂停")
+                self.pause.set()
+                return
             if op == "cancel" and self.current == key:
                 self.stop.set()
                 return
@@ -453,9 +529,13 @@ class Service:
             job = self.get(key)
             folder = self.attempt(job)
             if op == "repair" and job["status"] == "blocked" and job.get("can_repair"):
-                if job.get("round") or job["requests"] > 8:
+                if job.get("round", 0) >= job.get("repair_limit", 1) or job["requests"] > 8:
                     raise ValueError("补修或模型请求额度已耗尽")
-                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                if (self.name, self.engine, self.adapter) != (
+                    job["model"],
+                    job["engine"],
+                    job["adapter"],
+                ):
                     raise ValueError("执行配置变化")
                 self.begin_repair(job, folder)
                 self.save(job)
@@ -464,14 +544,22 @@ class Service:
                 token = op[5:]
                 if token != job["approval"] or token != approval(job, manifest(folder / "work")):
                     raise ValueError("候选或审批已过期")
-                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                if (self.name, self.engine, self.adapter) != (
+                    job["model"],
+                    job["engine"],
+                    job["adapter"],
+                ):
                     raise ValueError("执行配置变化")
                 job["status"] = "interrupted"
                 job.pop("approval")
                 self.save(job)
                 return self.launch(key=key, consent=token)
             if op == "verify" and job["status"] == "blocked" and job.get("can_verify"):
-                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                if (self.name, self.engine, self.adapter) != (
+                    job["model"],
+                    job["engine"],
+                    job["adapter"],
+                ):
                     raise ValueError("请沿用原执行配置")
                 job.pop("can_verify")
                 job.pop("error", None)
@@ -506,12 +594,17 @@ class Service:
                 "blocked",
                 "interrupted",
                 "unchanged",
+                "paused",
                 "cancelled",
                 "waiting_human",
             ):
                 job["status"] = "discarded"
                 self.save(job)
-                for attempt in {self.state / key, folder}:
+                for attempt in {
+                    self.state / key,
+                    self.state / key / "revision",
+                    folder,
+                }:
                     for name in ("base", "work", "artifacts"):
                         shutil.rmtree(attempt / name, ignore_errors=True)
                 return

@@ -32,7 +32,15 @@ class Maintainer:
         elif req.turn_index == 2:
             refs = re.findall(r"read_ref=([a-f0-9]+)", json.dumps(req.messages))
             assert len(set(refs)) == 2
-            calls = [call("edit_file", path="left.py", read_ref=refs[0], old_text="x=0", new_text="x=1")]
+            calls = [
+                call(
+                    "edit_file",
+                    path="left.py",
+                    read_ref=refs[0],
+                    old_text="x=0",
+                    new_text="x=1",
+                )
+            ]
         elif req.turn_index == 3:
             refs = re.findall(r"read_ref=([a-f0-9]+)", json.dumps(req.messages))
             calls = [
@@ -164,3 +172,77 @@ def test_resume_between_two_files(tmp_path, engine, monkeypatch):
     assert len(model.requests) == 3
     assert "已过期" in str(model.requests[-1].messages)
     assert (root / "left.py").read_text() == "x=0\n"
+
+
+@pytest.mark.parametrize("engine", ["native", "graph"])
+def test_pause_restart_after_edit(tmp_path, engine):
+    if engine == "graph":
+        pytest.importorskip("langgraph.checkpoint.sqlite")
+    root = make_root(tmp_path)
+
+    class Pausing(Maintainer):
+        def complete(self, req):
+            if req.turn_index == 2:
+                s.action(s.current, "pause")
+            return super().complete(req)
+
+    model = Pausing()
+    s = Service(root, tmp_path / "state", model, "mock", engine=engine)
+    key = s.launch("fix calc", continuous=True)
+    s.pool.shutdown()
+    assert s.get(key)["status"] == "paused"
+    assert (s.state / key / "work" / "left.py").read_text() == "x=1\n"
+    s = Service(root, s.state, model, "mock", engine=engine)
+    s.action(key, "resume")
+    s.pool.shutdown()
+    assert s.get(key)["status"] == "review"
+    assert [r.turn_index for r in model.requests] == [1, 2, 3]
+    assert len(s.get(key)["files"]) == 2
+
+
+@pytest.mark.parametrize("repeat", [True, False])
+def test_two_repairs(tmp_path, repeat):
+    class ThreeVersions(Maintainer):
+        def complete(self, req):
+            out = super().complete(req)
+            if req.turn_index == 3:
+                out.tool_calls[0].input["new_text"] = "y=" + str(
+                    {3: 3, 6: 4, 9: 3 if repeat else 2}[len(self.requests)]
+                )
+            return out
+
+    s = Service(make_root(tmp_path), tmp_path / "state", ThreeVersions(), "mock")
+    key = s.launch("fix calc", continuous=True)
+
+    def wait():
+        s.pool.submit(lambda: None).result(timeout=15)
+        return s.get(key)
+
+    for i in range(3):
+        if i:
+            s.action(key, "repair")
+        job = wait()
+        if i == 2 and repeat:
+            assert "没有改变" in job["error"]
+            break
+        assert job["status"] == "review", job.get("error")
+        s.action(key, "test-" + job["approval"])
+        job = wait()
+    s.pool.shutdown()
+    assert job["round"] == 2 and job["requests"] == 9 and len(job["earlier"]) == 1
+    assert job["status"] == ("blocked" if repeat else "ready")
+    if not repeat:
+        s.action(key, "apply")
+        assert (s.root / "right.py").read_text() == "y=2\n"
+
+
+def test_namespace_identity(tmp_path):
+    root = make_root(tmp_path)
+    path = root / "pkg" / "test"
+    path.mkdir(parents=True)
+    (root / "pkg" / "__init__.py").touch()
+    (path / "options_test.py").write_text(
+        "class Email: pass\ndef test_identity():\n from pkg.test.options_test import Email as Imported\n assert Email is Imported\n"
+    )
+    result = check(root, "pkg/test/options_test.py", lambda: False)
+    assert result["passed"] == 1, result["tail"]

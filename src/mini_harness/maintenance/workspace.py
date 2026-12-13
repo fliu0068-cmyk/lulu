@@ -47,7 +47,14 @@ def snapshot(root, dest):
 
 def test_config(root):
     """Compare test discovery inputs at review and apply, including new files."""
-    names = {"pytest.ini", "pytest.toml", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py"}
+    names = {
+        "pytest.ini",
+        "pytest.toml",
+        "pyproject.toml",
+        "tox.ini",
+        "setup.cfg",
+        "conftest.py",
+    }
     result = {}
     for base, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in _IGNORED and not d.startswith(".")]
@@ -191,13 +198,28 @@ if sys.argv[3]:
     if pydantic.__version__ != sys.argv[3]:
         raise RuntimeError("Pydantic version mismatch")
     filters = ['-W', 'error::pydantic.warnings.PydanticDeprecationWarning']
+from pathlib import Path
+module=Path(sys.argv[1])
+# Keep a nested namespace test module's qualified name when fixtures import it.
+if (len(module.parts)>2 and (Path(module.parts[0])/'__init__.py').is_file()
+        and not (module.parent/'__init__.py').exists()):
+    filters.append('--import-mode=importlib')
 rc=pytest.main(filters+['-q','--tb=short','--color=no','-p','no:cacheprovider','--',sys.argv[1]],plugins=[r])
 with open(sys.argv[2],'w') as f:json.dump(vars(r),f)
 sys.exit(rc)
 """
 
 
-def check(source, path, stopped, profile="", *, compat="", expected_tree=None, restricted=False):
+def check(
+    source,
+    path,
+    stopped,
+    profile="",
+    *,
+    compat="",
+    expected_tree=None,
+    restricted=False,
+):
     if not test_file(path):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
@@ -206,7 +228,16 @@ def check(source, path, stopped, profile="", *, compat="", expected_tree=None, r
         report = Path(d) / "out.json"
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
-        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile, compat]
+        cmd = [
+            sys.executable,
+            "-B",
+            "-c",
+            _RUN,
+            "./" + path,
+            str(report),
+            profile,
+            compat,
+        ]
         if restricted:
             from .restricted import command
 

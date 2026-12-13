@@ -51,6 +51,9 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <p id="policy"></p>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
+<details id="local" hidden><summary>测试必须加载外部依赖或启动子进程？</summary>
+<p>仅限完全可信项目。原版测试将在本机直接执行，可访问文件与网络。候选代码运行前另行确认。</p>
+<button id="direct">授权无隔离测试并开始新任务</button></details>
 </form>
 <section id="job" hidden>
 <small>Python 代码维护</small>
@@ -64,7 +67,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const labels={paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
@@ -92,7 +95,8 @@ async function menu(){
  $('root').textContent=cfg.root.split('/').pop()
  continuous=cfg.roots.length===1
  restricted=continuous && !!cfg.restricted
- $('policy').textContent=restricted?'在受限进程中运行原版和修改后的测试。失败时可自动补修一次，写回前由你确认。':continuous?'先在原项目副本复现问题，再集中展示修改。运行候选代码和写回都需要你确认。':'各项目使用已有迁移规则，独立复测，分别确认写回。'
+ $('local').hidden=!restricted
+ $('policy').textContent=restricted?'在受限进程中运行原版和修改后的测试。失败时可最多自动补修两次，写回前由你确认。':continuous?'先在原项目副本复现问题，再集中展示修改。运行候选代码和写回都需要你确认。':'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
@@ -104,7 +108,29 @@ async function menu(){
 }
 function home(){
  stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
- $('error').textContent='';$('goal').value='';$('goal').focus()
+ $('local').open=false;$('error').textContent='';$('goal').value='';$('goal').focus()
+}
+function delivery(j){
+ const card=el($('results'),'div','','block')
+ const lines=[j.goal,labels[j.status],j.restricted?'受限测试':'本机测试',j.requests+' 次请求 · 补修 '+(j.round||0)+' 次']
+ const why=Object.entries(j.findings||{}).filter(([,r])=>r.reason).map(([p,r])=>p+' · '+r.reason)
+ const risk=['仅覆盖所选测试，未验证其他行为。']
+ if(j.files.some(f=>/(^|\/)(test[s]?\/|test_)|_test\.py$/.test(f.path)))risk.push('含测试改动，请确认断言语义保持一致。')
+ if(j.results.some(r=>r.compat))risk.push('原版使用临时兼容对照。')
+ if(j.status==='partial')risk.push('写回中断，请核对每个文件。')
+ if(j.status==='blocked')risk.push($('explain').textContent)
+ el(card,'strong',j.files.length+' 个文件 · '+j.results.length+' 份复核结果 · 补修 '+(j.round||0)+' 次')
+ el(card,'div',risk.join(' '))
+ lines.push('原版诊断',...why,'候选变更',...j.files.map(f=>f.path+' · '+f.changes+' 行'+(j.applied.includes(f.path)?' · 已写回':'')),
+   '独立复核',...j.results.map(r=>r.path+' · '+resultText(r)+' · '+(r.ok?'通过':r.issue)),
+   '需注意',...risk)
+ if(j.report)lines.push('模型说明（未独立核实）',j.report)
+ lines.push('代码差异',...j.files.map(f=>f.diff))
+ el(card,'button','下载维护报告').onclick=()=>{
+   const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}))
+   const link=document.createElement('a');link.href=url;link.download='maintenance-'+j.id.slice(0,8)+'.txt'
+   link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+ }
 }
 function display(j){
  if(j.children){
@@ -167,7 +193,10 @@ function display(j){
      $('patch').after($('actions'))
    }
    if(j.status==='interrupted')$('explain').textContent='服务已中断。继续后会先检查之前的修改和工具状态。'
-   if(j.status==='blocked' && j.round)$('explain').textContent+='。已用完一次补修，原项目未写入。'
+   if(j.status==='paused')$('explain').textContent='修改保存在副本。继续时沿用先前的工具记录和剩余请求额度。'
+   if(j.status==='blocked' && j.round)$('explain').textContent+=' · 已补修 '+j.round+' 次，原项目未写入。'
+   if(j.environment_blocked)$('explain').textContent='受限环境可能拦截了依赖或子进程。请核对日志。仅在信任项目时，才考虑另建无隔离任务。'
+   if(['ready','applied','partial','blocked','unchanged'].includes(j.status))delivery(j)
    if(j.status==='applied')$('explain').textContent='已写回 '+j.applied.length+' 个文件。可展开下方差异和复测日志核对。'
    if(findings.length){
      const section=el($('results'),'div','','block')
@@ -180,11 +209,11 @@ function display(j){
    }
    if(running && j.modified?.length)el($('results'),'div','已修改副本 · '+[...new Set(j.modified)].join('、'),'block')
  }
- if(j.previous){
+ if(j.previous)for(const [i,version] of [...(j.earlier||[]),j.previous].entries()){
    const d=el($('results'),'details','')
-   el(d,'summary','查看首次补丁与失败记录')
-   for(const file of j.previous.files)el(d,'pre',file.diff)
-   for(const r of j.previous.results)if(!r.ok)el(d,'pre',r.path+'\n'+r.log)
+   el(d,'summary',i?'查看第 '+(i+1)+' 版补丁与失败记录':'查看首次补丁与失败记录')
+   for(const file of version.files)el(d,'pre',file.diff)
+   for(const r of version.results)if(!r.ok)el(d,'pre',r.path+'\n'+r.log)
  }
  if(j.verify_only)el($('results'),'p','模型达到轮次上限。仅复核已有修改和已选测试，请核对是否覆盖完整目标。','warn')
  if(j.pydantic)el($('results'),'p','Pydantic '+j.pydantic+' · 将 V2 弃用警告视为失败，仅迁移代码，不安装依赖。')
@@ -228,6 +257,7 @@ function display(j){
    try{await api('/jobs/'+j.id+'/'+(selected===null?'':selected+'-')+op,{});await openJob(j.id)}
    catch(e){await openJob(j.id);fail(e)}
   }
+  return btn
  }
  if(j.status==='review'){
    $('patch').open=true
@@ -241,11 +271,14 @@ function display(j){
    action('verify','只复核已有修改','primary')
  }
  if(j.status==='blocked' && j.can_repair){
-   el($('results'),'p','将向模型发送首次差异和失败证据，沿用测试范围。最多再请求 '+(10-j.requests)+' 次，新补丁仍需确认。')
+   el($('results'),'p','将向模型发送上版差异和失败证据，沿用测试范围。最多再请求 '+(10-j.requests)+' 次，新补丁仍需确认。')
    action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){
    el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
+ }
+ if(running && j.protocol===3 && !j.agent_done){
+   action('pause',j.pausing?'等待当前轮结束':'本轮后暂停').disabled=!!j.pausing
  }
  if(running)action('cancel','停止任务')
  if(j.status==='waiting_human'){
@@ -254,8 +287,8 @@ function display(j){
    if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
    action('failed-'+p.call,'记为失败并继续')
  }
- if(['review','waiting_human','ready','blocked','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
- if(j.status==='interrupted')action('resume','继续原任务','primary right')
+ if(['review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(['paused','interrupted'].includes(j.status))action('resume','继续原任务','primary right')
  if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
 }
 async function openJob(id){
@@ -275,9 +308,9 @@ async function openJob(id){
  }else await menu()
 }
 $('form').onsubmit=async e=>{
- e.preventDefault();$('submit').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,restricted});await menu();await openJob(j.id)}
- catch(e){fail(e)}finally{$('submit').disabled=false}
+ e.preventDefault();$('submit').disabled=$('direct').disabled=true
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
+ catch(e){fail(e)}finally{$('submit').disabled=$('direct').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}
 $('new').onclick=home

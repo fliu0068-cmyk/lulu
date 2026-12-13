@@ -299,7 +299,11 @@ class LimitedModel:
         return self.model.complete(request)
 
 
-def execute(folder, job, model, event, stopped, tested, reserve):
+class PauseRequested(Exception):
+    """A completed tool turn can be resumed from either engine."""
+
+
+def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
     work = folder / "work"
     profile = job.get("pydantic", "")
     prompt = PROMPT
@@ -324,12 +328,16 @@ def execute(folder, job, model, event, stopped, tested, reserve):
 全部修改完成后给出简短说明，或请求 pytest 结束本轮交给系统统一复核。不要声称已验证或已写回。"""
             if profile:
                 prompt += f" 当前 Pydantic {profile}，V2 弃用警告视作错误。"
-            if job.get("round"):
+            if job.get("round") and job.get("repair_limit"):
+                prompt += " 当前为补修，测试范围已冻结，无需再次复现。根据上版差异与失败证据从原始源码重新提交全套修改。"
+            elif job.get("round"):
                 prompt += " 当前为唯一一次补修，测试已冻结。参考首版差异与错误，从原始源码重新提交全套修改。"
         elif job.get("round"):
             prompt += "\n这是唯一一次补修。测试范围已冻结，无需再次复现。根据上版差异和失败证据重新读取原版源码，提交相对原版的一处完整替换。"
 
     def has_patch(index):
+        if pausing and pausing():
+            raise PauseRequested
         if continuous:
             writes = 0
             for row in store.previous_calls(job["id"], index):
