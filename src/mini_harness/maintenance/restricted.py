@@ -12,7 +12,7 @@ PROFILE = """
 (version 1)
 (deny default)
 (import "dyld-support.sb")
-(allow process-exec (literal (param "EXE")) (subpath (param "PY")))
+(allow process-exec (literal (param "EXE")) (literal (param "APP")))
 (allow file-map-executable)
 (allow sysctl-read)
 (allow file-write-data (literal "/dev/null"))
@@ -37,6 +37,7 @@ def command(directory, script, *args):
     paths = dict(
         WORK=directory,
         EXE=sys.executable,
+        APP=Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python",
         PY=sys.base_prefix,
         SITE=sysconfig.get_path("purelib"),
         CFG=Path(sys.prefix) / "pyvenv.cfg",
