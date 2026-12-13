@@ -49,7 +49,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
 <div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
 <p>在副本里修改代码并运行 pytest。你确认后才写回项目。</p>
-<label id="patchMode" hidden><input type="checkbox" id="localPatch"> 允许模型提交一处源码补丁，运行前先让我审查</label>
+<label id="patchMode" hidden><input type="checkbox" id="localPatch"> 局部修复模式 · 由模型生成一处源码补丁，复测前先审查</label>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 </form>
@@ -103,7 +103,7 @@ async function menu(){
 }
 function home(){
  stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
- $('error').textContent='';$('goal').value='';$('goal').focus()
+ $('error').textContent='';$('localPatch').checked=false;$('goal').value='';$('goal').focus()
 }
 function display(j){
  if(j.children){
@@ -146,6 +146,7 @@ function display(j){
    return
  }
  $('timeline').hidden=false
+ $('results').after($('actions'))
  $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
  $('title').textContent=j.goal
  $('status').textContent=labels[j.status]
@@ -204,6 +205,7 @@ function display(j){
  }
  if(j.status==='review'){
    $('patch').open=true
+   $('patch').after($('actions'))
    $('explain').textContent='请检查下方差异。复测会在本机执行模型生成的代码，可访问本机文件和网络。确认只适用于当前版本，写回另行确认。'
    el($('results'),'p','将运行 '+Object.keys(j.tests).join('、')+' · 版本 '+j.approval.slice(0,12))
    action('test-'+j.approval,'确认在本机运行测试','primary')
@@ -217,7 +219,7 @@ function display(j){
    action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){
-   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
+   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('localPatch').checked=j.protocol===2;$('goal').value=j.goal}
  }
  if(running)action('cancel','停止任务')
  if(j.status==='waiting_human'){

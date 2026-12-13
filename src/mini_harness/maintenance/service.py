@@ -137,7 +137,6 @@ class Service:
     def run(self, job, consent=None):
         patch = job.get("protocol") == 2
         folder = self.attempt(job)
-        folder.mkdir(mode=0o700, exist_ok=True)
         base, work = folder / "base", folder / "work"
 
         def event(source, action, detail=""):
@@ -161,6 +160,7 @@ class Service:
             )
 
         try:
+            folder.mkdir(mode=0o700, exist_ok=True)
             if self.stop.is_set():
                 return
             profile = job.get("pydantic", "")
@@ -168,7 +168,7 @@ class Service:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
             job["status"] = "running"
             self.save(job)
-            if job.get("verify_only") and not job.get("resume"):
+            if (job.get("verify_only") or (patch and job.get("agent_done"))) and not job.get("resume"):
                 raise ValueError("原执行记录缺失，无法单独复核")
             if not job.get("resume"):
                 event("service", "准备独立副本")
@@ -311,7 +311,7 @@ class Service:
                     patch
                     and job.get("approved")
                     and not job.get("round")
-                    and job["requests"] < 10
+                    and job["requests"] <= 8  # Fresh read and edit require separate decisions.
                     and all(r["ok"] or r["repairable"] for r in job["results"])
                 ):
                     job["can_repair"] = True
@@ -342,7 +342,7 @@ class Service:
             job = self.get(key)
             folder = self.attempt(job)
             if op == "repair" and job["status"] == "blocked" and job.get("can_repair"):
-                if job.get("round") or job["requests"] >= 10:
+                if job.get("round") or job["requests"] > 8:
                     raise ValueError("补修或模型请求额度已耗尽")
                 if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
                     raise ValueError("执行配置变化")

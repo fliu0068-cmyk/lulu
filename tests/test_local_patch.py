@@ -136,3 +136,60 @@ def test_one_repair(tmp_path, repeat):
         s.action(key, "apply")
         assert "* 2" in (root / "calc.py").read_text()
     s.pool.shutdown()
+
+
+@pytest.mark.parametrize("engine", ["native", "graph"])
+def test_patch_recovery_does_not_rewrite_or_execute(tmp_path, engine, monkeypatch):
+    if engine == "graph":
+        pytest.importorskip("langgraph.checkpoint.sqlite")
+    from mini_harness.maintenance import engine as tools
+
+    root = project(tmp_path)
+    marker = tmp_path / "ran"
+    model = Editor(marker)
+    original = tools.atomic
+    written = []
+
+    def interrupt(path, raw, expected):
+        original(path, raw, expected)
+        written.append(path.stat().st_ino)
+        raise SystemExit()
+
+    with monkeypatch.context() as m:
+        m.setattr(tools, "atomic", interrupt)
+        service = Service(root, tmp_path / "state", model, "mock", engine=engine)
+        key = service.launch("fix double", patch=True)
+        service.pool.shutdown()
+    service = Service(root, tmp_path / "state", model, "mock", engine=engine)
+    service.action(key, "resume")
+    job = wait(service, key)
+    assert job["status"] == "review", job
+    assert written == [(service.state / key / "work" / "calc.py").stat().st_ino]
+    assert not marker.exists() and len(model.requests) == 2
+    service.pool.shutdown()
+
+
+def test_interrupted_approval_requires_fresh_confirmation(tmp_path, monkeypatch):
+    from mini_harness.maintenance import service as module
+
+    root = project(tmp_path)
+    marker = tmp_path / "ran"
+    service = Service(root, tmp_path / "state", Editor(marker), "mock")
+    key = service.launch("fix double", patch=True)
+    first = wait(service, key)
+
+    def interrupt(*args, **kwargs):
+        raise SystemExit()
+
+    with monkeypatch.context() as m:
+        m.setattr(module, "check", interrupt)
+        service.action(key, "test-" + first["approval"])
+        service.pool.shutdown()
+    service = Service(root, tmp_path / "state", None, "mock")
+    service.action(key, "resume")
+    second = wait(service, key)
+    assert second["status"] == "review" and second["approval"] != first["approval"]
+    with pytest.raises(ValueError):
+        service.action(key, "test-" + first["approval"])
+    assert not marker.exists()
+    service.pool.shutdown()
