@@ -110,6 +110,7 @@ class Service:
         )
         if continuous:
             job["repair_limit"] = 2
+            job["request_limit"] = 30
         job["status"] = "interrupted"
         self.save(job)
         return job
@@ -195,8 +196,8 @@ class Service:
             self.save(job)
 
         def reserve():
-            if self.stop.is_set() or job["requests"] >= 10:
-                raise ValueError("已停止或达到 10 次模型请求上限")
+            if self.stop.is_set() or job["requests"] >= job.get("request_limit", 10):
+                raise ValueError("已停止或达到模型请求上限")
             job["requests"] += 1
             self.save(job)
 
@@ -448,7 +449,7 @@ class Service:
                     patch
                     and job.get("approved")
                     and job.get("round", 0) < job.get("repair_limit", 1)
-                    and job["requests"] <= 8  # Fresh read and edit require separate decisions.
+                    and job["requests"] <= job.get("request_limit", 10) - 2  # Fresh read and edit require separate decisions.
                     and all(r["ok"] or r["repairable"] for r in job["results"])
                 ):
                     job["can_repair"] = True
@@ -529,7 +530,7 @@ class Service:
             job = self.get(key)
             folder = self.attempt(job)
             if op == "repair" and job["status"] == "blocked" and job.get("can_repair"):
-                if job.get("round", 0) >= job.get("repair_limit", 1) or job["requests"] > 8:
+                if job.get("round", 0) >= job.get("repair_limit", 1) or job["requests"] > job.get("request_limit", 10) - 2:
                     raise ValueError("补修或模型请求额度已耗尽")
                 if (self.name, self.engine, self.adapter) != (
                     job["model"],

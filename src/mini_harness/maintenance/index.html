@@ -99,7 +99,7 @@ async function menu(){
  $('policy').textContent=restricted?'在受限进程中运行原版和修改后的测试。失败时可最多自动补修两次，写回前由你确认。':continuous?'先在原项目副本复现问题，再集中展示修改。运行候选代码和写回都需要你确认。':'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
- $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
+ $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
  $('history').replaceChildren()
  el($('history'),'option','历史任务').value=''
  for(const j of cfg.jobs) el($('history'),'option',labels[j.status]+' · '+j.goal).value=j.id
@@ -271,7 +271,7 @@ function display(j){
    action('verify','只复核已有修改','primary')
  }
  if(j.status==='blocked' && j.can_repair){
-   el($('results'),'p','将向模型发送上版差异和失败证据，沿用测试范围。最多再请求 '+(10-j.requests)+' 次，新补丁仍需确认。')
+   el($('results'),'p','将向模型发送上版差异和失败证据，沿用测试范围。最多再请求 '+((j.request_limit||10)-j.requests)+' 次，新补丁仍需确认。')
    action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){

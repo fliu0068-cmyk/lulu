@@ -139,7 +139,7 @@ def evidence(job, work, rows):
         if row["status"] in ("failed", "blocked_by_hook") and len(errors) < 3:
             errors.append([tool, (row["error_text"] or row["result_text"] or "")[:320], row["artifact_path"]])
     note = dict(
-        remaining=max(0, 10 - job["requests"]),
+        remaining=max(0, job.get("request_limit", 10) - job["requests"]),
         baseline=job["baseline"][:16],
         reads=reads,
         historical_errors=errors,

@@ -144,7 +144,7 @@ def run_graph(folder, job, runtime):
     graph.add_edge(START, "decide")
     graph.add_conditional_edges("decide", lambda s: "execute" if s["status"] == "tools" else END)
     graph.add_conditional_edges("execute", lambda s: "decide" if s["status"] == "continue" else END)
-    config = {"configurable": {"thread_id": sid}, "recursion_limit": 30}
+    config = {"configurable": {"thread_id": sid}, "recursion_limit": 2 * runtime.max_turns + 10}
     with SqliteSaver.from_conn_string(str(folder / "graph.db")) as saver:
         app = graph.compile(checkpointer=saver)
         cp = app.get_state(config)

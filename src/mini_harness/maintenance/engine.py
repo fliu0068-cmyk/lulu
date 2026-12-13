@@ -345,7 +345,7 @@ def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
                     writes += 1
                 if writes and row["tool_name"] == "pytest":
                     return True
-            return writes >= 6 or (writes and job["requests"] >= 10)
+            return writes >= 6 or (writes and job["requests"] >= job.get("request_limit", 10))
         return any(
             c["tool_name"] == "edit_file" and c["status"] == "succeeded"
             for c in store.previous_calls(job["id"], index)
@@ -361,7 +361,7 @@ def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
         context_strategy=build_context_strategy("cache-stable", folder / "artifacts"),
         store=store,
         system_prompt=prompt,
-        max_turns=10,
+        max_turns=job.get("request_limit", 10),
         model_name=job["model"],
         workdir=work,
         provider_name="maintenance",
