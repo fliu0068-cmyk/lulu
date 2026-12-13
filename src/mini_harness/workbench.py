@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import migration, semantic, verification
+from . import migration, repair, semantic, verification
 from .storage import SQLiteStore
 
 
@@ -27,6 +27,10 @@ class Target(Action):
     old: str = Field(min_length=1, max_length=64)
     new: str = Field(min_length=1, max_length=64)
     intent: str = Field(min_length=3, max_length=400)
+
+
+class RepairApproval(Action):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class Approval(Target):
@@ -69,6 +73,8 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
                     status TEXT NOT NULL, error TEXT);
                 CREATE TABLE IF NOT EXISTS migration_reviews(
                     task TEXT PRIMARY KEY, details TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS migration_repairs(
+                    parent TEXT PRIMARY KEY, child TEXT);
                 CREATE TABLE IF NOT EXISTS migration_checks(
                     task TEXT PRIMARY KEY, details TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS migration_updates(
@@ -120,6 +126,7 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
             con.execute("BEGIN")
             row = get_job(con, task)
             events = updates(con, task)
+            link = con.execute("SELECT child FROM migration_repairs WHERE parent=?", (task,)).fetchone()
             check = con.execute("SELECT details FROM migration_checks WHERE task=?", (task,)).fetchone()
             meta = con.execute("SELECT details FROM migration_reviews WHERE task=?", (task,)).fetchone()
         calls = {json.loads(r["args_json"])["path"]: r for r in store.get_session_tool_calls(task)}
@@ -132,9 +139,14 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
             if state == "failed" and call.get("error_text") == "skipped":
                 state = "skipped"
             files.append(dict(item, status=state, attempts=call.get("attempt_count", 0)))
-        return dict(id=task, workspace=root.name, status=row["status"], error=row["error"],
-                    files=files, events=events, check=json.loads(check[0]) if check else None,
-                    review=json.loads(meta[0]) if meta else None)
+        review = json.loads(meta[0]) if meta else None
+        result = json.loads(check[0]) if check else None
+        eligible = bool(planner and verify and paths and review and not review.get("parent")
+                        and row["status"] == "completed" and result and result["code"] == 1
+                        and result["target"] == verify and not link)
+        return dict(id=task, can_repair=eligible, repair_used=bool(link),
+                    child=link["child"] if link else None, workspace=root.name, status=row["status"], error=row["error"],
+                    files=files, events=events, check=result, review=review)
 
     @app.get("/tasks")
     def history():
@@ -182,6 +194,37 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
         return save(items, dict(old=body.old, new=body.new, intent=body.intent,
                                 model=model_name, decisions=decisions))
 
+    def repair_data(task):
+        job = snapshot(task)
+        if not job["can_repair"]:
+            raise HTTPException(409, "修复不可用或已达到一次上限")
+        try:
+            return repair.preview(root, job, paths, model_name)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/tasks/{task}/repair-preview")
+    def repair_preview(task: str, body: Action):
+        payload, _, digest = repair_data(task)
+        return dict(payload=payload, digest=digest)
+
+    @app.post("/tasks/{task}/repair", status_code=201)
+    def repair_plan(task: str, body: RepairApproval):
+        payload, files, digest = repair_data(task)
+        if body.digest != digest:
+            raise HTTPException(409, "请重新预览修复内容")
+        # Reserve before the network call. A lost response must not trigger another charge.
+        with closing(connection()) as con, con:
+            if not con.execute("INSERT OR IGNORE INTO migration_repairs(parent) VALUES (?)",
+                               (task,)).rowcount:
+                raise HTTPException(409, "该任务已请求过修复")
+        try:
+            items, decisions = semantic.propose(planner, payload, files)
+        except Exception as exc:
+            raise HTTPException(502, "修复请求失败，本轮额度已使用，文件未修改") from exc
+        return save(items, dict(parent=task, target=verify, old=payload["old"], new=payload["new"],
+                                intent=payload["intent"], model=model_name, decisions=decisions))
+
     def save(items, review=None):
         if sum(len(i["diff"].encode()) for i in items) > 1_000_000:
             raise HTTPException(422, "变更预览超过 1 MB，请缩小工作目录")
@@ -191,6 +234,8 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
                         (task, scope, json.dumps(items, ensure_ascii=False)))
             if review:
                 con.execute("INSERT INTO migration_reviews VALUES (?,?)", (task, json.dumps(review)))
+                if review.get("parent"):
+                    con.execute("UPDATE migration_repairs SET child=? WHERE parent=?", (task, review["parent"]))
             if items:
                 record(con, task, "planned", f"生成迁移计划，共 {len(items)} 个文件")
             else:
@@ -255,6 +300,10 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
             job = get_job(con, task)
             if paths and any(item["path"] not in paths for item in json.loads(job["manifest"])):
                 raise HTTPException(409, "历史计划超出当前文件范围，请重新生成")
+            meta = con.execute("SELECT details FROM migration_reviews WHERE task=?", (task,)).fetchone()
+            review = json.loads(meta[0]) if meta else {}
+            if review.get("parent") and (not paths or verify != review["target"]):
+                raise HTTPException(409, "请沿用修复计划的文件范围与回归目标")
             allowed = ("waiting_human",) if skip else ("planned", "interrupted")
             if job["status"] not in allowed:
                 raise HTTPException(409, "当前状态不允许该操作，请刷新任务")

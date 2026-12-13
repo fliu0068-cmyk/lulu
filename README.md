@@ -85,3 +85,9 @@ mini-migrate "$demo/orders" --db "$demo/orders.db" --model deepseek-flash
 [日志诊断对照](docs/20-command-output-budget.md) · [中断恢复测试](docs/18-recovery-evidence.md) · [开发档案](https://github.com/fliu0068-cmyk/mini-harness-docs)
 
 本仓库暂未提供开源许可证。
+
+### 回归失败后修复误改
+
+模型迁移时同时指定 `--include` 和 `--verify`。若 pytest 失败，可在工作台预览修复请求。请检查其中的日志、路径与代码，确认后才会发送给模型。修复差异需要单独确认写入，随后再次运行相同的测试。
+
+只支持撤销原计划在报错行改过的方法名。每个失败任务最多请求一次，失败也占用次数。[实验与限制](docs/24-traceback-repair.md)

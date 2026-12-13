@@ -253,3 +253,58 @@ def test_restricted_restart_rejects_old_plan(tmp_path):
     with TestClient(create_app(tmp_path, db, paths=["selected.py"]), base_url="http://127.0.0.1") as api:
         assert api.post("/tasks/" + job["id"] + "/resume", json={}).status_code == 409
         assert source.read_text() == original
+
+
+@pytest.mark.parametrize("outcome", ["pass", "still_fails", "bad_response"])
+def test_traceback_repair_once(tmp_path, outcome):
+    db = tmp_path / "state.db"
+    src = tmp_path / "service.py"
+    src.write_text("def run(a,b):\n    a.warn(); b.warn()\n")
+    test_file = tmp_path / "test_service.py"
+    test_file.write_text("from service import run\nfrom unittest.mock import Mock\n"
+                         "def test_run():\n    run(Mock(spec=['warning']),Mock(spec=['warn']))\n")
+    model = Selector([change, dict(change, id=2)])
+    def app():
+        return TestClient(create_app(tmp_path, db, planner=model, model_name="selector",
+                                     paths=["service.py"], verify=test_file.name),
+                          base_url="http://127.0.0.1")
+
+    with app() as api:
+        digest = api.post("/candidates", json=target).json()["digest"]
+        job = api.post("/proposals", json=dict(**target, digest=digest)).json()
+        parent = "/tasks/" + job["id"]
+        api.post(parent + "/resume", json={})
+        assert finish(api, parent)["check"]["code"] == 1
+        preview = api.post(parent + "/repair-preview", json={}).json()
+        assert len(preview["payload"]["calls"]) == 2
+        assert "AttributeError" in preview["payload"]["pytest_tail"]
+        request = dict(digest=preview["digest"])
+        assert api.post(parent + "/repair", json={"digest": "0"*64}).status_code == 409
+        text = src.read_text()
+        src.write_text(text + "# user change")
+        assert api.post(parent + "/repair", json=request).status_code == 409
+        src.write_text(text)
+        assert len(model.requests) == 1
+        model.rows = [dict(keep, id=1), dict(change, id=2)] if outcome == "pass" else [change, keep]
+        if outcome == "bad_response":
+            model.rows = []
+        response = api.post(parent + "/repair", json=request)
+        assert api.post(parent + "/repair", json=request).status_code == 409
+        assert len(model.requests) == 2
+        assert src.read_text() == text
+        if outcome == "bad_response":
+            assert response.status_code == 502
+            return
+        assert response.status_code == 201
+        child = "/tasks/" + response.json()["id"]
+        assert response.json()["review"]["parent"] == job["id"]
+
+    with app() as api:
+        assert api.post(parent + "/repair", json=request).status_code == 409
+        assert api.post(child + "/resume", json={}).status_code == 202
+        result = finish(api, child)
+        assert result["check"]["status"] == ("passed" if outcome == "pass" else "failed")
+        assert api.post(child + "/repair-preview", json={}).status_code == 409
+        assert len(model.requests) == 2
+        if outcome == "pass":
+            assert "a.warning(); b.warn()" in src.read_text()

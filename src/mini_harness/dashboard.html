@@ -88,6 +88,12 @@ summary{cursor:pointer}
 <div id="problem" role="alert"></div>
 <footer><button id="close" class="right">取消</button><button class="primary" id="plan"></button></footer>
 </dialog>
+<dialog id="fix">
+<h2>审查修复请求</h2>
+<p>仅允许撤销原计划中出现在报错行的改名。以下内容会发送给模型，可能产生费用。每个任务限一次，生成差异后仍需确认写入。</p>
+<pre id="request" style="min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto"></pre>
+<footer><button class="right" id="dismiss">取消</button><button class="primary" id="sendFix">生成修复计划</button></footer>
+</dialog>
 <script>
 const $=id=>document.getElementById(id)
 function add(parent,tag,text,cls=''){
@@ -130,6 +136,9 @@ function render(t){
   $('apply').textContent=actions[t.status]||''
   $('goal').textContent=review?review.intent+'  /  '+review.model:'本地规则 · logging.warn → logging.warning'
   $('error').textContent=t.error||''
+  if(review?.parent){
+    add($('checks'),'button','查看原任务 '+review.parent.slice(0,7)).onclick=()=>load(review.parent)
+  }
   if(t.check){
     const c=t.check
     const panel=add($('checks'),'details','')
@@ -138,6 +147,13 @@ function render(t){
     const outcome={passed:'通过',failed:'未通过',timeout:'超时',error:'启动失败'}[c.status]
     add(panel,'summary','pytest '+outcome+' · '+c.target+'  '+(panel.open?'':c.tail.trim().split('\n').at(-1)))
     add(panel,'pre',(c.truncated?'… 仅显示末尾输出\n':'')+c.tail)
+    if(t.can_repair){
+      add($('checks'),'button','预览修复请求','primary').onclick=()=>openFix(t.id)
+    }else if(t.child){
+      add($('checks'),'button','查看修复计划 '+t.child.slice(0,7)).onclick=()=>load(t.child)
+    }else if(t.repair_used||review?.parent&&panel.open){
+      add($('checks'),'p','修复次数已用完，请人工检查。')
+    }
   }else if(verify&&actions[t.status]){
     add($('checks'),'p','文件处理结束后将自动运行 pytest '+verify+'，测试会执行本地项目代码。')
   }
@@ -167,6 +183,31 @@ function render(t){
   add($('log'),'strong','执行记录')
   for(const e of t.events)add($('log'),'div',e.message)
 }
+async function openFix(id){
+  try{
+    const pre=await api('/tasks/'+id+'/repair-preview',{})
+    if(id!==task?.id)return
+    $('request').textContent=JSON.stringify(pre.payload,null,2)
+    $('sendFix').textContent='发送给 '+model+' 生成计划'
+    $('fix').showModal()
+    $('dismiss').onclick=()=>$('fix').close()
+    $('fix').oncancel=e=>{if($('sendFix').disabled)e.preventDefault()}
+    $('sendFix').onclick=async()=>{
+      $('sendFix').disabled=$('dismiss').disabled=true
+      $('sendFix').textContent='分析失败日志…'
+      try{
+        const child=await api('/tasks/'+id+'/repair',{digest:pre.digest})
+        await load(child.id)
+      }catch(e){
+        await load(id)
+        $('error').textContent=e.message
+      }finally{
+        $('fix').close()
+        $('sendFix').disabled=$('dismiss').disabled=false
+      }
+    }
+  }catch(e){$('error').textContent=e.message}
+}
 async function load(id){
   const token=++version
   stream?.close()
@@ -183,7 +224,9 @@ async function load(id){
       const name=t.review?t.review.old+' → '+t.review.new:'logging.warn → warning'
       add($('jobs'),'option',name+'   /   '+t.id.slice(0,7)+' · '+(t.check&&t.check.status!=='passed'?'回归未通过':labels[t.status])).value=t.id
     }
-    const current=jobs.find(t=>t.id===id)||jobs[0]
+    const current=id?(jobs.find(t=>t.id===id)||await api('/tasks/'+id)):jobs[0]
+    if(token!==version)return
+    if(id&&!jobs.includes(current))add($('jobs'),'option','历史任务 '+id.slice(0,7)).value=id
     if(current)$('jobs').value=current.id
     render(current)
     if(current?.status==='running'){
