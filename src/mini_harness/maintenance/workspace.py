@@ -203,6 +203,54 @@ def verified(before, after):
     )
 
 
+def verification_issue(before, after):
+    if verified(before, after):
+        return ""
+    for label, run in (("原项目", before), ("修改后", after)):
+        if run["code"] not in (0, 1) or not run["rows"]:
+            missing = re.search(r"ModuleNotFoundError: No module named '([\w.]+)'", run["tail"])
+            if missing:
+                return f"{label}无法导入 {missing[1]}，请检查依赖和模块路径"
+            if run["code"] == 5 or (not run["rows"] and run["code"] == 0):
+                return f"{label}未收集到测试，请核对测试文件"
+            return f"{label}测试未正常完成，请展开日志检查环境或导入错误"
+    if before["rows"].keys() != after["rows"].keys():
+        return "前后测试用例不同，请核对收集范围"
+    return "修改后仍有失败或未通过的测试，请查看复测日志"
+
+
+def _split_imports(raw, tree, names):
+    """Keep binding order, aliases, BOM and line endings. Never relocate comments."""
+    lines = raw.split(b"\n")
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or node.level or node.module != "collections":
+            continue
+        moved = [a.name in names for a in node.names]
+        if not any(moved) or all(moved):
+            continue
+        pos = node.lineno - 1
+        line = lines[pos]
+        prefix = b"\xef\xbb\xbf" if pos == 0 and line.startswith(b"\xef\xbb\xbf") else b""
+        if (
+            node.col_offset
+            or node.lineno != node.end_lineno
+            or line[len(prefix) + node.end_col_offset :].strip()
+        ):
+            raise ValueError("带注释、跨行或同行多语句的混合导入需人工拆分")
+        groups = []
+        previous = None
+        for alias, move in zip(node.names, moved, strict=True):
+            if previous != move:
+                groups.append(b"from collections.abc import " if move else b"from collections import ")
+            else:
+                groups[-1] += b", "
+            groups[-1] += line[len(prefix) + alias.col_offset : len(prefix) + alias.end_col_offset]
+            previous = move
+        newline = b"\r\n" if line.endswith(b"\r") else b"\n"
+        lines[pos] = prefix + newline.join(groups) + line[len(prefix) + node.end_col_offset :]
+    return b"\n".join(lines)
+
+
 def modernize_collections(root, path):
     """Upgrade supported ABC references, retaining aliases and unrelated imports."""
     import collections.abc
@@ -217,6 +265,10 @@ def modernize_collections(root, path):
     raw = _target(root, path).read_bytes()
     tree = ast.parse(raw)
     names = set(collections.abc.__all__)
+    original = raw
+    raw = _split_imports(raw, tree, names)
+    if original != raw:
+        tree = ast.parse(raw)
     aliases, edits = set(), []
     bom = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
     for node in tree.body:
@@ -265,7 +317,7 @@ def modernize_collections(root, path):
                 )
             )
             need_import = True
-    if not edits:
+    if not edits and raw == original:
         raise ValueError("没有可迁移的 collections 抽象基类引用")
     lines = raw.split(b"\n")
     if need_import:
@@ -286,7 +338,7 @@ def modernize_collections(root, path):
         lines[lineno - 1] = line[:col] + token + line[col:]
     after = b"\n".join(lines)
     compile(after, path, "exec")
-    return raw, after
+    return original, after
 
 
 def rebuild_candidate(candidate, rows):

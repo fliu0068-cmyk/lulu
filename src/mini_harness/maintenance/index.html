@@ -47,7 +47,8 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <small id="path"></small>
 <h1>要修复哪个 Python 兼容性问题？</h1>
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
-<p>Agent 会在副本里查找问题、迁移旧方法及标准库引用并运行 pytest。你确认后才会写回项目。</p>
+<div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
+<p>在副本里修改代码并运行 pytest。你确认后才写回项目。</p>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 </form>
@@ -66,6 +67,10 @@ const $=s=>document.getElementById(s)
 const labels={queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null
+for(const btn of $('examples').querySelectorAll('button'))btn.onclick=()=>{
+ $('goal').value=btn.textContent
+ $('goal').focus()
+}
 function el(parent,tag,text,cls=''){
  const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n
 }
@@ -97,19 +102,26 @@ function display(j){
      display(j.children[selected])
      const back=el($('actions'),'button','返回所有项目')
      back.onclick=()=>{selected=null;display(j)}
-     $('title').textContent=j.children[selected].root
+     $('title').textContent=j.goal
+     $('status').textContent=j.children[selected].root+' · '+labels[j.children[selected].status]
      return
    }
    $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
    $('title').textContent=j.goal
    $('status').textContent=labels[j.status]+' · '+j.requests+' 次模型请求'
-   $('explain').textContent='逐个查看验证结果，确认后单独写回。'
+   const counts=new Map()
+   for(const c of j.children)counts.set(c.status,(counts.get(c.status)||0)+1)
+   $('explain').textContent=Array.from(counts,([k,n])=>n+' 个'+labels[k]).join(' · ')
    for(const k of ['patch','timeline','note'])$(k).hidden=true
    $('actions').replaceChildren();$('results').replaceChildren()
    j.children.forEach((child,i)=>{
      const row=el($('results'),'div','','block')
      el(row,'code',child.root)
      el(row,'div',labels[child.status]+' · '+child.files.length+' 个文件')
+     if(child.results?.length){
+       const sum=k=>child.results.reduce((a,r)=>a+r[k],0)
+       el(row,'small','测试通过 '+sum('before')+'/'+sum('total')+' → '+sum('after')+'/'+sum('after_total'))
+     }
      if(child.error)el(row,'p',child.error,'warn')
      el(row,'button','查看项目').onclick=()=>{selected=i;display(j)}
    })
@@ -141,7 +153,11 @@ function display(j){
    const block=el($('results'),'div','','block')
    el(block,'code',r.path)
    el(block,'div',r.before+' / '+r.total+' 通过 → '+r.after+' / '+(r.after_total??r.total)+' 通过 · '+(r.ok?'用例一致':'复核失败'))
-   const d=el(block,'details','');el(d,'summary','复测日志');el(d,'pre',r.log)
+   if(r.issue)el(block,'div',r.issue,'warn')
+   for(const [name,log] of [['修改前日志',r.original_log],['复测日志',r.log]]){
+     if(!log)continue
+     const d=el(block,'details','');el(d,'summary',name);el(d,'pre',log)
+   }
  }
  $('patch').hidden=!j.files.length
  for(const f of j.files){
@@ -160,6 +176,9 @@ function display(j){
    try{await api('/jobs/'+j.id+'/'+(selected===null?'':selected+'-')+op,{});await openJob(j.id)}
    catch(e){await openJob(j.id);fail(e)}
   }
+ }
+ if(j.status==='blocked'){
+   el($('actions'),'button','调整目标').onclick=()=>{home();$('goal').value=j.goal}
  }
  if(running)action('cancel','停止任务')
  if(j.status==='waiting_human'){

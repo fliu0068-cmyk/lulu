@@ -128,7 +128,8 @@ def test_langchain_tool_pair():
 
 
 @pytest.mark.parametrize("engine", ["native", "graph"])
-def test_production_source_and_independent_check(tmp_path, engine):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_production_source_and_independent_check(tmp_path, engine, mixed):
     if engine == "graph":
         pytest.importorskip("langgraph.checkpoint.sqlite")
     from mini_harness.maintenance.service import Service
@@ -137,9 +138,13 @@ def test_production_source_and_independent_check(tmp_path, engine):
     root.mkdir()
     code = root / "parser.py"
     original = "import collections\ndef accepts(value): return isinstance(value, collections.Callable)\n"
+    if mixed:
+        original = "from collections import Counter, Callable as C\ndef accepts(value): return isinstance(value, C)\n"
     code.write_text(original)
     test = root / "test_parser.py"
-    test.write_text("from parser import accepts\ndef test_parser(): assert accepts(int) and not accepts(1)\n")
+    test.write_text(
+        "def test_parser():\n    from parser import accepts\n    assert accepts(int) and not accepts(1)\n"
+    )
     model = MockLLMClient(
         [
             ScriptedTurn(tool_calls=[ToolCallRequest("t", "pytest", {"path": test.name})]),
@@ -152,6 +157,9 @@ def test_production_source_and_independent_check(tmp_path, engine):
     service.pool.shutdown(wait=True)
     job = service.get(key)
     assert job["status"] == "ready", job
+    if mixed:
+        assert "ImportError" in job["results"][0]["original_log"]
+        assert "from collections.abc import Callable as C" in job["files"][0]["diff"]
     assert code.read_text() == original
     assert model.recorded_requests[1].messages[-1]["content"][0]["is_error"]
     test.write_text("# changed after verification")
@@ -163,19 +171,56 @@ def test_production_source_and_independent_check(tmp_path, engine):
 def test_external_failure_retrieval(tmp_path):
     from mini_harness.maintenance.engine import registry
     from mini_harness.tools.base import ToolOutcome, ToolSpec
+
     folder = tmp_path / "job"
     work = folder / "work"
     work.mkdir(parents=True)
     ctx = build_context_strategy("cache-stable", folder / "artifacts")
     tools = registry(work, lambda *_: None, lambda: False, lambda *_: None)
-    tools.register(ToolSpec("long_failure", "log", {}, "idempotent", False, False, 1, 0),
-                   lambda: ToolOutcome(False, "z"*9000 + "\nAssertionError: failed"))
-    model = MockLLMClient([ScriptedTurn(tool_calls=[ToolCallRequest("one", "long_failure", {})]),
-                           ScriptedTurn(text="done")])
+    tools.register(
+        ToolSpec("long_failure", "log", {}, "idempotent", False, False, 1, 0),
+        lambda: ToolOutcome(False, "z" * 9000 + "\nAssertionError: failed"),
+    )
+    model = MockLLMClient(
+        [ScriptedTurn(tool_calls=[ToolCallRequest("one", "long_failure", {})]), ScriptedTurn(text="done")]
+    )
     store = SQLiteStore(folder / "ledger.db")
     harness = AgentHarness(llm=model, tools=tools, context_strategy=ctx, store=store, workdir=work)
     harness.run("diagnose", "job")
-    row, = store.get_session_tool_calls("job")
+    (row,) = store.get_session_tool_calls("job")
     args = dict(path=row["artifact_path"], start=1, keyword="AssertionError")
     assert tools.execute("read_log", args) == (True, "2: AssertionError: failed")
-    assert not tools.execute("read_log", dict(args, path=str(folder/"ledger.db")))[0]
+    assert not tools.execute("read_log", dict(args, path=str(folder / "ledger.db")))[0]
+
+
+def test_split_mixed_collections(tmp_path):
+    f = tmp_path / "mixed.py"
+    original = b"\xef\xbb\xbffrom collections import Counter, Mapping as M, Iterable, deque\r\nx = M\r\n"
+    f.write_bytes(original)
+    before, after = modernize_collections(tmp_path, f.name)
+    assert before == original
+    assert after == (
+        b"\xef\xbb\xbffrom collections import Counter\r\nfrom collections.abc import Mapping as M, Iterable\r\n"
+        b"from collections import deque\r\nx = M\r\n"
+    )
+    f.write_bytes(after)
+    with pytest.raises(ValueError, match="没有可迁移"):
+        modernize_collections(tmp_path, f.name)
+    for text in (
+        "from collections import Counter, Mapping # noqa",
+        "from collections import (Counter,\nMapping)",
+    ):
+        f.write_text(text)
+        with pytest.raises(ValueError, match="人工拆分"):
+            modernize_collections(tmp_path, f.name)
+
+
+def test_verification_reasons():
+    from mini_harness.maintenance.workspace import verification_issue
+
+    green = dict(code=0, rows={"a": "passed"}, tail="")
+    missing = dict(code=2, rows={}, tail="ModuleNotFoundError: No module named 'foo.bar'")
+    assert "foo.bar" in verification_issue(missing, green)
+    assert "未收集" in verification_issue(green, dict(code=5, rows={}, tail=""))
+    assert "用例不同" in verification_issue(green, dict(green, rows={"b": "passed"}))
+    assert not verification_issue(green, green)

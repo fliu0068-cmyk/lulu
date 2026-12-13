@@ -21,7 +21,7 @@ from .workspace import (
     rebuild_candidate,
     snapshot,
     test_file,
-    verified,
+    verification_issue,
 )
 
 
@@ -189,6 +189,7 @@ class Service:
                 for path in job["tests"]:
                     before = check(base, path, self.stop.is_set, profile)
                     after = check(candidate, path, self.stop.is_set, profile)
+                    issue = verification_issue(before, after)
                     job["results"].append(
                         dict(
                             path=path,
@@ -196,13 +197,15 @@ class Service:
                             total=before["total"],
                             after=after["passed"],
                             after_total=after["total"],
-                            ok=verified(before, after),
+                            ok=not issue,
+                            issue=issue,
+                            original_log=before["tail"][-6000:] if before["code"] else "",
                             log=after["tail"][-6000:],
                         )
                     )
                     self.save(job)
             if not all(r["ok"] for r in job["results"]):
-                raise ValueError("复核未通过，测试项或结果不符合要求")
+                raise ValueError(next(r["issue"] for r in job["results"] if not r["ok"]))
             if job["files"] and not any(r["before"] < r["total"] for r in job["results"]):
                 raise ValueError("原测试已通过，未证实修改必要性")
             job["status"] = "ready" if job["files"] else "unchanged"
