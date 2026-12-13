@@ -82,3 +82,25 @@ def test_review(tmp_path, engine):
     s.action(key, "apply")
     assert "* 2" in (root / "calc.py").read_text()
     s.pool.shutdown()
+
+
+def test_read_version_and_scope(tmp_path):
+    from mini_harness.maintenance.patches import authorized_fragment, evidence, read_page
+
+    root = project(tmp_path)
+    text = read_page(root, "calc.py", 1, "abc0")
+    row = dict(
+        tool_name="read_file", status="succeeded", result_text=text, args_json='{"path":"calc.py","line":1}'
+    )
+    job = dict(id="abc", baseline="hash", requests=3)
+    args = dict(
+        read_ref=text.split()[0].split("=")[1], path="calc.py", old_text="return x", new_text="return 2*x"
+    )
+    assert args["read_ref"] in evidence(job, root, [row])
+    assert authorized_fragment(root, args, [row], "abc0")[1].endswith(b"return 2*x\n")
+    with pytest.raises(ValueError):
+        authorized_fragment(root, args, [row], "other0")
+    (root / "calc.py").write_text("# changed\ndef double(x): return x\n")
+    assert "已过期" in evidence(job, root, [row])
+    with pytest.raises(ValueError):
+        authorized_fragment(root, args, [row], "abc0")

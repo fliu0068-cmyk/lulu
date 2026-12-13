@@ -87,6 +87,8 @@ ALIASES = {
 
 
 def replacement(root, path, old, new, lines):
+    if old == new:
+        raise ValueError("方法名没有变化，请重新核对调用类型")
     if Path(path).as_posix() != path or ".." in Path(path).parts:
         raise ValueError("请使用规范的项目相对路径")
     if Path(path).name in {"setup.py", "conftest.py", "__init__.py"}:
