@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import migration, semantic
+from . import migration, semantic, verification
 from .storage import SQLiteStore
 
 
@@ -40,10 +40,13 @@ LABELS = {
 }
 
 
-def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAPI:
+def create_app(root: Path, db: Path, *, planner=None, model_name=None,
+               verify=None, paths=None) -> FastAPI:
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Expected a workspace directory")
+    if verify:
+        verify = verification.target_path(root, verify)
     store = SQLiteStore(db)
     scope = str(root)
 
@@ -65,6 +68,8 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
                     id TEXT PRIMARY KEY, root TEXT NOT NULL, manifest TEXT NOT NULL,
                     status TEXT NOT NULL, error TEXT);
                 CREATE TABLE IF NOT EXISTS migration_reviews(
+                    task TEXT PRIMARY KEY, details TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS migration_checks(
                     task TEXT PRIMARY KEY, details TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS migration_updates(
                     seq INTEGER PRIMARY KEY, task TEXT NOT NULL, message TEXT NOT NULL);
@@ -115,6 +120,7 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
             con.execute("BEGIN")
             row = get_job(con, task)
             events = updates(con, task)
+            check = con.execute("SELECT details FROM migration_checks WHERE task=?", (task,)).fetchone()
             meta = con.execute("SELECT details FROM migration_reviews WHERE task=?", (task,)).fetchone()
         calls = {json.loads(r["args_json"])["path"]: r for r in store.get_session_tool_calls(task)}
         files = []
@@ -127,7 +133,8 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
                 state = "skipped"
             files.append(dict(item, status=state, attempts=call.get("attempt_count", 0)))
         return dict(id=task, workspace=root.name, status=row["status"], error=row["error"],
-                    files=files, events=events, review=json.loads(meta[0]) if meta else None)
+                    files=files, events=events, check=json.loads(check[0]) if check else None,
+                    review=json.loads(meta[0]) if meta else None)
 
     @app.get("/tasks")
     def history():
@@ -139,18 +146,18 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
     @app.post("/tasks", status_code=201)
     def scan(body: Action):
         try:
-            items = migration.plan(root)
+            items = [i for i in migration.plan(root) if not paths or i["path"] in paths]
         except (OSError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
         return save(items)
 
     @app.get("/workspace")
     def workspace():
-        return {"workspace": root.name, "model": model_name if planner else None}
+        return {"workspace": root.name, "verify": verify, "paths": paths, "model": model_name if planner else None}
 
     def candidates(body):
         try:
-            return semantic.collect(root, body.old, body.new, body.intent)
+            return semantic.collect(root, body.old, body.new, body.intent, paths=paths)
         except (OSError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -208,8 +215,11 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
                     con.execute("INSERT INTO migration_updates(task,message) VALUES (?,?)",
                                 (task, f"{label} · {path}"))
 
-            result = migration.execute(root, store, task, items, on_progress=progress)
-            state = result.status
+            session = store.get_session(task)
+            if session and session["status"] == "completed":
+                state = "completed"  # Interrupted during verification. Never replay the writes.
+            else:
+                state = migration.execute(root, store, task, items, on_progress=progress).status
             calls = store.get_session_tool_calls(task)
             if state == "completed" and (len(calls) != len(items) or any(
                 c["status"] != "succeeded" and c.get("error_text") != "skipped" for c in calls
@@ -217,8 +227,23 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
                 raise RuntimeError("部分文件未完成，请检查工作区")
             if state not in ("completed", "waiting_human"):
                 raise RuntimeError(f"任务未完成：{state}")
-            with closing(connection()) as con, con:
-                record(con, task, state)
+            if state == "completed" and verify:
+                with closing(connection()) as con, con:
+                    con.execute("INSERT INTO migration_updates(task,message) VALUES (?,?)",
+                                (task, f"运行 pytest · {verify}"))
+                try:
+                    result_check = verification.check(root, verify)
+                except Exception as exc:
+                    result_check = dict(target=verify, status="error", tail=str(exc)[:300], code=None)
+                message = {"passed": "测试通过", "failed": "测试失败", "timeout": "测试超时",
+                           "error": "测试未启动"}[result_check["status"]]
+                with closing(connection()) as con, con:
+                    con.execute("INSERT OR REPLACE INTO migration_checks VALUES (?,?)",
+                                (task, json.dumps(result_check)))
+                    record(con, task, state, "文件处理结束 · " + message)
+            else:
+                with closing(connection()) as con, con:
+                    record(con, task, state)
         except Exception as exc:
             logging.exception("Migration %s failed", task)
             with closing(connection()) as con, con:
@@ -228,6 +253,8 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None) -> FastAP
         with closing(connection()) as con, con:
             con.execute("BEGIN IMMEDIATE")
             job = get_job(con, task)
+            if paths and any(item["path"] not in paths for item in json.loads(job["manifest"])):
+                raise HTTPException(409, "历史计划超出当前文件范围，请重新生成")
             allowed = ("waiting_human",) if skip else ("planned", "interrupted")
             if job["status"] not in allowed:
                 raise HTTPException(409, "当前状态不允许该操作，请刷新任务")
@@ -279,6 +306,8 @@ def main():
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--model", help="Enable one opt-in model request per confirmed proposal")
+    parser.add_argument("--verify", metavar="TEST_PATH", help="Auto-run pytest after writing (trusted projects only)")
+    parser.add_argument("--include", action="append", help="Limit migration to a relative Python path (repeatable)")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     planner = None
@@ -288,7 +317,8 @@ def main():
         load_dotenv()
         planner = AnthropicLLMClient(model=args.model, max_tokens=2048)
         planner._client = planner._client.with_options(max_retries=0, timeout=75)
-    uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model,
+                           verify=args.verify, paths=args.include), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

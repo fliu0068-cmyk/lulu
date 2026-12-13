@@ -64,6 +64,10 @@ aside{padding:10px 0;display:contents}#tree{display:flex;overflow:auto;backgroun
 .note{grid-template-columns:62px 40px 1fr;padding:8px}
 pre span{width:30px;padding-right:4px}select{width:100%}
 }
+#checks{overflow-wrap:anywhere}
+#checks details{border-left:3px solid currentColor;background:var(--paper);padding:10px 14px;margin-bottom:14px}
+#checks pre{min-width:0;white-space:pre-wrap;color:var(--ink);max-height:260px;overflow:auto}
+summary{cursor:pointer}
 </style>
 <header><span class="logo">&gt;_</span><strong>Mini Harness</strong> / <code id="workspace"></code>
 <button class="right" id="create">＋ 新建迁移</button></header>
@@ -71,10 +75,10 @@ pre span{width:30px;padding-right:4px}select{width:100%}
 <button class="right" id="refresh">刷新</button><button id="apply" class="primary" hidden></button></div>
 <div role="alert" id="error"></div>
 <main><aside><h2>文件</h2><nav id="tree"></nav><div id="log"></div></aside>
-<article><div id="goal"></div><div id="files"></div></article></main>
+<article><div id="goal"></div><div id="checks"></div><div id="files"></div></article></main>
 <dialog id="dialog">
 <div class="row"><h2>新建迁移</h2><select id="mode" class="right"><option value="semantic">模型筛选</option><option value="local">本地规则</option></select></div>
-<div id="fields">
+<p id="scope"></p><div id="fields">
 <p>按方法名查找 Python 调用，先在本地检查要发送的内容。</p>
 <div class="row"><label>原方法<input id="old" value="warn"></label> → <label>新方法<input id="new" value="warning"></label></div>
 <textarea id="intent" aria-label="迁移目标" rows="2" maxlength="400">只迁移 Python 标准库 logging 创建的日志对象。保留业务对象的方法。</textarea>
@@ -101,7 +105,7 @@ async function api(url,body){
 }
 const labels={planned:'待审查',running:'执行中',completed:'已完成',interrupted:'已中断',waiting_human:'存在冲突',failed:'失败',empty:'无变更',pending:'待写入',done:'已写入',skipped:'已跳过',conflict:'冲突',kept:'保留'}
 const actions={planned:'确认写入',interrupted:'继续迁移',waiting_human:'跳过冲突文件并继续'}
-let model,task,stream,version=0,preview,busy=false
+let verify,scope,model,task,stream,version=0,preview,busy=false
 function diff(parent,text){
   const box=add(parent,'div','','diff')
   let a,b
@@ -117,15 +121,26 @@ function diff(parent,text){
 }
 function render(t){
   task=t
-  for(const id of ['tree','files','log','goal','state','info','error'])$(id).replaceChildren()
+  for(const id of ['checks','tree','files','log','goal','state','info','error'])$(id).replaceChildren()
   $('apply').hidden=!actions[t?.status]
   if(!t){$('goal').textContent='点击「新建迁移」扫描工作目录，审查差异后再写入。';return}
   const review=t.review, decisions=review?.decisions||[]
-  $('state').textContent=labels[t.status]
+  $('state').textContent=t.check?'文件处理结束':labels[t.status]
   $('info').textContent=t.files.length+' 个文件 · '+t.files.reduce((n,f)=>n+f.changes,0)+' 处修改'+(review?' · '+decisions.filter(d=>!d.change).length+' 处保留':'')
   $('apply').textContent=actions[t.status]||''
   $('goal').textContent=review?review.intent+'  /  '+review.model:'本地规则 · logging.warn → logging.warning'
   $('error').textContent=t.error||''
+  if(t.check){
+    const c=t.check
+    const panel=add($('checks'),'details','')
+    panel.open=c.status!=='passed'
+    panel.style.color=panel.open?'#99381d':'var(--green)'
+    const outcome={passed:'通过',failed:'未通过',timeout:'超时',error:'启动失败'}[c.status]
+    add(panel,'summary','pytest '+outcome+' · '+c.target+'  '+(panel.open?'':c.tail.trim().split('\n').at(-1)))
+    add(panel,'pre',(c.truncated?'… 仅显示末尾输出\n':'')+c.tail)
+  }else if(verify&&actions[t.status]){
+    add($('checks'),'p','文件处理结束后将自动运行 pytest '+verify+'，测试会执行本地项目代码。')
+  }
   const paths=new Set([...t.files.map(f=>f.path),...decisions.map(d=>d.path)])
   for(const path of paths){
     const file=t.files.find(f=>f.path===path)
@@ -159,12 +174,14 @@ async function load(id){
     const [cfg,jobs]=await Promise.all([api('/workspace'),api('/tasks')])
     if(token!==version)return
     model=cfg.model
+    verify=cfg.verify
+    scope=cfg.paths
     $('workspace').textContent=cfg.workspace
     $('jobs').replaceChildren()
     if(!jobs.length)add($('jobs'),'option','暂无迁移记录')
     for(const t of jobs){
       const name=t.review?t.review.old+' → '+t.review.new:'logging.warn → warning'
-      add($('jobs'),'option',name+'   /   '+t.id.slice(0,7)+' · '+labels[t.status]).value=t.id
+      add($('jobs'),'option',name+'   /   '+t.id.slice(0,7)+' · '+(t.check&&t.check.status!=='passed'?'回归未通过':labels[t.status])).value=t.id
     }
     const current=jobs.find(t=>t.id===id)||jobs[0]
     if(current)$('jobs').value=current.id
@@ -188,6 +205,7 @@ $('apply').onclick=async()=>{
 }
 function reset(){
   preview=null
+  $("scope").textContent=scope?.length?"限定文件 · "+scope.join(", "):""
   $('samples').replaceChildren()
   $('notice').textContent=model?'':'当前离线。可预览片段，发送需用 --model 启动服务。'
   $('problem').textContent=''

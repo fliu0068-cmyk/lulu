@@ -184,3 +184,72 @@ def test_semantic_conflict_and_all_kept(tmp_path):
         api.post(task + "/skip", json={})
         assert finish(api, task)["files"][0]["status"] == "skipped"
         assert p.read_text() == "a.warn(2)"
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_local_checks_persist_and_never_replay_writes(tmp_path, ok, monkeypatch):
+    db = tmp_path / "db"
+    source = tmp_path / "a.py"
+    other = tmp_path / "b.py"
+    raw = 'import logging\nlogging.warn("warning")\n'
+    source.write_text(raw)
+    other.write_text(raw)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
+    test = tmp_path / "test_check.py"
+    test.write_text("import os\ndef test_result():\n"
+                    "    assert 'ANTHROPIC_API_KEY' not in os.environ\n"
+                    "    assert 'logging.warning' in open('a.py').read()\n"
+                    f"    assert {ok}, 'regression detail'\n")
+
+    def app():
+        return TestClient(create_app(tmp_path, db, verify=test.name, paths=[source.name]),
+                          base_url="http://127.0.0.1")
+
+    with app() as api:
+        job = api.post("/tasks", json={}).json()
+        assert job["check"] is None and len(job["files"]) == 1
+        task = "/tasks/" + job["id"]
+        assert api.post(task + "/resume", json={"verify": "other"}).status_code == 422
+        api.post(task + "/resume", json={})
+        after = finish(api, task)
+        assert after["status"] == "completed"
+        assert after["check"]["status"] == ("passed" if ok else "failed")
+        assert ("1 passed" if ok else "regression detail") in after["check"]["tail"]
+        assert other.read_text() == raw
+        assert api.post(task + "/resume", json={}).status_code == 409
+
+    with app() as api:
+        assert api.get(task).json()["check"] == after["check"]
+
+    with sqlite3.connect(db) as con:
+        con.execute("DELETE FROM migration_checks")
+        con.execute("UPDATE migration_jobs SET status='running'")
+    source.write_text("# external change")
+    with app() as api:
+        assert api.get(task).json()["status"] == "interrupted"
+        assert api.post(task + "/resume", json={}).status_code == 202
+        rerun = finish(api, task)
+        assert rerun["check"]["status"] == "failed"
+        assert source.read_text() == "# external change"
+        assert rerun["files"][0]["attempts"] == after["files"][0]["attempts"]
+
+
+def test_check_timeout_and_scope(tmp_path):
+    from mini_harness.verification import check, target_path
+    with pytest.raises(ValueError):
+        target_path(tmp_path, "..")
+    (tmp_path / "test_wait.py").write_text("import time\ntime.sleep(10)")
+    result = check(tmp_path, "test_wait.py", timeout=0.2)
+    assert result["status"] == "timeout" and result["code"] is None
+
+
+def test_restricted_restart_rejects_old_plan(tmp_path):
+    db = tmp_path / "db"
+    source = tmp_path / "other.py"
+    original = 'import logging\nlogging.warn("warn")'
+    source.write_text(original)
+    with client(tmp_path, db) as api:
+        job = api.post("/tasks", json={}).json()
+    with TestClient(create_app(tmp_path, db, paths=["selected.py"]), base_url="http://127.0.0.1") as api:
+        assert api.post("/tasks/" + job["id"] + "/resume", json={}).status_code == 409
+        assert source.read_text() == original

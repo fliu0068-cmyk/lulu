@@ -72,6 +72,12 @@ mini-migrate "$demo/orders" --db "$demo/orders.db" --model deepseek-flash
 (cd "$demo/orders" && python -m pytest -q -W error::DeprecationWarning)
 ```
 
+### 写入后自动回归
+
+启动时加 `--verify tests` 可在文件处理结束后运行 pytest，失败时页面展开末尾日志。需先安装 pytest。仅对可信代码启用，测试在本机工作目录执行。用可重复的 `--include path/to/file.py` 限定迁移文件。默认不运行测试。
+
+[Beautiful Soup 断言迁移与规则对照](docs/23-migration-verification.md)
+
 ## 实验记录
 
 在 3 份 pytest 失败日志的两轮对照中，DeepSeek 都找到了全部失败用例及对应报错。相比只看首尾预览，按预算展示全文让请求总数从 23 次降至 6 次。

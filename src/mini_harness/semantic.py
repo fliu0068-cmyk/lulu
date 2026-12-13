@@ -50,10 +50,12 @@ def apply_rename(raw, old, new, locations):
     return result
 
 
-def collect(root, old, new, intent):
+def collect(root, old, new, intent, *, paths=None):
     validate_names(old, new)
     rows, files = [], {}
     for path, raw in _sources(root):
+        if paths and path not in paths:
+            continue
         try:
             matches = sites(raw, old)
         except (SyntaxError, ValueError, RecursionError):
