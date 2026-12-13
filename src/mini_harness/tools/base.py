@@ -51,12 +51,18 @@ class ToolSpec:
         }
 
 
+@dataclass(frozen=True)
+class ToolOutcome:
+    success: bool
+    output: str
+
+
 class ToolRegistry:
     """Instance-scoped registry holding tool specs, handlers, and optional idempotency probes."""
 
     def __init__(self) -> None:
         self._specs: dict[str, ToolSpec] = {}
-        self._handlers: dict[str, Callable[..., str]] = {}
+        self._handlers: dict[str, Callable[..., str | ToolOutcome]] = {}
         self._meta_builders: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
         self._probes: dict[str, Callable[[dict[str, Any], dict[str, Any]], ProbeResult]] = {}
         self._read_page_policy: ContextVar[tuple[int | None, Any]] = ContextVar(
@@ -77,7 +83,7 @@ class ToolRegistry:
     def register(
         self,
         spec: ToolSpec,
-        handler: Callable[..., str],
+        handler: Callable[..., str | ToolOutcome],
         probe: Callable[[dict[str, Any], dict[str, Any]], ProbeResult] | None = None,
         prepare_probe_meta: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
@@ -123,6 +129,8 @@ class ToolRegistry:
             return False, f"Error: unknown tool '{name}'"
         try:
             output = handler(**arguments)
+            if isinstance(output, ToolOutcome):
+                return output.success, output.output
             return True, str(output)
         except TimeoutError:
             raise
