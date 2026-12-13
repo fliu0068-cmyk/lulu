@@ -153,6 +153,12 @@ function display(j){
  $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
  j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
  for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
+ if(j.previous){
+   const d=el($('results'),'details','')
+   el(d,'summary','查看首次补丁与失败记录')
+   el(d,'pre',j.previous.files[0].diff)
+   for(const r of j.previous.results)if(!r.ok)el(d,'pre',r.path+'\n'+r.log)
+ }
  if(j.verify_only)el($('results'),'p','模型达到轮次上限。仅复核已有修改和已选测试，请核对是否覆盖完整目标。','warn')
  if(j.pydantic)el($('results'),'p','Pydantic '+j.pydantic+' · 将 V2 弃用警告视为失败，仅迁移代码，不安装依赖。')
  for(const f of j.files){
@@ -205,6 +211,10 @@ function display(j){
  if(j.can_verify && j.status==='blocked'){
    $('explain').textContent='模型已达轮次上限。可以在本机重新执行已选测试，检查现有修改，不再请求模型。'
    action('verify','只复核已有修改','primary')
+ }
+ if(j.status==='blocked' && j.can_repair){
+   el($('results'),'p','将向模型发送首次差异和失败证据，沿用测试范围。最多再请求 '+(10-j.requests)+' 次，新补丁仍需确认。')
+   action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){
    el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}

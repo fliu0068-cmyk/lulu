@@ -284,6 +284,9 @@ def execute(folder, job, model, event, stopped, tested, reserve):
 自主定位测试并先在原版复现失败。read_file 从 line 起返回源码，引用 read_ref 用 edit_file 提交唯一一处局部替换。
 不改测试和配置。修改后立即停止，用户审查后系统复测，不要继续调用。不能复现就说明原因。"""
 
+        if job.get("round"):
+            prompt += "\n这是唯一一次补修。测试范围已冻结，无需再次复现。根据上版差异和失败证据重新读取原版源码，提交相对原版的一处完整替换。"
+
     def has_patch(index):
         return any(
             c["tool_name"] == "edit_file" and c["status"] == "succeeded"

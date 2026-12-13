@@ -106,6 +106,10 @@ class Service:
         self.save(job)
         return job
 
+    def attempt(self, job):
+        root = self.state / job["id"]
+        return root / "revision" if job.get("round") else root
+
     def launch(self, goal=None, key=None, *, patch=False, consent=None):
         with self.lock:
             if self.current:
@@ -116,7 +120,7 @@ class Service:
                     raise ValueError("当前任务不可恢复")
                 if job.get("engine", "native") != self.engine or job.get("adapter", "native") != self.adapter:
                     raise ValueError("请沿用原执行引擎和模型适配器")
-                folder = self.state / key
+                folder = self.attempt(job)
                 job["resume"] = (folder / "ledger.db").exists() and bool(
                     SQLiteStore(folder / "ledger.db").get_session(key)
                 )
@@ -132,7 +136,8 @@ class Service:
 
     def run(self, job, consent=None):
         patch = job.get("protocol") == 2
-        folder = self.state / job["id"]
+        folder = self.attempt(job)
+        folder.mkdir(mode=0o700, exist_ok=True)
         base, work = folder / "base", folder / "work"
 
         def event(source, action, detail=""):
@@ -170,7 +175,12 @@ class Service:
                 for dest in (base, work):
                     if dest.exists():
                         shutil.rmtree(dest)
-                snapshot(self.root, base)
+                if job.get("round"):
+                    shutil.copytree(folder.parent / "base", base)
+                    if manifest(base) != job["baseline"]:
+                        raise ValueError("原始基线已变化，停止补修")
+                else:
+                    snapshot(self.root, base)
                 shutil.copytree(base, work)
                 if patch:
                     job["baseline"] = manifest(base)
@@ -231,6 +241,8 @@ class Service:
                 expected = None
                 if patch:
                     expected = manifest(candidate)
+                    if job.get("previous") and expected == job["previous"]["digest"]:
+                        raise ValueError("补修没有改变候选，已停止")
                     if expected != manifest(work):
                         raise ValueError("候选目录与执行账本不一致")
                     if job["files"]:
@@ -261,9 +273,24 @@ class Service:
                     if alias and (reference["code"] or reference["passed"] != reference["total"]):
                         issue = "临时兼容环境下原测试未全部通过，无法确认迁移结果"
 
+                    comparable = (
+                        before["code"] in (0, 1)
+                        and after["code"] == 1
+                        and before["rows"].keys() == after["rows"].keys()
+                        and "failed" in after["rows"].values()
+                        and all(
+                            not r["duplicates"]
+                            and not r["failures"]
+                            and not r["deselected"]
+                            and set(r["rows"].values()) <= {"passed", "failed"}
+                            for r in (before, after)
+                        )
+                    )
                     job["results"].append(
                         dict(
                             path=path,
+                            repairable=comparable,
+                            failed_cases=[k[:240] for k, v in after["rows"].items() if v == "failed"][:8],
                             before=before["passed"],
                             compat=alias,
                             reference_total=reference["total"],
@@ -280,6 +307,14 @@ class Service:
                     )
                     self.save(job)
             if not all(r["ok"] for r in job["results"]):
+                if (
+                    patch
+                    and job.get("approved")
+                    and not job.get("round")
+                    and job["requests"] < 10
+                    and all(r["ok"] or r["repairable"] for r in job["results"])
+                ):
+                    job["can_repair"] = True
                 raise ValueError(next(r["issue"] for r in job["results"] if not r["ok"]))
             if job["files"] and not any(r["compat"] or r["before"] < r["total"] for r in job["results"]):
                 raise ValueError("原测试已通过，未证实修改必要性")
@@ -305,7 +340,21 @@ class Service:
             if self.current:
                 raise ValueError("任务仍在运行")
             job = self.get(key)
-            folder = self.state / key
+            folder = self.attempt(job)
+            if op == "repair" and job["status"] == "blocked" and job.get("can_repair"):
+                if job.get("round") or job["requests"] >= 10:
+                    raise ValueError("补修或模型请求额度已耗尽")
+                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                    raise ValueError("执行配置变化")
+                digest = manifest(folder / "work")
+                if approval(job, digest) != job["approved"]:
+                    raise ValueError("已验收的候选发生变化")
+                job["previous"] = dict(digest=digest, files=job["files"], results=job["results"])
+                for field in ("approved", "can_repair", "error", "candidate_stop", "agent_done", "nonce"):
+                    job.pop(field, None)
+                job.update(status="interrupted", round=1, files=[], results=[], report="")
+                self.save(job)
+                return self.launch(key=key)
             if op.startswith("test-") and job["status"] == "review":
                 token = op[5:]
                 if token != job["approval"] or token != approval(job, manifest(folder / "work")):
@@ -357,8 +406,9 @@ class Service:
             ):
                 job["status"] = "discarded"
                 self.save(job)
-                for name in ("base", "work", "artifacts"):
-                    shutil.rmtree(folder / name, ignore_errors=True)
+                for attempt in {self.state / key, folder}:
+                    for name in ("base", "work", "artifacts"):
+                        shutil.rmtree(attempt / name, ignore_errors=True)
                 return
             if op != "apply" or job["status"] not in ("ready", "partial"):
                 raise ValueError("当前状态不支持该操作")

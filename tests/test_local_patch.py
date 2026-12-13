@@ -104,3 +104,35 @@ def test_read_version_and_scope(tmp_path):
     assert "已过期" in evidence(job, root, [row])
     with pytest.raises(ValueError):
         authorized_fragment(root, args, [row], "abc0")
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_one_repair(tmp_path, repeat):
+    root = project(tmp_path)
+    model = Editor(tmp_path / "ran", wrong=True)
+    s = Service(root, tmp_path / "jobs", model, "mock")
+    key = s.launch("fix double", patch=True)
+    j = wait(s, key)
+    first = "test-" + j["approval"]
+    s.action(key, first)
+    j = wait(s, key)
+    assert j["status"] == "blocked" and j["can_repair"]
+    model.wrong = repeat
+    s.action(key, "repair")
+    j = wait(s, key)
+    assert j["previous"]["results"][0]["failed_cases"] == ["test_calc.py::test_it"]
+    assert "test_calc.py::test_it" in str(model.requests[2].messages)
+    assert j["requests"] == 4
+    with pytest.raises(ValueError):
+        s.action(key, "repair")
+    if repeat:
+        assert j["status"] == "blocked" and "没有改变" in j["error"]
+    else:
+        assert j["status"] == "review", j
+        with pytest.raises(ValueError):
+            s.action(key, first)
+        s.action(key, "test-" + j["approval"])
+        assert wait(s, key)["status"] == "ready"
+        s.action(key, "apply")
+        assert "* 2" in (root / "calc.py").read_text()
+    s.pool.shutdown()
