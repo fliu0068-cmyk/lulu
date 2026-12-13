@@ -1,0 +1,435 @@
+[
+  {
+    "run": "A",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 8,
+    "input_including_cache": 31206,
+    "cache_hits": 19840,
+    "output": 910,
+    "estimated_usd": 0.004621,
+    "reads_including_setup": 4,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "A2",
+    "mode": "full",
+    "status": "blocked",
+    "api_calls": 30,
+    "input_including_cache": 142470,
+    "cache_hits": 105088,
+    "output": 3246,
+    "estimated_usd": 0.01574,
+    "reads_including_setup": 18,
+    "repeat_pages": 7,
+    "failed_edits": 10,
+    "verified_results": []
+  },
+  {
+    "run": "A3",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 9,
+    "input_including_cache": 38917,
+    "cache_hits": 26496,
+    "output": 1035,
+    "estimated_usd": 0.005127,
+    "reads_including_setup": 7,
+    "repeat_pages": 1,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "B",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 7,
+    "input_including_cache": 22272,
+    "cache_hits": 14848,
+    "output": 847,
+    "estimated_usd": 0.003333,
+    "reads_including_setup": 2,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "B2",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 7,
+    "input_including_cache": 20769,
+    "cache_hits": 14592,
+    "output": 724,
+    "estimated_usd": 0.002809,
+    "reads_including_setup": 2,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "B3",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 12,
+    "input_including_cache": 53173,
+    "cache_hits": 38144,
+    "output": 1506,
+    "estimated_usd": 0.006545,
+    "reads_including_setup": 6,
+    "repeat_pages": 2,
+    "failed_edits": 4,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "C",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 9,
+    "input_including_cache": 43673,
+    "cache_hits": 23680,
+    "output": 1021,
+    "estimated_usd": 0.007365,
+    "reads_including_setup": 7,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "C2",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 6,
+    "input_including_cache": 18879,
+    "cache_hits": 14592,
+    "output": 725,
+    "estimated_usd": 0.002244,
+    "reads_including_setup": 2,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "C3",
+    "mode": "full",
+    "status": "ready",
+    "api_calls": 10,
+    "input_including_cache": 43802,
+    "cache_hits": 25728,
+    "output": 1137,
+    "estimated_usd": 0.006941,
+    "reads_including_setup": 9,
+    "repeat_pages": 1,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      },
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      }
+    ]
+  },
+  {
+    "run": "D3",
+    "mode": "seeded_repair",
+    "status": "blocked",
+    "api_calls": 3,
+    "input_including_cache": 9545,
+    "cache_hits": 3328,
+    "output": 498,
+    "estimated_usd": 0.002483,
+    "reads_including_setup": 6,
+    "repeat_pages": 0,
+    "failed_edits": 1,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 10,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "D6",
+    "mode": "seeded_repair",
+    "status": "blocked",
+    "api_calls": 6,
+    "input_including_cache": 28966,
+    "cache_hits": 18816,
+    "output": 1142,
+    "estimated_usd": 0.004528,
+    "reads_including_setup": 8,
+    "repeat_pages": 2,
+    "failed_edits": 6,
+    "verified_results": []
+  },
+  {
+    "run": "E3",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 2,
+    "input_including_cache": 4923,
+    "cache_hits": 1024,
+    "output": 386,
+    "estimated_usd": 0.001639,
+    "reads_including_setup": 4,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "E6",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 3,
+    "input_including_cache": 9702,
+    "cache_hits": 4608,
+    "output": 496,
+    "estimated_usd": 0.002151,
+    "reads_including_setup": 6,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "F3",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 3,
+    "input_including_cache": 10192,
+    "cache_hits": 3584,
+    "output": 502,
+    "estimated_usd": 0.002606,
+    "reads_including_setup": 6,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "F6",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 3,
+    "input_including_cache": 11724,
+    "cache_hits": 5504,
+    "output": 547,
+    "estimated_usd": 0.002555,
+    "reads_including_setup": 7,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "G3",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 2,
+    "input_including_cache": 4984,
+    "cache_hits": 1024,
+    "output": 398,
+    "estimated_usd": 0.001672,
+    "reads_including_setup": 4,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  },
+  {
+    "run": "G6",
+    "mode": "seeded_repair",
+    "status": "ready",
+    "api_calls": 3,
+    "input_including_cache": 8516,
+    "cache_hits": 4608,
+    "output": 512,
+    "estimated_usd": 0.001814,
+    "reads_including_setup": 6,
+    "repeat_pages": 0,
+    "failed_edits": 0,
+    "verified_results": [
+      {
+        "path": "tornado/test/httputil_test.py",
+        "before": 41,
+        "after": 43,
+        "total": 43
+      },
+      {
+        "path": "tornado/test/escape_test.py",
+        "before": 10,
+        "after": 11,
+        "total": 11
+      }
+    ]
+  }
+]

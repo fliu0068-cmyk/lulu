@@ -246,3 +246,110 @@ def test_namespace_identity(tmp_path):
     )
     result = check(root, "pkg/test/options_test.py", lambda: False)
     assert result["passed"] == 1, result["tail"]
+
+
+def test_receipt_formats_are_bound_to_exact_read(tmp_path):
+    from mini_harness.maintenance.patches import (
+        authorized_fragment,
+        evidence,
+        read_page,
+    )
+
+    root = make_root(tmp_path)
+    path = "left.py"
+    text = read_page(root, path, 1, "job0")
+    header = text.splitlines()[0]
+    label = header.split()[0]
+    ref = label.split("=")[1]
+    row = {
+        "tool_name": "read_file",
+        "status": "succeeded",
+        "result_text": text,
+        "side_effect": "idempotent",
+        "args_json": json.dumps({"path": path, "line": 1}),
+    }
+    job = {
+        "id": "job",
+        "protocol": 3,
+        "guided_reads": True,
+        "requests": 5,
+        "request_limit": 30,
+        "repair_limit": 2,
+        "baseline": "",
+        "tests": {},
+    }
+    note = evidence(job, root, [row] * 7)
+    assert note.count(ref) == 1
+    args = {"path": path, "old_text": "x=0", "new_text": "x=1"}
+    for value in (ref, label, header):
+        args["read_ref"] = value
+        assert authorized_fragment(root, args, [row], "job0", allow_header=True)[1] == b"x=1\n"
+    for value in (header + "!", label + "0", header.replace("1-1", "1-2")):
+        args["read_ref"] = value
+        with pytest.raises(ValueError):
+            authorized_fragment(root, args, [row], "job0", allow_header=True)
+    args["read_ref"] = header
+    (root / path).write_text("x=0\ny=0\n")
+    with pytest.raises(ValueError):
+        authorized_fragment(root, args, [row], "job0", allow_header=True)
+
+
+@pytest.mark.parametrize("engine", ["native", "graph"])
+def test_reserve_review_and_repair_share_limit(tmp_path, engine):
+    import uuid
+
+    if engine == "graph":
+        pytest.importorskip("langgraph.checkpoint.sqlite")
+    s = Service(make_root(tmp_path), tmp_path / "state", Maintainer(), "mock", engine=engine)
+    key = uuid.uuid4().hex
+    job = s.stage(key, "fix calc", continuous=True)
+    assert job["request_limit"] == 30
+    job["requests"] = 22
+    s.save(job)
+
+    def wait():
+        s.pool.submit(lambda: None).result(timeout=15)
+        return s.get(key)
+
+    s.action(key, "resume")
+    first = wait()
+    assert first["status"] == "review" and first["requests"] == 24
+    assert len(first["files"]) == 1
+    s.action(key, "test-" + first["approval"])
+    assert wait()["can_repair"]
+    s.action(key, "repair")
+    second = wait()
+    assert second["status"] == "review" and second["requests"] == 27
+    assert len(second["files"]) == 2
+    s.action(key, "test-" + second["approval"])
+    s.pool.shutdown()
+    assert s.get(key)["status"] == "ready"
+
+
+def test_repair_context_keeps_failed_attempt_separate():
+    from mini_harness.maintenance.patches import repair_context
+
+    previous = {
+        "files": [{"path": "calc.py", "diff": "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-x=0\n+x=2\n"}]
+    }
+    (record,) = repair_context(previous, [])
+    assert record["original_lines"] == "x=0"
+    assert record["previous_added_lines"] == 1
+    assert "x=2" not in str(record)
+    assert not record["modified_this_round"]
+    assert repair_context(previous, ["calc.py"])[0]["modified_this_round"]
+
+
+def test_thirty_request_ceiling_survives_restart(tmp_path):
+    import uuid
+
+    model = Maintainer()
+    s = Service(make_root(tmp_path), tmp_path / "state", model, "mock")
+    job = s.stage(uuid.uuid4().hex, "fix calc", continuous=True)
+    job["requests"] = 29
+    s.save(job)
+    s.action(job["id"], "resume")
+    s.pool.shutdown()
+    assert s.get(job["id"])["requests"] == 30
+    assert s.get(job["id"])["status"] == "blocked"
+    assert len(model.requests) == 1

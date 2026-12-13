@@ -112,8 +112,10 @@ def authorized_fragment(work, args, calls, scope, *, multiple=False, allow_heade
             continue
         ref, body, _, _ = page(before, read["path"], read["line"], scope)
         header = (c["result_text"] or "").partition("\n")[0]
+        # Accept only spellings backed by this exact successful read.
+        valid_refs = (ref, "read_ref=" + ref, header) if allow_header else (ref,)
         if (
-            (ref == args["read_ref"] or (allow_header and header == args["read_ref"]))
+            args["read_ref"] in valid_refs
             and (c["result_text"] or "").startswith("read_ref=" + ref + " ")
             and args["old_text"].replace("\r\n", "\n") in body.replace("\r\n", "\n")
         ):
@@ -126,6 +128,25 @@ def repair_reserve(job):
     if not job.get("guided_reads"):
         return 0
     return 3 * max(0, job.get("repair_limit", 0) - job.get("round", 0))
+
+
+def repair_context(previous, edited):
+    """Keep failed replacement text in the audit trail, out of the fresh edit context."""
+    files = previous["files"]
+    width = 780 // max(1, len(files))
+    entries = []
+    for file in files:
+        lines = file["diff"].splitlines()[2:]
+        entries.append(
+            {
+                "path": file["path"][:160],
+                "modified_this_round": file["path"][:120] in edited,
+                "locations": [line.split("@@")[1][:40] for line in lines if line.startswith("@@ ")][:3],
+                "previous_added_lines": sum(line.startswith("+") for line in lines),
+                "original_lines": "\n".join(line[1:] for line in lines if line.startswith("-"))[:width],
+            }
+        )
+    return entries
 
 
 def evidence(job, work, rows):
@@ -158,12 +179,12 @@ def evidence(job, work, rows):
             )
         if row["status"] in ("failed", "blocked_by_hook") and len(errors) < 3:
             errors.append([tool, (row["error_text"] or row["result_text"] or "")[:320], row["artifact_path"]])
-    note = dict(
-        remaining=max(0, job.get("request_limit", 10) - job["requests"]),
-        baseline=job["baseline"][:16],
-        reads=reads + stale,
-        historical_errors=errors,
-    )
+    note = {
+        "remaining": max(0, job.get("request_limit", 10) - job["requests"]),
+        "baseline": job["baseline"][:16],
+        "reads": reads + stale,
+        "historical_errors": errors,
+    }
     if job.get("protocol") == 3:
         note["candidate"] = manifest(work)[:16]
         note["edits"] = [
@@ -179,7 +200,11 @@ def evidence(job, work, rows):
     if job.get("previous"):
         prev = job["previous"]
         note["failed_version"] = prev["digest"][:16]
-        note["previous_diff"] = [f["diff"][: max(300, 1800 // len(prev["files"]))] for f in prev["files"]]
+        if guided:
+            note["repair_files"] = repair_context(prev, note["edits"])
+            note["previously_passing"] = [r["path"][:160] for r in prev["results"] if r["ok"]][:3]
+        else:
+            note["previous_diff"] = [f["diff"][: max(300, 1800 // len(prev["files"]))] for f in prev["files"]]
         note["failed_tests"] = [
             [r["path"][:160], str(r["failed_cases"])[:480], r["log"][-720:]]
             for r in prev["results"]

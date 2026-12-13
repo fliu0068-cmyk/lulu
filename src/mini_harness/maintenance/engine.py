@@ -338,6 +338,14 @@ def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
                 prompt += f" 当前 Pydantic {profile}，V2 弃用警告视作错误。"
             if job.get("round") and job.get("repair_limit"):
                 prompt += " 当前为补修，测试范围已冻结，无需再次复现。根据上版差异与失败证据从原始源码重新提交全套修改。"
+                if job.get("guided_reads"):
+                    prompt += (
+                        " 上版未应用，repair_files 仅提供修改位置和规模。original_lines 是原始行摘要。"
+                        "先在同轮读取所有相关源码，old_text 必须来自本轮 read_file 返回的真实原文。"
+                        "测试结果只对应测试模块，不能证明单项改动正确。读完整函数和文档约定，"
+                        "对失败行为从原文重新推导最小修复，丢弃上次未解决问题的猜测，保持其他参数和分支语义。"
+                        "同步重做有依据的有效修复，尽量同轮提交全部文件。"
+                    )
             elif job.get("round"):
                 prompt += " 当前为唯一一次补修，测试已冻结。参考首版差异与错误，从原始源码重新提交全套修改。"
         elif job.get("round"):

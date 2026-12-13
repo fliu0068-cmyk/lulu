@@ -247,7 +247,7 @@ function display(j){
    for(const line of f.diff.split('\n').slice(2))el(pre,'div',line,line.startsWith('+')?'plus':line.startsWith('-')?'minus':'')
  }
  if(j.protocol!==3)$('timeline').open=running
- $('counter').textContent='执行记录 · '+j.requests+' 次模型请求'
+ $('counter').textContent='执行记录 · '+j.requests+' / '+(j.request_limit||10)+' 次模型请求'
  for(const e of j.events)el(el($('steps'),'div',tools[e.action]||e.action),'code',e.detail)
  $('note').hidden=!j.report;$('report').textContent=j.report||''
  function action(op,text,cls=''){
@@ -271,7 +271,7 @@ function display(j){
    action('verify','只复核已有修改','primary')
  }
  if(j.status==='blocked' && j.can_repair){
-   el($('results'),'p','将向模型发送上版差异和失败证据，沿用测试范围。最多再请求 '+((j.request_limit||10)-j.requests)+' 次，新补丁仍需确认。')
+   el($('results'),'p','将向模型发送上版变更摘要和失败证据，沿用测试范围。最多再请求 '+((j.request_limit||10)-j.requests)+' 次，新补丁仍需确认。')
    action('repair','根据失败结果补修一次','primary')
  }
  if(j.status==='blocked'){
