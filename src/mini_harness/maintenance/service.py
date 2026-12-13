@@ -17,9 +17,11 @@ from .workspace import (
     atomic,
     changes,
     check,
+    collection_alias,
     migration_profile,
     rebuild_candidate,
     snapshot,
+    test_config,
     test_file,
     verification_issue,
 )
@@ -133,7 +135,9 @@ class Service:
             event(
                 "runner",
                 "测试结果",
-                f"{path} · {result['passed']}/{result['total']} 通过",
+                f"{path} · {result['passed']}/{result['total']} 通过"
+                if result["total"]
+                else f"{path} · 未收集到用例，pytest 退出码 {result['code']}",
             )
 
         try:
@@ -183,17 +187,30 @@ class Service:
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 candidate = shutil.copytree(base, Path(tmp) / "candidate")
                 ledger = SQLiteStore(folder / "ledger.db")
-                rebuild_candidate(candidate, ledger.get_session_tool_calls(job["id"]))
+                calls = ledger.get_session_tool_calls(job["id"])
+                rebuild_candidate(candidate, calls)
                 if changes(base, candidate) != job["files"]:
                     raise ValueError("存在未记录或不匹配的修改，停止验收")
                 for path in job["tests"]:
                     before = check(base, path, self.stop.is_set, profile)
                     after = check(candidate, path, self.stop.is_set, profile)
-                    issue = verification_issue(before, after)
+                    alias = collection_alias(before, job["files"], calls, base)
+                    reference = before
+                    if alias:
+                        event("verifier", "核对原测试范围", f"临时恢复 collections.{alias}")
+                        reference = check(base, path, self.stop.is_set, profile, compat=alias)
+                    issue = verification_issue(reference, after)
+                    if alias and (reference["code"] or reference["passed"] != reference["total"]):
+                        issue = "临时兼容环境下原测试未全部通过，无法确认迁移结果"
+
                     job["results"].append(
                         dict(
                             path=path,
                             before=before["passed"],
+                            compat=alias,
+                            reference_total=reference["total"],
+                            reference_passed=reference["passed"],
+                            reference_log=reference["tail"][-6000:] if alias else "",
                             total=before["total"],
                             after=after["passed"],
                             after_total=after["total"],
@@ -206,7 +223,7 @@ class Service:
                     self.save(job)
             if not all(r["ok"] for r in job["results"]):
                 raise ValueError(next(r["issue"] for r in job["results"] if not r["ok"]))
-            if job["files"] and not any(r["before"] < r["total"] for r in job["results"]):
+            if job["files"] and not any(r["compat"] or r["before"] < r["total"] for r in job["results"]):
                 raise ValueError("原测试已通过，未证实修改必要性")
             job["status"] = "ready" if job["files"] else "unchanged"
         except Exception as exc:
@@ -270,6 +287,8 @@ class Service:
                 raise ValueError("当前状态不支持该操作")
             if job.get("pydantic") and migration_profile(job["goal"]) != job["pydantic"]:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
+            if test_config(self.root) != test_config(folder / "base"):
+                raise ValueError("测试配置已变化，请重新验证")
             for path in job["tests"]:
                 if path not in {item["path"] for item in job["files"]}:
                     if _target(self.root, path).read_bytes() != (folder / "base" / path).read_bytes():

@@ -208,7 +208,7 @@ def test_split_mixed_collections(tmp_path):
         modernize_collections(tmp_path, f.name)
     for text in (
         "from collections import Counter, Mapping # noqa",
-        "from collections import (Counter,\nMapping)",
+        "from collections import (Counter, # keep\nMapping)",
     ):
         f.write_text(text)
         with pytest.raises(ValueError, match="人工拆分"):

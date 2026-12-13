@@ -1,6 +1,7 @@
 """Private copies for trusted Python projects. This is not a process sandbox."""
 
 import ast
+import collections.abc
 import json
 import os
 import re
@@ -43,6 +44,20 @@ def snapshot(root, dest):
             shutil.copy2(p, out)
 
 
+def test_config(root):
+    """Compare test discovery inputs at review and apply, including new files."""
+    names = {"pytest.ini", "pytest.toml", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py"}
+    result = {}
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _IGNORED and not d.startswith(".")]
+        for name in names.intersection(files):
+            path = Path(base) / name
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 100_000_000:
+                raise ValueError("无法安全核对测试配置")
+            result[str(path.relative_to(root))] = _digest(path.read_bytes())
+    return result
+
+
 def test_file(path):
     p = Path(path)
     return (
@@ -55,6 +70,13 @@ def test_file(path):
 # Only equivalent unittest aliases are editable in tests. Parameters, counts and
 # surrounding text must remain identical, including comments and skip markers.
 ALIASES = {
+    "assertAlmostEquals": "assertAlmostEqual",
+    "assertNotAlmostEquals": "assertNotAlmostEqual",
+    "failUnlessEqual": "assertEqual",
+    "failIfEqual": "assertNotEqual",
+    "failUnlessRaises": "assertRaises",
+    "failUnless": "assertTrue",
+    "failIf": "assertFalse",
     "assertEquals": "assertEqual",
     "assertRegexpMatches": "assertRegex",
     "assertRaisesRegexp": "assertRaisesRegex",
@@ -132,12 +154,34 @@ import json,pytest,sys
 class Results:
     def __init__(self):
         self.rows={}
+        self.failures=[]
+        self.errors=[]
+        self.duplicates=False
+        self.deselected=0
+    def pytest_deselected(self, items):
+        self.deselected+=len(items)
+    def pytest_collectreport(self, report):
+        if report.failed or report.skipped:
+            self.failures.append(report.nodeid)
+    def pytest_exception_interact(self, node, call, report):
+        if report.when == "collect":
+            exc=call.excinfo.value
+            if type(exc).__name__ == "CollectError" and isinstance(exc.__context__, ImportError):
+                exc=exc.__context__
+            self.errors.append([report.nodeid,type(exc).__name__,str(exc)[:300]])
     def pytest_collection_finish(self, session):
         self.rows={i.nodeid: 'missing' for i in session.items}
+        self.duplicates=len(self.rows)!=len(session.items)
     def pytest_runtest_logreport(self, report):
         if report.when=='call' or not report.passed:
             self.rows[report.nodeid]='xfail' if hasattr(report,'wasxfail') else report.outcome
 r=Results()
+if sys.argv[4]:
+    import collections.abc
+    name=sys.argv[4]
+    if name not in collections.abc.__all__ or hasattr(collections,name):
+        raise RuntimeError("unsupported compatibility baseline")
+    setattr(collections,name,getattr(collections.abc,name))
 filters = []
 if sys.argv[3]:
     import pydantic
@@ -145,12 +189,12 @@ if sys.argv[3]:
         raise RuntimeError("Pydantic version mismatch")
     filters = ['-W', 'error::pydantic.warnings.PydanticDeprecationWarning']
 rc=pytest.main(filters+['-q','--tb=short','--color=no','-p','no:cacheprovider','--',sys.argv[1]],plugins=[r])
-with open(sys.argv[2],'w') as f:json.dump(r.rows,f)
+with open(sys.argv[2],'w') as f:json.dump(vars(r),f)
 sys.exit(rc)
 """
 
 
-def check(source, path, stopped, profile=""):
+def check(source, path, stopped, profile="", *, compat=""):
     if not test_file(path):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
@@ -159,7 +203,7 @@ def check(source, path, stopped, profile=""):
         report = Path(d) / "out.json"
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
-        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile]
+        cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile, compat]
         with subprocess.Popen(
             cmd,
             cwd=wd,
@@ -182,11 +226,16 @@ def check(source, path, stopped, profile=""):
                 raise ValueError("测试超时、取消或输出超过限制")
             log.seek(max(0, log.tell() - 48000))
             text = log.read(48000).decode(errors="replace").replace(str(wd), ".")
-            rows = json.loads(report.read_text()) if report.exists() else {}
+            data = json.loads(report.read_text()) if report.exists() else {}
+            rows = data.get("rows", {})
             return dict(
                 path=path,
                 code=proc.returncode,
                 rows=rows,
+                failures=data.get("failures", []),
+                errors=data.get("errors", []),
+                deselected=data.get("deselected", 0),
+                duplicates=data.get("duplicates", False),
                 tail=text,
                 passed=list(rows.values()).count("passed"),
                 total=len(rows),
@@ -196,6 +245,10 @@ def check(source, path, stopped, profile=""):
 def verified(before, after):
     return (
         bool(before["rows"])
+        and all(
+            not r.get("duplicates") and not r.get("failures") and not r.get("deselected")
+            for r in (before, after)
+        )
         and before["code"] in (0, 1)
         and after["code"] == 0
         and before["rows"].keys() == after["rows"].keys()
@@ -203,10 +256,47 @@ def verified(before, after):
     )
 
 
+def collection_alias(before, files, calls, base):
+    """Allow a reference run only for one proven obsolete collections import."""
+    if before["code"] != 2 or before["rows"] or before["failures"] != [before["path"]]:
+        return ""
+    if len(before["errors"]) != 1 or not files:
+        return ""
+    node, kind, message = before["errors"][0]
+    match = re.match(r"cannot import name '(\w+)' from 'collections' ", message)
+    if node != before["path"] or kind != "ImportError" or not match:
+        return ""
+    name = match[1]
+    if name not in collections.abc.__all__ or hasattr(collections, name):
+        return ""
+    edits = {
+        c["tool_name"] for c in calls if c["status"] == "succeeded" and c["side_effect"] == "keyed-idempotent"
+    }
+    if edits != {"upgrade_collections"} or any(test_file(f["path"]) for f in files):
+        return ""
+    for f in files:
+        tree = ast.parse(_target(base, f["path"]).read_bytes())
+        if any(
+            isinstance(n, ast.ImportFrom)
+            and not n.level
+            and n.module == "collections"
+            and any(a.name == name for a in n.names)
+            for n in tree.body
+        ):
+            return name
+    return ""
+
+
 def verification_issue(before, after):
     if verified(before, after):
         return ""
     for label, run in (("原项目", before), ("修改后", after)):
+        if run.get("deselected"):
+            return f"{label}有测试被过滤，请检查 pytest 配置"
+        if run.get("duplicates"):
+            return f"{label}存在重复测试编号，无法逐项核对"
+        if run.get("failures") and run["code"] in (0, 1):
+            return f"{label}存在未成功收集的测试"
         if run["code"] not in (0, 1) or not run["rows"]:
             missing = re.search(r"ModuleNotFoundError: No module named '([\w.]+)'", run["tail"])
             if missing:
@@ -222,7 +312,7 @@ def verification_issue(before, after):
 def _split_imports(raw, tree, names):
     """Keep binding order, aliases, BOM and line endings. Never relocate comments."""
     lines = raw.split(b"\n")
-    for node in tree.body:
+    for node in reversed(tree.body):
         if not isinstance(node, ast.ImportFrom) or node.level or node.module != "collections":
             continue
         moved = [a.name in names for a in node.names]
@@ -231,12 +321,15 @@ def _split_imports(raw, tree, names):
         pos = node.lineno - 1
         line = lines[pos]
         prefix = b"\xef\xbb\xbf" if pos == 0 and line.startswith(b"\xef\xbb\xbf") else b""
+        last = lines[node.end_lineno - 1]
+        end = node.end_col_offset + (len(prefix) if node.lineno == node.end_lineno else 0)
         if (
             node.col_offset
-            or node.lineno != node.end_lineno
-            or line[len(prefix) + node.end_col_offset :].strip()
+            or last[end:].strip()
+            or any(b"#" in part for part in lines[pos : node.end_lineno])
+            or any(a.lineno != a.end_lineno for a in node.names)
         ):
-            raise ValueError("带注释、跨行或同行多语句的混合导入需人工拆分")
+            raise ValueError("带注释、跨行别名或同行多语句的混合导入需人工拆分")
         groups = []
         previous = None
         for alias, move in zip(node.names, moved, strict=True):
@@ -244,18 +337,16 @@ def _split_imports(raw, tree, names):
                 groups.append(b"from collections.abc import " if move else b"from collections import ")
             else:
                 groups[-1] += b", "
-            groups[-1] += line[len(prefix) + alias.col_offset : len(prefix) + alias.end_col_offset]
+            offset = len(prefix) if alias.lineno == node.lineno else 0
+            groups[-1] += lines[alias.lineno - 1][offset + alias.col_offset : offset + alias.end_col_offset]
             previous = move
         newline = b"\r\n" if line.endswith(b"\r") else b"\n"
-        lines[pos] = prefix + newline.join(groups) + line[len(prefix) + node.end_col_offset :]
+        lines[pos : node.end_lineno] = [prefix + newline.join(groups) + last[end:]]
     return b"\n".join(lines)
 
 
 def modernize_collections(root, path):
     """Upgrade supported ABC references, retaining aliases and unrelated imports."""
-    import collections.abc
-    import re
-
     if (
         test_file(path)
         or Path(path).name in {"setup.py", "conftest.py", "__init__.py"}

@@ -66,7 +66,13 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 const $=s=>document.getElementById(s)
 const labels={queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
-let stream,active,selected=null
+let stream,active,selected=null,latestBatch,shownChild
+function resultText(r){
+ const passed=(n,total)=>total?n+'/'+total+' 通过':'未收集到用例'
+ const after=passed(r.after,r.after_total??r.total)
+ if(r.compat)return '原测试收集失败 · 临时恢复 collections.'+r.compat+' 后 '+passed(r.reference_passed,r.reference_total)+' → 移除临时兼容后复测 '+after
+ return passed(r.before,r.total)+' → '+after
+}
 for(const btn of $('examples').querySelectorAll('button'))btn.onclick=()=>{
  $('goal').value=btn.textContent
  $('goal').focus()
@@ -85,6 +91,7 @@ async function menu(){
  const cfg=await api('/jobs')
  $('root').textContent=cfg.root.split('/').pop()
  $('path').textContent=cfg.roots.join(' · ')
+ $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':'授权并开始'
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，每个项目最多 10 次，合计最多 '+(10*cfg.roots.length)+' 次模型请求，可能产生费用。测试在本机执行，副本不提供系统隔离。'
  $('history').replaceChildren()
  el($('history'),'option','历史任务').value=''
@@ -93,19 +100,24 @@ async function menu(){
  return cfg.jobs[0]?.id
 }
 function home(){
- stream?.close();active=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
+ stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
  $('error').textContent='';$('goal').value='';$('goal').focus()
 }
 function display(j){
  if(j.children){
+   latestBatch=j
    if(selected!==null){
+     const snapshot=JSON.stringify(j.children[selected])
+     if(shownChild===snapshot)return
+     shownChild=snapshot
      display(j.children[selected])
      const back=el($('actions'),'button','返回所有项目')
-     back.onclick=()=>{selected=null;display(j)}
+     back.onclick=()=>{selected=null;display(latestBatch)}
      $('title').textContent=j.goal
      $('status').textContent=j.children[selected].root+' · '+labels[j.children[selected].status]
      return
    }
+   shownChild=null
    $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
    $('title').textContent=j.goal
    $('status').textContent=labels[j.status]+' · '+j.requests+' 次模型请求'
@@ -120,7 +132,10 @@ function display(j){
      el(row,'div',labels[child.status]+' · '+child.files.length+' 个文件')
      if(child.results?.length){
        const sum=k=>child.results.reduce((a,r)=>a+r[k],0)
-       el(row,'small','测试通过 '+sum('before')+'/'+sum('total')+' → '+sum('after')+'/'+sum('after_total'))
+       const recovered=child.results.filter(r=>r.compat).length
+       const failed=child.results.filter(r=>!r.total).length
+       const original=failed?failed+' 个模块未收集到用例'+(recovered?'，其中 '+recovered+' 个使用临时对照':''):'原测试 '+sum('before')+'/'+sum('total')+' 通过'
+       el(row,'small',original+' → '+(sum('after_total')?'复测 '+sum('after')+'/'+sum('after_total')+' 通过':'复测未收集到用例'))
      }
      if(child.error)el(row,'p',child.error,'warn')
      el(row,'button','查看项目').onclick=()=>{selected=i;display(j)}
@@ -139,7 +154,8 @@ function display(j){
  if(j.pydantic)el($('results'),'p','Pydantic '+j.pydantic+' · 将 V2 弃用警告视为失败，仅迁移代码，不安装依赖。')
  for(const f of j.files){
    const block=el($('results'),'div','','block')
-   el(block,'code',f.path+' · '+f.changes+' 行')
+   const progress=j.status==='partial'?(j.applied.includes(f.path)?' · 已确认写回':' · 待核对'):''
+   el(block,'code',f.path+' · '+f.changes+' 行'+progress)
    const names=f.diff.split('\n').filter(s=>s.startsWith('-')&&!s.startsWith('---'))
    const added=f.diff.split('\n').filter(s=>s.startsWith('+')&&!s.startsWith('+++'))
    const methods=new Set()
@@ -152,9 +168,9 @@ function display(j){
  for(const r of j.results){
    const block=el($('results'),'div','','block')
    el(block,'code',r.path)
-   el(block,'div',r.before+' / '+r.total+' 通过 → '+r.after+' / '+(r.after_total??r.total)+' 通过 · '+(r.ok?'用例一致':'复核失败'))
+   el(block,'div',resultText(r)+' · '+(r.ok?(r.compat?'与临时对照用例一致':'用例一致'):'复核失败'))
    if(r.issue)el(block,'div',r.issue,'warn')
-   for(const [name,log] of [['修改前日志',r.original_log],['复测日志',r.log]]){
+   for(const [name,log] of [['修改前日志',r.original_log],['临时对照日志',r.reference_log],['复测日志',r.log]]){
      if(!log)continue
      const d=el(block,'details','');el(d,'summary',name);el(d,'pre',log)
    }
@@ -178,7 +194,7 @@ function display(j){
   }
  }
  if(j.status==='blocked'){
-   el($('actions'),'button','调整目标').onclick=()=>{home();$('goal').value=j.goal}
+   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
  }
  if(running)action('cancel','停止任务')
  if(j.status==='waiting_human'){
@@ -192,6 +208,7 @@ function display(j){
  if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
 }
 async function openJob(id){
+ shownChild=null
  if(active!==id)selected=null
  stream?.close();active=id;$('error').textContent=''
  const job=await api('/jobs/'+id)
