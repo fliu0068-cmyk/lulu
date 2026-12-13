@@ -15,6 +15,7 @@ from pathlib import Path
 from ..migration import _IGNORED, _digest, _item, _target
 from ..semantic import apply_rename, sites
 from ..tools.builtins import _stop_process_group
+from .patches import manifest, replace_fragment
 
 
 def snapshot(root, dest):
@@ -194,7 +195,7 @@ sys.exit(rc)
 """
 
 
-def check(source, path, stopped, profile="", *, compat=""):
+def check(source, path, stopped, profile="", *, compat="", expected_tree=None):
     if not test_file(path):
         raise ValueError("请选择具体的测试模块")
     _target(source, path)
@@ -204,6 +205,8 @@ def check(source, path, stopped, profile="", *, compat=""):
         env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONIOENCODING="utf-8", HOME=d)
         cmd = [sys.executable, "-B", "-c", _RUN, "./" + path, str(report), profile, compat]
+        if expected_tree and manifest(wd) != expected_tree:
+            raise ValueError("最终运行副本与授权版本不一致")
         with subprocess.Popen(
             cmd,
             cwd=wd,
@@ -435,15 +438,21 @@ def modernize_collections(root, path):
 def rebuild_candidate(candidate, rows):
     """Reconstruct only authorized transformations in a disposable clean tree."""
     transforms = {
+        "edit_file": replace_fragment,
         "rename_method": replacement,
         "upgrade_collections": modernize_collections,
     }
     for row in rows:
+        if row["status"] == "succeeded" and row.get("side_effect") == "keyed-idempotent" and row["tool_name"] not in transforms:
+            raise ValueError("未知修改工具")
         if row["status"] != "succeeded" or row["tool_name"] not in transforms:
             continue
         args = json.loads(row["args_json"])
         expected = json.loads(row["probe_meta_json"] or "{}")
         before, after = transforms[row["tool_name"]](candidate, **args)
-        if expected != {"before": _digest(before), "after": _digest(after)}:
+        computed = {"before": _digest(before), "after": _digest(after)}
+        if row["tool_name"] == "edit_file":
+            computed["version"] = 1
+        if expected != computed:
             raise ValueError("变更与执行账本不一致，停止验收")
         _target(candidate, args["path"]).write_bytes(after)
