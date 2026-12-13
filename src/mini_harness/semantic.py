@@ -50,7 +50,7 @@ def apply_rename(raw, old, new, locations):
     return result
 
 
-def collect(root, old, new, intent, *, paths=None):
+def collect(root, old, new, intent, *, paths=None, local=False):
     validate_names(old, new)
     rows, files = [], {}
     for path, raw in _sources(root):
@@ -61,7 +61,9 @@ def collect(root, old, new, intent, *, paths=None):
         except (SyntaxError, ValueError, RecursionError):
             continue
         for (line, col), lines in sorted(matches.items()):
-            if len(rows) >= 16:
+            if local and len(rows) >= 200:
+                raise ValueError("本地审查上限为 200 处，请用 --include 缩小范围")
+            if not local and len(rows) >= 16:
                 raise ValueError("超过单次 16 处调用的上限，请选择更小的工作区")
             files[path] = raw
             context = "\n".join(lines[max(0, line-7):line+1])
@@ -70,7 +72,7 @@ def collect(root, old, new, intent, *, paths=None):
             rows.append(dict(id=len(rows)+1, path=path, line=line, col=col, context=context))
     payload = dict(old=old, new=new, intent=intent, calls=rows)
     text = canonical_json(payload)
-    if len(text.encode()) > 20000:
+    if not local and len(text.encode()) > 20000:
         raise ValueError("候选片段过长，请缩小工作区")
     digest = _digest(canonical_json([payload, [_digest(v) for v in files.values()]]).encode())
     return payload, files, digest
@@ -111,10 +113,14 @@ original_intent 是上次迁移目标。change=true 表示撤销该处改名，�
         audit.append({**{k: call[k] for k in ("path", "line", "col")}, **decision})
         if decision["change"]:
             selected.setdefault(call["path"], []).append([call["line"], call["col"]])
+    return build(payload, files, selected), audit
+
+
+def build(payload, files, selected):
     items = []
     for path, locations in selected.items():
         rename = dict(old=payload["old"], new=payload["new"], locations=locations)
         before = files[path]
         after = apply_rename(before, **rename)
         items.append(dict(_item(path, before, after, len(locations)), rename=rename))
-    return items, audit
+    return items

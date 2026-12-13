@@ -308,3 +308,48 @@ def test_traceback_repair_once(tmp_path, outcome):
         assert len(model.requests) == 2
         if outcome == "pass":
             assert "a.warning(); b.warn()" in src.read_text()
+            net = api.get(child + "/final").json()
+            assert net[0]["changes"] == 1 and "+    a.warning(); b.warn()" in net[0]["diff"]
+            src.write_text("# changed")
+            assert api.get(child + "/final").status_code == 409
+
+
+def test_local_review_can_override_and_exclude(tmp_path):
+    model = Selector([change, keep])
+    source = tmp_path / "work.py"
+    raw = "import logging\nlogging.warn(1)\na.warn(); b.warn()\n"
+    source.write_text(raw)
+    with semantic_client(tmp_path, tmp_path / "db", model) as api:
+        data = api.post("/scan", json=target).json()
+        assert not model.requests
+        assert [c["direct"] for c in data["payload"]["calls"]] == [True, False, False]
+        body = dict(**target, digest=data["digest"])
+        rows = api.post("/suggest", json=dict(body, ids=[2, 3])).json()
+        assert [r["id"] for r in rows] == [2, 3]
+        assert len(json.loads(model.requests[0].messages[0]["content"])["calls"]) == 2
+        for ids in ([2, 2], [7]):
+            assert api.post("/selection", json=dict(body, ids=ids)).status_code == 422
+        selection = dict(body, ids=[1, 3])
+        preview = api.post("/selection", json=selection).json()
+        assert "+a.warn(); b.warning()" in preview["files"][0]["diff"]
+        assert not api.get("/tasks").json() and source.read_text() == raw
+        source.write_text(raw + "# changed")
+        assert api.post("/selection", json=dict(selection, confirm=True)).status_code == 409
+        source.write_text(raw)
+        job = api.post("/selection", json=dict(selection, confirm=True)).json()
+        task = "/tasks/" + job["id"]
+        api.post(task + "/resume", json={})
+        assert finish(api, task)["status"] == "completed"
+        assert source.read_text() == "import logging\nlogging.warning(1)\na.warn(); b.warning()\n"
+
+
+def test_review_larger_than_model_batch(tmp_path):
+    (tmp_path / "a.py").write_text("x.warn()\n" * 20)
+    model = Selector([change])
+    with semantic_client(tmp_path, tmp_path / "db", model) as api:
+        scan = api.post("/scan", json=target).json()
+        assert len(scan["payload"]["calls"]) == 20
+        body = dict(**target, digest=scan["digest"])
+        assert api.post("/suggest", json=dict(body, ids=list(range(1, 21)))).status_code == 422
+        assert not model.requests
+        assert api.post("/suggest", json=dict(body, ids=[20])).json()[0]["id"] == 20

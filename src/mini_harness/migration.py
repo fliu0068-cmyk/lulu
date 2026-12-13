@@ -33,7 +33,7 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _rewrite(raw: bytes) -> tuple[bytes, int]:
+def _rewrite(raw: bytes, *, locations=None) -> tuple[bytes, int]:
     """Use AST locations (UTF-8 byte offsets), preserving comments, CRLF and formatting."""
     bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
     source = raw[len(bom):]
@@ -75,6 +75,8 @@ def _rewrite(raw: bytes) -> tuple[bytes, int]:
         if line[end - 4:end] != b"warn":
             return raw, 0
         lines[index] = line[:end] + b"ing" + line[end:]
+    if locations is not None:
+        locations.update((line+1, end-4) for line, end in ends)
     return bom + b"\n".join(lines), len(ends)
 
 

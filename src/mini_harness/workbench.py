@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import migration, repair, semantic, verification
+from . import migration, repair, review, semantic, verification
 from .storage import SQLiteStore
 
 
@@ -27,6 +27,12 @@ class Target(Action):
     old: str = Field(min_length=1, max_length=64)
     new: str = Field(min_length=1, max_length=64)
     intent: str = Field(min_length=3, max_length=400)
+
+
+class Selection(Target):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    ids: list[int] = Field(max_length=200)
+    confirm: bool = False
 
 
 class RepairApproval(Action):
@@ -172,6 +178,61 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
             return semantic.collect(root, body.old, body.new, body.intent, paths=paths)
         except (OSError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    def rescan(body):
+        try:
+            payload, files, digest = semantic.collect(root, body.old, body.new, body.intent,
+                                                       paths=paths, local=True)
+            if isinstance(body, Selection) and digest != body.digest:
+                raise HTTPException(409, "代码或目标已变化，请重新扫描。没有写入文件。")
+            review.annotate(payload, files)
+            return payload, files, digest
+        except (ValueError, OSError, SyntaxError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/scan")
+    def local_scan(body: Target):
+        payload, _, digest = rescan(body)
+        return dict(payload=payload, digest=digest)
+
+    @app.post("/suggest")
+    def suggest(body: Selection):
+        if not planner:
+            raise HTTPException(409, "未配置模型")
+        payload, files, _ = rescan(body)
+        try:
+            part, ids = review.batch(payload, body.ids)
+            _, rows = semantic.propose(planner, part, files)
+            return [dict(row, id=i) for i, row in zip(ids, rows)]
+        except (ValueError, SyntaxError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, "分析未完成，可继续手动审查") from exc
+
+    @app.post("/selection")
+    def selection(body: Selection):
+        payload, files, _ = rescan(body)
+        try:
+            items, decisions = review.select(payload, files, body.ids)
+        except (ValueError, SyntaxError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not body.confirm:
+            return dict(files=items)
+        if not items:
+            raise HTTPException(422, "至少选择一处修改")
+        return save(items, dict(old=body.old, new=body.new, intent=body.intent,
+                                model="逐处审查", decisions=decisions))
+
+    @app.get("/tasks/{task}/final")
+    def final(task: str):
+        child = snapshot(task)
+        if child["status"] != "completed" or not (child["review"] or {}).get("parent"):
+            raise HTTPException(409, "没有已完成的修复")
+        original = snapshot(child["review"]["parent"])
+        try:
+            return review.net_diff(root, original, child)
+        except (OSError, ValueError, SyntaxError, KeyError) as exc:
+            raise HTTPException(409, "文件已变化或无法核对，以下仅显示修复步骤") from exc
 
     @app.post("/candidates")
     def preview(body: Target):
