@@ -51,7 +51,7 @@ mini-migrate /path/to/project --db /path/outside/project.db --model deepseek-fla
 - 支持已有 Python 文件的方法改名和部分标准库 collections 抽象基类迁移。测试只允许部分等价 unittest 别名。不会安装依赖或任意改写业务逻辑。测试选择由模型决定，不能保证覆盖用户的全部目标。
 - 会向模型发送目标、源码片段和日志，每项目每任务最多 10 次请求，命令行没有货币限额。请先清理敏感信息。排除部分隐藏文件、密钥文件和链接会影响运行环境。
 - 副本不提供安全沙箱。pytest 会执行本地代码，仍可访问网络及本机文件。只用可信、无需外部副作用的项目。多文件应用逐个替换，不保证整批原子性。丢弃副本后本地记录和账本仍可能保留代码片段。
-- 状态保存在 `<db>.jobs`。原手动工作台去掉 `--autonomous` 即可使用。[Tornado 实际记录](docs/27-first-autonomous-task.md)
+- 状态保存在 `<db>.jobs`。原手动工作台去掉 `--autonomous` 即可使用。[Tornado 实际记录](docs/27-first-autonomous-task.md) · [两次真实迁移与轮次耗尽后的复核](docs/30-live-review.md)
 
 ### 多项目迁移
 

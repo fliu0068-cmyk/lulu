@@ -84,3 +84,38 @@ def test_assertion_aliases(tmp_path, old, new):
     assert replacement(tmp_path, code.name, old, new, [1])[1].decode() == code.read_text().replace(old, new)
     with pytest.raises(ValueError):
         replacement(tmp_path, code.name, old, "skipTest", [1])
+
+
+@pytest.mark.parametrize("engine", ["native", "graph"])
+def test_review_last_turn_without_model(tmp_path, engine):
+    if engine == "graph":
+        pytest.importorskip("langgraph.checkpoint.sqlite")
+    root = tmp_path / "project"
+    root.mkdir()
+    code = root / "legacy.py"
+    code.write_text("import collections\ndef accepts(x): return isinstance(x, collections.Mapping)\n")
+    (root / "test_api.py").write_text("from legacy import accepts\ndef test_mapping(): assert accepts({})\n")
+    turns = [
+        ScriptedTurn(tool_calls=[ToolCallRequest(str(i), "glob", {"pattern": "*.py"})]) for i in range(8)
+    ]
+    turns.extend(
+        [
+            ScriptedTurn(tool_calls=[ToolCallRequest("t", "pytest", {"path": "test_api.py"})]),
+            ScriptedTurn(tool_calls=[ToolCallRequest("m", "upgrade_collections", {"path": code.name})]),
+        ]
+    )
+    service = Service(root, tmp_path / "jobs", MockLLMClient(turns), "mock", engine=engine)
+    key = service.launch("fix collections")
+    service.pool.shutdown()
+    assert service.get(key)["can_verify"]
+    with pytest.raises(ValueError):
+        service.action(key, "apply")
+    service = Service(root, tmp_path / "jobs", None, "mock", engine=engine)
+    service.action(key, "verify")
+    service.pool.shutdown()
+    job = service.get(key)
+    assert job["status"] == "ready" and job["requests"] == 10
+    assert not job.get("agent_done") and job["verify_only"]
+    assert ".abc" not in code.read_text()
+    service.action(key, "apply")
+    assert ".abc" in code.read_text()

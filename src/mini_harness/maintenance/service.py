@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..migration import _digest, _target
 from ..storage import SQLiteStore
+from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
 from .engine import execute
 from .workspace import (
     atomic,
@@ -51,6 +52,7 @@ class Service:
                 self.save(job)
 
     def save(self, job):
+        job.pop("can_verify", None)  # Derived for the UI, never persist it as authorization.
         folder = self.state / job["id"]
         tmp = folder / "job.tmp"
         tmp.write_text(json.dumps(job, ensure_ascii=False))
@@ -62,6 +64,16 @@ class Service:
         job = json.loads((self.state / key / "job.json").read_text())
         if job["root"] != str(self.root):
             raise ValueError("项目不匹配")
+        if (
+            job["status"] == "blocked"
+            and job["tests"]
+            and (
+                job.get("stop_reason") == "max_turns_reached"
+                or job.get("error") == "执行未完成 · max_turns_reached"
+            )
+            and not job.get("verify_only")
+        ):
+            job["can_verify"] = True
         return job
 
     def history(self):
@@ -148,6 +160,8 @@ class Service:
                 raise ValueError("Pydantic 版本已变化，请重新验证")
             job["status"] = "running"
             self.save(job)
+            if job.get("verify_only") and not job.get("resume"):
+                raise ValueError("原执行记录缺失，无法单独复核")
             if not job.get("resume"):
                 event("service", "准备独立副本")
                 for dest in (base, work):
@@ -155,7 +169,7 @@ class Service:
                         shutil.rmtree(dest)
                 snapshot(self.root, base)
                 shutil.copytree(base, work)
-            if not job.get("agent_done"):
+            if not job.get("agent_done") and not job.get("verify_only"):
                 event("service", "等待模型选择工具")
                 result = execute(folder, job, self.model, event, self.stop.is_set, tested, reserve)
                 job["report"] = result.final_text[:3000]
@@ -173,11 +187,16 @@ class Service:
                     )
                     job["status"] = "waiting_human"
                     return
+                if result.status == "max_turns_reached":
+                    job["stop_reason"] = result.status
+                    raise ValueError("已达模型轮次上限，任务未完成")
                 if result.status != "completed":
                     raise ValueError(f"执行未完成 · {result.status}")
                 job["agent_done"] = True
                 self.save(job)
             job["files"] = changes(base, work)
+            if job.get("verify_only") and not job["files"]:
+                raise ValueError("没有可复核的候选修改")
             if any(f["path"] not in job["tests"] and test_file(f["path"]) for f in job["files"]):
                 raise ValueError("修改的测试模块未全部执行，不能应用")
             if not job["tests"]:
@@ -188,6 +207,12 @@ class Service:
                 candidate = shutil.copytree(base, Path(tmp) / "candidate")
                 ledger = SQLiteStore(folder / "ledger.db")
                 calls = ledger.get_session_tool_calls(job["id"])
+                if job.get("verify_only") and (
+                    not calls
+                    or any(c["status"] not in TERMINAL_TOOL_STATUSES for c in calls)
+                    or ledger.get_latest_turn(job["id"])["status"] != "completed"
+                ):
+                    raise ValueError("仍有工具或轮次未完成，不能单独复核")
                 rebuild_candidate(candidate, calls)
                 if changes(base, candidate) != job["files"]:
                     raise ValueError("存在未记录或不匹配的修改，停止验收")
@@ -248,6 +273,14 @@ class Service:
                 raise ValueError("任务仍在运行")
             job = self.get(key)
             folder = self.state / key
+            if op == "verify" and job["status"] == "blocked" and job.get("can_verify"):
+                if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                    raise ValueError("请沿用原执行配置")
+                job.pop("can_verify")
+                job.pop("error", None)
+                job.update(verify_only=True, status="interrupted")
+                self.save(job)
+                return self.launch(key=key)
             if job["status"] == "waiting_human" and op.startswith(("retry-", "failed-")):
                 decision, _, call = op.partition("-")
                 pending = job["pending"]
