@@ -1,0 +1,238 @@
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  screen,
+  Notification,
+} = require("electron");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const root = path.resolve(__dirname, "..");
+const smoke = process.argv.includes("--smoke");
+app.setName("噜噜");
+const home = smoke
+  ? fs.mkdtempSync(path.join(app.getPath("temp"), "lulu-test-"))
+  : path.join(app.getPath("appData"), "MiniHarness-Lulu");
+fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+app.setPath("userData", home);
+let win,
+  child,
+  sequence = 0,
+  quitting = false;
+const pending = new Map();
+function rpc(method, value) {
+  return new Promise((resolve, reject) => {
+    if (!child?.stdin.writable)
+      return reject(new Error("噜噜已离线，请重新启动。"));
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    child.stdin.write(JSON.stringify({ id, method, value }) + "\n");
+  });
+}
+async function incoming(line) {
+  let m;
+  try {
+    m = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (quitting || !win || win.isDestroyed()) return;
+  if (m.event === "confirm") {
+    const { name, detail, nonce } = m.value;
+    const res = await dialog.showMessageBox(win, {
+      type: "question",
+      message: "允许调用外部工具 " + name + "？",
+      detail,
+      buttons: ["拒绝", "允许这一次"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (child.stdin.writable)
+      child.stdin.write(
+        JSON.stringify({
+          method: "decision",
+          nonce,
+          value: res.response === 1,
+        }) + "\n",
+      );
+  } else if (m.event === "status" || m.event === "reminder") {
+    win.webContents.send(m.event, m.value);
+    if (m.event === "reminder" && !smoke) {
+      if (Notification.isSupported())
+        new Notification({ title: "噜噜提醒你", body: m.value }).show();
+      if (win.getBounds().width < 100) win.flashFrame(true);
+    }
+  } else {
+    const p = pending.get(m.id);
+    pending.delete(m.id);
+    if (m.error) p?.reject(new Error(m.error));
+    else p?.resolve(m.value);
+  }
+}
+function boot() {
+  const venv = path.join(
+    root,
+    ".venv",
+    process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
+  );
+  const python =
+    process.env.LULU_PYTHON || (fs.existsSync(venv) ? venv : "python3");
+  child = spawn(python, ["-u", "-m", "mini_harness.lulu.service", home], {
+    cwd: root,
+    stdio: ["pipe", "pipe", "inherit"],
+    env: {
+      ...process.env,
+      PYTHONPATH: path.join(root, "src"),
+      PYTHONUTF8: "1",
+      ...(smoke ? { LULU_MCP_CONFIG: "" } : {}),
+    },
+  });
+  readline.createInterface({ input: child.stdout }).on("line", incoming);
+  child.stdin.on("error", () => {});
+  child.on("error", () => {});
+  child.on("close", () => {
+    for (const p of pending.values())
+      p.reject(new Error("噜噜连接中断，请重新启动。"));
+    pending.clear();
+    if (!quitting) {
+      if (!smoke)
+        dialog.showErrorBox(
+          "噜噜服务已停止",
+          "请检查 Python 3.11+ 和依赖，或在终端查看启动信息。",
+        );
+      app.exit(1);
+    }
+  });
+}
+function position(x, y, width, height) {
+  const a = screen.getDisplayNearestPoint({
+    x: x + width - 48,
+    y: y + height - 48,
+  }).workArea;
+  win.setBounds({
+    x: Math.max(a.x, Math.min(a.x + a.width - width, x)),
+    y: Math.max(a.y, Math.min(a.y + a.height - height, y)),
+    width,
+    height,
+  });
+}
+async function start() {
+  const a = screen.getPrimaryDisplay().workArea;
+  win = new BrowserWindow({
+    width: 402,
+    height: 620,
+    x: a.x + a.width - 426,
+    y: a.y + a.height - 644,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  boot();
+  ipcMain.handle("history", () => rpc("history"));
+  ipcMain.handle("folder", () => rpc("folder"));
+  ipcMain.handle("send", (_, text) => rpc("send", text));
+  ipcMain.handle("pickFolder", async () => {
+    const current = await rpc("folder");
+    const res = await dialog.showMessageBox(win, {
+      message: "允许噜噜读取笔记？",
+      detail:
+        "所选目录下的 Markdown 和文本笔记可供搜索，相关片段会发给 DeepSeek。移除授权不会清除以往聊天。",
+      buttons: current
+        ? ["选择目录", "移除授权", "取消"]
+        : ["选择目录", "取消"],
+      cancelId: current ? 2 : 1,
+    });
+    if (current && res.response === 1) return rpc("setFolder", null);
+    if (res.response !== 0) return current;
+    const { filePaths } = await dialog.showOpenDialog(win, {
+      properties: ["openDirectory"],
+    });
+    return filePaths.length ? rpc("setFolder", filePaths[0]) : current;
+  });
+  ipcMain.on("collapse", (_, small) => {
+    const b = win.getBounds(),
+      w = small ? 96 : 402,
+      h = small ? 96 : 620;
+    position(b.x + b.width - w, b.y + b.height - h, w, h);
+    if (!small) win.flashFrame(false);
+  });
+  ipcMain.on("drag", (_, dx, dy) => {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const b = win.getBounds();
+    position(b.x + Math.round(dx), b.y + Math.round(dy), b.width, b.height);
+  });
+  ipcMain.on("quit", () => app.quit());
+  await win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  if (!smoke) return win.show();
+  await rpc("history");
+  const run = (code) => win.webContents.executeJavaScript(code);
+  await new Promise((r) => setTimeout(r, 450));
+  if (
+    !(await run("!!window.lulu && !document.querySelector('#draft').disabled"))
+  )
+    throw Error("not ready");
+  fs.writeFileSync(
+    path.join(home, "preview.png"),
+    (await win.webContents.capturePage()).toPNG(),
+  );
+  for (const small of [true, false]) {
+    await run("document.querySelector('#pet').click()");
+    await new Promise((r) => setTimeout(r, 250));
+    if (win.getBounds().width !== (small ? 96 : 402))
+      throw Error("toggle failed");
+  }
+  if (process.argv.includes("--live")) {
+    await run(
+      "document.querySelector('#draft').value='请在5秒后提醒我喝水'; document.querySelector('#composer').requestSubmit()",
+    );
+    const limit = Date.now() + 90000;
+    while (
+      Date.now() < limit &&
+      !(await run(
+        "!!document.querySelector('.notice') && !!document.querySelector('.assistant')",
+      ))
+    ) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (
+      !(await run(
+        "document.querySelector('.notice')?.textContent.includes('喝水')",
+      ))
+    )
+      throw Error("live reminder failed");
+    console.log("Live reminder delivered to desktop");
+  }
+  console.log("Desktop ready, collapsed and reopened", home);
+  app.quit();
+}
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => win?.show());
+  app.on("before-quit", () => {
+    quitting = true;
+    child?.kill();
+  });
+  app.on("window-all-closed", () => app.quit());
+  app
+    .whenReady()
+    .then(start)
+    .catch((e) => {
+      console.error(e.message);
+      child?.kill();
+      app.exit(1);
+    });
+}

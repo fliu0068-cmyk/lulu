@@ -229,7 +229,7 @@ class Catalog:
     def _root(self):
         if self.folder is None:
             raise ValueError("尚未授权笔记目录，请让用户在桌宠中选择目录。")
-        if self.folder.is_symlink():
+        if self.folder.resolve() != self.folder:
             raise ValueError("笔记目录发生变化，请重新选择。")
         return self.folder
 
