@@ -26,7 +26,7 @@ def approval(job, digest):
             [
                 job["id"],
                 job["protocol"],
-                *([job["restricted"]] if job["protocol"] == 3 else []),
+                *([job["restricted"]] if job["protocol"] in (3, 4) else []),
                 job.get("round", 0),
                 job["nonce"],
                 job["baseline"],
@@ -58,8 +58,10 @@ def page(raw, path, line, scope):
     return ref, body, end, end + 1 if end < len(lines) else None
 
 
-def read_page(work, path, line, scope):
-    raw = _target(work, path).read_bytes()
+def read_page(work, path, line, scope, *, multi=False):
+    from .workspace import source_target
+
+    raw = (source_target if multi else _target)(work, path).read_bytes()
     ref, body, end, more = page(raw, path, line, scope)
     return f"read_ref={ref} lines={line}-{end} next={more or 'end'}\n{body}"
 
@@ -81,13 +83,20 @@ def compact_reread(content, calls):
     return content
 
 
-def replace_fragment(root, path, read_ref, old_text, new_text):
-    from .workspace import test_file
+def replace_fragment(root, path, read_ref, old_text, new_text, *, multi=False):
+    from .workspace import source_target, test_file
 
     p = Path(path)
     if (
         p.as_posix() != path
         or test_file(path)
+        or (
+            multi
+            and (
+                "__tests__" in p.parts
+                or p.stem.endswith((".test", ".spec", "_test", "Test", "Tests", "Spec"))
+            )
+        )
         or p.name
         in {"__init__.py", "__main__.py", "setup.py", "conftest.py", "sitecustomize.py", "usercustomize.py"}
     ):
@@ -102,7 +111,7 @@ def replace_fragment(root, path, read_ref, old_text, new_text):
         or len(new_text.encode()) > 8192
     ):
         raise ValueError("每次最多替换 80 行，新文本限 8 KiB")
-    raw = _target(root, path).read_bytes()
+    raw = (source_target if multi else _target)(root, path).read_bytes()
     raw.decode("utf-8-sig")
 
     def encode(text):
@@ -113,14 +122,20 @@ def replace_fragment(root, path, read_ref, old_text, new_text):
     if old == new or raw.find(old) < 0 or raw.find(old) != raw.rfind(old):
         raise ValueError("旧片段须唯一匹配，且新旧内容应不同")
     after = raw.replace(old, new, 1)
-    compile(after, path, "exec")
+    if multi:
+        from ..migration import _MAX_BYTES
+
+        if b"\x00" in after or len(after) > _MAX_BYTES:
+            raise ValueError("修改后不再是可处理的文本文件")
+    if p.suffix == ".py":
+        compile(after, path, "exec")
     return raw, after
 
 
-def authorized_fragment(work, args, calls, scope, *, multiple=False, allow_header=False):
+def authorized_fragment(work, args, calls, scope, *, multiple=False, allow_header=False, multi=False):
     if not multiple and any(c["tool_name"] == "edit_file" and c["status"] == "succeeded" for c in calls):
         raise ValueError("每次只允许一处修改")
-    before, after = replace_fragment(work, **args)
+    before, after = replace_fragment(work, **args, multi=multi)
     for c in calls:
         if c["tool_name"] != "read_file" or c["status"] != "succeeded":
             continue
@@ -185,7 +200,7 @@ def evidence(job, work, rows):
                     continue
                 seen.add(key)
             try:
-                content = read_page(work, args["path"], args["line"], scope)
+                content = read_page(work, args["path"], args["line"], scope, multi=job.get("protocol") == 4)
             except (ValueError, OSError, KeyError):
                 content = ""
             valid = content and content == row["result_text"]
@@ -212,8 +227,21 @@ def evidence(job, work, rows):
         "reads": reads + stale,
         "historical_errors": errors,
     }
-    if job.get("protocol") == 3:
-        note["candidate"] = manifest(work)[:16]
+    if job.get("protocol") in (3, 4):
+        current = manifest(work)
+        note["candidate"] = current[:16]
+        if job.get("protocol") == 4:
+            note["trial_checks"] = [
+                {
+                    "path": check["path"][:160],
+                    "digest": check["digest"][:16],
+                    "status": "当前版本" if check["digest"] == current else "已过期，请重新检查",
+                    "code": check["code"],
+                    "passed": check["passed"],
+                    "total": check["total"],
+                }
+                for check in job.get("trial_checks", [])[-3:]
+            ]
         note["edits"] = [
             json.loads(c["args_json"])["path"][:120]
             for c in rows

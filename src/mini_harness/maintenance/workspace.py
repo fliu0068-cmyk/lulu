@@ -1,4 +1,4 @@
-"""Private copies for trusted Python projects. This is not a process sandbox."""
+"""Private copies for trusted projects. This is not a process sandbox."""
 
 import ast
 import collections.abc
@@ -12,10 +12,56 @@ import tempfile
 from importlib.metadata import version
 from pathlib import Path
 
-from ..migration import _IGNORED, _digest, _item, _target
+from ..migration import _IGNORED, _MAX_BYTES, _digest, _item, _target
 from ..semantic import apply_rename, sites
 from ..tools.builtins import _stop_process_group
 from .patches import manifest, replace_fragment
+
+
+# Only UTF-8 source in the existing project. Build configuration, hidden paths,
+# dependency trees and common secret filenames are outside the model's scope.
+SOURCE_EXTENSIONS = frozenset(
+    ".py .java .kt .js .jsx .mjs .cjs .ts .tsx .vue .svelte .html .css .scss .go .rs".split()
+)
+_RESERVED = re.compile(
+    r"(?:^|[._-])(?:secrets?|credentials?|settings|config|env|passwords?|tokens?|private[_-]?key)(?:$|[._-])",
+    re.I,
+)
+
+
+def source_target(root: Path, path: str) -> Path:
+    """Resolve one existing regular source file without following links."""
+    rel = Path(path)
+    target = root / rel
+    if (
+        rel.is_absolute()
+        or rel.as_posix() != path
+        or rel.suffix not in SOURCE_EXTENSIONS
+        or not path.isprintable()
+        or "\\" in path
+        or any(p.startswith(".") or p in _IGNORED or p == "target" or _RESERVED.search(p) for p in rel.parts)
+        or rel.name in {"setup.py", "sitecustomize.py", "usercustomize.py", "conftest.py"}
+        or target.resolve() != target.absolute()
+        or not target.is_file()
+        or target.stat().st_nlink != 1
+        or target.stat().st_size > _MAX_BYTES
+    ):
+        raise ValueError("仅支持项目中已有的普通业务源码")
+    content = target.read_bytes()
+    if b"\x00" in content:
+        raise ValueError("不支持二进制文件")
+    content.decode("utf-8-sig")
+    return target
+
+
+def source_files(root: Path):
+    for p in root.rglob("*"):
+        if p.suffix not in SOURCE_EXTENSIONS:
+            continue
+        try:
+            yield source_target(root, p.relative_to(root).as_posix())
+        except (ValueError, OSError, RuntimeError):
+            continue
 
 
 def snapshot(root, dest):
@@ -136,11 +182,12 @@ def atomic(path, raw, expected):
         tmp.unlink(missing_ok=True)
 
 
-def changes(base, work):
+def changes(base, work, *, multi=False):
     result = []
-    for p in sorted(work.rglob("*.py")):
+    for p in sorted(source_files(work) if multi else work.rglob("*.py")):
         path = p.relative_to(work).as_posix()
-        raw, after = (base / path).read_bytes(), p.read_bytes()
+        source = source_target(base, path) if multi else base / path
+        raw, after = source.read_bytes(), p.read_bytes()
         if raw != after:
             item = _item(path, raw, after, 0)
             item["changes"] = sum(line.startswith("+") for line in item["diff"].splitlines()[2:])
@@ -484,7 +531,7 @@ def modernize_collections(root, path):
     return original, after
 
 
-def rebuild_candidate(candidate, rows):
+def rebuild_candidate(candidate, rows, *, multi=False):
     """Reconstruct only authorized transformations in a disposable clean tree."""
     transforms = {
         "edit_file": replace_fragment,
@@ -502,10 +549,16 @@ def rebuild_candidate(candidate, rows):
             continue
         args = json.loads(row["args_json"])
         expected = json.loads(row["probe_meta_json"] or "{}")
-        before, after = transforms[row["tool_name"]](candidate, **args)
+        if multi:
+            source_target(candidate, args["path"])
+        if row["tool_name"] == "edit_file":
+            before, after = replace_fragment(candidate, **args, multi=multi)
+        else:
+            before, after = transforms[row["tool_name"]](candidate, **args)
         computed = {"before": _digest(before), "after": _digest(after)}
         if row["tool_name"] == "edit_file":
             computed["version"] = 1
         if expected != computed:
             raise ValueError("变更与执行账本不一致，停止验收")
-        _target(candidate, args["path"]).write_bytes(after)
+        target = source_target if multi else _target
+        target(candidate, args["path"]).write_bytes(after)
