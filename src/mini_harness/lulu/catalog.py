@@ -8,10 +8,11 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, nullcontext
-from datetime import datetime
+from contextlib import ExitStack
 from itertools import islice
 from pathlib import Path
+
+from . import schedule
 
 _MAX_BYTES = 256 * 1024
 _PAGE = 4000
@@ -61,21 +62,42 @@ _TOOLS = {
         _schema({"id": _ID}, ["id"]),
     ),
     "reminder_set": (
-        "设置一次性提醒，at 和 delay_seconds 二选一",
-        "提醒 定时 闹钟 计时 reminder timer",
+        "设置一次性、每天、工作日或每周提醒，at 和 delay_seconds 二选一",
+        "提醒 定时 闹钟 计时 每天 每周 工作日 重复 reminder timer daily weekly weekdays",
         _schema(
             {
                 "text": ("string", "提醒内容，最多 240 字"),
-                "at": ("string", "未来 ISO 8601 时间，不带时区按本机时间"),
-                "delay_seconds": ("integer", "延迟秒数，1 至 31536000"),
+                "at": (
+                    "string",
+                    "首次提醒的未来 ISO 8601 时间（无时区为本机时间），或 HH:MM 自动取下一次",
+                ),
+                "delay_seconds": ("integer", "首次延迟秒数，1 至 31536000"),
+                "weekday": (
+                    "integer",
+                    "仅 weekly 可选。周一为 1，周日为 7。与 HH:MM 搭配自动选择下一次指定星期。",
+                ),
+                "repeat": (
+                    "string",
+                    "默认 none 一次，daily 每天，weekdays 周一至周五，weekly 按首次日期的星期每周重复。按本机时间执行。",
+                ),
             },
             ["text"],
         ),
     ),
     "reminder_list": (
-        "列出待触发的提醒",
+        "列出待触发和已暂停的提醒",
         "提醒 定时 闹钟 查看 reminder list",
         _schema({}),
+    ),
+    "reminder_pause": (
+        "暂停重复提醒，期间不补发",
+        "暂停 提醒 定时 闹钟 reminder pause",
+        _schema({"id": _ID}, ["id"]),
+    ),
+    "reminder_resume": (
+        "恢复重复提醒，从未来下一次开始",
+        "恢复 继续 提醒 定时 闹钟 reminder resume",
+        _schema({"id": _ID}, ["id"]),
     ),
     "reminder_cancel": (
         "按编号取消一个待触发提醒",
@@ -83,15 +105,18 @@ _TOOLS = {
         _schema({"id": _ID}, ["id"]),
     ),
 }
-_WRITES = {"memory_add", "memory_delete", "reminder_set", "reminder_cancel"}
+_WRITES = {
+    "memory_add",
+    "memory_delete",
+    "reminder_set",
+    "reminder_cancel",
+    "reminder_pause",
+    "reminder_resume",
+}
 
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False)
-
-
-def _local(timestamp):
-    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="seconds")
 
 
 def _validate(schema, args):
@@ -121,14 +146,18 @@ class Catalog:
         db.execute(
             "CREATE TABLE IF NOT EXISTS lulu_memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT UNIQUE NOT NULL)"
         )
-        db.execute("""CREATE TABLE IF NOT EXISTS lulu_reminders(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
-            at REAL NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)""")
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lulu_pending ON lulu_reminders(at,text)
-                      WHERE delivered=0""")
+        self._readonly = set()
+        schedule.initialize(db)
 
     def add_tool(
-        self, name: str, description: str, schema: dict, handler: Callable[[dict], str]
+        self,
+        name: str,
+        description: str,
+        schema: dict,
+        handler: Callable[[dict], str],
+        *,
+        readonly: bool = False,
+        tags: str = "mcp 外部",
     ):
         """Register an external tool for this session. Its adapter validates arguments."""
         if (
@@ -137,12 +166,16 @@ class Catalog:
             or name in {"tool_search", "tool_show", "tool_call"}
         ):
             raise ValueError("工具名称为空或已被占用。")
-        self._tools[name] = (description[:480], "mcp 外部", schema)
+        self._tools[name] = (description[:480], tags, schema)
         self._external[name] = handler
+        if readonly:
+            self._readonly.add(name)
 
     def is_write(self, name: str) -> bool:
         # No external service is assumed safe based on its self-reported hints.
-        return name in _WRITES or name in self._external
+        return name in _WRITES or (
+            name in self._external and name not in self._readonly
+        )
 
     def schemas(self) -> list[dict]:
         name = ("string", "tool_search 返回的工具名")
@@ -317,6 +350,9 @@ class Catalog:
             "skipped": skipped,
         }
 
+    def memories(self) -> list[dict]:
+        return self._memory_list()
+
     def _memory_list(self):
         return [
             {"id": i, "text": text}
@@ -345,57 +381,31 @@ class Catalog:
             ).rowcount
         return "已忘记" if deleted else "未找到该记忆"
 
-    def _reminder_set(self, text, at=None, delay_seconds=None):
-        now = time.time()
-        if (at is None) == (delay_seconds is None):
-            raise ValueError("请只指定 at 或 delay_seconds 中的一项。")
-        if at is not None:
-            try:
-                target = datetime.fromisoformat(at).timestamp()
-            except (ValueError, OverflowError, OSError):
-                raise ValueError("请输入有效的 ISO 8601 时间。") from None
-        else:
-            if not 1 <= delay_seconds <= 31536000:
-                raise ValueError("延迟秒数应在 1 至 31536000 之间。")
-            target = now + delay_seconds
-        if target <= now:
-            raise ValueError("提醒时间已过，请指定未来时间。")
-        shown = _local(target)
-        with self.db:
-            self.db.execute(
-                "INSERT OR IGNORE INTO lulu_reminders(text,at) VALUES(?,?)",
-                (text.strip(), target),
-            )
-            if (
-                self.db.execute(
-                    "SELECT count(*) FROM lulu_reminders WHERE delivered=0"
-                ).fetchone()[0]
-                > 50
-            ):
-                raise ValueError("最多同时保留 50 条待触发提醒。")
-        return {"scheduled": shown, "text": text.strip()}
+    def _reminder_set(
+        self, text, at=None, delay_seconds=None, repeat="none", weekday=None
+    ):
+        return schedule.create(
+            self.db, text, at, delay_seconds, repeat, time.time(), weekday
+        )
+
+    def reminders(self) -> list[dict]:
+        return schedule.items(self.db)
 
     def _reminder_list(self):
-        return [
-            {"id": i, "text": text, "at": _local(at)}
-            for i, text, at in self.db.execute(
-                "SELECT id,text,at FROM lulu_reminders WHERE delivered=0 ORDER BY at"
-            )
-        ]
+        return self.reminders()
+
+    def reminder_action(self, id: int, action: str) -> str:
+        return schedule.action(self.db, id, action, time.time())
 
     def _reminder_cancel(self, id):
-        with self.db:
-            deleted = self.db.execute(
-                "DELETE FROM lulu_reminders WHERE id=? AND delivered=0", (id,)
-            ).rowcount
-        return "已取消" if deleted else "未找到该待触发提醒"
+        return self.reminder_action(id, "cancel")
+
+    def _reminder_pause(self, id):
+        return self.reminder_action(id, "pause")
+
+    def _reminder_resume(self, id):
+        return self.reminder_action(id, "resume")
 
     def due(self, *, commit: bool = True) -> list[str]:
         """Pass commit=False to store notifications in the caller's transaction."""
-        with self.db if commit else nullcontext():
-            rows = self.db.execute(
-                """UPDATE lulu_reminders SET delivered=1
-                WHERE delivered=0 AND at<=? RETURNING at,text""",
-                (time.time(),),
-            ).fetchall()
-        return [text for _, text in sorted(rows, key=lambda row: row[0])]
+        return schedule.due(self.db, time.time(), commit=commit)

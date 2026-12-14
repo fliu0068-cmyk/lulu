@@ -150,3 +150,17 @@ def test_replaced_notes_folder_cannot_redirect_after_restart(catalog):
     root.symlink_to(root.parent, target_is_directory=True)
     restarted = Catalog(root, catalog.db)
     assert run(restarted, "notes_read", path="outside.txt").startswith("错误")
+
+
+def test_explicit_readonly_and_tags_for_internal_history(catalog):
+    catalog.add_tool(
+        "history_search",
+        "查对话",
+        {},
+        lambda params: "history",
+        readonly=True,
+        tags="聊天 以前",
+    )
+    assert not catalog.is_write("history_search")
+    assert "history_search" in catalog.call("tool_search", {"query": "我们以前说到的"})
+    assert "只读" in catalog.call("tool_show", {"name": "history_search"})
