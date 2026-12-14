@@ -55,13 +55,13 @@ function showError(error) {
 function showFolder(path) {
   const button = byId("folder");
   button.querySelector("span").textContent = path ? path.split(/[\\/]/).pop() || path : "选择笔记目录";
-  button.title = path ? path + "（点击更换）" : "选择允许噜噜读取的笔记目录";
+  button.title = path ? path + "（点击更换或移除授权）" : "选择允许噜噜读取的笔记目录";
 }
 
 byId("folder").onclick = async () => {
   try {
     const path = await api.pickFolder();
-    if (path) showFolder(path);
+    showFolder(path);
   } catch (error) { showError(error); }
   draft.focus();
 };
