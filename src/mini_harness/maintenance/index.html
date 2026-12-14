@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mini Harness · Python 代码维护</title>
+<title>Mini Harness · 代码维护</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;color:#232c30;font:15px/1.65 system-ui,sans-serif;background:#fbfbfa}
@@ -31,7 +31,8 @@ pre div{padding:0 10px}
 .plus{background:#dcf5e4}.minus{background:#ffe5e2}
 h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 #status{font-size:18px;font-weight:600;color:#11634e}
-#error,.warn{color:#a23e21}
+#error,.warn,#status.warn{color:#a23e21}
+#status.warn+#explain{border-color:#a23e21}
 #goal,main,header{overflow-wrap:anywhere}
 #actions{margin:20px 0}
 #explain{border-left:3px solid #418870;padding-left:14px;margin-bottom:20px}
@@ -56,7 +57,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <button id="direct">授权无隔离测试并开始新任务</button></details>
 </form>
 <section id="job" hidden>
-<small>Python 代码维护</small>
+<small>代码维护</small>
 <h1 id="title"></h1>
 <div id="status" role="status"></div><p id="explain"></p>
 <div id="results"></div><div id="actions" class="row"></div>
@@ -67,7 +68,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const labels={unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
@@ -96,7 +97,10 @@ async function menu(){
  continuous=cfg.roots.length===1
  restricted=continuous && !!cfg.restricted
  $('local').hidden=!restricted
- $('policy').textContent=restricted?'在受限进程中运行原版和修改后的测试。失败时可最多自动补修两次，写回前由你确认。':continuous?'先在原项目副本复现问题，再集中展示修改。运行候选代码和写回都需要你确认。':'各项目使用已有迁移规则，独立复测，分别确认写回。'
+ $('examples').lastElementChild.textContent=continuous?'整理重复的输入校验逻辑，保持接口行为不变':'修复 Python 升级后的 collections 导入错误'
+ $('policy').textContent=continuous
+   ?'可在副本中修改多种语言的已有源码。仅支持 pytest 验证，其他语言需人工检查。发现 Python 测试时，修改 Python 源码须选测。'+(restricted?'授权后可随修改多次自动运行受限测试，写回前需确认。':'本机复测修改后的代码和写回都需分别确认。')
+   :'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
@@ -110,11 +114,18 @@ function home(){
  stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
  $('local').open=false;$('error').textContent='';$('goal').value='';$('goal').focus()
 }
+function needsReview(j){
+ return j.protocol===4 && (j.status==='unverified'||!!j.manual_token||
+   (['partial','applied'].includes(j.status) && (!j.results.length||j.files.some(f=>!f.path.endsWith('.py')))))
+}
+function trialLines(j){
+ return (j.trial_checks||[]).map(t=>t.path+' · 版本 '+t.digest.slice(0,10)+' · '+t.passed+'/'+t.total+' 通过 · 退出码 '+t.code)
+}
 function delivery(j){
  const card=el($('results'),'div','','block')
- const lines=[j.goal,labels[j.status],j.restricted?'受限测试':'本机测试',j.requests+' 次请求 · 补修 '+(j.round||0)+' 次']
+ const lines=[j.goal,$('status').textContent,'测试设置 · '+(j.restricted?'受限执行':'本机执行'),j.requests+' 次请求 · 补修 '+(j.round||0)+' 次']
  const why=Object.entries(j.findings||{}).filter(([,r])=>r.reason).map(([p,r])=>p+' · '+r.reason)
- const risk=['仅覆盖所选测试，未验证其他行为。']
+ const risk=[needsReview(j)?(j.results.length?'pytest 无法覆盖其他语言的改动。':'未完成自动验证。')+'请人工核对修改。':'仅覆盖所选测试，未验证其他行为。']
  const omitted=(j.test_candidates||[]).filter(p=>!j.results.some(r=>r.path===p))
  if(omitted.length)risk.push('未完成复核的候选测试文件 · '+omitted.join('、'))
  if(j.files.some(f=>/(^|\/)(test[s]?\/|test_)|_test\.py$/.test(f.path)))risk.push('含测试改动，请确认断言语义保持一致。')
@@ -124,7 +135,8 @@ function delivery(j){
  el(card,'strong',j.files.length+' 个文件 · '+j.results.length+' 份复核结果 · 补修 '+(j.round||0)+' 次')
  el(card,'div',risk.join(' '))
  lines.push('原版诊断',...why,'候选变更',...j.files.map(f=>f.path+' · '+f.changes+' 行'+(j.applied.includes(f.path)?' · 已写回':'')),
-   '独立复核',...j.results.map(r=>r.path+' · '+resultText(r)+' · '+(r.ok?'通过':r.issue)),
+   ...(j.trial_checks?.length?['历史试跑（不作验收依据）',...trialLines(j)]:[]),
+   '独立复核',...(j.results.length?[]:['无复核结果']),...j.results.map(r=>r.path+' · '+resultText(r)+' · '+(r.ok?'通过':r.issue)),
    '需注意',...risk)
  if(j.report)lines.push('模型说明（未独立核实）',j.report)
  lines.push('代码差异',...j.files.map(f=>f.diff))
@@ -135,6 +147,7 @@ function delivery(j){
  }
 }
 function display(j){
+ $('status').classList.remove('warn')
  if(j.children){
    latestBatch=j
    if(selected!==null){
@@ -183,7 +196,15 @@ function display(j){
  $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
  j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
  for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
- if(j.protocol===3){
+ const isContinuous=j.protocol===3||j.protocol===4
+ if(isContinuous){
+   if(j.protocol===4 && j.status==='ready')$('status').textContent='所选测试通过，等待确认'
+   if(j.protocol===4 && j.status==='unchanged' && !j.results.length)$('status').textContent='未生成修改'
+   if(needsReview(j)){
+     $('status').classList.add('warn')
+     if(j.status==='partial')$('status').textContent='未验证的修改写回中断'
+     if(j.status==='applied')$('status').textContent='已人工确认写回 · 未验证'
+   }
    const findings=Object.entries(j.findings||{})
    if(running){
      $('status').textContent=j.phase||'准备副本'
@@ -198,8 +219,14 @@ function display(j){
    if(j.status==='paused')$('explain').textContent='修改保存在副本。继续时沿用先前的工具记录和剩余请求额度。'
    if(j.status==='blocked' && j.round)$('explain').textContent+=' · 已补修 '+j.round+' 次，原项目未写入。'
    if(j.environment_blocked)$('explain').textContent='受限环境可能拦截了依赖或子进程。请核对日志。仅在信任项目时，才考虑另建无隔离任务。'
-   if(['ready','applied','partial','blocked','unchanged'].includes(j.status))delivery(j)
-   if(j.status==='applied')$('explain').textContent='已写回 '+j.applied.length+' 个文件。可展开下方差异和复测日志核对。'
+   if(j.status==='unverified')$('explain').textContent='原项目尚未修改。请核对下方差异，必要时在本机单独测试。'
+   if(['ready','applied','partial','blocked','unchanged','unverified'].includes(j.status))delivery(j)
+   if(j.trial_checks?.length){
+     const d=el($('results'),'details','')
+     el(d,'summary','历史试跑 · '+j.trial_checks.length+' 次，不作验收依据')
+     for(const line of trialLines(j))el(d,'div',line)
+   }
+   if(j.status==='applied')$('explain').textContent='已写回 '+j.applied.length+' 个文件。可展开下方差异核对。'
    if(findings.length){
      const section=el($('results'),'div','','block')
      el(section,'strong','原项目检查')
@@ -248,13 +275,14 @@ function display(j){
    const pre=el($('files'),'pre','')
    for(const line of f.diff.split('\n').slice(2))el(pre,'div',line,line.startsWith('+')?'plus':line.startsWith('-')?'minus':'')
  }
- if(j.protocol!==3)$('timeline').open=running
+ if(!isContinuous)$('timeline').open=running
  $('counter').textContent='执行记录 · '+j.requests+' / '+(j.request_limit||10)+' 次模型请求'
  for(const e of j.events)el(el($('steps'),'div',tools[e.action]||e.action),'code',e.detail)
  $('note').hidden=!j.report;$('report').textContent=j.report||''
- function action(op,text,cls=''){
+ function action(op,text,cls='',confirmation=''){
   const btn=el($('actions'),'button',text,cls)
   btn.onclick=async()=>{
+   if(confirmation && !window.confirm(confirmation))return
    btn.disabled=true
    try{await api('/jobs/'+j.id+'/'+(selected===null?'':selected+'-')+op,{});await openJob(j.id)}
    catch(e){await openJob(j.id);fail(e)}
@@ -279,7 +307,7 @@ function display(j){
  if(j.status==='blocked'){
    el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
  }
- if(running && j.protocol===3 && !j.agent_done){
+ if(running && isContinuous && !j.agent_done){
    action('pause',j.pausing?'等待当前轮结束':'本轮后暂停').disabled=!!j.pausing
  }
  if(running)action('cancel','停止任务')
@@ -289,9 +317,20 @@ function display(j){
    if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
    action('failed-'+p.call,'记为失败并继续')
  }
- if(['review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(['unverified','review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
  if(['paused','interrupted'].includes(j.status))action('resume','继续原任务','primary right')
- if(['ready','partial'].includes(j.status))action('apply',j.status==='ready'?'应用已验证的修改':'核对并继续写回','primary right')
+ if(needsReview(j) && ['unverified','partial'].includes(j.status)){
+   $('patch').open=true
+   $('patch').after($('actions'))
+   if(j.manual_token){
+     const label=j.status==='partial'?'继续写回未验证的修改':'人工确认并写回'
+     action('apply-unverified-'+encodeURIComponent(j.manual_token),label,'warn right',
+       '这批修改未经完整验证。请确认已检查差异，并同意将其写入原项目。\n\n'+j.files.map(f=>f.path).join('\n')+'\n\n确认继续？')
+   }else el($('actions'),'span','缺少确认信息，暂时无法写回。','warn')
+ }else if(['ready','partial'].includes(j.status)){
+   const apply=j.protocol===4?'确认写回':'应用已验证的修改'
+   action('apply',j.status==='ready'?apply:'核对并继续写回','primary right')
+ }
 }
 async function openJob(id){
  shownChild=null
@@ -311,7 +350,7 @@ async function openJob(id){
 }
 $('form').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=$('direct').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,flexible:continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
  catch(e){fail(e)}finally{$('submit').disabled=$('direct').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}
