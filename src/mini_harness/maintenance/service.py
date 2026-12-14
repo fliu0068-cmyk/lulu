@@ -210,6 +210,8 @@ class Service:
             results=[],
             applied=[],
         )
+        if flexible:
+            job["conversational"] = True
         if flexible and self.engine == "graph":
             job["clarify"] = True
             job["planning"] = True

@@ -1,443 +1,91 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mini Harness · 代码维护</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;color:#232c30;font:15px/1.65 system-ui,sans-serif;background:#fbfbfa}
-header,.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-header{background:#20282b;color:white;padding:12px 4vw;font-size:14px}
-header code{color:#b2cfc6}
-button,select,textarea{font:inherit;border:1px solid #cbd2d0;border-radius:5px;padding:7px 14px;background:white;color:inherit;max-width:100%}
-select,button{cursor:pointer}
-button:hover{border-color:#0b7257}
-button:disabled{opacity:.5;cursor:wait}
-header button,header select{background:#20282b;border-color:#5d696d;font-size:13px}
-select{max-width:min(295px,72vw)}
-.right{margin-left:auto}
-main{width:min(860px,92%);margin:48px auto 100px}
-form{max-width:700px;margin:10vh auto}
-h1{font-size:clamp(21px,3vw,28px);line-height:1.4;font-weight:620;margin:12px 0 18px}
-textarea{resize:vertical;width:100%;padding:16px;font-size:17px;min-height:138px}
-small,.muted,summary{color:#5c696e;font-size:14px}
-summary{cursor:pointer}
-.primary{background:#11634e;color:white;border-color:#11634e;font-weight:500}
-.primary:hover{background:#094d3b}
-details,.block{border-top:1px solid #dce1df;padding:14px 0}
-details[open]>summary{margin-bottom:12px}
-pre,code{font:13px/1.7 Menlo,monospace}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
-pre div{padding:0 10px}
-.plus{background:#dcf5e4}.minus{background:#ffe5e2}
-h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
-#status{font-size:18px;font-weight:600;color:#11634e}
-#error,.warn,#status.warn{color:#a23e21}
-#status.warn+#explain{border-color:#a23e21}
-#goal,main,header{overflow-wrap:anywhere}
-#actions{margin:20px 0}
-#explain{border-left:3px solid #418870;padding-left:14px;margin-bottom:20px}
-#steps div{padding:5px 0}
-#steps code{margin-left:12px;color:#5c696e}
-#steps div:last-child{color:#11634e}
-@media(max-width:620px){main{margin:20px auto}header{gap:9px}form{margin:5vh auto}header select{order:3;max-width:100%;width:100%}}
-</style>
-<header><strong>Mini Harness</strong><code id="root"></code><select class="right" id="history" aria-label="历史任务"></select><button id="new">新任务</button></header>
-<main>
-<p role="alert" id="error"></p>
-<form id="form" hidden>
-<small id="path"></small>
-<h1>这个项目需要解决什么问题？</h1>
-<textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
-<div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
-<p id="policy"></p>
-<div id="planOption" hidden><label><input type="checkbox" id="planFirst"> 先制定计划，补充需求后重新规划</label></div>
-<div id="queueOption" hidden><label for="delay">启动时间 </label><select id="delay">
-<option value="">立即开始</option><option value="0">空闲时开始</option><option value="15">15 分钟后排队</option><option value="60">1 小时后排队</option><option value="480">8 小时后排队</option></select>
-<p class="muted" id="queueNote" hidden>到点且工作台空闲后自动执行。关闭服务会推迟到下次以 Always-on 启动。</p></div>
-<label id="autoOption" hidden><input type="checkbox" id="autoResume"> 服务重启后自动继续本任务（最多 2 次，共用原请求额度）</label>
-<p class="muted" id="terms"></p>
-<div class="row"><button class="primary right" id="submit">授权并开始</button></div>
-<details id="local" hidden><summary>测试必须加载外部依赖或启动子进程？</summary>
-<p>仅限完全可信项目。原版测试将在本机直接执行，可访问文件与网络。候选代码运行前另行确认。</p>
-<button id="direct">授权无隔离测试并开始新任务</button></details>
-</form>
-<section id="job" hidden>
-<small>代码维护</small>
-<h1 id="title"></h1>
-<div id="status" role="status"></div><p id="explain"></p>
-<div id="results"></div><div id="actions" class="row"></div>
-<details id="patch"><summary>查看代码差异</summary><div id="files"></div></details>
-<details id="timeline"><summary id="counter"></summary><div id="steps"></div></details>
-<details id="note"><summary>模型说明 · 以实际变更和复测为准</summary><pre id="report"></pre></details>
-</section>
-</main>
-<script>
-const $=s=>document.getElementById(s)
-const labels={scheduled:"等待执行",awaiting_answer:'等待补充需求',unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
-const tools={update_plan:'调整计划',edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
-let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
-function resultText(r){
- const passed=(n,total)=>total?n+'/'+total+' 通过':'未收集到用例'
- const after=passed(r.after,r.after_total??r.total)
- if(r.compat)return '原测试收集失败 · 临时恢复 collections.'+r.compat+' 后 '+passed(r.reference_passed,r.reference_total)+' → 移除临时兼容后复测 '+after
- return passed(r.before,r.total)+' → '+after
-}
-for(const btn of $('examples').querySelectorAll('button'))btn.onclick=()=>{
- $('goal').value=btn.textContent
- $('goal').focus()
-}
-function el(parent,tag,text,cls=''){
- const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n
-}
-async function api(url,body){
- const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
- const data=await r.json()
- if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请检查任务内容')
- return data
-}
-function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
-async function menu(){
- const cfg=await api('/jobs')
- $('root').textContent=cfg.root.split('/').pop()
- continuous=cfg.roots.length===1
- restricted=continuous && !!cfg.restricted
- $('local').hidden=!restricted
- $('examples').lastElementChild.textContent=continuous?'整理重复的输入校验逻辑，保持接口行为不变':'修复 Python 升级后的 collections 导入错误'
- $('policy').textContent=continuous
-   ?'可在副本中修改多种语言的已有源码。仅支持 pytest 验证，其他语言需人工检查。发现 Python 测试时，修改 Python 源码须选测。'+(restricted?'授权后可随修改多次自动运行受限测试，写回前需确认。':'本机复测修改后的代码和写回都需分别确认。')
-   :'各项目使用已有迁移规则，独立复测，分别确认写回。'
- $('path').textContent=cfg.roots.join(' · ')
- $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
- $('planOption').hidden=!continuous||!cfg.clarify
- $('queueOption').hidden=$('autoOption').hidden=!cfg.always_on
- if(continuous && cfg.clarify)$('policy').textContent+=' 缺少关键信息时，任务可以暂停提问。'
- $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
- $('history').replaceChildren()
- el($('history'),'option','历史任务').value=''
- for(const j of cfg.jobs) el($('history'),'option',labels[j.status]+' · '+j.goal).value=j.id
- $('history').hidden=!cfg.jobs.length
- return cfg.jobs[0]?.id
-}
-function home(){
- $('planFirst').checked=false;$('delay').value='';$('queueNote').hidden=true;$('autoResume').checked=false;stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
- $('local').open=false;$('error').textContent='';$('goal').value='';$('goal').focus()
-}
-function needsReview(j){
- return j.protocol===4 && (j.status==='unverified'||!!j.manual_token||
-   (['partial','applied'].includes(j.status) && (!j.results.length||j.files.some(f=>!f.path.endsWith('.py')))))
-}
-function trialLines(j){
- return (j.trial_checks||[]).map(t=>t.path+' · 版本 '+t.digest.slice(0,10)+' · '+t.passed+'/'+t.total+' 通过 · 退出码 '+t.code)
-}
-function delivery(j){
- const card=el($('results'),'div','','block')
- const lines=[j.goal,$('status').textContent,'测试设置 · '+(j.restricted?'受限执行':'本机执行'),j.requests+' 次请求 · 补修 '+(j.round||0)+' 次']
- const why=Object.entries(j.findings||{}).filter(([,r])=>r.reason).map(([p,r])=>p+' · '+r.reason)
- const risk=[needsReview(j)?(j.results.length?'pytest 无法覆盖其他语言的改动。':'未完成自动验证。')+'请人工核对修改。':'仅覆盖所选测试，未验证其他行为。']
- const omitted=(j.test_candidates||[]).filter(p=>!j.results.some(r=>r.path===p))
- if(omitted.length)risk.push('未完成复核的候选测试文件 · '+omitted.join('、'))
- if(j.files.some(f=>/(^|\/)(test[s]?\/|test_)|_test\.py$/.test(f.path)))risk.push('含测试改动，请确认断言语义保持一致。')
- if(j.results.some(r=>r.compat))risk.push('原版使用临时兼容对照。')
- if(j.status==='partial')risk.push('写回中断，请核对每个文件。')
- if(j.status==='blocked')risk.push($('explain').textContent)
- el(card,'strong',j.files.length+' 个文件 · '+j.results.length+' 份复核结果 · 补修 '+(j.round||0)+' 次')
- el(card,'div',risk.join(' '))
- lines.push('原版诊断',...why,'候选变更',...j.files.map(f=>f.path+' · '+f.changes+' 行'+(j.applied.includes(f.path)?' · 已写回':'')),
-   ...(j.trial_checks?.length?['历史试跑（不作验收依据）',...trialLines(j)]:[]),
-   '独立复核',...(j.results.length?[]:['无复核结果']),...j.results.map(r=>r.path+' · '+resultText(r)+' · '+(r.ok?'通过':r.issue)),
-   '需注意',...risk)
- for(const v of j.plans||[])lines.push('阶段笔记（模型）',v.finding,...v.remaining.map(step=>'· '+step))
- if(j.report)lines.push('模型说明（未独立核实）',j.report)
- lines.push('代码差异',...j.files.map(f=>f.diff))
- el(card,'button','下载维护报告').onclick=()=>{
-   const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}))
-   const link=document.createElement('a');link.href=url;link.download='maintenance-'+j.id.slice(0,8)+'.txt'
-   link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
- }
-}
-function display(j){
- $('status').classList.remove('warn')
- if(j.children){
-   latestBatch=j
-   if(selected!==null){
-     const snapshot=JSON.stringify(j.children[selected])
-     if(shownChild===snapshot)return
-     shownChild=snapshot
-     display(j.children[selected])
-     const back=el($('actions'),'button','返回所有项目')
-     back.onclick=()=>{selected=null;display(latestBatch)}
-     $('title').textContent=j.goal
-     $('status').textContent=j.children[selected].root+' · '+labels[j.children[selected].status]
-     return
-   }
-   shownChild=null
-   $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
-   $('title').textContent=j.goal
-   $('status').textContent=labels[j.status]+' · '+j.requests+' 次模型请求'
-   const counts=new Map()
-   for(const c of j.children)counts.set(c.status,(counts.get(c.status)||0)+1)
-   $('explain').textContent=Array.from(counts,([k,n])=>n+' 个'+labels[k]).join(' · ')
-   for(const k of ['patch','timeline','note'])$(k).hidden=true
-   $('actions').replaceChildren();$('results').replaceChildren()
-   j.children.forEach((child,i)=>{
-     const row=el($('results'),'div','','block')
-     el(row,'code',child.root)
-     el(row,'div',labels[child.status]+' · '+child.files.length+' 个文件')
-     if(child.results?.length){
-       const sum=k=>child.results.reduce((a,r)=>a+r[k],0)
-       const recovered=child.results.filter(r=>r.compat).length
-       const failed=child.results.filter(r=>!r.total).length
-       const original=failed?failed+' 个模块未收集到用例'+(recovered?'，其中 '+recovered+' 个使用临时对照':''):'原测试 '+sum('before')+'/'+sum('total')+' 通过'
-       el(row,'small',original+' → '+(sum('after_total')?'复测 '+sum('after')+'/'+sum('after_total')+' 通过':'复测未收集到用例'))
-     }
-     if(child.error)el(row,'p',child.error,'warn')
-     el(row,'button','查看项目').onclick=()=>{selected=i;display(j)}
-   })
-   if(j.status==='running')el($('actions'),'button','停止全部').onclick=()=>api('/jobs/'+j.id+'/cancel',{}).catch(fail)
-   return
- }
- $('timeline').hidden=false
- $('results').after($('actions'))
- $('form').hidden=true;$('job').hidden=false;$('new').hidden=false
- $('title').textContent=j.goal
- $('status').textContent=labels[j.status]
- const running=['queued','running'].includes(j.status), last=j.events.at(-1)
- $('explain').textContent=running?(tools[last?.action]||last?.action||'正在启动')+'  '+(last?.detail||''):
- j.error||[j.files.length+' 个文件，'+j.files.reduce((a,f)=>a+f.changes,0)+' 行变化',j.status==='applied'?'已写回':j.status==='partial'?'部分文件可能已写入':'原项目未写入'].join(' · ')
- for(const key of ['files','steps','actions','results'])$(key).replaceChildren()
- const isContinuous=j.protocol===3||j.protocol===4
- if(isContinuous){
-   if(j.protocol===4 && j.status==='ready')$('status').textContent='所选测试通过，等待确认'
-   if(j.protocol===4 && j.status==='unchanged' && !j.results.length)$('status').textContent='未生成修改'
-   if(needsReview(j)){
-     $('status').classList.add('warn')
-     if(j.status==='partial')$('status').textContent='未验证的修改写回中断'
-     if(j.status==='applied')$('status').textContent='已人工确认写回 · 未验证'
-   }
-   const findings=Object.entries(j.findings||{})
-   if(running){
-     $('status').textContent=j.phase||'准备副本'
-     $('explain').textContent=(j.round?'补修中 · ':'')+(j.modified?.length?'已暂存 '+new Set(j.modified).size+' 个文件。':'')+'可以关闭此页面，本地服务运行时任务会继续。'
-   }
-   if(j.status==='ready'){
-     const n=j.results.reduce((v,r)=>v+r.after,0)
-     $('explain').textContent=(j.round?'补修后，':'')+'所选 '+n+' 项测试已通过。请核对 '+j.files.length+' 个文件的差异，原项目尚未修改。'
-     $('patch').after($('actions'))
-   }
-   if(j.status==='interrupted')$('explain').textContent='服务已中断。继续后会先检查之前的修改和工具状态。'
-   if(j.recoveries)el($('results'),'div','已自动恢复 '+j.recoveries+' 次 · 已用 '+j.requests+'/30 次请求','block')
-   if(j.recovery_notice)$('explain').textContent='未自动恢复 · '+j.recovery_notice
-   if(j.status==='paused')$('explain').textContent='修改保存在副本。继续时沿用先前的工具记录和剩余请求额度。'
-   if(j.status==='blocked' && j.round)$('explain').textContent+=' · 已补修 '+j.round+' 次，原项目未写入。'
-   if(j.environment_blocked)$('explain').textContent='受限环境可能拦截了依赖或子进程。请核对日志。仅在信任项目时，才考虑另建无隔离任务。'
-   if(j.status==='unverified')$('explain').textContent='原项目尚未修改。请核对下方差异，必要时在本机单独测试。'
-   if(['ready','applied','partial','blocked','unchanged','unverified'].includes(j.status))delivery(j)
-   if(j.trial_checks?.length){
-     const d=el($('results'),'details','')
-     el(d,'summary','历史试跑 · '+j.trial_checks.length+' 次，不作验收依据')
-     for(const line of trialLines(j))el(d,'div',line)
-   }
-   if(j.status==='applied')$('explain').textContent='已写回 '+j.applied.length+' 个文件。可展开下方差异核对。'
-   if(findings.length){
-     const section=el($('results'),'div','','block')
-     el(section,'strong','原项目检查')
-     for(const [path,r] of findings){
-       el(section,'div',path+' · '+(r.failed?r.failed+' 项失败':r.code?'测试未正常完成':r.passed+' 项通过'))
-       if(r.reason)el(section,'code',r.reason)
-       for(const item of r.examples)el(section,'small',item).style.display='block'
-     }
-   }
-   if(running && j.modified?.length)el($('results'),'div','已修改副本 · '+[...new Set(j.modified)].join('、'),'block')
- }
- if(j.previous)for(const [i,version] of [...(j.earlier||[]),j.previous].entries()){
-   const d=el($('results'),'details','')
-   el(d,'summary',i?'查看第 '+(i+1)+' 版补丁与失败记录':'查看首次补丁与失败记录')
-   for(const file of version.files)el(d,'pre',file.diff)
-   for(const r of version.results)if(!r.ok)el(d,'pre',r.path+'\n'+r.log)
- }
- if(j.verify_only)el($('results'),'p','模型达到轮次上限。仅复核已有修改和已选测试，请核对是否覆盖完整目标。','warn')
- if(j.pydantic)el($('results'),'p','Pydantic '+j.pydantic+' · 将 V2 弃用警告视为失败，仅迁移代码，不安装依赖。')
- for(const f of j.files){
-   const block=el($('results'),'div','','block')
-   const progress=j.status==='partial'?(j.applied.includes(f.path)?' · 已确认写回':' · 待核对'):''
-   el(block,'code',f.path+' · '+f.changes+' 行'+progress)
-   const names=f.diff.split('\n').filter(s=>s.startsWith('-')&&!s.startsWith('---'))
-   const added=f.diff.split('\n').filter(s=>s.startsWith('+')&&!s.startsWith('+++'))
-   const methods=new Set()
-   for(const [i,old] of names.entries()){
-     const a=old.match(/\.([A-Za-z]\w*)\(/g)||[],b=added[i]?.match(/\.([A-Za-z]\w*)\(/g)||[]
-     if(a.length===b.length)for(let k=0;k<a.length;k++)if(a[k]!==b[k])methods.add(a[k].slice(1,-1)+' → '+b[k].slice(1,-1))
-   }
-   if(methods.size)el(block,'div',[...methods].join(' · '))
- }
- for(const r of j.results){
-   const block=el($('results'),'div','','block')
-   el(block,'code',r.path)
-   el(block,'div',resultText(r)+' · '+(r.ok?(r.compat?'与临时对照用例一致':'用例一致'):'复核失败'))
-   if(r.issue)el(block,'div',r.issue,'warn')
-   for(const [name,log] of [['修改前日志',r.original_log],['临时对照日志',r.reference_log],['复测日志',r.log]]){
-     if(!log)continue
-     const d=el(block,'details','');el(d,'summary',name);el(d,'pre',log)
-   }
- }
- $('patch').hidden=!j.files.length
- for(const f of j.files){
-   el($('files'),'h3',f.path)
-   const pre=el($('files'),'pre','')
-   for(const line of f.diff.split('\n').slice(2))el(pre,'div',line,line.startsWith('+')?'plus':line.startsWith('-')?'minus':'')
- }
- if(!isContinuous)$('timeline').open=running
- $('counter').textContent='执行记录 · '+j.requests+' / '+(j.request_limit||10)+' 次模型请求'
- for(const e of j.events)el(el($('steps'),'div',tools[e.action]||e.action),'code',e.detail)
- $('note').hidden=!j.report;$('report').textContent=j.report||''
- function action(op,text,cls='',confirmation=''){
-  const btn=el($('actions'),'button',text,cls)
-  btn.onclick=async()=>{
-   if(confirmation && !window.confirm(confirmation))return
-   btn.disabled=true
-   try{await api('/jobs/'+j.id+'/'+(selected===null?'':selected+'-')+op,{});await openJob(j.id)}
-   catch(e){await openJob(j.id);fail(e)}
-  }
-  return btn
- }
- if(j.status==='scheduled'){
-   $('timeline').hidden=true
-   $('explain').textContent='最早 '+new Date(j.due*1000).toLocaleString()+' 开始 · 工作台空闲后执行'
-   action('cancel','取消排队')
- }
- if(j.status==='review'){
-   $('patch').open=true
-   $('patch').after($('actions'))
-   $('explain').textContent=j.restricted?'上次复核中断，重新运行前请确认。仍将使用受限进程。':'请检查下方差异。复测会在本机执行模型生成的代码，可访问本机文件和网络。确认只适用于当前版本，写回另行确认。'
-   el($('results'),'p','将运行 '+Object.keys(j.tests).join('、')+' · 版本 '+j.approval.slice(0,12))
-   action('test-'+j.approval,j.restricted?'确认重新运行受限测试':'确认在本机运行测试','primary')
- }
- if(j.can_verify && j.status==='blocked'){
-   $('explain').textContent='模型已达轮次上限。可以在本机重新执行已选测试，检查现有修改，不再请求模型。'
-   action('verify','只复核已有修改','primary')
- }
- if(j.status==='blocked' && j.can_repair){
-   el($('results'),'p','将向模型发送上版变更摘要和失败证据，沿用测试范围。最多再请求 '+((j.request_limit||10)-j.requests)+' 次，新补丁仍需确认。')
-   action('repair','根据失败结果补修一次','primary')
- }
- if(j.status==='blocked'){
-   el($('actions'),'button',selected===null?'调整目标':'为全部项目调整目标').onclick=()=>{home();$('goal').value=j.goal}
- }
- if(running && isContinuous && !j.agent_done){
-   action('pause',j.pausing?'等待当前轮结束':'本轮后暂停').disabled=!!j.pausing
- }
- if(running)action('cancel','停止任务')
- if(j.status==='awaiting_answer'){
-   $('explain').textContent='回答会保存并发送给模型，不代表批准执行或写回。请勿填写密钥。'
-   const box=el($('results'),'div','','block')
-   el(box,'strong',j.question.question)
-   const reply=el(box,'textarea','')
-   reply.placeholder='补充任务要求';reply.maxLength=1000
-   reply.setAttribute('aria-label','补充任务要求')
-   const send=el(box,'button','发送并继续','primary')
-   send.onclick=async()=>{
-     if(!reply.value.trim())return reply.focus()
-     send.disabled=true
-     try{
-       await api('/jobs/'+j.id+'/answer',{question_id:j.question.id,text:reply.value})
-       if(active===j.id)await openJob(j.id)
-     }catch(e){send.disabled=false;fail(e)}
-   }
- }
- if(j.plans?.length){
-   const v=j.plans.at(-1), box=el($('results'),'div','','block')
-   const current=v.attempt===(j.round||0)
-   el(box,'strong',current?'模型计划':'上轮计划（已失效）')
-   el(box,'p',v.finding)
-   if(current && v.remaining.length){
-     el(box,'small',running?'下一步与待办':'上次记录的待办，不代表验收结果')
-     const list=el(box,'ol','')
-     for(const step of v.remaining)el(list,'li',step)
-   }
-   if(j.plans.length>1){
-     const log=el(box,'details','')
-     el(log,'summary','查看此前调整')
-     for(const prev of j.plans.slice(0,-1))el(log,'p',prev.finding)
-   }
- }
- if(j.clarifications?.length){
-   const d=el($('results'),'details','')
-   el(d,'summary','补充需求 · '+j.clarifications.length)
-   for(const [question,reply] of j.clarifications){el(d,'strong',question);el(d,'p',reply)}
- }
- if(j.status==='waiting_human'){
-   const p=j.pending
-   $('explain').textContent=p.tool+' · '+p.path+' 的执行结果未知。重跑测试可能重复触发副作用。'
-   if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
-   action('failed-'+p.call,'记为失败并继续')
- }
- if(['awaiting_answer','unverified','review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
- if(['paused','interrupted'].includes(j.status))action('resume','继续原任务','primary right')
- if(needsReview(j) && ['unverified','partial'].includes(j.status)){
-   $('patch').open=true
-   $('patch').after($('actions'))
-   if(j.manual_token){
-     const label=j.status==='partial'?'继续写回未验证的修改':'人工确认并写回'
-     action('apply-unverified-'+encodeURIComponent(j.manual_token),label,'warn right',
-       '这批修改未经完整验证。请确认已检查差异，并同意将其写入原项目。\n\n'+j.files.map(f=>f.path).join('\n')+'\n\n确认继续？')
-   }else el($('actions'),'span','缺少确认信息，暂时无法写回。','warn')
- }else if(['ready','partial'].includes(j.status)){
-   const apply=j.protocol===4?'确认写回':'应用已验证的修改'
-   action('apply',j.status==='ready'?apply:'核对并继续写回','primary right')
- }
-}
-async function openJob(id){
- shownChild=null
- if(active!==id)selected=null
- stream?.close();active=id;$('error').textContent=''
- const job=await api('/jobs/'+id)
- if(active!==id)return
- display(job)
- if(['running','scheduled'].includes(job.status))watchJob(id,job)
- else await menu()
-}
-function watchJob(id,job){
-   const s=stream=new EventSource('/jobs/'+id+'/events')
-   if(job.auto_resume||job.status==='scheduled')s.onerror=async()=>{
-     if(s!==stream||active!==id)return
-     s.close()
-     $('explain').textContent='工作台连接中断，正在重新连接…'
-     for(let i=0;i<12;i++){
-       await new Promise(resolve=>setTimeout(resolve,2000))
-       if(s!==stream||active!==id)return
-       try{
-         const fresh=await api('/jobs/'+id)
-         if(s!==stream||active!==id)return
-         display(fresh)
-         if(['running','scheduled'].includes(fresh.status))watchJob(id,fresh)
-         else menu().catch(fail)
-         return
-       }catch(e){ /* A restart can take several seconds. */ }
-     }
-     if(s===stream&&active===id)$('explain').textContent='未能连接工作台，请查看服务日志并刷新页面。'
-   }
-   s.onmessage=e=>{
-     if(s!==stream||active!==id)return
-     const j=JSON.parse(e.data);display(j)
-     if(!['running','scheduled'].includes(j.status)){s.close();menu().catch(fail)}
-   }
-}
-$('delay').onchange=()=>{$('queueNote').hidden=$('delay').value===''}
-$('form').onsubmit=async e=>{
- e.preventDefault();$('submit').disabled=$('direct').disabled=true
- try{
-   const j=await api('/jobs',{
-     goal:$('goal').value,authorize:true,plan_first:$('planFirst').checked,
-     delay_minutes:$('delay').value===''?null:Number($('delay').value),
-     auto_resume:$('autoResume').checked,continuous,flexible:continuous,
-     restricted:restricted && e.submitter!==$('direct')
-   })
-   await menu();await openJob(j.id)
- }
- catch(e){fail(e)}finally{$('submit').disabled=$('direct').disabled=false}
-}
-$('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}
-$('new').onclick=home
-menu().then(id=>id?openJob(id):home()).catch(fail)
-</script>
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,viewport-fit=cover"
+  />
+  <title>Mini Harness · 代码维护</title>
+  <link rel="stylesheet" href="/assets/chat.css" />
+  <body>
+    <nav id="rail">
+      <div class="brand">
+        <span class="logo" data-icon="mark"></span>Mini Harness<button
+          id="collapse"
+          data-icon="panel"
+          aria-label="收起侧栏"
+        ></button>
+      </div>
+      <button id="new" class="tint" data-icon="plus">新对话</button>
+      <div class="cap">最近对话</div>
+      <div id="history"></div>
+      <footer>
+        <span class="lamp"></span>
+        <div><b id="model"></b><small id="mode"></small></div>
+      </footer>
+    </nav>
+    <div id="shade"></div>
+    <main>
+      <header>
+        <button id="expand" data-icon="panel" aria-label="显示侧栏"></button
+        ><span id="repo" data-icon="folder"></span> <span id="title"></span
+        ><button id="inspect" data-icon="diff" hidden>查看修改</button>
+      </header>
+      <div id="scroll">
+        <article id="chat"></article>
+        <section id="welcome" hidden>
+          <div class="hero logo" data-icon="mark"></div>
+          <h1>今天要改点什么？</h1>
+          <p id="welcomeNote"></p>
+        </section>
+      </div>
+      <div id="dock">
+        <div id="error" role="alert" hidden></div>
+        <form id="compose" hidden>
+          <textarea
+            id="input"
+            rows="2"
+            aria-label="对话输入"
+            placeholder="描述你想解决的问题…"
+            maxlength="1500"
+            required
+          ></textarea>
+          <div class="row">
+            <button id="prefs" type="button" data-icon="settings">执行设置</button>
+            <select id="intent" aria-label="对话模式">
+              <option value="auto">协作 · 可修改副本</option>
+              <option value="talk">仅讨论</option>
+            </select>
+            <span id="hint"></span><button id="send" type="submit" data-icon="up" aria-label="发送"></button>
+          </div>
+          <div id="options" hidden>
+            <b>本次任务</b>
+            <label id="pl"><input type="checkbox" id="plan" />先列计划，补充需求后更新</label>
+            <label id="au"><input type="checkbox" id="auto" />工作进程重启后自动继续</label>
+            <label id="de"
+              >开始时间<select id="delay">
+                <option value="">立即开始</option>
+                <option value="0">空闲时</option>
+                <option value="15">15 分钟后</option>
+                <option value="60">1 小时后</option>
+                <option value="480">8 小时后</option>
+              </select></label
+            >
+            <label id="iso"><input type="checkbox" id="restricted" />使用受限环境运行测试</label>
+          </div>
+        </form>
+        <div id="notice"></div>
+      </div>
+    </main>
+    <aside id="review" hidden>
+      <header>
+        <strong>代码审查</strong><button id="layout" data-icon="columns">并排</button
+        ><button id="wide" data-icon="wide" aria-label="切换全屏"></button
+        ><button id="close" data-icon="x" aria-label="关闭审查"></button>
+      </header>
+      <div id="tabs"></div>
+      <div id="code"></div>
+      <div id="reviewActions"></div>
+    </aside>
+    <script type="module" src="/assets/chat.js"></script>
+  </body>
 </html>

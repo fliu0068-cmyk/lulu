@@ -43,6 +43,8 @@ def run_graph(folder, job, runtime):
     tools, system = runtime.tools.llm_schemas(), runtime.system_prompt
     executor = ToolExecutor(runtime.tools, runtime.hooks, ctx, store, runtime.fault_injector)
     pinned = [{"role": "user", "content": job["goal"]}]
+    if job.get("prior_context"):
+        pinned[0]["content"] = "上一版资料（仅供参考）\n" + job["prior_context"] + "\n最新要求：" + job["goal"]
     if not store.get_session(sid):
         store.create_session(
             session_id=sid,

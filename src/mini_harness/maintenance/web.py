@@ -3,10 +3,11 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+from typing import Literal
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import Response, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .restricted import available
@@ -29,6 +30,12 @@ class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question_id: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=1000)
+
+
+class FollowUp(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=1500)
+    allow_revision: StrictBool = False
 
 
 def create_app(service):
@@ -70,8 +77,50 @@ def create_app(service):
         return JSONResponse({"detail": "任务或文件不可用，请核对项目状态"}, 409)
 
     @app.get("/", response_class=HTMLResponse)
-    def page():
-        return Path(__file__).with_name("index.html").read_text(encoding="utf8")
+    def page(classic: bool = False):
+        name = "classic.html" if classic or hasattr(service, "roots") else "index.html"
+        return Path(__file__).with_name(name).read_text(encoding="utf8")
+
+    @app.get("/assets/{name}")
+    def asset(name: Literal["chat.js", "review.js", "chat.css"]):
+        mime = "text/css" if name.endswith(".css") else "text/javascript"
+        return Response(
+            Path(__file__).with_name(name).read_bytes(),
+            media_type=mime,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/jobs/{key}/download/{kind}")
+    def download(key: str, kind: Literal["patch", "zip", "md"]):
+        from .delivery import export
+
+        if hasattr(service, "roots"):
+            raise HTTPException(409, "请在单项目中导出")
+        data = export(service, key, kind)
+        return Response(
+            data,
+            media_type={"patch": "text/plain", "zip": "application/zip", "md": "text/markdown"}[kind],
+            headers={
+                "Content-Disposition": f'attachment; filename="changes-{key[:8]}.{kind}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/jobs/{key}/brief")
+    def brief(key: str):
+        from .conversation import follow
+
+        if hasattr(service, "roots"):
+            raise HTTPException(409, "仅支持单项目对话")
+        return dict(id=follow(service, key, "", False, summarize=True))
+
+    @app.post("/jobs/{key}/follow")
+    def follow_up(key: str, body: FollowUp):
+        from .conversation import follow
+
+        if hasattr(service, "roots"):
+            raise HTTPException(409, "仅支持单项目对话")
+        return dict(id=follow(service, key, body.text, body.allow_revision))
 
     @app.get("/jobs")
     def jobs():

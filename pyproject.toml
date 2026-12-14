@@ -33,7 +33,7 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
-mini_harness = ["dashboard.html", "maintenance/index.html"]
+mini_harness = ["dashboard.html", "maintenance/*.html", "maintenance/*.css", "maintenance/*.js"]
 
 [project.scripts]
 mini-migrate = "mini_harness.workbench:main"
