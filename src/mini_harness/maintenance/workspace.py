@@ -184,6 +184,10 @@ class Results:
         self.duplicates=len(self.rows)!=len(session.items)
     def pytest_runtest_logreport(self, report):
         if report.when=='call' or not report.passed:
+            # A passing parent (or later sibling) must not erase a failing subtest.
+            previous = self.rows.get(report.nodeid)
+            if previous == 'failed' or (report.passed and previous in ('skipped', 'xfail')):
+                return
             self.rows[report.nodeid]='xfail' if hasattr(report,'wasxfail') else report.outcome
 r=Results()
 if sys.argv[4]:

@@ -112,6 +112,7 @@ class Service:
             job["repair_limit"] = 2
             job["request_limit"] = 30
             job["guided_reads"] = True
+            job["read_feedback"] = True
         job["status"] = "interrupted"
         self.save(job)
         return job
@@ -254,6 +255,14 @@ class Service:
                         raise ValueError("原始基线已变化，停止补修")
                 else:
                     snapshot(self.root, base)
+                    if continuous:
+                        modules = sorted(
+                            p.relative_to(base).as_posix()
+                            for p in base.rglob("*.py")
+                            if p.name.startswith("test_") or p.name.endswith("_test.py")
+                        )
+                        if 1 <= len(modules) <= 3 and sum(map(len, modules)) <= 480:
+                            job["test_candidates"] = modules
                 shutil.copytree(base, work)
                 if patch:
                     job["baseline"] = manifest(base)

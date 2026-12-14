@@ -353,3 +353,46 @@ def test_thirty_request_ceiling_survives_restart(tmp_path):
     assert s.get(job["id"])["requests"] == 30
     assert s.get(job["id"])["status"] == "blocked"
     assert len(model.requests) == 1
+
+
+def test_failed_subtest_survives_passing_sibling_and_parent(tmp_path):
+    root = make_root(tmp_path)
+    (root / "test_sub.py").write_text(
+        "import unittest\nclass Sample(unittest.TestCase):\n"
+        " def test_items(self):\n"
+        "  for n in (0, 1):\n"
+        "   with self.subTest(n=n): self.assertEqual(n, 1)\n"
+    )
+    result = check(root, "test_sub.py", lambda: False)
+    assert result["code"] == 1
+    assert result["total"] == 1 and result["passed"] == 0
+    assert list(result["rows"].values()) == ["failed"]
+
+
+def test_unchanged_read_feedback_preserves_access_and_version(tmp_path):
+    from mini_harness.maintenance.patches import authorized_fragment, compact_reread, read_page
+
+    root = make_root(tmp_path)
+    full = read_page(root, "left.py", 1, "job0")
+
+    def receipt(text):
+        return {
+            "result_text": text,
+            "status": "succeeded",
+            "tool_name": "read_file",
+            "args_json": json.dumps({"path": "left.py", "line": 1}),
+        }
+
+    short = compact_reread(full, [receipt(full)])
+    assert "重复阅读" in short and "x=0" not in short
+    calls = [receipt(full), receipt(short)]
+    assert compact_reread(full, calls) == full
+    args = {"read_ref": short.splitlines()[0], "path": "left.py", "old_text": "x=0", "new_text": "x=1"}
+    with pytest.raises(ValueError):
+        authorized_fragment(root, args, [receipt(short)], "job0", allow_header=True)
+    assert authorized_fragment(root, args, calls, "job0", allow_header=True)[1] == b"x=1\n"
+    (root / "left.py").write_text("x=0\ny=1\n")
+    changed = read_page(root, "left.py", 1, "job0")
+    assert compact_reread(changed, [receipt(full)]) == changed
+    with pytest.raises(ValueError):
+        authorized_fragment(root, args, calls, "job0", allow_header=True)

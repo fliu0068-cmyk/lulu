@@ -64,6 +64,23 @@ def read_page(work, path, line, scope):
     return f"read_ref={ref} lines={line}-{end} next={more or 'end'}\n{body}"
 
 
+def compact_reread(content, calls):
+    """Alternate a reminder and a full page for an unchanged, already delivered read."""
+    header = content.partition("\n")[0]
+    for row in reversed(calls):
+        if row["tool_name"] != "read_file" or row["status"] != "succeeded":
+            continue
+        prior = row["result_text"] or ""
+        if prior.partition("\n")[0] == header:
+            if prior == content:
+                return (
+                    header
+                    + "\n重复阅读，文件未变化。复用编号提交修改，或检查失败测试如何构造预期结果。确需正文可再读一次。"
+                )
+            break
+    return content
+
+
 def replace_fragment(root, path, read_ref, old_text, new_text):
     from .workspace import test_file
 
@@ -111,7 +128,9 @@ def authorized_fragment(work, args, calls, scope, *, multiple=False, allow_heade
         if read["path"] != args["path"]:
             continue
         ref, body, _, _ = page(before, read["path"], read["line"], scope)
-        header = (c["result_text"] or "").partition("\n")[0]
+        header, _, delivered = (c["result_text"] or "").partition("\n")
+        if allow_header and delivered != body:
+            continue
         # Accept only spellings backed by this exact successful read.
         valid_refs = (ref, "read_ref=" + ref, header) if allow_header else (ref,)
         if (
@@ -170,6 +189,14 @@ def evidence(job, work, rows):
             except (ValueError, OSError, KeyError):
                 content = ""
             valid = content and content == row["result_text"]
+            if job.get("read_feedback") and content and not valid:
+                # A reminder is a pointer, not proof. Require the original full result.
+                valid = any(
+                    c["tool_name"] == "read_file"
+                    and c["status"] == "succeeded"
+                    and c["result_text"] == content
+                    for c in rows
+                )
             if guided and not valid:
                 if len(stale) < 2:
                     stale.append([args["path"][:160], "已过期，请重读"])

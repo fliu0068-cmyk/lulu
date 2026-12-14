@@ -115,6 +115,8 @@ function delivery(j){
  const lines=[j.goal,labels[j.status],j.restricted?'受限测试':'本机测试',j.requests+' 次请求 · 补修 '+(j.round||0)+' 次']
  const why=Object.entries(j.findings||{}).filter(([,r])=>r.reason).map(([p,r])=>p+' · '+r.reason)
  const risk=['仅覆盖所选测试，未验证其他行为。']
+ const omitted=(j.test_candidates||[]).filter(p=>!j.results.some(r=>r.path===p))
+ if(omitted.length)risk.push('未完成复核的候选测试文件 · '+omitted.join('、'))
  if(j.files.some(f=>/(^|\/)(test[s]?\/|test_)|_test\.py$/.test(f.path)))risk.push('含测试改动，请确认断言语义保持一致。')
  if(j.results.some(r=>r.compat))risk.push('原版使用临时兼容对照。')
  if(j.status==='partial')risk.push('写回中断，请核对每个文件。')
