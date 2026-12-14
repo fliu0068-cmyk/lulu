@@ -248,6 +248,15 @@ def registry(work, event, stopped, tested, profile="", *, task=None, ledger=None
         return ProbeResult(state, "比对副本内容")
 
     text = {"type": "string"}
+    if flexible and task.get("planning"):
+        from .planning import update_plan
+
+        register(
+            "update_plan", "记录本阶段发现或调整原因 finding，remaining 替换全部待办，第一项是下一步。空列表只表示计划结束。",
+            {"finding": text, "remaining": {"type": "array", "items": text}},
+            update_plan,
+        )
+
     if flexible and task.get("clarify"):
 
         def answer(question):
@@ -455,6 +464,12 @@ def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
         elif job.get("round"):
             prompt += "\n这是唯一一次补修。测试范围已冻结，无需再次复现。根据上版差异和失败证据重新读取原版源码，提交相对原版的一处完整替换。"
 
+    if job.get("planning"):
+        prompt += (
+            " 简单任务直接处理。复杂任务先用 update_plan 拆分子目标，再自行选择工具。"
+            "阶段切换、用户补充约束或证据推翻原方案时，简记关键事实与调整原因，更新剩余步骤。"
+            "可与读操作同轮提交，不重复抄写计划。计划不是执行结果或授权，保留请求额度给实际修改。"
+        )
     if job.get("clarify"):
         prompt += " 仅当缺少影响实现的关键需求且无法从项目判断时，单独调用 ask_user。不要索取密钥。回答不授予执行或写回权限。"
 

@@ -207,6 +207,7 @@ class Service:
         )
         if flexible and self.engine == "graph":
             job["clarify"] = True
+            job["planning"] = True
         if continuous:
             job["repair_limit"] = 2
             job["request_limit"] = 30

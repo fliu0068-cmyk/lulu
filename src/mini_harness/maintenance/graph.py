@@ -8,6 +8,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from .planning import record_plans, stage_note
 from ..loop.executor import ToolExecutor
 from ..types import (
     LLMRequest,
@@ -56,6 +57,8 @@ def run_graph(folder, job, runtime):
         history = state["history"]
         ctx.restore(state.get("context"), history)
         note = runtime.memory_provider(state["index"]) if runtime.memory_provider else None
+        if job.get("planning"):
+            note = (note or "") + stage_note(job)
         if job.get("clarifications"):
             # History may be compacted or rebuilt from scratch for a repair attempt.
             recent = json.dumps(job["clarifications"][-3:], ensure_ascii=False)
@@ -64,6 +67,9 @@ def run_graph(folder, job, runtime):
 
     def decide(state):
         index = state["index"]
+        if job.get("planning"):
+            # The graph checkpoint can be newer than job.json after a crash.
+            record_plans(job, store.previous_calls(sid, index))
         if runtime.stop_before_turn and runtime.stop_before_turn(index):
             return dict(status="candidate", text="")
         prepared = prepare(state)
@@ -158,6 +164,8 @@ def run_graph(folder, job, runtime):
                 )
             )
         store.finish_graph_tools(sid, turn)
+        if job.get("planning"):
+            record_plans(job, store.get_turn_tool_calls(turn))
         history = state["history"] + [
             dict(role="assistant", content=raw),
             dict(role="user", content=results),

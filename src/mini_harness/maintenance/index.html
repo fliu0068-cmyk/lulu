@@ -70,7 +70,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <script>
 const $=s=>document.getElementById(s)
 const labels={awaiting_answer:'等待补充需求',unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
-const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
+const tools={update_plan:'调整计划',edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
  const passed=(n,total)=>total?n+'/'+total+' 通过':'未收集到用例'
@@ -141,6 +141,7 @@ function delivery(j){
    ...(j.trial_checks?.length?['历史试跑（不作验收依据）',...trialLines(j)]:[]),
    '独立复核',...(j.results.length?[]:['无复核结果']),...j.results.map(r=>r.path+' · '+resultText(r)+' · '+(r.ok?'通过':r.issue)),
    '需注意',...risk)
+ for(const v of j.plans||[])lines.push('阶段笔记（模型）',v.finding,...v.remaining.map(step=>'· '+step))
  if(j.report)lines.push('模型说明（未独立核实）',j.report)
  lines.push('代码差异',...j.files.map(f=>f.diff))
  el(card,'button','下载维护报告').onclick=()=>{
@@ -331,6 +332,22 @@ function display(j){
        await api('/jobs/'+j.id+'/answer',{question_id:j.question.id,text:reply.value})
        if(active===j.id)await openJob(j.id)
      }catch(e){send.disabled=false;fail(e)}
+   }
+ }
+ if(j.plans?.length){
+   const v=j.plans.at(-1), box=el($('results'),'div','','block')
+   const current=v.attempt===(j.round||0)
+   el(box,'strong',current?'模型计划':'上轮计划（已失效）')
+   el(box,'p',v.finding)
+   if(current && v.remaining.length){
+     el(box,'small',running?'下一步与待办':'上次记录的待办，不代表验收结果')
+     const list=el(box,'ol','')
+     for(const step of v.remaining)el(list,'li',step)
+   }
+   if(j.plans.length>1){
+     const log=el(box,'details','')
+     el(log,'summary','查看此前调整')
+     for(const prev of j.plans.slice(0,-1))el(log,'p',prev.finding)
    }
  }
  if(j.clarifications?.length){
