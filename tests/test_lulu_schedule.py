@@ -181,3 +181,49 @@ def test_dst_spring_gap_does_not_break_delivery(catalog, clock, monkeypatch):
             ]
     finally:
         time.tzset()
+
+
+def test_edit_is_atomic_and_preserves_date_and_id(catalog, clock):
+    item = add(catalog, at="2026-12-22T09:00")
+    rid = item["id"]
+    assert "reminder_update" in catalog.call("tool_search", {"query": "推迟"})
+    assert catalog.is_write("reminder_update")
+    updated = json.loads(tool(catalog, "update", id=rid, text="起床", at="10:00"))
+    assert updated["id"] == rid and updated["text"] == "起床"
+    assert updated["at"].startswith("2026-12-22T10:00")
+    updated = json.loads(tool(catalog, "update", id=rid, postpone_minutes=15))
+    assert updated["at"].startswith("2026-12-22T10:15")
+    clock("2026-12-22T10:01")
+    assert not catalog.due()
+    clock("2026-12-22T10:15")
+    assert catalog.due() == ["起床"]
+    assert "未找到" in tool(catalog, "update", id=rid, at="11:00")
+
+
+def test_edit_failure_keeps_the_original(catalog):
+    rid = add(catalog, at="09:00")["id"]
+    add(catalog, at="10:00")
+    before = catalog.reminders()
+    for change in [
+        {},
+        {"text": ""},
+        {"at": "10:00"},
+        {"at": "08:00"},
+        {"postpone_minutes": 1, "at": "10:00"},
+    ]:
+        assert tool(catalog, "update", id=rid, **change).startswith("错误")
+        assert catalog.reminders() == before
+
+
+def test_edit_paused_plan_after_long_sleep(catalog, clock):
+    item = add(catalog, at="9:00", repeat="weekly")
+    rid = item["id"]
+    catalog.reminder_action(rid, "pause")
+    clock("2027-01-04T10:00")
+    changed = json.loads(tool(catalog, "update", id=rid, at="12:30"))
+    assert changed["paused"] and changed["label"] == "每周五 12:30"
+    assert changed["at"].startswith("2027-01-08T12:30")
+    assert not catalog.due()
+    catalog.reminder_action(rid, "resume")
+    clock("2027-01-08T12:30")
+    assert catalog.due() == ["早点睡"]

@@ -59,7 +59,7 @@ def _next(at, repeat, clock, now):
     return stamp.timestamp()
 
 
-def _target(at, delay_seconds, repeat, now, weekday):
+def _target(at, delay_seconds, repeat, now, weekday, original=None):
     if repeat not in _FREQUENCIES:
         raise ValueError("repeat 请用 none、daily、weekdays 或 weekly。")
     if (at is None) == (delay_seconds is None):
@@ -75,10 +75,10 @@ def _target(at, delay_seconds, repeat, now, weekday):
         try:
             if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", at):
                 stamp = datetime.combine(
-                    datetime.fromtimestamp(now),
+                    datetime.fromtimestamp(original if original is not None else now),
                     time.fromisoformat(at.zfill(5 if len(at) <= 5 else 8)),
                 )
-                if stamp.timestamp() <= now:
+                if original is None and stamp.timestamp() <= now:
                     stamp += timedelta(days=1)
             else:
                 stamp = datetime.fromisoformat(at)
@@ -118,19 +118,65 @@ def _item(id, text, at, repeat, paused):
     }
 
 
-def create(db, text, at, delay_seconds, repeat, now, weekday):
-    target, clock = _target(at, delay_seconds, repeat, now, weekday)
-    text = text.strip()
+def save(
+    db,
+    now,
+    *,
+    text=None,
+    at=None,
+    delay_seconds=None,
+    repeat=None,
+    weekday=None,
+    id=None,
+    postpone_minutes=None,
+):
+    """Edit in place under the same lock used for deduplication and delivery."""
     with db:
-        # Serialise duplicate checks with scheduling and delivery. Repeating
-        # plans for the same text and clock would eventually converge.
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
+        previous, paused = None, False
+        if id is not None:
+            row = db.execute(
+                "SELECT text,at,repeat,paused,clock FROM lulu_reminders WHERE id=? AND delivered=0",
+                (id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("未找到该待触发提醒，原提醒可能已送达。")
+            old_text, previous, old_repeat, paused, old_clock = row
+            if paused and previous <= now:
+                previous = _next(previous, old_repeat, old_clock, now)
+            text = old_text if text is None else text
+            repeat = old_repeat if repeat is None else repeat
+            if paused and repeat == "none":
+                raise ValueError("请先恢复暂停中的提醒再改为一次性提醒。")
+            if postpone_minutes is not None:
+                if (
+                    not 1 <= postpone_minutes <= 10080
+                    or at is not None
+                    or delay_seconds is not None
+                ):
+                    raise ValueError(
+                        "推迟分钟数应为 1 至 10080，不能同时指定其他时间。"
+                    )
+                at = (
+                    datetime.fromtimestamp(previous + 60 * postpone_minutes)
+                    .astimezone()
+                    .isoformat()
+                )
+            elif at is None and delay_seconds is None:
+                at = datetime.fromtimestamp(previous).astimezone().isoformat()
+        if repeat is None:
+            repeat = "none"
+        target, clock = _target(at, delay_seconds, repeat, now, weekday, previous)
+        text = text.strip()
+        # Repeating plans for the same text and clock would eventually converge.
         for row in db.execute(
             """SELECT id,text,at,repeat,paused,clock FROM lulu_reminders
                               WHERE delivered=0 AND text=? AND repeat=?""",
             (text, repeat),
         ):
+            if row[0] == id:
+                continue
             same = row[2] == target
             if repeat != "none":
                 same = row[5] == clock and (
@@ -139,8 +185,16 @@ def create(db, text, at, delay_seconds, repeat, now, weekday):
                     == datetime.fromtimestamp(target).weekday()
                 )
             if same:
+                if id is not None:
+                    raise ValueError("与其他提醒重复，未作修改。")
                 result = _item(*row[:5])
                 return {**result, "scheduled": result["at"], "existing": True}
+        if id is not None:
+            db.execute(
+                "UPDATE lulu_reminders SET text=?,at=?,repeat=?,clock=? WHERE id=?",
+                (text, target, repeat, clock, id),
+            )
+            return _item(id, text, target, repeat, paused)
         if (
             db.execute(
                 "SELECT count(*) FROM lulu_reminders WHERE delivered=0"

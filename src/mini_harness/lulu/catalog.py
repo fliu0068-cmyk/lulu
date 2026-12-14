@@ -33,6 +33,22 @@ def _schema(fields, required=()):
 
 _ID = ("integer", "列表中的编号")
 _QUERY = ("string", "单个关键词，可省略")
+_REMINDER_FIELDS = {
+    "text": ("string", "提醒内容，最多 240 字"),
+    "at": (
+        "string",
+        "首次提醒的未来 ISO 8601 时间（无时区为本机时间），或 HH:MM 自动取下一次",
+    ),
+    "delay_seconds": ("integer", "首次延迟秒数，1 至 31536000"),
+    "weekday": (
+        "integer",
+        "仅 weekly 可选。周一为 1，周日为 7。与 HH:MM 搭配自动选择下一次指定星期。",
+    ),
+    "repeat": (
+        "string",
+        "默认 none 一次，daily 每天，weekdays 周一至周五，weekly 按首次日期的星期每周重复。按本机时间执行。",
+    ),
+}
 _TOOLS = {
     "notes_search": (
         "搜索笔记文件名或正文，省略关键词列出文件",
@@ -65,23 +81,35 @@ _TOOLS = {
         "设置一次性、每天、工作日或每周提醒，at 和 delay_seconds 二选一",
         "提醒 定时 闹钟 计时 每天 每周 工作日 重复 reminder timer daily weekly weekdays",
         _schema(
+            _REMINDER_FIELDS,
+            ["text"],
+        ),
+    ),
+    "reminder_update": (
+        "按编号原地修改提醒，先查列表，未指定项保持原值。不要先取消。",
+        "提醒 定时 闹钟 修改 编辑 推迟 延后 改成 调整 reminder update change",
+        _schema(
             {
-                "text": ("string", "提醒内容，最多 240 字"),
+                **_REMINDER_FIELDS,
+                "id": _ID,
                 "at": (
                     "string",
-                    "首次提醒的未来 ISO 8601 时间（无时区为本机时间），或 HH:MM 自动取下一次",
-                ),
-                "delay_seconds": ("integer", "首次延迟秒数，1 至 31536000"),
-                "weekday": (
-                    "integer",
-                    "仅 weekly 可选。周一为 1，周日为 7。与 HH:MM 搭配自动选择下一次指定星期。",
+                    "未来 ISO 8601 时间或 HH:MM。只给时刻时保留原定日期。",
                 ),
                 "repeat": (
                     "string",
-                    "默认 none 一次，daily 每天，weekdays 周一至周五，weekly 按首次日期的星期每周重复。按本机时间执行。",
+                    "none 一次，daily 每天，weekdays 周一至周五，weekly 每周。省略保持原频率。",
+                ),
+                "delay_seconds": (
+                    "integer",
+                    "从现在开始等待 1 至 31536000 秒。与 at、postpone_minutes 不能同时使用。",
+                ),
+                "postpone_minutes": (
+                    "integer",
+                    "相对于原定时间推迟 1 至 10080 分钟，重复计划也会改动。",
                 ),
             },
-            ["text"],
+            ["id"],
         ),
     ),
     "reminder_list": (
@@ -109,6 +137,7 @@ _WRITES = {
     "memory_add",
     "memory_delete",
     "reminder_set",
+    "reminder_update",
     "reminder_cancel",
     "reminder_pause",
     "reminder_resume",
@@ -381,12 +410,13 @@ class Catalog:
             ).rowcount
         return "已忘记" if deleted else "未找到该记忆"
 
-    def _reminder_set(
-        self, text, at=None, delay_seconds=None, repeat="none", weekday=None
-    ):
-        return schedule.create(
-            self.db, text, at, delay_seconds, repeat, time.time(), weekday
-        )
+    def _reminder_set(self, **params):
+        return schedule.save(self.db, time.time(), **params)
+
+    def _reminder_update(self, id, **changes):
+        if not changes:
+            raise ValueError("请提供要修改的内容或时间。")
+        return schedule.save(self.db, time.time(), id=id, **changes)
 
     def reminders(self) -> list[dict]:
         return schedule.items(self.db)
