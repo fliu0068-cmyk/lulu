@@ -17,11 +17,19 @@
         <path d="M17 16C16 7 23 3 30 3Q30 17 17 16" fill="currentColor"/>
       </svg>
       <h1>噜噜</h1>
+      <button id="library" aria-expanded="false" aria-controls="shelf" title="对话、记忆和提醒 (⌘K)" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg>
+        <span>记录</span>
+      </button>
+      <button id="new" class="icon" title="新对话 (⌘N)" aria-label="新对话" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
       <button id="minimize" class="icon" title="收起对话 (Esc)" aria-label="收起对话">
         <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
       </button>
     </header>
     <section id="thread" role="log" aria-label="对话记录" aria-live="polite" tabindex="0">
+      <button id="older" hidden>查看更早的消息</button>
       <div id="welcome" hidden>
         <svg viewBox="0 0 190 74" aria-hidden="true" class="scene">
           <circle cx="113" cy="26" r="17" fill="#ffce7f"/>
@@ -42,9 +50,10 @@
       </div>
       <p id="status" role="status" hidden></p>
     </section>
+    <button id="latest" hidden>↓ 回到最新</button>
     <form id="composer">
       <label for="draft" hidden>发送消息给噜噜</label>
-      <textarea id="draft" rows="1" placeholder="和噜噜说点什么…" disabled></textarea>
+      <textarea id="draft" maxlength="16000" rows="1" placeholder="和噜噜说点什么…" disabled></textarea>
       <footer>
         <button type="button" id="folder">
           <svg viewBox="0 0 24 24"><path d="M2.5 7V5a1 1 0 0 1 1-1H9l3 3h8a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5V7ZM3 10h18"/></svg>
@@ -53,8 +62,23 @@
         <button id="send" class="icon" type="submit" disabled title="发送 (Enter)，换行 (Shift + Enter)" aria-label="发送">
           <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
         </button>
+        <button type="button" id="stop" hidden title="停止当前回复" aria-label="停止当前回复">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>
+          <span>停止</span>
+        </button>
       </footer>
     </form>
+    <section id="shelf" aria-label="记录" hidden>
+      <nav aria-label="记录分类">
+        <button data-tab="sessions" aria-pressed="true">对话</button>
+        <button data-tab="memories" aria-pressed="false">记忆</button>
+        <button data-tab="reminders" aria-pressed="false">提醒</button>
+      </nav>
+      <input type="search" id="search" maxlength="120" aria-label="搜索对话内容" placeholder="搜索对话内容" autocomplete="off">
+      <div id="items" aria-live="polite"></div>
+      <button id="back">返回对话</button>
+    </section>
+    <p id="toast" role="status" hidden></p>
   </main>
   <button id="pet" aria-label="收起对话" title="点击收起或展开，右键显示菜单">
     <img src="pet.svg" alt="" draggable="false">
