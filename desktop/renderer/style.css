@@ -362,3 +362,61 @@ button.details:hover strong { color: var(--green); text-decoration: underline; }
 }
 #thread[hidden] + #latest { display: none; }
 #latest:hover { background: #edf2e6; }
+
+/* Files are scoped to the active conversation. */
+#attach, #detach {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 9px;
+}
+#folder span { max-width: 115px; }
+#attach { margin-right: 4px; white-space: nowrap; }
+#attach svg, #detach svg { width: 16px; height: 16px; }
+#attach:hover, #detach:hover { background: #e8efdf; }
+#attach:disabled, #detach:disabled { opacity: .6; }
+#attached {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 5px 5px 5px 8px;
+  background: #f0f4eb;
+  border-radius: 9px;
+  color: var(--green);
+  font-size: 12px;
+  margin: -2px 0 7px;
+}
+#format { font: 600 11px/1.6 ui-monospace, monospace; }
+#filename { font-size: 13px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#pages { white-space: nowrap; color: var(--muted); }
+#detach { margin-left: auto; }
+#drop-hint {
+  position: absolute;
+  inset: 8px;
+  text-align: center;
+  border: 2px dashed #83a48b;
+  background: #fcfbf5f7;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  pointer-events: none;
+  font-size: 13px;
+}
+#drop-hint strong { color: var(--green); font-size: 17px; margin-bottom: 10px; }
+.drag-file #pet { filter: drop-shadow(0 0 4px #77af6c); }
+button.github {
+  text-decoration: underline;
+  text-decoration-color: #7ea88c;
+  text-underline-offset: 3px;
+  color: var(--green);
+  text-align: left;
+  display: inline;
+  overflow-wrap: anywhere;
+}
+button.github:hover { color: #15442a; text-decoration-color: currentColor; }

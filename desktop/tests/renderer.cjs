@@ -22,6 +22,9 @@ const data = {
 let active = 1;
 let stop;
 let collapsed = false;
+let linked;
+const attachments = new Map();
+let dropped;
 
 function history(before) {
   return sessions.get(active).filter(row => !before || row.seq < before).slice(-100);
@@ -33,6 +36,21 @@ const handlers = {
   history,
   folder: () => null,
   sessions: records,
+  documentInfo: () => attachments.get(active) || null,
+  pickDocument() {
+    if (attachments.has(active)) return null;
+    const file = { name: "Java 后端工程师面试必备知识与常见问题（笔记整理版）.pdf", pages: 404 };
+    attachments.set(active, file);
+    return file;
+  },
+  dropDocument(file) {
+    dropped = file;
+    const info = { name: path.basename(file), pages: 1 };
+    attachments.set(active, info);
+    return info;
+  },
+  removeDocument() { attachments.delete(active); return null; },
+  openGitHub(url) { linked = url; return true; },
   overview: () => data,
   switchSession(id) {
     if (id == null) {
@@ -79,6 +97,18 @@ async function check() {
   await win.loadFile(path.join(__dirname, "../renderer/index.html"));
   await wait("!draft.disabled && !welcome.hidden");
   await capture("welcome");
+  await run("draft.value='输入中文'; draft.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', isComposing:true, bubbles:true})); true");
+  assert.equal(await run("draft.value"),"输入中文");
+  await click("#attach");
+  await wait("!attached.hidden && !draft.disabled");
+  await capture("document");
+  await click("#attach");
+  await wait("!draft.disabled");
+  assert.equal(await run("attached.hidden"), false);
+  await click("#detach");
+  await wait("attached.hidden && !draft.disabled");
+  await click("#attach");
+  await wait("!attached.hidden && !draft.disabled");
   await run("draft.value='帮我复习今天的笔记'; composer.requestSubmit()");
   await wait("!document.querySelector('#stop').hidden");
   wc.send("delta","草稿");
@@ -116,6 +146,7 @@ async function check() {
   await capture("search");
   await click(".details");
   await wait("document.querySelector('.match')?.dataset.seq==='8'");
+  assert.equal(await run("attached.hidden"), true);
   await click(".gap");
   await wait("document.querySelectorAll('.message').length===208");
   await click(".gap");
@@ -125,6 +156,7 @@ async function check() {
   await wait("document.querySelectorAll('.record').length===2");
   await click(".details");
   await wait("draft.value==='下次继续' && !draft.disabled");
+  assert.equal(await run("attached.hidden"), false);
   await click("#new");
   await wait("!draft.disabled && draft.value===''");
   await click("#library");
@@ -143,8 +175,40 @@ async function check() {
   wc.send("expand");
   await wait("!document.body.classList.contains('collapsed') && document.activeElement===draft");
   assert.equal(await run("document.querySelector('.notice').textContent"),"起来走走");
+  await run("draft.value='未发出的消息'");
+  const reply = "这里有一个项目，值得看看。\n[AgentHerd](https://github.com/zszz3/AgentHerd)\n发布记录 https://github.com/zszz3/AgentHerd/releases。\n其他页面 https://github.com/zszz3/AgentHerd/issues。\n示例代码 `https://github.com/zszz3/AgentHerd`";
+  sessions.get(active).push({role:"assistant",seq:236,content:reply});
+  wc.send("recovered");
+  await wait("document.querySelectorAll('.github').length === 2 && !draft.disabled");
+  assert.equal(await run("draft.value"), "未发出的消息");
+  await capture("links");
+  await click(".github");
+  await wait("document.activeElement===draft");
+  assert.equal(linked,"https://github.com/zszz3/AgentHerd");
+  // A file constructed in JS has no on-disk path. Attach a real local fixture to a
+  // test-only input to check that Electron webUtils sees the actual dropped File.
+  const file = path.join(temp,"今日学习.md");
+  fs.writeFileSync(file,"只用于离线桌宠测试");
+  await click("#pet");
+  await wait("document.body.classList.contains('collapsed')");
+  await run("const local = document.createElement('input'); local.type='file'; local.hidden=true; document.body.append(local); true");
+  wc.debugger.attach();
+  try {
+    const {root} = await wc.debugger.sendCommand("DOM.getDocument");
+    const {nodeId} = await wc.debugger.sendCommand("DOM.querySelector",{nodeId:root.nodeId,selector:"input[type=file]"});
+    await wc.debugger.sendCommand("DOM.setFileInputFiles",{nodeId,files:[file]});
+    await run("const transfer=new DataTransfer();transfer.items.add(local.files[0]); pet.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true})); true");
+    await wait("!document.body.classList.contains('collapsed') && filename.textContent==='今日学习.md'");
+    assert.equal(dropped,file);
+  } finally { wc.debugger.detach(); }
+  await click("#library");
+  await wait("document.querySelectorAll('.record').length===3");
+  await click(".record:nth-child(3) .danger");
+  await wait("shelf.hidden && !draft.disabled");
+  assert.equal(sessions.has(3),false);
+  assert.equal(await run("draft.value"), "未发出的消息");
   if (process.env.LULU_TEST_PREVIEWS) console.log("Screenshots:", temp);
-  console.log("Passed streaming, stop, reminder controls, memory, search, drafts, pagination and pet restore.");
+  console.log("Passed streaming, stop, reminder controls, memory, search, drafts, pagination, pet restore, document picker, file drop and GitHub links.");
 }
 
 app.whenReady().then(check).then(()=>app.quit()).catch(error=>{console.error(error);app.exit(1)});

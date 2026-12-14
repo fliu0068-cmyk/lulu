@@ -23,6 +23,26 @@ let stream = null;
 let firstSeq;
 let loadVersion = 0;
 let follow = true;
+let recovered = false;
+
+const docs = bindDocuments({
+  api,
+  canAttach: () => !loading && !busy,
+  onError: error => toast(reason(error)),
+  onDrop() {
+    if (collapsed) fold(false);
+    if (!shelf.hidden) closeShelf();
+  },
+  onChange(pending) {
+    loading = pending;
+    controls();
+    if (follow) toEnd();
+    if (!loading) {
+      draft.focus();
+      recoverIfNeeded();
+    }
+  },
+});
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -42,6 +62,7 @@ function resizeDraft() {
 function controls() {
   draft.disabled = loading;
   byId("library").disabled = byId("new").disabled = byId("folder").disabled = busy || loading;
+  byId("attach").disabled = byId("detach").disabled = busy || loading;
   byId("send").hidden = busy;
   byId("stop").hidden = !busy;
   byId("stop").disabled = false;
@@ -64,18 +85,41 @@ thread.onscroll = () => {
 
 byId("latest").onclick = toEnd;
 
+// Keep Markdown links and plain URLs inert unless they point to a supported GitHub page.
+// The main process independently validates the actual target before opening a browser.
+function withLinks(target, text) {
+  const links = /\[([^\]\n]{1,250})\]\((https:\/\/github\.com\/[^\s)]+)\)|https:\/\/github\.com\/[^\s<>"'\])，。？！；：、】）》」]+/gi;
+  const allowed = /^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9._-]+(?:\/releases(?:\/latest|\/tag\/[a-z0-9._%+~-]+)?)?\/?$/i;
+  let cursor = 0;
+  for (const item of text.matchAll(links)) {
+    const url = item[2] || item[0].replace(/[.,;:!?]+$/, "");
+    if (url.length > 512 || !allowed.test(url) || url.split("/").some(part => part === "." || part === "..")) continue;
+    const link = button(item[1] || url, "github", async () => {
+      try {
+        if (await api.openGitHub(url) === false) toast("这个链接暂不支持直接打开。");
+      } catch { toast("无法打开这个 GitHub 链接。"); }
+    });
+    link.title = url;
+    link.setAttribute("aria-label", "在浏览器打开 " + url);
+    target.append(text.slice(cursor, item.index), link);
+    cursor = item.index + (item[2] ? item[0].length : url.length);
+  }
+  target.append(text.slice(cursor));
+}
+
 // Render only safe, local text. Never interpret HTML returned by a tool.
 function richText(target, text) {
   const pattern = /```[^`\n]*\n([\s\S]*?)```|`([^`\n]+)`|\*\*([^\n]+?)\*\*/g;
   let start = 0;
   for (const match of text.matchAll(pattern)) {
-    target.append(text.slice(start, match.index));
+    withLinks(target, text.slice(start, match.index));
     const el = document.createElement(match[1] != null ? "pre" : match[2] ? "code" : "strong");
-    el.textContent = match[1] ?? match[2] ?? match[3];
+    if (match[3]) withLinks(el, match[3]);
+    else el.textContent = match[1] ?? match[2];
     target.append(el);
     start = match.index + match[0].length;
   }
-  target.append(text.slice(start));
+  withLinks(target, text.slice(start));
 }
 
 function button(label, className, action) {
@@ -207,6 +251,7 @@ byId("composer").onsubmit = async event => {
     controls();
     if (follow) toEnd();
     if (collapsed) document.body.classList.add("unread");
+    recoverIfNeeded();
   }
 };
 
@@ -257,7 +302,8 @@ async function loadChat(fetchHistory, highlight, removeId) {
     const history = await fetchHistory();
     if (!history) return;
     if (removeId != null) drafts.delete(removeId);
-    const active = (await api.sessions()).find(item => item.active);
+    const [sessions] = await Promise.all([api.sessions(), docs.refresh()]);
+    const active = sessions.find(item => item.active);
     current = active?.id;
     draft.value = drafts.get(current) || "";
     closeShelf();
@@ -295,6 +341,7 @@ async function loadChat(fetchHistory, highlight, removeId) {
     shelf.inert = false;
     controls();
     if (shelf.hidden && !collapsed) draft.focus();
+    recoverIfNeeded();
   }
 }
 
@@ -495,7 +542,19 @@ document.addEventListener("pointerdown", event => {
 window.addEventListener("blur", () => { menu.hidden = true; });
 byId("quit").onclick = () => api.quit();
 
+function recoverIfNeeded() {
+  // A restarted service can reconnect while a pending IPC call is still rejecting.
+  if (busy || loading || !recovered) return;
+  recovered = false;
+  api.folder().then(showFolder).catch(error => toast(reason(error)));
+  loadChat(() => api.history());
+}
+
 async function init() {
+  api.onRecovered?.(() => {
+    recovered = true;
+    recoverIfNeeded();
+  });
   api.onStatus(text => {
     if (busy) statusLine.textContent = text;
   });
