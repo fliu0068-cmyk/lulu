@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>噜噜</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="index.js" defer></script>
+</head>
+<body>
+  <main id="panel">
+    <header>
+      <svg class="sprout" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M15 28Q16 16 24 9" fill="none" stroke="currentColor" stroke-width="2.5"/>
+        <path d="M16 19C4 21 3 12 3 8C9 8 16 9 16 19" fill="#9caf68"/>
+        <path d="M17 16C16 7 23 3 30 3Q30 17 17 16" fill="currentColor"/>
+      </svg>
+      <h1>噜噜</h1>
+      <button id="minimize" class="icon" title="收起对话 (Esc)" aria-label="收起对话">
+        <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+      </button>
+    </header>
+    <section id="thread" role="log" aria-label="对话记录" aria-live="polite" tabindex="0">
+      <div id="welcome" hidden>
+        <svg viewBox="0 0 190 74" aria-hidden="true" class="scene">
+          <circle cx="113" cy="26" r="17" fill="#ffce7f"/>
+          <path d="M24 56Q50 17 82 37T160 52L144 68H40" fill="#c6dbb7"/>
+          <path d="M63 65Q120 16 173 61L169 68H67" fill="#8fb6a1"/>
+          <path d="M9 68Q50 30 133 68" fill="#54866d"/>
+          <g fill="#356650"><path d="M54 51L41 53L50 40H44L54 21L64 40H59L68 53Z"/><path d="M146 58L135 60L142 49H138L146 34L154 49H150L157 60Z"/></g>
+          <path d="M54 46v15m92-6v10M75 13q4-1 6 3 2-4 6-4m-22 9q3 0 5 3 2-4 5-4" stroke="#356650" stroke-width="2" stroke-linecap="round" fill="none"/>
+          <path d="M8 69h166" stroke="#fcfbf5" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+        <h2>嗨，我是噜噜。</h2>
+        <p>想聊点什么，或是有事想让我记着？</p>
+        <div id="prompts">
+          <button data-draft="帮我找一下笔记里关于">找笔记</button>
+          <button data-draft="提醒我">设提醒</button>
+          <button data-draft="请记住，我">记偏好</button>
+        </div>
+      </div>
+      <p id="status" role="status" hidden></p>
+    </section>
+    <form id="composer">
+      <label for="draft" hidden>发送消息给噜噜</label>
+      <textarea id="draft" rows="1" placeholder="和噜噜说点什么…" disabled></textarea>
+      <footer>
+        <button type="button" id="folder">
+          <svg viewBox="0 0 24 24"><path d="M2.5 7V5a1 1 0 0 1 1-1H9l3 3h8a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5V7ZM3 10h18"/></svg>
+          <span>选择笔记目录</span>
+        </button>
+        <button id="send" class="icon" type="submit" disabled title="发送 (Enter)，换行 (Shift + Enter)" aria-label="发送">
+          <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+        </button>
+      </footer>
+    </form>
+  </main>
+  <button id="pet" aria-label="收起对话" title="点击收起或展开，右键显示菜单">
+    <img src="pet.svg" alt="" draggable="false">
+  </button>
+  <div id="menu" hidden>
+    <button id="quit">退出噜噜</button>
+  </div>
+</body>
+</html>
