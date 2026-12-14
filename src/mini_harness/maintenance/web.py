@@ -18,6 +18,7 @@ class Submit(BaseModel):
     authorize: StrictBool
     patch: StrictBool = False
     continuous: StrictBool = False
+    flexible: StrictBool = False
     restricted: StrictBool = False
 
 
@@ -67,10 +68,16 @@ def create_app(service):
     def submit(body: Submit):
         if not body.authorize:
             raise HTTPException(403, "需确认外发片段与运行测试")
+        if body.flexible and not body.continuous:
+            raise HTTPException(409, "自主编辑只支持单仓连续任务")
         if body.continuous:
             if body.patch or hasattr(service, "roots"):
                 raise HTTPException(409, "连续维护仅支持单仓任务")
-            return dict(id=service.launch(body.goal, continuous=True, restricted=body.restricted))
+            return dict(
+                id=service.launch(
+                    body.goal, continuous=True, restricted=body.restricted, flexible=body.flexible
+                )
+            )
         if body.restricted:
             raise HTTPException(409, "受限执行仅支持连续维护")
         if body.patch:
