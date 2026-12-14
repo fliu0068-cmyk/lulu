@@ -1,0 +1,1 @@
+{"command":"python","args":["diagnostics_server.py"],"tools":["failed_tests"]}

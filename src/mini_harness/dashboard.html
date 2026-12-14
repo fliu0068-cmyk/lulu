@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mini Harness · 迁移审查</title>
+<style>
+*{box-sizing:border-box}
+:root{--line:#dce0df;--ink:#202928;--dim:#606d70;--paper:#f6f7f7;--green:#146951;--mono:13px/1.65 Menlo,Consolas,monospace}
+body{margin:0;color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+header,.bar,footer,.row,h3{display:flex;align-items:center;gap:14px}
+header{background:#242a2b;color:white;padding:11px 22px}
+code,pre,.mono{font:var(--mono)}
+.logo{font:bold 17px monospace;color:#9cddbf}
+#workspace{color:#ced6d7;overflow:hidden;text-overflow:ellipsis}
+button,select,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #c8cece;border-radius:4px;padding:6px 12px}
+button,select{cursor:pointer}
+button:hover{background:#edf1ef}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#0d5440}
+.right{margin-left:auto}
+header button{background:transparent;border-color:#747d7c}
+header button:hover{background:#424d4b}
+.bar{padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+select{max-width:100%;font:var(--mono)}
+#state{font-weight:600}
+main{display:grid;grid-template-columns:245px minmax(0,1fr);min-height:calc(100vh - 125px)}
+aside{background:var(--paper);border-right:1px solid var(--line);padding:20px 0}
+h2{font-size:13px;margin:0 18px 12px}
+#tree button{display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:0;padding:8px 16px;text-align:left;background:transparent}
+#tree button:hover,#tree .selected{background:#e0ebe7;box-shadow:inset 3px 0 var(--green)}
+#tree code{overflow-wrap:anywhere}
+small,#info,#log,#goal{color:var(--dim)}
+small{white-space:nowrap}
+#log{margin:28px 16px 0;border-top:1px solid var(--line);padding-top:16px;font-size:12px;overflow-wrap:anywhere}
+#log div{margin:9px 0}
+article{min-width:0;padding:18px 26px 60px}
+#goal{margin-bottom:17px;overflow-wrap:anywhere}
+section{border:1px solid var(--line);margin-bottom:22px;scroll-margin-top:12px}
+h3{font:600 14px monospace;margin:0;padding:10px 15px;background:var(--paper);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.diff{overflow:auto}
+pre{margin:0;min-width:max-content;padding:0 12px 0 0;line-height:24px}
+pre span{display:inline-block;text-align:right;user-select:none;width:48px;padding-right:12px;border-right:1px solid #0001;color:#667579;margin-right:2px}
+.add{background:#ddf6e5}.del{background:#ffe5e1}
+.hunk{background:#eef4fa;color:#627486;padding-left:16px}
+.note{display:grid;grid-template-columns:86px 52px 1fr;padding:9px 14px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.keep{color:var(--dim)}.change{color:var(--green);font-weight:600}
+#error,#problem{color:#9c321f;background:#fff1ea;overflow-wrap:anywhere}
+#error:not(:empty),#problem:not(:empty){padding:10px 18px}
+dialog{width:min(660px,95vw);border:1px solid #ccc;border-radius:6px;padding:24px;color:inherit}
+dialog::backdrop{background:#141b1d66}
+dialog h2{font-size:18px;margin:0}
+dialog p{color:var(--dim)}
+input,textarea,label{display:block;width:100%}
+textarea{resize:vertical;margin-top:12px}
+#samples{max-height:38vh;overflow:auto}
+#samples pre{background:var(--paper);padding:8px;margin:5px 0 14px}
+footer{margin-top:18px}
+@media(max-width:740px){
+header,.bar{padding:10px;gap:8px}header button{white-space:nowrap}
+header strong{display:none}main{display:flex;flex-direction:column;min-height:auto}
+aside{padding:10px 0;display:contents}#tree{display:flex;overflow:auto;background:var(--paper)}
+#tree button{white-space:nowrap;width:auto}aside h2{display:none}
+#log{order:3;margin:0 10px}article{padding:12px 8px}
+.note{grid-template-columns:62px 40px 1fr;padding:8px}
+pre span{width:30px;padding-right:4px}select{width:100%}
+}
+#checks{overflow-wrap:anywhere}
+#checks details{border-left:3px solid currentColor;background:var(--paper);padding:10px 14px;margin-bottom:14px}
+#checks pre{min-width:0;white-space:pre-wrap;color:var(--ink);max-height:260px;overflow:auto}
+summary{cursor:pointer}
+[hidden]{display:none!important}
+body{font-size:14px}
+header{padding:12px 24px}
+header select{background:#242a2b;border-color:#576161;font:inherit;max-width:32vw}
+#home{max-width:690px;margin:9vh auto;padding:0 24px}
+h1{font-size:26px;font-weight:600;margin:0 0 12px;letter-spacing:-.5px}
+#home p,#scope{color:var(--dim);overflow-wrap:anywhere}
+#home .row{margin:26px 0 16px}
+#home input{font:15px monospace;padding:11px;margin-top:7px}
+#home textarea{margin:7px 0 20px}
+#home footer{border-top:1px solid var(--line);padding-top:16px}
+.bar{position:sticky;top:0;z-index:1;background:white;gap:10px}
+#state{font-size:16px}
+#checks p{margin:10px 0}
+#checks{margin-bottom:16px}
+#goal{margin:0 0 12px}
+h3{font:600 13px/1.6 system-ui}
+h3 button{padding:3px 9px;font-weight:400}
+.site{padding:11px 16px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:14px}
+.site:last-child{border-bottom:none}
+.site input{width:16px;height:16px;accent-color:var(--green);flex:none;align-self:center;cursor:pointer}
+.site code{white-space:pre-wrap;overflow-wrap:anywhere}
+.site label{cursor:pointer;min-width:0}
+.site details{color:var(--dim);margin-top:4px;font-size:12px}
+.site pre,#request pre{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;padding:9px;background:var(--paper)}
+.site:has(:checked){background:#f2faf6}
+#tree button{padding:11px 15px}
+#tree code{font-size:12px}
+#log summary{font-size:13px}
+#request{max-height:52vh;overflow:auto}
+#request pre{margin:5px 0 14px}
+#summary{font-weight:600;padding-bottom:10px}
+#scope{font:var(--mono)}
+@media(max-width:740px){.bar{position:static;padding:12px}.site{padding:10px;gap:8px}header select{width:auto}#home{margin:30px auto}header{padding:10px}#tree button{max-width:240px;white-space:normal}#home footer{flex-wrap:wrap}}
+</style>
+<header><span class="logo">&gt;_</span><strong>Mini Harness</strong> / <code id="workspace"></code>
+<select class="right" id="jobs" aria-label="迁移历史"></select><button id="create">新建迁移</button></header>
+<div role="alert" id="error"></div>
+<form id="home" hidden>
+<h1>迁移 Python 方法调用</h1>
+<p>查找旧方法，逐处确认要修改的调用。扫描在本机完成。</p>
+<div class="row"><label>原方法名<input required id="old" placeholder="warn" pattern="[a-zA-Z][a-zA-Z0-9_]{0,63}"></label>→<label>新方法名<input required id="new" placeholder="warning" pattern="[a-zA-Z][a-zA-Z0-9_]{0,63}"></label></div>
+<label>哪些调用需要改？<textarea id="intent" placeholder="例如，只改 logging 日志对象，保留业务对象的同名方法（选填）" maxlength="400" rows="2"></textarea></label>
+<div id="scope"></div>
+<footer><small>不写入文件 · 不调用模型</small><button class="primary right" id="scan">本地扫描</button></footer>
+</form>
+<div id="work" hidden>
+<div class="bar"><span id="state"></span><span id="info"></span><span class="right"></span><button id="back" hidden></button><button id="assist" hidden></button><button id="apply" class="primary" hidden></button></div>
+<main><aside><h2>涉及文件</h2><nav id="tree"></nav><details id="log"></details></aside>
+<article><div id="goal"></div><div id="checks"></div><div id="files"></div></article></main>
+</div>
+<dialog id="fix">
+<h2 id="dialogTitle"></h2><p id="disclosure"></p><div id="request"></div>
+<footer><button class="right" id="dismiss">取消</button><button class="primary" id="sendFix"></button></footer>
+</dialog>
+<script>
+const $=id=>document.getElementById(id)
+function add(parent,tag,text,cls=''){
+  const node=document.createElement(tag)
+  node.textContent=text
+  node.className=cls
+  parent.append(node)
+  return node
+}
+async function api(url,body){
+  const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const data=await r.json()
+  if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请检查方法名和迁移目标')
+  return data
+}
+const labels={planned:'待审查',running:'执行中',completed:'已完成',interrupted:'已中断',waiting_human:'存在冲突',failed:'失败',empty:'无变更',pending:'待写入',done:'已写入',skipped:'已跳过',conflict:'冲突',kept:'保留'}
+const actions={planned:'确认写入',interrupted:'继续迁移',waiting_human:'跳过冲突文件并继续'}
+let stream,version=0,busy=false
+function diff(parent,text){
+  const box=add(parent,'div','','diff')
+  let a,b
+  for(const line of text.split('\n').slice(2)){
+    const h=line.match(/^@@ -(\d+).*?\+(\d+)/)
+    if(h){a=+h[1];b=+h[2];add(box,'pre',line,'hunk');continue}
+    const plus=line.startsWith('+'),minus=line.startsWith('-')
+    const row=add(box,'pre','',plus?'add':minus?'del':'')
+    add(row,'span',plus?'':a++)
+    add(row,'span',minus?'':b++)
+    row.append(' '+line)
+  }
+}
+let draft, target, cfg
+function fail(e){$('error').textContent=e.message;window.scrollTo(0,0)}
+function safe(fn){return async()=>{
+  if(busy)return
+  busy=true
+  const buttons=[...document.querySelectorAll('button:not(:disabled),select:not(:disabled),input:not(:disabled),textarea:not(:disabled)')]
+  buttons.forEach(b=>b.disabled=true)
+  $('error').textContent=''
+  try{await fn()}catch(e){fail(e)}
+  finally{busy=false;buttons.forEach(b=>b.disabled=false)}
+}}
+function action(id,label,fn){
+  const btn=$(id)
+  btn.hidden=!label
+  btn.textContent=label||''
+  btn.onclick=safe(fn)
+}
+function clear(){
+  stream?.close()
+  for(const id of ['checks','tree','files','log','goal','state','info','error'])$(id).replaceChildren()
+  for(const id of ['apply','assist','back'])$(id).hidden=true
+  $('log').hidden=true
+  $('work').hidden=false
+  $('home').hidden=true
+  $('create').hidden=false
+}
+function home(){
+  clear()
+  $('home').hidden=false
+  $('create').hidden=true
+  $('work').hidden=true
+  $('scope').textContent='扫描范围  '+(cfg.paths?.join(' · ')||cfg.workspace+' 下的 Python 文件')+'  /  '+(cfg.verify?'写入后运行 pytest '+cfg.verify:'未配置回归测试')
+  $('old').focus()
+}
+function group(path,label){
+  const btn=add($('tree'),'button','')
+  btn.title=path
+  const file=add(btn,'div','')
+  file.style.minWidth='0'
+  add(file,'code',path.split('/').at(-1))
+  if(path.includes('/')){
+    const dir=add(file,'div',path.slice(0,path.lastIndexOf('/')))
+    dir.style.cssText='color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+  }
+  add(btn,'small',label,'right')
+  const section=add($('files'),'section','')
+  section.style.scrollMarginTop='85px'
+  btn.onclick=()=>section.scrollIntoView({block:'start'})
+  const head=add(section,'h3',path)
+  return {section,head}
+}
+function disclose(title,payload,send){
+  $('dialogTitle').textContent=title
+  $('disclosure').textContent='以下目标、路径和片段将发给 '+cfg.model+'，可能产生费用。请检查敏感内容。'+(payload.pytest_tail?'修复限一次，发送后仍需确认写入。':'')
+  const box=$('request')
+  box.replaceChildren()
+  add(box,'p',payload.old+' → '+payload.new+' · '+payload.intent)
+  if(payload.original_intent)add(box,'p',payload.original_intent)
+  for(const c of payload.calls){
+    add(box,'code',c.path+'  L'+c.line+':'+c.col)
+    add(box,'pre',c.context)
+  }
+  if(payload.pytest_tail)add(box,'pre',payload.pytest_tail)
+  add(add(box,'details',''),'summary','完整请求数据').parentNode.append(document.createTextNode(JSON.stringify(payload)))
+  $('dismiss').onclick=()=>$('fix').close()
+  $('fix').oncancel=e=>{if(busy)e.preventDefault()}
+  action('sendFix','确认发送 · '+payload.calls.length+' 处',async()=>{
+    $('sendFix').textContent='正在分析…'
+    try{await send()}finally{$('fix').close()}
+  })
+  $('fix').showModal()
+}
+async function scan(data,previous){
+  const result=await api('/scan',data)
+  target=data
+  draft=result
+  const calls=draft.payload.calls
+  if(!calls.length){home();fail(Error('没有找到匹配的方法调用，请检查名称和扫描范围。'));return}
+  for(const c of calls){
+    c.change=c.direct
+    c.reason=c.direct?'直接引用 logging 模块':''
+    if(previous){
+      const d=previous.decisions.find(d=>d.path===c.path&&d.line===c.line&&d.col===c.col)
+      if(d){c.change=d.change;c.reason=d.reason}
+    }
+  }
+  choose()
+}
+$('home').onsubmit=e=>{
+  e.preventDefault()
+  const old=$('old').value.trim(),next=$('new').value.trim()
+  safe(()=>scan({old,new:next,intent:$('intent').value.trim()||'判断哪些调用适合从 '+old+' 迁移至 '+next+'，没有证据时保留'}))()
+}
+function selection(){return {...target,digest:draft.digest,ids:draft.payload.calls.filter(c=>c.change).map(c=>c.id)}}
+function choose(){
+  clear()
+  const calls=draft.payload.calls
+  $('state').textContent=target.old+' → '+target.new
+
+  action('back','修改目标',home)
+  for(const path of new Set(calls.map(c=>c.path))){
+    const rows=calls.filter(c=>c.path===path)
+    const {section,head}=group(path,rows.length+' 处')
+    const all=rows.every(c=>c.change)
+    add(head,'button',all?'全部保留':'全选本文件','right').onclick=()=>{
+      rows.forEach(c=>{c.change=!all;c.manual=true})
+      choose()
+    }
+    for(const c of rows){
+      const line=add(section,'div','','site')
+      const cb=add(line,'input','')
+      cb.type='checkbox';cb.checked=c.change;cb.id='site'+c.id
+      const wrap=add(line,'div','')
+      wrap.style.minWidth='0'
+      const label=add(wrap,'label','')
+      label.htmlFor=cb.id
+      add(label,'small','L'+c.line+'  ')
+      const code=add(label,'code','')
+      const source=c.context.split('\n')[Math.min(6,c.line-1)]
+      const start=new TextDecoder().decode(new TextEncoder().encode(source).slice(0,c.col)).length
+      code.append(source.slice(0,start).trimStart())
+      add(code,'b',target.old,'change')
+      code.append(source.slice(start+target.old.length))
+      const more=add(wrap,'details','')
+      add(more,'summary',c.manual?'手动选择 · 查看依据':c.reason||'查看上下文')
+      if(c.manual&&c.reason)add(more,'div','原建议 · '+c.reason)
+      add(more,'pre',c.context)
+      cb.onchange=()=>{c.change=cb.checked;c.manual=true;choose();$(cb.id).focus({preventScroll:true})}
+    }
+  }
+  const ids=selection().ids
+  $('goal').textContent='勾选要修改的调用，未选中的保留原样。'
+  $('info').textContent='共 '+calls.length+' 处 · 已选 '+ids.length+' 处'
+  action('apply',ids.length?'预览 '+ids.length+' 处修改':null,previewDiff)
+  const pending=calls.filter(c=>!c.direct&&!c.reason&&!c.manual)
+  if(cfg.model&&pending.length){
+    $('goal').textContent+=' 还可请模型判断 '+pending.length+' 处，发送前可查看片段。'
+    const part={...draft.payload,calls:[]}
+    for(const c of pending.slice(0,16)){
+      const {path,line,col,context,direct}=c
+      part.calls.push({path,line,col,context,direct,id:part.calls.length+1})
+      if(new TextEncoder().encode(JSON.stringify(part)).length>18000){part.calls.pop();break}
+    }
+    action('assist','请模型判断 · '+part.calls.length+' 处',()=>disclose('核对待发送的调用',part,async()=>{
+      const rows=await api('/suggest',{...target,digest:draft.digest,ids:pending.slice(0,part.calls.length).map(c=>c.id)})
+      for(const row of rows)Object.assign(calls[row.id-1],row)
+      choose()
+    }))
+  }
+}
+async function previewDiff(){
+  const body=selection()
+  const result=await api('/selection',body)
+  clear()
+  window.scrollTo(0,0)
+  $('state').textContent='确认差异'
+  $('info').textContent=result.files.length+' 个文件 · '+body.ids.length+' 处修改 · '+(draft.payload.calls.length-body.ids.length)+' 处保留'
+  $('goal').textContent=cfg.verify?'写入后将执行本地测试代码 · pytest '+cfg.verify:'本次仅写入文件，未配置测试。'
+  for(const f of result.files)diff(group(f.path,f.changes+' 处').section,f.diff)
+  action('back','调整选择',choose)
+  action('apply',cfg.verify?'写入并运行测试':'确认写入',async()=>{
+    const job=await api('/selection',{...body,confirm:true})
+    await start(job)
+  })
+}
+async function start(t){
+  try{await api('/tasks/'+t.id+(t.status==='waiting_human'?'/skip':'/resume'),{})}
+  finally{await load(t.id)}
+}
+async function render(t,parent){
+  clear()
+  const base=parent||t, r=base.review, c=t.check
+  const name=r?r.old+' → '+r.new:'logging.warn → logging.warning'
+  $('state').textContent=name
+  $('goal').textContent=r?.intent||'仅修改直接引用的 logging.warn 调用'
+  let list=t.files, combined=false
+  if(parent&&t.status==='completed'){
+    try{list=await api('/tasks/'+t.id+'/final');combined=true}
+    catch(e){$('error').textContent=e.message}
+  }
+  const count=list.filter(f=>f.status==='done').reduce((n,f)=>n+f.changes,0)
+  const expected=base.files.reduce((n,f)=>n+f.changes,0)
+  const skipped=base.files.filter(f=>f.status==='skipped').length
+  $('info').textContent=t.status==='completed'?'已写入 '+count+' 处'+(combined?' · 已撤销 '+(base.files.filter(f=>f.status==='done').reduce((n,f)=>n+f.changes,0)-count)+' 处误改':'')+(skipped?' · 跳过 '+skipped+' 个文件':''):labels[t.status]+' · '+(parent?'修复计划':expected+' 处修改')
+  if(t.status==='completed'&&!parent&&r){
+    const kept=r.decisions.filter(d=>!d.change)
+    if(kept.length){
+      $('info').textContent+=' · 主动保留 '+kept.length+' 处'
+      const details=add($('checks'),'details','')
+      add(details,'summary','查看未修改的 '+kept.length+' 处调用')
+      for(const d of kept)add(details,'div',d.path+' · L'+d.line+':'+d.col,'mono')
+    }
+  }
+  if(t.error)$('error').textContent=t.error
+  const box=$('checks')
+  if(c){
+    const pass=c.status==='passed'
+    const line=c.tail.trim().split('\n').at(-1)
+    const summary=add(box,'div',(pass?'✓ 测试通过':({failed:'测试未通过',timeout:'测试超时',error:'测试启动失败'}[c.status]))+'  ·  '+(line||c.target),'')
+    summary.id='summary'
+    summary.textContent+='  ·  '+c.target
+    box.prepend(summary)
+    summary.style.color=pass?'var(--green)':'#9c321f'
+    if(!pass){
+      const locs=[...new Set([...c.tail.matchAll(/^([^\n:]+\.py):(\d+):/gm)].filter(m=>t.files.some(f=>f.path===m[1])).map(m=>m[1]+':'+m[2]))]
+      if(locs.length)add(box,'p','回溯涉及 '+locs.join('、'))
+      const error=c.tail.split('\n').find(s=>/^E\s+/.test(s))
+      if(error)add(box,'code',error)
+    }
+    const logs=add(box,'details','')
+    add(logs,'summary','测试日志 · '+c.target)
+    add(logs,'pre',c.tail)
+    if(t.can_repair)action('apply','检查可撤销的改动',async()=>{
+      const pre=await api('/tasks/'+t.id+'/repair-preview',{})
+      disclose('确认发送修复请求',pre.payload,async()=>{
+        try{const child=await api('/tasks/'+t.id+'/repair',{digest:pre.digest});await load(child.id)}
+        catch(e){await load(t.id);throw e}
+      })
+    })
+    else if(!pass&&(t.repair_used||parent))add(box,'p','修复机会已使用，请人工检查。')
+  }else if(t.status==='completed')add(box,'p','未运行回归测试。')
+  if(parent){
+    add(box,'p',combined?'下方显示相对迁移前的最终差异。':'原迁移测试失败。下方仅显示建议撤销的修改。')
+    const prev=add(box,'details','')
+    add(prev,'summary','首次写入与失败原因')
+    add(prev,'pre',parent.check?.tail||'')
+    for(const f of parent.files){add(prev,'code',f.path);diff(prev,f.diff)}
+  }
+  if(actions[t.status]){
+    if(cfg.verify)add(box,'p','处理后将执行本地测试 · '+cfg.verify)
+    action('apply',parent&&t.status==='planned'?'确认修复并复测':actions[t.status],()=>start(t))
+    if(t.status==='planned'&&r&&!parent){
+      action('back','重新选择',()=>{
+        $('old').value=r.old;$('new').value=r.new;$('intent').value=r.intent
+        return scan({old:r.old,new:r.new,intent:r.intent},r)
+      })
+    }
+  }
+  if(t.status==='interrupted')add(box,'p','继续时会先核对已写入的文件，再处理剩余文件。')
+  if(t.status==='waiting_human')add(box,'p','检测到外部修改，继续会保留冲突文件。')
+  const decisions=combined||t.status==='completed'?[]:t.review?.decisions||[]
+  for(const path of new Set([...list.map(f=>f.path),...decisions.map(d=>d.path)])){
+    const f=list.find(f=>f.path===path)
+    const label=t.status==='interrupted'&&f?.status==='running'?'待核对':labels[f?.status||'kept']
+    const {section,head}=group(path,label)
+    add(head,'small',label,'right')
+    if(f)diff(section,f.diff)
+    if(!combined&&t.status!=='completed')for(const d of decisions.filter(d=>d.path===path)){
+      const note=add(section,'div','','note')
+      add(note,'code','L'+d.line)
+      add(note,'span',d.change?'修改':'保留')
+      add(note,'span',d.reason)
+    }
+  }
+  $('log').hidden=false
+  add($('log'),'summary','执行记录')
+  for(const j of parent?[parent,t]:[t]){
+    add($('log'),'code',j.id.slice(0,7))
+    for(const e of j.events)add($('log'),'div',e.message)
+  }
+}
+async function load(id){
+  stream?.close()
+  const v=++version
+  const jobs=await api('/tasks')
+  cfg=await api('/workspace')
+  if(v!==version)return
+  $('workspace').textContent=cfg.workspace
+  const menu=$('jobs')
+  menu.replaceChildren()
+  add(menu,'option','迁移历史').value=''
+  const seen=new Set()
+  for(const job of jobs){
+    const key=job.review?.parent||job.id
+    if(seen.has(key))continue
+    seen.add(key)
+    const r=jobs.find(j=>j.id===key)?.review
+    add(menu,'option',(r?r.old+' → '+r.new:'logging.warn → warning')+' · '+(job.check?(job.check.status==='passed'?'测试通过':'未通过'):labels[job.status])).value=job.id
+  }
+  menu.hidden=!jobs.length
+  if(!jobs.length){home();return}
+  const find=async key=>jobs.find(j=>j.id===key)||await api('/tasks/'+key)
+  let t=id?await find(id):jobs[0]
+  if(t.child)t=await find(t.child)
+  const parent=t.review?.parent?await find(t.review.parent):null
+  await render(t,parent)
+  if(t.status==='running'&&v===version){
+    stream=new EventSource('/tasks/'+t.id+'/events?after='+(t.events.at(-1)?.seq||0))
+    stream.onmessage=stream.onerror=()=>{if(v===version)load(t.id).catch(fail)}
+  }
+}
+$('jobs').onchange=()=>{if($('jobs').value)load($('jobs').value).catch(fail)}
+$('create').onclick=()=>{version++;home()}
+load().catch(fail)
+</script>
+</html>

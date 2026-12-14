@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import argparse
 import json
 import sys
@@ -24,7 +25,7 @@ from mini_harness.loop import (
 )
 from mini_harness.storage import InvalidStateTransitionError, SQLiteStore
 from mini_harness.tools import BackgroundTaskManager, ToolRegistry, register_builtin_tools
-from mini_harness.types import ResumeInfo, RunSummary, ToolCallRequest, TurnMetrics
+from mini_harness.types import ResumeInfo, RunSummary, ToolCallRequest, TurnMetrics, canonical_json, sha256_hex
 
 
 def format_turn_line(m: TurnMetrics) -> str:
@@ -228,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--model", default=None)
     p_resume.add_argument("--max-turns", type=int, default=20)
     _add_v04_args(p_resume)
+    for command in (p_run, p_resume):
+        command.add_argument("--mcp-config", type=Path, help="Trusted local stdio server JSON")
 
     p_resolve = sub.add_parser("resolve", help="Resolve an unknown/waiting_human tool call")
     p_resolve.add_argument("session_id", type=str)
@@ -249,6 +252,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _register_mcp(path, registry, stack, parser):
+    if path is None:
+        return
+    try:
+        from mini_harness.tools.mcp_stdio import connect
+    except ImportError:
+        parser.error("Install MCP support with pip install '.[mcp]'")
+    try:
+        stack.enter_context(connect(registry, path))
+    except Exception as exc:
+        parser.error(f"Cannot initialize MCP: {exc}")
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv(override=False)
     parser = build_parser()
@@ -261,9 +277,11 @@ def main(argv: list[str] | None = None) -> int:
             max_pending=args.max_pending,
             workdir=workdir,
         )
-        try:
+        with ExitStack() as stack:
+            stack.callback(manager.shutdown, wait=True)
             registry = ToolRegistry()
             register_builtin_tools(registry, workdir, background_manager=manager)
+            _register_mcp(args.mcp_config, registry, stack, parser)
             hooks = HookManager()
             hooks.on_pre_tool(make_workspace_permission_hook(workdir))
 
@@ -289,8 +307,6 @@ def main(argv: list[str] | None = None) -> int:
                 provider_name="mock" if args.mock else "anthropic",
             )
             summary = harness.run(args.prompt, session_id=args.session_id)
-        finally:
-            manager.shutdown(wait=True)
         print(format_summary_line(summary))
         if summary.status == "waiting_human":
             for wc in summary.waiting_calls:
@@ -320,9 +336,11 @@ def main(argv: list[str] | None = None) -> int:
             max_pending=args.max_pending,
             workdir=workdir,
         )
-        try:
+        with ExitStack() as stack:
+            stack.callback(manager.shutdown, wait=True)
             registry = ToolRegistry()
             register_builtin_tools(registry, workdir, background_manager=manager)
+            _register_mcp(args.mcp_config, registry, stack, parser)
             hooks = HookManager()
             hooks.on_pre_tool(make_workspace_permission_hook(workdir))
             strategy = build_context_strategy(
@@ -347,9 +365,11 @@ def main(argv: list[str] | None = None) -> int:
                 model_name=str(sess["model"]),
                 provider_name="mock" if args.mock else "anthropic",
             )
+            if args.mcp_config or any(row["tool_name"].startswith("mcp__")
+                                      for row in store.get_session_tool_calls(args.session_id)):
+                if sha256_hex(canonical_json(registry.llm_schemas())) != sess["tools_schema_hash"]:
+                    parser.error("Tool set changed. Resume with the original MCP configuration.")
             summary = harness.resume(args.session_id)
-        finally:
-            manager.shutdown(wait=True)
         if summary.resume_info is not None:
             print(format_resume_line(summary.resume_info))
         print(format_summary_line(summary))

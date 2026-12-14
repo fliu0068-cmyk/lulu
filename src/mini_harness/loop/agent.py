@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from mini_harness.context.compactor import CacheStableStrategy, ContextStrategy, FullHistoryStrategy
 from mini_harness.hooks.manager import HookManager
+from mini_harness.loop.executor import ToolExecutor
 from mini_harness.loop.llm import LLMClient
 from mini_harness.storage.faults import FaultInjector
 from mini_harness.storage.sqlite_store import TERMINAL_TOOL_STATUSES, SQLiteStore
@@ -19,7 +20,6 @@ from mini_harness.types import (
     PricingConfig,
     ResumeInfo,
     RunSummary,
-    ToolCallRequest,
     TurnMetrics,
     canonical_json,
     compute_core_prefix_hash,
@@ -79,6 +79,7 @@ class AgentHarness:
         workdir: Path | None = None,
         model_name: str = "mock",
         provider_name: str = "mock",
+        stop_before_turn: Callable[[int], bool] | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -89,290 +90,17 @@ class AgentHarness:
         self.on_turn_metrics = on_turn_metrics
         self.context_strategy: ContextStrategy = context_strategy or FullHistoryStrategy()
         self.memory_provider = memory_provider
+        self.stop_before_turn = stop_before_turn
         self.store = store
         self.fault_injector = fault_injector
         self.workdir = (workdir or Path(".")).resolve()
         self.model_name = model_name
         self.provider_name = provider_name
 
-    def _execute_tool(self, name: str, args: dict[str, Any]) -> tuple[bool, str]:
-        strategy = self.context_strategy
-        threshold = strategy.artifact_threshold_chars if isinstance(strategy, CacheStableStrategy) else None
-        artifact_root = strategy.artifact_store.base_dir.resolve() if isinstance(strategy, CacheStableStrategy) else None
-        with self.tools.read_page_policy(threshold, artifact_root):
-            return self.tools.execute(name, args)
-
-    @staticmethod
-    def _preserve_pagination_error(name: str, succeeded: bool, output: str) -> bool:
-        return not succeeded and name == "read_file" and output.startswith(
-            "Error: ValueError: read_file artifact threshold is too small for a continuation cursor"
-        )
-
-    def _process_and_extract_artifact(
-        self,
-        session_id: str,
-        call_id: str,
-        tool_name: str,
-        raw_output: str,
-        blocked: bool = False,
-        failed: bool = False,
-    ) -> tuple[str, str | None, int | None, str | None]:
-        prev_count = len(self.context_strategy.stats.artifacts)
-        processed = self.context_strategy.process_tool_result(
-            session_id=session_id,
-            call_id=call_id,
-            tool_name=tool_name,
-            content=raw_output,
-            blocked=blocked,
-        )
-        if len(self.context_strategy.stats.artifacts) > prev_count:
-            ptr = self.context_strategy.stats.artifacts[-1]
-            if failed and tool_name == "bash" and isinstance(self.context_strategy, CacheStableStrategy):
-                processed = self.context_strategy.display_failure(ptr, raw_output)
-            return processed, ptr.path, ptr.bytes_len, ptr.sha256
-        return processed, None, None, None
-
-    def _execute_persisted_call(
-        self,
-        session_id: str,
-        turn_id: str,
-        row: dict[str, Any],
-    ) -> tuple[str, str]:
-        """Execute or recover a single persisted tool_call row.
-
-        Returns (final_status, result_text_for_llm).
-        final_status is one of: 'succeeded', 'failed', 'blocked_by_hook', 'waiting_human'.
-        """
-        assert self.store is not None
-        call_id = str(row["call_id"])
-        tool_use_id = str(row["tool_use_id"])
-        tool_name = str(row["tool_name"])
-        side_effect = str(row["side_effect"])
-        args: dict[str, Any] = json.loads(str(row["args_json"]))
-        status = str(row["status"])
-        perm = row.get("permission_decision")
-        probe_meta: dict[str, Any] | None = (
-            json.loads(str(row["probe_meta_json"])) if row.get("probe_meta_json") else None
-        )
-        tc_req = ToolCallRequest(id=tool_use_id, name=tool_name, input=args)
-
-        # 1. Terminal states (succeeded / failed / blocked_by_hook) -> reuse directly (F7!)
-        if status in TERMINAL_TOOL_STATUSES:
-            return status, str(row.get("result_text") or row.get("error_text") or "")
-
-        # 2. Already waiting for human approval
-        if status == "waiting_human":
-            return "waiting_human", ""
-
-        # 3. Crash/timeout recovery for executing or unknown
-        if status == "executing":
-            self.store.tx6_record_tool_result(
-                session_id=session_id,
-                turn_id=turn_id,
-                call_id=call_id,
-                new_status="unknown",
-                error_text="Recovered from crash while executing",
-            )
-            status = "unknown"
-
-        if status == "unknown":
-            return self._run_tool_with_tx5_tx6(
-                session_id, turn_id, call_id, tc_req, side_effect, probe_meta,
-                attempts=row["attempt_count"], recovering=True,
-            )
-
-        # 4. Normal intent path (fresh or F3 recovery)
-        if status == "intent":
-            if perm != "allow":
-                decision = self.hooks.fire_pre_tool(tc_req)
-                if not decision.allowed:
-                    raw_reason = decision.reason or f"Permission denied ({decision.decision})"
-                    if decision.decision == "pending_human":
-                        self.store.tx4_record_pre_tool_block(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            call_id=call_id,
-                            new_status="waiting_human",
-                            permission_decision="pending_human",
-                            result_text=raw_reason,
-                        )
-                        return "waiting_human", ""
-                    processed, _, _, _ = self._process_and_extract_artifact(
-                        session_id, call_id, tool_name, raw_reason, blocked=True
-                    )
-                    self.store.tx4_record_pre_tool_block(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="blocked_by_hook",
-                        permission_decision=decision.decision,
-                        result_text=processed,
-                    )
-                    return "blocked_by_hook", processed
-
-            if self.fault_injector is not None:
-                self.fault_injector.maybe_crash("after_intent_before_exec")
-
-            # TX-3 metadata may precede earlier calls in the same turn. Capture
-            # file tool state immediately before TX-5 instead; unknown calls
-            # above must retain their previously persisted execution snapshot.
-            initial_meta = None if tool_name in {"write_file", "edit_file"} else probe_meta
-            return self._run_tool_with_tx5_tx6(
-                session_id, turn_id, call_id, tc_req, side_effect, initial_meta, attempts=row["attempt_count"],
-            )
-
-        return "failed", f"Unexpected tool call status: {status}"
-
-    def _resolve_unknown(
-        self, session_id: str, turn_id: str, call_id: str, tc_req: ToolCallRequest,
-        side_effect: str, probe_meta: dict[str, Any] | None, attempts: int, max_retries: int,
-    ) -> tuple[str, str] | None:
-        """Only return None when an automatic replay is allowed."""
-        assert self.store is not None
-        if side_effect == "idempotent":
-            return None
-        if side_effect != "keyed-idempotent":
-            self.store.mark_waiting_human(session_id, turn_id)
-            return "waiting_human", ""
-
-        tool_name = tc_req.name
-        try:
-            probe_res = self.tools.probe(tool_name, tc_req.input, probe_meta)
-        except Exception as exc:
-            self.store.mark_waiting_human(
-                session_id, turn_id, call_id=call_id, reason=f"Recovery probe failed: {type(exc).__name__}"
-            )
-            return "waiting_human", ""
-        if probe_res.status == "applied":
-            # The original result was lost during the interruption.  Make
-            # the probe's conclusion visible without claiming the task is
-            # correct or reproducing potentially sensitive tool arguments.
-            replay_note = (
-                "this tool call was not executed again during recovery."
-                if attempts == 1 else f"{attempts} attempts recorded; no further replay is needed."
-            )
-            recovery_result = (
-                f"{probe_res.detail}\n"
-                "[Recovery: the tool's effect was verified as already applied; "
-                f"{replay_note} "
-                "Verify the current state and task requirements before further changes.]"
-            )
-            processed, apath, abytes, asha = self._process_and_extract_artifact(
-                session_id, call_id, tool_name, recovery_result, blocked=False
-            )
-            self.store.tx6_record_tool_result(
-                session_id=session_id,
-                turn_id=turn_id,
-                call_id=call_id,
-                new_status="succeeded",
-                result_text=processed,
-                artifact_path=apath,
-                artifact_bytes=abytes,
-                artifact_sha256=asha,
-            )
-            return "succeeded", processed
-        if probe_res.status != "not_applied":
-            self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
-            return "waiting_human", ""
-        # Always probe the final attempt: an interrupted write may have succeeded.
-        if attempts >= 1 + max_retries:
-            error = f"Error: tool effect not applied after {attempts} attempts; retry limit reached"
-            self.store.tx6_record_tool_result(
-                session_id=session_id, turn_id=turn_id, call_id=call_id,
-                new_status="failed", result_text=error, error_text=error,
-            )
-            return "failed", error
-        return None
-
-    def _run_tool_with_tx5_tx6(
-        self,
-        session_id: str,
-        turn_id: str,
-        call_id: str,
-        tc_req: ToolCallRequest,
-        side_effect: str,
-        existing_probe_meta: dict[str, Any] | None,
-        *,
-        attempts: int,
-        recovering: bool = False,
-    ) -> tuple[str, str]:
-        assert self.store is not None
-        spec = self.tools.get_spec(tc_req.name)
-        max_retries = spec.max_retries if spec else 0
-        probe_meta = existing_probe_meta
-        if not recovering and probe_meta is None:
-            probe_meta = self.tools.build_probe_meta(tc_req.name, tc_req.input)
-
-        read_retries = 0
-        while True:
-            if recovering:
-                resolution = self._resolve_unknown(
-                    session_id, turn_id, call_id, tc_req, side_effect, probe_meta, attempts, max_retries,
-                )
-                if resolution is not None:
-                    return resolution
-            # Read-only retries use the original executing row. Each keyed
-            # replay starts a new persisted attempt with the original snapshot.
-            if read_retries == 0:
-                self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
-                attempts += 1
-                if self.fault_injector is not None:
-                    self.fault_injector.maybe_crash("during_tool_exec")
-            recovering = False
-            try:
-                if self.fault_injector is not None:
-                    self.fault_injector.maybe_timeout("tool_timeout")
-                succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
-                break
-            except TimeoutError as exc:
-                if side_effect == "idempotent" and read_retries < max_retries:
-                    read_retries += 1
-                    continue
-                if side_effect == "idempotent":
-                    err_msg = f"Error: TimeoutError: {exc}"
-                    self.store.tx6_record_tool_result(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="failed",
-                        result_text=err_msg,
-                        error_text=err_msg,
-                    )
-                    return "failed", err_msg
-                self.store.tx6_record_tool_result(
-                    session_id=session_id, turn_id=turn_id, call_id=call_id,
-                    new_status="unknown", error_text=f"TimeoutError: {exc}",
-                )
-                recovering = True
-
-        # F5 crash injection: tool already executed on disk, crash before TX-6 commits!
-        if self.fault_injector is not None:
-            self.fault_injector.maybe_crash("after_tool_before_tx6")
-
-        processed, apath, abytes, asha = self._process_and_extract_artifact(
-            session_id, call_id, tc_req.name, raw_output,
-            blocked=self._preserve_pagination_error(tc_req.name, succeeded, raw_output),
-            failed=not succeeded,
-        )
-        final_status = "succeeded" if succeeded else "failed"
-        self.store.tx6_record_tool_result(
-            session_id=session_id,
-            turn_id=turn_id,
-            call_id=call_id,
-            new_status=final_status,
-            result_text=processed,
-            artifact_path=apath,
-            artifact_bytes=abytes,
-            artifact_sha256=asha,
-            error_text=None if succeeded else raw_output,
-        )
-
-        # PostToolUse hook failures are logged as events(error), NEVER mutating tool_calls.status (C3/P1-3).
-        # HookManager.fire_post_tool already catches hook exceptions and returns their messages.
-        for hook_error in self.hooks.fire_post_tool(tc_req, succeeded, raw_output):
-            self.store.record_post_tool_error(session_id, turn_id, call_id, hook_error)
-
-        return final_status, processed
+    def _checkpoint_state(self, history):
+        if isinstance(self.context_strategy, CacheStableStrategy):
+            return self.context_strategy.snapshot(history)
+        return {"compaction_count": self.context_strategy.stats.compaction_count}
 
     def run(self, user_prompt: str, session_id: str | None = None) -> RunSummary:
         sid = session_id or f"sess_{uuid.uuid4().hex[:10]}"
@@ -501,6 +229,10 @@ class AgentHarness:
                 resume_info=rinfo,
             )
 
+        try:
+            context = json.loads(cp["compaction_state_json"]) if cp else None
+        except (TypeError, json.JSONDecodeError):
+            context = None  # Full checkpoint messages remain available.
         return self._run_loop(
             session_id=session_id,
             frozen_tools=frozen_tools,
@@ -510,6 +242,7 @@ class AgentHarness:
             initial_user_prompt=None,
             resume_turn=resume_turn,
             resume_info=rinfo,
+            saved_context=context,
         )
 
     def _run_loop(
@@ -522,9 +255,11 @@ class AgentHarness:
         initial_user_prompt: str | None,
         resume_turn: dict[str, Any] | None,
         resume_info: ResumeInfo | None,
+        saved_context: dict | None = None,
     ) -> RunSummary:
         if isinstance(self.context_strategy, CacheStableStrategy):
-            self.context_strategy.reset_session()
+            self.context_strategy.restore(saved_context, history)
+        executor = ToolExecutor(self.tools, self.hooks, self.context_strategy, self.store, self.fault_injector)
         prev_core_hash: str | None = None
         prev_full_hash: str | None = None
         metrics_list: list[TurnMetrics] = []
@@ -534,6 +269,9 @@ class AgentHarness:
         waiting_calls: list[dict[str, Any]] = []
 
         for turn_index in range(start_turn_index, self.max_turns + 1):
+            if self.stop_before_turn and self.stop_before_turn(turn_index):
+                status = "candidate"
+                break
             memory_note = self.memory_provider(turn_index) if self.memory_provider else None
             prepared = self.context_strategy.prepare(
                 base_system_prompt=self.system_prompt,
@@ -576,6 +314,10 @@ class AgentHarness:
             if persisted_llm_evt is not None and self.store is not None and turn_id is not None:
                 # TX-3 already committed before crash -> DO NOT re-call LLM!
                 payload = persisted_llm_evt["payload"]
+                if isinstance(self.context_strategy, CacheStableStrategy):
+                    self.context_strategy.budget_for_blocks(
+                        prepared.system_prompt, frozen_tools, prepared.messages, payload["raw_content"],
+                        getattr(self.llm, "max_tokens", 4096))
                 history.append({"role": "assistant", "content": payload["raw_content"]})
                 persisted_calls = self.store.get_turn_tool_calls(turn_id)
                 if not persisted_calls:
@@ -586,7 +328,7 @@ class AgentHarness:
                         messages=pinned_messages + history,
                         core_prefix_hash=core_hash,
                         full_prefix_hash=full_hash,
-                        compaction_state={"compaction_count": self.context_strategy.stats.compaction_count},
+                        compaction_state=self._checkpoint_state(history),
                         fault_injector=self.fault_injector,
                     )
                     self.store.update_session_status(session_id, "completed")
@@ -594,7 +336,7 @@ class AgentHarness:
                 tool_results: list[dict[str, Any]] = []
                 blocked_on_human = False
                 for row in persisted_calls:
-                    tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
+                    tstatus, out_text = executor.execute_persisted(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
                         waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
@@ -623,7 +365,7 @@ class AgentHarness:
                     messages=pinned_messages + history,
                     core_prefix_hash=core_hash,
                     full_prefix_hash=full_hash,
-                    compaction_state={"compaction_count": self.context_strategy.stats.compaction_count},
+                    compaction_state=self._checkpoint_state(history),
                     fault_injector=self.fault_injector,
                 )
                 continue
@@ -668,11 +410,6 @@ class AgentHarness:
                 self.on_turn_metrics(turn_metric)
 
             if self.store is not None and turn_id is not None:
-                probe_metas = {}
-                for tc in resp.tool_calls:
-                    meta = self.tools.build_probe_meta(tc.name, tc.input)
-                    if meta is not None:
-                        probe_metas[tc.id] = meta
                 self.store.tx3_record_llm_response(
                     session_id=session_id,
                     turn_id=turn_id,
@@ -685,7 +422,7 @@ class AgentHarness:
                     full_prefix_changed=full_changed,
                     estimated_cost_usd=cost,
                     tool_side_effects=self.tools.side_effect_map(),
-                    probe_metas=probe_metas,
+
                 )
 
             history.append({"role": "assistant", "content": resp.raw_content})
@@ -703,7 +440,7 @@ class AgentHarness:
                         messages=pinned_messages + history,
                         core_prefix_hash=core_hash,
                         full_prefix_hash=full_hash,
-                        compaction_state={"compaction_count": self.context_strategy.stats.compaction_count},
+                        compaction_state=self._checkpoint_state(history),
                         fault_injector=self.fault_injector,
                     )
                     self.store.update_session_status(session_id, "completed")
@@ -714,7 +451,7 @@ class AgentHarness:
                 tool_results = []
                 blocked_on_human = False
                 for row in persisted_calls:
-                    tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
+                    tstatus, out_text = executor.execute_persisted(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
                         waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
@@ -737,7 +474,7 @@ class AgentHarness:
                     messages=pinned_messages + history,
                     core_prefix_hash=core_hash,
                     full_prefix_hash=full_hash,
-                    compaction_state={"compaction_count": self.context_strategy.stats.compaction_count},
+                    compaction_state=self._checkpoint_state(history),
                     fault_injector=self.fault_injector,
                 )
             else:
@@ -764,11 +501,11 @@ class AgentHarness:
                         )
                         continue
 
-                    succeeded, raw_output = self._execute_tool(call.name, call.input)
+                    succeeded, raw_output = executor._execute_tool(call.name, call.input)
                     self.hooks.fire_post_tool(call, succeeded, raw_output)
-                    processed, _, _, _ = self._process_and_extract_artifact(
+                    processed, _, _, _ = executor._process_and_extract_artifact(
                         session_id, call.id, call.name, raw_output,
-                        blocked=self._preserve_pagination_error(call.name, succeeded, raw_output),
+                        blocked=executor._preserve_pagination_error(call.name, succeeded, raw_output),
                         failed=not succeeded,
                     )
                     tool_results.append(

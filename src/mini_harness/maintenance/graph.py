@@ -1,0 +1,163 @@
+"""Optional graph engine. The graph owns control flow; SQL owns execution receipts."""
+
+import json
+from dataclasses import dataclass
+from typing import TypedDict
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+
+from ..loop.executor import ToolExecutor
+from ..types import (
+    LLMRequest,
+    canonical_json,
+    compute_core_prefix_hash,
+    compute_full_prefix_hash,
+    estimate_cost_usd,
+    sha256_hex,
+)
+
+
+class State(TypedDict, total=False):
+    index: int
+    history: list
+    context: dict
+    turn: str
+    status: str
+    text: str
+    core: str
+    full: str
+
+
+@dataclass
+class Result:
+    status: str
+    final_text: str
+
+
+def run_graph(folder, job, runtime):
+    sid = job["id"]
+    store, ctx = runtime.store, runtime.context_strategy
+    tools, system = runtime.tools.llm_schemas(), runtime.system_prompt
+    executor = ToolExecutor(runtime.tools, runtime.hooks, ctx, store, runtime.fault_injector)
+    pinned = [{"role": "user", "content": job["goal"]}]
+    if not store.get_session(sid):
+        store.create_session(
+            session_id=sid,
+            workdir=str(runtime.workdir),
+            model=job["model"],
+            system_prompt_hash=sha256_hex(system),
+            tools_schema_hash=sha256_hex(canonical_json(tools)),
+            strategy=ctx.name,
+        )
+
+    def prepare(state):
+        history = state["history"]
+        ctx.restore(state.get("context"), history)
+        note = runtime.memory_provider(state["index"]) if runtime.memory_provider else None
+        return ctx.prepare(system, pinned, history, memory_note=note)
+
+    def decide(state):
+        index = state["index"]
+        if runtime.stop_before_turn and runtime.stop_before_turn(index):
+            return dict(status="candidate", text="")
+        prepared = prepare(state)
+        core = compute_core_prefix_hash(system, tools, pinned)
+        full = compute_full_prefix_hash(system, tools, pinned, prepared.stable_history)
+        last = store.get_latest_turn(sid)
+        if last and last["turn_index"] == index:
+            turn = last["turn_id"]
+            if last["full_prefix_hash"] and last["full_prefix_hash"] != full:
+                raise ValueError("恢复上下文已变化，停止重放")
+        elif (last["turn_index"] if last else 0) == index - 1:
+            turn = store.tx1_start_turn(sid, index, job["goal"] if index == 1 else None)
+        else:
+            raise ValueError("图与执行记录不一致")
+        # If the graph lost its write after TX3, reuse the original decision and call IDs.
+        saved = store.get_turn_llm_response_event(turn)
+        if not saved:
+            store.tx2_mark_llm_calling(turn, core, full)
+            response = runtime.llm.complete(LLMRequest(system, tools, prepared.messages, index, core, full))
+            store.tx3_record_llm_response(
+                sid,
+                turn,
+                response,
+                runtime.provider_name,
+                job["model"],
+                core,
+                full,
+                bool(state.get("core") and state["core"] != core),
+                bool(state.get("full") and state["full"] != full),
+                estimate_cost_usd(response.usage),
+                runtime.tools.side_effect_map(),
+            )
+            saved = store.get_turn_llm_response_event(turn)
+        return dict(
+            turn=turn,
+            core=core,
+            full=full,
+            context=ctx.snapshot(state["history"]),
+            status="tools" if store.get_turn_tool_calls(turn) else "completed",
+            text=saved["payload"]["text"],
+        )
+
+    def perform(state):
+        turn = state["turn"]
+        prepared = prepare(state)
+        raw = store.get_turn_llm_response_event(turn)["payload"]["raw_content"]
+        ctx.budget_for_blocks(system, tools, prepared.messages, raw, runtime.llm.max_tokens)
+        results = []
+        for row in store.get_turn_tool_calls(turn):
+            status, text = executor.execute_persisted(sid, turn, row)
+            if status == "waiting_human":
+                return {"status": status}
+            if row["status"] != "intent":
+                ctx.record_recovery(
+                    row["call_id"],
+                    row["tool_name"],
+                    status,
+                    target=json.loads(row["args_json"]).get("path"),
+                )
+            results.append(
+                dict(
+                    type="tool_result",
+                    tool_use_id=row["tool_use_id"],
+                    content=text,
+                    is_error=status != "succeeded",
+                )
+            )
+        store.finish_graph_tools(sid, turn)
+        history = state["history"] + [
+            dict(role="assistant", content=raw),
+            dict(role="user", content=results),
+        ]
+        return dict(
+            history=history,
+            context=ctx.snapshot(history),
+            index=state["index"] + 1,
+            status="continue" if state["index"] < runtime.max_turns else "max_turns_reached",
+        )
+
+    graph = StateGraph(State)
+    graph.add_node("decide", decide)
+    graph.add_node("execute", perform)
+    graph.add_edge(START, "decide")
+    graph.add_conditional_edges("decide", lambda s: "execute" if s["status"] == "tools" else END)
+    graph.add_conditional_edges("execute", lambda s: "decide" if s["status"] == "continue" else END)
+    config = {"configurable": {"thread_id": sid}, "recursion_limit": 2 * runtime.max_turns + 10}
+    with SqliteSaver.from_conn_string(str(folder / "graph.db")) as saver:
+        app = graph.compile(checkpointer=saver)
+        cp = app.get_state(config)
+        if cp.values.get("status") == "waiting_human" and not cp.next:
+            rows = store.get_turn_tool_calls(cp.values["turn"])
+            if not any(r["status"] in ("unknown", "waiting_human") for r in rows):
+                app.update_state(config, {"status": "tools"}, as_node="decide")
+                cp = app.get_state(config)
+        if cp.values and not cp.next:
+            state = cp.values
+        else:
+            initial = None if cp.next else dict(index=1, history=[])
+            state = app.invoke(initial, config, durability="sync")
+    if state["status"] == "completed":
+        store.update_session_status(sid, "completed")
+    return Result(state["status"], state.get("text", ""))
