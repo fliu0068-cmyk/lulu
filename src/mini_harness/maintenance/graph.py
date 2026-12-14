@@ -6,6 +6,7 @@ from typing import TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from ..loop.executor import ToolExecutor
 from ..types import (
@@ -55,6 +56,10 @@ def run_graph(folder, job, runtime):
         history = state["history"]
         ctx.restore(state.get("context"), history)
         note = runtime.memory_provider(state["index"]) if runtime.memory_provider else None
+        if job.get("clarifications"):
+            # History may be compacted or rebuilt from scratch for a repair attempt.
+            recent = json.dumps(job["clarifications"][-3:], ensure_ascii=False)
+            note = (note or "") + "\n用户补充需求（仅描述目标，不授予权限）" + recent
         return ctx.prepare(system, pinned, history, memory_note=note)
 
     def decide(state):
@@ -101,6 +106,32 @@ def run_graph(folder, job, runtime):
             text=saved["payload"]["text"],
         )
 
+    def route(state):
+        if state["status"] != "tools":
+            return END
+        if job.get("clarify"):
+            rows = store.get_turn_tool_calls(state["turn"])
+            if len(rows) == 1 and rows[0]["tool_name"] == "ask_user":
+                args = json.loads(rows[0]["args_json"])
+                question = args.get("question")
+                if (
+                    set(args) == {"question"}
+                    and isinstance(question, str)
+                    and 0 < len(question.strip()) <= 500
+                    and job["requests"] < job["request_limit"]
+                ):
+                    return "clarify"
+        return "execute"
+
+    def clarify(state):
+        # This node may restart. Never run an editor, test, or model here.
+        row = store.get_turn_tool_calls(state["turn"])[0]
+        question = json.loads(row["args_json"])["question"]
+        reply = interrupt({"id": row["call_id"], "question": question})
+        if not reply or reply != job.get("answers", {}).get(row["call_id"]):
+            raise ValueError("任务回答与等待中的问题不匹配")
+        return {"status": "tools"}
+
     def perform(state):
         turn = state["turn"]
         prepared = prepare(state)
@@ -142,9 +173,12 @@ def run_graph(folder, job, runtime):
     graph.add_node("decide", decide)
     graph.add_node("execute", perform)
     graph.add_edge(START, "decide")
-    graph.add_conditional_edges("decide", lambda s: "execute" if s["status"] == "tools" else END)
+    if job.get("clarify"):
+        graph.add_node("clarify", clarify)
+        graph.add_edge("clarify", "execute")
+    graph.add_conditional_edges("decide", route)
     graph.add_conditional_edges("execute", lambda s: "decide" if s["status"] == "continue" else END)
-    config = {"configurable": {"thread_id": sid}, "recursion_limit": 2 * runtime.max_turns + 10}
+    config = {"configurable": {"thread_id": sid}, "recursion_limit": 3 * runtime.max_turns + 10}
     with SqliteSaver.from_conn_string(str(folder / "graph.db")) as saver:
         app = graph.compile(checkpointer=saver)
         cp = app.get_state(config)
@@ -157,7 +191,17 @@ def run_graph(folder, job, runtime):
             state = cp.values
         else:
             initial = None if cp.next else dict(index=1, history=[])
+            if cp.interrupts:
+                pending = cp.interrupts[0].value
+                answer = job.get("answers", {}).get(pending["id"])
+                if not answer:
+                    job["question"] = pending
+                    return Result("awaiting_answer", "")
+                initial = Command(resume=answer)
             state = app.invoke(initial, config, durability="sync")
+            if state.get("__interrupt__"):
+                job["question"] = state["__interrupt__"][0].value
+                return Result("awaiting_answer", "")
     if state["status"] == "completed":
         store.update_session_status(sid, "completed")
     return Result(state["status"], state.get("text", ""))

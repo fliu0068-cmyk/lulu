@@ -48,6 +48,17 @@ mini-migrate /path/to/project --db ./maintenance.db --model deepseek-flash --aut
 
 打开 [本地工作台](http://127.0.0.1:8765/)，输入需求并开始任务。任务记录保存在 `./maintenance.db.jobs/`。中断后用相同命令重启，从历史任务中继续。
 
+### 让任务停下来问你
+
+新建单项目任务时可用下面的命令启动。模型遇到缺失的需求时可以提问。看到问题后可以关闭服务，用相同命令重启，在历史任务里回答并继续。原生模式和旧任务保持原来的行为。
+
+```bash
+python -m pip install -e '.[web,graph]' pytest
+mini-migrate /path/to/project --db ./maintenance.db --model deepseek-flash --autonomous --engine graph --adapter langchain
+```
+
+等待期间请保持原项目不变。回答会保存在本地并发给模型。[查看重启续答示例](docs/39-resumable-clarification.md)
+
 ## 验证范围与限制
 
 | 情况 | 工作台如何处理 |

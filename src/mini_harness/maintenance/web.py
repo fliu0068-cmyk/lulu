@@ -22,6 +22,12 @@ class Submit(BaseModel):
     restricted: StrictBool = False
 
 
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=1000)
+
+
 def create_app(service):
     @asynccontextmanager
     async def lifespan(app):
@@ -59,6 +65,7 @@ def create_app(service):
         return dict(
             root=str(service.root),
             model=service.name,
+            clarify=getattr(service, "engine", None) == "graph",
             restricted=not hasattr(service, "roots") and available(),
             roots=getattr(service, "roots", [str(service.root)]),
             jobs=service.history(),
@@ -88,6 +95,13 @@ def create_app(service):
 
     @app.get("/jobs/{key}")
     def detail(key: str):
+        return service.get(key)
+
+    @app.post("/jobs/{key}/answer", status_code=202)
+    def answer(key: str, body: Answer):
+        if not hasattr(service, "answer"):
+            raise HTTPException(409, "当前模式不支持补充需求")
+        service.answer(key, body.question_id, body.text)
         return service.get(key)
 
     @app.post("/jobs/{key}/{action}")

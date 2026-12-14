@@ -111,6 +111,8 @@ class Service:
             results=[],
             applied=[],
         )
+        if flexible and self.engine == "graph":
+            job["clarify"] = True
         if continuous:
             job["repair_limit"] = 2
             job["request_limit"] = 30
@@ -287,6 +289,10 @@ class Service:
                     self.pause.is_set,
                 )
                 job["report"] = result.final_text[:3000]
+                if result.status == "awaiting_answer":
+                    job.update(status="awaiting_answer", phase="等待补充需求")
+                    event("service", "等待补充需求")
+                    return
                 if result.status == "waiting_human":
                     ledger = SQLiteStore(folder / "ledger.db")
                     row = next(
@@ -555,6 +561,29 @@ class Service:
             )
         )
 
+    def answer(self, key, question_id, text):
+        with self.lock:
+            job = self.get(key)
+            if self.current or job["status"] != "awaiting_answer" or job["question"]["id"] != question_id:
+                raise ValueError("问题已失效或有任务正在运行")
+            if (self.name, self.engine, self.adapter) != (job["model"], job["engine"], job["adapter"]):
+                raise ValueError("请沿用原模型和执行配置")
+            if not text.strip() or len(text) > 1000:
+                raise ValueError("请输入 1 到 1000 个字符")
+            folder = self.attempt(job)
+            if not all((folder / name).is_file() for name in ("graph.db", "ledger.db")):
+                raise ValueError("提问时的执行记录缺失，无法继续")
+            with tempfile.TemporaryDirectory(dir=self.state) as tmp:
+                source = Path(tmp) / "source"
+                snapshot(self.root, source)
+                if manifest(source) != job["baseline"]:
+                    raise ValueError("等待期间原项目已变化，请核对后重新发起任务")
+            job.setdefault("answers", {})[question_id] = text.strip()
+            job.setdefault("clarifications", []).append([job.pop("question")["question"], text.strip()])
+            job.update(status="interrupted", phase="继续处理")
+            self.save(job)
+            return self.launch(key=key)
+
     def action(self, key, op):
         with self.lock:
             if op == "resume":
@@ -645,6 +674,7 @@ class Service:
                 "paused",
                 "cancelled",
                 "waiting_human",
+                "awaiting_answer",
             ):
                 job["status"] = "discarded"
                 self.save(job)

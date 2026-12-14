@@ -68,7 +68,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const labels={awaiting_answer:'等待补充需求',unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
@@ -103,6 +103,7 @@ async function menu(){
    :'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
+ if(continuous && cfg.clarify)$('policy').textContent+=' 缺少关键信息时，任务可以暂停提问。'
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
  $('history').replaceChildren()
  el($('history'),'option','历史任务').value=''
@@ -311,13 +312,35 @@ function display(j){
    action('pause',j.pausing?'等待当前轮结束':'本轮后暂停').disabled=!!j.pausing
  }
  if(running)action('cancel','停止任务')
+ if(j.status==='awaiting_answer'){
+   $('explain').textContent='回答会保存并发送给模型，不代表批准执行或写回。请勿填写密钥。'
+   const box=el($('results'),'div','','block')
+   el(box,'strong',j.question.question)
+   const reply=el(box,'textarea','')
+   reply.placeholder='补充任务要求';reply.maxLength=1000
+   reply.setAttribute('aria-label','补充任务要求')
+   const send=el(box,'button','发送并继续','primary')
+   send.onclick=async()=>{
+     if(!reply.value.trim())return reply.focus()
+     send.disabled=true
+     try{
+       await api('/jobs/'+j.id+'/answer',{question_id:j.question.id,text:reply.value})
+       if(active===j.id)await openJob(j.id)
+     }catch(e){send.disabled=false;fail(e)}
+   }
+ }
+ if(j.clarifications?.length){
+   const d=el($('results'),'details','')
+   el(d,'summary','补充需求 · '+j.clarifications.length)
+   for(const [question,reply] of j.clarifications){el(d,'strong',question);el(d,'p',reply)}
+ }
  if(j.status==='waiting_human'){
    const p=j.pending
    $('explain').textContent=p.tool+' · '+p.path+' 的执行结果未知。重跑测试可能重复触发副作用。'
    if(p.tool==='pytest')action('retry-'+p.call,'授权重跑测试')
    action('failed-'+p.call,'记为失败并继续')
  }
- if(['unverified','review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
+ if(['awaiting_answer','unverified','review','waiting_human','ready','blocked','paused','interrupted','cancelled','unchanged'].includes(j.status))action('discard','丢弃副本')
  if(['paused','interrupted'].includes(j.status))action('resume','继续原任务','primary right')
  if(needsReview(j) && ['unverified','partial'].includes(j.status)){
    $('patch').open=true
