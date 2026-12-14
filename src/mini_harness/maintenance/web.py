@@ -16,6 +16,7 @@ class Submit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     goal: str = Field(min_length=3, max_length=1500)
     authorize: StrictBool
+    auto_resume: StrictBool = False
     patch: StrictBool = False
     continuous: StrictBool = False
     flexible: StrictBool = False
@@ -31,6 +32,8 @@ class Answer(BaseModel):
 def create_app(service):
     @asynccontextmanager
     async def lifespan(app):
+        if getattr(service, "always_on", False):
+            service.recover_on_start()
         yield
         service.pool.shutdown(wait=True)
 
@@ -39,7 +42,10 @@ def create_app(service):
 
     @app.middleware("http")
     async def local(request: Request, call_next):
-        if request.headers.get("origin") not in (None, "http://" + request.headers["host"]):
+        if request.headers.get("origin") not in (
+            None,
+            "http://" + request.headers["host"],
+        ):
             return JSONResponse({"detail": "仅限本地同源请求"}, 403)
         if (
             request.method == "POST"
@@ -65,6 +71,7 @@ def create_app(service):
         return dict(
             root=str(service.root),
             model=service.name,
+            always_on=getattr(service, "always_on", False),
             clarify=getattr(service, "engine", None) == "graph",
             restricted=not hasattr(service, "roots") and available(),
             roots=getattr(service, "roots", [str(service.root)]),
@@ -75,6 +82,8 @@ def create_app(service):
     def submit(body: Submit):
         if not body.authorize:
             raise HTTPException(403, "需确认外发片段与运行测试")
+        if body.auto_resume and not body.flexible:
+            raise HTTPException(409, "自动恢复仅支持自主编辑")
         if body.flexible and not body.continuous:
             raise HTTPException(409, "自主编辑只支持单仓连续任务")
         if body.continuous:
@@ -82,7 +91,11 @@ def create_app(service):
                 raise HTTPException(409, "连续维护仅支持单仓任务")
             return dict(
                 id=service.launch(
-                    body.goal, continuous=True, restricted=body.restricted, flexible=body.flexible
+                    body.goal,
+                    continuous=True,
+                    restricted=body.restricted,
+                    flexible=body.flexible,
+                    auto_resume=body.auto_resume,
                 )
             )
         if body.restricted:

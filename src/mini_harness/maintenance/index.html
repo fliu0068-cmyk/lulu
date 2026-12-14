@@ -50,6 +50,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
 <div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
 <p id="policy"></p>
+<label id="autoOption" hidden><input type="checkbox" id="autoResume"> 服务重启后自动继续本任务（最多 2 次，共用原请求额度）</label>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
 <details id="local" hidden><summary>测试必须加载外部依赖或启动子进程？</summary>
@@ -103,6 +104,7 @@ async function menu(){
    :'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
+ $('autoOption').hidden=!cfg.always_on
  if(continuous && cfg.clarify)$('policy').textContent+=' 缺少关键信息时，任务可以暂停提问。'
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
  $('history').replaceChildren()
@@ -112,7 +114,7 @@ async function menu(){
  return cfg.jobs[0]?.id
 }
 function home(){
- stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
+ $('autoResume').checked=false;stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
  $('local').open=false;$('error').textContent='';$('goal').value='';$('goal').focus()
 }
 function needsReview(j){
@@ -217,6 +219,8 @@ function display(j){
      $('patch').after($('actions'))
    }
    if(j.status==='interrupted')$('explain').textContent='服务已中断。继续后会先检查之前的修改和工具状态。'
+   if(j.recoveries)el($('results'),'div','已自动恢复 '+j.recoveries+' 次 · 已用 '+j.requests+'/30 次请求','block')
+   if(j.recovery_notice)$('explain').textContent='未自动恢复 · '+j.recovery_notice
    if(j.status==='paused')$('explain').textContent='修改保存在副本。继续时沿用先前的工具记录和剩余请求额度。'
    if(j.status==='blocked' && j.round)$('explain').textContent+=' · 已补修 '+j.round+' 次，原项目未写入。'
    if(j.environment_blocked)$('explain').textContent='受限环境可能拦截了依赖或子进程。请核对日志。仅在信任项目时，才考虑另建无隔离任务。'
@@ -362,18 +366,38 @@ async function openJob(id){
  const job=await api('/jobs/'+id)
  if(active!==id)return
  display(job)
- if(job.status==='running'){
+ if(job.status==='running')watchJob(id,job)
+ else await menu()
+}
+function watchJob(id,job){
    const s=stream=new EventSource('/jobs/'+id+'/events')
+   if(job.auto_resume)s.onerror=async()=>{
+     if(s!==stream||active!==id)return
+     s.close()
+     $('explain').textContent='工作台连接中断，正在重新连接…'
+     for(let i=0;i<12;i++){
+       await new Promise(resolve=>setTimeout(resolve,2000))
+       if(s!==stream||active!==id)return
+       try{
+         const fresh=await api('/jobs/'+id)
+         if(s!==stream||active!==id)return
+         display(fresh)
+         if(fresh.status==='running')watchJob(id,fresh)
+         else menu().catch(fail)
+         return
+       }catch(e){ /* A restart can take several seconds. */ }
+     }
+     if(s===stream&&active===id)$('explain').textContent='未能连接工作台，请查看服务日志并刷新页面。'
+   }
    s.onmessage=e=>{
      if(s!==stream||active!==id)return
      const j=JSON.parse(e.data);display(j)
      if(j.status!=='running'){s.close();menu().catch(fail)}
    }
- }else await menu()
 }
 $('form').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=$('direct').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,continuous,flexible:continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
+ try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,auto_resume:$('autoResume').checked,continuous,flexible:continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
  catch(e){fail(e)}finally{$('submit').disabled=$('direct').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}

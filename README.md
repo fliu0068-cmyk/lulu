@@ -59,6 +59,12 @@ mini-migrate /path/to/project --db ./maintenance.db --model deepseek-flash --aut
 
 等待期间请保持原项目不变。回答会保存在本地并发给模型。[查看重启续答示例](docs/39-resumable-clarification.md)
 
+### 工作进程崩溃后自动继续
+
+在 macOS 或 Linux 上，给上面的 Graph 命令加上 `--always-on`，新建任务时勾选「服务重启后自动继续本任务」。保持终端运行即可关闭网页。
+
+工作进程异常退出后，工作台会尝试重启。只有原项目、副本和工具记录核对通过才会续跑。等待回答、主动暂停和写回中断的任务仍需人工处理。每个任务最多自动恢复两次，共用原来的 30 次请求额度。[恢复条件与限制](docs/40-always-on.md)
+
 ## 验证范围与限制
 
 | 情况 | 工作台如何处理 |
