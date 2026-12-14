@@ -16,7 +16,9 @@ class Submit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     goal: str = Field(min_length=3, max_length=1500)
     authorize: StrictBool
+    plan_first: StrictBool = False
     auto_resume: StrictBool = False
+    delay_minutes: int | None = Field(None, strict=True, ge=0, le=1440)
     patch: StrictBool = False
     continuous: StrictBool = False
     flexible: StrictBool = False
@@ -34,8 +36,13 @@ def create_app(service):
     async def lifespan(app):
         if getattr(service, "always_on", False):
             service.recover_on_start()
-        yield
-        service.pool.shutdown(wait=True)
+            service.schedule.start()
+        try:
+            yield
+        finally:
+            if getattr(service, "always_on", False):
+                service.schedule.close()
+            service.pool.shutdown(wait=True)
 
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
@@ -82,10 +89,22 @@ def create_app(service):
     def submit(body: Submit):
         if not body.authorize:
             raise HTTPException(403, "需确认外发片段与运行测试")
+        if body.plan_first and (not body.flexible or getattr(service, "engine", None) != "graph"):
+            raise HTTPException(409, "先规划仅适用于 Graph 自主任务")
         if body.auto_resume and not body.flexible:
             raise HTTPException(409, "自动恢复仅支持自主编辑")
         if body.flexible and not body.continuous:
             raise HTTPException(409, "自主编辑只支持单仓连续任务")
+        if body.delay_minutes is not None:
+            if not (body.flexible and getattr(service, "always_on", False)) or body.patch:
+                raise HTTPException(409, "排队仅支持 Always-on 单项目自主任务")
+            if body.restricted and not available():
+                raise HTTPException(409, "受限测试环境不可用")
+            return dict(
+                id=service.schedule.enqueue(
+                    body.goal, body.delay_minutes, body.restricted, body.auto_resume, body.plan_first
+                )
+            )
         if body.continuous:
             if body.patch or hasattr(service, "roots"):
                 raise HTTPException(409, "连续维护仅支持单仓任务")
@@ -96,6 +115,7 @@ def create_app(service):
                     restricted=body.restricted,
                     flexible=body.flexible,
                     auto_resume=body.auto_resume,
+                    plan_first=body.plan_first,
                 )
             )
         if body.restricted:
@@ -134,7 +154,7 @@ def create_app(service):
                 if data != last:
                     yield f"data: {data}\n\n"
                     last = data
-                if job["status"] != "running":
+                if job["status"] not in ("running", "scheduled"):
                     return
                 await asyncio.sleep(0.4)
 

@@ -50,6 +50,10 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 <textarea id="goal" maxlength="1500" minlength="3" required placeholder="例如，升级 Python 后日志模块的测试失败了，帮我修好，其他模块保持不变。"></textarea>
 <div class="row" id="examples"><small>试试</small><button type="button">迁移到 Pydantic V2，保持序列化结果不变</button><button type="button">修复 Python 升级后的 collections 导入错误</button></div>
 <p id="policy"></p>
+<div id="planOption" hidden><label><input type="checkbox" id="planFirst"> 先制定计划，补充需求后重新规划</label></div>
+<div id="queueOption" hidden><label for="delay">启动时间 </label><select id="delay">
+<option value="">立即开始</option><option value="0">空闲时开始</option><option value="15">15 分钟后排队</option><option value="60">1 小时后排队</option><option value="480">8 小时后排队</option></select>
+<p class="muted" id="queueNote" hidden>到点且工作台空闲后自动执行。关闭服务会推迟到下次以 Always-on 启动。</p></div>
 <label id="autoOption" hidden><input type="checkbox" id="autoResume"> 服务重启后自动继续本任务（最多 2 次，共用原请求额度）</label>
 <p class="muted" id="terms"></p>
 <div class="row"><button class="primary right" id="submit">授权并开始</button></div>
@@ -69,7 +73,7 @@ h3{font:600 14px monospace;background:#eef1ef;padding:10px;margin:10px 0 0}
 </main>
 <script>
 const $=s=>document.getElementById(s)
-const labels={awaiting_answer:'等待补充需求',unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
+const labels={scheduled:"等待执行",awaiting_answer:'等待补充需求',unverified:'未验证，需人工检查',paused:'已暂停',review:'等待审查补丁',queued:'排队中',waiting_human:'工具结果未知，需确认',finished:'批次已结束',attention:'有项目待处理',applying:'正在写回',running:'处理中',ready:'复核通过，等待应用',applied:'已应用到原项目',discarded:'已丢弃',interrupted:'上次运行中断',partial:'写回中断，请核对',cancelled:'已停止',blocked:'未通过验收',unchanged:'所选测试已通过，无修改'}
 const tools={update_plan:'调整计划',edit_file:'生成局部补丁',glob:'查找文件',read_file:'阅读源码',search:'搜索代码',upgrade_collections:'迁移标准库引用',read_log:'查阅测试日志',rename_method:'尝试修改副本',pytest:'运行测试'}
 let stream,active,selected=null,latestBatch,shownChild,continuous=false,restricted=false
 function resultText(r){
@@ -104,7 +108,8 @@ async function menu(){
    :'各项目使用已有迁移规则，独立复测，分别确认写回。'
  $('path').textContent=cfg.roots.join(' · ')
  $('submit').textContent=cfg.roots.length>1?'授权并开始全部 '+cfg.roots.length+' 个项目':(restricted?'授权受限测试并开始':'授权并开始')
- $('autoOption').hidden=!cfg.always_on
+ $('planOption').hidden=!continuous||!cfg.clarify
+ $('queueOption').hidden=$('autoOption').hidden=!cfg.always_on
  if(continuous && cfg.clarify)$('policy').textContent+=' 缺少关键信息时，任务可以暂停提问。'
  $('terms').textContent='仅限可信项目。开始即允许向 '+cfg.model+' 发送任务、相关代码片段和测试日志，合计最多 '+(continuous?30:10*cfg.roots.length)+' 次模型请求，可能产生费用。'+(restricted?'本机限制网络和文件访问，仍请只处理可信项目。':'本机测试没有系统隔离。')
  $('history').replaceChildren()
@@ -114,7 +119,7 @@ async function menu(){
  return cfg.jobs[0]?.id
 }
 function home(){
- $('autoResume').checked=false;stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
+ $('planFirst').checked=false;$('delay').value='';$('queueNote').hidden=true;$('autoResume').checked=false;stream?.close();active=null;shownChild=null;selected=null;$('form').hidden=false;$('job').hidden=true;$('new').hidden=true
  $('local').open=false;$('error').textContent='';$('goal').value='';$('goal').focus()
 }
 function needsReview(j){
@@ -295,6 +300,11 @@ function display(j){
   }
   return btn
  }
+ if(j.status==='scheduled'){
+   $('timeline').hidden=true
+   $('explain').textContent='最早 '+new Date(j.due*1000).toLocaleString()+' 开始 · 工作台空闲后执行'
+   action('cancel','取消排队')
+ }
  if(j.status==='review'){
    $('patch').open=true
    $('patch').after($('actions'))
@@ -383,12 +393,12 @@ async function openJob(id){
  const job=await api('/jobs/'+id)
  if(active!==id)return
  display(job)
- if(job.status==='running')watchJob(id,job)
+ if(['running','scheduled'].includes(job.status))watchJob(id,job)
  else await menu()
 }
 function watchJob(id,job){
    const s=stream=new EventSource('/jobs/'+id+'/events')
-   if(job.auto_resume)s.onerror=async()=>{
+   if(job.auto_resume||job.status==='scheduled')s.onerror=async()=>{
      if(s!==stream||active!==id)return
      s.close()
      $('explain').textContent='工作台连接中断，正在重新连接…'
@@ -399,7 +409,7 @@ function watchJob(id,job){
          const fresh=await api('/jobs/'+id)
          if(s!==stream||active!==id)return
          display(fresh)
-         if(fresh.status==='running')watchJob(id,fresh)
+         if(['running','scheduled'].includes(fresh.status))watchJob(id,fresh)
          else menu().catch(fail)
          return
        }catch(e){ /* A restart can take several seconds. */ }
@@ -409,12 +419,21 @@ function watchJob(id,job){
    s.onmessage=e=>{
      if(s!==stream||active!==id)return
      const j=JSON.parse(e.data);display(j)
-     if(j.status!=='running'){s.close();menu().catch(fail)}
+     if(!['running','scheduled'].includes(j.status)){s.close();menu().catch(fail)}
    }
 }
+$('delay').onchange=()=>{$('queueNote').hidden=$('delay').value===''}
 $('form').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=$('direct').disabled=true
- try{const j=await api('/jobs',{goal:$('goal').value,authorize:true,auto_resume:$('autoResume').checked,continuous,flexible:continuous,restricted:restricted && e.submitter!==$('direct')});await menu();await openJob(j.id)}
+ try{
+   const j=await api('/jobs',{
+     goal:$('goal').value,authorize:true,plan_first:$('planFirst').checked,
+     delay_minutes:$('delay').value===''?null:Number($('delay').value),
+     auto_resume:$('autoResume').checked,continuous,flexible:continuous,
+     restricted:restricted && e.submitter!==$('direct')
+   })
+   await menu();await openJob(j.id)
+ }
  catch(e){fail(e)}finally{$('submit').disabled=$('direct').disabled=false}
 }
 $('history').onchange=e=>{if(e.target.value)openJob(e.target.value).catch(fail)}

@@ -465,7 +465,7 @@ def main(*, worker=False):
         options = dict(engine=args.engine, adapter=args.adapter)
         from .maintenance.supervisor import exclusive
         if args.always_on:
-            config = uvicorn.Config(None, host="127.0.0.1", port=args.port)
+            config = uvicorn.Config(None, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=5)
             with exclusive(state), config.bind_socket() as sock:
                 service = Service(args.workspace, state, planner, args.model, always_on=True, **options)
                 config.app = maintenance_app(service)

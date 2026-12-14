@@ -16,6 +16,7 @@ from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
 from .engine import PauseRequested, execute
 from .patches import approval, manifest
 from .restricted import available
+from .schedule import Schedule
 from .workspace import (
     atomic,
     changes,
@@ -57,6 +58,7 @@ class Service:
         self.pause = threading.Event()
         self.current = None
         self.always_on = always_on and engine == "graph" and not self.batch
+        self.schedule = Schedule(self)
         self.recoverable = []
         for file in self.state.glob("*/job.json"):
             job = json.loads(file.read_text())
@@ -180,9 +182,12 @@ class Service:
     def history(self):
         files = sorted(self.state.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         jobs = [json.loads(p.read_text()) for p in files]
+        local = [j for j in jobs if j["root"] == str(self.root)]
         return [
-            dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
-        ][:20]
+            dict(id=j["id"], goal=j["goal"], status=j["status"])
+            for index, j in enumerate(local)
+            if index < 20 or j["status"] in ("scheduled", "awaiting_answer", "waiting_human", "running")
+        ]
 
     def stage(self, key, goal, patch=False, continuous=False, restricted=False, flexible=False):
         if flexible and (not continuous or patch or self.batch):
@@ -234,6 +239,7 @@ class Service:
         restricted=False,
         flexible=False,
         auto_resume=False,
+        plan_first=False,
     ):
         with self.lock:
             if self.current:
@@ -251,21 +257,30 @@ class Service:
             else:
                 if restricted and (not continuous or not available()):
                     raise ValueError("受限测试环境不可用，未启动任务")
+                if plan_first and not (flexible and self.engine == "graph"):
+                    raise ValueError("先规划仅适用于 Graph 自主任务")
                 if auto_resume and not (self.always_on and flexible):
                     raise ValueError("当前模式未开启自动恢复")
                 key = uuid.uuid4().hex
                 job = self.stage(key, goal, patch, continuous, restricted, flexible)
+                if plan_first:
+                    job["plan_first"] = True
                 if auto_resume:
                     job["auto_resume"] = True
-            job.pop("recovery_notice", None)
-            (self.state / key / "manual-stop").unlink(missing_ok=True)
-            job["status"] = "queued" if self.batch else "running"
-            self.save(job)
-            self.stop.clear()
-            self.pause.clear()
-            self.current = key
-            self.pool.submit(self.run, job, consent)
-            return key
+            return self.start_job(job, consent)
+
+    def start_job(self, job, consent=None):
+        # Caller holds the service lock. Claim on disk before submitting to the pool.
+        key = job["id"]
+        job.pop("recovery_notice", None)
+        (self.state / key / "manual-stop").unlink(missing_ok=True)
+        job["status"] = "queued" if self.batch else "running"
+        self.save(job)
+        self.stop.clear()
+        self.pause.clear()
+        self.current = key
+        self.pool.submit(self.run, job, consent)
+        return key
 
     def run(self, job, consent=None):
         try:
@@ -274,6 +289,7 @@ class Service:
         finally:
             with self.lock:
                 self.current = None
+                self.schedule.wake()
 
     def _attempt(self, job, consent):
         flexible = job.get("protocol") == 4
@@ -364,6 +380,8 @@ class Service:
                         raise ValueError("原始基线已变化，停止补修")
                 else:
                     snapshot(self.root, base)
+                    if job.get("scheduled_source") and manifest(base) != job["scheduled_source"]:
+                        raise ValueError("排队期间原项目已变化，请核对后重新提交")
                     if continuous:
                         modules = sorted(
                             p.relative_to(base).as_posix()
@@ -694,6 +712,11 @@ class Service:
         with self.lock:
             if op == "resume":
                 return self.launch(key=key)
+            if op == "cancel" and self.current != key:
+                waiting = self.get(key)
+                if waiting["status"] == "scheduled":
+                    return self.schedule.cancel(waiting)
+                raise ValueError("任务已结束或不可取消")
             if op == "pause" and self.current == key:
                 job = self.get(key)
                 if job.get("protocol") not in (3, 4) or job["status"] != "running" or job.get("agent_done"):

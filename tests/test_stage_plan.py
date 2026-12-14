@@ -8,6 +8,12 @@ from mini_harness.storage import SQLiteStore
 
 
 class Planner(Chat):
+    def bind_tools(self, tools):
+        if getattr(self, "required", False) and self.requests in (0, 2):
+            assert [t["name"] for t in tools] == ["update_plan"]
+            return self
+        return super().bind_tools(tools)
+
     def invoke(self, messages):
         self.requests += 1
         notes = [m.content for m in messages if isinstance(m.content, str) and "阶段笔记" in m.content]
@@ -28,11 +34,13 @@ class Planner(Chat):
         return AIMessage(content="", tool_calls=[dict(id=f"p{self.requests}", name="update_plan", args=args)])
 
 
-def test_replan_after_restart(tmp_path):
+@pytest.mark.parametrize("required", [True, False])
+def test_replan_after_restart(tmp_path, required):
     root = tmp_path / "repo"
     root.mkdir()
     (root / "page.js").write_text("let max=50;\n")
     chat = Planner()
+    chat.required = required
 
     def create():
         return Service(
@@ -40,7 +48,7 @@ def test_replan_after_restart(tmp_path):
         )
 
     s = create()
-    key = s.launch("调整上限", continuous=True, flexible=True)
+    key = s.launch("调整上限", continuous=True, flexible=True, plan_first=required)
     s.pool.shutdown()
     job = s.get(key)
     assert job["status"] == "awaiting_answer", job
@@ -66,3 +74,19 @@ def test_plan_is_bounded():
             update_plan("ok", steps)
     note = stage_note(dict(plans=[dict(finding=f"f{i}", remaining=[f"r{i}"], attempt=0) for i in range(5)]))
     assert "f1" not in note and "r3" not in note and "f2" in note and "r4" in note
+
+
+def test_skip_plan_stops_before_tool_execution(tmp_path):
+    class Skip(Chat):
+        def bind_tools(self, tools):
+            return self
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "page.js").write_text("let max=50;")
+    s = Service(root, tmp_path / "state", LangChainModel(Skip()), "mock", engine="graph", adapter="langchain")
+    key = s.launch("设置上限", continuous=True, flexible=True, plan_first=True)
+    s.pool.shutdown()
+    job = s.get(key)
+    assert job["status"] == "blocked" and "计划" in job["error"]
+    assert job["requests"] == 1 and not job.get("question")

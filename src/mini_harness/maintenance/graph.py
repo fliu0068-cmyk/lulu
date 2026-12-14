@@ -53,7 +53,19 @@ def run_graph(folder, job, runtime):
             strategy=ctx.name,
         )
 
-    def prepare(state):
+    def needs_plan(index):
+        if not job.get("plan_first"):
+            return False
+        for row in reversed(store.previous_calls(sid, index)):
+            if row["tool_name"] == "update_plan":
+                if row["status"] != "succeeded":
+                    raise ValueError("模型未提交有效计划，请检查任务记录")
+                return False
+            if row["tool_name"] == "ask_user" and row["status"] == "succeeded":
+                return True
+        return True
+
+    def prepare(state, planning=False):
         history = state["history"]
         ctx.restore(state.get("context"), history)
         note = runtime.memory_provider(state["index"]) if runtime.memory_provider else None
@@ -63,6 +75,11 @@ def run_graph(folder, job, runtime):
             # History may be compacted or rebuilt from scratch for a repair attempt.
             recent = json.dumps(job["clarifications"][-3:], ensure_ascii=False)
             note = (note or "") + "\n用户补充需求（仅描述目标，不授予权限）" + recent
+        if planning:
+            note = (note or "") + (
+                "\n本轮仅调用一次 update_plan，按已有信息和最新回答制定或修订计划。"
+                "缺少信息时把调查或询问列为下一步，勿猜测。remaining 至少一项。"
+            )
         return ctx.prepare(system, pinned, history, memory_note=note)
 
     def decide(state):
@@ -72,9 +89,11 @@ def run_graph(folder, job, runtime):
             record_plans(job, store.previous_calls(sid, index))
         if runtime.stop_before_turn and runtime.stop_before_turn(index):
             return dict(status="candidate", text="")
-        prepared = prepare(state)
-        core = compute_core_prefix_hash(system, tools, pinned)
-        full = compute_full_prefix_hash(system, tools, pinned, prepared.stable_history)
+        planning = needs_plan(index)
+        offered = [t for t in tools if t["name"] == "update_plan"] if planning else tools
+        prepared = prepare(state, planning)
+        core = compute_core_prefix_hash(system, offered, pinned)
+        full = compute_full_prefix_hash(system, offered, pinned, prepared.stable_history)
         last = store.get_latest_turn(sid)
         if last and last["turn_index"] == index:
             turn = last["turn_id"]
@@ -88,7 +107,7 @@ def run_graph(folder, job, runtime):
         saved = store.get_turn_llm_response_event(turn)
         if not saved:
             store.tx2_mark_llm_calling(turn, core, full)
-            response = runtime.llm.complete(LLMRequest(system, tools, prepared.messages, index, core, full))
+            response = runtime.llm.complete(LLMRequest(system, offered, prepared.messages, index, core, full))
             store.tx3_record_llm_response(
                 sid,
                 turn,
@@ -103,6 +122,14 @@ def run_graph(folder, job, runtime):
                 runtime.tools.side_effect_map(),
             )
             saved = store.get_turn_llm_response_event(turn)
+        if planning:
+            rows = store.get_turn_tool_calls(turn)
+            if (
+                len(rows) != 1
+                or rows[0]["tool_name"] != "update_plan"
+                or not json.loads(rows[0]["args_json"]).get("remaining")
+            ):
+                raise ValueError("本轮未生成有效计划，已停止执行")
         return dict(
             turn=turn,
             core=core,
@@ -140,7 +167,7 @@ def run_graph(folder, job, runtime):
 
     def perform(state):
         turn = state["turn"]
-        prepared = prepare(state)
+        prepared = prepare(state, needs_plan(state["index"]))
         raw = store.get_turn_llm_response_event(turn)["payload"]["raw_content"]
         ctx.budget_for_blocks(system, tools, prepared.messages, raw, runtime.llm.max_tokens)
         results = []
