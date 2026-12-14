@@ -5,7 +5,20 @@ function listen(event, callback) {
   return () => ipc.removeListener(event, fn);
 }
 contextBridge.exposeInMainWorld("lulu", {
-  history: () => ipc.invoke("history"),
+  history: (before) => ipc.invoke("history", before),
+  sessions: () => ipc.invoke("sessions"),
+  switchSession: (id) => ipc.invoke("switchSession", id),
+  deleteSession: (id) => ipc.invoke("deleteSession", id),
+  search: (query) => ipc.invoke("search", query),
+  overview: () => ipc.invoke("overview"),
+  forget: (id) => ipc.invoke("forget", id),
+  cancelReminder: (id) => ipc.invoke("cancelReminder", id),
+  pauseReminder: (id) => ipc.invoke("pauseReminder", id),
+  resumeReminder: (id) => ipc.invoke("resumeReminder", id),
+  stop: () => ipc.invoke("stop"),
+  onDelta: (cb) => listen("delta", cb),
+  onRecovered: (cb) => listen("recovered", cb),
+  onExpand: (cb) => listen("expand", cb),
   folder: () => ipc.invoke("folder"),
   pickFolder: () => ipc.invoke("pickFolder"),
   send: (text) => ipc.invoke("send", text),

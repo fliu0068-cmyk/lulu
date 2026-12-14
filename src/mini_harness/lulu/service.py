@@ -11,27 +11,17 @@ import threading
 import uuid
 
 from dotenv import load_dotenv
-from .brain import reply
+from .brain import reply, Cancelled
+from . import conversations as chat
+from .conversations import history
 from .catalog import Catalog
 
 
 def database(path):
     db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA journal_mode=WAL")
-    db.execute("CREATE TABLE IF NOT EXISTS chat(role TEXT, content TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, tool TEXT, state TEXT)"
-    )
-    db.commit()
+    chat.migrate(db)
     return db
-
-
-def history(db, limit=100):
-    rows = db.execute(
-        "SELECT role,content FROM chat ORDER BY rowid DESC LIMIT ?", (limit,)
-    )
-    return [dict(role=r, content=c) for r, c in reversed(rows.fetchall())]
 
 
 def folder(db):
@@ -41,7 +31,7 @@ def folder(db):
 
 def remember(db, role, text):
     with db:
-        db.execute("INSERT INTO chat VALUES (?,?)", (role, text))
+        chat.append(db, role, text)
 
 
 def attach_tools(catalog, registry, db, confirm):
@@ -60,7 +50,10 @@ def attach_tools(catalog, registry, db, confirm):
                 return "未授权执行，请不要重复请求。"
             rid = uuid.uuid4().hex
             with db:
-                db.execute("INSERT INTO receipts VALUES (?,?,'unknown')", (rid, name))
+                db.execute(
+                    "INSERT INTO receipts VALUES (?,?,'unknown',?)",
+                    (rid, name, chat.active(db)),
+                )
             try:
                 ok, result = registry.execute(name, args)
             except TimeoutError:
@@ -80,14 +73,16 @@ def attach_tools(catalog, registry, db, confirm):
 
 
 @contextmanager
-def tools(db, confirm):
+def tools(db, confirm, status=None):
     root = folder(db)
     catalog = Catalog(Path(root) if root else None, db)
+    chat.attach_history(catalog, db)
     config = os.getenv("LULU_MCP_CONFIG")
     if not config:
         yield catalog
         return
-    with ExitStack() as stack:
+    stack = ExitStack()
+    try:
         try:
             from mini_harness.tools.base import ToolRegistry
             from mini_harness.tools.mcp_stdio import connect
@@ -97,14 +92,43 @@ def tools(db, confirm):
             attach_tools(catalog, registry, db, confirm)
         except Exception:
             # An optional connector outage must not disable local chat.
-            emit(event="status", value="外部工具暂不可用，仍可使用本地功能")
+            if status:
+                status("外部工具暂不可用，仍可使用本地功能")
         yield catalog
+    finally:
+        # Do not let an optional MCP task group wrap model cancellation.
+        try:
+            stack.close()
+        except Exception:
+            if status:
+                status("外部工具已断开")
 
 
-def handle(db, request, status, confirm):
+def handle(db, request, status, confirm, *, delta=None, cancel=None):
     method, value = request["method"], request.get("value")
     if method == "history":
-        return history(db)
+        return history(db, before=value)
+    if method == "sessions":
+        return chat.sessions(db)
+    if method == "switchSession":
+        return chat.select(db, value)
+    if method == "deleteSession":
+        return chat.remove(db, value)
+    if method == "search":
+        return chat.search(db, value)
+    if method == "overview":
+        catalog = Catalog(None, db)
+        return dict(memories=catalog.memories(), reminders=catalog.reminders())
+    if method == "forget":
+        if type(value) is not int:
+            raise ValueError("id")
+        with db:
+            db.execute("DELETE FROM lulu_memory WHERE id=?", (value,))
+        return True
+    if method in ("cancelReminder", "pauseReminder", "resumeReminder"):
+        if type(value) is not int:
+            raise ValueError("id")
+        return Catalog(None, db).reminder_action(value, method.removesuffix("Reminder"))
     if method == "folder":
         return folder(db)
     if method == "setFolder":
@@ -126,11 +150,41 @@ def handle(db, request, status, confirm):
     ):
         raise ValueError("input")
     with db:
-        db.execute("INSERT INTO chat VALUES ('user',?)", (value.strip(),))
-        conversation = history(db, 40)
-    with tools(db, confirm) as catalog:
-        answer = reply(conversation, catalog, status, catalog.memory())
-    remember(db, "assistant", answer)
+        chat.append(db, "user", value.strip(), "pending")
+        question = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conversation = history(db, 39, model=True) + [
+            dict(role="user", content=value.strip())
+        ]
+        # A crash or cancel must not turn this into an instruction on the next turn.
+
+    try:
+        with tools(db, confirm, status) as catalog:
+            answer = reply(
+                conversation,
+                catalog,
+                status,
+                catalog.memory(),
+                delta=delta,
+                cancel=cancel,
+            )
+    except Cancelled:
+        stopped = "已停止。已经执行的操作不会撤销。"
+        with db:
+            db.execute("UPDATE chat SET kind='aborted' WHERE rowid=?", (question,))
+            chat.append(db, "assistant", stopped, "notice")
+        return {"content": stopped, "stopped": True}
+    except Exception:
+        with db:
+            db.execute("UPDATE chat SET kind='aborted' WHERE rowid=?", (question,))
+            chat.append(db, "assistant", "上次回复未完成，操作结果请先核实。", "notice")
+        raise
+    with db:
+        db.execute("UPDATE chat SET kind='message' WHERE rowid=?", (question,))
+        db.execute(
+            "UPDATE conversations SET title=? WHERE id=? AND title=''",
+            (chat.title(value), chat.active(db)),
+        )
+        chat.append(db, "assistant", answer)
     return {"content": answer}
 
 
@@ -149,9 +203,8 @@ def alarms(path, stop):
         try:
             with db:
                 messages = ["⏰ " + text for text in catalog.due(commit=False)]
-                db.executemany(
-                    "INSERT INTO chat VALUES ('assistant',?)", ((m,) for m in messages)
-                )
+                for msg in messages:
+                    chat.append(db, "assistant", msg, "notice")
             for message in messages:
                 emit(event="reminder", value=message)
         except sqlite3.OperationalError:
@@ -166,44 +219,89 @@ def main():
     path = root / "lulu.db"
     db = database(path)
     Catalog(None, db)
+    recover(db)
+    serve(db, path)
+
+
+def recover(db):
     with db:
-        for rid, name in db.execute(
-            "SELECT id,tool FROM receipts WHERE state='unknown'"
+        for (sid,) in db.execute(
+            "UPDATE chat SET kind='aborted' WHERE kind='pending' RETURNING session"
         ).fetchall():
-            db.execute(
-                "INSERT INTO chat VALUES ('assistant',?)",
-                (f"上次调用 {name} 的结果未确认，请先核实。我没有重试。",),
+            chat.append(
+                db, "assistant", "上次回复意外中断，没有自动重试。", "notice", sid=sid
             )
+        for rid, name, sid in db.execute(
+            "SELECT id,tool,session FROM receipts WHERE state='unknown'"
+        ).fetchall():
+            if db.execute("SELECT 1 FROM conversations WHERE id=?", (sid,)).fetchone():
+                chat.append(
+                    db,
+                    "assistant",
+                    f"上次调用 {name} 的结果未确认，请先核实。我没有重试。",
+                    "notice",
+                    sid=sid,
+                )
             db.execute("UPDATE receipts SET state='notified' WHERE id=?", (rid,))
+
+
+def serve(db, path):
     stop = threading.Event()
+    turns = {}
+    turns_lock = threading.Lock()
     requests, decisions = queue.Queue(), queue.Queue()
 
     def read():
         for line in sys.stdin:
             msg = json.loads(line)
+            if msg["method"] == "stop":
+                with turns_lock:
+                    turn = turns.get(msg.get("value"))
+                    if turn:
+                        turn.set()
+                emit(id=msg["id"], value=bool(turn))
+                continue
+            if msg["method"] == "send":
+                with turns_lock:
+                    turns[msg["id"]] = threading.Event()
             (decisions if msg.get("method") == "decision" else requests).put(msg)
         stop.set()
+        with turns_lock:
+            for turn in turns.values():
+                turn.set()
         requests.put(None)
         decisions.put({})
 
     def approve(name, detail):
+        if cancel.is_set():
+            return False
         nonce = uuid.uuid4().hex
         emit(event="confirm", value=dict(name=name, detail=detail, nonce=nonce))
-        while not stop.is_set():
+        import time
+
+        deadline = time.monotonic() + 90
+        while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
             try:
-                answer = decisions.get(timeout=90)
+                answer = decisions.get(timeout=0.2)
             except queue.Empty:
-                return False
+                continue
             if answer.get("nonce") == nonce:
-                return answer.get("value") is True
+                return answer.get("value") is True and not cancel.is_set()
         return False
 
     threading.Thread(target=read, daemon=True).start()
     threading.Thread(target=alarms, args=(path, stop), daemon=True).start()
     while (msg := requests.get()) is not None:
         try:
+            with turns_lock:
+                cancel = turns.get(msg["id"], threading.Event())
             value = handle(
-                db, msg, lambda text: emit(event="status", value=text), approve
+                db,
+                msg,
+                lambda text: emit(event="status", value=text),
+                approve,
+                delta=lambda text: emit(event="delta", value=text),
+                cancel=cancel,
             )
             emit(id=msg["id"], value=value)
         except Exception as exc:
@@ -212,6 +310,9 @@ def main():
             if type(exc) is RuntimeError and not os.getenv("LULU_MCP_CONFIG"):
                 error = str(exc)[:200]
             emit(id=msg["id"], error=error)
+        finally:
+            with turns_lock:
+                turns.pop(msg["id"], None)
     db.close()
 
 

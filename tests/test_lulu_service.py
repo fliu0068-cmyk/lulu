@@ -16,7 +16,7 @@ def test_chat_reopens_and_folder_can_be_removed(tmp_path, monkeypatch):
 
     assert send("setFolder", str(tmp_path)) == str(tmp_path.resolve())
     monkeypatch.setattr(
-        service, "reply", lambda history, *_: "收到" + history[-1]["content"]
+        service, "reply", lambda history, *_, **kw: "收到" + history[-1]["content"]
     )
     assert send("send", "问题")["content"] == "收到问题"
     db.close()
@@ -70,5 +70,8 @@ server.run()
             result = c.call("tool_call", dict(name="mcp__hello", args={"word": "Lulu"}))
             assert ("Hello Lulu" in result) == allow
             assert ("未授权" in result) != allow
+    with pytest.raises(service.Cancelled):
+        with service.tools(db, None):
+            raise service.Cancelled("stopped")
     assert db.execute("SELECT state FROM receipts").fetchall() == [("done",)]
     db.close()

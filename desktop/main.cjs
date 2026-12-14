@@ -5,6 +5,8 @@ const {
   ipcMain,
   screen,
   Notification,
+  globalShortcut,
+  Menu,
 } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -23,11 +25,38 @@ let win,
   sequence = 0,
   quitting = false;
 const pending = new Map();
+let activeTurn,
+  approval,
+  retries = 0;
+const layoutFile = path.join(home, "position.json");
+function reveal() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send("expand");
+}
+function savePosition() {
+  if (!win || win.isDestroyed() || smoke) return;
+  const b = win.getBounds();
+  try {
+    fs.writeFileSync(
+      layoutFile,
+      JSON.stringify({ right: b.x + b.width, bottom: b.y + b.height }),
+    );
+  } catch {
+    /* Window state is best-effort. */
+  }
+}
 function rpc(method, value) {
   return new Promise((resolve, reject) => {
     if (!child?.stdin.writable)
       return reject(new Error("噜噜已离线，请重新启动。"));
     const id = ++sequence;
+    if (method === "send") {
+      if (activeTurn) return reject(new Error("请先停止当前回复。"));
+      activeTurn = id;
+    }
     pending.set(id, { resolve, reject });
     child.stdin.write(JSON.stringify({ id, method, value }) + "\n");
   });
@@ -42,7 +71,11 @@ async function incoming(line) {
   if (quitting || !win || win.isDestroyed()) return;
   if (m.event === "confirm") {
     const { name, detail, nonce } = m.value;
+    const controller = new AbortController();
+    approval = controller;
+    const timer = setTimeout(() => controller.abort(), 89000);
     const res = await dialog.showMessageBox(win, {
+      signal: controller.signal,
       type: "question",
       message: "允许调用外部工具 " + name + "？",
       detail,
@@ -50,7 +83,9 @@ async function incoming(line) {
       defaultId: 0,
       cancelId: 0,
     });
-    if (child.stdin.writable)
+    clearTimeout(timer);
+    if (approval === controller) approval = null;
+    if (!controller.signal.aborted && child.stdin.writable)
       child.stdin.write(
         JSON.stringify({
           method: "decision",
@@ -58,16 +93,20 @@ async function incoming(line) {
           value: res.response === 1,
         }) + "\n",
       );
-  } else if (m.event === "status" || m.event === "reminder") {
+  } else if (["status", "delta", "reminder"].includes(m.event)) {
     win.webContents.send(m.event, m.value);
     if (m.event === "reminder" && !smoke) {
-      if (Notification.isSupported())
-        new Notification({ title: "噜噜提醒你", body: m.value }).show();
+      if (Notification.isSupported()) {
+        const note = new Notification({ title: "噜噜提醒你", body: m.value });
+        note.on("click", reveal);
+        note.show();
+      }
       if (win.getBounds().width < 100) win.flashFrame(true);
     }
   } else {
     const p = pending.get(m.id);
     pending.delete(m.id);
+    if (activeTurn === m.id) activeTurn = null;
     if (m.error) p?.reject(new Error(m.error));
     else p?.resolve(m.value);
   }
@@ -97,6 +136,15 @@ function boot() {
     for (const p of pending.values())
       p.reject(new Error("噜噜连接中断，请重新启动。"));
     pending.clear();
+    activeTurn = null;
+    approval?.abort();
+    if (!quitting && !smoke && retries++ < 2) {
+      boot();
+      rpc("history")
+        .then(() => win.webContents.send("recovered"))
+        .catch(() => {});
+      return;
+    }
     if (!quitting) {
       if (!smoke)
         dialog.showErrorBox(
@@ -141,8 +189,69 @@ async function start() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
+  if (!smoke) {
+    try {
+      const { right, bottom } = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
+      if (Number.isFinite(right) && Number.isFinite(bottom))
+        position(right - 402, bottom - 620, 402, 620);
+    } catch {
+      /* First launch */
+    }
+    win.on("close", savePosition);
+    const hotkey = "Alt+Space";
+    const registered = globalShortcut.register(hotkey, reveal);
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        {
+          label: "噜噜",
+          submenu: [
+            {
+              label: registered ? "唤起噜噜  ⌥Space" : "唤起噜噜",
+              click: reveal,
+            },
+            { role: "hide", label: "隐藏噜噜" },
+            { role: "quit", label: "退出噜噜" },
+          ],
+        },
+        {
+          label: "编辑",
+          submenu: ["undo", "redo", "cut", "copy", "paste", "selectAll"].map(
+            (role) => ({ role }),
+          ),
+        },
+      ]),
+    );
+    app.on("activate", reveal);
+  }
   boot();
-  ipcMain.handle("history", () => rpc("history"));
+  for (const method of [
+    "history",
+    "sessions",
+    "switchSession",
+    "search",
+    "overview",
+    "forget",
+    "cancelReminder",
+    "pauseReminder",
+    "resumeReminder",
+  ]) {
+    ipcMain.handle(method, (_, value) => rpc(method, value));
+  }
+  ipcMain.handle("stop", () => {
+    if (!activeTurn) return false;
+    approval?.abort();
+    return rpc("stop", activeTurn);
+  });
+  ipcMain.handle("deleteSession", async (_, id) => {
+    const result = await dialog.showMessageBox(win, {
+      message: "删除这段对话？",
+      detail: "删除后无法恢复。单独保存的记忆和提醒会保留。",
+      buttons: ["保留", "删除"],
+      cancelId: 0,
+      defaultId: 0,
+    });
+    return result.response === 1 ? rpc("deleteSession", id) : null;
+  });
   ipcMain.handle("folder", () => rpc("folder"));
   ipcMain.handle("send", (_, text) => rpc("send", text));
   ipcMain.handle("pickFolder", async () => {
@@ -221,9 +330,11 @@ async function start() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => win?.show());
+  app.on("second-instance", reveal);
   app.on("before-quit", () => {
     quitting = true;
+    globalShortcut.unregisterAll();
+    approval?.abort();
     child?.kill();
   });
   app.on("window-all-closed", () => app.quit());
