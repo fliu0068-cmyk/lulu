@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("lulu", {
   stop: () => ipc.invoke("stop"),
   onDelta: (cb) => listen("delta", cb),
   onRecovered: (cb) => listen("recovered", cb),
+  onFold: (cb) => listen("fold", cb),
+  onWaiting: (cb) => listen("waiting", cb),
   onExpand: (cb) => listen("expand", cb),
   pickDocument: () => ipc.invoke("pickDocument"),
   dropDocument: (file) =>

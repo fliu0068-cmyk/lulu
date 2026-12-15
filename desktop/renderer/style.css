@@ -425,3 +425,8 @@ button.github:hover { color: #15442a; text-decoration-color: currentColor; }
 .source { margin-top: 7px; font-size: 12px; line-height: 1.55; color: var(--muted); }
 .source summary { cursor: pointer; color: var(--green); user-select: none; }
 .source blockquote { margin: 6px 0 10px; padding: 6px 10px; border-left: 2px solid #88aa72; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#pet { width: 92px; }
+.collapsed #pet { width: 96px; }
+#pet.animated { background-image: url("poses.png"); background-size: 400% 400%; background-repeat: no-repeat; }
+#pet.animated img { visibility: hidden; }

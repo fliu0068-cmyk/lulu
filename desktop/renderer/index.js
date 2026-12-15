@@ -25,6 +25,7 @@ let loadVersion = 0;
 let follow = true;
 let recovered = false;
 
+const petMotion = bindPet(pet, api);
 const docs = bindDocuments({
   api,
   canAttach: () => !loading && !busy,
@@ -244,6 +245,7 @@ byId("composer").onsubmit = async event => {
   const text = draft.value.trim();
   if (busy || loading || !shelf.hidden || !text) return;
   busy = true;
+  petMotion.start();
   draft.value = "";
   controls();
   draft.focus();
@@ -253,9 +255,11 @@ byId("composer").onsubmit = async event => {
   toEnd();
   try {
     const result = await api.send(text);
+    petMotion.finish(!result.stopped);
     if (!result.content?.trim()) throw new Error("没有收到回复，请重试。");
     message(result.stopped ? "notice" : "assistant", result.content, statusLine, null, result.sources);
   } catch (error) {
+    if (busy) petMotion.finish(false);
     showError(error);
     if (!draft.value) draft.value = text;
   } finally {
@@ -542,7 +546,11 @@ pet.onpointermove = event => {
   api.dragBy(dx, dy);
 };
 pet.onclick = event => {
-  if (!event.detail || !drag?.moved) fold(!collapsed);
+  // Dropping the pet after a drag still emits click; only a real click greets.
+  if (!event.detail || !drag?.moved) {
+    fold(!collapsed);
+    petMotion.greet();
+  }
   drag = null;
 };
 pet.oncontextmenu = event => {
@@ -565,6 +573,7 @@ function recoverIfNeeded() {
 }
 
 async function init() {
+  api.onFold?.(() => fold(true));
   api.onRecovered?.(() => {
     recovered = true;
     recoverIfNeeded();

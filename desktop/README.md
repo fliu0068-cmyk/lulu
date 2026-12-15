@@ -21,7 +21,9 @@ npm start
 
 ## 使用
 
-点击小动物收起或展开，拖动可移动，右键可退出。快捷键可用时，按 **⌥ Space** 唤起对话。Enter 发送，Shift + Enter 换行。生成时可以停止，已经执行的操作不会撤销。
+启动后只显示小动物，对话默认收起。点击小动物会开心地跳一下并开合对话，拖动只移动位置，右键可退出。快捷键可用时，按 **⌥ Space** 唤起对话。Enter 发送，Shift + Enter 换行。生成时可以停止，已经执行的操作不会撤销。
+
+小动物会跟着真实状态切换：待机、忙碌（思考或调用工具）、等你确认（提醒到达或有系统确认框时）、完成、出错，10 分钟没有输入会打盹。动作帧来自 `renderer/poses.png` 的 4×4 透明图集，按 AgentHerd 的状态优先级播放；系统开启「减弱动态效果」时显示静态形象。详见 [动态桌宠](../docs/lulu-animation.md)。
 
 | 想做什么 | 试着这样说 |
 | --- | --- |
@@ -48,7 +50,7 @@ GitHub 查询只访问公开数据。单次查询会展示条件供确认。订�
 
 ## 验证
 
-从 desktop 目录执行 `npm run smoke` 检查窗口和服务。执行 `./node_modules/.bin/electron tests/renderer.cjs` 检查界面交互，使用模拟后端。执行 `npm run smoke -- --live-document --live` 会用临时学习计划验证原文和提醒，实际调用 DeepSeek 并产生费用。
+从 desktop 目录执行 `npm run smoke` 检查窗口和服务。执行 `npm test` 离线检查等待框、界面交互和动态桌宠，使用模拟后端。执行 `npm run smoke -- --live-document --live` 会用临时学习计划验证原文和提醒，实际调用 DeepSeek 并产生费用。
 
 [设计与实测记录](../docs/lulu-architecture.md)
 

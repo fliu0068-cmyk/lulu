@@ -5,7 +5,8 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "smoke": "electron . --smoke"
+    "smoke": "electron . --smoke",
+    "test": "node tests/waiting.cjs && electron tests/renderer.cjs && electron tests/pet.cjs && electron --force-prefers-reduced-motion tests/pet-static.cjs"
   },
   "devDependencies": {
     "electron": "45.7.0"

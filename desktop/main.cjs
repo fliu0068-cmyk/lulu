@@ -13,6 +13,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
+const { createWaiting } = require("./waiting.cjs");
 const root = path.resolve(__dirname, "..");
 const smoke = process.argv.includes("--smoke");
 app.setName("噜噜");
@@ -30,6 +31,9 @@ let activeTurn,
   approval,
   retries = 0;
 const layoutFile = path.join(home, "position.json");
+const waitingForUser = createWaiting(flag => {
+  if (win && !win.isDestroyed()) win.webContents.send("waiting", flag);
+});
 function reveal() {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
@@ -71,21 +75,25 @@ async function delegateCodex({ nonce, task }) {
   let state = "declined",
     value = "用户未同意委派，请勿重复请求。";
   const ask = async (message, detail) => {
-    const result = await dialog.showMessageBox(win, {
-      message,
-      detail,
-      buttons: ["拒绝", "允许这一次"],
-      defaultId: 0,
-      cancelId: 0,
-      signal: ctrl.signal,
-    });
+    const result = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        message,
+        detail,
+        buttons: ["拒绝", "允许这一次"],
+        defaultId: 0,
+        cancelId: 0,
+        signal: ctrl.signal,
+      }),
+    );
     return !ctrl.signal.aborted && result.response === 1;
   };
   try {
-    const choice = await dialog.showOpenDialog(win, {
-      title: "选择交给 Codex 的项目",
-      properties: ["openDirectory"],
-    });
+    const choice = await waitingForUser.whileWaiting(() =>
+      dialog.showOpenDialog(win, {
+        title: "选择交给 Codex 的项目",
+        properties: ["openDirectory"],
+      }),
+    );
     const cwd = choice.filePaths[0];
     if (
       !cwd ||
@@ -135,15 +143,17 @@ async function incoming(line) {
     const controller = new AbortController();
     approval = controller;
     const timer = setTimeout(() => controller.abort(), 89000);
-    const res = await dialog.showMessageBox(win, {
-      signal: controller.signal,
-      type: "question",
-      message: "允许调用外部工具 " + name + "？",
-      detail,
-      buttons: ["拒绝", "允许这一次"],
-      defaultId: 0,
-      cancelId: 0,
-    });
+    const res = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        signal: controller.signal,
+        type: "question",
+        message: "允许调用外部工具 " + name + "？",
+        detail,
+        buttons: ["拒绝", "允许这一次"],
+        defaultId: 0,
+        cancelId: 0,
+      }),
+    );
     clearTimeout(timer);
     if (approval === controller) approval = null;
     if (!controller.signal.aborted && child.stdin.writable)
@@ -310,34 +320,40 @@ async function start() {
     return rpc("stop", activeTurn);
   });
   ipcMain.handle("deleteSession", async (_, id) => {
-    const result = await dialog.showMessageBox(win, {
-      message: "删除这段对话？",
-      detail: "删除后无法恢复。单独保存的记忆和提醒会保留。",
-      buttons: ["保留", "删除"],
-      cancelId: 0,
-      defaultId: 0,
-    });
+    const result = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        message: "删除这段对话？",
+        detail: "删除后无法恢复。单独保存的记忆和提醒会保留。",
+        buttons: ["保留", "删除"],
+        cancelId: 0,
+        defaultId: 0,
+      }),
+    );
     return result.response === 1 ? rpc("deleteSession", id) : null;
   });
   async function grantDocument(file) {
     if (!file || typeof file !== "string" || !path.isAbsolute(file))
       return null;
-    const answer = await dialog.showMessageBox(win, {
-      message: "把这份文件交给噜噜？",
-      detail:
-        path.basename(file) +
-        "\n\n文件会在本机解析。提问时，文件名和相关片段会发送给 DeepSeek。附件仅在当前对话可用，退出即移除；聊天内容会保留。",
-      buttons: ["添加附件", "取消"],
-      defaultId: 0,
-      cancelId: 1,
-    });
+    const answer = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        message: "把这份文件交给噜噜？",
+        detail:
+          path.basename(file) +
+          "\n\n文件会在本机解析。提问时，文件名和相关片段会发送给 DeepSeek。附件仅在当前对话可用，退出即移除；聊天内容会保留。",
+        buttons: ["添加附件", "取消"],
+        defaultId: 0,
+        cancelId: 1,
+      }),
+    );
     return answer.response === 0 ? rpc("setDocument", file) : null;
   }
   ipcMain.handle("pickDocument", async () => {
-    const res = await dialog.showOpenDialog(win, {
-      properties: ["openFile"],
-      filters: [{ name: "PDF 和文本笔记", extensions: ["pdf", "md", "txt"] }],
-    });
+    const res = await waitingForUser.whileWaiting(() =>
+      dialog.showOpenDialog(win, {
+        properties: ["openFile"],
+        filters: [{ name: "PDF 和文本笔记", extensions: ["pdf", "md", "txt"] }],
+      }),
+    );
     return grantDocument(res.filePaths[0]);
   });
   ipcMain.handle("dropDocument", (_, file) => grantDocument(file));
@@ -360,20 +376,24 @@ async function start() {
   ipcMain.handle("send", (_, text) => rpc("send", text));
   ipcMain.handle("pickFolder", async () => {
     const current = await rpc("folder");
-    const res = await dialog.showMessageBox(win, {
-      message: "允许噜噜读取笔记？",
-      detail:
-        "所选目录下的 Markdown 和文本笔记可供搜索，相关片段会发给 DeepSeek。移除授权不会清除以往聊天。",
-      buttons: current
-        ? ["选择目录", "移除授权", "取消"]
-        : ["选择目录", "取消"],
-      cancelId: current ? 2 : 1,
-    });
+    const res = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        message: "允许噜噜读取笔记？",
+        detail:
+          "所选目录下的 Markdown 和文本笔记可供搜索，相关片段会发给 DeepSeek。移除授权不会清除以往聊天。",
+        buttons: current
+          ? ["选择目录", "移除授权", "取消"]
+          : ["选择目录", "取消"],
+        cancelId: current ? 2 : 1,
+      }),
+    );
     if (current && res.response === 1) return rpc("setFolder", null);
     if (res.response !== 0) return current;
-    const { filePaths } = await dialog.showOpenDialog(win, {
-      properties: ["openDirectory"],
-    });
+    const { filePaths } = await waitingForUser.whileWaiting(() =>
+      dialog.showOpenDialog(win, {
+        properties: ["openDirectory"],
+      }),
+    );
     return filePaths.length ? rpc("setFolder", filePaths[0]) : current;
   });
   ipcMain.on("collapse", (_, small) => {
@@ -390,7 +410,7 @@ async function start() {
   });
   ipcMain.on("quit", () => app.quit());
   await win.loadFile(path.join(__dirname, "renderer", "index.html"));
-  if (!smoke) return win.show();
+  if (!smoke) { win.webContents.send("fold"); return win.showInactive(); }
   await rpc("history");
   const run = (code) => win.webContents.executeJavaScript(code);
   await new Promise((r) => setTimeout(r, 450));
