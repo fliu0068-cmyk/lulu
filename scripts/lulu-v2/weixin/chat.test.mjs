@@ -30,3 +30,59 @@ test("does not retry failures or leak details, and stops at 30 requests", async 
 	assert.match(await ask("再来"), /30/);
 	assert.equal(n, 30);
 });
+
+test("a restarted listener routes only fresh private text to the chat and sends once", async (t) => {
+	const { openState, poll } = await import("./bridge.mjs");
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { join } = await import("node:path");
+	const { tmpdir } = await import("node:os");
+	const dir = mkdtempSync(join(tmpdir(), "lu-chat-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const since = Date.now();
+	const first = openState(dir);
+	first.bind({ owner: "me", bot: "bot" }, since - 20000);
+	first.close();
+	const db = openState(dir);
+	try {
+		const msg = {
+			from_user_id: "me",
+			message_type: 1,
+			message_id: "current",
+			create_time_ms: since,
+			item_list: [{ type: 1, text_item: { text: "你叫什么名字？" } }],
+		};
+		const api = {
+			getUpdates: async () => ({
+				msgs: [
+					{ ...msg, message_id: "previous", create_time_ms: since - 10000 },
+					msg,
+					msg,
+				],
+				get_updates_buf: "last",
+			}),
+			sendMessage: async ({ body }) => {
+				out.push(body.msg);
+				return { ret: 0 };
+			},
+		};
+		const out = [];
+		let calls = 0;
+		const answer = chat(async (messages) => {
+			calls++;
+			assert.equal(messages.at(-1).content, "你叫什么名字？");
+			return "噜噜";
+		});
+		await poll(
+			db,
+			api,
+			(text, at) => (at >= since - 2000 ? answer(text) : null),
+			() => {},
+		);
+		assert.equal(calls, 1);
+		assert.equal(out.length, 1);
+		assert.equal(out[0].to_user_id, "me");
+		assert.equal(out[0].item_list[0].text_item.text, "噜噜");
+	} finally {
+		db.close();
+	}
+});
