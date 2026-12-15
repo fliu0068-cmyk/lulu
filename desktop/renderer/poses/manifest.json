@@ -1,134 +1,268 @@
 {
- "note": "Transparent state clips for the desktop pet. Built from clean aigei preview GIFs with macOS Vision foreground masks; cells normalized to 192x192, bottom centered. Frame durations follow the source GIF. See docs/lulu-animation.md.",
- "cell": 192,
- "margin": 4,
- "matting": "VNGenerateForegroundInstanceMaskRequest (macOS Vision)",
- "states": {
-  "resting": {
-   "source_code": "shui_tun_lu_lu_11959",
-   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11959.html",
-   "frame_range": [
-    0,
-    null
-   ],
-   "frames": 22,
-   "duration_ms": 2200,
-   "webp_frames": 22,
-   "webp_bytes": 176294,
-   "source_bbox": [
-    18,
-    0,
-    249,
-    282
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.6525
+ "note": "v3 multi-variant/activity library. Stills and clips built from text-free aigei preview GIFs; mattes by Vision and/or rembg; 192x192 transparent WebP. Reclassified: 11829/24430 are resting (awake) not sleeping. Excluded: 11844/11849/11959 (artifacts/skirt), 23495 (trash-bin occlusion), duplicates.",
+ "generated": "2026-12-15 13:42:30",
+ "counts": {
+  "resting": 6,
+  "working": 4,
+  "waiting": 2,
+  "celebrate": 3,
+  "error": 2,
+  "sleeping": 1,
+  "activities": 5
+ },
+ "items": [
+  {
+   "state": "resting",
+   "file": "resting-11938.webp",
+   "src": "poses/resting-11938.webp",
+   "source_code": "shui_tun_lu_lu_11938",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11938.html",
+   "frames": 32,
+   "duration_ms": 3200,
+   "hold_ms": 3200,
+   "label": null
   },
-  "working": {
+  {
+   "state": "resting",
+   "file": "resting-12081.webp",
+   "src": "poses/resting-12081.webp",
+   "source_code": "shui_tun_lu_lu_12081",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12081.html",
+   "frames": 12,
+   "duration_ms": 1200,
+   "hold_ms": 1200,
+   "label": null
+  },
+  {
+   "state": "resting",
+   "file": "resting-12033.webp",
+   "src": "poses/resting-12033.webp",
+   "source_code": "shui_tun_lu_lu_12033",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12033.html",
+   "frames": 26,
+   "duration_ms": 2600,
+   "hold_ms": 2600,
+   "label": null
+  },
+  {
+   "state": "resting",
+   "file": "resting-11940.webp",
+   "src": "poses/resting-11940.webp",
+   "source_code": "shui_tun_lu_lu_11940",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11940.html",
+   "frames": 27,
+   "duration_ms": 2700,
+   "hold_ms": 2700,
+   "label": null
+  },
+  {
+   "state": "resting",
+   "file": "resting-11829.webp",
+   "src": "poses/resting-11829.webp",
+   "source_code": "shui_tun_lu_lu_11829",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11829.html",
+   "frames": 20,
+   "duration_ms": 2000,
+   "hold_ms": 2000,
+   "label": null
+  },
+  {
+   "state": "resting",
+   "file": "resting-24430.webp",
+   "src": "poses/resting-24430.webp",
+   "source_code": "shui_tun_lu_lu_24430",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24430.html",
+   "frames": 14,
+   "duration_ms": 1400,
+   "hold_ms": 1400,
+   "label": null
+  },
+  {
+   "state": "working",
+   "file": "working-11922.webp",
+   "src": "poses/working-11922.webp",
    "source_code": "shui_tun_lu_lu_11922",
    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11922.html",
-   "frame_range": [
-    0,
-    null
-   ],
    "frames": 22,
    "duration_ms": 2200,
-   "webp_frames": 22,
-   "webp_bytes": 216476,
-   "source_bbox": [
-    12,
-    36,
-    245,
-    266
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.7897
+   "hold_ms": 2200,
+   "label": null
   },
-  "waiting": {
+  {
+   "state": "working",
+   "file": "working-24435.webp",
+   "src": "poses/working-24435.webp",
+   "source_code": "shui_tun_lu_lu_24435",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24435.html",
+   "frames": 23,
+   "duration_ms": 1910,
+   "hold_ms": 1910,
+   "label": null
+  },
+  {
+   "state": "working",
+   "file": "working-11806.webp",
+   "src": "poses/working-11806.webp",
+   "source_code": "shui_tun_lu_lu_11806",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11806.html",
+   "frames": 76,
+   "duration_ms": 7600,
+   "hold_ms": 7600,
+   "label": null
+  },
+  {
+   "state": "working",
+   "file": "working-12032.webp",
+   "src": "poses/working-12032.webp",
+   "source_code": "shui_tun_lu_lu_12032",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12032.html",
+   "frames": 7,
+   "duration_ms": 700,
+   "hold_ms": 700,
+   "label": null
+  },
+  {
+   "state": "waiting",
+   "file": "waiting-24432.webp",
+   "src": "poses/waiting-24432.webp",
    "source_code": "shui_tun_lu_lu_24432",
    "source": "https://www.aigei.com/item/shui_tun_lu_lu_24432.html",
-   "frame_range": [
-    0,
-    null
-   ],
    "frames": 42,
    "duration_ms": 2100,
-   "webp_frames": 42,
-   "webp_bytes": 326724,
-   "source_bbox": [
-    18,
-    23,
-    263,
-    282
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.7104
+   "hold_ms": 6000,
+   "label": null
   },
-  "celebrate": {
-   "source_code": "shui_tun_lu_lu_11844",
-   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11844.html",
-   "frame_range": [
-    0,
-    null
-   ],
+  {
+   "state": "waiting",
+   "file": "waiting-24463.webp",
+   "src": "poses/waiting-24463.webp",
+   "source_code": "shui_tun_lu_lu_24463",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24463.html",
+   "frames": 16,
+   "duration_ms": 1600,
+   "hold_ms": 6000,
+   "label": null
+  },
+  {
+   "state": "celebrate",
+   "file": "celebrate-24568.webp",
+   "src": "poses/celebrate-24568.webp",
+   "source_code": "shui_tun_lu_lu_24568",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24568.html",
+   "frames": 32,
+   "duration_ms": 3200,
+   "hold_ms": 3200,
+   "label": null
+  },
+  {
+   "state": "celebrate",
+   "file": "celebrate-11813.webp",
+   "src": "poses/celebrate-11813.webp",
+   "source_code": "shui_tun_lu_lu_11813",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11813.html",
+   "frames": 34,
+   "duration_ms": 3400,
+   "hold_ms": 3400,
+   "label": null
+  },
+  {
+   "state": "celebrate",
+   "file": "celebrate-24627.webp",
+   "src": "poses/celebrate-24627.webp",
+   "source_code": "shui_tun_lu_lu_24627",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24627.html",
    "frames": 26,
-   "duration_ms": 2600,
-   "webp_frames": 26,
-   "webp_bytes": 267502,
-   "source_bbox": [
-    0,
-    0,
-    282,
-    282
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.6525
+   "duration_ms": 1740,
+   "hold_ms": 1740,
+   "label": null
   },
-  "error": {
+  {
+   "state": "error",
+   "file": "error-12023.webp",
+   "src": "poses/error-12023.webp",
    "source_code": "shui_tun_lu_lu_12023",
    "source": "https://www.aigei.com/item/shui_tun_lu_lu_12023.html",
-   "frame_range": [
-    0,
-    null
-   ],
    "frames": 26,
    "duration_ms": 2600,
-   "webp_frames": 26,
-   "webp_bytes": 226072,
-   "source_bbox": [
-    1,
-    11,
-    240,
-    264
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.7273
+   "hold_ms": 2600,
+   "label": null
   },
-  "sleeping": {
+  {
+   "state": "error",
+   "file": "error-12051.webp",
+   "src": "poses/error-12051.webp",
+   "source_code": "shui_tun_lu_lu_12051",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12051.html",
+   "frames": 18,
+   "duration_ms": 1800,
+   "hold_ms": 1800,
+   "label": null
+  },
+  {
+   "state": "sleeping",
+   "file": "sleeping-24561.webp",
+   "src": "poses/sleeping-24561.webp",
    "source_code": "shui_tun_lu_lu_24561",
    "source": "https://www.aigei.com/item/shui_tun_lu_lu_24561.html",
-   "frame_range": [
-    0,
-    25
-   ],
    "frames": 25,
    "duration_ms": 2500,
-   "webp_frames": 25,
-   "webp_bytes": 198450,
-   "source_bbox": [
-    0,
-    5,
-    282,
-    275
-   ],
-   "cell": 192,
-   "margin": 4,
-   "scale": 0.6525
+   "hold_ms": 2500,
+   "label": null
+  },
+  {
+   "state": "activities",
+   "file": "activity-read-24414.webp",
+   "src": "poses/activity-read-24414.webp",
+   "source_code": "shui_tun_lu_lu_24414",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24414.html",
+   "frames": 23,
+   "duration_ms": 2300,
+   "hold_ms": 2300,
+   "label": "read"
+  },
+  {
+   "state": "activities",
+   "file": "activity-eat-11808.webp",
+   "src": "poses/activity-eat-11808.webp",
+   "source_code": "shui_tun_lu_lu_11808",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11808.html",
+   "frames": 60,
+   "duration_ms": 6000,
+   "hold_ms": 6000,
+   "label": "eat"
+  },
+  {
+   "state": "activities",
+   "file": "activity-peek-24587.webp",
+   "src": "poses/activity-peek-24587.webp",
+   "source_code": "shui_tun_lu_lu_24587",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24587.html",
+   "frames": 25,
+   "duration_ms": 1670,
+   "hold_ms": 1670,
+   "label": "peek"
+  },
+  {
+   "state": "activities",
+   "file": "activity-bath-24622.webp",
+   "src": "poses/activity-bath-24622.webp",
+   "source_code": "shui_tun_lu_lu_24622",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24622.html",
+   "frames": 27,
+   "duration_ms": 1790,
+   "hold_ms": 1790,
+   "label": "bath"
+  },
+  {
+   "state": "activities",
+   "file": "activity-wake-12003.webp",
+   "src": "poses/activity-wake-12003.webp",
+   "source_code": "shui_tun_lu_lu_12003",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12003.html",
+   "frames": 15,
+   "duration_ms": 1500,
+   "hold_ms": 1500,
+   "label": "wake"
   }
- }
+ ]
 }
