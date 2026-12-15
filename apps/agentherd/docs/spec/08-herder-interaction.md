@@ -198,7 +198,7 @@ Code checks (a rejected write is logged to `memory_log` with the reason):
   0.3 × FTS (trigram) score. When the Herder starts
   a new task, the top 10 are reranked by the fast model. If the vector model is missing, FTS alone.
   Measured on 105 items / 40 queries: FTS R@3 0.60, vectors 0.73, hybrid 0.75, hybrid + rerank 0.86.
-- The vector model (bge-small-zh-v1.5 q8, 24 MB, onnxruntime) is downloaded once into `<home>/models` from huggingface.co, falling back to hf-mirror.com; retried after 10 minutes on failure. There is no installer yet; ship it in the installer once there is one. Until it loads, hybrid search is keyword-only and a turn's memory has only the profile and the rules. A vector-only hybrid hit needs cosine ≥ 0.5.
+- The vector model (bge-small-zh-v1.5 q8, 24 MB, onnxruntime) is downloaded once into `<home>/models` from ModelScope, then huggingface.co or hf-mirror.com if needed. The host checks SHA-256 for all four files, replaces only missing or damaged files, and loads ONNX from disk. If all sources fail, it retries after 10 minutes on the next request. There is no installer yet; ship it in the installer once there is one. Until it loads, hybrid search is keyword-only and a turn's memory has only the profile and the rules. A vector-only hybrid hit needs cosine ≥ 0.5.
 - When a task starts, hybrid search over experience gives ≤10 candidates; the memory model (8 s timeout) keeps ≤3 that apply, which go into the task prompt's added context and the session_start result. Model failure keeps the search order; any memory failure never blocks the task.
 - `memory_search(query)` tool for anything the recall missed, including `herder_turns`.
 - When a memory drives an action, the Herder says so ("按你说过的：…"). The owner's "不对" marks it

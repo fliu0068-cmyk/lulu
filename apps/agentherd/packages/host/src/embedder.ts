@@ -1,15 +1,14 @@
 // Local vectors for the Herder's memory search (ADR 0038): a small Chinese/English model
 // (bge-small-zh-v1.5, 8-bit, ~24 MB) run with ONNX in this process. It is downloaded once into
-// <home>/models, from Hugging Face or its mirror. Until it is ready, or when it cannot load, search
+// <home>/models, from ModelScope or Hugging Face. Until it is ready, or when it cannot load, search
 // uses keywords alone.
 
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Embedder } from "@agentherd/core";
 
-export const EMBED_MODEL = "Xenova/bge-small-zh-v1.5";
-/** Where the model files come from; the mirror works where huggingface.co is blocked. */
-export const MODEL_HOSTS = ["https://huggingface.co/", "https://hf-mirror.com/"];
+import { EMBED_MODEL, ensureEmbeddingFiles } from "./embedding-files.ts";
+
+export { EMBED_MODEL };
 /** After a failed load, wait this long before trying again. */
 export const RETRY_LOAD_MS = 10 * 60_000;
 
@@ -63,22 +62,21 @@ export class LocalEmbedder implements Embedder {
       this.fail(`cannot load the vector library: ${(error as Error).message}`);
       return;
     }
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    lib.env.cacheDir = this.dir;
-    for (const host of MODEL_HOSTS) {
-      lib.env.remoteHost = host;
-      try {
-        const started = Date.now();
-        const pipe = await lib.pipeline("feature-extraction", EMBED_MODEL, { dtype: "q8" });
-        this.extract = pipe as unknown as Extract;
-        this.failedAt = 0;
-        this.log(`[memory] vector model ready in ${Date.now() - started} ms`);
-        return;
-      } catch (error) {
-        this.log(`[memory] vector model from ${host} failed: ${(error as Error).message}`);
-      }
+    try {
+      const started = Date.now();
+      const dir = join(this.dir, EMBED_MODEL);
+      await ensureEmbeddingFiles(dir, this.log);
+      const pipe = await lib.pipeline("feature-extraction", dir, {
+        dtype: "q8",
+        local_files_only: true,
+        cache_dir: this.dir,
+      });
+      this.extract = pipe as unknown as Extract;
+      this.failedAt = 0;
+      this.log(`[memory] vector model ready in ${Date.now() - started} ms`);
+    } catch (error) {
+      this.fail(`${(error as Error).message}. Memory search uses keywords only`);
     }
-    this.fail("no model host answered; memory search uses keywords only");
   }
 
   private fail(why: string): void {
