@@ -1,0 +1,36 @@
+{
+  "name": "@agentherd/host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./api": "./src/api.ts",
+    "./server": "./src/server.ts"
+  },
+  "bin": {
+    "agentherd-host": "./bin/host.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run --root ../.. packages/host"
+  },
+  "dependencies": {
+    "@agentherd/acp-client": "workspace:*",
+    "@agentherd/channel-feishu": "workspace:*",
+    "@agentherd/core": "workspace:*",
+    "@agentherd/herder": "workspace:*",
+    "@agentherd/pi-acp": "workspace:*",
+    "@agentherd/protocol": "workspace:*",
+    "@agentherd/rules": "workspace:*",
+    "@huggingface/transformers": "3.7.5",
+    "@wecom/cli": "1.3.4",
+    "qrcode": "^1.5.4",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@agentherd/channel-fake": "workspace:*",
+    "@agentherd/mock-agent": "workspace:*",
+    "@types/qrcode": "^1.5.6"
+  }
+}

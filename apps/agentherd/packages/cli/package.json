@@ -1,0 +1,25 @@
+{
+  "name": "@agentherd/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agentherd": "./bin/agentherd.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run --root ../.. packages/cli"
+  },
+  "dependencies": {
+    "@agentherd/channel-feishu": "workspace:*",
+    "@agentherd/core": "workspace:*",
+    "@agentherd/herder": "workspace:*",
+    "@agentherd/host": "workspace:*",
+    "@agentherd/protocol": "workspace:*",
+    "@earendil-works/pi-ai": "1.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
+  }
+}
