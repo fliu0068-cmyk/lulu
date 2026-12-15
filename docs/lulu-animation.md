@@ -1,6 +1,8 @@
 # 动态桌宠
 
-2026-12-15 · 当前是 v3：23 个透明动画片段（共 628 帧），启动时选择一个待机造型，空闲时随机做活动。
+> 历史/素材档案（旧版桌宠 v1–v3）。动作素材仍作为第二代桌宠的噜噜皮肤参考；第二代主计划见 [lulu-agentherd-migration.md](lulu-agentherd-migration.md)，档案权威顺序见 [lulu-archive.md](lulu-archive.md)。本页不再记录二代桌宠状态。
+
+2026-12-15 · 旧版最后一版是 v3：23 个透明动画片段（共 628 帧），启动时选择一个待机造型，空闲时随机做活动。
 
 ![v3 片段总览](lulu-animation-states.png)
 

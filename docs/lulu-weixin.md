@@ -1,8 +1,19 @@
 # 噜噜接入个人微信 · 最小方案
 
+> 当前阶段文档（Codex 编写；2026-12-15 20:35 DSH 补记）。总计划见 [lulu-agentherd-migration.md](lulu-agentherd-migration.md)，档案权威顺序见 [lulu-archive.md](lulu-archive.md)。
+
+## 当前状态（2026-12-15 20:35，DSH 复验）
+
+- 第 1 步已提交：`3d09d0f`，隔离监听器只接本人单聊文字，保留游标、去重、重连，发送结果不确定时不自动重发，退出不影响桌宠。
+- 本机绑定已保存：`~/Library/Application Support/MiniHarness-Lulu-Weixin/channel.sqlite`，1 条绑定，20:25:22 写入；令牌只在该库内，未写入文档。当前没有常驻监听进程。
+- 在线轮询已验证：运行 `node main.mjs echo` 约 40 秒，`getUpdates` 成功，游标从空推进到 96 字节，未出现掉线或 `-14` 过期；测试期间没有收到本人消息，所以“你好→我在”的真实发送路径仍未验证。
+- 离线测试 3 项通过：`cd scripts/lulu-v2/weixin && node --test *.test.mjs`。
+- 模型配置可用：`.env` 为 `https://api.deepseek.com/anthropic`、`MODEL_ID=deepseek-flash`；一次 `max_tokens=1` 的最小请求返回 HTTP 200。
+- 下一步：先做保存绑定后的真实往返（本人发“你好”，应只收到一次“我在”）和停止/重启复验，再进入第 2 步无工具文字对话。
+
 ## 已验证
 
-2026-12-15，Mac 通过腾讯微信插件 @tencent-weixin/openclaw-weixin 2.4.10 的扫码与收发模块连接 ClawBot。本人发「你好」，电脑收到后只回复一次「我在」，手机端本人确认收到。没有调用模型，未保存登录状态。微信侧备注、头像可由本人设置。本次验证不能证明商业分发免审核、能无限主动推送或支持原生审批卡片。
+2026-12-15，Mac 通过腾讯微信插件 @tencent-weixin/openclaw-weixin 2.4.10 的扫码与收发模块连接 ClawBot。本人发「你好」，电脑收到后只回复一次「我在」，手机端本人确认收到。没有调用模型，未保存登录状态。微信侧备注、头像可由本人设置。本次验证不能证明商业分发免审核、能无限主动推送或支持原生审批卡片。这是第 1 步监听器落地前的连通性验证；第 1 步保存的新绑定见上节。
 
 ## 可选路径
 
@@ -22,4 +33,4 @@
 
 ## 断点
 
-分支 feat/lulu-agentherd。微信验证前基线 de36dd5，完整 Git 历史、原验证脚本与插件包已另存到本次 Codex 工作区 work/lulu-before-weixin-de36dd5，校验通过。接续看本页末尾及 git status -sb。保留旧版入口和数据，不推送。
+分支 feat/lulu-agentherd，当前代码 `3d09d0f`。微信验证前基线 `de36dd5`，完整 Git 历史、原验证脚本与插件包已另存到本次 Codex 工作区 `work/lulu-before-weixin-de36dd5`，校验通过。目前没有常驻监听；本机绑定已保存且在线轮询通过。下一步先做“你好→我在”的真实往返和停止/重启复验，然后开始第 2 步。正式 `~/.lulu-v2` 与启动器未切换。保留旧版入口和数据，不推送。

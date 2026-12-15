@@ -1,5 +1,7 @@
 # 从代码维护工作台到噜噜
 
+> 历史档案（第二代迁移前）。描述旧版 Python/Electron 噜噜的实现与验证；第二代主计划见 [lulu-agentherd-migration.md](lulu-agentherd-migration.md)，档案权威顺序见 [lulu-archive.md](lulu-archive.md)。本页不再追加二代当前状态。
+
 2026-12-15 · 前一版 e503c83 · 本地快照 snapshot/pre-lulu-e503c83
 
 维护工作台默认围绕补丁和验证组织会话。用户问「你会做什么」时，模型仍在解释上一份补丁。这说明输入框看起来像聊天，并不能保证用户可以换话题。保留原入口用于代码维护，新增一个没有预设任务阶段的桌面入口。

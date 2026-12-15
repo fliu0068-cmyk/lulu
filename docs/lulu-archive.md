@@ -1,0 +1,39 @@
+# 噜噜档案总表
+
+2026-12-15 20:35（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
+
+本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
+
+## 权威顺序
+
+1. **主干主计划（Codex 主笔）**：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。P0–P6、T1–T9、产品决策、验收门槛和主干进度以它为准；DSH 在第六轮补记微信支线摘要。
+2. **微信阶段（Codex 主笔）**：[lulu-weixin.md](lulu-weixin.md)。微信四步顺序、绑定和测试断点以它为准；时间最新，微信相关新消息先合并到这里。
+3. **历史/素材档案**：[lulu-architecture.md](lulu-architecture.md)、[lulu-animation.md](lulu-animation.md)。只保留迁移前实现与素材事实，不记录第二代当前状态。
+4. **其他 AI（DSH）辅助档案**：保存在 DSH 工作区 `/Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/`，只作背景，不更新当前状态：
+   - [AgentHerd-对齐规划.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/AgentHerd-对齐规划.md>)（13:50）：全产品对齐 Phase 0–5 规划，路线 A 已被采纳。
+   - [接手评估.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/接手评估.md>)（10:50–11:00）：接手时快照。
+   - [动态效果-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-交接.md>)、[动态效果-v2-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-v2-交接.md>)、[动态效果-v3-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-v3-交接.md>)（11:35–13:47）：桌宠动画交接。
+   - [动图素材-第二批.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动图素材-第二批.md>)：素材清单。
+
+## 合并规则
+
+- 冲突时先以 Codex 主计划和微信子计划为准；辅助档案的说法要先用代码、提交或实测核对，再决定是否回写。
+- 新消息如果比现有记录晚，合并进对应主题中时间最晚的文档：微信写 `lulu-weixin.md`，整体阶段/验收写 `lulu-agentherd-migration.md`。不要只留在对话里。
+- 更新时保留日期、提交号和旧记录；已完成项改写状态，未完成项只留一处，避免多处承诺。
+- 历史文档加注“历史档案”，不再往里追加当前状态；辅助档案只作背景。
+- 不把密钥、令牌、私聊内容或临时日志当作档案内容提交；测试证据写到临时路径时注明可复验命令。
+- 文档标题下注明性质：主计划 / 当前阶段 / 历史档案 / 辅助档案。
+
+## 对接参考（不是计划）
+
+- 渠道接口与 owner 绑定：[apps/agentherd/docs/spec/05-channels.md](apps/agentherd/docs/spec/05-channels.md)
+- Host 本地 API（`herd.sock`、`petSay`、`petPress`、`stopTask`）：[apps/agentherd/docs/spec/02-architecture.md](apps/agentherd/docs/spec/02-architecture.md)
+- 微信插件能力：[scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md](scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md)
+- 桌宠动画行为与素材：[lulu-animation.md](lulu-animation.md)（历史/素材）
+- 旧版维护工作台计划 `docs/41-planning-and-scheduling.md` 属于另一条产品线，不是噜噜计划。
+
+## 最近时间线
+
+- 20:23 `6d15e2a`：保存微信验证证据与最小方案；主计划链接微信阶段文档。
+- 20:25 `3d09d0f`：隔离本人单聊监听器落地。
+- 20:35 DSH 复验：绑定在线轮询通过（游标推进 96 字节）、3 项离线测试通过、DeepSeek 最小探针 HTTP 200；真实“你好→我在”仍待本人发消息。已回写 `lulu-weixin.md` 与主计划第六轮。
