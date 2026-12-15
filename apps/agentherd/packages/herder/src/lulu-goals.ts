@@ -89,6 +89,11 @@ export function openGoals(path: string) {
  done INTEGER NOT NULL DEFAULT 0,minutes INTEGER NOT NULL,state TEXT NOT NULL DEFAULT '进行中',
  version INTEGER NOT NULL DEFAULT 1,CHECK(done BETWEEN 0 AND total));
  CREATE UNIQUE INDEX IF NOT EXISTS open_title ON goals(title) WHERE state IN ('进行中','暂停');
+ CREATE TABLE IF NOT EXISTS goal_advice(goal INTEGER,kind TEXT,version INTEGER,day TEXT,content TEXT,
+ PRIMARY KEY(goal,kind,version,day));
+ CREATE UNIQUE INDEX IF NOT EXISTS goal_phase_once ON goal_advice(goal) WHERE kind='拆解';
+ CREATE TRIGGER IF NOT EXISTS refresh_review AFTER INSERT ON goal_advice WHEN NEW.kind='拆解'
+ BEGIN DELETE FROM goal_advice WHERE goal=NEW.goal AND kind='复盘' AND version=NEW.version AND day=NEW.day; END;
  CREATE TABLE IF NOT EXISTS work(goal INTEGER,version INTEGER,day TEXT,minutes INTEGER,PRIMARY KEY(goal,version));`);
   } catch (e) {
     db.close();
@@ -163,6 +168,38 @@ export function openGoals(path: string) {
   }
   return {
     close: () => db.close(),
+    snapshot(id: number, today: string) {
+      const goal = get(id);
+      if (!goal || goal.state === "取消") throw Error("目标不存在或已取消");
+      const work = db
+        .prepare(
+          "SELECT day,sum(minutes) AS minutes FROM work WHERE goal=? AND day BETWEEN date(?, '-6 days') AND ? GROUP BY day ORDER BY day",
+        )
+        .all(id, today, today);
+      const phases = db
+        .prepare("SELECT content FROM goal_advice WHERE goal=? AND kind='拆解' LIMIT 1")
+        .get(id)?.content;
+      const review = db
+        .prepare(
+          "SELECT content FROM goal_advice WHERE goal=? AND kind='复盘' AND version=? AND day=?",
+        )
+        .get(id, goal.version, today)?.content;
+      return {
+        goal,
+        work,
+        phases: typeof phases === "string" ? phases : undefined,
+        review: typeof review === "string" ? review : undefined,
+      };
+    },
+    saveAdvice(id: number, version: number, kind: string, today: string, content: string) {
+      return (
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO goal_advice SELECT id,?,version,?,? FROM goals WHERE id=? AND version=?",
+          )
+          .run(kind, today, content, id, version).changes === 1
+      );
+    },
     run(input: string, today: string) {
       day(today);
       db.exec("BEGIN IMMEDIATE");

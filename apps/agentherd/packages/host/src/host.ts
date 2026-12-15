@@ -1580,7 +1580,12 @@ export class Host implements HostApi {
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
-    const goalReply = goalDialog(this.opts.home, text, paths.length > 0);
+    const goalReply = await goalDialog(
+      this.opts.home,
+      text,
+      paths.length > 0,
+      (system, user, signal) => this.memoryComplete(system, user, signal),
+    );
     if (goalReply !== undefined) return { ...this.pet(), goalReply };
     await this.petFeed.say(text, droppedFiles(paths, locale));
     return this.pet();

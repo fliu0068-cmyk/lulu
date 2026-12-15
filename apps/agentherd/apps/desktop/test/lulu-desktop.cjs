@@ -72,6 +72,18 @@ async function run() {
   } else {
     await goalCheck("列表", "2/6");
   }
+  if (process.env.LULU_GOAL_LIVE) {
+    if (LULU_ROUND === "0") {
+      await goalCheck("拆解 1", "验收建议");
+      await goalCheck("复盘 1", "下一步 ·");
+    } else {
+      await goalCheck("阶段 1", "验收建议");
+      await goalCheck("复盘 1", "下一步 ·");
+    }
+    assert.equal((await host("tasks")).tasks.length, 0);
+    console.log("Goal analysis passed");
+    return;
+  }
   const greeting = "你叫什么名字？请只用中文回答你的名字。";
   if (LULU_ROUND === "0") {
     await host("updateSettings", { pet: { suggest: false } });

@@ -8,7 +8,8 @@ import { setupModel } from "./model-setup.mjs";
 
 const desktop = join(import.meta.dirname, "../../apps/agentherd/apps/desktop");
 const electron = createRequire(join(desktop, "package.json"))("electron");
-const live = process.argv.includes("--live");
+const goalLive = process.argv.includes("--goals-live");
+const live = goalLive || process.argv.includes("--live");
 process.umask(0o077);
 const temp = mkdtempSync("/tmp/lu-gui-");
 const home = join(temp, "profile");
@@ -27,6 +28,7 @@ try {
   git("-c", "user.name=Lulu", "-c", "user.email=lulu@example.invalid", "commit", "-qm", "fixture");
   if (live) {
     setupModel(home);
+    if (goalLive) env.LULU_GOAL_LIVE = "1";
     if (process.env.LULU_CHAT_CAPTURE) env.LULU_CHAT_CAPTURE = process.env.LULU_CHAT_CAPTURE;
     env.AGENTHERD_HOST_ENTRY = join(import.meta.dirname, "desktop-host.mjs");
   }
