@@ -1,3 +1,4 @@
+import { controls, linkDesktop } from "./controls.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openState, listen } from "./bridge.mjs";
@@ -48,12 +49,15 @@ async function run() {
 			process.exitCode = 1;
 			return;
 		}
-		if (command === "chat") {
+		if (command === "chat" || command === "control") {
+			const home = process.env.AGENTHERD_HOME || join(homedir(), ".lulu-v2");
+			const enabled = linkDesktop(dir, home, saved, command === "control");
+			console.log(enabled ? "已连接本机目标库。" : "仅聊天模式。");
 			const { configuredChat } = await import("./chat.mjs");
-			const answer = configuredChat(stop.signal);
+			const answer = controls(home, configuredChat(stop.signal), enabled);
 			const since = Date.now();
 			console.log(
-				"噜噜微信文字模式已启动。新私聊会交给 DeepSeek，最多 30 次请求。按 Ctrl+C 停止。",
+				"噜噜微信文字模式已启动。普通聊天会交给 DeepSeek，最多 30 次请求。按 Ctrl+C 停止。",
 			);
 			await listen(
 				state,
