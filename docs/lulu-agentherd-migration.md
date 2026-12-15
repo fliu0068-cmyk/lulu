@@ -6,7 +6,15 @@
 
 > 请在本机 `~/Downloads/求职与项目/mini-harness` 的现有工作区继续，当前分支 `feat/lulu-agentherd`。先看 `git status -sb`、`git diff --stat`、`git ls-files --others --exclude-standard`，核对本节后从下方最新进展继续。不要从远端重新克隆、再次导入上游、清理未跟踪文件、切换到旧分支或直接重置。默认单 agent，按模块读代码和短日志，避免重复消耗长对话上下文。继续实施并按阶段本地提交，先通过验收，再切换正式入口。
 
-### 最新进展（2026-12-15 第四轮）
+### 最新进展（2026-12-15 第五轮）
+
+分支 feat/lulu-agentherd，本地代码 d349e11，未推送。下一条复验命令为 `cd apps/agentherd && LULU_VECTOR_E2E=1 pnpm exec vitest run packages/host/test/embedder.test.ts`。正式 home 未创建，隔离测试宿主正常退出。启动器和个人数据未变。
+
+- Node 直连 Hugging Face 和 hf-mirror 超时，curl 走环境代理可取得配置。魔搭直连可用，不能单凭超时判定网关故障。已优先从魔搭取同一 Xenova 模型，核对原始权重 SHA-256 与三个 JSON 的 Git blob，四文件按 SHA-256 校验后落盘。保留两条后备路径。Electron 测试目录首次加载 4593 ms，重启 72 ms。
+- 检查通过，默认全量 2356 通过、8 跳过，另开真实向量测试 2 通过。隔离数据库、三条手工笔记及示例问句、真实 MemoryWorker 和 turnMemory，重开库后禁用 fetch，关键词无命中，示例向量命中正确记录。该用例不验证自动提取、纠正、遗忘，T5 仍需完整验收。系统通知仍待查。
+- 讨论方向（尚未实施）：用可暂停的长期目标记录进度和下一步，信箱复用定时调度，个人偏好控制打扰频率和语气。优先验证电脑桌宠和手机同时使用时审批只生效一次，再扩展到企业微信或钉钉。
+
+### 第四轮记录（2026-12-15）
 
 分支 feat/lulu-agentherd，代码 0165c0b，交接提交见 git log -1。保留上游界面布局，使用噜噜头像、菜单、窗口标题、卡片、主助手自我介绍和 macOS 打包名称。关于页保留上游署名。内部协议、既有历史和旧入口未改。macOS 安装包尚未构建验收。
 
