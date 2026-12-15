@@ -9,6 +9,12 @@ interface ParentPort {
   on(event: "message", listener: (message: { data: unknown }) => void): void;
 }
 
+// Restore only explicitly empty overrides passed by the desktop parent.
+for (const key of (process.env.LULU_EMPTY_GIT_VALUES ?? "").split(",")) {
+  if (/^GIT_CONFIG_VALUE_\d+$/.test(key)) process.env[key] ??= "";
+}
+delete process.env.LULU_EMPTY_GIT_VALUES;
+
 const running = await runHost({ home: agentherdHome() });
 let stopping = false;
 const stop = () => {

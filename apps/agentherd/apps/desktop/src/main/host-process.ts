@@ -56,8 +56,13 @@ export async function ensureHost(home: string, sock: string): Promise<void> {
     const dws = dwsPath();
     const env = { ...process.env };
     delete env.AGENTHERD_DWS;
+    // Electron drops empty environment values. Preserve the names only, so Git
+    // still sees intentionally empty overrides alongside GIT_CONFIG_COUNT.
+    env.LULU_EMPTY_GIT_VALUES = Object.keys(env)
+      .filter((key) => /^GIT_CONFIG_VALUE_\d+$/.test(key) && env[key] === "")
+      .join(",");
     const p = utilityProcess.fork(hostEntry(), [], {
-      serviceName: "AgentHerd host",
+      serviceName: "噜噜 host",
       stdio: "pipe",
       env: {
         ...env,
