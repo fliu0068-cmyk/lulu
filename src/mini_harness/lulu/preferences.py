@@ -44,11 +44,15 @@ _RULES = {
 }
 
 
-def _style(text):
+def style_id(text):
     if not isinstance(text, str) or len(text) > 64:
         return None
     clean = text.strip().replace(" ", "")
-    return next((i for i, pattern in _RULES.items() if pattern.fullmatch(clean)), None)
+    # Suggested labels are full sentences, not necessarily trigger phrases.
+    for i, pattern in _RULES.items():
+        if clean == _STYLES[i][0] or pattern.fullmatch(clean):
+            return i
+    return None
 
 
 def _init(db):
@@ -63,7 +67,7 @@ def _init(db):
 
 def observe(db, text, *, source_id: int):
     """Call after a successful, direct user turn. Never commit the chat transaction."""
-    style = _style(text)
+    style = style_id(text)
     if not style or type(source_id) is not int or not 0 < source_id < 2**63:
         return
     with db if not db.in_transaction else nullcontext():
@@ -80,7 +84,7 @@ def candidates(db):
     """Only local labels, never raw chat text, are sent to the management UI."""
     _init(db)
     remembered = {
-        _style(text) for (text,) in db.execute("SELECT text FROM lulu_memory")
+        style_id(text) for (text,) in db.execute("SELECT text FROM lulu_memory")
     }
     rows = db.execute("""SELECT style,count(*) FROM lulu_style_hits GROUP BY style
                  HAVING count(*)>=2 ORDER BY max(source_id) DESC""")

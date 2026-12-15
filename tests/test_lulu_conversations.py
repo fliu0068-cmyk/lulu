@@ -100,3 +100,39 @@ def test_receipt_stays_in_original_session(db):
     assert "mcp__update" in chat.select(db, 1)[-1]["content"]
     chat.remove(db, 1)
     assert not db.execute("SELECT * FROM receipts").fetchall()
+
+
+def test_search_balances_sessions_and_requires_all_terms(db):
+    with db:
+        chat.append(db, "user", "知光的 Feed 流用游标")
+    chat.select(db, None)
+    with db:
+        for i in range(510):
+            chat.append(db, "assistant", f"feed 流是知光的模块 {i}")
+        chat.append(db, "user", "知光项目的其他功能")
+        chat.append(db, "user", "知光 feed 不完整", "aborted")
+        chat.append(db, "user", "知光 Feed 怎么做的？", "pending")
+    with service.tools(db, None) as cat:
+        result = json.loads(
+            cat.call(
+                "tool_call", {"name": "history_search", "args": {"query": "知光  FEED"}}
+            )
+        )
+    assert len(result) == 8
+    assert result[0]["excerpt"].endswith("509")
+    assert result[1]["excerpt"] == "知光的 Feed 流用游标"
+    assert all("title" not in row for row in result)
+    assert [row["id"] for row in chat.search(db, "知光 feed")] == [2, 1]
+    assert not chat.search(db, "知光 x' OR 1=1 --")
+    chat.remove(db, 1)
+    assert all(row["id"] == 2 for row in chat.search(db, "知光 feed", for_model=True))
+
+
+def test_distant_terms_are_both_visible_without_sending_full_text(db):
+    with db:
+        chat.append(db, "user", "İ" * 50 + "Aa%_" + "甲" * 400 + "尾部" + "乙" * 400)
+    chat.select(db, None)
+    (row,) = chat.search(db, "尾部 AA%_ 尾部", for_model=True)
+    assert "尾部" in row["excerpt"] and "Aa%_" in row["excerpt"]
+    assert "…" in row["excerpt"]
+    assert len(row["excerpt"]) <= 230

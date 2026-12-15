@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import stat
 import time
@@ -12,7 +13,7 @@ from contextlib import ExitStack
 from itertools import islice
 from pathlib import Path
 
-from . import schedule
+from . import preferences, schedule
 
 _MAX_BYTES = 256 * 1024
 _PAGE = 4000
@@ -166,6 +167,39 @@ def _validate(schema, args):
         raise ValueError("内容应为 1 至 240 字。")
 
 
+_COMMON = {
+    "the",
+    "and",
+    "for",
+    "is",
+    "to",
+    "in",
+    "of",
+    "我的",
+    "之前",
+    "上次",
+    "什么",
+    "怎么",
+    "可以",
+    "这个",
+    "项目",
+    "一下",
+    "帮我",
+}
+
+
+def _topics(text: str) -> set[str]:
+    """Whole technical words and adjacent Chinese pairs, never Latin substrings."""
+    terms = set()
+    for word in re.findall(r"[a-z0-9]+|[一-鿿]+", text.casefold()):
+        if word.isascii():
+            if len(word) > 1 and not word.isdigit():
+                terms.add(word)
+        else:
+            terms.update(word[i : i + 2] for i in range(len(word) - 1))
+    return terms - _COMMON
+
+
 class Catalog:
     def __init__(self, folder: Path | None, db: sqlite3.Connection):
         self.folder = folder.absolute() if folder else None
@@ -176,7 +210,28 @@ class Catalog:
             "CREATE TABLE IF NOT EXISTS lulu_memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT UNIQUE NOT NULL)"
         )
         self._readonly = set()
+        self._discover_callback: Callable[[], None] | None = None
+        self._discovered = False
         schedule.initialize(db)
+
+    def on_discover(self, callback: Callable[[], None]) -> None:
+        """Register optional tool discovery once per catalog, without connecting yet."""
+        if self._discovered or self._discover_callback is not None:
+            raise ValueError("已注册工具发现回调。")
+        self._discover_callback = callback
+
+    def _discover(self) -> None:
+        callback = self._discover_callback
+        if callback is None:
+            return
+        # Clear first: even recursive lookup or a failed connection must not retry.
+        self._discovered = True
+        self._discover_callback = None
+        previous = self._tools.copy(), self._external.copy(), self._readonly.copy()
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - don't expose connector errors or partial tools
+            self._tools, self._external, self._readonly = previous
 
     def add_tool(
         self,
@@ -244,6 +299,7 @@ class Catalog:
                 return "错误：入口参数应为对象。"
             if name == "tool_search":
                 _validate(_schema({"query": _QUERY}), args)
+                self._discover()
                 query = args.get("query", "").strip().lower()
                 return _json(
                     [
@@ -261,11 +317,13 @@ class Catalog:
                     ]
                 )
             key = args.get("name")
-            if (
-                name not in {"tool_call", "tool_show"}
-                or not isinstance(key, str)
-                or key not in self._tools
-            ):
+            if name not in ("tool_call", "tool_show") or not isinstance(key, str):
+                return "错误：未知工具，请使用 tool_search 查询。"
+            if key.startswith("mcp__"):
+                if name == "tool_call" and not isinstance(args.get("args", {}), dict):
+                    return "错误：工具参数应为对象。"
+                self._discover()
+            if key not in self._tools:
                 return "错误：未知工具，请使用 tool_search 查询。"
             desc, _, schema = self._tools[key]
             if name == "tool_show":
@@ -390,9 +448,27 @@ class Catalog:
             )
         ]
 
-    def memory(self) -> str:
+    def memory(self, query: str = "") -> str:
+        """Rank only explicitly saved memories, never mine transcripts.
+
+        AgentHerd ADR 0117 separates stable rules from topical memories. At
+        Lulu's 32-entry cap a local overlap sort fits without an index, model
+        call or persisted query. Stable ties keep the newest memories first.
+        """
         rows = self._memory_list()
-        return _json([row["text"] for row in rows[:12]]) if rows else ""
+        topics = _topics(query)
+        styles = {}
+        ranked = []
+        for row in rows:
+            text = row["text"]
+            style = preferences.style_id(text)
+            if style is not None:
+                styles.setdefault(style, text)
+            else:
+                ranked.append(text)
+        ranked.sort(key=lambda text: len(topics & _topics(text)), reverse=True)
+        selected = [*styles.values(), *ranked][:12]
+        return _json(selected) if selected else ""
 
     def _memory_add(self, text):
         with self.db:

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from mini_harness.lulu import conversations, service
 from mini_harness.lulu.catalog import Catalog
 
 
@@ -164,3 +165,114 @@ def test_explicit_readonly_and_tags_for_internal_history(catalog):
     assert not catalog.is_write("history_search")
     assert "history_search" in catalog.call("tool_search", {"query": "我们以前说到的"})
     assert "只读" in catalog.call("tool_show", {"name": "history_search"})
+
+
+def test_memory_ranks_saved_topics_and_stable_styles_within_existing_budget(catalog):
+    for text in (
+        "回答时先说结论。",
+        "知光的计数器采用异步合并",
+        "Mini Harness 的 ACP 在本机运行",
+        "orca 项目的版本说明",
+    ):
+        run(catalog, "memory_add", text=text)
+    for i in range(20):
+        run(catalog, "memory_add", text=f"晚餐食材 {i}")
+    assert "知光的计数器采用异步合并" not in json.loads(catalog.memory("如何做晚餐"))
+    selected = json.loads(catalog.memory("知光计数器怎么实现？"))
+    assert len(selected) == 12
+    assert selected[:3] == [
+        "回答时先说结论。",
+        "知光的计数器采用异步合并",
+        "晚餐食材 19",
+    ]
+    assert json.loads(catalog.memory("连接 acp"))[1] == "Mini Harness 的 ACP 在本机运行"
+    assert "orca 项目的版本说明" not in json.loads(catalog.memory("or"))
+    assert len(catalog.memories()) == 24
+    run(catalog, "memory_delete", id=2)
+    assert "知光的计数器采用异步合并" not in json.loads(catalog.memory("知光计数器"))
+
+
+def test_equivalent_style_memory_is_not_repeated(catalog):
+    run(catalog, "memory_add", text="回答尽量简短。")
+    run(catalog, "memory_add", text="简短一点")
+    assert json.loads(catalog.memory("你好")) == ["简短一点"]
+    assert len(catalog.memories()) == 2
+
+
+def test_new_conversation_uses_ranked_saved_memory_without_old_chat(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("LULU_MCP_CONFIG", raising=False)
+    db = service.database(tmp_path / "lulu.db")
+    try:
+        catalog = Catalog(None, db)
+        run(catalog, "memory_add", text="知光使用 Redis")
+        for i in range(15):
+            run(catalog, "memory_add", text=f"预约 {i}")
+        with db:
+            conversations.append(db, "user", "知光保密内容")
+        conversations.select(db, None)
+        seen = []
+
+        def model(history, tools, status, memory, **kwargs):
+            seen.append((history, json.loads(memory)))
+            return "收到"
+
+        monkeypatch.setattr(service, "reply", model)
+        service.handle(db, {"method": "send", "value": "讲讲知光"}, None, None)
+        ((history, memories),) = seen
+        assert history == [{"role": "user", "content": "讲讲知光"}]
+        assert memories[0] == "知光使用 Redis"
+        assert "知光保密内容" not in memories
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("first", ["tool_search", "tool_show", "tool_call"])
+def test_discover_optional_tools_once_only_when_needed(catalog, first):
+    calls = []
+    key = "mcp__test__calendar"
+
+    def discover():
+        calls.append(True)
+        catalog.add_tool(key, "日历查询", {}, lambda args: "日历内容", readonly=True)
+
+    catalog.on_discover(discover)
+    catalog.schemas()
+    catalog.memory("日历")
+    catalog.call("tool_show", {"name": "memory_list"})
+    assert run(catalog, "memory_list") == "[]"
+    assert run(catalog, "mcp_calendar").startswith("错误")
+    assert catalog.call("tool_search", {"query": []}).startswith("错误")
+    assert catalog.call("tool_call", {"name": key, "args": []}).startswith("错误")
+    assert catalog.call("wrong", {"name": key}).startswith("错误")
+    assert not calls
+    args = {"query": "日历"} if first == "tool_search" else {"name": key}
+    assert "日历" in catalog.call(first, args)
+    assert key in catalog.call("tool_search", {})
+    assert "只读" in catalog.call("tool_show", {"name": key})
+    assert run(catalog, key) == "日历内容"
+    assert calls == [True]
+
+
+def test_discovery_failure_preserves_local_catalog_and_does_not_retry(catalog):
+    calls = []
+    catalog.add_tool("history_search", "回顾", {}, lambda args: "历史", readonly=True)
+
+    def discover():
+        calls.append(True)
+        catalog.call("tool_search", {})
+        catalog.add_tool("mcp__broken", "不可用", {}, str)
+        raise RuntimeError("private connector failure")
+
+    catalog.on_discover(discover)
+    result = catalog.call("tool_search", {})
+    assert "memory_list" in result and "history_search" in result
+    assert "mcp__broken" not in result and "private" not in result
+    assert run(catalog, "mcp__broken").startswith("错误")
+    assert run(catalog, "history_search") == "历史"
+    assert not catalog.is_write("history_search")
+    assert run(catalog, "memory_list") == "[]"
+    assert calls == [True]
+    with pytest.raises(ValueError):
+        catalog.on_discover(discover)
