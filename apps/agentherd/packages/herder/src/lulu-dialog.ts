@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { goalHelp, openGoals } from "./lulu-goals.ts";
+import { natural } from "./lulu-natural.ts";
 
 type Complete = (system: string, user: string, signal: AbortSignal) => Promise<string>;
 export async function goalDialog(
@@ -11,10 +12,10 @@ export async function goalDialog(
   complete: Complete,
 ): Promise<string | undefined> {
   const match = /^[/／]目标(.*)$/su.exec(text.trim());
-  if (!match) return undefined;
+  if (!match && files) return undefined;
   if (files) return "目标指令不接收附件，请移除文件后再试。";
-  const input = match[1].trim();
-  if (!input || input === "帮助")
+  let input = match?.[1].trim();
+  if (match && (!input || input === "帮助"))
     return (
       "每行单独发送，开头加 /目标。示例：/目标 列表\n" +
       goalHelp +
@@ -24,20 +25,32 @@ export async function goalDialog(
     resolve(home) === join(homedir(), ".lulu-v2")
       ? join(homedir(), "Library", "Application Support", "MiniHarness-Lulu-Goals")
       : join(home, "goals");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const goals = openGoals(join(dir, "goals.sqlite"));
+  let db: ReturnType<typeof openGoals> | undefined;
+  const database = () => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    db ??= openGoals(join(dir, "goals.sqlite"));
+    return db;
+  };
   try {
     const now = new Date();
     const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 10);
+    if (input === undefined) {
+      const intent = natural(home, text, today, () => database().rows());
+      if (!intent) return undefined;
+      if (intent.reply) return intent.reply;
+      input = intent.cmd;
+      if (!input) return undefined;
+    }
+    const goals = database();
     const request = /^(拆解|阶段|复盘)\s+([1-9]\d{0,14})$/u.exec(input);
     if (request) return await advise(goals, Number(request[2]), request[1], today, complete, dir);
     const reply = goals.run(input, today);
     if (reply === goalHelp || /^(列表|计划)(\s|$)/u.test(input)) return reply;
     return `${reply}\n${goals.run("计划", today)}`;
   } finally {
-    goals.close();
+    db?.close();
   }
 }
 

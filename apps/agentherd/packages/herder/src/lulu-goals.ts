@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 
-type Goal = {
+export type Goal = {
   id: number;
   title: string;
   due: string;
@@ -168,6 +168,7 @@ export function openGoals(path: string) {
   }
   return {
     close: () => db.close(),
+    rows: () => db.prepare("SELECT * FROM goals").all() as unknown as Goal[],
     snapshot(id: number, today: string) {
       const goal = get(id);
       if (!goal || goal.state === "取消") throw Error("目标不存在或已取消");

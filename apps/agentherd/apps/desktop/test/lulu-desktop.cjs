@@ -54,8 +54,8 @@ async function run() {
     await wait("send enabled", () => js("!!document.querySelector('.pet-send:not(:disabled)')"));
     await js("document.querySelector('.pet-send').click()");
   };
-  const goalCheck = async (cmd, needle) => {
-    await send("/目标 " + cmd);
+  const goalCheck = async (cmd, needle, natural = false) => {
+    await send(natural ? cmd : "/目标 " + cmd);
     await wait(
       "goal " + needle,
       () =>
@@ -66,11 +66,13 @@ async function run() {
     );
   };
   if (LULU_ROUND === "0") {
-    await goalCheck("新增 2099-01-01 6 20 面试模拟", "0/6");
-    await goalCheck("记录 1 1 2", "2/6");
+    await goalCheck("新增目标 面试模拟，2099-01-01，共六份，每份二十分钟", "目标草稿", true);
+    await goalCheck("确认目标", "0/6", true);
+    await goalCheck("面试模拟今天完成了两份", "记录「面试模拟」", true);
+    await goalCheck("确认目标", "2/6", true);
     assert.ok(!(await host("pet")).history.some((h) => h.text.includes("面试模拟")));
   } else {
-    await goalCheck("列表", "2/6");
+    await goalCheck("查看我的目标", "2/6", true);
   }
   if (process.env.LULU_GOAL_LIVE) {
     if (LULU_ROUND === "0") {
