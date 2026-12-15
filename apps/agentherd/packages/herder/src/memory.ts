@@ -425,6 +425,14 @@ export async function turnMemory(
           limit: RECALL_MAX_HITS + topIds.size,
           minSimilarity: RECALL_MIN_SIMILARITY,
         });
+  // During model download, allow explicit label lookups without fuzzy prompt matches.
+  if (hits.length === 0 && q.length <= 40) {
+    const label = q.replace(/^(?:请问)?(?:我的)?/u, "").replace(/(?:是什么|叫什么)?[？?]?$/u, "");
+    if (/^[\p{L}\p{N}]{4,32}$/u.test(label)) {
+      const notes = memory.search(label, { kinds: ["note"], limit: 12 });
+      hits.push(...notes.filter((note) => note.abstract.split(/[：:]/u, 1)[0]?.trim() === label));
+    }
+  }
   const direct = hits.filter((h) => !topIds.has(h.id));
   // Entries recent turns matched follow the direct matches; they do not start the time again.
   const carried = (opts.carry?.ids(nowMs) ?? [])
