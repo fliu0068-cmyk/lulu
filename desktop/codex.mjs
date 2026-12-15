@@ -10,6 +10,10 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 
+// Only these local messages may be surfaced in the queue. Do not persist raw
+// transport errors (which can include command arguments or file contents).
+export class AcpSessionError extends Error {}
+
 export function decision(options, allow) {
   const choice = options.find(
     (o) => o.kind === (allow ? "allow_once" : "reject_once"),
@@ -60,6 +64,8 @@ export async function runCodex(cwd, text, {
   });
   let rejectTurn;
   const failure = new Promise((_, reject) => {rejectTurn = reject;});
+  // The peer may exit between requests or while the session ID is being saved.
+  failure.catch(() => {});
   exited.then(() => rejectTurn(Error("Codex 已退出")));
   const abort = () => rejectTurn(signal.reason);
   signal.addEventListener("abort", abort, {once: true});
@@ -83,8 +89,9 @@ export async function runCodex(cwd, text, {
         !signal.aborted &&
         detail.length <= 6000 &&
         params.options.some((o) => o.kind === "allow_once") &&
-        (await approve(detail)) === true;
-      return { outcome: decision(params.options, ok && !signal.aborted) };
+        (await Promise.resolve().then(() => approve(detail)).catch(() => false)) === true;
+      const stillOpen = Boolean(sessionId) && params.sessionId === sessionId && !signal.aborted;
+      return { outcome: decision(params.options, ok && stillOpen) };
     });
   const stream = ndJsonStream(
     Writable.toWeb(child.stdin),
@@ -106,14 +113,18 @@ export async function runCodex(cwd, text, {
     });
     const options = {cwd, mcpServers: []};
     if (previous && init.agentCapabilities?.loadSession !== true)
-      throw Error("Codex 当前不支持恢复会话");
+      throw new AcpSessionError("当前 Codex 不支持恢复会话，未重新执行。");
     // Never fall back to a new prompt if the saved session is unavailable.
     const session = previous
-      ? await request(methods.agent.session.load, {...options, sessionId: previous})
+      ? await request(methods.agent.session.load, { ...options, sessionId: previous }).catch(() => {
+          throw new AcpSessionError("原 Codex 会话无法加载，未重新执行。请检查登录和会话记录。");
+        })
       : await request(methods.agent.session.new, options);
+    if (previous && session.sessionId != null && session.sessionId !== previous)
+      throw new AcpSessionError("Codex 返回了不同的会话，已停止继续执行。");
     const id = previous || session.sessionId;
     if (typeof id !== "string" || !id || session.modes?.currentModeId !== "read-only")
-      throw Error("Codex 未确认只读起始模式");
+      throw new AcpSessionError("Codex 未确认只读起始模式，未发送任务。");
     await request(methods.agent.session.setConfigOption, {
       sessionId: id,
       configId: "model",
