@@ -1,14 +1,13 @@
-from datetime import datetime
 import sqlite3
+from datetime import datetime
 
 import pytest
 
-from mini_harness.lulu import digest, schedule, service, conversations
-
+from mini_harness.lulu import conversations, digest, schedule, service
 
 NOW = datetime(2026, 12, 14, 8, 0).timestamp()
 DUE = NOW + 3600
-ARGS = dict(query="agent", at="09:00", repeat="weekdays", limit=2)
+ARGS = {"query": "agent", "at": "09:00", "repeat": "weekdays", "limit": 2}
 
 
 def allow(*_):
@@ -47,10 +46,10 @@ def test_approval_is_specific_and_rejection_is_inert(db):
         and "09:00" in prompts[0]
     )
     for patch in [
-        dict(query="bad\nsecret"),
-        dict(repeat="weekly"),
-        dict(limit=True),
-        dict(at="45:21"),
+        {"query": "bad\nsecret"},
+        {"repeat": "weekly"},
+        {"limit": True},
+        {"at": "45:21"},
     ]:
         with pytest.raises(ValueError):
             digest.subscribe(db, {**ARGS, **patch}, allow, NOW)

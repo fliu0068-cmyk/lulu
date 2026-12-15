@@ -28,7 +28,7 @@ def test_migrate_keeps_original_records_and_titles(tmp_path):
     old.close()
     db = service.database(p)
     chat.migrate(db)
-    assert chat.sessions(db) == [dict(id=1, title="学习历史", active=True)]
+    assert chat.sessions(db) == [{"id": 1, "title": "学习历史", "active": True}]
     assert [m["role"] for m in chat.history(db)] == ["user", "assistant", "notice"]
     assert len(chat.history(db, model=True)) == 2
     db.close()
@@ -76,7 +76,7 @@ def test_interruption_never_replays_question(db, monkeypatch):
 
     monkeypatch.setattr(service, "reply", cancel)
     result = service.handle(
-        db, dict(method="send", value="待取消"), None, None, cancel=threading.Event()
+        db, {"method": "send", "value": "待取消"}, None, None, cancel=threading.Event()
     )
     assert result["stopped"]
     assert not chat.history(db, model=True)

@@ -1,5 +1,6 @@
 import json
 import sys
+
 import pytest
 
 from mini_harness.lulu import service
@@ -11,7 +12,7 @@ def test_chat_reopens_and_folder_can_be_removed(tmp_path, monkeypatch):
 
     def send(method, value=None):
         return service.handle(
-            db, dict(method=method, value=value), lambda _: None, None
+            db, {"method": method, "value": value}, lambda _: None, None
         )
 
     assert send("setFolder", str(tmp_path)) == str(tmp_path.resolve())
@@ -33,7 +34,7 @@ def test_unknown_blocks_changed_args_until_next_turn(tmp_path):
 
     class Registry:
         def llm_schemas(self):
-            return [dict(name="mcp__demo", description="demo", input_schema={})]
+            return [{"name": "mcp__demo", "description": "demo", "input_schema": {}}]
 
         def execute(self, name, args):
             calls.append(args)
@@ -42,7 +43,7 @@ def test_unknown_blocks_changed_args_until_next_turn(tmp_path):
     catalog = service.Catalog(None, db)
     service.attach_tools(catalog, Registry(), db, lambda *_: True)
     for i in range(2):
-        response = catalog.call("tool_call", dict(name="mcp__demo", args={"x": i}))
+        response = catalog.call("tool_call", {"name": "mcp__demo", "args": {"x": i}})
         assert "未知" in response
     assert calls == [{"x": 0}]
     assert db.execute("SELECT state FROM receipts").fetchone() == ("unknown",)
@@ -61,17 +62,20 @@ server.run()
 """)
     config = tmp_path / "config.json"
     config.write_text(
-        json.dumps(dict(command=sys.executable, args=["server.py"], tools=["hello"]))
+        json.dumps(
+            {"command": sys.executable, "args": ["server.py"], "tools": ["hello"]}
+        )
     )
     monkeypatch.setenv("LULU_MCP_CONFIG", str(config))
     db = service.database(tmp_path / "chat.db")
     for allow in [False, True]:
-        with service.tools(db, lambda name, detail: allow) as c:
-            result = c.call("tool_call", dict(name="mcp__hello", args={"word": "Lulu"}))
+        with service.tools(db, lambda name, detail, allow=allow: allow) as c:
+            result = c.call(
+                "tool_call", {"name": "mcp__hello", "args": {"word": "Lulu"}}
+            )
             assert ("Hello Lulu" in result) == allow
             assert ("未授权" in result) != allow
-    with pytest.raises(service.Cancelled):
-        with service.tools(db, None):
-            raise service.Cancelled("stopped")
+    with pytest.raises(service.Cancelled), service.tools(db, None):
+        raise service.Cancelled("stopped")
     assert db.execute("SELECT state FROM receipts").fetchall() == [("done",)]
     db.close()

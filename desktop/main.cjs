@@ -188,6 +188,7 @@ async function start() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       sandbox: true,
+      backgroundThrottling: !smoke,
       nodeIntegration: false,
     },
   });
@@ -344,6 +345,43 @@ async function start() {
     await new Promise((r) => setTimeout(r, 250));
     if (win.getBounds().width !== (small ? 96 : 402))
       throw Error("toggle failed");
+  }
+  if (process.argv.includes("--live-document")) {
+    const selected = path.join(home, "学习计划.md");
+    fs.writeFileSync(
+      selected,
+      "周三复习 Redis，周四复习 Java 内存模型（JMM），周五复习网络。",
+    );
+    await rpc("setDocument", selected);
+    win.webContents.send("recovered");
+    async function waitFor(condition) {
+      const deadline = Date.now() + 90000;
+      while (!(await run(condition))) {
+        if (Date.now() > deadline) throw Error("Document check timed out");
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    await waitFor(
+      "!document.querySelector('#attached').hidden && !document.querySelector('#draft').disabled",
+    );
+    await run(
+      "document.querySelector('#draft').value='我周四要复习什么？请查一下学习计划。';document.querySelector('#composer').requestSubmit()",
+    );
+    await waitFor("!!document.querySelector('.source')");
+    await run("document.querySelector('.source summary').click()");
+    await waitFor(
+      "document.querySelector('.source[open] blockquote')?.textContent.includes('JMM')",
+    );
+    await new Promise((r) => setTimeout(r, 1100));
+    fs.writeFileSync(
+      path.join(home, "source.png"),
+      (await win.webContents.capturePage()).toPNG(),
+    );
+    await run("document.querySelector('#detach').click()");
+    await waitFor(
+      "document.querySelector('#attached').hidden && !document.querySelector('.source')",
+    );
+    console.log("Document checked and detached");
   }
   if (process.argv.includes("--live")) {
     await run(

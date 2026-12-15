@@ -131,7 +131,7 @@ function button(label, className, action) {
   return el;
 }
 
-function message(role, text, before = statusLine, seq) {
+function message(role, text, before = statusLine, seq, sources) {
   byId("welcome").hidden = true;
   const row = document.createElement("div");
   if (seq != null) row.dataset.seq = seq;
@@ -149,6 +149,20 @@ function message(role, text, before = statusLine, seq) {
     copy.setAttribute("aria-label", "复制消息");
     copy.title = "复制消息";
     row.append(copy);
+  }
+  if (role === "assistant" && sources?.length) {
+    const source = document.createElement("details");
+    source.className = "source";
+    const label = document.createElement("summary");
+    label.textContent = "查看原文 · 第 " + sources.map(hit => hit.page).join("、") + " 页";
+    source.append(label);
+    for (const hit of sources) {
+      const excerpt = document.createElement("blockquote");
+      excerpt.textContent = "第 " + hit.page + " 页\n" + hit.text;
+      source.append(excerpt);
+    }
+    source.ontoggle = () => { if (source.open) source.scrollIntoView({block:"nearest"}); };
+    row.append(source);
   }
   thread.insertBefore(row, before);
   return row;
@@ -240,7 +254,7 @@ byId("composer").onsubmit = async event => {
   try {
     const result = await api.send(text);
     if (!result.content?.trim()) throw new Error("没有收到回复，请重试。");
-    message(result.stopped ? "notice" : "assistant", result.content);
+    message(result.stopped ? "notice" : "assistant", result.content, statusLine, null, result.sources);
   } catch (error) {
     showError(error);
     if (!draft.value) draft.value = text;
@@ -258,7 +272,7 @@ byId("composer").onsubmit = async event => {
 // Session switching replaces the visible transcript; unsent drafts stay local to each conversation.
 function page(entries, before = statusLine) {
   for (const entry of entries) {
-    message(entry.role, entry.content, before, entry.seq);
+    message(entry.role, entry.content, before, entry.seq, entry.sources);
   }
   firstSeq = entries[0]?.seq;
   older.hidden = !firstSeq || entries.length < 100;
@@ -322,7 +336,7 @@ async function loadChat(fetchHistory, highlight, removeId) {
           const between = (await api.history(Number(gap.dataset.before))).filter(x => x.seq > highlight);
           if (version !== loadVersion) return;
           const anchor = gap.nextSibling;
-          for (const entry of between) message(entry.role, entry.content, anchor, entry.seq);
+          for (const entry of between) message(entry.role, entry.content, anchor, entry.seq, entry.sources);
           if (between.length < 100) gap.remove();
           else gap.dataset.before = between[0].seq;
         } catch (error) { toast(reason(error)); }

@@ -35,9 +35,9 @@ def test_extract_real_pdf(tmp_path):
     path = tmp_path / "study.pdf"
     write_pdf(path)
     doc = documents.load(path)
-    assert doc.info() == dict(name="study.pdf", pages=2)
+    assert doc.info() == {"name": "study.pdf", "pages": 2}
     assert "CARNELIAN" in json.loads(doc.read({"page": 2}))["content"]
-    assert json.loads(doc.search(dict(query="code")))[0]["page"] == 2
+    assert json.loads(doc.search({"query": "code"}))[0]["page"] == 2
     with pytest.raises(ValueError):
         doc.read({"page": 3})
     write_pdf(path, password="sample")
@@ -55,28 +55,32 @@ def test_attachment_is_temporary_and_isolated(tmp_path, monkeypatch):
 
     def run(method, value=None):
         return service.handle(
-            db, dict(method=method, value=value), None, None, attachments=tmp
+            db, {"method": method, "value": value}, None, None, attachments=tmp
         )
 
     path = tmp_path / "课堂.md"
     path.write_text("x" * 4000 + "复习 JMM")
-    assert run("setDocument", str(path)) == dict(name=path.name, pages=2)
+    assert run("setDocument", str(path)) == {"name": path.name, "pages": 2}
     path.write_text("文件已换")
 
     def model(messages, catalog, status, memory, **kwargs):
         assert str(tmp_path) not in memory and "复习" not in memory
         result = catalog.call(
-            "tool_call", dict(name="document_read", args=dict(page=2))
+            "tool_call", {"name": "document_read", "args": {"page": 2}}
         )
         return json.loads(result)["content"]
 
     monkeypatch.setattr(service, "reply", model)
-    assert run("send", "第二页") == {"content": "复习 JMM"}
+    reply = run("send", "第二页")
+    assert reply["content"] == "复习 JMM"
+    assert reply["sources"] == [{"page": 2, "text": "复习 JMM"}]
+    assert run("history")[-1]["sources"] == reply["sources"]
     run("switchSession")
     assert run("documentInfo") is None
     run("switchSession", 1)
     assert run("documentInfo")["pages"] == 2
     assert run("removeDocument") is None
+    assert "sources" not in run("history")[-1]
     assert not tmp
     run("setDocument", str(path))
     run("deleteSession", 1)

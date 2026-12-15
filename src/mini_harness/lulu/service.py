@@ -1,21 +1,23 @@
 """Single-user desktop transport. Only the Electron main process owns the pipes."""
 
-from contextlib import contextmanager, ExitStack
 import json
 import os
-from pathlib import Path
 import queue
 import sqlite3
 import sys
 import threading
+import time
 import uuid
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from dotenv import load_dotenv
-from .brain import reply, Cancelled
+
 from . import conversations as chat
-from .conversations import history
+from . import digest, documents
+from .brain import Cancelled, reply
 from .catalog import Catalog
-from . import documents, digest
+from .conversations import history
 from .github_public import attach_github
 
 
@@ -29,11 +31,6 @@ def database(path):
 def folder(db):
     row = db.execute("SELECT value FROM settings WHERE key='folder'").fetchone()
     return row[0] if row else None
-
-
-def remember(db, role, text):
-    with db:
-        chat.append(db, role, text)
 
 
 def attach_tools(catalog, registry, db, confirm):
@@ -94,7 +91,7 @@ def tools(db, confirm, status=None):
             registry = ToolRegistry()
             stack.enter_context(connect(registry, Path(config)))
             attach_tools(catalog, registry, db, confirm)
-        except Exception:
+        except Exception:  # noqa: BLE001 - third-party MCP failures stay local
             # An optional connector outage must not disable local chat.
             if status:
                 status("外部工具暂不可用，仍可使用本地功能")
@@ -103,7 +100,7 @@ def tools(db, confirm, status=None):
         # Do not let an optional MCP task group wrap model cancellation.
         try:
             stack.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 - preserve the original turn outcome
             if status:
                 status("外部工具已断开")
 
@@ -113,6 +110,15 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments
     if attachments is None:
         attachments = {}
     sid = chat.active(db)
+
+    def referenced(rows):
+        doc = attachments.get(chat.active(db))
+        if doc:
+            for row in rows:
+                if row["seq"] in doc.references:
+                    row["sources"] = doc.excerpts(row["seq"])
+        return rows
+
     if method == "documentInfo":
         return attachments[sid].info() if sid in attachments else None
     if method == "setDocument":
@@ -124,20 +130,20 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments
         attachments.pop(sid, None)
         return None
     if method == "history":
-        return history(db, before=value)
+        return referenced(history(db, before=value))
     if method == "sessions":
         return chat.sessions(db)
     if method == "switchSession":
-        return chat.select(db, value)
+        return referenced(chat.select(db, value))
     if method == "deleteSession":
         updated = chat.remove(db, value)
         attachments.pop(value, None)
-        return updated
+        return referenced(updated)
     if method == "search":
         return chat.search(db, value)
     if method == "overview":
         catalog = Catalog(None, db)
-        return dict(memories=catalog.memories(), reminders=catalog.reminders())
+        return {"memories": catalog.memories(), "reminders": catalog.reminders()}
     if method == "forget":
         if type(value) is not int:
             raise ValueError("id")
@@ -172,15 +178,16 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments
         chat.append(db, "user", value.strip(), "pending")
         question = db.execute("SELECT last_insert_rowid()").fetchone()[0]
         conversation = history(db, 39, model=True) + [
-            dict(role="user", content=value.strip())
+            {"role": "user", "content": value.strip()}
         ]
         # A crash or cancel must not turn this into an instruction on the next turn.
 
     try:
         with tools(db, confirm, status) as catalog:
+            refs = []
             context = catalog.memory()
             if sid in attachments:
-                context = attachments[sid].attach(catalog) + "\n" + context
+                context = attachments[sid].attach(catalog, refs) + "\n" + context
             answer = reply(
                 conversation,
                 catalog,
@@ -207,7 +214,20 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments
             (chat.title(value), chat.active(db)),
         )
         chat.append(db, "assistant", answer)
-    return {"content": answer}
+        seq = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    result = {"content": answer}
+    if refs:
+        doc = attachments[sid]
+        # Prefer actual page reads over short search hits.
+        spans = sorted(set(refs), key=lambda r: (-(r[2] - r[1]), r[0], r[1]))
+        selected = {}
+        for page, start, end in spans:
+            selected.setdefault(page, (page, start, end))
+            if len(selected) == 6:
+                break
+        doc.references[seq] = tuple(sorted(selected.values()))
+        result["sources"] = doc.excerpts(seq)
+    return result
 
 
 _lock = threading.Lock()
@@ -299,8 +319,7 @@ def serve(db, path):
         if cancel.is_set():
             return False
         nonce = uuid.uuid4().hex
-        emit(event="confirm", value=dict(name=name, detail=detail, nonce=nonce))
-        import time
+        emit(event="confirm", value={"name": name, "detail": detail, "nonce": nonce})
 
         deadline = time.monotonic() + 90
         while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
@@ -333,7 +352,7 @@ def serve(db, path):
                 attachments=attachments,
             )
             emit(id=msg["id"], value=value)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep the desktop RPC loop alive
             db.rollback()
             error = "暂时无法完成，请检查模型和工具配置。"
             if isinstance(exc, documents.DocumentError) or (

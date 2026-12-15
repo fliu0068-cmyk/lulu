@@ -86,9 +86,9 @@ def history(db, limit=100, *, before=None, model=False):
         (active(db), before or 2**63 - 1, model, limit),
     ).fetchall()
     if model:
-        return [dict(role=r, content=c) for _, r, c, _ in reversed(rows)]
+        return [{"role": r, "content": c} for _, r, c, _ in reversed(rows)]
     return [
-        dict(seq=i, role=r if k != "notice" else "notice", content=c)
+        {"seq": i, "role": r if k != "notice" else "notice", "content": c}
         for i, r, c, k in reversed(rows)
     ]
 
@@ -100,7 +100,7 @@ def sessions(db):
             ORDER BY id=? DESC, (SELECT MAX(rowid) FROM chat WHERE session=id) DESC, id DESC LIMIT 80""",
         (current,),
     )
-    return [dict(id=i, title=t or "新对话", active=i == current) for i, t in rows]
+    return [{"id": i, "title": t or "新对话", "active": i == current} for i, t in rows]
 
 
 def select(db, sid):
@@ -173,14 +173,14 @@ def search(db, query, *, for_model=False):
             + ("…" if len(text) > start + 230 else "")
         )
         results.append(
-            dict(
-                id=sid,
-                title=t or "新对话",
-                excerpt=excerpt,
-                seq=seq,
-                at=created,
-                role=role,
-            )
+            {
+                "id": sid,
+                "title": t or "新对话",
+                "excerpt": excerpt,
+                "seq": seq,
+                "at": created,
+                "role": role,
+            }
         )
         if len(results) >= (8 if for_model else 50):
             break

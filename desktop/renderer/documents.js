@@ -48,7 +48,10 @@ function bindDocuments({ api, onChange, onError, onDrop, canAttach }) {
     try {
       const info = await api[method](file);
       // A dismissed picker must not implicitly detach the previous document.
-      if (info || method === "removeDocument") render(info);
+      if (info || method === "removeDocument") {
+        document.querySelectorAll(".source").forEach(node => node.remove());
+        render(info);
+      }
     } catch (error) { onError(error); }
     finally { onChange(false); }
   }

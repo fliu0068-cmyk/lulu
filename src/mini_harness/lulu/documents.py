@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import stat
 import subprocess
 import sys
+from dataclasses import dataclass, field
+from pathlib import Path
 
 LIMIT = 32 * 1024 * 1024
 TEXT_LIMIT = 3_000_000
@@ -23,6 +23,15 @@ class DocumentError(RuntimeError):
 class Document:
     name: str
     pages: tuple[str, ...]
+
+    # Local offsets only. Never put file contents, paths or citations into SQLite.
+    references: dict[int, tuple] = field(default_factory=dict, compare=False)
+
+    def excerpts(self, seq):
+        return [
+            {"page": p, "text": self.pages[p - 1][start:end]}
+            for p, start, end in self.references.get(seq, ())
+        ]
 
     def info(self):
         return {"name": self.name, "pages": len(self.pages)}
@@ -65,13 +74,27 @@ class Document:
                 continue
             offset = max(0, pos - 70)
             hits.append(
-                dict(page=page, offset=offset, excerpt=content[offset : pos + 160])
+                {"page": page, "offset": offset, "excerpt": content[offset : pos + 160]}
             )
             if len(hits) == 12:
                 break
         return json.dumps(hits, ensure_ascii=False)
 
-    def attach(self, catalog):
+    def attach(self, catalog, refs):
+        def read(args):
+            result = self.read(args)
+            page, start = args.get("page", 1), args.get("offset", 0)
+            if self.pages[page - 1][start : start + CHUNK].strip():
+                refs.append((page, start, start + CHUNK))
+            return result
+
+        def search(args):
+            result = self.search(args)
+            for hit in json.loads(result):
+                start = hit["offset"]
+                refs.append((hit["page"], start, start + len(hit["excerpt"])))
+            return result
+
         catalog.add_tool(
             "document_read",
             "按页阅读当前附件。PDF 从第 1 页开始，纯文本每 4000 字为一页；同页有 next_offset 时可继续读。",
@@ -87,7 +110,7 @@ class Document:
                 },
                 "additionalProperties": False,
             },
-            self.read,
+            read,
             readonly=True,
             tags="pdf txt md 文件 附件 文档 阅读 材料 课本",
         )
@@ -100,7 +123,7 @@ class Document:
                 "required": ["query"],
                 "additionalProperties": False,
             },
-            self.search,
+            search,
             readonly=True,
             tags="pdf txt md 附件 搜索 查找 文档 材料",
         )
@@ -120,6 +143,7 @@ def extract_pdf(raw):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=25,
+            check=False,
         )
         if proc.returncode == 2:
             raise DocumentError("PDF 已加密，请改用没有密码的文档。")

@@ -5,7 +5,8 @@ import re
 import sqlite3
 import time
 
-from . import conversations, github_public as github, schedule
+from . import conversations, schedule
+from . import github_public as github
 
 SCHEMA = {
     "type": "object",
@@ -90,13 +91,13 @@ def subscribe(db, args, confirm, now):
         or not 1 <= days <= 90
     ):
         raise ValueError("每次最多 1 到 5 个项目，搜索范围为 1 到 90 天。")
-    spec = dict(
-        mode="new",
-        days=days,
-        limit=8,
-        query=args.get("query", ""),
-        language=args.get("language", ""),
-    )
+    spec = {
+        "mode": "new",
+        "days": days,
+        "limit": 8,
+        "query": args.get("query", ""),
+        "language": args.get("language", ""),
+    }
     github._prepare("github_search", spec)
     topic = (
         " · ".join(x.strip() for x in [spec["query"], spec["language"]] if x.strip())
