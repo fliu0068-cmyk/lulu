@@ -1,12 +1,58 @@
 # 噜噜第二代实施交接计划
 
-2026-12-15 · 方案三 · 已完成源码评审，尚未引入或构建上游。本文中的 P0 至 P6 均为待办。
+2026-12-15 · 方案三 · 迁移中。先读本节和末尾进度表，再按需查 P0–P6 的原始设计。下文未来式是验收要求，不代表已实现。
 
-## 给接手 agent 的第一条指令
+## 新对话从这里接手
 
-> 在现有 mini-harness 仓库读完本文件，核对当前分支和工作区。从 P0 开始按验收条件推进，每步单独提交，维护文末进度表。直接使用 AgentHerd 完整桌面工程和运行时，先跑通无飞书的本地助手。旧数据只备份，新版空白启动。保留噜噜形象和交互，不再开发另一套调度器。模型、素材、账号或网络受阻时记录证据，继续做独立任务。不要把模拟通过写成真实可用。
+> 请在本机 `~/Downloads/求职与项目/mini-harness` 的现有工作区继续，当前分支 `feat/lulu-agentherd`。先看 `git status -sb`、`git diff --stat`、`git ls-files --others --exclude-standard`，核对本节后从 P2 收尾。不要从远端重新克隆、再次导入上游、清理未跟踪文件、切换到旧分支或直接重置。默认单 agent，按模块读代码和短日志，避免重复消耗长对话上下文。继续实施并按阶段本地提交，先通过验收，再切换正式入口。
 
-仓库位于 `~/Downloads/求职与项目/mini-harness`。本轮规划前基线 `feat/lulu-personal-agent@6c79432742ecbacd9398b435098e08e3719f8ad5`。规划文件提交属于后续历史，从包含这份文档的最新提交继续。旧分支有尚未推送的代码和素材，不要从远端旧版本重建或覆盖本地分支。保留用户的 `.idea/` 与其他无关改动。
+### 快照和数据位置
+
+- 仓库包含计划提交 `fdfab3c`、备份脚本 `70aba1f`、上游压缩提交 `e0a66ee` 与合并 `c1397c1`。交接文档更新前，HEAD 是 `c1397c1`。**主功能改动还在本机工作区，单独检出 Git 提交会丢失这部分进度。** 本次只提交交接文档，未推送。
+- 旧版分支 `feat/lulu-personal-agent`，迁移前业务代码 `6c79432`。旧数据只备份，不导入。备份 `~/lulu-v1-3ooyvuej`，已复核 SHA256SUMS、SQLite integrity_check 与表行数。快照有 lulu.db、位置文件和 SQLite 伴随文件，当时无 codex-jobs.json。不要提交备份。旧版仍在用，切换前需再做一次最新备份。
+- 检查时旧版 Electron PID 79875、Python PID 79883，仍指向原 `desktop/` 和 `~/Library/Application Support/MiniHarness-Lulu/`。PID 仅供定位，不可按旧 PID 杀进程。正式 `~/.lulu-v2` 尚不存在，未切换启动器。所有新版实测使用隔离目录。不要用 `~/.agentherd`，不要把临时测试配置搬到正式目录。
+- 上游树哈希已比对，均为 `f64f2a9f2ba2238fe68abd9b7d78e49cc92979e7`。本机 Node 24.22.0、实际 pnpm 11.25.0（声明为 11.18.0）。冻结锁文件安装、原版 check、build 和 fetch-agents 已通过，Pi 1.5.0 与 Codex ACP 2.5.0 已下载。原版全量测试 2343 通过、7 跳过、1 失败，首次并行下载 Electron 时动态库加载失败，单跑 pet-dock-controls 通过。尚未对最终合并状态重跑全量。
+- 原版隔离窗口启动成功，但日志曾报 Git 缺 GIT_CONFIG_VALUE_0，文档目录初始化失败。核查 Finder 与终端启动差异，验证文档功能再关闭此项。日志位置由 /tmp/lulu-base-home 指向。下述 /tmp 日志可能随重启消失，缺失时用测试复验，不要依赖临时目录里的源码。
+
+### 未提交清单
+
+交接前 Git 状态 35 项，实际是 26 个已跟踪文件修改、8 个新增文件和无关的 `.idea/`。暂存区为空。以下除 scripts 外均相对 `apps/agentherd/`。按组审查并提交，新增文件要显式加入，不要 git add 全仓库。
+
+| 组 | 已修改 | 新增，未跟踪 |
+|---|---|---|
+| 渠道和审批 | packages/host/src 下 api.ts、config.ts、host.ts、pet.ts、run.ts，packages/host/test/pet.test.ts | packages/host/src/local-channel.ts、packages/host/test/local-channel.test.ts |
+| 引导与设置 | apps/desktop/src/renderer/src 下 components/{FeishuSection,FeishuSetup,SidebarStatus}.tsx、dev-bridge.ts、firstrun/{FirstRun,FirstRunSteps}.tsx、pages/SettingsPage.tsx | 无 |
+| 启动和恢复 | apps/desktop/src/main/index.ts、packages/core/src/{herd-context,task-runner}.ts、packages/core/test/e2e/{model,persist}.e2e.test.ts | 无 |
+| 桌宠 | apps/desktop/src/renderer/src 下 components/FigurePicker.tsx、pet/{Pet.tsx,figures.ts,figures/NOTICE.md,pet-state.ts,pet.css}，apps/desktop/test/{pet-figures,pet-state}.test.ts | 同一 pet 目录 LuluFigure.tsx、lulu-clips.ts，apps/desktop/test/{lulu-window-preload.cjs,lulu-window.cjs} |
+| 模型 | 无 | 原仓库 scripts/lulu-v2/{model-setup,model-live}.mjs |
+
+### 实测证据和仍有风险的地方
+
+1. **T1 本地渠道。** 未改上游时无绑定，改后 fresh home 自动建立本机身份、connected=true，petSay 可往返。47 项 host 相关测试通过（/tmp/lu-testlocal2.log）。渠道 agent 因额度中断。dev-bridge 原先缺 setupLocal，已补，交接时重跑桌面 typecheck 通过（/tmp/lulu-hand-type.log）。还需完整重启与可选飞书路径回归。
+2. **T2 与 T7 真实 DeepSeek Flash + Pi。** 临时 Git 项目里只读检查未改文件，原任务继续修改只动 add.js，独立 node test.js 通过，含配置探针共 16 次请求（/tmp/lu-live.log）。另一次显式切 observe，拒绝写入、旧卡片再次点击失效，工作区无变化，共 9 次（/tmp/lu-live-deny.log）。这是 runHost 级验证，不等于正式桌面全链路。没有验证新版 Codex 实际执行。
+3. **重要缺口。** 当前 host.ts 仍然是 config.mode ?? "assist"，withLocalBinding 尚未默认 observe。真实 assist 试跑中普通编辑未弹窗就同步到了临时项目。优先给首次本地绑定且没有显式模式的用户设 observe，保留已有设置，增加回归。不能据一次拒绝测试声称所有内置操作都拦截。模型脚本仅对实测限制 1 次配置探针加最多 29 次调用，生产没有跨主管、Pi、重试的统一 30 次硬上限。正式放行前处理或明确限制未受控的自主运行。
+4. **T3 部分通过。** 本地模式已接 requireOriginalSession。进入 prompt 后出错不换模型重发，恢复不到原会话不新建。5 个测试文件共 57 项通过（/tmp/lulu-safety.log）。使用模拟 ACP 子进程退出时写计数文件，另测重启后拒绝替代会话。仍需把写入、丢回执、重启、核对计数串成同一用例。检查失败提示和启动前回退是否符合预期。
+5. **P4、T9 部分通过。** 已接入噜噜渲染、独立 userData 和单实例。桌宠 73 项测试及真实 Electron 窗口配合模拟 host 的开合、拖动、双任务、审批、边缘操作通过（/tmp/lulu-pet-vitest.log、/tmp/lulu-pet-window.log）。尚需与真实 host 联调，检查原素材依赖、休眠、输入法、重启和回退。勿删旧 desktop/renderer/poses。
+6. **尚无新版验收结论。** T4 并发冲突、T5 记忆重启与纠正、T6 长上下文拒绝保留、T8 文档/短提醒/订阅/笔记、T7 连接器掉线与 T9 正式回退均需补证。旧版 346 项 Python 测试和旧版演示不可当作新版结果。
+
+### 接手后的执行顺序
+
+1. 保住工作区。先看上述 8 个新文件，检查脚本没有凭据、日志和个人数据。修默认模式，优先把 host 与 core 关联改动一起验证，避免中间提交类型不一致。清理当前改动的 Biome 提示。按功能组做本地提交。
+2. 下面从仓库根目录执行离线检查。先跑受影响模块，集成稳定后再跑一次完整 check/test。保留失败日志，别反复打印全部结果。
+
+```sh
+git status -sb
+git diff --check
+cd apps/agentherd
+pnpm --filter @agentherd/desktop typecheck
+pnpm exec vitest run packages/host/test/local-channel.test.ts packages/host/test/pet.test.ts packages/core/test/e2e/model.e2e.test.ts packages/core/test/e2e/persist.e2e.test.ts
+pnpm --filter @agentherd/desktop build
+(cd apps/desktop && pnpm exec electron test/lulu-window.cjs)
+```
+
+3. 仅在相关改动后，从仓库根按需运行 `node scripts/lulu-v2/model-live.mjs --live` 或追加 `--deny`。会产生费用。先检查脚本在新默认 observe 下如何处理允许与拒绝，禁止无界重试或对真实项目自动授权。
+4. 用独立短路径、权限 700 的空白目录跑完整 T1–T9。模型配置脚本 `node scripts/lulu-v2/model-setup.mjs <空白目录>` 复用原项目已配置的 DeepSeek 凭据，只应在该目录首次启动前执行，不覆盖已有文件。不要打印密钥或复制旧聊天。确认主管与执行器都可用，再为正式 home 单独配置。
+5. 通过 P6 门槛后切换启动器、演练回退、更新 README 和第三方署名。未验证能力保留旧实现，不并行运行两套定时服务。素材授权未解决前不推送含图历史。每次交接更新本节和末尾进度表。
 
 ## 一、已确认的产品决策
 
@@ -173,12 +219,12 @@ T3、T4、T6 可用可控的假执行器注入故障，T2 至少跑一次真实�
 | 阶段 | 状态 | 提交 / 证据 | 下一步 |
 |---|---|---|---|
 | 源码评审 | 完成 | 上游 7242bfa，旧版 6c79432；仅静态检查 | P0 |
-| P0 保护旧版 | 未开始 | — | 查任务、备份并验证 |
-| P1 引入与构建 | 未开始 | — | 树哈希、隔离启动 |
-| P2 本地渠道 | 未开始 | — | 复现未绑定分支 |
-| P3 模型与执行 | 未开始 | — | 原生模型短请求 |
-| P4 桌宠 | 未开始 | — | 先复用原生 UI |
-| P5 验收 | 未开始 | — | 填 T1–T9 |
-| P6 切换与清理 | 未开始 | — | 先演练回退 |
+| P0 保护旧版 | 首次完成 | 70aba1f，备份已校验 | 切换前再备份 |
+| P1 引入与构建 | 已导入，基线验证完成 | e0a66ee、c1397c1，失败单测复跑通过 | 集成后全量复验 |
+| P2 本地渠道 | 已实现，未提交 | 47 项 host 测试、桌面类型检查通过 | 默认 observe、真实重启、飞书回归 |
+| P3 模型与执行 | 真实 Pi 路径已通过，未提交 | T2 与拒绝实测，16 + 9 次请求 | 生产预算、审批联调、独立 Codex 路径 |
+| P4 桌宠 | 已适配，未提交 | 73 项测试和模拟 host 窗口验证 | 联调真实 host |
+| P5 验收 | 部分完成 | T1/T2/T3/T7/T9 有阶段证据，详见顶部 | 补齐未验项，单独报告失败 |
+| P6 切换与清理 | 未开始 | 旧入口仍运行，新版正式目录未创建 | 满足门槛后再切换 |
 
 每次交接附上当前分支、最新提交、正在运行的进程、数据目录、已验证和未验证事项、下一步第一条命令。任何尚未排除的外部副作用都单独写明。不要把本计划视为已完成的产品说明。
