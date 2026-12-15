@@ -1,0 +1,70 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { openState, listen } from "./bridge.mjs";
+import { transport, login } from "./transport.mjs";
+
+process.umask(0o077);
+const dir = join(
+	homedir(),
+	"Library",
+	"Application Support",
+	"MiniHarness-Lulu-Weixin",
+);
+const command = process.argv[2] || "status";
+const stop = new AbortController();
+for (const event of ["SIGINT", "SIGTERM"])
+	process.on(event, () => {
+		if (command === "login") process.exit(1);
+		stop.abort();
+	});
+async function run() {
+	const state = openState(dir);
+	try {
+		const saved = state.get();
+		if (command === "status") {
+			console.log(
+				saved ? "本机已有绑定，在线有效性需启动后验证。" : "尚未绑定微信。",
+			);
+			return;
+		}
+		if (command === "forget") {
+			state.clear();
+			console.log("本地绑定已清除，微信端解绑请在手机操作。");
+			return;
+		}
+		if (command === "login") {
+			const since = Date.now();
+			const auth = await login(dir);
+			if (saved && saved.owner !== auth.owner) {
+				console.log("扫码人不匹配，保留原绑定。");
+				return;
+			}
+			state.bind(auth, since);
+			console.log("本人绑定已保存在本机，可重新启动。");
+			return;
+		}
+		if (!saved) {
+			console.log("请先运行 login 扫码。");
+			process.exitCode = 1;
+			return;
+		}
+		if (command !== "echo") throw Error();
+		console.log(
+			"微信测试已启动。仅对本人发来的「你好」回复「我在」。按 Ctrl+C 停止。",
+		);
+		await listen(
+			state,
+			transport,
+			(text) => (text === "你好" ? "我在" : null),
+			stop.signal,
+		);
+	} finally {
+		state.close();
+	}
+}
+run().catch((e) => {
+	console.error(
+		e.errcode === 5 ? "微信连接已在运行。" : "未完成，请检查连接和绑定状态。",
+	);
+	process.exitCode = 1;
+});
