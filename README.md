@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/fliu0068-cmyk/mini-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/fliu0068-cmyk/mini-harness/actions/workflows/ci.yml)
 
-[噜噜桌面助手](desktop/README.md) 是这个仓库的新实验入口，可以聊天、查笔记、记偏好和设提醒。下方介绍原有的代码维护工作台。
+[噜噜桌面助手](desktop/README.md) 是这个仓库的新实验入口，支持拖入 PDF 问答、搜索旧对话、记偏好、设重复提醒和订阅 GitHub 新项目。下方介绍原有的代码维护工作台。
 
 一个用 Python 编写的代码维护 Agent，提供命令行和本地网页工作台。你描述需求，模型在项目副本中查找和修改已有源码。工作台展示改动和测试结果，确认后才写回原项目。
 
