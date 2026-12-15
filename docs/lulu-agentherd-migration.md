@@ -6,13 +6,14 @@
 
 > 请在本机 `~/Downloads/求职与项目/mini-harness` 的现有工作区继续，当前分支 `feat/lulu-agentherd`。先看 `git status -sb`、`git diff --stat`、`git ls-files --others --exclude-standard`，核对本节后从下方最新进展继续。不要从远端重新克隆、再次导入上游、清理未跟踪文件、切换到旧分支或直接重置。默认单 agent，按模块读代码和短日志，避免重复消耗长对话上下文。继续实施并按阶段本地提交，先通过验收，再切换正式入口。
 
-### 最新进展（2026-12-15 第二轮）
+### 最新进展（2026-12-15 第三轮）
 
-分支 `feat/lulu-agentherd`。代码最新提交 `e0fb56f`，交接文档提交以 `git log -1` 为准。已本地提交渠道、引导、启动和恢复（f085751）、文档监听异常处理（82cab28）、桌宠（5859c49）、隔离模型脚本（e0fb56f）。未推送，未跟踪的 .idea/ 保留。下次从真实窗口复验开始，在可用的 macOS 图形会话中从仓库根执行 `cd apps/agentherd/apps/desktop && pnpm exec electron test/lulu-window.cjs`，再联调真实 host。原启动器未改，正式 ~/.lulu-v2 仍不存在。本轮测试已退出，ps 受限，未重新核实旧进程。
+分支 `feat/lulu-agentherd`，代码最新提交 c8feb13，文档提交见 git log -1。前两轮提交 f085751、82cab28、5859c49、e0fb56f 已保留。未推送，未跟踪的 .idea/ 保留。旧入口未切换，~/.lulu-v2 未创建。隔离测试目录已清理，复查无测试 Electron 残留。下一步先在 macOS 图形会话从仓库根运行 `node scripts/lulu-v2/desktop-test.mjs`，核查系统通知和打包环境，再补 P5 缺口。
 
-- pnpm check、桌面构建通过。host 全套、飞书包、core 的 model/persist 和桌宠 state/figures 共 51 文件 555 项通过。文档监听异步 EMFILE 原可导致未捕获异常，已加回归，失败后记录日志，下次 start 可重建监听。监听中断期间外部编辑可能不会自动提交。
-- 全量 pnpm test --maxWorkers=5 共 2349 通过、7 跳过、5 失败，无未捕获错误（/tmp/lu-final-full.log）。仅在测试子进程取消大小写 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 后，herder 的 logins/models 和 rules 的 mass-delete 共 178 项复跑通过。使用系统默认 TMPDIR，避免改变临时目录规则测试的前提。
-- 余下 apps-search、pet-dock-controls、pet-talk 和单独的 lulu-window.cjs 均未通过。Electron SIGABRT，macOS 崩溃栈位于 _RegisterApplication / _NSInitializeAppContext。清除代理后单跑仍失败。尚未证明当前窗口行为。未运行付费实测，未切换或停止旧版。
+- Electron 44.7.0 在本轮可用的图形环境正常启动。上轮 _RegisterApplication SIGABRT 未复现，未修改启动安全设置。独立 lulu-window.cjs 和三个曾失败的窗口测试均通过。仍偶见 sandbox_extension_issue_file 警告。测试进程取消大小写 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 后，pnpm check 通过，pnpm test --maxWorkers=4 共 177 文件、2355 通过、7 跳过、0 失败（/tmp/lu-desktop-all.log）。
+- c8feb13 新增桌面集成测试。先在 apps/agentherd 执行 pnpm --filter @agentherd/desktop build。从仓库根执行上述命令，不配置聊天模型，验证可启动、桌宠发消息获反馈、文档创建和两次重开。未配置模型时无主管历史，首次加载向量模型可能访问网络。追加 --live 使用真实 DeepSeek Flash 和 Pi，产生费用，每次运行 1 次探针加最多 10 次模型转发，计数跨桌面重启。测试从 Electron 加载构建的主进程、真实 preload 和桌宠，以 DOM 事件点击和输入，真实 utility process、API 和 MCP，付费模式仅在宿主入口加临时请求限额。尚未验证 Finder 和安装包。
+- T1/T7/T9 真实联调三次分别计 10、9、10 次请求。前两次将新续做询问误判为过期审批，复核后明确校验问题、选项、不同目标和原卡失效。最后一轮（/tmp/lugui-final.log）聊天、Pi 写入拒绝、草稿保持、旧卡重按失效均通过。两次重启本机身份、原消息与测试文档保留，任务总数仍为 1，未自动执行，临时 Git 目录干净。三个宿主退出码均为 0，herd.sock 和 mcp.sock 均清理。此轮没有在真实桌面批准写入。
+- 2a208d1 修复无索引向量时仍等待查询嵌入的冷启动问题。测试中向量模型下载失败时使用关键词，未验向量检索。系统通知曾报 UNErrorDomain 1，桌宠内审批正常。系统通知、休眠、真实输入法、正式回退、生产预算仍需验证。
 
 ### 历史快照和数据位置
 
@@ -25,14 +26,14 @@
 
 1. **T1 本地渠道。** 未改上游时无绑定，改后 fresh home 自动建立本机身份、connected=true，petSay 可往返。47 项 host 相关测试通过（/tmp/lu-testlocal2.log）。渠道 agent 因额度中断。dev-bridge 原先缺 setupLocal，已补，交接时重跑桌面 typecheck 通过（/tmp/lulu-hand-type.log）。还需完整重启与可选飞书路径回归。
 2. **T2 与 T7 真实 DeepSeek Flash + Pi。** 临时 Git 项目里只读检查未改文件，原任务继续修改只动 add.js，独立 node test.js 通过，含配置探针共 16 次请求（/tmp/lu-live.log）。另一次显式切 observe，拒绝写入、旧卡片再次点击失效，工作区无变化，共 9 次（/tmp/lu-live-deny.log）。这是 runHost 级验证，不等于正式桌面全链路。没有验证新版 Codex 实际执行。
-3. **重要缺口。** 首次本地绑定已默认 observe，显式 assist 保持不变。新建 Host 连续两次重启验证身份和模式，另测模拟可选渠道切换、重启和恢复本地身份。仍需真实飞书和桌面进程联调。model-live 在临时加法项目先断言默认 observe，仅非拒绝路径显式切 assist，脚本仅做语法检查，未重跑付费调用。不能据一次拒绝测试声称所有内置操作都拦截。模型脚本仅对实测限制 1 次配置探针加最多 29 次调用，生产没有跨主管、Pi、重试的统一 30 次硬上限。正式放行前处理或明确限制未受控的自主运行。
+3. **重要缺口。** 首次本地绑定已默认 observe，显式 assist 保持不变。新建 Host 连续两次重启验证身份和模式，另测模拟可选渠道切换、重启和恢复本地身份。桌面进程联调见第三轮，真实飞书待验。model-live 在临时加法项目先断言默认 observe，仅非拒绝路径显式切 assist，脚本仅做语法检查，未重跑付费调用。不能据一次拒绝测试声称所有内置操作都拦截。模型脚本仅对实测限制 1 次配置探针加最多 29 次调用，生产没有跨主管、Pi、重试的统一 30 次硬上限。正式放行前处理或明确限制未受控的自主运行。
 4. **T3 部分通过。** 本地模式已接 requireOriginalSession。进入 prompt 后出错不换模型重发，恢复不到原会话不新建。5 个测试文件共 57 项通过（/tmp/lulu-safety.log）。使用模拟 ACP 子进程退出时写计数文件，另测重启后拒绝替代会话。本轮已串成同一模拟 ACP 用例，重开磁盘数据库、拒绝替代会话后计数仍为 1。检查失败提示和启动前回退是否符合预期。
-5. **P4、T9 部分通过。** 已接入噜噜渲染、独立 userData 和单实例。桌宠 73 项测试及真实 Electron 窗口配合模拟 host 的开合、拖动、双任务、审批、边缘操作通过（/tmp/lulu-pet-vitest.log、/tmp/lulu-pet-window.log）。尚需与真实 host 联调，检查原素材依赖、休眠、输入法、重启和回退。勿删旧 desktop/renderer/poses。
+5. **P4、T9 部分通过。** 已接入噜噜渲染、独立 userData 和单实例。桌宠 73 项测试及真实 Electron 窗口配合模拟 host 的开合、拖动、双任务、审批、边缘操作通过（/tmp/lulu-pet-vitest.log、/tmp/lulu-pet-window.log）。第三轮已联调真实 host 和重启，尚需检查原素材依赖、休眠、输入法和回退。勿删旧 desktop/renderer/poses。
 6. **尚无新版验收结论。** T4 并发冲突、T5 记忆重启与纠正、T6 长上下文拒绝保留、T8 文档/短提醒/订阅/笔记、T7 连接器掉线与 T9 正式回退均需补证。旧版 346 项 Python 测试和旧版演示不可当作新版结果。
 
 ### 接手后的执行顺序
 
-1. 先复验 Electron 和真实 host，再核对生产请求预算，补 P5 剩余项目。保留旧入口和旧数据。
+1. 先核查系统通知，再核对生产请求预算，补 P5 剩余项目。保留旧入口和旧数据。
 
 2. 下面从仓库根目录执行离线检查。先跑受影响模块，集成稳定后再跑一次完整 check/test。保留失败日志，别反复打印全部结果。
 
@@ -217,9 +218,9 @@ T3、T4、T6 可用可控的假执行器注入故障，T2 至少跑一次真实�
 | 源码评审 | 完成 | 上游 7242bfa，旧版 6c79432；仅静态检查 | P0 |
 | P0 保护旧版 | 首次完成 | 70aba1f，备份已校验 | 切换前再备份 |
 | P1 引入与构建 | 已导入，基线验证完成 | e0a66ee、c1397c1，失败单测复跑通过 | 集成后全量复验 |
-| P2 本地渠道 | 已提交 | f085751，observe、两次 Host 重启、模拟渠道往返通过 | 桌面重启、真实飞书 |
-| P3 模型与执行 | 已提交，原 Pi 实测通过 | T2 与拒绝实测，16 + 9 次请求 | 生产预算、审批联调、独立 Codex 路径 |
-| P4 桌宠 | 5859c49 已提交 | 早期窗口验证通过，本轮 Electron 启动中止 | 复验窗口、联调真实 host |
+| P2 本地渠道 | 已提交 | f085751，observe、两次 Host 重启、模拟渠道往返通过 | 桌面重启通过，真实飞书待验 |
+| P3 模型与执行 | 已提交，原 Pi 实测通过 | T2 与拒绝实测，16 + 9 次请求 | 生产预算、桌面批准写入、独立 Codex 路径 |
+| P4 桌宠 | 5859c49 已提交 | c8feb13 真实窗口、host、Pi 拒绝和两次重启通过 | 系统通知、休眠、输入法、回退 |
 | P5 验收 | 部分完成 | T1/T2/T3/T7/T9 有阶段证据，详见顶部 | 补齐未验项，单独报告失败 |
 | P6 切换与清理 | 未开始 | 旧入口保留，新版正式目录未创建 | 满足门槛后再切换 |
 
