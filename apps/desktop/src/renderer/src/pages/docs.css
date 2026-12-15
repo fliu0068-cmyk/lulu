@@ -1,0 +1,1177 @@
+/* 文档 page (ADR 0108): library tree on the left, the article on a white page, Feishu-like. */
+
+.ah-docs {
+  display: grid;
+  grid-template-columns: var(--ah-docs-side, 228px) minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  color: var(--color-ink);
+}
+.ah-docs.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+.ah-docs.resizing .ah-docs-main iframe {
+  pointer-events: none;
+}
+.ah-docs.folded {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.ah-docs.folded .ah-docs-side {
+  visibility: hidden;
+  padding: 0;
+  border: 0;
+}
+
+/* ---------------------------------------------------------------- library */
+
+.ah-docs-side {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--color-line);
+  padding: 16px 10px 10px;
+}
+.ah-docs-resizer {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  z-index: 10;
+  width: 9px;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+.ah-docs-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.ah-docs-resizer:hover::after,
+.ah-docs-resizer.active::after,
+.ah-docs-resizer:focus-visible::after {
+  background: var(--color-accent);
+}
+.ah-docs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 10px 8px;
+}
+.ah-docs-head b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ah-docs-head div {
+  display: flex;
+  gap: 2px;
+}
+.ah-docs-head button,
+.ah-docs-act {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--color-ink-2);
+}
+.ah-docs-head button:hover,
+.ah-docs-act:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-docs-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 4px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--color-control);
+  color: var(--color-ink-muted);
+}
+.ah-docs-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 13px;
+}
+.ah-docs-search kbd {
+  font: 11px inherit;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.ah-docs-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 2px 4px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--color-ink-2);
+}
+.ah-docs-new:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-docs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ah-docs-label {
+  font-size: 11.5px;
+  color: var(--color-ink-muted);
+  padding: 12px 8px 4px;
+}
+.ah-docs-leaf,
+.ah-docs-folder {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  padding-right: 4px;
+}
+.ah-docs-leaf:hover,
+.ah-docs-folder:hover {
+  background: var(--color-hover);
+}
+.ah-docs-leaf.cur {
+  background: var(--color-selected);
+}
+.ah-docs-leaf-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--color-ink-2);
+}
+.ah-docs-folder .ah-docs-leaf-main {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+.ah-docs-leaf.cur .ah-docs-leaf-main {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+.ah-docs-ic,
+.ah-docs-caret {
+  flex: none;
+  color: var(--color-ink-muted);
+}
+.ah-docs-lt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ah-docs-folder em {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--color-ink-muted);
+}
+.ah-docs-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
+}
+.ah-docs-act {
+  visibility: hidden;
+  width: 22px;
+  height: 22px;
+}
+.ah-docs-leaf:hover .ah-docs-act,
+.ah-docs-folder:hover .ah-docs-act {
+  visibility: visible;
+}
+.ah-docs-folder:hover em {
+  display: none;
+}
+.ah-docs-empty,
+.ah-docs-note {
+  padding: 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--color-ink-muted);
+}
+.ah-docs-menu {
+  position: fixed;
+  z-index: 30;
+  width: 168px;
+  padding: 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-raised);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+}
+.ah-docs-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+.ah-docs-menu button:hover {
+  background: var(--color-hover);
+}
+.ah-docs-menu .danger {
+  color: var(--color-danger-text);
+}
+.ah-docs-menu hr {
+  margin: 4px 2px;
+  border: 0;
+  border-top: 1px solid var(--color-line);
+}
+.ah-docs-move {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.ah-docs-move button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: left;
+}
+.ah-docs-move button:hover {
+  background: var(--color-hover);
+}
+
+/* ---------------------------------------------------------------- article */
+
+.ah-docs-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+}
+.ah-docs-blank {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink-muted);
+  font-size: 14px;
+  text-align: center;
+  padding: 24px;
+}
+.ah-docs-blank span {
+  font-size: 12px;
+}
+
+.ah-doc-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+}
+.ah-doc-topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 48px;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--color-line);
+}
+.ah-doc-crumb {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--color-ink-muted);
+}
+.ah-doc-crumb span {
+  margin: 0 6px;
+  color: var(--color-ink-placeholder);
+}
+.ah-doc-crumb b {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+.ah-doc-status {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+.ah-doc-status.untitled,
+.ah-doc-status.conflict {
+  color: var(--color-warning-text);
+}
+.ah-doc-status.failed {
+  color: var(--color-danger-text);
+}
+.ah-doc-status button {
+  margin-left: 4px;
+  color: var(--color-accent-text);
+}
+.ah-doc-tools {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.ah-doc-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  color: var(--color-ink-2);
+}
+.ah-doc-icon:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-doc-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-padding-top: 24px;
+}
+
+/* The page: one centred column; the left gutter holds the block handles. */
+.ah-doc {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 28px 64px 160px;
+}
+.ah-doc-title {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 32px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: text;
+}
+.ah-doc-title::placeholder {
+  color: var(--color-ink-placeholder);
+}
+.ah-doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--color-ink-muted);
+}
+.ah-doc-draft {
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  line-height: 20px;
+}
+.ah-doc-tag {
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--color-inset);
+  color: var(--color-ink-2);
+  line-height: 20px;
+}
+
+/* The conclusion: a quiet callout block, like Feishu's. */
+.ah-doc-summary {
+  display: flex;
+  gap: 10px;
+  margin: 20px 0 8px;
+  padding: 11px 16px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 16%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+}
+.ah-doc-summary-mark {
+  flex: none;
+  font-size: 15px;
+  line-height: 26px;
+}
+.ah-doc-summary textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  field-sizing: content;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 26px;
+  cursor: text;
+}
+.ah-doc-summary textarea::placeholder {
+  color: var(--color-ink-placeholder);
+}
+
+.ah-doc-problems {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--color-warning-text);
+}
+.ah-doc-problems > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  color: inherit;
+}
+.ah-doc-problems-caret {
+  transition: transform 0.15s;
+}
+.ah-doc-problems.open .ah-doc-problems-caret {
+  transform: rotate(90deg);
+}
+.ah-doc-problems ul {
+  margin: 4px 0 0 20px;
+  padding: 0;
+  list-style: disc;
+  line-height: 1.7;
+  color: var(--color-ink-2);
+}
+
+.ah-doc-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: 13px;
+}
+.ah-doc-conflict span {
+  flex: 1;
+  min-width: 200px;
+}
+.ah-doc-conflict button {
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12.5px;
+}
+.ah-doc-conflict button.primary {
+  background: var(--color-accent);
+  color: #fff;
+}
+
+/* ---------------------------------------------------------------- body (Crepe) */
+
+.ah-doc-body {
+  margin-top: 0;
+  /* Feishu's blue (B500): #3370ff on light pages, #4c88ff on dark ones. */
+  --ah-doc-blue: #4c88ff;
+}
+@media (prefers-color-scheme: light) {
+  .ah-doc-body {
+    --ah-doc-blue: #3370ff;
+  }
+}
+.ah-doc-body .milkdown {
+  --crepe-color-background: transparent;
+  --crepe-color-on-background: var(--color-ink);
+  --crepe-color-surface: var(--color-surface-raised);
+  --crepe-color-surface-low: var(--color-inset);
+  --crepe-color-on-surface: var(--color-ink);
+  --crepe-color-on-surface-variant: var(--color-ink-2);
+  --crepe-color-outline: var(--color-ink-muted);
+  --crepe-color-primary: var(--color-accent);
+  --crepe-color-secondary: var(--color-accent-soft);
+  --crepe-color-on-secondary: var(--color-ink);
+  --crepe-color-inverse: var(--color-surface-raised);
+  --crepe-color-on-inverse: var(--color-ink);
+  --crepe-color-inline-code: var(--color-ink);
+  --crepe-color-error: var(--color-danger-text);
+  --crepe-color-hover: var(--color-hover);
+  --crepe-color-selected: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  --crepe-color-inline-area: var(--color-inset);
+  --crepe-base-font-size: 16px;
+  --crepe-font-title: inherit;
+  --crepe-font-default: inherit;
+  --crepe-font-code: "SF Mono", Menlo, Consolas, monospace;
+  --crepe-shadow-1: 0 2px 8px rgba(0, 0, 0, 0.1);
+  --crepe-shadow-2: 0 6px 24px rgba(0, 0, 0, 0.14);
+}
+/*
+ * Spacing like Feishu docs: 16 px text on 26 px lines, 8 px between blocks, a little more above
+ * headings. Blocks are spaced with padding, not margin, so the pointer is always over some block
+ * and the block handle does not blink out between them.
+ */
+.ah-doc-body .milkdown .ProseMirror {
+  padding: 0 0 40px;
+  outline: none;
+  cursor: text;
+  caret-color: var(--color-ink);
+  line-height: 26px;
+}
+.ah-doc-body .milkdown .ProseMirror :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, hr) {
+  margin: 0;
+}
+.ah-doc-body .milkdown .ProseMirror p {
+  padding: 4px 0;
+  line-height: 26px;
+}
+.ah-doc-body .milkdown .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
+  padding: 0 0 4px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.ah-doc-body .milkdown .ProseMirror h1 {
+  padding-top: 20px;
+  font-size: 28px;
+  line-height: 38px;
+}
+.ah-doc-body .milkdown .ProseMirror h2 {
+  padding-top: 16px;
+  font-size: 24px;
+  line-height: 34px;
+}
+.ah-doc-body .milkdown .ProseMirror h3 {
+  padding-top: 12px;
+  font-size: 20px;
+  line-height: 30px;
+}
+.ah-doc-body .milkdown .ProseMirror :is(h4, h5, h6) {
+  padding-top: 8px;
+  font-size: 17px;
+  line-height: 28px;
+}
+.ah-doc-body .milkdown .ProseMirror > :is(h1, h2, h3, h4, h5, h6):first-child,
+.ah-doc-body
+  .milkdown
+  .ProseMirror
+  > .ProseMirror-widget:first-child
+  + :is(h1, h2, h3, h4, h5, h6) {
+  padding-top: 10px;
+}
+.ah-doc-body .milkdown .ProseMirror strong {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.ah-doc-body .milkdown .ProseMirror a {
+  color: var(--color-accent-text);
+  text-decoration: none;
+  cursor: pointer;
+}
+.ah-doc-body .milkdown .ProseMirror a:hover {
+  text-decoration: underline;
+}
+/* Inline code: a light grey chip in the text colour, not a red one. */
+.ah-doc-body .milkdown .ProseMirror :not(pre) > code {
+  display: inline;
+  padding: 1px 4px;
+  margin: 0 2px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-inset);
+  color: var(--color-ink);
+  font-size: 0.875em;
+  line-height: inherit;
+}
+.ah-doc-body .milkdown .ProseMirror blockquote {
+  padding: 4px 0 4px 14px;
+  color: var(--color-ink-2);
+}
+.ah-doc-body .milkdown .ProseMirror blockquote p {
+  padding: 0;
+}
+.ah-doc-body .milkdown .ProseMirror blockquote::before {
+  width: 3px;
+  top: 6px;
+  bottom: 6px;
+  background: var(--color-line-strong);
+}
+/* A divider: a 1 px line in the middle of a 17 px block. */
+.ah-doc-body .milkdown .ProseMirror hr {
+  height: 17px;
+  border: 0;
+  background:
+    linear-gradient(var(--color-line-strong), var(--color-line-strong)) center / 100% 1px no-repeat;
+}
+.ah-doc-body .milkdown .milkdown-list-item-block li {
+  gap: 6px;
+}
+.ah-doc-body .milkdown .milkdown-list-item-block li .label-wrapper {
+  width: 22px;
+  height: 34px;
+}
+/* Bullets and numbers in Feishu's blue, as Feishu docs draw them. */
+.ah-doc-body .milkdown .milkdown-list-item-block li .label-wrapper .label {
+  color: var(--ah-doc-blue);
+}
+.ah-doc-body .milkdown .milkdown-list-item-block li .label-wrapper svg {
+  fill: var(--ah-doc-blue);
+}
+/* To-dos: a small box; a done one is blue and its words are struck through. */
+.ah-doc-body .milkdown .milkdown-list-item-block li .label-wrapper :is(.checked, .unchecked) svg {
+  width: 19px;
+  height: 19px;
+  fill: var(--color-ink-muted);
+}
+.ah-doc-body .milkdown .milkdown-list-item-block li .label-wrapper .checked svg {
+  fill: var(--color-accent);
+}
+.ah-doc-body .milkdown .milkdown-list-item-block li:has(> .label-wrapper .checked) > .children {
+  color: var(--color-ink-muted);
+  text-decoration: line-through;
+}
+.ah-doc-body .milkdown .ProseMirror ::selection {
+  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+}
+
+/*
+ * Block handle, like Feishu's: one drag handle right beside the block, centred on its first line,
+ * shown at once (no sliding). A click opens the block menu. The 「+」 shows only on an empty line
+ * (`data-empty`, set when the handle is placed).
+ */
+.ah-doc-body .milkdown .milkdown-block-handle {
+  gap: 0;
+  padding: 0;
+  transition: none;
+}
+.ah-doc-body .milkdown .milkdown-block-handle:not([data-empty="true"]) .operation-item:first-child {
+  display: none;
+}
+.ah-doc-body .milkdown .milkdown-block-handle .operation-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  cursor: grab;
+}
+.ah-doc-body .milkdown .milkdown-block-handle[data-empty="true"] .operation-item:first-child {
+  cursor: pointer;
+}
+.ah-doc-body .milkdown .milkdown-block-handle .operation-item:hover {
+  background: var(--color-hover);
+}
+.ah-doc-body .milkdown .milkdown-block-handle .operation-item > * {
+  display: flex;
+}
+.ah-doc-body .milkdown .milkdown-block-handle .operation-item svg {
+  width: 22px;
+  height: 22px;
+  fill: var(--color-ink-dim);
+}
+.ah-doc-body .milkdown .milkdown-block-handle .operation-item:hover svg {
+  fill: var(--color-ink);
+}
+
+/* A block picked with its handle (the block menu is open, or it is being dragged). */
+.ah-doc-body .milkdown .ProseMirror .ProseMirror-selectednode {
+  outline: none;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--color-accent) 9%, transparent);
+}
+/* A picked code block or drawing: a thin ring on its grey box, not around its spacing. */
+.ah-doc-body .milkdown .milkdown-code-block.selected {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+
+/* Menus: the app's popover look. */
+.ah-doc-body
+  .milkdown
+  :is(.milkdown-toolbar, .milkdown-slash-menu, .milkdown-link-preview, .milkdown-link-edit) {
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.14));
+}
+/* Slash menu: a compact list, about eight rows tall. */
+.ah-doc-body .milkdown .milkdown-slash-menu {
+  background: var(--color-surface);
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .tab-group {
+  padding: 6px 6px 0;
+  border-bottom: 1px solid var(--color-line);
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .tab-group ul {
+  gap: 2px;
+  padding: 0 0 6px;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .tab-group ul li {
+  padding: 3px 8px;
+  border-radius: 5px;
+  color: var(--color-ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .tab-group ul li.selected {
+  background: var(--color-selected);
+  color: var(--color-ink);
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups {
+  max-height: 300px;
+  padding: 4px 6px 6px;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group h6 {
+  padding: 6px 8px 2px;
+  color: var(--color-ink-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group li {
+  min-width: 188px;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group li svg {
+  width: 18px;
+  height: 18px;
+  fill: var(--color-ink-2);
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group li > span {
+  color: var(--color-ink);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group li.hover {
+  background: var(--color-hover);
+}
+.ah-doc-body .milkdown .milkdown-slash-menu .menu-groups .menu-group + .menu-group::before {
+  margin: 4px 8px;
+}
+
+/* Selection toolbar: a slim bar of small buttons, like Feishu's. */
+.ah-doc-body .milkdown .milkdown-toolbar {
+  padding: 3px;
+  border-radius: 8px;
+}
+.ah-doc-body .milkdown .milkdown-toolbar .toolbar-item {
+  width: 28px;
+  height: 28px;
+  margin: 0 1px;
+  padding: 5px;
+  border-radius: 5px;
+}
+.ah-doc-body .milkdown .milkdown-toolbar .toolbar-item svg {
+  width: 18px;
+  height: 18px;
+  fill: var(--color-ink-2);
+}
+.ah-doc-body .milkdown .milkdown-toolbar .toolbar-item.active svg {
+  fill: var(--color-accent);
+}
+.ah-doc-body .milkdown .milkdown-toolbar .divider {
+  height: 16px;
+  margin: 6px 4px;
+}
+
+/* Code blocks: a grey block, a small language button and copy on top, no line numbers. */
+.ah-doc-body .milkdown .milkdown-code-block {
+  /* The 8 px above and below are transparent borders, so they still count as the block. */
+  margin: 0;
+  padding: 6px 14px 10px;
+  border-block: 8px solid transparent;
+  border-radius: 8px / 16px;
+  background: var(--color-inset);
+  background-clip: padding-box;
+}
+.ah-doc-body .milkdown .milkdown-code-block .tools {
+  min-height: 26px;
+  font-size: 12px;
+}
+.ah-doc-body .milkdown .milkdown-code-block .language-button {
+  gap: 2px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 1;
+}
+.ah-doc-body .milkdown .milkdown-code-block .language-button:hover {
+  background: var(--color-hover);
+}
+.ah-doc-body .milkdown .milkdown-code-block .language-button .expand-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.ah-doc-body .milkdown .milkdown-code-block .tools-button-group button {
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.ah-doc-body .milkdown .milkdown-code-block:hover .tools-button-group button {
+  opacity: 1;
+}
+.ah-doc-body .milkdown .milkdown-code-block .tools-button-group button:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-doc-body .milkdown .milkdown-code-block .tools-button-group svg {
+  width: 14px;
+  height: 14px;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-editor {
+  background: transparent;
+  font-size: 13px;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-scroller {
+  font-family: var(--crepe-font-code);
+  line-height: 1.65;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-gutters {
+  display: none;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-content {
+  padding: 2px 0;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-line {
+  padding: 0;
+}
+.ah-doc-body .milkdown .milkdown-code-block .cm-activeLine {
+  background: transparent;
+}
+.ah-doc-body .milkdown .milkdown-code-block .preview-panel {
+  margin-top: 4px;
+}
+.ah-doc-body .milkdown .milkdown-code-block .preview-divider {
+  height: 1px;
+  margin: 8px 0;
+  background: var(--color-line);
+}
+.ah-doc-body .milkdown .milkdown-code-block .preview-label {
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+
+/* HTML blocks run in a sandboxed frame; SVG blocks are pictures. */
+.ah-doc-embed iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.ah-doc-svg {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+/*
+ * A drawing shown as its picture (an svg or html block with its code folded) sits on the page
+ * like a picture, as in Feishu: no grey block and nothing over it on hover. Its code opens from
+ * the block menu (改代码) or a double click; then the usual code tools show.
+ */
+.ah-doc-body .milkdown .milkdown-code-block:has(> .codemirror-host.hidden) {
+  position: relative;
+  padding: 4px 0;
+  background: transparent;
+}
+.ah-doc-body .milkdown .milkdown-code-block:has(> .codemirror-host.hidden) .tools {
+  display: none;
+}
+.ah-doc-body .milkdown .milkdown-code-block:has(> .codemirror-host.hidden) .preview-panel {
+  margin-top: 0;
+}
+
+/*
+ * Tables: thin lines, a grey header. Words and headers stay whole (no 「Is / su / e」); only long
+ * code may break anywhere. A table too wide for the column scrolls sideways, as in Feishu.
+ */
+.ah-doc-body .milkdown .milkdown-table-block {
+  margin: 0;
+  padding: 8px 0;
+}
+.ah-doc-body .milkdown .milkdown-table-block .table-wrapper {
+  overflow-x: auto;
+}
+.ah-doc-body .milkdown .milkdown-table-block table {
+  width: 100%;
+  table-layout: auto;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ah-doc-body .milkdown .milkdown-table-block :is(th, td) p {
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ah-doc-body .milkdown .milkdown-table-block :is(th, td) {
+  overflow-wrap: break-word;
+  padding: 6px 10px;
+  border: 1px solid var(--color-line-strong);
+}
+.ah-doc-body .milkdown .milkdown-table-block :is(th, td) code {
+  overflow-wrap: anywhere;
+}
+.ah-doc-body .milkdown .milkdown-table-block th {
+  background: var(--color-inset);
+  font-weight: 600;
+  word-break: keep-all;
+}
+
+/* Pictures. */
+.ah-doc-body .milkdown .milkdown-image-block {
+  margin: 0;
+  padding: 4px 0;
+}
+.ah-doc-body .milkdown .milkdown-image-block .image-wrapper img {
+  border-radius: 6px;
+}
+
+/* ---------------------------------------------------------------- outline */
+
+/* Narrow page: dashes on the right; hovering opens the list. */
+.ah-doc-toc {
+  position: absolute;
+  top: 96px;
+  right: 10px;
+  z-index: 5;
+}
+.ah-doc-toc-dashes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 9px;
+  padding: 8px 4px;
+}
+.ah-doc-toc-dashes span {
+  display: block;
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-line-strong);
+}
+.ah-doc-toc-dashes span.l1 {
+  width: 10px;
+}
+.ah-doc-toc-dashes span.l2 {
+  width: 7px;
+}
+.ah-doc-toc-dashes span.on {
+  background: var(--color-accent);
+}
+.ah-doc-toc-list {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: none;
+  flex-direction: column;
+  width: 240px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.14));
+}
+.ah-doc-toc:hover .ah-doc-toc-list {
+  display: flex;
+}
+.ah-doc-toc-list b {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-ink-muted);
+}
+.ah-doc-toc-list button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ah-doc-toc-list button.l1 {
+  padding-left: 20px;
+}
+.ah-doc-toc-list button.l2 {
+  padding-left: 32px;
+  font-size: 12.5px;
+}
+.ah-doc-toc-list button:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-doc-toc-list button.on {
+  color: var(--color-accent-text);
+}
+
+/* Wide page: the list stays open on the left, like Feishu's outline. */
+@container (min-width: 1240px) {
+  .ah-doc-toc {
+    top: 80px;
+    right: auto;
+    left: 20px;
+    width: 180px;
+  }
+  .ah-doc-toc-dashes {
+    display: none;
+  }
+  .ah-doc-toc-list,
+  .ah-doc-toc:hover .ah-doc-toc-list {
+    position: static;
+    display: flex;
+    width: auto;
+    max-height: calc(100vh - 160px);
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--color-line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .ah-doc-toc-list b {
+    padding-left: 12px;
+  }
+  .ah-doc-toc-list button {
+    border-radius: 0 6px 6px 0;
+    margin-left: -1px;
+    border-left: 2px solid transparent;
+    padding-left: 12px;
+  }
+  .ah-doc-toc-list button.l1 {
+    padding-left: 24px;
+  }
+  .ah-doc-toc-list button.l2 {
+    padding-left: 36px;
+  }
+  .ah-doc-toc-list button.on {
+    border-left-color: var(--color-accent);
+  }
+}
+
+/*
+ * The block menu (components/DocBlockMenu.tsx), opened from a block's handle like Feishu's: a row
+ * of kinds to turn the block into, then the actions. It lives on <body>, outside the page.
+ */
+.ah-block-menu {
+  position: fixed;
+  z-index: 1000;
+  width: 264px;
+  padding: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--ah-shadow-popover);
+  color: var(--color-ink);
+  font-size: calc(13.5px * var(--ah-font-scale));
+  user-select: none;
+}
+.ah-block-menu-kinds {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 2px;
+}
+.ah-block-menu-kinds button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--color-ink-muted);
+}
+.ah-block-menu-kinds button:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.ah-block-menu-kinds button.on {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+/* A picture's address, as the Markdown writes it, above its items. */
+.ah-block-menu-where {
+  overflow: hidden;
+  padding: 4px 8px 6px;
+  color: var(--color-ink-muted);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ah-font-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ah-block-menu-line {
+  height: 1px;
+  margin: 6px 2px;
+  background: var(--color-line);
+}
+.ah-block-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+.ah-block-menu-item svg {
+  color: var(--color-ink-muted);
+}
+.ah-block-menu-item:hover {
+  background: var(--color-hover);
+}
+.ah-block-menu-item.danger:hover,
+.ah-block-menu-item.danger:hover svg {
+  color: var(--color-danger-text);
+}
