@@ -105,7 +105,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 		// Claim before either external call. Never replay an uncertain send.
 		let reply;
 		try {
-			reply = await answer(input.text);
+			reply = await answer(input.text,input.at);
 		} catch {
 			log("模型请求失败，未重试。");
 			continue;

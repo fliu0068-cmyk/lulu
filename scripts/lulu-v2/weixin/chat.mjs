@@ -1,0 +1,75 @@
+import { readFileSync, existsSync } from "node:fs";
+import { parseEnv } from "node:util";
+import { stylePrompt } from "../../../apps/agentherd/packages/herder/src/style.ts";
+import { resolveModel } from "../../../apps/agentherd/packages/herder/src/models.ts";
+
+// Reuse the desktop model and voice, without the desktop tools, transcript or task authority.
+export function configuredChat(signal) {
+	const file = new URL("../../../.env", import.meta.url);
+	const env = existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
+	const key =
+		process.env.DEEPSEEK_API_KEY ||
+		env.DEEPSEEK_API_KEY ||
+		(env.ANTHROPIC_BASE_URL === "https://api.deepseek.com/anthropic" &&
+			env.ANTHROPIC_API_KEY);
+	if (!key) throw Error("model missing");
+	const name = env.MODEL_ID || "deepseek-flash";
+	const model = resolveModel(
+		{ kind: "builtin", id: "deepseek", provider: "deepseek", models: [name] },
+		name,
+	);
+	if (model.baseUrl !== "https://api.deepseek.com") throw Error("model host");
+	return chat(async (messages) => {
+		const res = await fetch(model.baseUrl + "/chat/completions", {
+			method: "POST",
+			redirect: "error",
+			headers: {
+				"content-type": "application/json",
+				authorization: "Bearer " + key.trim(),
+			},
+			body: JSON.stringify({
+				model: model.id,
+				messages,
+				max_tokens: 600,
+				stream: false,
+			}),
+			signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+		});
+		if (!res.ok) throw Error("model unavailable");
+		const result = await res.json();
+		const choice = result.choices?.[0];
+		if (choice?.finish_reason !== "stop") throw Error("incomplete");
+		return choice.message?.content;
+	});
+}
+
+export function chat(complete) {
+	const system = {
+		role: "system",
+		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。每次回复最多 400 个汉字。\n${stylePrompt()}`,
+	};
+	const turns = [];
+	let remaining = 30;
+	return async (text) => {
+		if (text === "/清空") {
+			turns.length = 0;
+			return "已清空本次微信对话上下文。";
+		}
+		if (text === "/帮助")
+			return "我是噜噜，当前只支持文字聊天。发 /清空 可清除本次上下文。";
+		if (remaining === 0)
+			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
+		remaining--;
+		const user = { role: "user", content: text };
+		try {
+			const result = await complete([system, ...turns, user]);
+			if (typeof result !== "string" || !result.trim()) throw Error();
+			const reply = Array.from(result.trim()).slice(0, 800).join("");
+			turns.push(user, { role: "assistant", content: reply });
+			if (turns.length > 12) turns.splice(0, 2);
+			return reply;
+		} catch {
+			return "这次没能生成完整回复，请稍后再试。";
+		}
+	};
+}

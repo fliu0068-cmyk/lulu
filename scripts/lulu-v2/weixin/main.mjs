@@ -48,6 +48,21 @@ async function run() {
 			process.exitCode = 1;
 			return;
 		}
+		if (command === "chat") {
+			const { configuredChat } = await import("./chat.mjs");
+			const answer = configuredChat(stop.signal);
+			const since = Date.now();
+			console.log(
+				"噜噜微信文字模式已启动。新私聊会交给 DeepSeek，最多 30 次请求。按 Ctrl+C 停止。",
+			);
+			await listen(
+				state,
+				transport,
+				(text, at) => (at >= since - 2000 ? answer(text) : null),
+				stop.signal,
+			);
+			return;
+		}
 		if (command !== "echo") throw Error();
 		console.log(
 			"微信测试已启动。仅对本人发来的「你好」回复「我在」。按 Ctrl+C 停止。",
