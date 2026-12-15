@@ -54,6 +54,24 @@ async function run() {
     await wait("send enabled", () => js("!!document.querySelector('.pet-send:not(:disabled)')"));
     await js("document.querySelector('.pet-send').click()");
   };
+  const goalCheck = async (cmd, needle) => {
+    await send("/目标 " + cmd);
+    await wait(
+      "goal " + needle,
+      () =>
+        js(
+          `document.querySelector('.pet-chat-list')?.innerText.includes(${JSON.stringify(needle)})`,
+        ),
+      45000,
+    );
+  };
+  if (LULU_ROUND === "0") {
+    await goalCheck("新增 2099-01-01 6 20 面试模拟", "0/6");
+    await goalCheck("记录 1 1 2", "2/6");
+    assert.ok(!(await host("pet")).history.some((h) => h.text.includes("面试模拟")));
+  } else {
+    await goalCheck("列表", "2/6");
+  }
   const greeting = "你叫什么名字？请只用中文回答你的名字。";
   if (LULU_ROUND === "0") {
     await host("updateSettings", { pet: { suggest: false } });

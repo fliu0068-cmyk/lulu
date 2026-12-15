@@ -46,6 +46,7 @@ import {
   builtinProviders,
   dreamModels,
   fallbackOrder,
+  goalDialog,
   herderFromSettings,
   LOGIN_FIELD,
   loginsFor,
@@ -1579,6 +1580,8 @@ export class Host implements HostApi {
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    const goalReply = goalDialog(this.opts.home, text, paths.length > 0);
+    if (goalReply !== undefined) return { ...this.pet(), goalReply };
     await this.petFeed.say(text, droppedFiles(paths, locale));
     return this.pet();
   }

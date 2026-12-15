@@ -212,6 +212,7 @@ export function Pet() {
   const [busy, setBusy] = useState(false);
   const [pendingSays, setPendingSays] = useState<PendingSay[]>([]);
   const nextSayId = useRef(-1);
+  const [goalLines, setGoalLines] = useState<Entry[]>([]);
   const [note, setNote] = useState<string>();
   /** What the approve shortcut did, shown above the input (ADR 0080). */
   const [arm, setArm] = useState<PetArm>();
@@ -614,6 +615,7 @@ export function Pet() {
   const shownSays = remainingSays(pendingSays, view.history);
   const entries: Entry[] = [
     ...conversationOf(view, tasks, now),
+    ...goalLines,
     ...shownSays.map(
       (s): Entry => ({
         kind: "line",
@@ -623,6 +625,7 @@ export function Pet() {
       }),
     ),
   ];
+  if (goalLines.length) entries.sort((a, b) => a.at.localeCompare(b.at));
   const newestKey = entries.at(-1)?.key;
   useLayoutEffect(() => {
     const el = listEl.current;
@@ -876,11 +879,33 @@ export function Pet() {
         text,
         sending.map((d) => d.path),
       );
+      if (next.goalReply !== undefined) {
+        const at = new Date().toISOString();
+        const pair: Entry[] = [
+          {
+            kind: "line",
+            key: `goal-q${id}`,
+            at: entry.at,
+            line: { id, at: entry.at, kind: "owner", text },
+          },
+          {
+            kind: "line",
+            key: `goal-a${id}`,
+            at,
+            line: { id, at, kind: "say", text: next.goalReply },
+          },
+        ];
+        setGoalLines((prev) => [...prev, ...pair].slice(-40));
+        setNote(undefined);
+      }
       setView(next);
       setPendingSays((prev) => {
         // With files the stored line reads differently, so it is not waited for.
         const directReply =
-          sending.length > 0 || text.startsWith("/") || next.last?.id !== prevLastId;
+          next.goalReply !== undefined ||
+          sending.length > 0 ||
+          text.startsWith("/") ||
+          next.last?.id !== prevLastId;
         const filtered = directReply ? prev.filter((p) => p.id !== id) : prev;
         return remainingSays(filtered, next.history);
       });
@@ -1202,7 +1227,7 @@ export function Pet() {
             offline
               ? "正在连接…"
               : (suggestion ??
-                (drops.length > 0 ? "说点什么，或直接发送" : "说点什么，或把文件拖到这里…"))
+                (drops.length > 0 ? "说点什么，或直接发送" : "说点什么，或输入 /目标…"))
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
@@ -1323,7 +1348,7 @@ export function Pet() {
             ) : tab === "cards" ? (
               cardsPage
             ) : entries.length === 0 ? (
-              <div className="pet-empty">想聊点什么？也可以让我帮你看看项目。</div>
+              <div className="pet-empty">想聊点什么？输入 /目标 查看计划和进度。</div>
             ) : (
               entries.map((entry, i) => {
                 const day = separatorOf(entry.at, entries[i - 1]?.at, new Date(now));

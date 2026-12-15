@@ -733,6 +733,8 @@ export interface PetPending {
 }
 
 export interface PetView {
+  /** Local response to petSay only, never forwarded to the conversation model. */
+  goalReply?: string;
   /** The chat channel is up, so the owner can talk and press buttons. */
   connected: boolean;
   /** The latest line AgentHerd sent; never the owner's own. */
