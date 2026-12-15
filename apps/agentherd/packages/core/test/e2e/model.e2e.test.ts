@@ -136,7 +136,7 @@ describe("configured model enforcement", () => {
 
 describe("E2E-MODEL-FALLBACK", () => {
   /** An agent that crashes before saying anything when its model is svc/broken. */
-  function switching(): AgentProfile {
+  function switching(counter?: string): AgentProfile {
     const good = join(dir, "good.yaml");
     writeFileSync(good, ONE_TURN);
     const bad = join(dir, "bad.yaml");
@@ -144,7 +144,9 @@ describe("E2E-MODEL-FALLBACK", () => {
     const wrapper = join(dir, "switch.mjs");
     writeFileSync(
       wrapper,
-      `process.argv.push("--script", process.env.TEST_MODEL === "svc/broken" ? ${JSON.stringify(bad)} : ${JSON.stringify(good)});
+      `import { appendFileSync } from "node:fs";
+if (${JSON.stringify(counter)}) process.once("exit", code => code === 1 && appendFileSync(${JSON.stringify(counter)}, "1"));
+process.argv.push("--script", process.env.TEST_MODEL === "svc/broken" ? ${JSON.stringify(bad)} : ${JSON.stringify(good)});
 await import(${JSON.stringify(pathToFileURL(BIN).href)});
 `,
     );
@@ -157,9 +159,9 @@ await import(${JSON.stringify(pathToFileURL(BIN).href)});
     };
   }
 
-  async function start(next: AgentModels["next"]) {
+  async function start(next: AgentModels["next"], counter?: string) {
     const channel = new FakeChannel("owner");
-    const store = Store.open(":memory:");
+    const store = Store.open(counter ? join(dir, "restart.db") : ":memory:");
     const herd = new Herd({
       home: dir,
       userHome: "/Users/me",
@@ -167,8 +169,9 @@ await import(${JSON.stringify(pathToFileURL(BIN).href)});
       binding: { channelId: "fake", ownerId: "owner", data: {} },
       mode: "assist",
       locale: "en",
+      requireOriginalSession: counter !== undefined,
       profiles: [
-        switching(),
+        switching(counter),
         {
           id: "dead",
           name: "Dead",
@@ -192,6 +195,35 @@ await import(${JSON.stringify(pathToFileURL(BIN).href)});
     await herd.start();
     return { channel, store, herd };
   }
+
+  it("Lulu never resubmits a prompt when the worker commits a write then exits without a reply", async () => {
+    const counter = join(dir, "side-effect");
+    const { herd, store } = await start(
+      async () => ({ profileId: "mock", model: "svc/good" }),
+      counter,
+    );
+    const { taskId, turn } = await herd.startTask(
+      "mock",
+      dir,
+      "append once",
+      "append once",
+      "svc/broken",
+    );
+    await expect(turn).rejects.toThrow();
+    expect(readFileSync(counter, "utf8")).toBe("1");
+    expect(store.auditRows("task.model-switched")).toHaveLength(0);
+    await herd.stop();
+    herds = herds.filter((h) => h !== herd);
+    store.close();
+    const restarted = await start(undefined, counter);
+    expect(restarted.herd.tasks().map((t) => t.id)).toEqual([taskId]);
+    expect(restarted.herd.openTasks()).toEqual([]);
+    await expect(restarted.herd.promptTask(taskId, "Check status only")).rejects.toThrow(
+      "原会话不可恢复",
+    );
+    expect(restarted.store.auditRows("task.reopened")).toHaveLength(0);
+    expect(readFileSync(counter, "utf8")).toBe("1");
+  });
 
   it("runs the turn again on the next model when the first broke before doing anything", async () => {
     const asked: string[][] = [];

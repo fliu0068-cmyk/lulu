@@ -50,6 +50,7 @@ export type {
 export const API_VERSION = 1;
 
 export interface ChannelStatus {
+  local?: boolean;
   bound: boolean;
   appId?: string;
   /** Connected to the chat app and following tasks. */
@@ -581,6 +582,7 @@ export const DEFAULT_HERDER_WINDOW = 128_000;
  * desktop's pet/figures.ts.
  */
 export const PET_FIGURES = [
+  "lulu",
   "deepseek",
   "claude",
   "clawd",
@@ -651,7 +653,7 @@ export const PET_DROP_MAX = 6;
 
 export const DEFAULT_PET: PetSettings = {
   on: true,
-  figure: "deepseek",
+  figure: "lulu",
   notify: true,
   sound: true,
   quietHours: "",
@@ -1277,6 +1279,7 @@ export interface HostApi {
   /** Brings back every found service the owner put away. */
   showFoundServices(): FoundServicesView;
   /** Starts the one-scan Feishu setup; progress comes as "setup" events. */
+  setupLocal(): Promise<HostStatus>;
   setupFeishu(): SetupState;
   cancelSetup(): SetupState;
   setupState(): SetupState;
@@ -1449,6 +1452,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "addFoundService",
   "hideFoundService",
   "showFoundServices",
+  "setupLocal",
   "setupFeishu",
   "cancelSetup",
   "setupState",

@@ -344,12 +344,14 @@ export class PetFeed {
   private seq = 0;
   private lastLine: Entry | undefined;
   /** Cards with buttons that still work, by message ref, oldest first. */
+  private readonly pressing = new Set<string>();
   private readonly open = new Map<string, View>();
   private sink: InboundSink | undefined;
   private ownerId: string | undefined;
   private inner: Channel | undefined;
   private held: HeldEcho | undefined;
   /** The echo quoted on a chat message, by message ref. */
+  private readonly delivered = new WeakSet<MessageRef>();
   private readonly echoed = new Map<string, string>();
   private readonly opts: PetFeedOptions;
 
@@ -404,7 +406,7 @@ export class PetFeed {
     const t = [text.trim(), ...(dropped.lines ?? [])].filter((x) => x !== "").join("\n");
     if (t === "" && images.length === 0) throw new Error("说点什么再发送");
     const { sink, ownerId } = this.inbound();
-    if (this.opts.echo !== undefined && this.inner !== undefined) {
+    if (this.opts.echo !== undefined && this.inner !== undefined && this.inner.id !== "local") {
       // Not a message of its own: the owner wrote it, so the chat app should not ring for it.
       // Held, not sent, so the Herder does not wait on Feishu either.
       const pictures = images.length === 0 ? "" : ` 🖼️×${images.length}`;
@@ -474,19 +476,27 @@ export class PetFeed {
 
   /** The owner pressed a button in the bubble: the same as pressing it on the Feishu card. */
   async press(target: string, action: string): Promise<void> {
-    const open = [...this.open.values()].some((v) =>
+    const entry = [...this.open].find(([, v]) =>
       buttonsOf(v).some((b) => b.target === target && b.action === action),
     );
-    if (!open) throw new Error("这件事已经处理过了");
+    if (!entry || this.pressing.has(target)) throw new Error("这件事已经处理过了");
     const { sink, ownerId } = this.inbound();
-    // A press is not an answer to what the owner typed: that goes first, alone.
-    if (this.inner !== undefined) await this.flush(this.inner);
-    await sink({ kind: "action", target, action, from: ownerId });
+    this.pressing.add(target);
+    try {
+      // Do not let a delayed flush deliver a button into a changed card or a new session.
+      if (this.inner !== undefined) await this.flush(this.inner);
+      if (sink !== this.sink || this.open.get(entry[0]) !== entry[1]) {
+        throw new Error("这件事已经处理过了");
+      }
+      await sink({ kind: "action", target, action, from: ownerId });
+    } finally {
+      this.pressing.delete(target);
+    }
   }
 
   private inbound(): { sink: InboundSink; ownerId: string } {
     if (this.sink === undefined || this.ownerId === undefined) {
-      throw new Error("AgentHerd 还没连上飞书，先在 App 里设置好");
+      throw new Error("消息通道尚未连接，请检查设置");
     }
     return { sink: this.sink, ownerId: this.ownerId };
   }
@@ -509,6 +519,8 @@ export class PetFeed {
 
   /** @internal */
   sent(ref: MessageRef, view: View): void {
+    if (ref.channelId === "local" && this.delivered.has(ref)) return;
+    this.delivered.add(ref);
     const k = key(ref);
     this.keep(k, view);
     const open = buttonsOf(view).length > 0;

@@ -44,6 +44,8 @@ import type { Watchdog } from "./watchdog.ts";
 import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 
 export interface HerdOptions {
+  /** Never resubmit a dispatched prompt or substitute a new session on recovery. */
+  requireOriginalSession?: boolean;
   /** AgentHerd home (`AGENTHERD_HOME` or `~/.agentherd`). `herd.db` lives here. */
   home: string;
   /** The user's home directory, for `~` in commands and rules. */

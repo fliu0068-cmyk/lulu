@@ -85,7 +85,7 @@ export function FirstRun() {
   const flow = useFeishuSetup();
   const draft = useServiceDraft();
   const herder = useHerderChoice();
-  const figure = useApp((s) => s.status?.pet?.figure ?? "deepseek");
+  const figure = useApp((s) => s.status?.pet?.figure ?? "lulu");
   // What the Herder calls the owner: saved on 继续, kept until AgentHerd runs (ADR 0091).
   const [name, setName] = useState("");
   const savedName = useRef("");
@@ -181,11 +181,12 @@ export function FirstRun() {
       body = <FigureBody figure={figure} pick={(f) => void pickFigure(f)} />;
       break;
     case "feishu":
-      title = "绑定飞书";
-      hint = "扫一次码，AgentHerd 会建好机器人。之后进度和审批请求都发到飞书。";
+      title = "消息和审批";
+      hint = "可以直接在桌宠里对话。需要在飞书里接收进度和审批时再扫码。";
       body = <FeishuBody flow={flow} />;
-      ready = flow.bound;
-      reason = ready ? undefined : "扫码绑定后才能继续";
+      ready = flow.bound || (flow.channel?.local === true && !flow.running && !flow.busy);
+      if (flow.channel?.local) primary = "仅在这台电脑使用";
+      reason = ready ? undefined : "请完成绑定或取消扫码";
       break;
     case "service":
       if (part === "list") {
@@ -225,16 +226,18 @@ export function FirstRun() {
       break;
     case "herder":
       title = "给主管选模型";
-      hint = "主管在飞书里回答你、帮你开任务、跟进进度。它不会替你批准任何请求。";
+      hint = "主管用这个模型和你对话、分派任务并汇报进展。";
       body = <HerderBody herder={herder} />;
       ready = herderRef !== undefined && herder.testing === null;
       reason = herderRef === undefined ? "先选一个模型" : undefined;
       break;
     case "done":
-      title = "准备好了";
-      hint = "没完成的项目，之后在「设置」「主管」「模型」页都能补上。";
+      title = herderRef ? "准备好了" : "还需选择对话模型";
+      hint = herderRef
+        ? "从桌宠开始对话。以后也可以到设置里调整。"
+        : "请在「模型」添加服务，再去「主管」选择模型，就能开始对话。";
       body = <DoneBody />;
-      primary = "进入 AgentHerd";
+      primary = "进入噜噜";
       onPrimary = finish;
       break;
   }
@@ -272,11 +275,10 @@ export function FirstRun() {
             <Logo size={64} />
             <div className="flex flex-col items-center gap-3">
               <h1 className="font-semibold text-[length:calc(30px*var(--ah-font-scale))] text-ink tracking-[-0.6px]">
-                欢迎使用 AgentHerd
+                欢迎使用噜噜
               </h1>
               <p className="max-w-[400px] text-base text-ink-muted leading-6">
-                在飞书里跟主管说要做什么，它在你的电脑上开 Agent
-                去做，做完用自己的话告诉你；要推送、发消息这类出这台电脑的事，会先问你。
+                直接在桌宠里说出你的需求。可以问问题、委派任务，或查看需要你确认的操作。
               </p>
             </div>
             <Button variant="primary" type="submit" className="mt-2 h-10 min-w-[200px] text-base">

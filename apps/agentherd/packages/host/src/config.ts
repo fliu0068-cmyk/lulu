@@ -22,6 +22,8 @@ export interface PluginEntry {
 
 export interface CliConfig {
   channel?: ChannelBinding;
+  /** Survives switching to an optional remote channel and back. */
+  localOwnerId?: string;
   mode?: Mode;
   /** Language of channel texts: "zh-CN" (default) or "en". */
   locale?: Locale;

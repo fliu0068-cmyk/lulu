@@ -186,6 +186,7 @@ import {
   serviceIdFor,
 } from "./key-finder.ts";
 import { Lark } from "./lark.ts";
+import { LOCAL, LocalChannel, withLocalBinding } from "./local-channel.ts";
 import { mailboxCheck, type ScriptRun } from "./mailbox-sources.ts";
 import { mcpServerFor } from "./mcp-socket.ts";
 import { LoginRun } from "./model-logins.ts";
@@ -216,6 +217,7 @@ const MEMORY_DELETED_SHOWN = 20;
 export const AGENT_DOWN_MS = 30 * 60_000;
 
 export interface HostOptions {
+  localDefault?: boolean;
   home: string;
   /** Run background memory jobs. Off in tests. */
   memoryJobs?: boolean;
@@ -982,7 +984,7 @@ export class Host implements HostApi {
 
   setSocialWatch(platform: SocialPlatform, kind: SocialKind, on: boolean): SocialView[] {
     if (this.herd?.mailbox === undefined) {
-      throw new Error("AgentHerd is not running; connect Feishu first");
+      throw new Error("AgentHerd is not running; check your message channel");
     }
     if (kind !== "mentions") throw new Error("only comments and @ are told");
     this.setSocialMentions(platform, on, true);
@@ -997,14 +999,14 @@ export class Host implements HostApi {
 
   setWatchPaused(id: string, paused: boolean): WatchView[] {
     const herd = this.herd;
-    if (herd === undefined) throw new Error("AgentHerd is not running; connect Feishu first");
+    if (herd === undefined) throw new Error("AgentHerd is not running; check your message channel");
     pauseWatch(herd, id, paused);
     return this.watches();
   }
 
   removeWatch(id: string): WatchView[] {
     const herd = this.herd;
-    if (herd === undefined) throw new Error("AgentHerd is not running; connect Feishu first");
+    if (herd === undefined) throw new Error("AgentHerd is not running; check your message channel");
     deleteWatch(herd, id);
     return this.watches();
   }
@@ -1062,6 +1064,10 @@ export class Host implements HostApi {
 
   /** Starts following tasks if a channel is bound. */
   async start(): Promise<void> {
+    if (this.opts.localDefault) {
+      const config = this.config();
+      if (!config.channel) writeConfig(this.opts.home, withLocalBinding(config));
+    }
     void this.appList.load();
     if (this.opts.mcpSocket !== undefined) void this.wecomApps.restore();
     this.socialList.start();
@@ -1153,8 +1159,11 @@ export class Host implements HostApi {
     const herd = new Herd({
       home: this.opts.home,
       userHome: this.opts.userHome ?? homedir(),
-      channel: this.petFeed.wrap(this.opts.createChannel(locale)),
+      channel: this.petFeed.wrap(
+        config.channel.channelId === LOCAL ? new LocalChannel() : this.opts.createChannel(locale),
+      ),
       binding: config.channel,
+      requireOriginalSession: config.channel.channelId === LOCAL,
       mode: config.mode ?? "assist",
       locale,
       profiles: this.herdProfiles(),
@@ -1490,6 +1499,7 @@ export class Host implements HostApi {
       home: this.opts.home,
       channel: {
         bound: config.channel !== undefined,
+        ...(config.channel?.channelId === LOCAL ? { local: true } : {}),
         ...(config.channel?.data.appId === undefined ? {} : { appId: config.channel.data.appId }),
         connected: this.connected,
         ...(this.channelError === undefined ? {} : { error: this.channelError }),
@@ -1768,7 +1778,8 @@ export class Host implements HostApi {
 
   private ownMemory() {
     const memory = this.herd?.store.memory;
-    if (memory === undefined) throw new Error("AgentHerd is not running; connect Feishu first");
+    if (memory === undefined)
+      throw new Error("AgentHerd is not running; check your message channel");
     return memory;
   }
 
@@ -2069,7 +2080,24 @@ export class Host implements HostApi {
     return this.setup;
   }
 
+  private checkSwitch(): void {
+    const { tasks, items } = this.tasks();
+    if (items.length || tasks.some((t) => !["done", "failed"].includes(t.stage))) {
+      throw new Error("请先完成或停止当前任务，再切换消息渠道");
+    }
+  }
+
+  async setupLocal(): Promise<HostStatus> {
+    this.cancelSetup();
+    const config = this.config();
+    if (config.channel?.channelId === LOCAL && this.connected) return this.status();
+    this.checkSwitch();
+    writeConfig(this.opts.home, withLocalBinding(config));
+    return this.reconnect();
+  }
+
   setupFeishu(): SetupState {
+    this.checkSwitch();
     const run = ++this.setupRun;
     this.setSetup({ phase: "starting" });
     const config = this.config();
@@ -2097,6 +2125,7 @@ export class Host implements HostApi {
       .setup(ui)
       .then(async (binding) => {
         if (run !== this.setupRun) return;
+        this.checkSwitch();
         writeConfig(this.opts.home, { ...this.config(), channel: binding });
         this.log(`[setup] bound to ${binding.data.appId ?? binding.channelId}`);
         this.setSetup({ phase: "connected" });

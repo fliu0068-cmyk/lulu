@@ -36,7 +36,12 @@ function profile(dir: string, script: string): AgentProfile {
 }
 
 /** A Herd on `<dir>/herd.db`, as after an AgentHerd start. */
-async function boot(dir: string, script: string, answers?: [string, string][]) {
+async function boot(
+  dir: string,
+  script: string,
+  answers?: [string, string][],
+  requireOriginalSession = false,
+) {
   const store = Store.open(join(dir, "herd.db"));
   const channel = new FakeChannel("owner");
   const herd = new Herd({
@@ -52,6 +57,7 @@ async function boot(dir: string, script: string, answers?: [string, string][]) {
             stop: async () => {},
           }),
         }),
+    requireOriginalSession,
     home: dir,
     userHome: "/Users/me",
     channel,
@@ -94,6 +100,18 @@ describe("E2E-TASKS-KEPT (ADR 0039)", () => {
     const [task] = second.herd.tasks();
     expect(task).toMatchObject({ id: taskId, title: "Fix the flaky test", agent: "Mock" });
     expect(second.herd.transcript(taskId).entries.map((e) => e.role)).toEqual(["prompt", "agent"]);
+  });
+
+  it("Lulu refuses a replacement session after a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lulu-session-"));
+    const first = await boot(dir, FIRST, undefined, true);
+    const { taskId, turn } = await first.herd.startTask("mock", dir, "Make one change");
+    await turn;
+    await shutDown(first);
+    const second = await boot(dir, FIRST, undefined, true);
+    await expect(second.herd.promptTask(taskId, "Do not repeat")).rejects.toThrow("原会话不可恢复");
+    expect(second.store.auditRows("task.reopened")).toHaveLength(0);
+    expect(second.store.auditRows("task.reopen-failed")).toHaveLength(1);
   });
 
   it("continues an ended task with the earlier conversation when the agent cannot load it", async () => {

@@ -51,7 +51,7 @@ const MODES: { mode: Mode; title: string; hint: string; icon: typeof Eye }[] = [
   {
     mode: "observe",
     title: "只观察",
-    hint: "什么都不自动放行，每个请求都发到飞书等你批准",
+    hint: "收到的权限请求需你批准，执行器内置操作可能不会请求权限",
     icon: Eye,
   },
   {
@@ -147,7 +147,7 @@ export function SettingsPage() {
               </IconTile>
             }
             title="显示桌宠"
-            description="浮在桌面上，飞书收到的消息她也会说；点她就能跟主管说话、直接批准"
+            description="点击桌宠就能对话、查看任务和处理审批"
             trailing={
               <Switch
                 label="显示桌宠"
@@ -168,7 +168,7 @@ export function SettingsPage() {
           />
           <div className="px-4 pt-1 pb-4">
             <FigurePicker
-              figure={status.pet?.figure ?? "deepseek"}
+              figure={status.pet?.figure ?? "lulu"}
               disabled={busy || status.pet === undefined}
               pick={(figure: PetFigure) => void update({ pet: { figure } })}
             />
@@ -252,7 +252,7 @@ export function SettingsPage() {
               </IconTile>
             }
             title="重新运行引导"
-            description="一步步绑定飞书、添加模型服务、给主管选模型"
+            description="选择消息渠道、添加模型服务、给主管选模型"
             trailing={<Button onClick={openFirstRun}>打开引导</Button>}
           />
           <Row

@@ -49,16 +49,17 @@ export function SidebarStatus() {
 
   // Connected is the normal state; the sidebar stays quiet about it.
   if (channel?.connected) return null;
+  const label = channel?.local ? "本机通道未连接" : "飞书未连接";
   const tone = retry ? "red" : channel?.bound ? "amber" : "gray";
   return (
     <div ref={root} className="relative mt-auto px-1.5 py-2.5">
       {showPopover && (
         <div
           role="dialog"
-          aria-label="飞书未连接"
+          aria-label={label}
           className="app-no-drag ah-dialog-in absolute bottom-full left-2.5 z-30 mb-1 w-72 rounded-lg bg-surface-raised p-3 shadow-(--ah-shadow-toast) ring-1 ring-line-strong"
         >
-          <div className="font-medium text-ink">飞书未连接</div>
+          <div className="font-medium text-ink">{label}</div>
           <p className="selectable mt-1 break-words text-ink-muted text-sm">
             {channelErrorLabel(channel?.error ?? "")}
           </p>
@@ -85,7 +86,7 @@ export function SidebarStatus() {
         className={`${LINE} hover:bg-hover hover:text-ink`}
       >
         <Dot tone={tone} />
-        飞书未连接
+        {label}
       </button>
     </div>
   );

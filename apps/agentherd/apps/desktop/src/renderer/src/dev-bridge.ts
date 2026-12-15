@@ -1441,7 +1441,12 @@ function installFakeBridge(): void {
       if (status.channel.bound) {
         status = {
           ...status,
-          channel: { bound: true, appId: status.channel.appId, connected: true },
+          channel: {
+            bound: true,
+            appId: status.channel.appId,
+            local: status.channel.local,
+            connected: true,
+          },
         };
         emit({ topic: "status", data: structuredClone(status) });
       }
@@ -1665,6 +1670,14 @@ function installFakeBridge(): void {
         },
         700,
       );
+    },
+    setupLocal: () => {
+      for (const timer of setupTimers) clearTimeout(timer);
+      setupTimers = [];
+      setSetup({ phase: "idle" });
+      status = { ...status, channel: { bound: true, connected: true, local: true } };
+      emit({ topic: "status", data: structuredClone(status) });
+      return delay(status);
     },
     setupFeishu: () => {
       for (const t of setupTimers) clearTimeout(t);

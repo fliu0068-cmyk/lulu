@@ -31,6 +31,7 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
     home: opts.home,
     mcpSocket,
     ...(process.env.AGENTHERD_AGENTS ? { agentsDir: process.env.AGENTHERD_AGENTS } : {}),
+    localDefault: true,
     memoryJobs: true,
     secrets: secretFile(opts.home),
     createChannel: (locale) =>

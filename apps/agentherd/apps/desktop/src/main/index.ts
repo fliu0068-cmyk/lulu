@@ -2,9 +2,9 @@
 // (docs/spec/02-architecture.md §2). The host runs in a utility process, or is already running
 // (`agentherd start`); main talks to it only over the local API socket.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   HostEvent,
   HostMethod,
@@ -26,14 +26,28 @@ import { Notifier } from "./notifier.ts";
 import { PetWindow } from "./pet-window.ts";
 import { Shortcuts } from "./shortcuts.ts";
 
-app.setName("AgentHerd");
-app.setAppUserModelId("com.agentherd.desktop");
-app.setAboutPanelOptions({ applicationName: "AgentHerd", copyright: "MIT License" });
+// A Lulu profile owns both the host sockets and Chromium's singleton lock.
+const home = resolve(process.env.AGENTHERD_HOME ?? join(homedir(), ".lulu-v2"));
+const userData = join(home, "electron");
+mkdirSync(userData, { recursive: true, mode: 0o700 });
+app.setName("噜噜");
+app.setPath("userData", userData);
+app.setPath("sessionData", userData);
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.quit();
+app.on("second-instance", () => {
+  if (app.isReady()) onTalkKey();
+});
+app.setAppUserModelId("local.miniharness.lulu");
+app.setAboutPanelOptions({
+  applicationName: "噜噜",
+  copyright: "Based on AgentHerd · © 2026 zszz3",
+});
 
 const APP_ICON = join(import.meta.dirname, "../../resources/icon.png");
 /** Black on clear, so macOS tints it for a light or dark menu bar (ADR 0079). */
 const MENU_BAR_ICON = join(import.meta.dirname, "../../resources/trayTemplate.png");
-const home = process.env.AGENTHERD_HOME ?? join(homedir(), ".agentherd");
+
 const sock = socketPath(home);
 
 let win: BrowserWindow | undefined;
@@ -140,6 +154,11 @@ async function connect(): Promise<void> {
       setConnected(true);
       const status = await c.host.status();
       onHostEvent({ topic: "status", data: status });
+      if (
+        process.env.AGENTHERD_CAPTURE === undefined &&
+        (!status.pet.on || !status.herder.on || !status.channel.bound)
+      )
+        showWindow();
       // What is there now is no news: the notifier only notes it (ADR 0079).
       const [view, tasks] = await Promise.all([
         c.host.pet().catch(() => undefined),
@@ -344,15 +363,15 @@ function createMenuBar(): void {
   menuBar.update({ connected });
 }
 
-function createWindow(): void {
+function createWindow(visible = true): void {
   const created = new BrowserWindow({
     width: 1100,
     height: 720,
     minWidth: 860,
     minHeight: 560,
-    title: "AgentHerd",
+    title: "噜噜 · AgentHerd",
     icon: APP_ICON,
-    show: process.env.AGENTHERD_CAPTURE === undefined,
+    show: visible,
     // The sidebar is translucent on macOS; the renderer keeps the page card opaque.
     ...(process.platform === "darwin"
       ? {
@@ -437,6 +456,7 @@ async function captureAndQuit(prefix: string): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  if (!primary) return;
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   // In development the bundle is node_modules' Electron.app; show the AgentHerd icon anyway.
   app.dock?.setIcon(APP_ICON);
@@ -450,7 +470,13 @@ app.whenReady().then(() => {
     openApp: openApp,
     openDoc,
   });
-  createWindow();
+  createWindow(false);
+  // Open settings on a missing model or unavailable host; otherwise start folded.
+  if (process.env.AGENTHERD_CAPTURE === undefined) {
+    setTimeout(() => {
+      if (!connected && !quitting) showWindow();
+    }, 8000);
+  }
   createMenuBar();
   void connect();
   // The pet counts as a window; the dock icon brings back the main one.

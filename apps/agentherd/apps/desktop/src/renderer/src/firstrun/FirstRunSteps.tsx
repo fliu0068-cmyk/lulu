@@ -54,6 +54,26 @@ export function FeishuBody({ flow }: { flow: FeishuFlow }) {
       </div>
     );
   }
+  if (channel?.local && phase !== "failed") {
+    return (
+      <Group className={BODY}>
+        <Row
+          icon={
+            <IconTile tone="green">
+              <Check size={15} />
+            </IconTile>
+          }
+          title="本机桌宠"
+          description="无需飞书账号。使用在线模型时，对话仍会发送给模型服务。"
+          trailing={
+            <Button variant="secondary" onClick={start}>
+              连接飞书
+            </Button>
+          }
+        />
+      </Group>
+    );
+  }
   return (
     <div className="flex flex-col items-center gap-4">
       <div className="flex h-48 w-48 items-center justify-center rounded-lg border border-line bg-surface">
@@ -264,11 +284,13 @@ export function DoneBody() {
     <Group className={BODY}>
       <Row
         icon={row(channel?.bound === true)}
-        title="飞书"
+        title={channel?.local ? "本机桌宠" : "飞书"}
         description={
-          channel?.bound === true
-            ? `已绑定${channel.appId !== undefined ? ` · ${channel.appId}` : ""}`
-            : "还没绑定，之后在「设置」里绑定"
+          channel?.local
+            ? "仅在这台电脑使用"
+            : channel?.bound === true
+              ? `已绑定${channel.appId !== undefined ? ` · ${channel.appId}` : ""}`
+              : "还没绑定，之后在「设置」里绑定"
         }
         trailing={<MessageSquare size={15} strokeWidth={1.75} className="text-ink-dim" />}
       />

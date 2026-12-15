@@ -636,7 +636,11 @@ export class TaskRunner {
       if (p !== undefined && !out.some((o) => o.id === p.id)) out.push(p);
     };
     add(profiles.find((p) => p.id === f.profile.id));
-    if (f.profile.mode !== undefined || f.profile.id === ZCODE_PROFILE) {
+    if (
+      this.ctx.opts.requireOriginalSession ||
+      f.profile.mode !== undefined ||
+      f.profile.id === ZCODE_PROFILE
+    ) {
       // The saved agent is gone (its executable was removed): try the saved profile's own
       // entry, which fails with a clear reason, and stop there — recovery must not switch
       // the owner's account without an explicit choice.
@@ -751,6 +755,8 @@ export class TaskRunner {
         }
         const loaded = sessionId !== undefined;
         if (sessionId === undefined) {
+          if (ctx.opts.requireOriginalSession)
+            throw new Error("原会话不可恢复，未创建新会话。请先核实项目状态。");
           sessionId = await connection.newSession(f.cwd, mcpServers(ctx, f, connection));
           if (own && model !== undefined) await connection.setModel(sessionId, model);
           if (profile.mode !== undefined) {
@@ -1486,12 +1492,19 @@ export class TaskRunner {
     } catch (error) {
       // Ending a task closes its agent, which fails the running turn; report why it ended, not
       // the agent's exit.
-      const message = f.endedWhy ?? (error as Error).message;
+      const detail = (error as Error).message;
+      const message =
+        f.endedWhy ??
+        (ctx.opts.requireOriginalSession
+          ? `执行结果未确认，未自动重试。请先核实项目状态。${detail}`
+          : detail);
       ctx.watchdog.turnEnded(sessionId);
       flushReply(ctx, f);
       ctx.store.addTranscript(sessionId, "note", message);
       this.stopBackground(f);
-      if (await this.switchModel(f, message)) {
+      // Losing a reply does not prove that the worker never made a change.
+      // Startup failures before dispatch still use the normal selection logic.
+      if (!ctx.opts.requireOriginalSession && (await this.switchModel(f, message))) {
         // The new agent never saw what the broken turn read; it gets those as its next prompts.
         const read = (f.steered ?? []).splice(0).map((q) => ({ ...q, late: true }));
         f.queue.unshift(...read);
