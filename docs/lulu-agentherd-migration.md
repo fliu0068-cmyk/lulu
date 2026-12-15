@@ -4,6 +4,8 @@
 
 ## 新对话从这里接手
 
+微信阶段见 [最小方案和当前断点](lulu-weixin.md)，先查该页再接续。
+
 > 请在本机 `~/Downloads/求职与项目/mini-harness` 的现有工作区继续，当前分支 `feat/lulu-agentherd`。先看 `git status -sb`、`git diff --stat`、`git ls-files --others --exclude-standard`，核对本节后从下方最新进展继续。不要从远端重新克隆、再次导入上游、清理未跟踪文件、切换到旧分支或直接重置。默认单 agent，按模块读代码和短日志，避免重复消耗长对话上下文。继续实施并按阶段本地提交，先通过验收，再切换正式入口。
 
 ### 最新进展（2026-12-15 第五轮）
