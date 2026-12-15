@@ -238,7 +238,7 @@ export class Docs {
     this.told ??= new Set(this.finishedIds());
     if (this.watcher !== undefined) return;
     try {
-      this.watcher = watch(this.root, { recursive: true }, (_event, file) => {
+      const watcher = watch(this.root, { recursive: true }, (_event, file) => {
         const name = typeof file === "string" ? file : "";
         if (this.quiet || name === ".git" || name.startsWith(`.git${sep}`)) return;
         clearTimeout(this.settle);
@@ -247,6 +247,13 @@ export class Docs {
           this.opts.changed?.();
           this.tellFinished();
         }, DOCS_SETTLE_MS);
+      });
+      this.watcher = watcher;
+      watcher.on("error", (err) => {
+        if (this.watcher !== watcher) return;
+        this.watcher = undefined;
+        watcher.close();
+        this.opts.log?.(`[docs] cannot watch ${this.root}: ${err.message}`);
       });
     } catch (err) {
       this.opts.log?.(`[docs] cannot watch ${this.root}: ${(err as Error).message}`);

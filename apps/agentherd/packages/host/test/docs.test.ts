@@ -44,6 +44,24 @@ const log = (root: string): string[] =>
   execFileSync("git", ["log", "--format=%s"], { cwd: root, encoding: "utf8" }).trim().split("\n");
 
 describe("documents (ADR 0108)", () => {
+  it("can restart document watching after an asynchronous watcher error", () => {
+    const { docs } = setup();
+    try {
+      docs.start();
+      // biome-ignore lint/complexity/useLiteralKeys: inject a filesystem failure into the private watcher.
+      const currentWatcher = () => docs["watcher"];
+      const watcher = currentWatcher();
+      expect(watcher).toBeDefined();
+      watcher?.emit("error", new Error("EMFILE"));
+      expect(currentWatcher()).toBeUndefined();
+      docs.start();
+      expect(currentWatcher()).toBeDefined();
+      expect(currentWatcher()).not.toBe(watcher);
+    } finally {
+      docs.stop();
+    }
+  });
+
   it("reads the YAML, or takes the first heading as the title", () => {
     const yaml = splitDoc(
       "---\ntitle: 清单\nsummary: 结论\ntags: [a, b]\nstatus: draft\n---\n\n正文",
