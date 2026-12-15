@@ -15,6 +15,8 @@ from .brain import reply, Cancelled
 from . import conversations as chat
 from .conversations import history
 from .catalog import Catalog
+from . import documents
+from .github_public import attach_github
 
 
 def database(path):
@@ -77,6 +79,7 @@ def tools(db, confirm, status=None):
     root = folder(db)
     catalog = Catalog(Path(root) if root else None, db)
     chat.attach_history(catalog, db)
+    attach_github(catalog, confirm)
     config = os.getenv("LULU_MCP_CONFIG")
     if not config:
         yield catalog
@@ -104,8 +107,21 @@ def tools(db, confirm, status=None):
                 status("外部工具已断开")
 
 
-def handle(db, request, status, confirm, *, delta=None, cancel=None):
+def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments=None):
     method, value = request["method"], request.get("value")
+    if attachments is None:
+        attachments = {}
+    sid = chat.active(db)
+    if method == "documentInfo":
+        return attachments[sid].info() if sid in attachments else None
+    if method == "setDocument":
+        if sid not in attachments and len(attachments) >= 5:
+            raise documents.DocumentError("已打开 5 份文件，先从其他对话移除一份。")
+        attachments[sid] = documents.load(value)
+        return attachments[sid].info()
+    if method == "removeDocument":
+        attachments.pop(sid, None)
+        return None
     if method == "history":
         return history(db, before=value)
     if method == "sessions":
@@ -113,7 +129,9 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None):
     if method == "switchSession":
         return chat.select(db, value)
     if method == "deleteSession":
-        return chat.remove(db, value)
+        updated = chat.remove(db, value)
+        attachments.pop(value, None)
+        return updated
     if method == "search":
         return chat.search(db, value)
     if method == "overview":
@@ -159,11 +177,14 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None):
 
     try:
         with tools(db, confirm, status) as catalog:
+            context = catalog.memory()
+            if sid in attachments:
+                context = attachments[sid].attach(catalog) + "\n" + context
             answer = reply(
                 conversation,
                 catalog,
                 status,
-                catalog.memory(),
+                context,
                 delta=delta,
                 cancel=cancel,
             )
@@ -248,6 +269,7 @@ def recover(db):
 def serve(db, path):
     stop = threading.Event()
     turns = {}
+    attachments = {}
     turns_lock = threading.Lock()
     requests, decisions = queue.Queue(), queue.Queue()
 
@@ -302,12 +324,15 @@ def serve(db, path):
                 approve,
                 delta=lambda text: emit(event="delta", value=text),
                 cancel=cancel,
+                attachments=attachments,
             )
             emit(id=msg["id"], value=value)
         except Exception as exc:
             db.rollback()
             error = "暂时无法完成，请检查模型和工具配置。"
-            if type(exc) is RuntimeError and not os.getenv("LULU_MCP_CONFIG"):
+            if isinstance(exc, documents.DocumentError) or (
+                type(exc) is RuntimeError and not os.getenv("LULU_MCP_CONFIG")
+            ):
                 error = str(exc)[:200]
             emit(id=msg["id"], error=error)
         finally:

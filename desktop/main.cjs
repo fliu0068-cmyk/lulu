@@ -7,6 +7,7 @@ const {
   Notification,
   globalShortcut,
   Menu,
+  shell,
 } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -251,6 +252,43 @@ async function start() {
       defaultId: 0,
     });
     return result.response === 1 ? rpc("deleteSession", id) : null;
+  });
+  async function grantDocument(file) {
+    if (!file || typeof file !== "string" || !path.isAbsolute(file))
+      return null;
+    const answer = await dialog.showMessageBox(win, {
+      message: "把这份文件交给噜噜？",
+      detail:
+        path.basename(file) +
+        "\n\n文件会在本机解析。提问时，文件名和相关片段会发送给 DeepSeek。附件仅在当前对话可用，退出即移除；聊天内容会保留。",
+      buttons: ["添加附件", "取消"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return answer.response === 0 ? rpc("setDocument", file) : null;
+  }
+  ipcMain.handle("pickDocument", async () => {
+    const res = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [{ name: "PDF 和文本笔记", extensions: ["pdf", "md", "txt"] }],
+    });
+    return grantDocument(res.filePaths[0]);
+  });
+  ipcMain.handle("dropDocument", (_, file) => grantDocument(file));
+  ipcMain.handle("documentInfo", () => rpc("documentInfo"));
+  ipcMain.handle("removeDocument", () => rpc("removeDocument"));
+  ipcMain.handle("openGitHub", async (_, url) => {
+    if (
+      typeof url !== "string" ||
+      url.length > 512 ||
+      !/^https:\/\/github\.com\/[a-zA-Z\d-]+\/[\w.-]+(?:\/releases(?:\/(?:latest|tag\/[\w.%+~-]+))?)?\/?$/.test(
+        url,
+      ) ||
+      url.split("/").some((part) => part === "." || part === "..")
+    )
+      return false;
+    await shell.openExternal(url);
+    return true;
   });
   ipcMain.handle("folder", () => rpc("folder"));
   ipcMain.handle("send", (_, text) => rpc("send", text));

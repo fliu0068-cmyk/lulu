@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer: ipc } = require("electron");
+const { contextBridge, ipcRenderer: ipc, webUtils } = require("electron");
 function listen(event, callback) {
   const fn = (_, value) => callback(value);
   ipc.on(event, fn);
@@ -19,6 +19,12 @@ contextBridge.exposeInMainWorld("lulu", {
   onDelta: (cb) => listen("delta", cb),
   onRecovered: (cb) => listen("recovered", cb),
   onExpand: (cb) => listen("expand", cb),
+  pickDocument: () => ipc.invoke("pickDocument"),
+  dropDocument: (file) =>
+    ipc.invoke("dropDocument", webUtils.getPathForFile(file)),
+  documentInfo: () => ipc.invoke("documentInfo"),
+  removeDocument: () => ipc.invoke("removeDocument"),
+  openGitHub: (url) => ipc.invoke("openGitHub", url),
   folder: () => ipc.invoke("folder"),
   pickFolder: () => ipc.invoke("pickFolder"),
   send: (text) => ipc.invoke("send", text),
