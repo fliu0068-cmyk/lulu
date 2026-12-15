@@ -1,0 +1,134 @@
+{
+ "note": "Transparent state clips for the desktop pet. Built from clean aigei preview GIFs with macOS Vision foreground masks; cells normalized to 192x192, bottom centered. Frame durations follow the source GIF. See docs/lulu-animation.md.",
+ "cell": 192,
+ "margin": 4,
+ "matting": "VNGenerateForegroundInstanceMaskRequest (macOS Vision)",
+ "states": {
+  "resting": {
+   "source_code": "shui_tun_lu_lu_11959",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11959.html",
+   "frame_range": [
+    0,
+    null
+   ],
+   "frames": 22,
+   "duration_ms": 2200,
+   "webp_frames": 22,
+   "webp_bytes": 176294,
+   "source_bbox": [
+    18,
+    0,
+    249,
+    282
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.6525
+  },
+  "working": {
+   "source_code": "shui_tun_lu_lu_11922",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11922.html",
+   "frame_range": [
+    0,
+    null
+   ],
+   "frames": 22,
+   "duration_ms": 2200,
+   "webp_frames": 22,
+   "webp_bytes": 216476,
+   "source_bbox": [
+    12,
+    36,
+    245,
+    266
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.7897
+  },
+  "waiting": {
+   "source_code": "shui_tun_lu_lu_24432",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24432.html",
+   "frame_range": [
+    0,
+    null
+   ],
+   "frames": 42,
+   "duration_ms": 2100,
+   "webp_frames": 42,
+   "webp_bytes": 326724,
+   "source_bbox": [
+    18,
+    23,
+    263,
+    282
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.7104
+  },
+  "celebrate": {
+   "source_code": "shui_tun_lu_lu_11844",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_11844.html",
+   "frame_range": [
+    0,
+    null
+   ],
+   "frames": 26,
+   "duration_ms": 2600,
+   "webp_frames": 26,
+   "webp_bytes": 267502,
+   "source_bbox": [
+    0,
+    0,
+    282,
+    282
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.6525
+  },
+  "error": {
+   "source_code": "shui_tun_lu_lu_12023",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_12023.html",
+   "frame_range": [
+    0,
+    null
+   ],
+   "frames": 26,
+   "duration_ms": 2600,
+   "webp_frames": 26,
+   "webp_bytes": 226072,
+   "source_bbox": [
+    1,
+    11,
+    240,
+    264
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.7273
+  },
+  "sleeping": {
+   "source_code": "shui_tun_lu_lu_24561",
+   "source": "https://www.aigei.com/item/shui_tun_lu_lu_24561.html",
+   "frame_range": [
+    0,
+    25
+   ],
+   "frames": 25,
+   "duration_ms": 2500,
+   "webp_frames": 25,
+   "webp_bytes": 198450,
+   "source_bbox": [
+    0,
+    5,
+    282,
+    275
+   ],
+   "cell": 192,
+   "margin": 4,
+   "scale": 0.6525
+  }
+ }
+}

@@ -428,5 +428,3 @@ button.github:hover { color: #15442a; text-decoration-color: currentColor; }
 
 #pet { width: 92px; }
 .collapsed #pet { width: 96px; }
-#pet.animated { background-image: url("poses.png"); background-size: 400% 400%; background-repeat: no-repeat; }
-#pet.animated img { visibility: hidden; }

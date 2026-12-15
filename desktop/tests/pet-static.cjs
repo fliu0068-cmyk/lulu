@@ -60,16 +60,17 @@ app
       await run("matchMedia('(prefers-reduced-motion: reduce)').matches"),
       true,
     );
-    assert.equal(
-      await run("document.getElementById('pet').classList.contains('animated')"),
-      false,
+    assert.match(
+      await run("document.querySelector('#pet img').src"),
+      /\/lulu\.png$/,
     );
     assert.equal(
       await run("document.querySelector('#pet img').naturalWidth > 0"),
       true,
     );
     assert.equal(await run("document.getElementById('pet').dataset.mood"), "resting");
-    // The state logic still runs; only the visual playback is replaced.
+    // The state logic still runs; only the animated clips are replaced by the
+    // static portrait, so the image source must stay on lulu.png.
     wc.send("waiting", true);
     const waitMood = async name => {
       const end = Date.now() + 1500;
@@ -79,9 +80,9 @@ app
       }
     };
     await waitMood("waiting");
-    assert.equal(
-      await run("document.getElementById('pet').classList.contains('animated')"),
-      false,
+    assert.match(
+      await run("document.querySelector('#pet img').src"),
+      /\/lulu\.png$/,
     );
     wc.send("waiting", false);
     await waitMood("resting");

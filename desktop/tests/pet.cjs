@@ -81,21 +81,26 @@ async function openWindow() {
 async function main() {
   const { win, wc, run, wait } = await openWindow();
   const mood = () => run("document.getElementById('pet').dataset.mood");
-  const frame = () => run("Number(document.getElementById('pet').dataset.frame)");
   const submit = text =>
     run(`draft.value=${JSON.stringify(text)}; composer.requestSubmit(); true`);
   const waitMood = (name, ms) =>
     wait(`document.getElementById('pet').dataset.mood === ${JSON.stringify(name)}`, ms);
+  const waitSrc = async (name, ms = 2500) => {
+    await wait(
+      `document.getElementById('pet').querySelector('img').src.endsWith(${JSON.stringify(name)})`,
+      ms,
+    );
+    await wait(
+      "document.getElementById('pet').querySelector('img').naturalWidth === 192",
+      ms,
+    );
+  };
 
   await wait(
-    "!draft.disabled && document.getElementById('pet').classList.contains('animated')",
+    "!draft.disabled && document.getElementById('pet').querySelector('img').src.endsWith('/poses/resting.webp') && document.getElementById('pet').querySelector('img').naturalWidth === 192",
     8000,
   );
   assert.equal(await mood(), "resting");
-  assert.match(
-    await run("getComputedStyle(document.getElementById('pet')).backgroundImage"),
-    /poses\.png/,
-  );
 
   // Launch folded, then expand through the reveal event.
   wc.send("fold");
@@ -128,12 +133,9 @@ async function main() {
   await run("document.getElementById('pet').click(); true");
   await wait("document.body.classList.contains('collapsed')");
   await waitMood("celebrate");
-  const firstFrame = await frame();
-  await wait(
-    `Number(document.getElementById('pet').dataset.frame) !== ${firstFrame}`,
-    1500,
-  );
+  await waitSrc("/poses/celebrate.webp");
   await waitMood("resting", 4000);
+  await waitSrc("/poses/resting.webp");
   await run("document.getElementById('pet').click(); true");
   await wait("!document.body.classList.contains('collapsed')");
   await waitMood("celebrate");
@@ -142,18 +144,15 @@ async function main() {
   // A pending approval dialog shows waiting and clears when it closes.
   wc.send("waiting", true);
   await waitMood("waiting");
+  await waitSrc("/poses/waiting.webp");
   wc.send("waiting", false);
   await waitMood("resting", 1500);
+  await waitSrc("/poses/resting.webp");
 
-  // A turn in flight shows working; its frames advance.
+  // A turn in flight plays the working clip.
   await submit("帮我看看笔记");
   await waitMood("working");
-  assert.ok(["4", "5", "6", "7"].includes(String(await frame())));
-  const workingFrame = await frame();
-  await wait(
-    `Number(document.getElementById('pet').dataset.frame) !== ${workingFrame}`,
-    1500,
-  );
+  await waitSrc("/poses/working.webp");
   sendResolve({ content: "好的，已看完。", stopped: false });
   await waitMood("celebrate");
   await waitMood("resting", 4000);
@@ -163,6 +162,7 @@ async function main() {
   await waitMood("working");
   await run("document.getElementById('stop').click(); true");
   await waitMood("error");
+  await waitSrc("/poses/error.webp");
   assert.equal(stopCalls, 1);
   await waitMood("resting", 4000);
 
@@ -171,6 +171,7 @@ async function main() {
   await waitMood("working");
   sendReject(new Error("模拟失败"));
   await waitMood("error");
+  await waitSrc("/poses/error.webp");
   await waitMood("resting", 4000);
 
   // Ten idle minutes make the pet doze off; any interaction wakes it.
@@ -178,7 +179,7 @@ async function main() {
     "window.__realNow = Date.now; Date.now = () => window.__realNow() + 11*60*1000; true",
   );
   await waitMood("sleeping", 5000);
-  assert.ok(["12", "13", "14", "15"].includes(String(await frame())));
+  await waitSrc("/poses/sleeping.webp");
   await run("Date.now = window.__realNow; true");
   await run(
     "document.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true})); true",
@@ -188,6 +189,7 @@ async function main() {
   // Reminders flash waiting, and a folded pet shows the unread dot.
   wc.send("reminder", "该喝水了");
   await waitMood("waiting");
+  await waitSrc("/poses/waiting.webp");
   wc.send("fold");
   await wait("document.body.classList.contains('collapsed')");
   wc.send("reminder", "折叠时的提醒");
@@ -195,7 +197,7 @@ async function main() {
   await wait("document.body.classList.contains('unread')");
 
   console.log(
-    "Passed pet moods: folded launch, click jump, waiting, working, celebrate, error, sleeping and reminder.",
+    "Passed pet moods with state clips: folded launch, click jump, waiting, working, celebrate, error, sleeping and reminder.",
   );
 }
 
