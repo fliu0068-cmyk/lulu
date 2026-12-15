@@ -25,6 +25,9 @@ let collapsed = false;
 let linked;
 const attachments = new Map();
 let dropped;
+const first = {conversation:1, question:10, id:"a1234567-0000", cwd:"/tmp/project", task:"检查加法", state:"running", sessionId:"a", updatedAt:1};
+const second = {id:"b1234567-0000", cwd:"/tmp/project2", task:"整理说明文档", state:"running", updatedAt:3};
+const attempts = [];
 
 function history(before) {
   return sessions.get(active).filter(row => !before || row.seq < before).slice(-100);
@@ -51,7 +54,13 @@ const handlers = {
   },
   removeDocument() { attachments.delete(active); return null; },
   openGitHub(url) { linked = url; return true; },
-  tasks: () => [{id:"a", cwd:"/tmp/project", task:"检查加法", state:"running", updatedAt:1}],
+  tasks: () => [first], // A stale snapshot should not replace more recent IPC events.
+  cancelTask: id => ({...second, id, state:"cancelled", updatedAt:5}),
+  resumeTask(id, text) {
+    attempts.push({id, text});
+    if (attempts.length === 1) return null;
+    return {...first, state:"queued", prompt:text, updatedAt:6};
+  },
   decidePreference: () => { data.candidates = []; },
   overview: () => data,
   switchSession(id) {
@@ -69,11 +78,11 @@ const handlers = {
   cancelReminder: id => { data.reminders = data.reminders.filter(item => item.id !== id); },
   forget: () => { data.memories = []; },
   send: () => new Promise(resolve => {
-    stop = () => resolve({content:"已停止",stopped:true});
+    stop = () => resolve({content:"已停止",stopped:true,question:10});
   }),
   stop: () => { stop(); },
 };
-for (const [method, fn] of Object.entries(handlers)) ipcMain.handle(method, (_, value) => fn(value));
+for (const [method, fn] of Object.entries(handlers)) ipcMain.handle(method, (_, ...args) => fn(...args));
 ipcMain.on("collapse", (_, state) => { collapsed = state; });
 
 async function check() {
@@ -122,6 +131,10 @@ async function check() {
   await capture("stream");
   await click("#stop");
   await wait("!document.querySelector('.stream') && document.querySelector('.notice')?.textContent === '已停止'");
+  await wait("document.querySelector('.chat-job')?.textContent.includes('进行中')");
+  await click(".chat-job");
+  await wait("items.textContent.includes('检查加法')");
+  await click("#back");
   await run("draft.value='下次继续'");
   await click("#library");
   await click("[data-tab=reminders]");
@@ -138,10 +151,63 @@ async function check() {
   assert.equal(data.reminders[0].id,13);
   await click("[data-tab=tasks]");
   await wait("items.textContent.includes('检查加法')");
-  wc.send("task", {id:"a", task:"检查加法", state:"done", result:"运行成功", updatedAt:2});
-  await wait("items.textContent.includes('运行成功')");
+  assert.equal(await run("document.querySelector('.job-id').textContent"),"a1234567");
+  await click("#back");
+  await run("draft.focus()");
+  wc.send("task", {...first, state:"done", result:"运行成功", updatedAt:2});
+  await wait("document.querySelector('#library').classList.contains('task-unread')");
+  assert.equal(await run("document.activeElement===draft && draft.value==='下次继续'"),true);
+  await click("#library");
+  await click("[data-tab=tasks]");
+  await wait("document.querySelector('.job-text')?.textContent==='运行成功'");
+  await wait("!document.querySelector('#library').classList.contains('task-unread')");
   await click(".job .toggle");
   await wait("document.activeElement.tagName==='TEXTAREA'");
+  await run(`document.activeElement.value='检查边界情况'; document.activeElement.dispatchEvent(new Event('input')); true`);
+  wc.send("task", second);
+  await wait("document.querySelectorAll('.job').length===2");
+  assert.equal(await run("document.activeElement.value"),"检查边界情况");
+  assert.equal(await run("document.querySelector('.job-editor .keep').getBoundingClientRect().bottom <= items.getBoundingClientRect().bottom"), true);
+  await capture("tasks");
+  await click(".job .danger");
+  wc.send("task", {...second, status:"正在检查项目", updatedAt:4});
+  await wait("items.textContent.includes('正在检查项目')");
+  await click(".job .danger.confirm");
+  await wait("items.textContent.includes('已取消')");
+  await click("[data-tab=reminders]");
+  await wait("items.textContent.includes('带上快递')");
+  await click("[data-tab=tasks]");
+  const edit = "[data-id='a1234567-0000'] .job-editor";
+  await wait(`document.querySelector("${edit} textarea")?.value==='检查边界情况'`);
+  assert.equal(await run(`document.querySelector("${edit}").hidden`), false);
+  await run(`document.querySelector("${edit} textarea").dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', ctrlKey:true, isComposing:true})); true`);
+  assert.equal(attempts.length,0);
+  await click(edit + " .keep");
+  await wait(`!document.querySelector("${edit}").closest(".job").inert`);
+  assert.equal(await run(`document.querySelector("${edit} textarea").value`), "检查边界情况");
+  await run(`document.querySelector("${edit} textarea").dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', metaKey:true})); true`);
+  await wait("items.textContent.includes('排队中')");
+  assert.deepEqual(attempts, Array(2).fill({id:first.id, text:"检查边界情况"}));
+  wc.send("task", {...first, state:"done", prompt:"检查边界情况", previous:[{prompt:first.task, result:"运行成功"}],
+    result:"执行中…\n".repeat(30) + "边界检查已通过", updatedAt:7});
+  await wait("document.querySelector('.job-preview')?.textContent==='边界检查已通过'");
+  wc.send("expand");
+  wc.send("showTasks", first.id);
+  await wait("document.querySelector('details.job-reply')?.open");
+  assert.equal(await run("document.querySelector('.job-history').open"),false);
+  assert.equal(await run(`document.querySelector("${edit} textarea").value`), "");
+  assert.equal(await run("items.scrollWidth <= items.clientWidth"), true);
+  wc.send("task", {...second, state:"queued", updatedAt:8, autoResume:true, prompt:"internal prompt", previous:[{autoResume:true, prompt:"old internal prompt", state:"interrupted"}]});
+  await wait("items.textContent.includes('核实进度后继续')");
+  assert.equal(await run("items.textContent.includes('internal prompt')"),false);
+  await click("#pet");
+  await wait("document.body.classList.contains('collapsed')");
+  wc.send("task", {...second, state:"done", result:"说明已经更新", updatedAt:9, previous:[{prompt:second.task, state:"interrupted"}]});
+  await wait("document.querySelector('#library').classList.contains('task-unread')");
+  wc.send("expand");
+  wc.send("showTasks", second.id);
+  await wait("!document.querySelector('#library').classList.contains('task-unread') && !shelf.hidden");
+  assert.equal(await run("document.querySelector('[data-id=b1234567-0000] .job-history').open"),false);
   data.candidates = [{id:1, text:"优先举例", count:2}];
   await click("[data-tab=memories]");
   await wait("items.textContent.includes('优先举例')");
@@ -179,6 +245,7 @@ async function check() {
   await wait("document.querySelectorAll('.message').length===200");
   await click("#older");
   await wait("document.querySelectorAll('.message').length===235 && older.hidden");
+  assert.equal(await run("document.querySelectorAll('.chat-job').length"),0);
   await click("#pet");
   await wait("document.body.classList.contains('collapsed')");
   wc.send("reminder","起来走走");
@@ -220,7 +287,7 @@ async function check() {
   assert.equal(sessions.has(3),false);
   assert.equal(await run("draft.value"), "未发出的消息");
   if (process.env.LULU_TEST_PREVIEWS) console.log("Screenshots:", temp);
-  console.log("Passed streaming, stop, reminder controls, memory, search, drafts, pagination, pet restore, document picker, file drop and GitHub links.");
+  console.log("Passed streaming, stop, reminder controls, memory, task updates, follow-ups, search, drafts, pagination, pet restore, document picker, file drop and GitHub links.");
 }
 
 app.whenReady().then(check).then(()=>app.quit()).catch(error=>{console.error(error);app.exit(1)});

@@ -27,7 +27,7 @@ let win,
   sequence = 0,
   quitting = false;
 const pending = new Map();
-let activeTurn,
+let activeTurn, stoppingTurn,
   approval,
   retries = 0;
 const layoutFile = path.join(home, "position.json");
@@ -66,8 +66,10 @@ function rpc(method, value) {
     child.stdin.write(JSON.stringify({ id, method, value }) + "\n");
   });
 }
+const { taskChat } = require("./task-chat.cjs");
 let delegation, jobs;
-async function delegateCodex({ nonce, task, conversation }) {
+async function delegateCodex(request) {
+  const { nonce, task, conversation } = request;
   const owner = child;
   const ctrl = new AbortController();
   delegation = ctrl;
@@ -88,6 +90,16 @@ async function delegateCodex({ nonce, task, conversation }) {
     return !ctrl.signal.aborted && result.response === 1;
   };
   try {
+    if (jobs.unavailable) {
+      value = jobs.unavailable;
+      return;
+    }
+    if (request.action) {
+      state = "unknown";
+      value = await taskChat(jobs, request, ask, ctrl.signal);
+      state = "done";
+      return;
+    }
     const choice = await waitingForUser.whileWaiting(() =>
       dialog.showOpenDialog(win, {
         title: "选择交给 Codex 的项目",
@@ -108,56 +120,62 @@ async function delegateCodex({ nonce, task, conversation }) {
     )
       return;
     state = "unknown";
-    if (ctrl.signal.aborted) return;
-    jobs.start({ cwd, task, conversation });
+    if (ctrl.signal.aborted || owner !== child || quitting) return;
+    const job = jobs.start({ cwd, task, conversation, question: request.question });
     state = "done";
-    value = "已加入后台队列，尚未完成。在「记录 → 任务」查看进度和结果。";
+    value = "已加入后台队列，尚未完成。任务编号 " + job.id.slice(0, 8);
   } catch {
     value = "Codex 未返回完整结果。请核实项目状态、登录及模型配置，不要重试。";
   } finally {
     clearTimeout(timer);
-    delegation = null;
+    if (delegation === ctrl) delegation = null;
     if (owner.stdin.writable)
       owner.stdin.write(
         JSON.stringify({ method: "decision", nonce, state, value }) + "\n",
       );
   }
 }
-async function incoming(line) {
+async function incoming(line, owner) {
   let m;
   try {
     m = JSON.parse(line);
   } catch {
     return;
   }
-  if (quitting || !win || win.isDestroyed()) return;
+  if (quitting || owner !== child || !win || win.isDestroyed()) return;
+  if (["codex", "confirm"].includes(m.event) &&
+      (!activeTurn || m.turn !== activeTurn || m.turn === stoppingTurn)) return;
   if (m.event === "codex") return delegateCodex(m.value);
   if (m.event === "confirm") {
     const { name, detail, nonce } = m.value;
     const controller = new AbortController();
     approval = controller;
     const timer = setTimeout(() => controller.abort(), 89000);
-    const res = await waitingForUser.whileWaiting(() =>
-      dialog.showMessageBox(win, {
-        signal: controller.signal,
-        type: "question",
-        message: "允许调用外部工具 " + name + "？",
-        detail,
-        buttons: ["拒绝", "允许这一次"],
-        defaultId: 0,
-        cancelId: 0,
-      }),
-    );
-    clearTimeout(timer);
-    if (approval === controller) approval = null;
-    if (!controller.signal.aborted && child.stdin.writable)
-      child.stdin.write(
-        JSON.stringify({
-          method: "decision",
-          nonce,
-          value: res.response === 1,
-        }) + "\n",
+    let allowed = false;
+    try {
+      const res = await waitingForUser.whileWaiting(() =>
+        dialog.showMessageBox(win, {
+          signal: controller.signal,
+          type: "question",
+          message: "允许调用外部工具 " + name + "？",
+          detail,
+          buttons: ["拒绝", "允许这一次"],
+          defaultId: 0,
+          cancelId: 0,
+        }),
       );
+      allowed = res.response === 1;
+    } catch {
+      // A closed or unavailable window cannot grant permission.
+    } finally {
+      clearTimeout(timer);
+      if (approval === controller) approval = null;
+      if (owner === child && owner.stdin.writable && !quitting)
+        owner.stdin.write(JSON.stringify({
+          method: "decision", nonce,
+          value: allowed && !controller.signal.aborted && m.turn === activeTurn && m.turn !== stoppingTurn,
+        }) + "\n");
+    }
   } else if (["status", "delta", "reminder", "digest"].includes(m.event)) {
     win.webContents.send(m.event, m.value);
     if (["reminder", "digest"].includes(m.event) && !smoke) {
@@ -197,7 +215,8 @@ function boot() {
       ...(smoke ? { LULU_MCP_CONFIG: "" } : {}),
     },
   });
-  readline.createInterface({ input: child.stdout }).on("line", incoming);
+  const owner = child;
+  readline.createInterface({ input: owner.stdout }).on("line", line => incoming(line, owner));
   child.stdin.on("error", () => {});
   child.on("error", () => {});
   child.on("close", () => {
@@ -220,7 +239,8 @@ function boot() {
           "噜噜服务已停止",
           "请检查 Python 3.11+ 和依赖，或在终端查看启动信息。",
         );
-      app.exit(1);
+      process.exitCode = 1;
+      app.quit();
     }
   });
 }
@@ -311,7 +331,7 @@ async function start() {
     onChange(job) {
       if (quitting || win.isDestroyed()) return;
       win.webContents.send("task", job);
-      if (!smoke && ["done", "failed"].includes(job.state) && Notification.isSupported()) {
+      if (!smoke && (!win.isFocused() || win.getBounds().width < 100) && ["done", "failed"].includes(job.state) && Notification.isSupported()) {
         const note = new Notification({title: "Codex · " + job.status, body: "打开噜噜，在记录中查看任务"});
         note.on("click", () => {
           reveal();
@@ -321,7 +341,10 @@ async function start() {
       }
     },
   });
-  ipcMain.handle("tasks", () => jobs.list());
+  ipcMain.handle("tasks", () => {
+    if (jobs.unavailable) throw Error(jobs.unavailable);
+    return jobs.list();
+  });
   ipcMain.handle("cancelTask", (_, id) => jobs.cancel(id));
   ipcMain.handle("resumeTask", async (_, id, text) => {
     const job = jobs.get(id);
@@ -349,6 +372,7 @@ async function start() {
   }
   ipcMain.handle("stop", () => {
     if (!activeTurn) return false;
+    stoppingTurn = activeTurn;
     approval?.abort();
     delegation?.abort();
     return rpc("stop", activeTurn);
@@ -534,9 +558,15 @@ async function start() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", reveal);
-  app.on("before-quit", () => {
-    jobs?.close();
+  app.on("before-quit", (event) => {
+    if (quitting) return;
     quitting = true;
+    if (jobs) {
+      event.preventDefault();
+      const timeout = new Promise(resolve => setTimeout(resolve, 2000));
+      Promise.race([Promise.resolve().then(() => jobs.close()), timeout])
+        .then(() => app.quit(), () => app.quit());
+    }
     globalShortcut.unregisterAll();
     approval?.abort();
     delegation?.abort();
@@ -549,6 +579,7 @@ else {
     .catch((e) => {
       console.error(e.message);
       child?.kill();
-      app.exit(1);
+      process.exitCode = 1;
+      app.quit();
     });
 }

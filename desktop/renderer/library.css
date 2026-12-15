@@ -28,7 +28,7 @@
 .job:last-child { border: none; }
 .job-head, .job-foot { display: flex; gap: 8px; align-items: center; }
 .job-head time { margin-left: auto; white-space: nowrap; }
-.job-project, .job-status {
+.job-project {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -64,7 +64,7 @@
 .job .toggle { background: #e8efdf; padding: 3px 10px; }
 .job .toggle:hover { background: #deead6; }
 .job-result { margin: 6px 0; }
-.job-result div {
+.job-result div, .job-text {
   user-select: text;
   color: #26392e;
   font-size: 13px;
@@ -88,3 +88,55 @@
   background: white;
 }
 .job-editor textarea:focus { border-color: #93af97; }
+.task-unread { position: relative; }
+.task-unread::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  background: #ba5d32;
+  border-radius: 50%;
+}
+.job-id { user-select: all; font-size: 11px; }
+.job-id, .job-head time { flex-shrink: 0; }
+.job-reply {
+  margin: 6px 0;
+  background: #edf3e9;
+  border-radius: 10px;
+  padding: 7px 10px;
+}
+.job-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: #26392e;
+  margin-top: 4px;
+  font-size: 13px;
+}
+.job-reply[open] .job-preview { display: none; }
+.job-status {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: text;
+}
+.job-actions {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chat-job {
+  display: block;
+  margin: 6px 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--green);
+  background: #ffffffa8;
+}
+.chat-job:hover { background: white; }

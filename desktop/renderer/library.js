@@ -2,9 +2,11 @@
 
 // Shared shelf content. Progress events update only the job that changed, so a
 // running job cannot take focus away from another job's follow-up editor.
-function bindLibrary({ api, items, toast, refresh }) {
+function bindLibrary({ api, items, toast, refresh, showTask }) {
   const jobs = new Map();
   const drafts = new Map();
+  const foldedDrafts = new Set();
+  const unread = new Set();
   const states = {
     queued: "排队中", running: "进行中", done: "已回复", cancelled: "已取消",
     failed: "未完成", interrupted: "已中断",
@@ -105,56 +107,93 @@ function bindLibrary({ api, items, toast, refresh }) {
     input.oninput = () => {
       submit.disabled = input.required && !input.value.trim();
       if (input.value) drafts.set(job.id, input.value);
-      else drafts.delete(job.id);
+      else {
+        drafts.delete(job.id);
+        foldedDrafts.delete(job.id);
+      }
     };
     input.oninput();
-    form.append(input, submit);
+    // Keep Return available for a new line and never submit during IME composition.
+    input.onkeydown = event => {
+      if (event.isComposing || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      event.preventDefault();
+      if (!submit.disabled) form.requestSubmit();
+    };
+    const actions = el("div", "job-actions");
+    actions.append(el("span", "", "⌘ / Ctrl + 回车发送"), submit);
+    form.append(input, actions);
     form.onsubmit = event => {
       event.preventDefault();
       if (submit.disabled) return;
       run(row, async () => {
-        const updated = await api.resumeTask(job.id, input.value.trim());
+        const sent = input.value;
+        const updated = await api.resumeTask(job.id, sent.trim());
         if (updated?.id !== job.id) return;
-        drafts.delete(job.id);
+        if (drafts.get(job.id) === sent) {
+          drafts.delete(job.id);
+          foldedDrafts.delete(job.id);
+        }
         progress(updated);
+      }).then(() => {
+        if (row.isConnected && !form.hidden && document.activeElement === document.body)
+          input.focus({ preventScroll: true });
       });
     };
     return form;
   }
 
+  function updateStatus(row, job) {
+    const badge = row.querySelector(".job-state");
+    badge.className = "job-state " + job.state;
+    badge.textContent = states[job.state] || "未知状态";
+    const when = new Date(job.updatedAt);
+    row.querySelector("time").textContent = Number.isFinite(when.getTime())
+      ? when.toLocaleString("zh-CN", { month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" }) : "";
+    const status = row.querySelector(".job-status");
+    status.textContent = job.result && job.state === "done" ? "" : job.status || "";
+    status.title = status.textContent;
+  }
+
   function jobRow(job) {
     const row = el("article", "job");
     row.dataset.id = job.id;
-    const active = isActive(job);
     const header = el("div", "job-head");
     const project = el("span", "job-project", job.cwd?.split(/[\\/]/).pop() || "Codex");
     project.title = job.cwd || "";
-    const when = new Date(job.updatedAt);
-    const stamp = Number.isFinite(when.getTime())
-      ? when.toLocaleString("zh-CN", { month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" }) : "";
-    header.append(el("span", "job-state " + job.state, states[job.state] || "未知状态"), project, el("time", "", stamp));
-    const title = el("strong", "job-title", job.task);
-    title.title = job.task;
+    const shortId = el("code", "job-id", job.id.slice(0, 8));
+    shortId.title = "可在对话中用这个编号指明任务";
+    header.append(el("span", "job-state"), project, shortId, el("time", ""));
+    const current = job.autoResume ? job.task : job.prompt || job.task;
+    const title = el("strong", "job-title", current);
+    title.title = current;
     row.append(header, title);
     if (job.previous?.length) {
-      const history = el("details", "job-result");
+      const history = el("details", "job-result job-history");
       history.append(el("summary", "", "之前的对话"));
       for (const turn of job.previous) {
-        history.append(el("strong", "job-title", turn.prompt),
+        history.append(el("strong", "job-title", turn.autoResume ? "核实进度后继续" : turn.prompt),
           el("div", "", turn.result || states[turn.state]));
       }
-      row.append(history, el("strong", "job-title", job.prompt));
+      row.append(history);
     }
     const footer = el("div", "job-foot");
-    const status = el("span", "job-status", job.status);
-    status.title = job.status || "";
-    footer.append(status);
+    footer.append(el("span", "job-status"));
     if (job.result) {
-      const result = el("details", "job-result");
-      result.append(el("summary", "", "查看结果"), el("div", "", job.result));
-      row.append(result);
+      // ACP may return progress notes before the final answer. Show its ending first.
+      const text = job.result.trim();
+      if (text.length <= 100 && text.split("\n").length <= 3) {
+        row.append(el("div", "job-reply job-text", text));
+      } else {
+        const result = el("details", "job-result job-reply");
+        const summary = el("summary", "", "查看完整回复");
+        const last = text.split(/\n+/).at(-1).trim();
+        const preview = last.length > 85 ? last.slice(0, 85) + "…" : last;
+        summary.append(el("span", "job-preview", preview));
+        result.append(summary, el("div", "job-text", text));
+        row.append(result);
+      }
     }
-    if (active) {
+    if (isActive(job)) {
       footer.append(confirmButton("取消", () => run(row, async () => {
         const updated = await api.cancelTask(job.id);
         if (updated?.id === job.id) progress(updated);
@@ -162,18 +201,26 @@ function bindLibrary({ api, items, toast, refresh }) {
       row.append(footer);
     } else {
       const form = editor(row, job);
-      form.hidden = true;
-      const label = job.state === "done" ? "追问" : "继续";
+      const label = !job.sessionId ? "重新开始" : job.state === "done" ? "追问" : "继续";
       const toggle = button(label, "toggle", () => {
-        form.hidden = !form.hidden;
-        toggle.textContent = form.hidden ? label : "收起";
-        toggle.setAttribute("aria-expanded", String(!form.hidden));
-        if (!form.hidden) form.querySelector("textarea").focus();
+        showEditor(form.hidden);
+        if (!form.hidden) {
+          form.querySelector("textarea").focus({ preventScroll: true });
+          form.scrollIntoView({ block: "nearest" });
+        }
       });
-      toggle.setAttribute("aria-expanded", "false");
+      function showEditor(show) {
+        form.hidden = !show;
+        toggle.textContent = show ? "收起" : drafts.has(job.id) ? "继续编辑" : label;
+        toggle.setAttribute("aria-expanded", String(show));
+        if (show) foldedDrafts.delete(job.id);
+        else if (drafts.has(job.id)) foldedDrafts.add(job.id);
+      }
+      showEditor(drafts.has(job.id) && !foldedDrafts.has(job.id));
       footer.append(toggle);
       row.append(footer, form);
     }
+    updateStatus(row, job);
     return row;
   }
 
@@ -183,29 +230,95 @@ function bindLibrary({ api, items, toast, refresh }) {
 
   function countTasks() {
     const tab = document.querySelector('[data-tab="tasks"]');
+    const library = document.getElementById("library");
     const count = [...jobs.values()].filter(isActive).length;
-    if (tab) {
-      tab.textContent = count ? "任务 " + count : "任务";
-      tab.title = count ? count + " 个任务正在执行或排队" : "Codex 任务";
+    const pending = unread.size ? unread.size + " 条任务更新" : "";
+    tab.textContent = count ? "任务 " + count : "任务";
+    tab.title = [pending, count ? count + " 个任务正在执行或排队" : "Codex 任务"].filter(Boolean).join("，");
+    library.title = [pending, "对话、记忆、任务和提醒 (⌘K)"].filter(Boolean).join("，");
+    for (const button of [tab, library]) {
+      button.classList.toggle("task-unread", !!unread.size);
+      button.setAttribute("aria-label", [button.textContent.trim(), pending].filter(Boolean).join("，"));
     }
+  }
+
+  // A folded shelf or an off-screen task is not a read receipt. Watch only new
+  // replies and terminal statuses; scroll/fold changes need no polling.
+  const seen = new IntersectionObserver(entries => {
+    let changed = false;
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !entry.target.isConnected) continue;
+      seen.unobserve(entry.target);
+      const row = entry.target.closest(".job");
+      if (row && unread.delete(row.dataset.id)) changed = true;
+    }
+    if (changed) countTasks();
+  });
+  function watchReply(row) {
+    const reply = row.querySelector(".job-reply, .job-status");
+    if (reply && unread.has(row.dataset.id)) seen.observe(reply);
+  }
+
+  // The model cannot create a link by printing an ID. Both conversation and
+  // saved message must match a job that the desktop actually accepted.
+  function link(row, conversation, seq) {
+    if (!conversation || !seq) return;
+    row.dataset.taskAnchor = conversation + "-" + seq;
+    for (const job of jobs.values()) {
+      if (job.conversation === conversation && job.question === seq) linkJob(row, job);
+    }
+  }
+
+  function linkJob(row, job) {
+    let target = [...row.querySelectorAll(".chat-job")].find(el => el.dataset.job === job.id);
+    if (!target) {
+      target = button("", "chat-job", () => showTask(job.id));
+      target.dataset.job = job.id;
+      row.append(target);
+    }
+    target.title = job.task;
+    target.textContent = "Codex · " + (states[job.state] || "未知状态") + "  ›";
+  }
+
+  function syncLink(job) {
+    if (!Number.isSafeInteger(job.conversation) || !Number.isSafeInteger(job.question)) return;
+    const row = document.querySelector('[data-task-anchor="' + job.conversation + "-" + job.question + '"]');
+    if (row) linkJob(row, job);
   }
 
   function progress(job) {
     const prior = jobs.get(job.id);
-    if (prior?.updatedAt > job.updatedAt) return;
+    if (prior?.updatedAt >= job.updatedAt) return;
     jobs.set(job.id, job);
-    countTasks();
+    syncLink(job);
     const list = items.querySelector(".job-list");
+    if (isActive(job)) unread.delete(job.id);
+    else if (["done", "failed", "interrupted"].includes(job.state)) unread.add(job.id);
+    countTasks();
     if (!list) return;
     const previous = [...list.children].find(row => row.dataset.id === job.id);
     if (previous) {
+      if (prior && isActive(prior) && isActive(job)) {
+        // Tool updates must not reset a pending cancel confirmation or collapse history.
+        updateStatus(previous, job);
+        return;
+      }
       const next = jobRow(job);
-      const result = next.querySelector("details");
-      if (result && previous.querySelector("details[open]")) result.open = true;
+      if (previous.querySelector(".job-history[open]")) {
+        const history = next.querySelector(".job-history");
+        if (history) history.open = true;
+      }
+      seen.unobserve(previous.querySelector(".job-reply, .job-status"));
       previous.replaceWith(next);
+      watchReply(next);
     } else {
       list.querySelector("p")?.remove();
-      list.prepend(jobRow(job));
+      // Do not move the send button while the owner is composing a follow-up.
+      const editing = list.querySelector(".job-editor:focus-within");
+      const row = jobRow(job);
+      if (editing) list.append(row);
+      else list.prepend(row);
+      watchReply(row);
     }
   }
 
@@ -213,19 +326,36 @@ function bindLibrary({ api, items, toast, refresh }) {
     const list = el("div", "job-list");
     for (const job of rows) {
       const cached = jobs.get(job.id);
-      const newest = cached?.updatedAt > job.updatedAt ? cached : job;
-      jobs.set(job.id, newest);
-      list.append(jobRow(newest));
+      if (!cached || cached.updatedAt < job.updatedAt) jobs.set(job.id, job);
     }
+    // A task event can arrive between requesting and receiving the list.
+    // Merge before sorting. Do not reshuffle while the user edits a follow-up.
+    const priority = job => isActive(job) ? 0 : unread.has(job.id) ? 1 : 2;
+    const ordered = [...jobs.values()].sort((a, b) =>
+      priority(a) - priority(b) || b.updatedAt - a.updatedAt);
+    for (const job of ordered) list.append(jobRow(job));
     if (!list.childElementCount) {
       list.append(el("p", "", "还没有任务。在对话里说「请 Codex 看看我的项目」，就能在这里查看进度。"));
     }
     items.replaceChildren(list);
+    items.scrollTop = 0;
+    seen.disconnect();
+    for (const row of list.querySelectorAll(".job")) watchReply(row);
     countTasks();
   }
 
+  countTasks();
   api.onTask?.(progress);
+  api.tasks?.().then(rows => {
+    for (const job of rows) {
+      if (jobs.has(job.id)) continue;
+      jobs.set(job.id, job);
+      syncLink(job);
+    }
+    countTasks();
+  }).catch(() => {});
   return {
+    link,
     render(tab, data) {
       if (tab === "tasks") renderTasks(data);
       if (tab === "memories") renderMemories(data);

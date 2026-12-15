@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import re
 import sqlite3
 import sys
 import threading
@@ -14,7 +15,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from . import conversations as chat
-from . import digest, documents, preferences
+from . import digest, documents, preferences, task_chat
 from .brain import Cancelled, reply
 from .catalog import Catalog
 from .conversations import history
@@ -33,10 +34,10 @@ def folder(db):
     return row[0] if row else None
 
 
-def attach_tools(catalog, registry, db, confirm):
+def attach_tools(catalog, registry, db, confirm, *, namespace=""):
     """A timeout leaves an unknown receipt. No automatic replay."""
 
-    def bind(name):
+    def bind(name, target):
         blocked = False
 
         def run(args):
@@ -54,7 +55,7 @@ def attach_tools(catalog, registry, db, confirm):
                     (rid, name, chat.active(db)),
                 )
             try:
-                ok, result = registry.execute(name, args)
+                ok, result = registry.execute(target, args)
             except TimeoutError:
                 ok = False
             if not ok:
@@ -67,8 +68,33 @@ def attach_tools(catalog, registry, db, confirm):
         return run
 
     for spec in registry.llm_schemas():
-        name = spec["name"]
-        catalog.add_tool(name, spec["description"], spec["input_schema"], bind(name))
+        target = spec["name"]
+        name = (
+            target
+            if not namespace
+            else f"mcp__{namespace}__{target.removeprefix('mcp__')}"
+        )
+        catalog.add_tool(
+            name, spec["description"], spec["input_schema"], bind(name, target)
+        )
+
+
+def _connectors(path):
+    """Old single-server config or a directory of named, user-selected profiles."""
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if "servers" not in config:
+        return [("", path)]
+    profiles = config["servers"]
+    if not isinstance(profiles, dict) or not 1 <= len(profiles) <= 8:
+        raise ValueError("请配置 1 至 8 个应用。")
+    entries = []
+    for name, profile in profiles.items():
+        if not re.fullmatch("[a-zA-Z][a-zA-Z0-9-]{0,23}", name):
+            raise ValueError("应用名称请使用字母、数字或连字符。")
+        if not isinstance(profile, str) or not profile.strip():
+            raise ValueError("请选择有效的应用配置文件。")
+        entries.append((name, path.parent / profile))
+    return entries
 
 
 @contextmanager
@@ -83,18 +109,29 @@ def tools(db, confirm, status=None):
         yield catalog
         return
     stack = ExitStack()
-    try:
+
+    def discover():
+        # Never launch a connector just to greet the user or load saved memories.
         try:
             from mini_harness.tools.base import ToolRegistry
             from mini_harness.tools.mcp_stdio import connect
 
-            registry = ToolRegistry()
-            stack.enter_context(connect(registry, Path(config)))
-            attach_tools(catalog, registry, db, confirm)
-        except Exception:  # noqa: BLE001 - third-party MCP failures stay local
-            # An optional connector outage must not disable local chat.
+            entries = _connectors(Path(config))
+        except Exception:  # noqa: BLE001 - configuration and optional dependencies
             if status:
-                status("外部工具暂不可用，仍可使用本地功能")
+                status("外部工具配置不可用，仍可使用本地功能")
+            return
+        for namespace, profile in entries:
+            try:
+                registry = ToolRegistry()
+                stack.enter_context(connect(registry, profile))
+                attach_tools(catalog, registry, db, confirm, namespace=namespace)
+            except Exception:  # noqa: BLE001 - isolate connectivity failures by app
+                if status:
+                    status((namespace or "外部工具") + " 暂不可用，仍可使用其他工具")
+
+    catalog.on_discover(discover)
+    try:
         yield catalog
     finally:
         # Do not let an optional MCP task group wrap model cancellation.
@@ -115,6 +152,7 @@ def handle(
     cancel=None,
     attachments=None,
     delegate=None,
+    manage_task=None,
 ):
     method, value = request["method"], request.get("value")
     if attachments is None:
@@ -224,8 +262,10 @@ def handle(
                     dispatch,
                     tags="codex coding agent 编程 代码 项目 修改 修复 运行 测试 委派",
                 )
+            if manage_task:
+                task_chat.register(catalog, manage_task)
             refs = []
-            context = catalog.memory()
+            context = catalog.memory(value.strip())
             if sid in attachments:
                 context = attachments[sid].attach(catalog, refs) + "\n" + context
             answer = reply(
@@ -241,7 +281,7 @@ def handle(
         with db:
             db.execute("UPDATE chat SET kind='aborted' WHERE rowid=?", (question,))
             chat.append(db, "assistant", stopped, "notice")
-        return {"content": stopped, "stopped": True}
+        return {"content": stopped, "stopped": True, "question": question}
     except Exception:
         with db:
             db.execute("UPDATE chat SET kind='aborted' WHERE rowid=?", (question,))
@@ -257,7 +297,7 @@ def handle(
         seq = db.execute("SELECT last_insert_rowid()").fetchone()[0]
         if sid not in attachments:
             preferences.observe(db, value.strip(), source_id=question)
-    result = {"content": answer}
+    result = {"content": answer, "question": question}
     if refs:
         doc = attachments[sid]
         # Prefer actual page reads over short search hits.
@@ -337,36 +377,53 @@ def serve(db, path):
     requests, decisions = queue.Queue(), queue.Queue()
 
     def read():
-        for line in sys.stdin:
-            msg = json.loads(line)
-            if msg["method"] == "stop":
-                with turns_lock:
-                    turn = turns.get(msg.get("value"))
-                    if turn:
-                        turn.set()
-                emit(id=msg["id"], value=bool(turn))
-                continue
-            if msg["method"] == "send":
-                with turns_lock:
-                    turns[msg["id"]] = threading.Event()
-            (decisions if msg.get("method") == "decision" else requests).put(msg)
-        stop.set()
-        with turns_lock:
-            for turn in turns.values():
-                turn.set()
-        requests.put(None)
-        decisions.put({})
+        try:
+            for line in sys.stdin:
+                msg = json.loads(line)
+                if msg["method"] == "stop":
+                    with turns_lock:
+                        turn = turns.get(msg.get("value"))
+                        if turn:
+                            turn.set()
+                    emit(id=msg["id"], value=bool(turn))
+                    continue
+                if msg["method"] == "send":
+                    with turns_lock:
+                        turns[msg["id"]] = threading.Event()
+                (decisions if msg.get("method") == "decision" else requests).put(msg)
+        except (ValueError, KeyError, TypeError, OSError):
+            # Malformed transport must close the service, not strand the request loop.
+            return
+        finally:
+            stop.set()
+            with turns_lock:
+                for turn in turns.values():
+                    turn.set()
+            requests.put(None)
+            decisions.put({})
 
-    def delegate(task):
+    def codex_request(payload):
+        if cancel.is_set() or stop.is_set():
+            return "已停止。"
+        record = payload.get("action") not in ("list", "result")
         rid = uuid.uuid4().hex
-        with db:
-            db.execute(
-                "INSERT INTO receipts VALUES (?,?,'unknown',?)",
-                (rid, "Codex", chat.active(db)),
-            )
+        if "task" in payload:
+            # Only the desktop transport binds a job to its originating message.
+            row = db.execute(
+                "SELECT max(rowid) FROM chat WHERE session=? AND kind='pending' AND role='user'",
+                (chat.active(db),),
+            ).fetchone()
+            payload = {**payload, "question": row[0]}
+        if record:
+            with db:
+                db.execute(
+                    "INSERT INTO receipts VALUES (?,?,'unknown',?)",
+                    (rid, "Codex", chat.active(db)),
+                )
         emit(
             event="codex",
-            value={"nonce": rid, "task": task, "conversation": chat.active(db)},
+            turn=msg["id"],
+            value={**payload, "nonce": rid, "conversation": chat.active(db)},
         )
         deadline = time.monotonic() + 610
         while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
@@ -375,7 +432,7 @@ def serve(db, path):
             except queue.Empty:
                 continue
             if answer.get("nonce") == rid:
-                if answer.get("state") in ("done", "declined"):
+                if record and answer.get("state") in ("done", "declined"):
                     with db:
                         db.execute(
                             "UPDATE receipts SET state=? WHERE id=?",
@@ -388,7 +445,11 @@ def serve(db, path):
         if cancel.is_set():
             return False
         nonce = uuid.uuid4().hex
-        emit(event="confirm", value={"name": name, "detail": detail, "nonce": nonce})
+        emit(
+            event="confirm",
+            turn=msg["id"],
+            value={"name": name, "detail": detail, "nonce": nonce},
+        )
 
         deadline = time.monotonic() + 90
         while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
@@ -419,7 +480,8 @@ def serve(db, path):
                 delta=lambda text: emit(event="delta", value=text),
                 cancel=cancel,
                 attachments=attachments,
-                delegate=delegate,
+                delegate=lambda task: codex_request({"task": task}),
+                manage_task=codex_request,
             )
             emit(id=msg["id"], value=value)
         except Exception as exc:  # noqa: BLE001 - keep the desktop RPC loop alive

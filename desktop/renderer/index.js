@@ -166,6 +166,7 @@ function message(role, text, before = statusLine, seq, sources) {
     row.append(source);
   }
   thread.insertBefore(row, before);
+  if (role === "user" && seq) library.link(row, current, seq);
   return row;
 }
 
@@ -249,13 +250,17 @@ byId("composer").onsubmit = async event => {
   draft.value = "";
   controls();
   draft.focus();
-  message("user", text);
+  const questionRow = message("user", text);
   statusLine.hidden = false;
   statusLine.textContent = "正在想…";
   toEnd();
   try {
     const result = await api.send(text);
     petMotion.finish(!result.stopped);
+    if (result.question) {
+      questionRow.dataset.seq = result.question;
+      library.link(questionRow, current, result.question);
+    }
     if (!result.content?.trim()) throw new Error("没有收到回复，请重试。");
     message(result.stopped ? "notice" : "assistant", result.content, statusLine, null, result.sources);
   } catch (error) {
@@ -450,7 +455,17 @@ function managementRow(item, memories) {
   return row;
 }
 
-const library = bindLibrary({api, items, toast, refresh: refreshShelf});
+async function showTask(id) {
+  if (busy || loading) return toast("任务有新进展，稍后在记录中查看");
+  await openShelf("tasks");
+  if (shelf.hidden || tab !== "tasks") return;
+  const row = [...items.querySelectorAll(".job")].find(el => el.dataset.id === id);
+  if (!row) return;
+  const result = row.querySelector("details.job-reply");
+  if (result) result.open = true;
+  row.scrollIntoView({block: "start"});
+}
+const library = bindLibrary({api, items, toast, refresh: refreshShelf, showTask});
 async function refreshShelf() {
   const version = ++shelfVersion;
   const query = search.value.trim();
@@ -593,15 +608,7 @@ async function init() {
     fold(false);
     toEnd();
   });
-  api.onShowTasks?.(async id => {
-    if (busy || loading) return toast("任务有新进展，稍后在记录中查看");
-    await openShelf("tasks");
-    const row = [...items.querySelectorAll(".job")].find(el => el.dataset.id === id);
-    if (!row) return;
-    const result = row.querySelector("details:last-of-type");
-    if (result) result.open = true;
-    row.scrollIntoView({block: "start"});
-  });
+  api.onShowTasks?.(showTask);
   api.onDigest?.(text => {
     message("assistant", text);
     if (collapsed) document.body.classList.add("unread");
