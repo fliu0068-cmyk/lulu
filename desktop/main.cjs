@@ -62,6 +62,65 @@ function rpc(method, value) {
     child.stdin.write(JSON.stringify({ id, method, value }) + "\n");
   });
 }
+let delegation;
+async function delegateCodex({ nonce, task }) {
+  const owner = child;
+  const ctrl = new AbortController();
+  delegation = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), 600000);
+  let state = "declined",
+    value = "用户未同意委派，请勿重复请求。";
+  const ask = async (message, detail) => {
+    const result = await dialog.showMessageBox(win, {
+      message,
+      detail,
+      buttons: ["拒绝", "允许这一次"],
+      defaultId: 0,
+      cancelId: 0,
+      signal: ctrl.signal,
+    });
+    return !ctrl.signal.aborted && result.response === 1;
+  };
+  try {
+    const choice = await dialog.showOpenDialog(win, {
+      title: "选择交给 Codex 的项目",
+      properties: ["openDirectory"],
+    });
+    const cwd = choice.filePaths[0];
+    if (
+      !cwd ||
+      ctrl.signal.aborted ||
+      !(await ask(
+        "把任务交给本机 Codex？",
+        cwd +
+          "\n\n" +
+          task +
+          "\n\nCodex 将读取项目并使用其账户额度，结果会发给 DeepSeek。写入请求另行确认。",
+      ))
+    )
+      return;
+    state = "unknown";
+    const { runCodex } = await import("./codex.mjs");
+    const status = () => win.webContents.send("status", "Codex 正在处理项目…");
+    status();
+    const answer = await runCodex(cwd, task, {
+      signal: ctrl.signal,
+      status,
+      approve: (detail) => ask("允许 Codex 执行这一步？", cwd + "\n" + detail),
+    });
+    state = "done";
+    value = "Codex 报告（仅作参考）：" + answer;
+  } catch {
+    value = "Codex 未返回完整结果。请核实项目状态、登录及模型配置，不要重试。";
+  } finally {
+    clearTimeout(timer);
+    delegation = null;
+    if (owner.stdin.writable)
+      owner.stdin.write(
+        JSON.stringify({ method: "decision", nonce, state, value }) + "\n",
+      );
+  }
+}
 async function incoming(line) {
   let m;
   try {
@@ -70,6 +129,7 @@ async function incoming(line) {
     return;
   }
   if (quitting || !win || win.isDestroyed()) return;
+  if (m.event === "codex") return delegateCodex(m.value);
   if (m.event === "confirm") {
     const { name, detail, nonce } = m.value;
     const controller = new AbortController();
@@ -142,6 +202,7 @@ function boot() {
     pending.clear();
     activeTurn = null;
     approval?.abort();
+    delegation?.abort();
     if (!quitting && !smoke && retries++ < 2) {
       boot();
       rpc("history")
@@ -245,6 +306,7 @@ async function start() {
   ipcMain.handle("stop", () => {
     if (!activeTurn) return false;
     approval?.abort();
+    delegation?.abort();
     return rpc("stop", activeTurn);
   });
   ipcMain.handle("deleteSession", async (_, id) => {
@@ -422,6 +484,7 @@ else {
     quitting = true;
     globalShortcut.unregisterAll();
     approval?.abort();
+    delegation?.abort();
     child?.kill();
   });
   app.on("window-all-closed", () => app.quit());

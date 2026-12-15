@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "main": "main.cjs",
-  "scripts": {"start": "electron .", "smoke": "electron . --smoke"},
-  "devDependencies": {"electron": "45.7.0"}
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke"
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  },
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.5.0",
+    "@agentclientprotocol/sdk": "2.4.0"
+  }
 }

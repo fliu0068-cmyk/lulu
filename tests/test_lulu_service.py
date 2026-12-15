@@ -79,3 +79,23 @@ server.run()
         raise service.Cancelled("stopped")
     assert db.execute("SELECT state FROM receipts").fetchall() == [("done",)]
     db.close()
+
+
+def test_codex_delegation_only_when_connected(tmp_path, monkeypatch):
+    monkeypatch.delenv("LULU_MCP_CONFIG", raising=False)
+    db = service.database(tmp_path / "chat.db")
+    tasks = []
+
+    def model(history, catalog, *args, **kwargs):
+        return catalog.call(
+            "tool_call", {"name": "codex_delegate", "args": {"task": "run tests"}}
+        )
+
+    monkeypatch.setattr(service, "reply", model)
+    msg = {"method": "send", "value": "请让 Codex 跑测试"}
+    assert "未知工具" in service.handle(db, msg, None, None)["content"]
+    result = service.handle(
+        db, msg, None, None, delegate=lambda t: tasks.append(t) or "done"
+    )
+    assert result["content"] == "done" and tasks == ["run tests"]
+    db.close()

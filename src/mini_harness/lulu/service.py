@@ -105,7 +105,17 @@ def tools(db, confirm, status=None):
                 status("外部工具已断开")
 
 
-def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments=None):
+def handle(
+    db,
+    request,
+    status,
+    confirm,
+    *,
+    delta=None,
+    cancel=None,
+    attachments=None,
+    delegate=None,
+):
     method, value = request["method"], request.get("value")
     if attachments is None:
         attachments = {}
@@ -184,6 +194,30 @@ def handle(db, request, status, confirm, *, delta=None, cancel=None, attachments
 
     try:
         with tools(db, confirm, status) as catalog:
+            if delegate:
+
+                def dispatch(args):
+                    task = args.get("task")
+                    if (
+                        set(args) != {"task"}
+                        or not isinstance(task, str)
+                        or not 1 <= len(task.strip()) <= 2400
+                    ):
+                        return "请提供简短明确的 task。"
+                    return delegate(task)
+
+                catalog.add_tool(
+                    "codex_delegate",
+                    "用户明确委托 Codex 查看项目、改代码或跑测试时调用。用户会选择项目并确认任务。一次只委派一项，不支持常驻服务。",
+                    {
+                        "type": "object",
+                        "required": ["task"],
+                        "properties": {"task": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                    dispatch,
+                    tags="codex coding agent 编程 代码 项目 修改 修复 运行 测试 委派",
+                )
             refs = []
             context = catalog.memory()
             if sid in attachments:
@@ -315,6 +349,30 @@ def serve(db, path):
         requests.put(None)
         decisions.put({})
 
+    def delegate(task):
+        rid = uuid.uuid4().hex
+        with db:
+            db.execute(
+                "INSERT INTO receipts VALUES (?,?,'unknown',?)",
+                (rid, "Codex", chat.active(db)),
+            )
+        emit(event="codex", value={"nonce": rid, "task": task})
+        deadline = time.monotonic() + 610
+        while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
+            try:
+                answer = decisions.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if answer.get("nonce") == rid:
+                if answer.get("state") in ("done", "declined"):
+                    with db:
+                        db.execute(
+                            "UPDATE receipts SET state=? WHERE id=?",
+                            (answer["state"], rid),
+                        )
+                return answer["value"]
+        return "任务中断，请核实项目状态，不要重复执行。"
+
     def approve(name, detail):
         if cancel.is_set():
             return False
@@ -350,6 +408,7 @@ def serve(db, path):
                 delta=lambda text: emit(event="delta", value=text),
                 cancel=cancel,
                 attachments=attachments,
+                delegate=delegate,
             )
             emit(id=msg["id"], value=value)
         except Exception as exc:  # noqa: BLE001 - keep the desktop RPC loop alive

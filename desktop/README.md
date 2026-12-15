@@ -51,3 +51,9 @@ GitHub 查询只访问公开数据。单次查询会展示条件供确认。订�
 从 desktop 目录执行 `npm run smoke` 检查窗口和服务。执行 `./node_modules/.bin/electron tests/renderer.cjs` 检查界面交互，使用模拟后端。执行 `npm run smoke -- --live-document --live` 会用临时学习计划验证原文和提醒，实际调用 DeepSeek 并产生费用。
 
 [设计与实测记录](../docs/lulu-architecture.md)
+
+## 委派 Codex
+
+安装新版本依赖后重启，试说「让 Codex 检查这个项目的测试，定位问题并修复」。在原生窗口选项目并核对委派内容。Codex 使用本机已登录的账户，起始模式只读，ACP 请求的操作可逐次同意或拒绝。会消耗对应账户额度，返回的文本会转交 DeepSeek。已执行的写入不会因停止而回滚。
+
+目前一次处理一项，最长十分钟，不负责长期托管开发服务器。适配器使用本机实测可用的 gpt-6-astra，可用启动环境变量 LULU_CODEX_MODEL 改为自己账号可用的模型。连接与授权参考 AgentHerd，见 [第三方声明](THIRD_PARTY_NOTICES.txt)。
