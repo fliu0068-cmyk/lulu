@@ -64,3 +64,13 @@ their original works and rights holders.
 |---|---|---|---|---|
 | `tomori.webp` | 高松灯（BanG Dream! It's MyGO!!!!!） | 桜 八. ([profile](https://petdex.dev/u/9xiikuaf)), pixel fan art | Non-commercial personal fan art with attribution to 桜 八. | [tomori](https://petdex.dev/pets/tomori) |
 | `mutsumi.webp` | 若叶睦（BanG Dream! Ave Mujica） | 跡 雫. ([profile](https://petdex.dev/u/hmvjwv8o)), pixel fan art | Non-commercial personal fan art with attribution to 跡 雫. | [mutsumi](https://petdex.dev/pets/mutsumi) |
+
+
+## Lulu local preview
+
+The Lulu renderer shares the original `desktop/renderer/lulu.png` and 23 animated
+WebP clips from the outer mini-harness repository. Clip sources and durations
+are listed in `desktop/renderer/poses/manifest.json`. The material comes from
+[水豚噜噜 previews](https://www.aigei.com/item/shui_tun_lu_lu_11938.html).
+These files are outside the upstream MIT grant. Keep the build local until
+permission for distribution is verified.

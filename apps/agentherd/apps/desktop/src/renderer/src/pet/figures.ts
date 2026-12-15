@@ -4,6 +4,7 @@
 // is under AgentHerd's MIT license; where each comes from is below and in figures/NOTICE.md.
 
 import type { PetFigure } from "@agentherd/host/api";
+import luluPortrait from "../../../../../../../../desktop/renderer/lulu.png";
 import bocchiAtlas from "./figures/bocchi.webp";
 import chiikawaAtlas from "./figures/chiikawa.webp";
 import claudeAtlas from "./figures/claude.webp";
@@ -99,6 +100,17 @@ const petdex = (
 });
 
 export const FIGURES: Record<PetFigure, Figure> = {
+  lulu: {
+    name: "噜噜",
+    work: "水豚噜噜",
+    atlas: luluPortrait,
+    head: { centerY: 64, zoom: 0.7 },
+    author: "水豚噜噜",
+    made: "动态图",
+    project: "爱给网",
+    link: "https://www.aigei.com/item/shui_tun_lu_lu_11938.html",
+    terms: "仅供本机预览，公开分发前须确认授权",
+  },
   deepseek: llmPet("大肥鱼", deepseekAtlas, "deepseek-chibi"),
   claude: llmPet("Claude 娘", claudeAtlas, "claude-chibi"),
   clawd: awesome(
@@ -216,7 +228,7 @@ export const FIGURES: Record<PetFigure, Figure> = {
 
 /** Falls back to the default figure if an older host sends a removed or unknown id. */
 export function figureOf(figure: PetFigure | string | undefined): Figure {
-  return (figure !== undefined ? FIGURES[figure as PetFigure] : undefined) ?? FIGURES.deepseek;
+  return (figure !== undefined ? FIGURES[figure as PetFigure] : undefined) ?? FIGURES.lulu;
 }
 
 /** One line on where a figure comes from, shown under the choice. */

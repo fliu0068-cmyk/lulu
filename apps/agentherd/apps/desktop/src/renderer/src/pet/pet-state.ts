@@ -37,10 +37,17 @@ export function moodOf(i: MoodInput): Mood {
   return "resting";
 }
 
+/** Lulu's attention stays on approvals and overlapping tasks until the last one settles. */
+export function luluMood(input: MoodInput, thinking: boolean): Mood {
+  if (input.view.pending.length) return "waiting";
+  if (input.working > 0 || thinking) return "working";
+  return moodOf(input);
+}
+
 /** The mood a new line flashes, if any: a finished task cheers, a failure looks worried. */
 export function flashOf(line: PetLine): "celebrate" | "error" | undefined {
   if (line.kind === "error") return "error";
-  if (line.kind !== "report") return undefined;
+  if (line.kind !== "report" || line.result === "stopped") return undefined;
   return line.result === "done" ? "celebrate" : "error";
 }
 
@@ -305,8 +312,8 @@ export function eventOf(text: string): { task?: string; text: string } {
 
 /** The line under 「主管」 at the top of the conversation. */
 export function statusOf(connected: boolean, working: number): string {
-  if (!connected) return "还没连上飞书";
-  return working > 0 ? `飞书已连接 · ${working} 个任务在跑` : "飞书已连接";
+  if (!connected) return "正在连接本机服务";
+  return working > 0 ? `已连接 · ${working} 个任务在跑` : "已连接";
 }
 
 /** The model of a task without its service: "deepseek/deepseek-flash" → "deepseek-flash". */

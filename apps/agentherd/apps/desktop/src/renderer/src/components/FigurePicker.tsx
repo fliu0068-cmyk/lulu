@@ -47,8 +47,12 @@ export function FigurePicker({
                   width,
                   height,
                   backgroundImage: `url(${f.atlas})`,
-                  backgroundSize: `${width * ATLAS.columns}px ${height * ATLAS.rows}px`,
-                  backgroundPosition: "0 0",
+                  backgroundRepeat: "no-repeat",
+                  backgroundSize:
+                    id === "lulu"
+                      ? "contain"
+                      : `${width * ATLAS.columns}px ${height * ATLAS.rows}px`,
+                  backgroundPosition: id === "lulu" ? "center" : "0 0",
                 }}
               />
               <span className={`text-xs ${on ? "font-medium text-ink" : "text-ink-2"}`}>

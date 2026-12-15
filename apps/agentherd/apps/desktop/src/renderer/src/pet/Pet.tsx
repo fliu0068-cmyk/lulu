@@ -32,6 +32,8 @@ import { devOpen } from "../dev-bridge";
 import { figureOf } from "./figures";
 import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
+import { LuluFigure } from "./LuluFigure";
+import { chooseClip, type LuluClip } from "./lulu-clips";
 import { CardView, TaskCard } from "./PetCards";
 import { LineView, Separator } from "./PetConversation";
 import {
@@ -66,6 +68,7 @@ import {
   fitChat,
   flashOf,
   type Grip,
+  luluMood,
   type Mood,
   moodOf,
   newestScroll,
@@ -184,7 +187,8 @@ export function Pet() {
   });
   const [pose, setPose] = useState<PetPose>();
   useEffect(() => bridge.pet?.onPose?.(setPose), []);
-  const [figure, setFigure] = useState<PetFigure>("deepseek");
+  const [figure, setFigure] = useState<PetFigure>("lulu");
+  const lulu = figure === "lulu";
   /** Quiet hours and snoozes (ADR 0079); undefined from an older host. */
   const [settings, setSettings] = useState<PetSettings>();
   const settingsRef = useRef(settings);
@@ -224,6 +228,17 @@ export function Pet() {
   const [play, setPlay] = useState<PlayReaction>();
   /** A small idle move now and then. */
   const [fidget, setFidget] = useState<Fidget>();
+  const [activity, setActivity] = useState<LuluClip>();
+  const priorActivity = useRef<LuluClip | undefined>(undefined);
+  const [still, setStill] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const change = () => setStill(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
   const lastFidget = useRef<Fidget | undefined>(undefined);
   const lastWasRoam = useRef(false);
   const lastWave = useRef(0);
@@ -266,14 +281,17 @@ export function Pet() {
     undefined,
   );
 
-  const mood: Mood = moodOf({
+  // The Herder is working on a reply: the pet reads, with a "…" bubble (ADR 0087).
+  const thinking = thinkingOf(view.history, remainingSays(pendingSays, view.history).length, now);
+  const moodInput = {
     view,
     working,
     ...(flash === undefined ? {} : { flash }),
     lastActive,
     now,
     online,
-  });
+  };
+  const mood: Mood = lulu ? luluMood(moodInput, thinking) : moodOf(moodInput);
 
   useEffect(() => {
     const h = bridge.host;
@@ -300,7 +318,8 @@ export function Pet() {
       if (!fresh) return;
       const t = Date.now();
       const f = flashOf(line);
-      if (f !== undefined) setFlash({ mood: f, until: t + FLASH_MS });
+      if (line.kind === "report" && line.result === "stopped") setFlash(undefined);
+      else if (f !== undefined) setFlash({ mood: f, until: t + FLASH_MS });
 
       setLastActive(t);
       setNote(undefined);
@@ -321,7 +340,7 @@ export function Pet() {
       .then((v) => apply(v, true))
       .catch(() => undefined);
     const onStatus = (s: { pet?: PetSettings }) => {
-      setFigure(s.pet?.figure ?? "deepseek");
+      setFigure(s.pet?.figure ?? "lulu");
       setSettings(s.pet);
     };
     h.status()
@@ -436,11 +455,9 @@ export function Pet() {
     setRoamWalk(undefined);
   }, [mood]);
 
-  // The Herder is working on a reply: the pet reads, with a "…" bubble (ADR 0087).
-  const thinking = thinkingOf(view.history, remainingSays(pendingSays, view.history).length, now);
-
   // Autonomous roaming only runs when awake, calm, free on the desktop and untouched.
   const roamAllowed =
+    !still &&
     settings?.roam !== false &&
     !open &&
     !hover &&
@@ -455,16 +472,19 @@ export function Pet() {
 
   // Now and then a calm pet waves, jumps, reads or takes a short stroll along its area.
   const calm = mood === "resting" && !thinking && !collapsed && play === undefined;
-  const idleReady = calm && stroll === undefined;
+  const idleReady = calm && stroll === undefined && !still && (!lulu || !open);
   useEffect(() => {
     if (!idleReady) {
       setFidget(undefined);
+      setActivity(undefined);
       return;
     }
     let timer: ReturnType<typeof setTimeout>;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const wait = () => {
-      timer = setTimeout(playIdle, fidgetDelay(Math.random()));
+      timer = setTimeout(
+        playIdle,
+        lulu ? 20_000 + Math.random() * 40_000 : fidgetDelay(Math.random()),
+      );
     };
     const playIdle = () => {
       if (
@@ -482,6 +502,16 @@ export function Pet() {
         return;
       }
       lastWasRoam.current = false;
+      if (lulu) {
+        const next = chooseClip("activities", priorActivity.current);
+        priorActivity.current = next;
+        setActivity(next);
+        timer = setTimeout(() => {
+          setActivity(undefined);
+          wait();
+        }, next?.hold ?? 2000);
+        return;
+      }
       const f = nextFidget(lastFidget.current, Math.random());
       lastFidget.current = f;
       setFidget(f);
@@ -492,7 +522,7 @@ export function Pet() {
     };
     wait();
     return () => clearTimeout(timer);
-  }, [idleReady]);
+  }, [idleReady, still, lulu]);
 
   // Drives one autonomous stroll step by step through main so bounds stay clamped to the screen.
   useEffect(() => {
@@ -557,9 +587,8 @@ export function Pet() {
     fidget,
   });
   useEffect(() => {
-    if (collapsed) return;
+    if (collapsed || lulu) return;
     const animation = ANIMATIONS[clip];
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const start = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
@@ -570,7 +599,7 @@ export function Pet() {
     };
     show();
     return () => clearTimeout(timer);
-  }, [clip, collapsed]);
+  }, [clip, collapsed, lulu, still]);
 
   // Back to the pet with the conversation open: the cursor goes straight into the input.
   useEffect(() => {
@@ -840,7 +869,7 @@ export function Pet() {
     setDraft("");
     setDrops([]);
     setPendingSays((prev) => [...prev, entry]);
-    setNote("已发给主管，等它回复…");
+    setNote("已发送，正在等回复…");
     inputEl.current?.focus();
     try {
       const next = await bridge.host.petSay(
@@ -1018,8 +1047,12 @@ export function Pet() {
             width: DOT,
             height: DOT,
             backgroundImage: `url(${atlas})`,
-            backgroundSize: `${CELL.width * dotScale * ATLAS.columns}px ${CELL.height * dotScale * ATLAS.rows}px`,
-            backgroundPosition: `${dotX}px ${-(ANIMATIONS[mood].row * CELL.height * dotScale) + dotY}px`,
+            backgroundSize: lulu
+              ? "154% auto"
+              : `${CELL.width * dotScale * ATLAS.columns}px ${CELL.height * dotScale * ATLAS.rows}px`,
+            backgroundPosition: lulu
+              ? "50% 9%"
+              : `${dotX}px ${-(ANIMATIONS[mood].row * CELL.height * dotScale) + dotY}px`,
           }}
         >
           {badge > 0 && <span className="pet-badge">{badge}</span>}
@@ -1076,7 +1109,7 @@ export function Pet() {
   );
   const tasksPage =
     taskPage.running.length === 0 && taskPage.ended.length === 0 ? (
-      <div className="pet-empty">现在没有任务。跟主管说要做的事，它会开任务。</div>
+      <div className="pet-empty">还没有任务。直接在对话里告诉我想做什么。</div>
     ) : (
       <>
         {taskPage.running.length > 0 && (
@@ -1140,7 +1173,7 @@ export function Pet() {
     <div className="pet-talk">
       {armLine}
       {arm?.kind !== "arm" && waiting}
-      {offline && <div className="pet-note">AgentHerd 还没连上飞书，先在 App 里设置好。</div>}
+      {offline && <div className="pet-note">暂时无法连接本机服务，请打开设置查看连接状态。</div>}
       {note !== undefined && <div className="pet-note">{note}</div>}
       {drops.length > 0 && (
         <div className="pet-drops">
@@ -1167,9 +1200,9 @@ export function Pet() {
           disabled={offline}
           placeholder={
             offline
-              ? "连上飞书后才能说话"
+              ? "正在连接…"
               : (suggestion ??
-                (drops.length > 0 ? "说点什么，或直接发送" : "跟主管说…（可以把文件拖到我身上）"))
+                (drops.length > 0 ? "说点什么，或直接发送" : "说点什么，或把文件拖到这里…"))
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
@@ -1178,7 +1211,7 @@ export function Pet() {
           <button
             type="button"
             className="pet-suggest"
-            title="主管猜你接下来想说这句：按 Tab 或点这里填进去，不会直接发送"
+            title="按 Tab 或点击填入建议，不会直接发送"
             onClick={() => {
               setDraft(suggestion);
               inputEl.current?.focus();
@@ -1237,12 +1270,14 @@ export function Pet() {
                 width: AVATAR,
                 height: AVATAR,
                 backgroundImage: `url(${atlas})`,
-                backgroundSize: `${CELL.width * avatarScale * ATLAS.columns}px ${CELL.height * avatarScale * ATLAS.rows}px`,
-                backgroundPosition: `${avatarX}px ${avatarY}px`,
+                backgroundSize: lulu
+                  ? "154% auto"
+                  : `${CELL.width * avatarScale * ATLAS.columns}px ${CELL.height * avatarScale * ATLAS.rows}px`,
+                backgroundPosition: lulu ? "50% 9%" : `${avatarX}px ${avatarY}px`,
               }}
             />
             <span className="pet-who">
-              <b>主管</b>
+              <b>{lulu ? "噜噜" : "主管"}</b>
               <small>
                 <i className={offline ? "pet-online off" : "pet-online"} />
                 {statusOf(!offline, working)}
@@ -1288,9 +1323,7 @@ export function Pet() {
             ) : tab === "cards" ? (
               cardsPage
             ) : entries.length === 0 ? (
-              <div className="pet-empty">
-                还没有和主管的对话。在这里或飞书里说的话都会出现在这儿。
-              </div>
+              <div className="pet-empty">想聊点什么？也可以让我帮你看看项目。</div>
             ) : (
               entries.map((entry, i) => {
                 const day = separatorOf(entry.at, entries[i - 1]?.at, new Date(now));
@@ -1329,7 +1362,7 @@ export function Pet() {
         )}
         <button
           type="button"
-          aria-label="桌宠：点一下打开或关上和主管的对话"
+          aria-label="桌宠：点一下打开或关上对话"
           title="点一下打开对话 · 双击或摸头互动"
           ref={figureEl}
           className={`pet-figure mood-${mood}`}
@@ -1358,11 +1391,21 @@ export function Pet() {
               : {
                   width: W,
                   height: H,
-                  backgroundImage: `url(${atlas})`,
-                  backgroundSize: `${W * ATLAS.columns}px ${H * ATLAS.rows}px`,
+                  backgroundImage: lulu ? undefined : `url(${atlas})`,
+                  backgroundSize: lulu ? undefined : `${W * ATLAS.columns}px ${H * ATLAS.rows}px`,
                 }
           }
         >
+          {lulu && !edgeGrip && (
+            <LuluFigure
+              portrait={atlas}
+              mood={mood}
+              activity={idleReady ? activity : undefined}
+              still={still}
+              bounce={mood === "resting" && (hello || jump || play !== undefined)}
+              walking={walk !== undefined || roamWalk !== undefined}
+            />
+          )}
           {edgeGrip &&
             (ownGrip ? (
               <img src={gripArt} onLoad={reportSize} alt="" draggable={false} />
@@ -1370,9 +1413,13 @@ export function Pet() {
               <span className="pet-grip-frame" style={{ rotate: `${GRIP_TILT}deg` }}>
                 <img
                   src={atlas}
-                  data-sw={CELL.width}
-                  data-sh={CELL.height}
-                  style={{ width: W * ATLAS.columns, height: H * ATLAS.rows }}
+                  data-sw={lulu ? undefined : CELL.width}
+                  data-sh={lulu ? undefined : CELL.height}
+                  style={
+                    lulu
+                      ? { width: W, height: H }
+                      : { width: W * ATLAS.columns, height: H * ATLAS.rows }
+                  }
                   onLoad={reportSize}
                   alt=""
                   draggable={false}
@@ -1400,7 +1447,7 @@ export function Pet() {
           </span>
         )}
         {thinking && clip === "thinking" && (
-          <span className="pet-think" title="主管在想…" role="img" aria-label="主管在想">
+          <span className="pet-think" title="正在想…" role="img" aria-label="正在想">
             <i />
             <i />
             <i />
