@@ -81,7 +81,7 @@ def _request(path, params):
         raise ValueError("GitHub 公开查询暂不可用，请检查网络或稍后重试。") from exc
 
 
-def _prepare(name, args):
+def _prepare(name, args, now):
     if set(args) - _DEFS[name][1].keys():
         raise ValueError("含有未知参数，请用 tool_show 确认参数。")
     limit = args.get("limit", 5)
@@ -123,7 +123,7 @@ def _prepare(name, args):
         labels.append("语言 " + language)
     if days:
         since = (
-            (datetime.now(UTC) - timedelta(days=days))
+            (now - timedelta(days=days))
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
@@ -200,13 +200,16 @@ def _results(name, args, response):
 def attach_github(catalog, confirm):
     """Only the approved fields, never messages or credentials, leave the process."""
     denied = False
-    cache = {}
+    # Catalog instances last exactly one turn. Keep the search cutoff stable
+    # when the model retries later in that turn or supplies default arguments.
+    now = datetime.now(UTC)
+    cache: dict[tuple, str] = {}
 
     def bind(name):
         def run(args):
             nonlocal denied
-            path, params, detail = _prepare(name, args)
-            key = (name, json.dumps(args, sort_keys=True))
+            path, params, detail = _prepare(name, args, now)
+            key = (path, tuple(sorted(params.items())))
             if key in cache:
                 return cache[key]
             if (
@@ -221,8 +224,12 @@ def attach_github(catalog, confirm):
                 return "未授权查询，本轮不会再次请求 GitHub。"
             try:
                 result = _results(name, args, _request(path, params))
-            except (KeyError, IndexError, TypeError, AttributeError) as exc:
-                raise ValueError("GitHub 返回异常，未读取到有效资料。") from exc
+            except ValueError as exc:
+                cache[key] = "错误：" + str(exc)
+                return cache[key]
+            except (KeyError, IndexError, TypeError, AttributeError):
+                cache[key] = "错误：GitHub 返回异常，未读取到有效资料。"
+                return cache[key]
             cache[key] = json.dumps(
                 {
                     "source": "GitHub REST API",

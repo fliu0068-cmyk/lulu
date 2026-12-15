@@ -180,3 +180,24 @@ def test_duplicate_in_same_turn_reuses_approval(github):
     first = run(catalog, "github_project", repo="psf/requests")
     assert run(catalog, "github_project", repo="psf/requests") == first
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_same_turn_reuses_approval_and_result_even_for_default_args(github, status):
+    catalog, calls, responses = github
+    responses.append(httpx.Response(status, json={"items": [public()]}))
+    first = run(catalog, query="HTTP", mode="new")
+    again = run(catalog, query=" HTTP ", mode="new", limit=5, days=7)
+    assert first == again
+    assert [event[0] for event in calls] == ["consent", "request"]
+    assert "未授权" in run(catalog, query="HTTP", mode="updated")
+    assert len(calls) == 3
+
+
+def test_result_cache_never_survives_a_turn(github):
+    catalog, _, responses = github
+    responses.append(httpx.Response(200, json={"items": [public()]}))
+    assert "requests" in run(catalog)
+    fresh = Catalog(None, catalog.db)
+    attach_github(fresh, lambda *_: False)
+    assert "未授权" in run(fresh)
