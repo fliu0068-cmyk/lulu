@@ -941,6 +941,9 @@ function installFakeBridge(): void {
     disconnectDingTalk: clearDingTalk,
     pet: () => delay(pet),
     goalReminder: async () => undefined,
+    weixinStart: async () => {
+      throw new Error("预览模式不支持微信任务");
+    },
     petSay: (text, paths = []) => {
       if (!pet.connected) return Promise.reject(new Error("噜噜还未连接，先在 App 里设置好"));
       const files = paths.map((p) => `[主人拖来文件「${p.split("/").at(-1)}」：${p}]`);

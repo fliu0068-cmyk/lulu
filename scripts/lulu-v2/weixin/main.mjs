@@ -1,6 +1,6 @@
 import { controls, linkDesktop } from "./controls.mjs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { openState, listen } from "./bridge.mjs";
 import { transport, login } from "./transport.mjs";
 
@@ -49,19 +49,58 @@ async function run() {
 			process.exitCode = 1;
 			return;
 		}
-		if (command === "chat" || command === "control") {
-			const home = process.env.AGENTHERD_HOME || join(homedir(), ".lulu-v2");
-			const enabled = linkDesktop(dir, home, saved, command === "control");
-			console.log(enabled ? "已连接本机目标库。" : "仅聊天模式。");
+		if (command === "chat" || command === "control" || command === "preview") {
+			let home = resolve(
+				process.env.AGENTHERD_HOME || join(homedir(), ".lulu-v2"),
+			);
+			if (command === "preview") {
+				const { previewHome, startPreview } = await import("./preview.mjs");
+				home = previewHome(saved);
+				try {
+					await startPreview(home, stop.signal);
+				} catch {
+					console.error(
+						"预览桌宠未就绪，请检查构建、模型和观察模式。未启用手机控制。",
+					);
+					process.exitCode = 1;
+					return;
+				}
+			}
+			const enabled = command !== "chat" && linkDesktop(dir, home, saved, true);
+			console.log(
+				enabled
+					? "已连接本机目标库。微信本人可提交 Pi 任务、查询和审批。按 Ctrl+C 停止接收。"
+					: "仅聊天模式。",
+			);
 			const { configuredChat } = await import("./chat.mjs");
-			const answer = controls(home, configuredChat(stop.signal), enabled);
+			const answer = controls(
+				home,
+				configuredChat(stop.signal, enabled),
+				enabled,
+				{
+					store: state,
+					signal: stop.signal,
+				},
+			);
 			const since = Date.now();
 			console.log(
 				"噜噜微信文字模式已启动。普通聊天会交给 DeepSeek，最多 30 次请求。按 Ctrl+C 停止。",
 			);
+			let first = true;
+			const api = {
+				...transport,
+				async getUpdates(options) {
+					const result = await transport.getUpdates(options);
+					if (first && !result.ret && !result.errcode && !stop.signal.aborted) {
+						console.log("微信轮询已连通。");
+						first = false;
+					}
+					return result;
+				},
+			};
 			await listen(
 				state,
-				transport,
+				api,
 				(text, at) => (at >= since - 2000 ? answer(text) : null),
 				stop.signal,
 			);

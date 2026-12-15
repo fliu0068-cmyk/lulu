@@ -1361,6 +1361,8 @@ export interface HostApi {
   petSay(text: string, paths?: string[]): Promise<PetView>;
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
+  /** Start a Pi session in the local Weixin workspace and return the task id. */
+  weixinStart(prompt: string): Promise<string>;
   /** The owner pressed a button on a card in the pet's bubble. */
   petPress(target: string, action: string): Promise<PetView>;
   /** The owner stopped a task (the pet's task card): its agent stops, the task stays (ADR 0072). */
@@ -1504,6 +1506,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "logoutDanjuan",
   "pet",
   "goalReminder",
+  "weixinStart",
   "petSay",
   "petPress",
   "stopTask",

@@ -53,6 +53,8 @@ test("owner binding, shared progress, desktop reminders and duplicate delivery",
 	assert.match(await goalDialog(home, "/目标 列表", false), /2\/12/);
 	await goalDialog(home, "/目标 暂停 1 2", false);
 	assert.match(await answer("/进度"), /暂停/);
+	assert.match(await answer("/进度 1"), /2\/12/);
+	assert.match(await answer("你能做什么？"), /电脑任务/);
 	assert.match(await answer("/提醒 19:30"), /电脑端设置/);
 	assert.match(await goalDialog(home, "查看陪伴设置", false), /19:30/);
 	assert.match(await answer("/提醒 关闭"), /关闭/);

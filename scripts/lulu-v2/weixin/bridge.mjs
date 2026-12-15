@@ -14,6 +14,7 @@ export function openState(dir) {
 		db.exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA secure_delete=ON;
  BEGIN EXCLUSIVE;
  CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),auth TEXT NOT NULL,cursor TEXT DEFAULT '',since INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS remote_tasks(seq INTEGER PRIMARY KEY,home TEXT NOT NULL,id TEXT NOT NULL,UNIQUE(home,id));
  CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,at INTEGER);
  COMMIT;`);
 		return {
@@ -29,12 +30,27 @@ export function openState(dir) {
 				);
 			},
 			bind(auth, since) {
+				db.exec("DELETE FROM remote_tasks");
 				db.prepare(
 					"INSERT OR REPLACE INTO binding(id,auth,since) VALUES(1,?,?)",
 				).run(JSON.stringify(auth), since);
 			},
 			clear() {
-				db.exec("BEGIN;DELETE FROM seen;DELETE FROM binding;COMMIT;");
+				db.exec(
+					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM remote_tasks;COMMIT;",
+				);
+			},
+			taskIds(home) {
+				return db
+					.prepare("SELECT id FROM remote_tasks WHERE home=? ORDER BY seq")
+					.all(home)
+					.map((r) => r.id);
+			},
+			rememberTask(home, id) {
+				db.prepare("INSERT INTO remote_tasks(home,id) VALUES(?,?)").run(
+					home,
+					id,
+				);
 			},
 			claim(id, at) {
 				return (
@@ -105,7 +121,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 		// Claim before either external call. Never replay an uncertain send.
 		let reply;
 		try {
-			reply = await answer(input.text,input.at);
+			reply = await answer(input.text, input.at);
 		} catch {
 			log("模型请求失败，未重试。");
 			continue;

@@ -2,7 +2,7 @@
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
 
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import {
@@ -1577,6 +1577,35 @@ export class Host implements HostApi {
       (id) => store.task(id)?.task.title,
       (ref) => this.petFeed.isOpen(ref),
     );
+  }
+
+  async weixinStart(prompt: string): Promise<string> {
+    if (
+      typeof prompt !== "string" ||
+      !prompt.trim() ||
+      prompt.length > 3000 ||
+      prompt.includes("\0")
+    )
+      throw new Error("微信任务内容无效");
+    const herd = this.herd;
+    const status = this.status();
+    if (!herd || !status.channel.local || !status.channel.bound || !status.channel.connected)
+      throw new Error("请先连接本地桌宠");
+    if (status.mode !== "observe")
+      throw new Error("请先在电脑上切换到观察模式（observe），再重新下达微信任务");
+    const pi = piModelEnv(this.settings(), this.opts.secrets, this.opts.env);
+    if (!status.profiles.includes("pi") || !("ref" in pi))
+      throw new Error("请在电脑上配置 Pi 和默认模型");
+    const dir = join(this.opts.home, "weixin-workspace");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const info = lstatSync(dir);
+    if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
+      throw new Error("微信任务目录必须是私有目录");
+    const text = prompt.trim();
+    const { taskId, turn } = await herd.startTask("pi", dir, text, text, pi.ref);
+    // The native task board owns the result. Do not hold the bridge while waiting for approval.
+    turn.catch(() => {});
+    return taskId;
   }
 
   async goalReminder(): Promise<string | undefined> {

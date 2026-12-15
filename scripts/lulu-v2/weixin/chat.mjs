@@ -5,7 +5,7 @@ import { stylePrompt } from "../../../apps/agentherd/packages/herder/src/style.t
 import { resolveModel } from "../../../apps/agentherd/packages/herder/src/models.ts";
 
 // Reuse the desktop model and voice, without the desktop tools, transcript or task authority.
-export function configuredChat(signal) {
+export function configuredChat(signal, linked = false) {
 	const file = new URL("../../../.env", import.meta.url);
 	const env = existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
 	const key =
@@ -20,39 +20,44 @@ export function configuredChat(signal) {
 		name,
 	);
 	if (model.baseUrl !== "https://api.deepseek.com") throw Error("model host");
-	return chat(async (messages) => {
-		const res = await fetch(model.baseUrl + "/chat/completions", {
-			method: "POST",
-			redirect: "error",
-			headers: {
-				"content-type": "application/json",
-				authorization: "Bearer " + key.trim(),
-			},
-			body: JSON.stringify({
-				model: model.id,
-				messages,
-				max_tokens: 600,
-				stream: false,
-			}),
-			signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
-		});
-		if (!res.ok) throw new ModelError("HTTP " + res.status);
-		const result = await res.json();
-		const choice = result.choices?.[0];
-		if (choice?.finish_reason !== "stop")
-			throw new ModelError(
-				choice?.finish_reason === "length" ? "达到输出上限" : "生成未完成",
-			);
-		return choice.message?.content;
-	}, console.log);
+	return chat(
+		async (messages) => {
+			const res = await fetch(model.baseUrl + "/chat/completions", {
+				method: "POST",
+				redirect: "error",
+				headers: {
+					"content-type": "application/json",
+					authorization: "Bearer " + key.trim(),
+				},
+				body: JSON.stringify({
+					model: model.id,
+					messages,
+					max_tokens: 600,
+					stream: false,
+				}),
+				signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+			});
+			if (!res.ok) throw new ModelError("HTTP " + res.status);
+			const result = await res.json();
+			const choice = result.choices?.[0];
+			if (choice?.finish_reason !== "stop")
+				throw new ModelError(
+					choice?.finish_reason === "length" ? "达到输出上限" : "生成未完成",
+				);
+			return choice.message?.content;
+		},
+		console.log,
+		undefined,
+		linked,
+	);
 }
 
 class ModelError extends Error {}
 
-export function chat(complete, log = () => {}, shared) {
+export function chat(complete, log = () => {}, shared, linked = false) {
 	const system = {
 		role: "system",
-		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。每次回复最多 400 个汉字。\n${stylePrompt()}`,
+		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。${linked ? "本机另有独立指令入口。用户需要时可介绍 /帮助、/目标 列表、/提醒 19:30（仅电脑通知）、/电脑任务 加内容、/任务、/待审批。仅介绍用法，禁止编造执行结果或确认码。" : ""}每次回复最多 400 个汉字。\n${stylePrompt()}`,
 	};
 	const turns = [];
 	let remaining = 30;
