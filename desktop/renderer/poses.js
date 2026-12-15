@@ -57,6 +57,9 @@ function bindPet(element, api) {
   }
 
   const jobs = new Set();
+  const lastUpdate = new Map();
+  // Chat and the work it delegates share one visible period of activity.
+  let workingClip, outcome = "celebrate";
   const lastVariant = {};
   let busy = false, pending = false, lastActive = Date.now();
   let flash = null, flashSeq = 0;
@@ -169,8 +172,9 @@ function bindPet(element, api) {
     } else {
       key = base;
       // Return to the same resting pose between short reactions.
-      clip = base === "resting" ? (restingClip ??= chooseVariant(base))
-        : key === selectedKey ? selectedClip : chooseVariant(base);
+      if (base === "resting") clip = restingClip ??= chooseVariant(base);
+      else if (base === "working") clip = workingClip ??= chooseVariant(base);
+      else clip = key === selectedKey ? selectedClip : chooseVariant(base);
     }
     if (key !== selectedKey) {
       selectedKey = key;
@@ -193,6 +197,7 @@ function bindPet(element, api) {
   }
 
   function react(mood, { greet = false } = {}) {
+    if (pending || (mood === "celebrate" && (busy || jobs.size))) return;
     touch();
     const chosen = chooseVariant(mood, greet);
     const fallback = HOLD_FALLBACK[mood] ?? 2600;
@@ -206,12 +211,38 @@ function bindPet(element, api) {
     draw();
   }
 
+  function beginWork() {
+    lastActive = Date.now();
+    flash = null;
+    draw();
+  }
+
+  function finishWork(state) {
+    // A chat acknowledgement, or one job finishing, is not completion of
+    // the whole batch. Cancellation wins over success, failure over both.
+    if (state === "failed") outcome = "error";
+    else if (state !== "done" && outcome !== "error") outcome = null;
+    if (busy || jobs.size) return draw();
+    const reaction = outcome;
+    outcome = "celebrate";
+    workingClip = null;
+    if (reaction && !pending) react(reaction);
+    else draw();
+  }
+
   const update = job => {
-    const was = jobs.has(job.id);
-    if (["running", "queued"].includes(job.state)) jobs.add(job.id);
-    else jobs.delete(job.id);
-    if (was && ["done", "failed"].includes(job.state)) react(job.state === "done" ? "celebrate" : "error");
-    else if (was !== jobs.has(job.id)) draw();
+    // The startup snapshot can arrive after newer events from the queue.
+    if (Number.isFinite(job.updatedAt)) {
+      if (lastUpdate.get(job.id) >= job.updatedAt) return;
+      lastUpdate.set(job.id, job.updatedAt);
+    }
+    if (["running", "queued"].includes(job.state)) {
+      if (jobs.has(job.id)) return;
+      jobs.add(job.id);
+      beginWork();
+    } else if (jobs.delete(job.id)) {
+      finishWork(job.state);
+    }
   };
 
   let bounce;
@@ -235,7 +266,11 @@ function bindPet(element, api) {
   document.addEventListener("keydown", touch);
   api.onTask?.(update);
   api.tasks?.().then(rows => rows.forEach(update)).catch(() => {});
-  api.onWaiting?.(flag => { pending = flag; draw(); });
+  api.onWaiting?.(flag => {
+    pending = flag;
+    if (pending) flash = null;
+    draw();
+  });
   api.onReminder(() => react("waiting"));
   api.onDigest?.(() => react("celebrate"));
 
@@ -257,7 +292,7 @@ function bindPet(element, api) {
         nextActivityAt = 0;
         selectedKey = "";
         selectedClip = null;
-        restingClip = null;
+        restingClip = workingClip = null;
         lastActivity = null;
         for (const key of Object.keys(lastVariant)) delete lastVariant[key];
         draw();
@@ -298,8 +333,8 @@ function bindPet(element, api) {
   }
 
   return {
-    start() { touch(); busy = true; flash = null; draw(); },
-    finish(ok) { busy = false; react(ok ? "celebrate" : "error"); },
+    start() { busy = true; beginWork(); },
+    finish(ok) { busy = false; finishWork(ok ? "done" : "failed"); },
     greet,
   };
 }

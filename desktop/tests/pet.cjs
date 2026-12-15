@@ -158,12 +158,18 @@ async function main() {
   await wait("!document.body.classList.contains('collapsed')");
   assert.equal((await getState()).src, initialPose);
 
-  // A pending approval dialog stays in waiting until it closes.
+  // Observe the transition itself. A hidden Electron window may deliver its
+  // animation completion after a fixed sleep or skip a whole frame under load.
+  await run(`window.__sawFade = false;
+    window.__fadeObserver = new MutationObserver(records => {
+      if (records.some(r => [...r.addedNodes].some(n => n.classList?.contains('leaving'))))
+        window.__sawFade = true;
+    });
+    window.__fadeObserver.observe(document.getElementById('pet'), {childList:true}); true`);
   wc.send("waiting", true);
   await waitState("waiting");
-  assert.equal(await run("document.querySelectorAll('#pet .leaving').length"), 1);
-  await sleep(250);
-  assert.equal(await run("document.querySelectorAll('#pet .leaving').length"), 0);
+  await wait("window.__sawFade && !document.querySelector('#pet .leaving')", 2000);
+  await run("window.__fadeObserver.disconnect(); true");
   assert.equal(await mood(), "waiting");
   wc.send("waiting", false);
   await waitState("resting", 4000);
@@ -174,6 +180,62 @@ async function main() {
   sendResolve({ content: "好的，已看完。", stopped: false });
   await waitState("celebrate");
   await waitState("resting", 8000);
+
+  // One chat and two ACP jobs form one busy period, even across approvals.
+  let stamp = 0;
+  const task = (id, state, updatedAt = ++stamp) =>
+    wc.send("task", {id, state, task:id, updatedAt});
+  await submit("交给 Codex 跑两项检查");
+  await waitState("working");
+  const working = (await getState()).src;
+  task("first", "queued");
+  task("first", "running");
+  task("second", "running");
+  wc.send("waiting", true);
+  await waitState("waiting");
+  wc.send("waiting", false);
+  await waitState("working");
+  assert.equal((await getState()).src, working);
+  sendResolve({ content: "已经排队。", stopped: false });
+  await wait("document.getElementById('stop').hidden");
+  assert.equal((await getState()).mood, "working");
+  task("first", "done");
+  await sleep(80);
+  assert.equal((await getState()).src, working);
+  task("second", "done");
+  await waitState("celebrate");
+  const celebration = (await getState()).key;
+  task("first", "running", 1); // stale startup snapshot
+  task("second", "done"); // duplicate terminal event
+  await sleep(80);
+  assert.equal((await getState()).key, celebration);
+
+  // A new task interrupts the celebration. No delayed success after cancel.
+  task("third", "running");
+  await waitState("working");
+  task("third", "cancelled");
+  await waitState("resting");
+  await submit("取消刚才的任务");
+  await waitState("working");
+  task("fourth", "running");
+  await wait("document.querySelector('[data-tab=tasks]').textContent === '任务 1'");
+  task("fourth", "cancelled");
+  await wait("document.querySelector('[data-tab=tasks]').textContent === '任务'");
+  sendResolve({ content: "取消了。", stopped: false });
+  await wait("document.getElementById('stop').hidden");
+  await waitState("resting", 1000);
+
+  // Pending approval owns the pose even when the final job ends.
+  task("fifth", "running");
+  await waitState("working");
+  wc.send("waiting", true);
+  await waitState("waiting");
+  const waiting = (await getState()).src;
+  task("fifth", "done");
+  await sleep(100);
+  assert.equal((await getState()).src, waiting);
+  wc.send("waiting", false);
+  await waitState("resting", 1000);
 
   // Stopping keeps the error animation (kept on request).
   await submit("再来一次");
@@ -331,7 +393,7 @@ async function main() {
   await wait("document.body.classList.contains('unread')");
 
   console.log(
-    "Passed pet states, click/drag, waiting, working, celebrate, error, sleep, variants and folded idle activities.",
+    "Passed pet states, click/drag, waiting, parallel work, cancellation, celebrate, error, sleep, variants and folded idle activities.",
   );
 }
 
