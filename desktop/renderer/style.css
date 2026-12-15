@@ -428,3 +428,5 @@ button.github:hover { color: #15442a; text-decoration-color: currentColor; }
 
 #pet { width: 92px; }
 .collapsed #pet { width: 96px; }
+
+#pet img.leaving { position: absolute; inset: 0; margin: auto; }

@@ -4,7 +4,7 @@ const STATES = ["resting", "working", "waiting", "celebrate", "error", "sleeping
 const ACTIVITY_MIN_MS = 20_000;
 const ACTIVITY_MAX_MS = 60_000;
 const ACTIVITY_HOLD_FALLBACK = 3000;
-const GREET_HOLD_MS = 850;
+const GREET_HOLD_MS = 420;
 const HOLD_FALLBACK = {
   resting: 2200,
   working: 2200,
@@ -50,6 +50,7 @@ function bindPet(element, api) {
     for (const src of sources) {
       const image = new Image();
       image.onload = () => { if (selectedClip?.src === src) showClip(selectedClip); };
+      image.onerror = image.onload;
       image.src = src;
       art.set(src, image);
     }
@@ -81,13 +82,29 @@ function bindPet(element, api) {
     return chosen;
   }
 
+  let restingClip, outgoing, fade;
   function showClip(clip) {
     let source = "lulu.png";
     if (clip && !motion.matches) {
       const image = art.get(clip.src);
-      if (image && image.complete && image.naturalWidth) source = clip.src;
+      // Keep the live pose until its replacement has loaded.
+      if (image && !image.complete) return;
+      if (image?.naturalWidth) source = clip.src;
     }
-    if (img.getAttribute("src") !== source) img.src = source;
+    if (img.getAttribute("src") === source) return;
+    outgoing?.remove();
+    fade?.cancel();
+    if (!motion.matches && img.naturalWidth && source !== "lulu.png") {
+      const old = img.cloneNode(false);
+      old.className = "leaving";
+      element.append(old);
+      outgoing = old;
+      const options = { duration: shownMood === "resting" ? 195 : 140, easing: "ease-in-out" };
+      const exit = old.animate([{ opacity: 1 }, { opacity: 0 }], options);
+      exit.onfinish = () => old.remove();
+      fade = img.animate([{ opacity: 0 }, { opacity: 1 }], options);
+    }
+    img.src = source;
   }
   img.onerror = () => {
     if (img.getAttribute("src") !== "lulu.png") img.src = "lulu.png";
@@ -151,7 +168,9 @@ function bindPet(element, api) {
       label = activity.label;
     } else {
       key = base;
-      clip = key === selectedKey ? selectedClip : chooseVariant(base);
+      // Return to the same resting pose between short reactions.
+      clip = base === "resting" ? (restingClip ??= chooseVariant(base))
+        : key === selectedKey ? selectedClip : chooseVariant(base);
     }
     if (key !== selectedKey) {
       selectedKey = key;
@@ -164,7 +183,8 @@ function bindPet(element, api) {
     showClip(selectedClip);
     // Flash expiry, activity starts/ends and the ten-minute sleep are checked
     // on this tick. Activities are skipped entirely under reduced motion.
-    timer = setTimeout(draw, 250);
+    const deadline = Math.min(flash?.until ?? Infinity, activity?.until ?? Infinity, nextActivityAt || Infinity);
+    timer = setTimeout(draw, Math.max(1, Math.min(250, deadline - now)));
   }
 
   function touch() {
@@ -178,9 +198,7 @@ function bindPet(element, api) {
     const fallback = HOLD_FALLBACK[mood] ?? 2600;
     let hold;
     if (greet) {
-      // Keep the old click jump short. A manifest may provide a dedicated
-      // greet list; otherwise use a celebrate variant, capped at 850 ms.
-      hold = animations.greet.length ? holdOf(chosen, GREET_HOLD_MS) : Math.min(holdOf(chosen, GREET_HOLD_MS), GREET_HOLD_MS);
+      hold = holdOf(chosen, GREET_HOLD_MS);
     } else {
       hold = holdOf(chosen, fallback);
     }
@@ -192,11 +210,27 @@ function bindPet(element, api) {
     const was = jobs.has(job.id);
     if (["running", "queued"].includes(job.state)) jobs.add(job.id);
     else jobs.delete(job.id);
-    if (was && !jobs.has(job.id)) react(job.state === "done" ? "celebrate" : "error");
+    if (was && ["done", "failed"].includes(job.state)) react(job.state === "done" ? "celebrate" : "error");
     else if (was !== jobs.has(job.id)) draw();
   };
 
-  motion.addEventListener("change", draw);
+  let bounce;
+  function greet() {
+    touch();
+    if (motion.matches) return;
+    if (animations.greet.length && shownMood === "resting")
+      return react("celebrate", { greet: true });
+    // A click acknowledges the user without replacing a running task or its pose.
+    bounce?.cancel();
+    bounce = img.animate([
+      { transform: "none" },
+      { transform: "translateY(-4px) rotate(-3deg)", offset: 0.38 },
+      { transform: "translateY(0) rotate(1deg)", offset: 0.75 },
+      { transform: "none" },
+    ], { duration: GREET_HOLD_MS, easing: "ease-out" });
+  }
+
+  motion.addEventListener("change", () => { bounce?.cancel(); draw(); });
   document.addEventListener("pointerdown", touch);
   document.addEventListener("keydown", touch);
   api.onTask?.(update);
@@ -209,7 +243,7 @@ function bindPet(element, api) {
   draw();
 
   // Test-only hooks, enabled by loading index.html?lulu-test. Runtime defaults
-  // (45-120 s between activities) are unchanged; tests can shorten the delay
+  // (20-60 s between activities) are unchanged; tests can shorten the delay
   // or replace the manifest to exercise variants and activities with the
   // assets present in the build.
   if (new URLSearchParams(location.search).has("lulu-test")) {
@@ -223,6 +257,7 @@ function bindPet(element, api) {
         nextActivityAt = 0;
         selectedKey = "";
         selectedClip = null;
+        restingClip = null;
         lastActivity = null;
         for (const key of Object.keys(lastVariant)) delete lastVariant[key];
         draw();
@@ -265,6 +300,6 @@ function bindPet(element, api) {
   return {
     start() { touch(); busy = true; flash = null; draw(); },
     finish(ok) { busy = false; react(ok ? "celebrate" : "error"); },
-    greet() { react("celebrate", { greet: true }); },
+    greet,
   };
 }

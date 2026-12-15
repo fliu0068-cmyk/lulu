@@ -23,6 +23,7 @@ const handlers = {
   folder: () => null,
   sessions: () => [{ id: 1, title: "动画检查", active: true }],
   documentInfo: () => null,
+  tasks: () => [],
   overview: () => ({ memories: [], reminders: [] }),
   switchSession: () => [],
   deleteSession: () => [],
@@ -147,20 +148,22 @@ async function main() {
   assert.equal(await mood(), "resting");
   assert.equal(collapsed, false);
 
+  const initialPose = (await getState()).src;
   // Clicking greets with a jump and toggles the conversation (kept on request).
   await run("document.getElementById('pet').click(); true");
   await wait("document.body.classList.contains('collapsed')");
-  await waitState("celebrate");
-  await waitState("resting", 8000);
+  assert.equal((await getState()).src, initialPose);
+  assert.ok(await run("document.querySelector('#pet img').getAnimations().length > 0"));
   await run("document.getElementById('pet').click(); true");
   await wait("!document.body.classList.contains('collapsed')");
-  await waitState("celebrate");
-  await waitState("resting", 8000);
+  assert.equal((await getState()).src, initialPose);
 
   // A pending approval dialog stays in waiting until it closes.
   wc.send("waiting", true);
   await waitState("waiting");
+  assert.equal(await run("document.querySelectorAll('#pet .leaving').length"), 1);
   await sleep(250);
+  assert.equal(await run("document.querySelectorAll('#pet .leaving').length"), 0);
   assert.equal(await mood(), "waiting");
   wc.send("waiting", false);
   await waitState("resting", 4000);
