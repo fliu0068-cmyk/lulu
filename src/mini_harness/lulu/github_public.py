@@ -81,7 +81,7 @@ def _request(path, params):
         raise ValueError("GitHub 公开查询暂不可用，请检查网络或稍后重试。") from exc
 
 
-def _prepare(name, args, now):
+def _prepare(name, args, now=None):
     if set(args) - _DEFS[name][1].keys():
         raise ValueError("含有未知参数，请用 tool_show 确认参数。")
     limit = args.get("limit", 5)
@@ -123,7 +123,7 @@ def _prepare(name, args, now):
         labels.append("语言 " + language)
     if days:
         since = (
-            (now - timedelta(days=days))
+            ((now or datetime.now(UTC)) - timedelta(days=days))
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
