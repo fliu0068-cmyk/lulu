@@ -343,6 +343,14 @@ async function start() {
   for (const small of [true, false]) {
     await run("document.querySelector('#pet').click()");
     await new Promise((r) => setTimeout(r, 250));
+    if (small) {
+      if (!(await run("document.querySelector('#pet img').naturalWidth > 0")))
+        throw Error("missing pet image");
+      fs.writeFileSync(
+        path.join(home, "pet.png"),
+        (await win.webContents.capturePage()).toPNG(),
+      );
+    }
     if (win.getBounds().width !== (small ? 96 : 402))
       throw Error("toggle failed");
   }

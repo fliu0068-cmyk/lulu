@@ -140,14 +140,15 @@ footer { margin-top: 7px; }
 #send:enabled:hover { background: #194a36; }
 #pet {
   position: absolute;
-  bottom: 5px;
-  right: 4px;
-  height: 82px;
+  bottom: 0;
+  right: 2px;
+  height: 92px;
   cursor: grab;
   border-radius: 38%;
   filter: drop-shadow(0 2px 2px #341a1324);
   touch-action: none;
 }
+.collapsed #pet { right: 0; height: 96px; }
 #pet:active { cursor: grabbing; }
 #pet img { display: block; height: 100%; pointer-events: none; }
 .unread #pet::after {
