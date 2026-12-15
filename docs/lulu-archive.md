@@ -1,6 +1,6 @@
 # 噜噜档案总表
 
-2026-12-15 20:35（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
+2026-12-15 20:42（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
 
 本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
 
@@ -37,3 +37,6 @@
 - 20:23 `6d15e2a`：保存微信验证证据与最小方案；主计划链接微信阶段文档。
 - 20:25 `3d09d0f`：隔离本人单聊监听器落地。
 - 20:35 DSH 复验：绑定在线轮询通过（游标推进 96 字节）、3 项离线测试通过、DeepSeek 最小探针 HTTP 200；真实“你好→我在”仍待本人发消息。已回写 `lulu-weixin.md` 与主计划第六轮。
+- 20:37 `a54b5d7`：档案对齐；新增本页、更新微信状态、主计划第六轮，并标注历史与辅助档案。
+- 20:40 `31b5913`：本分支 README 增加“第二代迁移（进行中）”和已确认保留范围。
+- 20:40 `d9e9935` / [PR #13](https://github.com/fliu0068-cmyk/mini-harness/pull/13)：仅 README 的主页 PR，base `feat/lulu-personal-agent`；未包含功能代码或动图素材。功能分支 `feat/lulu-agentherd` 仍未推送。
