@@ -463,9 +463,7 @@ function installFakeBridge(): void {
         added: { id: "deepseek", name: "DeepSeek" },
       },
     ],
-    problems: [
-      { source: "codex", message: "「Relay」只能用 OpenAI Responses 格式，AgentHerd 用不了" },
-    ],
+    problems: [{ source: "codex", message: "「Relay」只能用 OpenAI Responses 格式，噜噜用不了" }],
     hidden: 0,
   };
   const foundMarks = new Set<string>();
@@ -582,7 +580,7 @@ function installFakeBridge(): void {
       title: "Xcode",
       description: "Build and test iOS apps from Xcode.",
       category: "development",
-      why: "要用它自己的命令装，AgentHerd 不支持",
+      why: "要用它自己的命令装，噜噜不支持",
       installed: false,
     },
   ];
@@ -725,7 +723,7 @@ function installFakeBridge(): void {
     source: "bundled",
     version,
     adapted: version,
-    path: `/Applications/AgentHerd.app/Contents/Resources/agents/${id}/${version}`,
+    path: `/Applications/噜噜.app/Contents/Resources/agents/${id}/${version}`,
     canInstall: false,
     canRemove: false,
   });
@@ -943,8 +941,7 @@ function installFakeBridge(): void {
     disconnectDingTalk: clearDingTalk,
     pet: () => delay(pet),
     petSay: (text, paths = []) => {
-      if (!pet.connected)
-        return Promise.reject(new Error("AgentHerd 还没连上飞书，先在 App 里设置好"));
+      if (!pet.connected) return Promise.reject(new Error("噜噜还未连接，先在 App 里设置好"));
       const files = paths.map((p) => `[主人拖来文件「${p.split("/").at(-1)}」：${p}]`);
       const said = [text, ...files].filter((x) => x !== "").join("\n");
       petLine({ kind: "owner", text: said });

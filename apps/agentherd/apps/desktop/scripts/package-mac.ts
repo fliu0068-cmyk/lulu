@@ -1,8 +1,8 @@
-// Builds AgentHerd.app and a .dmg for this Mac's architecture, with Pi and Codex inside (ADR 0067).
+// Builds 噜噜.app and a .dmg for this Mac's architecture, with Pi and Codex inside (ADR 0067).
 // Not signed or notarized yet (M5): the app is signed ad hoc, so macOS asks once before opening a
 // downloaded copy (right-click → 打开). `pnpm --filter @agentherd/desktop package:mac`.
 //
-// AgentHerd.app/Contents/Resources/
+// 噜噜.app/Contents/Resources/
 //   app/     Electron main, preload and renderer (electron-vite build) and the icon
 //   host/    the host's TypeScript sources, laid out like the repo (packages/<name>), with the npm
 //            packages they use in host/node_modules; Electron's Node strips the types, which it
@@ -26,8 +26,8 @@ import { arch } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fetchAgents } from "./fetch-agents.ts";
 
-const NAME = "AgentHerd";
-const BUNDLE_ID = "com.agentherd.desktop";
+const NAME = "噜噜";
+const BUNDLE_ID = "local.miniharness.lulu";
 const desktop = join(import.meta.dirname, "..");
 const repo = join(desktop, "..", "..");
 const version = (
@@ -48,7 +48,7 @@ function plist(key: string, value: string): void {
   run("plutil", ["-replace", key, "-string", value, join(appDir, "Contents", "Info.plist")]);
 }
 
-/** A macOS icon set from the 1024 px PNG. */
+/** A macOS icon set from the desktop portrait. */
 function makeIcns(png: string, icns: string): void {
   const set = join(out, "icon.iconset");
   rmSync(set, { recursive: true, force: true });
@@ -149,7 +149,7 @@ run("codesign", ["--force", "--sign", "-", dws]);
 // Include those files in the app's resource seal rather than creating them after signing.
 run(dws, ["--version"]);
 
-makeIcns(join(desktop, "resources", "icon.png"), join(resources, "icon.icns"));
+makeIcns(join(desktop, "../../../../desktop/renderer/lulu.png"), join(resources, "icon.icns"));
 plist("CFBundleName", NAME);
 plist("CFBundleDisplayName", NAME);
 plist("CFBundleIdentifier", BUNDLE_ID);

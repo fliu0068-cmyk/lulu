@@ -192,7 +192,7 @@ export function CardView(props: { card: PetCard; actions: Actions }) {
     case "ask": {
       const closed = view.final !== undefined || !card.open;
       return (
-        <Shell tone={closed ? "gray" : "purple"} head="主管问你" at={card.at}>
+        <Shell tone={closed ? "gray" : "purple"} head="噜噜问你" at={card.at}>
           <PetMarkdown text={view.text} />
           {view.final !== undefined ? (
             <div className="pet-final">你选了：{view.final}</div>
@@ -230,7 +230,7 @@ export function CardView(props: { card: PetCard; actions: Actions }) {
         );
       }
       const tone: Tone = view.tone === "error" ? "red" : view.tone === "alarm" ? "amber" : "blue";
-      const head = view.title ?? (view.taskLabel === undefined ? "AgentHerd" : view.taskLabel);
+      const head = view.title ?? (view.taskLabel === undefined ? "噜噜" : view.taskLabel);
       return (
         <Shell tone={card.open ? tone : "gray"} head={head} at={card.at}>
           {hasHerdUi(view.text) ? (

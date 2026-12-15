@@ -715,7 +715,7 @@ export class PetWindow {
       // On macOS the first click on a window of an app in the background only brings the app
       // forward; the pet should open, take the cursor or press 同意 on that first click.
       acceptFirstMouse: true,
-      title: "AgentHerd",
+      title: "噜噜",
       webPreferences: {
         preload: this.opts.preload,
         contextIsolation: true,

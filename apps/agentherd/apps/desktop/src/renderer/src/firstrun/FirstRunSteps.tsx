@@ -235,7 +235,7 @@ function TestLine({
     return (
       <div className="flex min-h-9 items-center gap-2 px-1 text-ink-muted text-md">
         {current === undefined ? (
-          "选一个模型，AgentHerd 会先发一句话试试它。"
+          "选一个模型，噜噜会先发一句话试试它。"
         ) : (
           <>
             <span className="flex-1">已选 {current.model}</span>
@@ -305,7 +305,7 @@ export function DoneBody() {
       />
       <Row
         icon={row(herder !== undefined)}
-        title="主管模型"
+        title="噜噜模型"
         description={
           herder !== undefined
             ? `${herder.serviceId} / ${herder.model}`
@@ -325,11 +325,11 @@ export function NameBody({ name, setName }: { name: string; setName: (name: stri
         value={name}
         maxLength={PROFILE_VALUE_MAX}
         placeholder="比如：火哥"
-        aria-label="主管怎么叫你"
+        aria-label="噜噜怎么叫你"
         autoFocus
         onChange={(e) => setName(e.target.value)}
       />
-      <p className="text-ink-dim text-sm">不填也行，主管会直接跟你说话</p>
+      <p className="text-ink-dim text-sm">不填也行，噜噜会直接跟你说话</p>
     </div>
   );
 }

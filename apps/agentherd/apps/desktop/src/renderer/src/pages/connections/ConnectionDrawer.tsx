@@ -343,7 +343,7 @@ function LarkDrawer({
             <CapabilitiesCard spec={LARK_ABILITIES} />
           )}
           <p className="text-ink-muted text-xs leading-relaxed">
-            跟主管聊天用的飞书机器人是另一项设置，在「设置 › 飞书」。
+            跟噜噜聊天用的飞书机器人是另一项设置，在「设置 › 飞书」。
           </p>
         </>
       }
@@ -501,7 +501,7 @@ function WecomDrawer({
             <div className="font-semibold text-ink-2 text-xs">安全边界</div>
             <p className="text-ink-2 text-xs leading-relaxed">
               Agent 只能使用你在企业微信授权的工具，不读取聊天记录。企业微信不能控制
-              AgentHerd；要先问你的操作，会在飞书等你确认。
+              噜噜；需要授权的操作会先等你确认。
             </p>
           </div>
         </>

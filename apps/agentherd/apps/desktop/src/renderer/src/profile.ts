@@ -10,7 +10,7 @@ import {
 
 /** How the 记忆 page names each field, and what it shows while the field is empty. */
 export const PROFILE_LABELS: Record<ProfileFieldName, { label: string; empty: string }> = {
-  称呼: { label: "怎么叫你", empty: "还没定，主管就不叫名字" },
+  称呼: { label: "怎么叫你", empty: "还没定，噜噜就不叫名字" },
   身份: { label: "你是谁", empty: "还不知道" },
   回答方式: { label: "喜欢的回答", empty: "还不知道" },
 };

@@ -32,7 +32,7 @@ export function Abilities({ abilities: a }: { abilities: AbilityList }) {
           ))}
         </div>
       )}
-      <div className="text-ink-muted text-xs">跟主管说就行，比如{a.example}</div>
+      <div className="text-ink-muted text-xs">跟噜噜说就行，比如{a.example}</div>
     </div>
   );
 }

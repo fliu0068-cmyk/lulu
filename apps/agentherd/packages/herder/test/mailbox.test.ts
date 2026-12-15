@@ -110,7 +110,7 @@ describe("letters in the Herder (ADR 0099)", () => {
     await herder.idle();
     expect(filed).toEqual([
       { id: 11, fate: "now", why: "macOS 启动就崩" },
-      { id: 12, fate: "noted", why: "主管没有分拣" },
+      { id: 12, fate: "noted", why: "噜噜没有分拣" },
     ]);
     expect(rec.said).toEqual([
       "codex 有个 macOS 启动就崩的 issue：https://github.com/openai/codex/issues/901",

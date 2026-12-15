@@ -91,7 +91,7 @@ function oneLine(text: string, max: number): string {
 
 function waitingNotice(p: PetPending): Notice {
   const approval = p.options.some((o) => o.action === "allow");
-  const head = approval ? "⚠️ 等你确认" : "❓ 主管问你";
+  const head = approval ? "⚠️ 等你确认" : "❓ 噜噜问你";
   const more = (p.count ?? 1) > 1 ? `（${p.count} 件）` : "";
   const notice: Notice = {
     key: `p:${p.target}#${p.count ?? 1}`,
@@ -160,9 +160,7 @@ export function mergeNotices(list: readonly Notice[]): Notice | undefined {
     key: list.map((n) => n.key).join(","),
     kind: waiting > 0 ? "waiting" : "result",
     title:
-      waiting > 0
-        ? `AgentHerd · ${list.length} 件事，${waiting} 件等你`
-        : `AgentHerd · ${list.length} 件事`,
+      waiting > 0 ? `噜噜 · ${list.length} 件事，${waiting} 件等你` : `噜噜 · ${list.length} 件事`,
     body: list.map((n) => n.title).join("\n"),
     ring: list.some((n) => n.ring),
     tab: waiting > 0 ? "cards" : "chat",
@@ -197,11 +195,12 @@ export function menuBarModel(input: {
   const running = runningTasks(input.tasks).length;
   const quiet = quietLine(input.status?.pet, input.now);
   let status: string;
-  if (!input.connected) status = "AgentHerd 服务未连接";
-  else if (input.view?.connected === false) status = "还没连上飞书";
+  if (!input.connected) status = "噜噜服务未连接";
+  else if (input.view?.connected === false)
+    status = input.status?.channel.local ? "本机通道未连接" : "还没连上飞书";
   else status = running > 0 ? `${running} 个任务在跑` : "没有任务在跑";
   const tooltip = [
-    "AgentHerd",
+    "噜噜",
     status,
     ...(waiting > 0 ? [`${waiting} 件等你处理`] : []),
     ...(quiet === undefined ? [] : [quiet]),

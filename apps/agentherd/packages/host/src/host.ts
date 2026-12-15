@@ -508,7 +508,7 @@ export class Host implements HostApi {
   /** Sets one action to ask or run; null goes back to the standard (ADR 0114). */
   setActionChoice(key: string, choice: ActionChoice | null): void {
     const store = this.herd?.store;
-    if (store === undefined) throw new Error("AgentHerd has not started yet");
+    if (store === undefined) throw new Error("Lulu has not started yet");
     writeActionChoice(store, key, choice);
     this.log(`[connections] ${key} → ${choice ?? "standard"}`);
   }
@@ -948,7 +948,7 @@ export class Host implements HostApi {
 
   private needMailbox(): Mailbox {
     const box = this.herd?.mailbox;
-    if (box === undefined) throw new Error("AgentHerd is not running yet");
+    if (box === undefined) throw new Error("Lulu is not running yet");
     return box;
   }
 
@@ -984,7 +984,7 @@ export class Host implements HostApi {
 
   setSocialWatch(platform: SocialPlatform, kind: SocialKind, on: boolean): SocialView[] {
     if (this.herd?.mailbox === undefined) {
-      throw new Error("AgentHerd is not running; check your message channel");
+      throw new Error("Lulu is not running; check your message channel");
     }
     if (kind !== "mentions") throw new Error("only comments and @ are told");
     this.setSocialMentions(platform, on, true);
@@ -999,14 +999,14 @@ export class Host implements HostApi {
 
   setWatchPaused(id: string, paused: boolean): WatchView[] {
     const herd = this.herd;
-    if (herd === undefined) throw new Error("AgentHerd is not running; check your message channel");
+    if (herd === undefined) throw new Error("Lulu is not running; check your message channel");
     pauseWatch(herd, id, paused);
     return this.watches();
   }
 
   removeWatch(id: string): WatchView[] {
     const herd = this.herd;
-    if (herd === undefined) throw new Error("AgentHerd is not running; check your message channel");
+    if (herd === undefined) throw new Error("Lulu is not running; check your message channel");
     deleteWatch(herd, id);
     return this.watches();
   }
@@ -1590,7 +1590,7 @@ export class Host implements HostApi {
 
   async stopTask(taskId: string): Promise<void> {
     const herd = this.herd;
-    if (herd === undefined) throw new Error("AgentHerd is not running");
+    if (herd === undefined) throw new Error("Lulu is not running");
     await herd.stopTask(taskId);
   }
 
@@ -1648,7 +1648,7 @@ export class Host implements HostApi {
 
   herderContext(known?: string): HerderContextView | HerderContextSame {
     const store = this.herd?.store;
-    if (store === undefined) throw new Error("AgentHerd is not running yet");
+    if (store === undefined) throw new Error("Lulu is not running yet");
     const on = this.herd?.herderPort() !== undefined;
     const windows = { model: this.herderModelWindow(), choice: this.herderWindow() };
     const key = `${on ? 1 : 0}|${windows.model}|${windows.choice}|${store.herder.version()}`;
@@ -1661,19 +1661,19 @@ export class Host implements HostApi {
 
   herderMessages(from: number, to: number): HerderMessageView[] {
     const store = this.herd?.store;
-    if (store === undefined) throw new Error("AgentHerd is not running yet");
+    if (store === undefined) throw new Error("Lulu is not running yet");
     return herderMessages(store, from, to);
   }
 
   herderContextFold(blockId: string): string {
     const store = this.herd?.store;
-    if (store === undefined) throw new Error("AgentHerd is not running yet");
+    if (store === undefined) throw new Error("Lulu is not running yet");
     return foldText(store, blockId);
   }
 
   herderContextText(target: HerderContextTextTarget): string {
     const store = this.herd?.store;
-    if (store === undefined) throw new Error("AgentHerd is not running yet");
+    if (store === undefined) throw new Error("Lulu is not running yet");
     return herderContextText(store, target);
   }
 
@@ -1778,8 +1778,7 @@ export class Host implements HostApi {
 
   private ownMemory() {
     const memory = this.herd?.store.memory;
-    if (memory === undefined)
-      throw new Error("AgentHerd is not running; check your message channel");
+    if (memory === undefined) throw new Error("Lulu is not running; check your message channel");
     return memory;
   }
 

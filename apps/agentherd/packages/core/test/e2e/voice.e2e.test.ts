@@ -132,7 +132,7 @@ describe("E2E-HERDER-VOICE (ADR 0053)", () => {
     await turn;
     await until(() => reports(channel).length === 1);
     const [report] = reports(channel);
-    expect(report?.body).toBe("主管暂时说不了话，agent 的原话在下面。");
+    expect(report?.body).toBe("噜噜暂时无法整理结果，以下是执行助手的原话。");
     expect(report?.fullReply).toBe("结论：3 处残留仍存在。清单已存 ~/notes.md");
   });
 

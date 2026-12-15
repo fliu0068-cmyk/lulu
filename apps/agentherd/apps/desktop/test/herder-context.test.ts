@@ -159,7 +159,7 @@ describe("folds, the map and the tree (ADR 0095)", () => {
       expect(view.requests[m.index]?.at >= (f?.createdAt ?? "")).toBe(true);
     }
     const records = contextRecords(view.folds, view.events);
-    expect(records[0]?.title).toBe("主管启动");
+    expect(records[0]?.title).toBe("噜噜启动");
     expect(records.some((r) => r.title === "修正了 b3 的范围")).toBe(true);
     expect(records.find((r) => r.blockId === "b2")?.title).toBe("快满了，自动折了 b2");
     expect(records.find((r) => r.blockId === "b1")?.text).toContain("后来并进 b4");
@@ -194,7 +194,7 @@ describe("the working window (ADR 0097)", () => {
   });
 });
 
-describe("the redesigned 主管 workspace helpers", () => {
+describe("the redesigned 噜噜 workspace helpers", () => {
   it("clamps split width percentage and falls back on NaN", () => {
     expect(fitHerderSplit(Number.NaN)).toBe(HERDER_SPLIT_DEFAULT);
     expect(fitHerderSplit(10)).toBe(HERDER_SPLIT_MIN);

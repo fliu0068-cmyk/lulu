@@ -49,7 +49,7 @@ const why = (error: unknown) => (error as Error).message;
 
 /** A key that may read but not make sessions (Composio's key permissions). */
 const NO_SESSION_RIGHTS =
-  "这个 Key 权限不够：AgentHerd 要能创建会话（session_management 的写权限）。请在 Composio 的 Settings → API Keys 新建一个有完整权限的 Key 再粘贴。";
+  "这个 Key 权限不够：噜噜要能创建会话（session_management 的写权限）。请在 Composio 的 Settings → API Keys 新建一个有完整权限的 Key 再粘贴。";
 
 function keyProblem(error: unknown): string | undefined {
   if (!(error instanceof ComposioError)) return undefined;

@@ -814,7 +814,7 @@ export function sampleHerderContext(choice = 128_000): HerderContextView {
       modelWindow,
       parts,
       items: [
-        item("system", "系统提示词", 9_000, "你是 AgentHerd 的主管……"),
+        item("system", "系统提示词", 9_000, "你是噜噜，用户的桌面助手……"),
         item(
           "memory",
           "记忆",

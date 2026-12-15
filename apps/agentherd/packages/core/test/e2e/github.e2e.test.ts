@@ -286,7 +286,7 @@ describe("E2E-GITHUB", () => {
     void channel.reply(message.ref, "Go on.");
     await until(() => boardReport(herd, taskId) === "Round 4.");
     const fifth = prompts()[4]?.text ?? "";
-    expect(fifth).toMatch(/^Go on\.\n\n\(AgentHerd\) Also new on the pull request you follow/);
+    expect(fifth).toMatch(/^Go on\.\n\n\(Lulu\) Also new on the pull request you follow/);
     expect(fifth).toContain("alice commented: Comment 4");
     expect(fifth).toContain("bob commented: Comment 5");
     expect(store.prWatches()[0]?.wakesInRow).toBe(0);
@@ -318,7 +318,7 @@ describe("E2E-GITHUB", () => {
       store
         .transcript(taskId)
         .filter((e) => e.role === "prompt")
-        .find((e) => e.text.includes("pull/3") && e.text.startsWith("(AgentHerd)"));
+        .find((e) => e.text.includes("pull/3") && e.text.startsWith("(Lulu)"));
     await until(() => handed() !== undefined);
     expect(handed()?.text).toContain("the pull request the owner asked you to follow");
     expect(handed()?.text).toContain("dave commented: Can you also update the docs?");

@@ -37,28 +37,27 @@ const DESCRIPTIONS: Record<string, string> = {
 /** How to sign in, for agents that use their own account. */
 const LOGIN: Record<string, string> = {
   antigravity: "在终端运行一次 agy，用 Google 账号登录。",
-  zcode:
-    "先用 ZCode 桌面版登录一次（或运行 zcode-acp setup），AgentHerd 复用它的登录，不用再填密钥。",
+  zcode: "先用 ZCode 桌面版登录一次（或运行 zcode-acp setup），噜噜复用它的登录，不用再填密钥。",
 };
 
 /** Where to get an agent that is not in the app and that AgentHerd does not download. */
 const GET: Record<string, string> = {
   antigravity:
-    "你电脑上没找到 agy。装好 Antigravity CLI（antigravity.google/download）并登录后，重开 AgentHerd 就能用。",
-  dsh: "你电脑上没找到 DeepSeek Harness 桌面版。装好并在里面配好模型后，重开 AgentHerd 就能用。",
+    "你电脑上没找到 agy。装好 Antigravity CLI（antigravity.google/download）并登录后，重开噜噜就能用。",
+  dsh: "你电脑上没找到 DeepSeek Harness 桌面版。装好并在里面配好模型后，重开噜噜就能用。",
   zcode:
-    "你电脑上没找到 zcode-acp 桥。自己安装（npm install -g zcode-acp-server）并登录后，重开 AgentHerd 就能用。它会自己找 ZCode 后端：PATH 上的 zcode，或 ZCode 桌面版自带的那个；也可以用环境变量 ZCODE_BIN 指定。",
+    "你电脑上没找到 zcode-acp 桥。自己安装（npm install -g zcode-acp-server）并登录后，重开噜噜就能用。它会自己找 ZCode 后端：PATH 上的 zcode，或 ZCode 桌面版自带的那个；也可以用环境变量 ZCODE_BIN 指定。",
 };
 
 /** What to check when a bridge cannot start its backend (ADR 0108). */
 const BACKEND: Record<string, string> = {
   zcode:
-    "ZCode 后端没能启动。检查是否装了 ZCode 桌面版；必要时把 ZCODE_BIN 指到 zcode.cjs，把 ZCODE_NODE 指到独立的 node.exe，再重开 AgentHerd。",
+    "ZCode 后端没能启动。检查是否装了 ZCode 桌面版；必要时把 ZCODE_BIN 指到 zcode.cjs，把 ZCODE_NODE 指到独立的 node.exe，再重开噜噜。",
 };
 
 const SOURCES: Record<NonNullable<AgentView["source"]>, string> = {
   bundled: "App 自带",
-  managed: "AgentHerd 下载的",
+  managed: "噜噜下载的",
   system: "你电脑上装的",
   config: "config.json 里配置的",
 };
@@ -103,8 +102,8 @@ function Actions({ agent }: { agent: AgentView }) {
           disabled={busy}
           title={
             agent.ownCli !== undefined
-              ? "只下载 AgentHerd 适配过的接入层，用你电脑上的 claude"
-              : "从 Anthropic 官方 npm 包下载 AgentHerd 适配过的版本"
+              ? "只下载噜噜适配过的接入层，用你电脑上的 claude"
+              : "从 Anthropic 官方 npm 包下载噜噜适配过的版本"
           }
           onClick={() => void act(() => call((h) => h.installAgent(agent.id)))}
         >
@@ -115,9 +114,9 @@ function Actions({ agent }: { agent: AgentView }) {
       {agent.canRemove && (
         <Button
           disabled={busy}
-          title="移除 AgentHerd 下载的这一份"
+          title="移除噜噜下载的这一份"
           onClick={() => {
-            if (window.confirm(`移除 AgentHerd 下载的 ${agent.name}？`))
+            if (window.confirm(`移除噜噜下载的 ${agent.name}？`))
               void act(() => call((h) => h.removeAgent(agent.id)));
           }}
         >
@@ -147,7 +146,7 @@ function detail(agent: AgentView): string {
     const version = agent.adapted === undefined ? "" : ` ${agent.adapted} 版`;
     return agent.ownCli !== undefined
       ? `会用你电脑上的 claude（${agent.ownCli}）；点「下载」只下载它的接入层${version}，很小。`
-      : `你电脑上没找到 claude。点「下载」从 Anthropic 官方下载 AgentHerd 适配过的${version}（约 90 MB）。`;
+      : `你电脑上没找到 claude。点「下载」从 Anthropic 官方下载噜噜适配过的${version}（约 90 MB）。`;
   }
   if (agent.source === undefined) return "";
   const from = SOURCES[agent.source];
@@ -156,7 +155,7 @@ function detail(agent: AgentView): string {
     agent.ownCli === undefined ? "" : `，用你电脑上的 claude（${agent.ownCli}）`
   }`;
   return agent.adapted !== undefined && agent.adapted !== agent.version
-    ? `${version}（AgentHerd 适配的是 ${agent.adapted}）`
+    ? `${version}（噜噜适配的是 ${agent.adapted}）`
     : version;
 }
 
@@ -209,7 +208,7 @@ function CheckResult({ check, agent }: { check: AgentCheck; agent: AgentView }) 
                 : blocked
                   ? "系统拒绝运行这个程序，可能是权限不足或被安全软件拦截"
                   : check.failure === "spawn" && agent.id === "zcode"
-                    ? "没能运行 zcode-acp 桥。检查桥是否仍然安装、路径是否正确，再重开 AgentHerd。"
+                    ? "没能运行 zcode-acp 桥。检查桥是否仍然安装、路径是否正确，再重开噜噜。"
                     : "没能启动"}
       </div>
       {check.error !== undefined && check.error !== "" && (

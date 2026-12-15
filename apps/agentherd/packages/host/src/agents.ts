@@ -235,10 +235,10 @@ export class Agents {
   install(id: string): void {
     const def = this.catalog.find((d) => d.id === id);
     if (def?.release === undefined || def.onRequest !== true) {
-      throw new Error(`AgentHerd does not download "${id}"; it comes with the app`);
+      throw new Error(`Lulu does not download "${id}"; it comes with the app`);
     }
     if (this.find(id) !== undefined) {
-      throw new Error(`${def.name} is installed; AgentHerd does not update agents`);
+      throw new Error(`${def.name} is installed; Lulu does not update agents`);
     }
     if (this.installs.has(id)) return;
     const install: Install = { progress: { received: 0, total: 0 }, abort: new AbortController() };
@@ -297,7 +297,7 @@ export class Agents {
   /** Removes a download; the copy in the app (or on PATH) takes over. */
   remove(id: string): void {
     if (this.opts.downloaded?.installed(id) === undefined) {
-      throw new Error(`"${id}" was not downloaded by AgentHerd`);
+      throw new Error(`"${id}" was not downloaded by Lulu`);
     }
     if (this.installs.has(id)) throw new Error("wait for the download to finish or cancel it");
     this.opts.downloaded.remove(id);

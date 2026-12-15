@@ -78,7 +78,7 @@ export const CARD_TEXTS: Record<Locale, CardTexts> = {
     toast: "已收到",
     imageFailed: (why) => `[图片没能下载：${why}]`,
     fileFailed: (name, why) => `[文件 ${name} 没能下载：${why}]`,
-    appName: "AgentHerd",
+    appName: "噜噜",
     appDesc: "只在你的 Agent 需要你时才打扰你",
   },
   en: {
@@ -119,7 +119,7 @@ export const CARD_TEXTS: Record<Locale, CardTexts> = {
     toast: "Received",
     imageFailed: (why) => `[could not download an image: ${why}]`,
     fileFailed: (name, why) => `[could not download the file ${name}: ${why}]`,
-    appName: "AgentHerd",
+    appName: "噜噜",
     appDesc: "Only pings you when your agents need you",
   },
 };

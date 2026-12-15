@@ -236,7 +236,7 @@ describe("the 上下文 tab from herd.db (ADR 0095)", () => {
     const originals = foldText(store, "b1");
     expect(originals).toContain("#0 进来的");
     expect(originals).toContain("甲甲甲");
-    expect(originals).toContain("#1 主管\n发票整理好了。");
+    expect(originals).toContain("#1 噜噜\n发票整理好了。");
     expect(() => foldText(store, "b9")).toThrow("no fold b9");
     expect(messageText(promptMessage({ system: "rules", tools: [] }))).toBe("rules");
 

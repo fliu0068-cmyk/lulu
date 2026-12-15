@@ -79,7 +79,7 @@ export function TimerDetailPane({
                 <Badge tone={timer.paused ? "gray" : "green"}>
                   {timer.paused ? "已暂停" : "按计划运行"}
                 </Badge>
-                {timer.by === "herder" && <Badge>主管加的</Badge>}
+                {timer.by === "herder" && <Badge>噜噜加的</Badge>}
               </div>
               <p className="mt-1 text-ink-muted text-xs">
                 执行计划：{whatText(timer)} · {nextText(timer)}
@@ -118,7 +118,7 @@ export function TimerDetailPane({
                   onClick={() =>
                     void run(
                       () => call((h) => h.mailboxRun(timer.id)),
-                      `已把「${timer.name}」交给主管执行`,
+                      `已把「${timer.name}」交给噜噜执行`,
                     )
                   }
                 >
@@ -154,7 +154,7 @@ export function TimerDetailPane({
         <div className="rounded-card border border-line bg-surface p-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-medium text-ink-muted text-xs">
-              到点交给主管的完整指令（共 {timer.note.length} 字）
+              到点交给噜噜的完整指令（共 {timer.note.length} 字）
             </span>
             <Button
               variant="ghost"
@@ -176,13 +176,13 @@ export function TimerDetailPane({
               触发记录（{letters.length} 次）
             </span>
             <Button size="sm" variant="ghost" onClick={() => setPage("herders")}>
-              在主管页面看对话
+              在噜噜页面看对话
               <ArrowRight size={12} />
             </Button>
           </div>
           {letters.length === 0 ? (
             <p className="text-ink-muted text-xs">
-              还没有触发记录。到点后会自动交给主管执行，并在「主管 → 行动记录」留下完整过程。
+              还没有触发记录。到点后会自动交给噜噜执行，并在「噜噜 → 行动记录」留下完整过程。
             </p>
           ) : (
             <div className="space-y-1.5">

@@ -235,7 +235,7 @@ export function httpClient(opts: {
     if (sid !== null && sid !== "") session = sid;
     if (res.status === 401 || res.status === 403) {
       throw new Error(
-        `${new URL(opts.url).host} 要先登录（${res.status}）：检查 Key；要在网页里授权（OAuth）的服务，AgentHerd 现在还不支持`,
+        `${new URL(opts.url).host} 要先登录（${res.status}）：检查 Key；要在网页里授权（OAuth）的服务，噜噜现在还不支持`,
       );
     }
     if (!res.ok) throw new Error(`${new URL(opts.url).host} 回答 HTTP ${res.status}`);

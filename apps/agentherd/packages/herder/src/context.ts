@@ -167,7 +167,7 @@ function indexOf(id: string): number {
  * can be folded like any other.
  */
 export const OPENING_TEXT =
-  "[Start of the conversation with the owner. AgentHerd keeps all of it; folded parts show as summaries.]";
+  "[Start of the conversation with the owner. Lulu keeps all of it; folded parts show as summaries.]";
 
 /**
  * The kernel's view of the log: the opening line, then one core message per text, thought, tool

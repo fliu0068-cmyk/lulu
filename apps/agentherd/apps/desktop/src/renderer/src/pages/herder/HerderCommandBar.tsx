@@ -97,7 +97,7 @@ export function HerderTopBar({
           <div className="flex min-w-0 items-center gap-2">
             <CircleAlert size={14} className="shrink-0" />
             <span className="min-w-0 truncate">
-              主管没在工作：{herderReasonLabel(herder.reason)} — 下方数据直读 herd.db，离线照常可看
+              噜噜没在工作：{herderReasonLabel(herder.reason)} — 下方数据直读 herd.db，离线照常可看
             </span>
           </div>
           <Button size="sm" onClick={onGoModels}>
@@ -108,10 +108,10 @@ export function HerderTopBar({
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">
-          <h1 className="font-semibold text-ink text-lg tracking-[-0.2px]">主管</h1>
+          <h1 className="font-semibold text-ink text-lg tracking-[-0.2px]">噜噜</h1>
           <span
             className="app-no-drag inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-0.5 text-ink-muted text-xs"
-            title={isOn ? "主管在线待命" : "主管当前未运行"}
+            title={isOn ? "噜噜在线待命" : "噜噜当前未运行"}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${isOn ? "bg-success" : "bg-warning"}`}
@@ -123,7 +123,7 @@ export function HerderTopBar({
 
         <div
           role="tablist"
-          aria-label="主管监控台视图"
+          aria-label="噜噜监控台视图"
           className="app-no-drag inline-flex rounded-lg border border-line bg-canvas p-0.5"
         >
           {tabs.map((t) => {
@@ -214,7 +214,7 @@ export function HerderSummaryStrip({
     setSavingWindow(false);
     onWindowChanged();
     const label = WINDOW_CHOICES_META.find((w) => w.value === value)?.label ?? value;
-    useApp.getState().toast(`主管工作窗口已切换为 ${label}`, "info");
+    useApp.getState().toast(`噜噜工作窗口已切换为 ${label}`, "info");
   };
 
   return (
@@ -243,8 +243,8 @@ export function HerderSummaryStrip({
                     disabled={savingWindow}
                     onClick={() => setPopoverOpen((o) => !o)}
                     aria-expanded={popoverOpen}
-                    aria-label="调整主管的工作窗口"
-                    title={`点击调整主管工作窗口 · 当前 ${windowLine(now)}`}
+                    aria-label="调整噜噜的工作窗口"
+                    title={`点击调整噜噜工作窗口 · 当前 ${windowLine(now)}`}
                     className="inline-flex items-center gap-0.5 rounded-md border border-line-strong bg-control px-1.5 py-0.5 font-medium text-ink text-xs tabular-nums transition-colors hover:bg-control-hover"
                   >
                     <span>{formatTokens(now.window)}</span>
@@ -300,7 +300,7 @@ export function HerderSummaryStrip({
                   {...tooltipHandlers(
                     setTip,
                     `90% 自动折叠线（${formatTokens(now.foldAt)}）`,
-                    "对话到达这里时，AgentHerd 会自动把最早的部分折成摘要",
+                    "对话到达这里时，噜噜会自动把最早的部分折成摘要",
                   )}
                 />
               </div>
@@ -309,7 +309,7 @@ export function HerderSummaryStrip({
                 <div className="absolute top-[42px] left-3 z-40 w-[320px] rounded-card border border-line-strong bg-surface-raised p-3 shadow-(--ah-shadow-popover)">
                   <div className="mb-2 flex items-start justify-between gap-2">
                     <div>
-                      <div className="font-semibold text-ink text-sm">主管的工作窗口上限</div>
+                      <div className="font-semibold text-ink text-sm">噜噜的工作窗口上限</div>
                       <div className="mt-0.5 text-ink-muted text-xs">
                         当前 {windowLine(now)} · 触达窗口 90% 自动折成摘要
                       </div>

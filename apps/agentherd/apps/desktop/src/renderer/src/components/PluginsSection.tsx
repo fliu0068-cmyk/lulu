@@ -171,15 +171,15 @@ function PluginRow({ plugin: p }: { plugin: PluginView }) {
       )}
       <div className="flex items-center justify-between gap-3 rounded-md bg-control-hover px-3 py-2">
         <div className="min-w-0">
-          <div className="font-medium text-ink text-sm">主管也能用</div>
+          <div className="font-medium text-ink text-sm">噜噜也能用</div>
           <div className="text-ink-muted text-xs">
-            主管自己回答问题时能用它的只读工具和技能；默认关着，只有任务里的 Agent 能用
+            噜噜自己回答问题时能用它的只读工具和技能；默认关着，只有任务里的 Agent 能用
           </div>
         </div>
         <Switch
           checked={p.herder}
           disabled={busy || !p.enabled}
-          label="主管也能用"
+          label="噜噜也能用"
           onChange={(herder) => void save({ herder })}
         />
       </div>
@@ -461,7 +461,7 @@ function ConsentDialog({ preview: p, onClose }: { preview: PluginPreview; onClos
           </Part>
         )}
         {(p.ignored.length > 0 || p.problems.length > 0) && (
-          <Part title="AgentHerd 用不上的部分" empty="">
+          <Part title="噜噜用不上的部分" empty="">
             {[...p.ignored, ...p.problems].map((t) => (
               <div key={t} className="text-ink-2 text-sm">
                 · {t}

@@ -53,7 +53,7 @@ describe("FeishuChannel.setup", () => {
     expect(states).toEqual(["waiting-scan", "verifying", "connected"]);
     expect(options.createOnly).toBe(true);
     expect(options.appPreset).toEqual({
-      name: "AgentHerd",
+      name: "噜噜",
       desc: "只在你的 Agent 需要你时才打扰你",
     });
     expect(options.addons).toEqual({
@@ -265,7 +265,7 @@ describe("FeishuChannel locale", () => {
     });
     await channel.setup(ui().setupUi);
     expect(options.appPreset).toEqual({
-      name: "AgentHerd",
+      name: "噜噜",
       desc: "Only pings you when your agents need you",
     });
   });

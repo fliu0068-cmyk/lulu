@@ -132,7 +132,7 @@ export function entrySource(entry: MarketplaceEntry): GithubSource | { why: stri
       return { why: (error as Error).message };
     }
   }
-  if (o.source === "command") return { why: "要用它自己的命令装，AgentHerd 不支持" };
+  if (o.source === "command") return { why: "要用它自己的命令装，噜噜不支持" };
   return { why: "看不懂它的来源" };
 }
 
@@ -244,7 +244,7 @@ function serverOf(name: string, raw: unknown, problems: string[]): PluginServerS
         type === undefined &&
         /\/sse\/?$/.test(url))
     ) {
-      problems.push(`${name}：用的是旧的 SSE 连接方式，AgentHerd 不支持`);
+      problems.push(`${name}：用的是旧的 SSE 连接方式，噜噜不支持`);
       return undefined;
     }
     return { name, kind: "http", url, headers: stringMap(raw.headers) };
@@ -437,7 +437,7 @@ export function readPlugin(root: string, fallbackName: string): PluginManifest {
     ignored.push("输出风格");
   if (!existsSync(claude) && servers.length === 0 && skills.length === 0) {
     throw new Error(
-      "这里没有 AgentHerd 能用的东西：没找到 .claude-plugin/plugin.json、gemini-extension.json、.mcp.json 或 skills/",
+      "这里没有噜噜能用的东西：没找到 .claude-plugin/plugin.json、gemini-extension.json、.mcp.json 或 skills/",
     );
   }
   const author =
@@ -465,8 +465,8 @@ function finish(m: PluginManifest): PluginManifest {
   if (m.servers.length === 0 && m.skills.length === 0) {
     throw new Error(
       m.ignored.length > 0
-        ? `这个插件只有 ${m.ignored.join("、")}，只能在 Claude Code 或 Gemini CLI 里用，AgentHerd 用不上`
-        : "这个插件里没有工具（MCP 服务）也没有技能，AgentHerd 用不上",
+        ? `这个插件只有 ${m.ignored.join("、")}，只能在 Claude Code 或 Gemini CLI 里用，噜噜用不上`
+        : "这个插件里没有工具（MCP 服务）也没有技能，噜噜用不上",
     );
   }
   return { ...m, keys: [...keys] };

@@ -146,7 +146,7 @@ function FoldModalBody({
               [
                 { id: "all", label: "全部角色" },
                 { id: "user", label: "你的话" },
-                { id: "assistant", label: "主管" },
+                { id: "assistant", label: "噜噜" },
                 { id: "toolResult", label: "工具结果" },
               ] as const
             ).map((r) => (
@@ -194,7 +194,7 @@ function FoldModalBody({
                         ? `工具结果 · ${m.tool ?? "工具"}`
                         : m.kind === "call"
                           ? `调用 · ${m.tool ?? "工具"}`
-                          : "主管回复"}
+                          : "噜噜回复"}
                   </span>
                   <span className="font-mono tabular-nums">
                     #{m.seq} · {clockOf(m.at)} · ≈{formatTokens(m.tokens)}
@@ -264,7 +264,7 @@ function RoundModalBody({ view, seq }: { view: HerderContextView; seq: number })
                     ? `${m.tool ?? "工具"} 返回`
                     : m.role === "user"
                       ? "你的话 / 事件"
-                      : "主管回复"}
+                      : "噜噜回复"}
               </span>
               <span className="font-mono tabular-nums">
                 #{m.seq} · {clockOf(m.at)} · ≈{formatTokens(m.tokens)}

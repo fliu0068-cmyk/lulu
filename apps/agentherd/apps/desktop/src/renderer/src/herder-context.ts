@@ -32,18 +32,18 @@ export const PART_LABELS: Record<HerderContextPart, string> = {
   memory: "记忆",
   folds: "折叠摘要",
   owner: "你的话和事件",
-  herder: "主管的回复和调用",
+  herder: "噜噜的回复和调用",
   results: "工具结果",
 };
 
 /** What each part is, in one line, for the legend's tooltip. */
 export const PART_HINTS: Record<HerderContextPart, string> = {
-  system: "主管的规则、说话风格、折叠规则和连接的账号",
-  tools: "主管能调用的每个工具的说明",
-  memory: "每次都带上的记忆：你的画像、关于你、定了的事、主管笔记",
-  folds: "旧对话折叠后的摘要，和 AgentHerd 加的提醒",
+  system: "噜噜的规则、说话风格、折叠规则和连接的账号",
+  tools: "噜噜能调用的每个工具的说明",
+  memory: "每次都带上的记忆：你的画像、关于你、定了的事、噜噜笔记",
+  folds: "旧对话折叠后的摘要，和噜噜加的提醒",
   owner: "你说的话、你的回答，和任务结果之类的事件",
-  herder: "主管写的回复和它发出的工具调用",
+  herder: "噜噜写的回复和它发出的工具调用",
   results: "工具返回的内容：任务列表、网页、搜索结果……",
 };
 
@@ -252,7 +252,7 @@ export function spanOf(startAt: string, endAt: string): string {
 }
 
 export const FOLD_BY_LABELS: Record<HerderFoldView["by"], string> = {
-  herder: "主管自己折的",
+  herder: "噜噜自己折的",
   forced: "快满时自动折的",
   overflow: "超出上限后折的",
 };
@@ -281,7 +281,7 @@ const KIND_ORDER: readonly [string, string][] = [
   ["scheduled", "定时"],
   ["intake", "新工作"],
   ["other", "其他"],
-  ["reply", "主管回复"],
+  ["reply", "噜噜回复"],
   ["call", "工具调用"],
   ["result", "工具结果"],
 ];
@@ -616,7 +616,7 @@ export function contextRecords(
 ): ContextRecord[] {
   const out: ContextRecord[] = folds.map((f) => ({
     at: f.createdAt,
-    title: `${f.by === "herder" ? "主管折了" : f.by === "forced" ? "快满了，自动折了" : "超出上限，折了"} ${f.blockId}`,
+    title: `${f.by === "herder" ? "噜噜折了" : f.by === "forced" ? "快满了，自动折了" : "超出上限，折了"} ${f.blockId}`,
     text: `${f.topic ?? ""}${f.topic === undefined ? "" : "："}${f.messages} 条，≈${formatTokens(f.tokensBefore)} → ${formatTokens(f.tokensAfter)}${f.state === "merged" ? `；后来并进 ${f.parent ?? "上一层"}` : f.state === "opened" ? "；后来展开了" : ""}`,
     blockId: f.blockId,
   }));
@@ -625,7 +625,7 @@ export function contextRecords(
     if (e.kind === "start")
       out.push({
         at: e.at,
-        title: "主管启动",
+        title: "噜噜启动",
         text: `从库里读回 ${Number(d.messages ?? 0)} 条对话、${Number(d.folds ?? 0)} 段折叠${Array.isArray(d.repaired) && d.repaired.length > 0 ? `，修正了 ${d.repaired.join("、")}` : ""}`,
       });
     else if (e.kind === "fold.repaired")

@@ -92,9 +92,9 @@ export function SocialConnectModal({
       >
         <div className="flex flex-col gap-4">
           <p className="text-ink-2 text-md leading-6">
-            AgentHerd 通过模拟浏览器操作，用你自己的账号访问{social.name}。
+            噜噜通过模拟浏览器操作，用你自己的账号访问{social.name}。
             这不是平台的官方接口：平台可能认为是自动化行为，导致限流、要求验证甚至封号，后果由你自己承担。
-            AgentHerd 会尽量降低频率（每 20
+            噜噜会尽量降低频率（每 20
             分钟左右看一次通知），发帖、评论、回复、点赞每次都会先问你，除非你开任务时说过可以。
             登录信息只保存在这台电脑上。担心的话建议先用小号。
           </p>
@@ -301,7 +301,7 @@ export function DanjuanConnectModal({
       >
         <div className="flex flex-col gap-4">
           <p className="text-ink-2 text-md leading-6">
-            AgentHerd 会打开一个本机独立浏览器窗口访问雪球基金网页版（danjuanfunds.com）。
+            噜噜会打开一个本机独立浏览器窗口访问雪球基金网页版（danjuanfunds.com）。
             账号登录态仅保存在你自己的电脑本地目录中；Agent
             只会调用只读接口查看你的基金持仓、累计收益与净值历史，绝不触碰申购、赎回或转账操作。
             注意这通过浏览器会话实现，不属于雪球官方 OpenAPI。
@@ -605,7 +605,7 @@ export function PluginConsentModal({
           </ConsentPart>
         )}
         {(p.ignored.length > 0 || p.problems.length > 0) && (
-          <ConsentPart title="AgentHerd 用不上的部分" empty="">
+          <ConsentPart title="噜噜用不上的部分" empty="">
             {[...p.ignored, ...p.problems].map((t) => (
               <div key={t} className="text-ink-2 text-sm">
                 · {t}

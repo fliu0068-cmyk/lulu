@@ -90,7 +90,7 @@ export class MenuBar {
       ...(m.running > 0 ? [{ label: "看在跑的任务…", click: show("tasks") }] : []),
       { type: "separator" },
       {
-        label: "和主管说话…",
+        label: "和噜噜说话…",
         enabled: pet?.on === true,
         click: show("chat"),
         ...keyOf(pet?.talkKey),
@@ -102,7 +102,7 @@ export class MenuBar {
         enabled: pet !== undefined,
         click: () => this.opts.setPet({ on: pet?.on !== true }),
       },
-      { label: "打开 AgentHerd", click: () => this.opts.openApp() },
+      { label: "打开噜噜", click: () => this.opts.openApp() },
       { type: "separator" },
       {
         label: "免打扰",
@@ -138,7 +138,7 @@ export class MenuBar {
         ],
       },
       { type: "separator" },
-      { label: "退出 AgentHerd", click: () => this.opts.quit() },
+      { label: "退出噜噜", click: () => this.opts.quit() },
     ];
     this.tray.setContextMenu(Menu.buildFromTemplate(items));
   }

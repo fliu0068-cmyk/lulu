@@ -35,7 +35,7 @@ export const KIND_HINTS: Record<MailboxKind, string> = {
   rss: "博客、新闻站的 RSS 或 Atom 订阅",
   hn: "Hacker News 上带这些词的新帖子",
   script: "任何语言的命令：读进上次留下的状态，打印新信件和新状态",
-  timer: "到点主管照你写的话去做，比如每天早上看看有没有新 issue",
+  timer: "到点噜噜照你写的话去做，比如每天早上看看有没有新 issue",
 };
 
 export const KIND_ORDER: readonly MailboxKind[] = [
@@ -53,9 +53,9 @@ export const PLATFORM_LABELS: Record<string, string> = { xiaohongshu: "小红书
 
 /** What happens to a new letter, as the owner picks it. */
 export const ACT_CHOICES: readonly { value: MailboxActChoice; label: string; hint: string }[] = [
-  { value: "sort", label: "主管看着办", hint: "要紧的马上告诉你，别的留到早上汇总或只记下" },
+  { value: "sort", label: "噜噜看着办", hint: "要紧的马上告诉你，别的留到早上汇总或只记下" },
   { value: "offer", label: "每封都问我", hint: "每件新的都发给你，点「开任务」才开" },
-  { value: "auto", label: "直接开任务", hint: "先试跑：前几件只问你、主管说它本来会怎么做" },
+  { value: "auto", label: "直接开任务", hint: "先试跑：前几件只问你、噜噜说它本来会怎么做" },
 ];
 
 /** The choice a source's act shows as (a trial run is 「直接开任务」 still on trial). */
@@ -152,13 +152,13 @@ export function sourceLine(s: MailboxSourceView, now: Date = new Date()): string
   if (s.kind === "timer") {
     const parts = [nextText(s)];
     if (s.lastRunAt !== undefined) parts.push(`上次 ${whenText(s.lastRunAt, now)}`);
-    if (s.by === "herder") parts.push("主管加的");
+    if (s.by === "herder") parts.push("噜噜加的");
     return parts.join(" · ");
   }
   const parts = [everyText(s.everyMinutes)];
   if (s.lastRunAt !== undefined) parts.push(`上次 ${whenText(s.lastRunAt, now)}`);
   parts.push(s.letters === 0 ? "还没来过信" : `来了 ${s.letters} 封`);
-  if (s.by === "herder") parts.push("主管加的");
+  if (s.by === "herder") parts.push("噜噜加的");
   return parts.join(" · ");
 }
 
@@ -169,7 +169,7 @@ export const LETTER_FILTERS: readonly { value: LetterFilter; label: string }[] =
   { value: "now", label: "告诉你了" },
   { value: "digest", label: "留到汇总" },
   { value: "noted", label: "记下了" },
-  { value: "waiting", label: "等主管看" },
+  { value: "waiting", label: "等噜噜看" },
 ];
 
 export interface FateView {
@@ -186,8 +186,8 @@ export function fateOf(l: MailboxLetterView): FateView {
       : { label: "已汇总", tone: "green" };
   }
   if (l.fate === "noted") return { label: "记下了", tone: "gray" };
-  if (l.sentAt !== undefined) return { label: "主管在看", tone: "amber" };
-  return { label: "等主管看", tone: "gray" };
+  if (l.sentAt !== undefined) return { label: "噜噜在看", tone: "amber" };
+  return { label: "等噜噜看", tone: "gray" };
 }
 
 export function filterLetters(
@@ -238,7 +238,7 @@ export function draftProblem(d: MailboxDraft, view?: MailboxView): string | unde
     return "填订阅的地址（http 开头）";
   if (d.kind === "hn" && (d.words ?? "").trim() === "") return "填要搜的词";
   if (d.kind === "script" && (d.command ?? "").trim() === "") return "填要运行的命令";
-  if (d.kind === "timer" && (d.note ?? "").trim() === "") return "写下到点要主管做什么";
+  if (d.kind === "timer" && (d.note ?? "").trim() === "") return "写下到点要噜噜做什么";
   const every = view?.every[d.kind];
   if (d.everyMinutes !== undefined && every !== undefined && d.everyMinutes < every.min) {
     return `${KIND_LABELS[d.kind]}最快${everyText(every.min)}看一次`;
@@ -400,7 +400,7 @@ export const EXTENDED_LETTER_FILTERS: readonly { value: ExtendedLetterFilter; la
   { value: "digest-pending", label: "待汇总" },
   { value: "digest-done", label: "已汇总" },
   { value: "noted", label: "记下了" },
-  { value: "waiting", label: "等主管看" },
+  { value: "waiting", label: "等噜噜看" },
 ];
 
 export type LetterFateKey = Exclude<ExtendedLetterFilter, "all">;

@@ -87,7 +87,7 @@ turns:
     await new Promise((r) => setTimeout(r, 300));
     await herd.stop();
     const [report] = reports(channel);
-    expect(report?.body).toContain("AgentHerd stopped");
+    expect(report?.body).toContain("Lulu stopped");
     expect(report?.body).not.toContain("exited");
   });
 });

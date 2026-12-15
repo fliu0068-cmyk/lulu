@@ -10,7 +10,7 @@ import { ConnectionRow } from "./ConnectionRow";
 import { Badge, Button, IconTile, Switch } from "./ui";
 
 const READ_ABILITIES = [
-  "查A股/港股/美股/ETF/大盘实时行情（主管秒回）",
+  "查A股/港股/美股/ETF/大盘实时行情（噜噜秒回）",
   "查 K 线、技术指标、筹码、财报、资金与研报（安装 westock CLI）",
 ] as const;
 
@@ -178,8 +178,7 @@ export function WestockRow() {
       {cliReady && westock.path !== undefined && (
         <div className="flex items-center gap-2 text-ink-muted text-xs">
           <span>
-            官方 CLI ({westock.managed ? "AgentHerd 托管" : "系统 PATH"}): v
-            {westock.version ?? "0.0.2"}
+            官方 CLI ({westock.managed ? "噜噜托管" : "系统 PATH"}): v{westock.version ?? "0.0.2"}
           </span>
           <span className="truncate font-mono" title={westock.path}>
             {westock.path}

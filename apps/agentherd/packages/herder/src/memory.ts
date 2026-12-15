@@ -97,7 +97,7 @@ const KIND_NAMES: Record<MemoryKind, string> = {
   decision: "定了的事",
   person: "人",
   project: "项目",
-  note: "主管笔记",
+  note: "噜噜笔记",
   case: "案例",
   experience: "经验",
 };
@@ -169,7 +169,7 @@ export function opProblem(op: ToolOp, turn: TurnContext, old?: MemoryRow): strin
     return `kind must be one of ${HERDER_KINDS.join(", ")}`;
   }
   if (old !== undefined && !HERDER_KINDS.includes(old.kind as HerderKind)) {
-    return `${old.kind} entries are kept by AgentHerd itself; the owner can delete them in the app`;
+    return `${old.kind} entries are kept by Lulu itself; the owner can delete them in the app`;
   }
   if (op.action === "remove") return undefined;
   const content = (op.content ?? "").trim();
@@ -302,7 +302,7 @@ export function memoryTools(
       label: "Remember",
       description: `Keeps, changes or removes long-term memory, in one batch.
 WHEN: the owner's words show what to call them, their job or how they like answers: keep it on their profile card (nothing else goes there). The owner says how they want things done (no 「以后」 needed, but not a request for this one task), settles something for good about the work (a decision: 「不做…」「…直接推」「定了…」), tells you about a person or a project, or corrects something you remembered (replace it). The owner says 「记住…」, or corrects how you did something, or you tell them you will do something differently next time (「下次…」「以后我会…」): keep the lesson as experience in the same turn (「推荐 issue 前，开着的和被关掉的 PR 都要看」). Also a note of yours about tools or ways of working that will still be true next month.
-SKIP: task progress or results (AgentHerd keeps those), folders and paths (found again with project_find), guesses, anything you would be unsure of. Also general know-how that would hold for any owner (check prices on the official site, verify facts, be careful): you know it already. Ask: would this still hold for someone else? If yes, leave it out. Keep what is about this owner: their projects, accounts, tools, setup, people, and what they corrected. If unsure, leave it out. Never tell the owner you saved something unless they asked you to remember.
+SKIP: task progress or results (Lulu keeps those), folders and paths (found again with project_find), guesses, anything you would be unsure of. Also general know-how that would hold for any owner (check prices on the official site, verify facts, be careful): you know it already. Ask: would this still hold for someone else? If yes, leave it out. Keep what is about this owner: their projects, accounts, tools, setup, people, and what they corrected. If unsure, leave it out. Never tell the owner you saved something unless they asked you to remember.
 Profile, owner and note memory is small; when full, the call fails with what is there: retry as ONE batch that removes or shortens entries.`,
       parameters: memorySchema,
       execute: async (_id: string, args: { operations: ToolOp[] }) => {
@@ -530,7 +530,7 @@ export function ownerPrefsText(memory: MemoryStore | undefined): string {
   if (memory === undefined) return "";
   const rows = memory.list({ kinds: ["owner"] }).reverse();
   if (rows.length === 0) return "";
-  return `主人说过的长期要求（主管记下的，可能已过时；和这次的话冲突时以这次为准）：\n${rows.map((r) => `- ${r.abstract} (${dateNote(r)})`).join("\n")}`;
+  return `主人说过的长期要求（噜噜记下的，可能已过时；和这次的话冲突时以这次为准）：\n${rows.map((r) => `- ${r.abstract} (${dateNote(r)})`).join("\n")}`;
 }
 
 /** Lessons as text for the task prompt's added context. */

@@ -13,13 +13,13 @@ import { call } from "../store";
 type Entry = MemoryView["entries"][number];
 
 const KINDS: readonly { kind: Entry["kind"]; label: string; hint: string }[] = [
-  { kind: "owner", label: "关于你", hint: "你说过要一直这样的事，主管每次都会看" },
+  { kind: "owner", label: "关于你", hint: "你说过要一直这样的事，噜噜每次都会看" },
   {
     kind: "decision",
     label: "定了的事",
-    hint: "你拍过板的事和定了不做的事，带着原话；主管和每个新任务都会照做，不再问你",
+    hint: "你拍过板的事和定了不做的事，带着原话；噜噜和每个新任务都会照做，不再问你",
   },
-  { kind: "note", label: "主管笔记", hint: "主管自己记下的环境和做法，相关时会参考" },
+  { kind: "note", label: "噜噜笔记", hint: "噜噜自己记下的环境和做法，相关时会参考" },
   { kind: "person", label: "人", hint: "你提到的人和他们负责什么" },
   { kind: "project", label: "项目", hint: "项目是什么、谁负责；路径只当线索" },
   { kind: "experience", label: "经验", hint: "从做过的任务里总结的做法，开新任务时会参考" },
@@ -28,7 +28,7 @@ const KINDS: readonly { kind: Entry["kind"]; label: string; hint: string }[] = [
 
 const SOURCE: Record<Entry["source"], string> = {
   said: "你说的",
-  noticed: "主管记的",
+  noticed: "噜噜记的",
   task: "任务总结",
   review: "回顾对话",
   owner_edit: "你改过",
@@ -239,10 +239,7 @@ export function MemoryPage() {
   if (!view.ready) {
     return (
       <Group>
-        <EmptyState
-          icon={<Brain size={18} />}
-          text="连上飞书、AgentHerd 开始工作后，这里会显示主管记住的东西。"
-        />
+        <EmptyState icon={<Brain size={18} />} text="连接到噜噜后，这里会显示已保存的记忆。" />
       </Group>
     );
   }
@@ -251,7 +248,7 @@ export function MemoryPage() {
     <div className="flex flex-col gap-6">
       <Section
         title="你的画像"
-        hint="主管从聊天里看出来的你：怎么称呼、做什么的、喜欢怎样的回答。每次都会看，不对就改"
+        hint="噜噜从聊天里看出来的你：怎么称呼、做什么的、喜欢怎样的回答。每次都会看，不对就改"
         actions={
           <span className="flex items-center gap-1 text-ink-muted text-xs">
             <UserRound size={12} />
@@ -273,8 +270,8 @@ export function MemoryPage() {
         <Group>
           <EmptyState
             icon={<Brain size={18} />}
-            title="主管还没记住别的"
-            text="你在飞书里说「以后都…」「记住…」，或者任务做完后，主管会把值得长期记住的写在这里。"
+            title="噜噜还没记住别的"
+            text="你可以对噜噜说「以后都…」「记住…」，或者任务做完后，噜噜会把值得长期记住的写在这里。"
           />
         </Group>
       )}

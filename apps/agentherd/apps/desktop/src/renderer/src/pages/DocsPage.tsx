@@ -458,7 +458,7 @@ export function DocsPage() {
               {library?.docs.map((d) => docRow(d, -1))}
               {tree !== undefined && tree.docs.length === 0 && tree.folders.length === 0 && (
                 <p className="ah-docs-empty">
-                  还没有文档。跟主管说「把结果写成一篇文档」，写好就会出现在这里。
+                  还没有文档。跟噜噜说「把结果写成一篇文档」，写好就会出现在这里。
                 </p>
               )}
             </>

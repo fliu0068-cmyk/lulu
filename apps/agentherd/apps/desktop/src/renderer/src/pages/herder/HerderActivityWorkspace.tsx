@@ -226,7 +226,7 @@ export function HerderActivityWorkspace({
           <EmptyState
             icon={<History size={18} />}
             title="还没有记录"
-            text="在飞书或桌宠里跟主管说句话，它的每一步都会记在这里。"
+            text="在飞书或桌宠里跟噜噜说句话，它的每一步都会记在这里。"
           />
         </Group>
       </div>
@@ -596,7 +596,7 @@ export function HerderActivityWorkspace({
                           onClick={() =>
                             onOpenModal({
                               kind: "text",
-                              title: `主管回复 · ${dayLabel(t.at)} ${hhmm(t.at)}`,
+                              title: `噜噜回复 · ${dayLabel(t.at)} ${hhmm(t.at)}`,
                               subtitle: t.model,
                               text: t.reply,
                             })

@@ -95,7 +95,7 @@ export function FeishuSection() {
       {binding && (
         <Modal
           title={bound ? "重新绑定飞书" : "绑定飞书"}
-          description="用飞书扫码，AgentHerd 会建一个新的机器人并换用它。"
+          description="用飞书扫码，噜噜会建一个新的机器人并换用它。"
           onClose={() => setBinding(false)}
         >
           <FeishuSetup autoStart />

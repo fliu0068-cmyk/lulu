@@ -106,7 +106,7 @@ export class TaskRunner {
     allowed: readonly OutboundStep[] = [],
     from: PromptFrom = "owner",
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
-    if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
+    if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const abort = new AbortController();
     const pending = this.startFresh(
       profileId,
@@ -286,9 +286,7 @@ export class TaskRunner {
       if (models.check !== undefined && !(await models.check(choice.ref)).ok) continue;
       return choice.ref;
     }
-    throw new Error(
-      `no configured model available for ${profileId}; configure a model in AgentHerd`,
-    );
+    throw new Error(`no configured model available for ${profileId}; configure a model in Lulu`);
   }
 
   /**
@@ -439,7 +437,7 @@ export class TaskRunner {
     first = false,
     ownerAuthorized = false,
   ): Promise<RunResult> {
-    if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
+    if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const f = this.ctx.following.get(taskId);
     if (f === undefined) return Promise.reject(new Error(`unknown task ${taskId}`));
     if (first && f.ended)
@@ -468,7 +466,7 @@ export class TaskRunner {
       this.reopening.set(abort, reopening);
     }
     const queue = (): Promise<RunResult> => {
-      if (this.stopping) return Promise.reject(new Error("AgentHerd is stopping"));
+      if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
       if (f.ended) return Promise.reject(new Error(`task ${taskId} is not open`));
       this.toldUnsure(taskId, unsure);
       return new Promise<RunResult>((resolve, reject) => {
@@ -1109,8 +1107,8 @@ export class TaskRunner {
 
   stopDispatch(): void {
     this.stopping = true;
-    for (const abort of this.reopening.keys()) abort.abort(new Error("AgentHerd is stopping"));
-    for (const abort of this.starting.keys()) abort.abort(new Error("AgentHerd is stopping"));
+    for (const abort of this.reopening.keys()) abort.abort(new Error("Lulu is stopping"));
+    for (const abort of this.starting.keys()) abort.abort(new Error("Lulu is stopping"));
   }
 
   async settleLaunches(): Promise<void> {
@@ -1372,7 +1370,7 @@ export class TaskRunner {
     connection: AgentConnection,
     sessionId: string,
   ): Error | undefined {
-    if (this.stopping) return new Error("AgentHerd is stopping");
+    if (this.stopping) return new Error("Lulu is stopping");
     if (f.ended || f.connection !== connection || f.agentSessionId !== sessionId) {
       return new Error(f.endedWhy ?? "task session is not open");
     }

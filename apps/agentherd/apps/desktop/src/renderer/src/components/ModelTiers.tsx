@@ -88,7 +88,7 @@ export function ModelTiers() {
   return (
     <Section
       title="模型分档"
-      hint="主管按任务的难易挑一档，同一档里优先用上面的。拖动模型可以换档、调顺序；新加的模型会按名字自动归档，认不出的放进「均衡」。"
+      hint="噜噜按任务的难易挑一档，同一档里优先用上面的。拖动模型可以换档、调顺序；新加的模型会按名字自动归档，认不出的放进「均衡」。"
       actions={
         view.custom ? (
           <Button size="sm" variant="ghost" onClick={() => void save(null)}>

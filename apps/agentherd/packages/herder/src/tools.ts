@@ -465,7 +465,7 @@ const sessionStartSchema = obj({
   profile: opt(
     str({
       description:
-        'Only when the owner names an agent (pi, codex, claude for Claude Code, antigravity for Antigravity, also when they ask for Gemini or agy; dsh for DSH or DeepSeek Harness). For zcode, the owner must start their own message with a direct instruction like "Use ZCode for this task" or "用 ZCode 跑这个任务". Omit otherwise: AgentHerd picks the agent from the model and `hard`.',
+        'Only when the owner names an agent (pi, codex, claude for Claude Code, antigravity for Antigravity, also when they ask for Gemini or agy; dsh for DSH or DeepSeek Harness). For zcode, the owner must start their own message with a direct instruction like "Use ZCode for this task" or "用 ZCode 跑这个任务". Omit otherwise: Lulu picks the agent from the model and `hard`.',
     }),
   ),
   name: str({
@@ -486,7 +486,7 @@ const sessionStartSchema = obj({
   model: opt(
     str({
       description:
-        'Model name from session_list (e.g. deepseek-v4-pro); AgentHerd uses the first service offering it that answers. service/model picks one service. Omit to select from AgentHerd\'s configured models in tier order. For antigravity or dsh, use the native model name only when the owner names one. For zcode, pass the exact native name from the owner\'s opening instruction, e.g. "Use ZCode (model: GLM 5.3) for this task" or "用 ZCode（模型：GLM 5.3）跑这个任务". Otherwise omit for the agent\'s default.',
+        'Model name from session_list (e.g. deepseek-v4-pro); Lulu uses the first service offering it that answers. service/model picks one service. Omit to select from Lulu\'s configured models in tier order. For antigravity or dsh, use the native model name only when the owner names one. For zcode, pass the exact native name from the owner\'s opening instruction, e.g. "Use ZCode (model: GLM 5.3) for this task" or "用 ZCode（模型：GLM 5.3）跑这个任务". Otherwise omit for the agent\'s default.',
     }),
   ),
   allowed: opt(
@@ -518,7 +518,7 @@ const askSchema = obj({
   confirmZCodeFolder: opt(
     bool({
       description:
-        "True only to confirm the folder for the current explicit ZCode request. Offer only existing directory paths. AgentHerd writes the question.",
+        "True only to confirm the folder for the current explicit ZCode request. Offer only existing directory paths. Lulu writes the question.",
     }),
   ),
 });
@@ -562,7 +562,7 @@ export function herderTools(
           ...(open.length === 0 ? ["(none)"] : open.map(taskLine)),
           "Ended tasks, newest first (kept across restarts; session_prompt continues one in the same folder and model):",
           ...(ended.length === 0 ? ["(none)"] : ended.map(taskLine)),
-          `Agents: AgentHerd picks one (GPT models run in Codex; hard coding tasks, session_start hard, in Claude Code with an Anthropic-style model; the rest in Pi). Installed: ${host
+          `Agents: Lulu picks one (GPT models run in Codex; hard coding tasks, session_start hard, in Claude Code with an Anthropic-style model; the rest in Pi). Installed: ${host
             .profiles()
             .map(
               (p) =>
@@ -682,7 +682,7 @@ export function herderTools(
             .filter((p) => p.id !== ZCODE_PROFILE && p.ownModels !== true)
             .map((p) => p.id);
           if (named === undefined && pickable.length === 0) {
-            throw new Error("no configured model can run this task; configure models in AgentHerd");
+            throw new Error("no configured model can run this task; configure models in Lulu");
           }
           const models = host
             .models()
@@ -706,7 +706,7 @@ export function herderTools(
               : undefined) ?? order.find((entry) => runs(entry, named));
           const asked = askedModel ?? preferred?.model;
           if (asked === undefined) {
-            throw new Error("no configured model can run this task; configure models in AgentHerd");
+            throw new Error("no configured model can run this task; configure models in Lulu");
           }
           const picked = await pickService(host, asked, named, tiers, models);
           const ref = picked.ref;
@@ -865,7 +865,7 @@ export function herderTools(
         else host.promptTask(task.id, text, t.images);
         const reopened = host.openTasks().some((o) => o.id === task.id)
           ? ""
-          : " (it had ended; AgentHerd starts its agent again first)";
+          : " (it had ended; Lulu starts its agent again first)";
         return ok(
           `sent to ${task.id.slice(0, 8)}${verbatim ? "" : " (labeled as from the Herder)"}${reopened}`,
         );
@@ -944,7 +944,7 @@ export function herderTools(
       name: "ask",
       label: "Ask the owner",
       description:
-        "Asks the owner one question with suggested answers as buttons; AgentHerd adds an 「其他」 button for typing their own. End your turn after it.",
+        "Asks the owner one question with suggested answers as buttons; Lulu adds an 「其他」 button for typing their own. End your turn after it.",
       parameters: askSchema,
       execute: async (
         _id: string,
@@ -1146,7 +1146,7 @@ async function pickService(
 
 function modelLines(host: HerderHost, modelTiers?: () => TierPlacement): string[] {
   const models = modelsByName(host.models());
-  if (models.length === 0) return ["(none; configure models in AgentHerd before starting a task)"];
+  if (models.length === 0) return ["(none; configure models in Lulu before starting a task)"];
   const lines = models.map(
     (m) =>
       `- ${m.name}: ${m.services.join(", ")}${m.agents.length === 0 ? " (no agent can run it)" : ""}`,

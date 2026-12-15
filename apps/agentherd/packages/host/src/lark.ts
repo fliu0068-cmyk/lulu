@@ -336,7 +336,7 @@ export class Lark {
       const bin = this.bin as string;
       if (view.state === "no-app") {
         const app = await this.opts.app?.();
-        if (app === undefined) throw new Error("connect Feishu in AgentHerd first");
+        if (app === undefined) throw new Error("connect Feishu in Lulu first");
         const r = await this.run(
           bin,
           ["config", "init", "--app-id", app.appId, "--app-secret-stdin", "--brand", app.brand],

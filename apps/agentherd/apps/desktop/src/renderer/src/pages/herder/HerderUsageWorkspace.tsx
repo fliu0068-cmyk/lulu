@@ -69,7 +69,7 @@ export function HerderUsageWorkspace({
           <EmptyState
             icon={<BarChart3 size={18} />}
             title="还没有请求记录"
-            text="主管发出第一次模型请求后，这里会统计每次缓存命中、每日用量和估算费用。"
+            text="噜噜发出第一次模型请求后，这里会统计每次缓存命中、每日用量和估算费用。"
           />
         </Group>
       </div>
@@ -436,7 +436,7 @@ export function HerderUsageWorkspace({
               <p className="text-ink-muted text-xs">
                 {health.total === 0
                   ? "目前尚未产生折叠记录"
-                  : `共 ${health.total} 次折叠（${health.byHerder} 次主管主动折叠 · ${health.forced} 次触达上限自动折叠）`}
+                  : `共 ${health.total} 次折叠（${health.byHerder} 次噜噜主动折叠 · ${health.forced} 次触达上限自动折叠）`}
               </p>
             </div>
 
@@ -444,7 +444,7 @@ export function HerderUsageWorkspace({
               <div className="rounded-lg border border-line bg-canvas p-3 text-ink-2 text-xs leading-relaxed">
                 平均压缩率 <strong className="text-ink">{percent(health.avgSavedRate, 1)}</strong>；
                 {health.forced <= health.byHerder
-                  ? "大部分由主管在话题结束后主动折叠，上下文节奏健康。"
+                  ? "大部分由噜噜在话题结束后主动折叠，上下文节奏健康。"
                   : "自动折叠占比较高，如需保留更长原文可适当调大工作窗口。"}
               </div>
             )}
@@ -458,7 +458,7 @@ export function HerderUsageWorkspace({
                   className="flex items-center justify-between gap-2 rounded px-1.5 py-2 text-left hover:bg-hover"
                 >
                   <span className="min-w-0 flex-1 truncate font-medium text-ink">
-                    {f.blockId} · {f.by === "herder" ? "主管折叠" : "自动折叠"}
+                    {f.blockId} · {f.by === "herder" ? "噜噜折叠" : "自动折叠"}
                     {f.topic === undefined ? "" : ` · ${f.topic}`}
                   </span>
                   <span className="shrink-0 font-mono text-ink-muted tabular-nums">

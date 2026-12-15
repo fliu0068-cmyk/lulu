@@ -33,4 +33,4 @@ export function sortedOutside(actions: readonly OutsideActionView[]): OutsideAct
 }
 
 export const UNSURE_HINT =
-  "不确定：开始了，但 AgentHerd 或 Agent 中途停了、或者调用超时，没看到结果。任务接着做时，会先让 Agent 核对做没做过，再决定要不要重做。";
+  "不确定：开始了，但噜噜或 Agent 中途停了、或者调用超时，没看到结果。任务接着做时，会先让 Agent 核对做没做过，再决定要不要重做。";

@@ -33,7 +33,7 @@ import { type Page, startStore, useApp } from "./store";
 
 const NAV: { page: Page; label: string; icon: LucideIcon }[] = [
   { page: "tasks", label: "任务", icon: ListTodo },
-  { page: "herders", label: "主管", icon: Bot },
+  { page: "herders", label: "噜噜", icon: Bot },
   { page: "memory", label: "记忆", icon: Brain },
   { page: "mailbox", label: "信箱", icon: Inbox },
   { page: "docs", label: "文档", icon: FileText },
@@ -46,28 +46,28 @@ const NAV: { page: Page; label: string; icon: LucideIcon }[] = [
 const HEADERS: Record<Page, { title: string; hint: string }> = {
   tasks: { title: "任务", hint: "Agent 在做什么，哪些在等你" },
   herders: {
-    title: "主管",
-    hint: "主管每一轮因为什么开始、做了哪些事、回了你什么；它不会替你批准任何请求",
+    title: "噜噜",
+    hint: "噜噜每一轮因为什么开始、做了哪些事、回了你什么；它不会替你批准任何请求",
   },
   memory: {
     title: "记忆",
-    hint: "主管长期记住的事；不对就改掉或忘掉，飞书里也能用 /记忆 查看",
+    hint: "查看、修改或删除噜噜记住的事",
   },
   mailbox: {
     title: "信箱",
-    hint: "外面来的消息和定时要做的事都在这里，主管看过再决定马上告诉你、早上汇总还是记下；跟主管说就能加",
+    hint: "外面来的消息和定时要做的事都在这里，噜噜看过再决定马上告诉你、早上汇总还是记下；跟噜噜说就能加",
   },
   docs: {
     title: "文档",
-    hint: "主管和任务写给你看的文章，放在 ~/.agentherd/docs",
+    hint: "噜噜和任务生成的文档，可在访达中查看原文件",
   },
   connections: {
     title: "应用连接",
     hint: "Agent 能用的账号和资讯来源",
   },
-  models: { title: "模型", hint: "模型服务、Key 和订阅登录，主管和各档任务用哪个模型" },
-  agents: { title: "Agent", hint: "替你干活的编程 Agent；主管开任务时按模型自动挑" },
-  settings: { title: "设置", hint: "飞书、审批方式、外观、桌宠、电源和数据目录" },
+  models: { title: "模型", hint: "模型服务、Key 和订阅登录，噜噜和各档任务用哪个模型" },
+  agents: { title: "Agent", hint: "替你干活的编程 Agent；噜噜开任务时按模型自动挑" },
+  settings: { title: "设置", hint: "消息渠道、审批方式、外观、桌宠、电源和数据目录" },
 };
 
 function Sidebar() {
@@ -134,7 +134,7 @@ function ConnectionBanner() {
     <div className="shrink-0 overflow-hidden px-8 pb-3 [scrollbar-gutter:stable]">
       <div className="mx-auto flex max-w-[760px] items-center gap-2 rounded-lg bg-warning-soft px-3 py-2 text-md text-warning-text">
         <WifiOff size={14} />
-        正在连接 AgentHerd 服务…
+        正在连接噜噜…
       </div>
     </div>
   );

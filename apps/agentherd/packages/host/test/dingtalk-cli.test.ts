@@ -70,7 +70,7 @@ it("classifies a login lock access denial without echoing the provider output", 
   ).rejects.toMatchObject({
     code: "login_storage_denied",
     message:
-      "钉钉无法写入本地授权目录，浏览器未打开。请检查系统是否允许钉钉组件写入 AgentHerd 数据目录，再点连接。",
+      "钉钉无法写入本地授权目录，浏览器未打开。请检查系统是否允许钉钉组件写入噜噜数据目录，再点连接。",
   });
 });
 

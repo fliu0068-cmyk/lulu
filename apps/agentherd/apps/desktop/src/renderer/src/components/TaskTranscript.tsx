@@ -57,8 +57,8 @@ function ToolEntry({ text, status }: { text: string; status?: string }) {
 /** The labelled parts AgentHerd puts in what it sends an agent, and how the app names them. */
 const PROMPT_PARTS: readonly { label: string; name: string; main: boolean }[] = [
   { label: "[Owner's message]", name: "你说的", main: true },
-  { label: "[Message from the Herder, not from the owner]", name: "主管转达", main: true },
-  { label: "[Context added by the Herder, for reference]", name: "主管补充的背景", main: false },
+  { label: "[Message from the Herder, not from the owner]", name: "噜噜转达", main: true },
+  { label: "[Context added by the Herder, for reference]", name: "噜噜补充的背景", main: false },
 ];
 
 interface PromptPart {
@@ -77,7 +77,7 @@ export function promptParts(text: string): PromptPart[] {
     if (known !== undefined || hint) {
       current = known
         ? { name: known.name, main: known.main, text: "" }
-        : { name: "AgentHerd 的说明", main: false, text: line.slice("[AgentHerd] ".length) };
+        : { name: "噜噜的说明", main: false, text: line.slice("[AgentHerd] ".length) };
       parts.push(current);
       continue;
     }

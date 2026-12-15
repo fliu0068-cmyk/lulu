@@ -545,8 +545,8 @@ export function HerderContextWorkspace({
         <Group>
           <EmptyState
             icon={<Layers size={18} />}
-            title="主管还没说过话"
-            text="跟主管说句话，这里会显示它每次请求带了哪些内容、哪些旧对话折成了摘要。"
+            title="噜噜还没说过话"
+            text="跟噜噜说句话，这里会显示它每次请求带了哪些内容、哪些旧对话折成了摘要。"
           />
         </Group>
       </div>

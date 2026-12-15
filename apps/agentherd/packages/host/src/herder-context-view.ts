@@ -1,4 +1,4 @@
-// The 主管 › 上下文 tab, read from herd.db alone (ADR 0095): the next request is rebuilt the way
+// The 噜噜 › 上下文 tab, read from herd.db alone (ADR 0095): the next request is rebuilt the way
 // the Herder builds it, so the tab works while the Herder is off and right after a restart.
 
 import type {
@@ -371,7 +371,7 @@ export function herderMessages(store: Store, from: number, to: number): HerderMe
 
 const ROLE_NAMES: Record<string, string> = {
   user: "进来的",
-  assistant: "主管",
+  assistant: "噜噜",
   toolResult: "工具结果",
 };
 

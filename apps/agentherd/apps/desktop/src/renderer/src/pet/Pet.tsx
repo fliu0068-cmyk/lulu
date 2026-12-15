@@ -1277,7 +1277,7 @@ export function Pet() {
               }}
             />
             <span className="pet-who">
-              <b>{lulu ? "噜噜" : "主管"}</b>
+              <b>噜噜</b>
               <small>
                 <i className={offline ? "pet-online off" : "pet-online"} />
                 {statusOf(!offline, working)}
@@ -1286,8 +1286,8 @@ export function Pet() {
             <button
               type="button"
               className="pet-icon"
-              aria-label="打开 App"
-              title="打开 App"
+              aria-label="打开噜噜"
+              title="打开噜噜"
               onClick={() => bridge.pet?.openApp()}
             >
               ↗

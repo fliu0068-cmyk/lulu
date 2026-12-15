@@ -139,11 +139,11 @@ function LetterReaderModal({
     >
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
         <div className="rounded-xl border border-line bg-inset p-3.5 text-xs">
-          <div className="font-medium text-ink">主管的处理与理由</div>
+          <div className="font-medium text-ink">噜噜的处理与理由</div>
           <p className="mt-1 text-ink-2 leading-relaxed">
             {letter.why !== undefined && letter.why !== ""
               ? letter.why
-              : "这封信刚刚收到，正排队等待主管查看并归类。"}
+              : "这封信刚刚收到，正排队等待噜噜查看并归类。"}
           </p>
         </div>
         {letter.body === "" ? (
@@ -176,7 +176,7 @@ function LetterDetailPane({
       <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-ink-muted">
         <Inbox size={24} strokeWidth={1.5} />
         <p className="font-medium text-ink text-md">选一封信查看详情</p>
-        <p className="text-xs">这里会显示信件完整正文、主管的判断理由和处理时间线。</p>
+        <p className="text-xs">这里会显示信件完整正文、噜噜的判断理由和处理时间线。</p>
       </div>
     );
   }
@@ -191,12 +191,12 @@ function LetterDetailPane({
   const steps: { label: string; time: string; done: boolean }[] = [
     { label: "代码抓到", time: whenText(letter.at), done: true },
     {
-      label: "交给主管",
+      label: "交给噜噜",
       time: letter.sentAt !== undefined ? whenText(letter.sentAt) : "排队中",
       done: letter.sentAt !== undefined,
     },
     {
-      label: "主管归档",
+      label: "噜噜归档",
       time: letter.filedAt !== undefined ? whenText(letter.filedAt) : "待判断",
       done: letter.filedAt !== undefined,
     },
@@ -275,7 +275,7 @@ function LetterDetailPane({
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-medium text-ink text-xs">
               <Sparkles size={13} className="text-accent-text" />
-              主管的处理与理由
+              噜噜的处理与理由
             </span>
             {source !== undefined && (
               <button
@@ -292,7 +292,7 @@ function LetterDetailPane({
               letter.why
             ) : (
               <span className="text-ink-muted">
-                这封信刚刚收到，正排队等待主管下一轮查看并决定怎么处理。
+                这封信刚刚收到，正排队等待噜噜下一轮查看并决定怎么处理。
               </span>
             )}
           </p>
@@ -472,7 +472,7 @@ export function MailboxLetterSplit({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索标题、正文或主管理由…"
+                placeholder="搜索标题、正文或噜噜理由…"
                 className="min-w-0 flex-1 bg-transparent text-ink placeholder:text-ink-dim focus:outline-none"
               />
               {query !== "" && (
@@ -569,7 +569,7 @@ export function MailboxLetterSplit({
                         <div className="mt-1.5 flex items-center gap-1.5">
                           <Badge tone={fate.tone}>{fate.label}</Badge>
                           <span className="min-w-0 flex-1 truncate text-ink-muted text-xs">
-                            {l.why !== undefined && l.why !== "" ? l.why : "等待主管查看并归类"}
+                            {l.why !== undefined && l.why !== "" ? l.why : "等待噜噜查看并归类"}
                           </span>
                         </div>
                         {bodyPreview !== "" && (

@@ -116,7 +116,7 @@ function Progress({ login, vendor }: { login: LoginView; vendor: SubscriptionVie
         <div>
           已登录 {vendor.name}，可以用 {login.models?.length ?? 0} 个模型。
           <div className="text-ink-muted text-sm">
-            在「主管用的模型」或模型分档里选它们就行；任务里的订阅模型由 Pi 来跑。
+            在「噜噜用的模型」或模型分档里选它们就行；任务里的订阅模型由 Pi 来跑。
           </div>
         </div>
       </div>

@@ -262,11 +262,11 @@ export function SourceDialog({
       description={
         editing
           ? over
-            ? "监控目标变了：保存后会重新记一遍现有内容，之后新来的才交给主管"
-            : "改名字、给主管的话或多久看一次，不会重看旧信"
+            ? "监控目标变了：保存后会重新记一遍现有内容，之后新来的才交给噜噜"
+            : "改名字、给噜噜的话或多久看一次，不会重看旧信"
           : timer
-            ? "到点把你写的话交给主管去做"
-            : "代码按时去看，首次只记下已有内容，之后只有新变化才交给主管"
+            ? "到点把你写的话交给噜噜去做"
+            : "代码按时去看，首次只记下已有内容，之后只有新变化才交给噜噜"
       }
       onClose={onClose}
       wide
@@ -536,11 +536,11 @@ export function SourceDialog({
         )}
 
         <Field
-          label={timer ? "到点要主管做什么" : "给主管的话（判断规则）"}
+          label={timer ? "到点要噜噜做什么" : "给噜噜的话（判断规则）"}
           hint={
             timer
-              ? "主管每次都会照这句话去做，每次都会用一次模型"
-              : "你在意这里的什么，主管每封信都会拿这句话来判断"
+              ? "噜噜每次都会照这句话去做，每次都会用一次模型"
+              : "你在意这里的什么，噜噜每封信都会拿这句话来判断"
           }
         >
           <textarea
@@ -627,8 +627,8 @@ export function SourceDialog({
                 <div className="mb-1 font-medium text-success-text">
                   能看到，现在有 {tried.length} 条。
                   {editing && !over
-                    ? "保存不会重看，以后新来的才交给主管："
-                    : "保存以后第一次只记下这些，之后来的才会交给主管："}
+                    ? "保存不会重看，以后新来的才交给噜噜："
+                    : "保存以后第一次只记下这些，之后来的才会交给噜噜："}
                 </div>
                 <ul className="flex flex-col gap-0.5 text-ink-2">
                   {tried.slice(0, 6).map((l) => (

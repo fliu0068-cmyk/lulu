@@ -86,7 +86,7 @@ export function ConnectionTile({
   );
 }
 
-export function copyPromptText(text: string, label = "已复制，可以直接发给主管"): void {
+export function copyPromptText(text: string, label = "已复制，可以直接发给噜噜"): void {
   void navigator.clipboard
     ?.writeText(text)
     .then(() => useApp.getState().toast(label, "info"))

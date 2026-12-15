@@ -59,7 +59,7 @@ function MessageCard({
         ? `${msg.tool ?? "工具"} 返回`
         : msg.role === "user"
           ? "你的话 / 事件"
-          : "主管回复";
+          : "噜噜回复";
 
   return (
     <div
@@ -295,7 +295,7 @@ function FoldInspector({
                 </div>
               )}
               {view.on === false && fold.pending === true && (
-                <div className="text-ink-dim">主管现在没在跑，这一段要等它下一次请求时才折。</div>
+                <div className="text-ink-dim">噜噜现在没在跑，这一段要等它下一次请求时才折。</div>
               )}
             </div>
 
@@ -673,7 +673,7 @@ function RoundInspector({
                 onFullText={() =>
                   onOpenModal({
                     kind: "text",
-                    title: `消息 #${m.seq} · ${m.tool ?? (m.role === "user" ? "你的话" : "主管回复")}`,
+                    title: `消息 #${m.seq} · ${m.tool ?? (m.role === "user" ? "你的话" : "噜噜回复")}`,
                     subtitle: `${clockOf(m.at)} · ≈${formatTokens(m.tokens)} tokens`,
                     target: { kind: "message", seq: m.seq },
                     mono: m.kind === "call" || m.kind === "result",

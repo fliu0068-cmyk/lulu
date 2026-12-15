@@ -263,7 +263,7 @@ function readCcSwitch({ home, known, problem }: ScanContext): FoundDeclared[] {
       if (baseUrl === "" || key === "") continue;
       const kind = first(settings.api, settings.npm, settings.type).toLowerCase();
       if (kind.includes("responses")) {
-        problem(`「${rowName}」只能用 OpenAI Responses 格式，AgentHerd 用不了`);
+        problem(`「${rowName}」只能用 OpenAI Responses 格式，噜噜用不了`);
         continue;
       }
       const models = Array.isArray(settings.models)
@@ -317,7 +317,7 @@ function codexService(
   if (baseUrl === "") return undefined;
   const label = name || p.name || providerId;
   if (p.wire_api !== "chat") {
-    problem(`「${label}」只能用 OpenAI Responses 格式，AgentHerd 用不了`);
+    problem(`「${label}」只能用 OpenAI Responses 格式，噜噜用不了`);
     return undefined;
   }
   return { source, name: label, key, baseUrl, api: "openai-completions", models };
@@ -391,7 +391,7 @@ function piStyle(
     return known.has(id) ? { source, name, key, provider: id, models } : undefined;
   }
   if (api === "openai-responses") {
-    problem(`「${name}」只能用 OpenAI Responses 格式，AgentHerd 用不了`);
+    problem(`「${name}」只能用 OpenAI Responses 格式，噜噜用不了`);
     return undefined;
   }
   if (api !== "openai-completions" && api !== "anthropic-messages") return undefined;

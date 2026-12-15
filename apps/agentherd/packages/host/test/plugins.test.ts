@@ -123,7 +123,7 @@ describe("plugin links (ADR 0094)", () => {
       }),
     ).toEqual({ owner: "x", repo: "y", ref: "main", path: "p/q" });
     expect(entrySource({ name: "c", source: { source: "command", command: "x" } })).toEqual({
-      why: "要用它自己的命令装，AgentHerd 不支持",
+      why: "要用它自己的命令装，噜噜不支持",
     });
     expect(
       entrySource({ name: "d", source: { source: "url", url: "https://gitlab.com/x/y" } }),
@@ -420,7 +420,7 @@ describe("installing a plugin (ADR 0094)", () => {
         name: "xcode",
         title: "xcode",
         description: "Xcode",
-        why: "要用它自己的命令装，AgentHerd 不支持",
+        why: "要用它自己的命令装，噜噜不支持",
         installed: false,
       },
     ]);

@@ -16,6 +16,7 @@ import type {
 import { HOST_METHODS } from "@agentherd/host/api";
 import { connectHost, type HostClient, socketPath } from "@agentherd/host/server";
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
+import APP_ICON from "../../../../../../desktop/renderer/lulu.png?asset";
 import type { Notice, NoticeTab } from "../shared/pet-notify.ts";
 import { ApproveKey, type PetArm, shortcutLabel } from "../shared/pet-shortcuts.ts";
 import { isTheme, type Theme, themeFrom, themeText } from "../shared/theme.ts";
@@ -43,10 +44,6 @@ app.setAboutPanelOptions({
   applicationName: "噜噜",
   copyright: "Based on AgentHerd · © 2026 zszz3",
 });
-
-const APP_ICON = join(import.meta.dirname, "../../resources/icon.png");
-/** Black on clear, so macOS tints it for a light or dark menu bar (ADR 0079). */
-const MENU_BAR_ICON = join(import.meta.dirname, "../../resources/trayTemplate.png");
 
 const sock = socketPath(home);
 
@@ -178,7 +175,7 @@ ipcMain.handle("host:call", async (_event, method: HostMethod, params: unknown[]
   if (!HOST_METHODS.includes(method)) throw new Error(`unknown method "${String(method)}"`);
   // The renderer may call before the host is up; give it a moment instead of failing.
   for (let i = 0; i < 50 && client === undefined; i++) await new Promise((r) => setTimeout(r, 200));
-  if (client === undefined) throw new Error("AgentHerd 服务未连接");
+  if (client === undefined) throw new Error("噜噜服务未连接");
   const fn = client.host[method] as (...args: unknown[]) => Promise<unknown>;
   return fn(...(Array.isArray(params) ? params : []));
 });
@@ -305,7 +302,7 @@ function onApproveKey(): void {
     const { approval } = press;
     const c = client;
     if (c === undefined) {
-      tellArm({ kind: "failed", message: "AgentHerd 服务未连接" });
+      tellArm({ kind: "failed", message: "噜噜服务未连接" });
       return;
     }
     void c.host
@@ -348,10 +345,9 @@ function createMenuBar(): void {
   ) {
     return;
   }
-  const mac = process.platform === "darwin";
   menuBar = new MenuBar({
-    icon: mac ? MENU_BAR_ICON : APP_ICON,
-    template: mac,
+    icon: APP_ICON,
+    template: false,
     openApp: () => openApp(),
     showPet,
     setPet,
@@ -369,7 +365,7 @@ function createWindow(visible = true): void {
     height: 720,
     minWidth: 860,
     minHeight: 560,
-    title: "噜噜 · AgentHerd",
+    title: "噜噜",
     icon: APP_ICON,
     show: visible,
     // The sidebar is translucent on macOS; the renderer keeps the page card opaque.
@@ -458,7 +454,7 @@ async function captureAndQuit(prefix: string): Promise<void> {
 app.whenReady().then(() => {
   if (!primary) return;
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
-  // In development the bundle is node_modules' Electron.app; show the AgentHerd icon anyway.
+  // In development the bundle is node_modules' Electron.app; show the Lulu icon anyway.
   app.dock?.setIcon(APP_ICON);
   nativeTheme.themeSource = savedTheme();
   pet = new PetWindow({

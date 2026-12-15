@@ -99,7 +99,7 @@ function ConnectDialog({ danjuan, onClose }: { danjuan: DanjuanView; onClose: ()
       >
         <div className="flex flex-col gap-4">
           <p className="text-ink-2 text-md leading-6">
-            AgentHerd 会打开一个本机独立浏览器窗口访问雪球基金网页版（danjuanfunds.com）。
+            噜噜会打开一个本机独立浏览器窗口访问雪球基金网页版（danjuanfunds.com）。
             账号登录态仅保存在你自己的电脑本地目录中；Agent
             只会调用只读接口查看你的基金持仓、累计收益与净值历史，绝不触碰申购、赎回或转账操作。
             注意这通过浏览器会话实现，不属于雪球官方 OpenAPI。

@@ -30,6 +30,7 @@ async function run() {
   await wait("Lulu image", () =>
     js("Array.from(document.querySelectorAll('.lulu-motion img')).some(i=>i.naturalWidth>0)"),
   );
+  assert.equal(await js("document.title"), "噜噜");
   const status = await host("status");
   assert.equal(status.home, AGENTHERD_HOME);
   assert.equal(status.channel.local, true);
@@ -43,6 +44,7 @@ async function run() {
   assert.equal(await js("!!document.querySelector('.pet-bubble')"), false);
   await toggle();
   await wait("chat open", () => js("!!document.querySelector('.pet-input:not(:disabled)')"));
+  assert.equal(await js("document.querySelector('.pet-who b').textContent"), "噜噜");
   const type = (text) =>
     js(
       `(()=>{const n=document.querySelector('.pet-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(n,${JSON.stringify(text)});n.dispatchEvent(new Event('input',{bubbles:true}));})()`,
@@ -52,7 +54,7 @@ async function run() {
     await wait("send enabled", () => js("!!document.querySelector('.pet-send:not(:disabled)')"));
     await js("document.querySelector('.pet-send').click()");
   };
-  const greeting = "你好，只回复四个字「准备好了」。";
+  const greeting = "你叫什么名字？请只用中文回答你的名字。";
   if (LULU_ROUND === "0") {
     await host("updateSettings", { pet: { suggest: false } });
     await host("createDoc", "", "联调记录");
@@ -64,11 +66,25 @@ async function run() {
         return (
           p.last &&
           p.last.kind !== "owner" &&
-          (!AGENTHERD_HOST_ENTRY || p.last.text.includes("准备好了"))
+          (!AGENTHERD_HOST_ENTRY ||
+            (p.last.text.includes("噜噜") && !/agent\s*herd/i.test(p.last.text)))
         );
       },
       45000,
     );
+    assert.equal(await js("/agent\\s*herd/i.test(document.body.innerText)"), false);
+    if (AGENTHERD_HOST_ENTRY) {
+      await wait("visible self-introduction", () =>
+        js("document.querySelector('.pet-chat-list')?.innerText.includes('噜噜')"),
+      );
+      if (process.env.LULU_CHAT_CAPTURE) {
+        await sleep(400);
+        fs.writeFileSync(
+          process.env.LULU_CHAT_CAPTURE,
+          (await win.webContents.capturePage()).toPNG(),
+        );
+      }
+    }
     console.log("Message round trip passed");
     if (AGENTHERD_HOST_ENTRY) await deny(host, js, send, type);
   } else {
@@ -85,7 +101,7 @@ async function run() {
         assert.equal(LULU_ROUND, "1");
         assert.equal(pending.length, 1);
         assert.notEqual(pending[0].target, prior);
-        assert.match(pending[0].title, /重启前.*任务[\s\S]*要接着做吗/);
+        assert.match(pending[0].title, /^噜噜重启前.*任务[\s\S]*要接着做吗/);
         assert.deepEqual(
           pending[0].options.map((o) => o.action),
           ["0", "1", "2"],

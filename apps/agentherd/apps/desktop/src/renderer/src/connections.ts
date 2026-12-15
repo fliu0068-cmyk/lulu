@@ -159,7 +159,7 @@ export const NOTION_ABILITIES: CapabilitySpec = {
 
 export const WESTOCK_ABILITIES: CapabilitySpec = {
   reads: [
-    "查 A股 / 港股 / 美股 / ETF / 大盘实时行情（主管秒回）",
+    "查 A股 / 港股 / 美股 / ETF / 大盘实时行情（噜噜秒回）",
     "查 K 线、技术指标、筹码、财报、资金与研报（安装 westock CLI）",
   ],
   writes: [],
@@ -575,7 +575,7 @@ export function buildMyConnections(snap: ConnectionsSnapshot): MyConnectionsResu
           : "purple",
       badgeText: badge.label,
       badgeTone: badge.tone,
-      extraBadge: { text: p.herder ? "插件 · 主管可用" : "插件", tone: "purple" },
+      extraBadge: { text: p.herder ? "插件 · 噜噜可用" : "插件", tone: "purple" },
       subtitle: pluginLine(p) || p.description || "已安装插件",
       attention: needsAttention,
       quickAction: "toggle-plugin",

@@ -55,7 +55,7 @@ describe("the 信箱 page (ADR 0099)", () => {
     expect(everyText(1440)).toBe("每天");
     const now = new Date(codex.lastRunAt ?? "");
     expect(sourceLine(codex, now)).toMatch(
-      /^每 10 分钟 · 上次 今天 \d\d:\d\d · 来了 4 封 · 主管加的$/,
+      /^每 10 分钟 · 上次 今天 \d\d:\d\d · 来了 4 封 · 噜噜加的$/,
     );
     expect(sourceLine({ ...prices, lastRunAt: undefined }, now)).toBe("每 2 小时 · 还没来过信");
   });
@@ -65,7 +65,7 @@ describe("the 信箱 page (ADR 0099)", () => {
     expect(fates).toEqual([
       "告诉你了",
       "告诉你了",
-      "等主管看",
+      "等噜噜看",
       "留到汇总",
       "告诉你了",
       "留到汇总",
@@ -79,7 +79,7 @@ describe("the 信箱 page (ADR 0099)", () => {
     expect(filterLetters(view.letters, "waiting").map((l) => l.id)).toEqual([9]);
     const sent = view.letters[2];
     if (sent === undefined) throw new Error("no letter");
-    expect(fateOf({ ...sent, sentAt: "2026-11-22T00:00:00Z" }).label).toBe("主管在看");
+    expect(fateOf({ ...sent, sentAt: "2026-11-22T00:00:00Z" }).label).toBe("噜噜在看");
   });
 
   it("tells the owner what is missing before a source can be added", () => {
@@ -97,7 +97,7 @@ describe("the 信箱 page (ADR 0099)", () => {
     expect(draftProblem({ kind: "timer", name: "x" }, view)).toBe("选好什么时候");
     expect(
       draftProblem({ kind: "timer", name: "x", when: { kind: "daily", at: "09:00" } }, view),
-    ).toBe("写下到点要主管做什么");
+    ).toBe("写下到点要噜噜做什么");
     expect(draftProblem({ kind: "work", name: "x", what: [] }, view)).toMatch(/派给你的 issue/);
     expect(draftProblem({ kind: "mail", name: "x" }, view)).toMatch(/Gmail 的搜索条件/);
     expect(draftProblem({ kind: "social", name: "x" }, view)).toBe("选一个平台");
@@ -135,7 +135,7 @@ describe("the 信箱 page (ADR 0099)", () => {
       "Gmail 搜「from:li@uni.edu」",
     );
     expect(sourceLine(timer, new Date(timer.lastRunAt ?? ""))).toMatch(
-      /^下次：\d+月\d+日 \d\d:\d\d · 上次 今天 \d\d:\d\d · 主管加的$/,
+      /^下次：\d+月\d+日 \d\d:\d\d · 上次 今天 \d\d:\d\d · 噜噜加的$/,
     );
     expect(sourceLine({ ...timer, paused: true, nextAt: undefined })).toMatch(/^已暂停/);
     expect(actText(work)).toBe("每封都问你");

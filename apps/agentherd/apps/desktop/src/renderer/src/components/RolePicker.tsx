@@ -170,7 +170,7 @@ export function RoleRow({
           <>
             <RoleSelect
               modelRole={modelRole}
-              label={modelRole === "herder" ? "主管的模型" : "Pi 的模型"}
+              label={modelRole === "herder" ? "噜噜的模型" : "Pi 的模型"}
               className="w-72 max-w-[42vw]"
               onChosen={(next) => {
                 setResult(null);
@@ -209,8 +209,8 @@ export function RolePicker() {
             <Bot size={15} strokeWidth={1.75} />
           </IconTile>
         }
-        title="主管用的模型"
-        description="在飞书里跟你说话、开任务；用快一点、便宜一点的就够"
+        title="噜噜用的模型"
+        description="负责和你对话、分派任务，建议选择响应快的模型"
       />
       {count === 0 && (
         <div className="bg-warning-soft/40 px-4 py-2.5 text-sm text-warning-text">

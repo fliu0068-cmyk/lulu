@@ -799,7 +799,7 @@ export function DocArticle({
             <div className={`ah-doc-problems${problemsOpen ? " open" : ""}`}>
               <button type="button" onClick={() => setProblemsOpen(!problemsOpen)}>
                 <TriangleAlert size={13} />
-                这篇有 {doc.problems.length} 处没写好，可以让主管叫写它的任务改
+                这篇有 {doc.problems.length} 处没写好，可以让噜噜叫写它的任务改
                 <ChevronRight size={13} className="ah-doc-problems-caret" />
               </button>
               {problemsOpen && (

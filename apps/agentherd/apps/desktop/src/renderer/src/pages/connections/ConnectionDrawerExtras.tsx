@@ -162,7 +162,7 @@ export function WestockDrawer({ onClose }: { onClose: () => void }) {
                 className="selectable truncate font-mono text-[11px] text-ink-muted"
                 title={westock.path}
               >
-                {westock.managed ? "AgentHerd 托管" : "系统 PATH"} · {westock.path}
+                {westock.managed ? "噜噜托管" : "系统 PATH"} · {westock.path}
               </div>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -790,13 +790,13 @@ export function PluginDrawer({
 
           <div className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface p-4">
             <div className="min-w-0">
-              <div className="font-medium text-ink text-sm">主管也能用</div>
+              <div className="font-medium text-ink text-sm">噜噜也能用</div>
               <div className="mt-0.5 text-ink-muted text-xs leading-relaxed">
-                开启后，主管回答问题时也可使用它的只读工具和技能；默认关闭，仅任务里的 Agent 可用。
+                开启后，噜噜回答问题时也可使用它的只读工具和技能；默认关闭，仅任务里的 Agent 可用。
               </div>
             </div>
             <Switch
-              label="主管也能用"
+              label="噜噜也能用"
               checked={plugin.herder}
               disabled={busy || !plugin.enabled}
               onChange={(herder) => void patch({ herder })}

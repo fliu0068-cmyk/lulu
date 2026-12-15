@@ -744,7 +744,7 @@ export class Herder implements HerderPort {
       .filter((id) => !filed.has(id));
     if (rest.length === 0) return;
     try {
-      this.host.fileLetters(rest.map((id) => ({ id, fate: "noted", why: "主管没有分拣" })));
+      this.host.fileLetters(rest.map((id) => ({ id, fate: "noted", why: "噜噜没有分拣" })));
     } catch (error) {
       this.host.audit("mailbox.file.error", { message: (error as Error).message });
     }

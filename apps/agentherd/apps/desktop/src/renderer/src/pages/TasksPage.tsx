@@ -197,7 +197,7 @@ export function TasksPage() {
           <EmptyState
             icon={<ListTodo size={20} strokeWidth={1.75} />}
             title="还没有任务"
-            text="在飞书或桌宠里跟主管说要做什么，它会替你开任务，进度和对话会实时显示在这里。"
+            text="在飞书或桌宠里跟噜噜说要做什么，它会替你开任务，进度和对话会实时显示在这里。"
           />
         </div>
       </div>

@@ -59,7 +59,7 @@ export function MailboxSourceBanner({
                   {act}
                 </Badge>
               )}
-              {source.by === "herder" && <Badge>主管加的</Badge>}
+              {source.by === "herder" && <Badge>噜噜加的</Badge>}
             </div>
             <div className="mt-0.5 truncate text-ink-muted text-xs" title={whatText(source)}>
               {whatText(source)} · {everyText(source.everyMinutes)}
@@ -134,7 +134,7 @@ export function MailboxSourceBanner({
 
       {source.note !== "" && (
         <div className="mt-2.5 rounded-lg border border-line bg-inset px-3 py-2 text-ink text-xs leading-relaxed">
-          <span className="font-medium text-ink-muted">给主管的话：</span>
+          <span className="font-medium text-ink-muted">给噜噜的话：</span>
           <span className={longNote && !expanded ? "line-clamp-2" : "whitespace-pre-wrap"}>
             {source.note}
           </span>
@@ -171,7 +171,7 @@ export function MailboxSourceBanner({
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft px-3 py-2 text-warning-text text-xs">
           <span>
             已试跑 <strong>{source.trials}</strong>{" "}
-            件：目前每件新活都会先发飞书问你。觉得主管判断靠谱，可以放开让它直接开工。
+            件：目前每件新活都会先发飞书问你。觉得噜噜判断靠谱，可以放开让它直接开工。
           </span>
           <Button
             size="sm"

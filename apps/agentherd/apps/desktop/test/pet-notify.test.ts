@@ -135,7 +135,7 @@ describe("what is worth a notification (ADR 0079)", () => {
         },
       ]),
     );
-    expect(ask[0]?.title).toBe("❓ 主管问你");
+    expect(ask[0]?.title).toBe("❓ 噜噜问你");
     // One more approval joins the combined card: told again with the new count.
     const more = watch.next(view([{ ...approval, count: 2 }]));
     expect(more[0]?.title).toBe("⚠️ 等你确认 · 清理旧日志（2 件）");
@@ -146,16 +146,16 @@ describe("what is worth a notification (ADR 0079)", () => {
     watch.next(view());
     const list = watch.next(view([approval], [report("d", "done"), report("e", "stopped")]));
     const one = mergeNotices(list);
-    expect(one).toMatchObject({ title: "AgentHerd · 3 件事，1 件等你", ring: true, tab: "cards" });
+    expect(one).toMatchObject({ title: "噜噜 · 3 件事，1 件等你", ring: true, tab: "cards" });
     expect(one?.body.split("\n")).toHaveLength(3);
     expect(one?.options).toBeUndefined();
     expect(mergeNotices([])).toBeUndefined();
-    expect(mergeNotices(list.slice(1))?.title).toBe("AgentHerd · 2 件事");
+    expect(mergeNotices(list.slice(1))?.title).toBe("噜噜 · 2 件事");
   });
 });
 
 describe("the menu bar (ADR 0079)", () => {
-  it("says how AgentHerd is doing", () => {
+  it("says how 噜噜 is doing", () => {
     const now = at("23:00");
     const pet = {
       on: true,
@@ -174,13 +174,13 @@ describe("the menu bar (ADR 0079)", () => {
     });
     expect(m).toEqual({
       title: "1",
-      tooltip: "AgentHerd · 2 个任务在跑 · 1 件等你处理 · 免打扰时段 22:00-08:00",
+      tooltip: "噜噜 · 2 个任务在跑 · 1 件等你处理 · 免打扰时段 22:00-08:00",
       status: "2 个任务在跑",
       waiting: 1,
       running: 2,
       quiet: "免打扰时段 22:00-08:00",
     });
-    expect(menuBarModel({ connected: false, tasks: [], now }).status).toBe("AgentHerd 服务未连接");
+    expect(menuBarModel({ connected: false, tasks: [], now }).status).toBe("噜噜服务未连接");
     expect(
       menuBarModel({ connected: true, tasks: [], view: { ...view(), connected: false }, now })
         .status,

@@ -200,7 +200,7 @@ export function SettingsPage() {
                 </IconTile>
               }
               title="猜你下一句"
-              description="主管回完话，在输入框里灰着显示你可能想说的下一句，按 Tab 填进去；每次回复多一次很小的模型调用"
+              description="噜噜回完话，在输入框里灰着显示你可能想说的下一句，按 Tab 填进去；每次回复多一次很小的模型调用"
               trailing={
                 <Switch
                   label="猜你下一句"
@@ -252,7 +252,7 @@ export function SettingsPage() {
               </IconTile>
             }
             title="重新运行引导"
-            description="选择消息渠道、添加模型服务、给主管选模型"
+            description="选择消息渠道、添加模型服务、给噜噜选模型"
             trailing={<Button onClick={openFirstRun}>打开引导</Button>}
           />
           <Row
@@ -319,7 +319,7 @@ function PetQuiet({
           </IconTile>
         }
         title="系统通知"
-        description="要你确认的事、主管问你的话和任务结果，桌宠和 App 不在眼前时也弹通知；点通知就打开桌宠"
+        description="要你确认的事、噜噜问你的话和任务结果，桌宠和 App 不在眼前时也弹通知；点通知就打开桌宠"
         trailing={
           <Switch
             label="系统通知"
@@ -336,7 +336,7 @@ function PetQuiet({
           </IconTile>
         }
         title="提示音"
-        description="要你确认、主管提问和没做成的任务会响；做完的任务只弹不响"
+        description="要你确认、噜噜提问和没做成的任务会响；做完的任务只弹不响"
         trailing={
           <Switch
             label="提示音"
@@ -585,7 +585,7 @@ function PetKeys({
     <Group className="mt-3">
       {row(
         "talkKey",
-        "和主管说话",
+        "和噜噜说话",
         "在哪个应用里按都行：打开对话并聚焦输入框，再按一次收起",
         <IconTile>
           <Keyboard size={15} strokeWidth={1.75} />

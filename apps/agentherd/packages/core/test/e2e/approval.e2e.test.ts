@@ -321,7 +321,7 @@ describe("E2E-TASK-PUBLISH (ADR 0111)", () => {
         answer === "allow" || answer === "publish" ? "allow" : "deny",
       );
       if (answer === "publish") {
-        expect((card.view as ItemView).final).toContain("AgentHerd published origin/task (1 file)");
+        expect((card.view as ItemView).final).toContain("Lulu published origin/task (1 file)");
         expect(store.auditRows("publish.pushed")).toHaveLength(1);
         expect(store.task(taskId)?.workspace?.published?.branch).toBe("task");
         return;
@@ -410,7 +410,7 @@ describe("E2E-TASK-PUBLISH (ADR 0111)", () => {
     writeFileSync(join(root, "task.txt"), "task change\n");
     await channel.tap(view.itemId, "allow");
     expect((await turn).stopReason).toBe("end_turn");
-    expect((card.view as ItemView).final).toContain("AgentHerd published origin/task");
+    expect((card.view as ItemView).final).toContain("Lulu published origin/task");
     expect(remoteRefs()).toContain("refs/heads/task");
   });
 

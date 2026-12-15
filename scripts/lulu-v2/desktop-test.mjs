@@ -14,6 +14,8 @@ const temp = mkdtempSync("/tmp/lu-gui-");
 const home = join(temp, "profile");
 const project = join(temp, "addition");
 const env = { HOME: temp, AGENTHERD_HOME: home, NO_PROXY: "localhost,127.0.0.1" };
+// Empty Git options must survive Electron utilityProcess.fork, or git init fails.
+Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "lulu.test", GIT_CONFIG_VALUE_0: "" });
 for (const key of ["USER", "LANG", "PATH", "TMPDIR", "SHELL", "__CF_USER_TEXT_ENCODING"])
   if (process.env[key]) env[key] = process.env[key];
 const git = (...args) => execFileSync("git", args, { cwd: project, env, encoding: "utf8" }).trim();
@@ -25,6 +27,7 @@ try {
   git("-c", "user.name=Lulu", "-c", "user.email=lulu@example.invalid", "commit", "-qm", "fixture");
   if (live) {
     setupModel(home);
+    if (process.env.LULU_CHAT_CAPTURE) env.LULU_CHAT_CAPTURE = process.env.LULU_CHAT_CAPTURE;
     env.AGENTHERD_HOST_ENTRY = join(import.meta.dirname, "desktop-host.mjs");
   }
   let owner;

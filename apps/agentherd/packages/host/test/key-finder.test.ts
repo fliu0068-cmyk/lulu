@@ -121,7 +121,7 @@ describe("finding the model services other apps hold (ADR 0107)", () => {
     expect(scan.problems).toEqual([
       {
         source: "dsh",
-        message: "「只认 Responses」只能用 OpenAI Responses 格式，AgentHerd 用不了",
+        message: "「只认 Responses」只能用 OpenAI Responses 格式，噜噜用不了",
       },
     ]);
   });
@@ -182,7 +182,7 @@ describe("finding the model services other apps hold (ADR 0107)", () => {
       ["znb.example", "https://znb.example", "anthropic-messages", []],
     ]);
     expect(scan.problems.map((p) => p.message)).toEqual([
-      "「Relay」只能用 OpenAI Responses 格式，AgentHerd 用不了",
+      "「Relay」只能用 OpenAI Responses 格式，噜噜用不了",
       "「Gate2」的设置不是有效的 JSON",
     ]);
   });

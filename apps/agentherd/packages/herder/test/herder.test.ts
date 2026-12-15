@@ -1012,7 +1012,7 @@ describe("Herder after a restart (ADR 0062)", () => {
     next.resume(); // once per run
     await next.idle();
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain("before AgentHerd restarted");
+    expect(prompts[0]).toContain("before Lulu restarted");
     expect(prompts[0]).toContain("帮我看看 PR #7 的评论");
     expect(rec.said).toEqual(["看过了，有两条评论要改名字"]);
     expect(rec.state.get(PENDING_STATE_KEY)).toEqual([]);
@@ -1045,7 +1045,7 @@ describe("Herder after a restart (ADR 0062)", () => {
     next.resume();
     await next.idle();
     expect(prompts[0]).toContain("The owner answered your question.");
-    expect(prompts[0]).toContain("before AgentHerd restarted");
+    expect(prompts[0]).toContain("before Lulu restarted");
     expect(rec.said).toEqual([]);
     expect(rec.turns).toEqual([]);
     expect(types(rec)).toContain("herder.pending.quiet");

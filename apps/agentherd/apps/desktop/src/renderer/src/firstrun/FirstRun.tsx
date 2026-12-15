@@ -170,14 +170,14 @@ export function FirstRun() {
     case "welcome":
       break;
     case "name":
-      title = "主管怎么叫你？";
-      hint = "写一个你习惯的称呼，主管偶尔会这么叫你。以后在「记忆」页也能改。";
+      title = "噜噜怎么叫你？";
+      hint = "写一个你习惯的称呼，噜噜偶尔会这么叫你。以后在「记忆」页也能改。";
       body = <NameBody name={name} setName={setName} />;
       onPrimary = () => void saveName();
       break;
     case "figure":
-      title = "选主管形象";
-      hint = "主管会以这个样子待在桌面一角，有事会动、会说话。以后在「设置」里也能换。";
+      title = "选噜噜形象";
+      hint = "噜噜会以这个样子待在桌面一角，有事会动、会说话。以后在「设置」里也能换。";
       body = <FigureBody figure={figure} pick={(f) => void pickFigure(f)} />;
       break;
     case "feishu":
@@ -200,7 +200,7 @@ export function FirstRun() {
         );
       } else if (part === "pick") {
         title = "添加模型服务";
-        hint = "主管要用一个大模型来读懂任务。选择你有 Key 的服务。";
+        hint = "噜噜要用一个大模型来读懂任务。选择你有 Key 的服务。";
         body = (
           <div className={`${WIDE} ${UP_TO} flex flex-col`}>
             <ServiceChooser draft={draft} onPicked={() => goPart("form")} />
@@ -225,8 +225,8 @@ export function FirstRun() {
       }
       break;
     case "herder":
-      title = "给主管选模型";
-      hint = "主管用这个模型和你对话、分派任务并汇报进展。";
+      title = "给噜噜选模型";
+      hint = "噜噜用这个模型和你对话、分派任务并汇报进展。";
       body = <HerderBody herder={herder} />;
       ready = herderRef !== undefined && herder.testing === null;
       reason = herderRef === undefined ? "先选一个模型" : undefined;
@@ -235,7 +235,7 @@ export function FirstRun() {
       title = herderRef ? "准备好了" : "还需选择对话模型";
       hint = herderRef
         ? "从桌宠开始对话。以后也可以到设置里调整。"
-        : "请在「模型」添加服务，再去「主管」选择模型，就能开始对话。";
+        : "请在「模型」添加服务，再去「噜噜」选择模型，就能开始对话。";
       body = <DoneBody />;
       primary = "进入噜噜";
       onPrimary = finish;
