@@ -35,15 +35,20 @@ export function configuredChat(signal) {
 			}),
 			signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
 		});
-		if (!res.ok) throw Error("model unavailable");
+		if (!res.ok) throw new ModelError("HTTP " + res.status);
 		const result = await res.json();
 		const choice = result.choices?.[0];
-		if (choice?.finish_reason !== "stop") throw Error("incomplete");
+		if (choice?.finish_reason !== "stop")
+			throw new ModelError(
+				choice?.finish_reason === "length" ? "达到输出上限" : "生成未完成",
+			);
 		return choice.message?.content;
-	});
+	}, console.log);
 }
 
-export function chat(complete) {
+class ModelError extends Error {}
+
+export function chat(complete, log = () => {}) {
 	const system = {
 		role: "system",
 		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。每次回复最多 400 个汉字。\n${stylePrompt()}`,
@@ -63,12 +68,22 @@ export function chat(complete) {
 		const user = { role: "user", content: text };
 		try {
 			const result = await complete([system, ...turns, user]);
-			if (typeof result !== "string" || !result.trim()) throw Error();
+			if (typeof result !== "string" || !result.trim())
+				throw new ModelError("空回复");
 			const reply = Array.from(result.trim()).slice(0, 800).join("");
 			turns.push(user, { role: "assistant", content: reply });
 			if (turns.length > 12) turns.splice(0, 2);
 			return reply;
-		} catch {
+		} catch (error) {
+			log(
+				"模型请求失败，" +
+					(error instanceof ModelError
+						? error.message
+						: error?.name === "TimeoutError"
+							? "超时"
+							: "请求异常") +
+					"，使用提示语。",
+			);
 			return "这次没能生成完整回复，请稍后再试。";
 		}
 	};

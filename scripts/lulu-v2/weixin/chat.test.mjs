@@ -13,19 +13,24 @@ test("includes only six recent turns and clears on demand", async () => {
 	assert.equal(calls[7][0].role, "system");
 	assert.match(calls[7][0].content, /噜噜/);
 	await ask("/清空");
-	await ask("/帮助");
+	assert.match(await ask("/帮助"), /我是噜噜/);
 	await ask("新话题");
 	assert.equal(calls.length, 9);
 	assert.equal(calls[8].length, 2);
 });
 test("does not retry failures or leak details, and stops at 30 requests", async () => {
+	const logs = [];
 	let n = 0;
-	const ask = chat(async () => {
-		n++;
-		throw Error("hidden");
-	});
+	const ask = chat(
+		async () => {
+			n++;
+			throw Error("hidden");
+		},
+		(line) => logs.push(line),
+	);
 	assert.doesNotMatch(await ask("你好"), /hidden/);
 	assert.equal(n, 1);
+	assert.deepEqual(logs, ["模型请求失败，请求异常，使用提示语。"]);
 	for (let i = 0; i < 29; i++) await ask("再说一次");
 	assert.match(await ask("再来"), /30/);
 	assert.equal(n, 30);
