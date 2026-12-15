@@ -16,6 +16,12 @@ _DAYS = "一二三四五六日"
 
 
 def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS lulu_digest(
+       id INTEGER PRIMARY KEY, spec TEXT NOT NULL,amount INTEGER NOT NULL,
+       failures INTEGER DEFAULT 0, retry REAL DEFAULT 0)""")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS lulu_seen(id INTEGER,repo TEXT,PRIMARY KEY(id,repo))"
+    )
     db.execute("""CREATE TABLE IF NOT EXISTS lulu_reminders(
         id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
         at REAL NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
@@ -136,6 +142,10 @@ def save(
             db.execute("BEGIN IMMEDIATE")
         previous, paused = None, False
         if id is not None:
+            if db.execute("SELECT 1 FROM lulu_digest WHERE id=?", (id,)).fetchone():
+                raise ValueError(
+                    "订阅变更需要重新授权。请先征求用户同意，再取消和重建。"
+                )
             row = db.execute(
                 "SELECT text,at,repeat,paused,clock FROM lulu_reminders WHERE id=? AND delivered=0",
                 (id,),
@@ -237,6 +247,8 @@ def action(db, id, action, now):
             raise ValueError("未找到该待触发提醒。")
         at, repeat, paused, clock = row
         if action == "cancel":
+            db.execute("DELETE FROM lulu_digest WHERE id=?", (id,))
+            db.execute("DELETE FROM lulu_seen WHERE id=?", (id,))
             db.execute("DELETE FROM lulu_reminders WHERE id=?", (id,))
             return "已取消"
         if repeat == "none":
@@ -258,7 +270,7 @@ def due(db, now, *, commit=True):
     with db if commit else nullcontext():
         rows = db.execute(
             """UPDATE lulu_reminders SET delivered=1
-            WHERE delivered=0 AND paused=0 AND at<=? RETURNING id,text,at,repeat,clock""",
+            WHERE delivered=0 AND paused=0 AND at<=? AND id NOT IN (SELECT id FROM lulu_digest) RETURNING id,text,at,repeat,clock""",
             (now,),
         ).fetchall()
         messages = {}

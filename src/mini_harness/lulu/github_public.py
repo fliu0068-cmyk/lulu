@@ -200,11 +200,15 @@ def _results(name, args, response):
 def attach_github(catalog, confirm):
     """Only the approved fields, never messages or credentials, leave the process."""
     denied = False
+    cache = {}
 
     def bind(name):
         def run(args):
             nonlocal denied
             path, params, detail = _prepare(name, args)
+            key = (name, json.dumps(args, sort_keys=True))
+            if key in cache:
+                return cache[key]
             if (
                 denied
                 or not confirm
@@ -219,7 +223,7 @@ def attach_github(catalog, confirm):
                 result = _results(name, args, _request(path, params))
             except (KeyError, IndexError, TypeError, AttributeError) as exc:
                 raise ValueError("GitHub 返回异常，未读取到有效资料。") from exc
-            return json.dumps(
+            cache[key] = json.dumps(
                 {
                     "source": "GitHub REST API",
                     "scope": detail,
@@ -228,6 +232,8 @@ def attach_github(catalog, confirm):
                 },
                 ensure_ascii=False,
             )
+
+            return cache[key]
 
         return run
 

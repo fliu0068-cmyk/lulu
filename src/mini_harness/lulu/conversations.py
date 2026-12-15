@@ -81,7 +81,7 @@ def history(db, limit=100, *, before=None, model=False):
         raise ValueError("invalid cursor")
     rows = db.execute(
         """SELECT rowid,role,content,kind FROM chat
-            WHERE session=? AND rowid<? AND (NOT ? OR kind='message')
+            WHERE session=? AND rowid<? AND (NOT ? OR kind IN ('message','digest'))
             ORDER BY rowid DESC LIMIT ?""",
         (active(db), before or 2**63 - 1, model, limit),
     ).fetchall()
@@ -155,7 +155,7 @@ def search(db, query, *, for_model=False):
         """SELECT c.id,c.title,x.content,x.created,x.role,x.rowid,
                     instr(lower(x.content),lower(?)) AS pos FROM chat x
                     JOIN conversations c ON c.id=x.session
-                    WHERE x.kind='message' AND pos>0 AND (NOT ? OR x.rowid < (
+                    WHERE x.kind IN ('message','digest') AND pos>0 AND (NOT ? OR x.rowid < (
                        SELECT max(rowid) FROM chat WHERE role='user' AND session=?))
                     ORDER BY x.rowid DESC LIMIT 500""",
         (q, for_model, active(db)),

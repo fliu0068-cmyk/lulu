@@ -564,6 +564,12 @@ async function init() {
     fold(false);
     toEnd();
   });
+  api.onDigest?.(text => {
+    message("assistant", text);
+    if (collapsed) document.body.classList.add("unread");
+    else if (shelf.hidden && follow) toEnd();
+    else toast("收到 GitHub 推荐");
+  });
   api.onReminder(text => {
     message("notice", text);
     if (collapsed) document.body.classList.add("unread");

@@ -15,7 +15,7 @@ from .brain import reply, Cancelled
 from . import conversations as chat
 from .conversations import history
 from .catalog import Catalog
-from . import documents
+from . import documents, digest
 from .github_public import attach_github
 
 
@@ -80,6 +80,7 @@ def tools(db, confirm, status=None):
     catalog = Catalog(Path(root) if root else None, db)
     chat.attach_history(catalog, db)
     attach_github(catalog, confirm)
+    digest.attach(catalog, confirm)
     config = os.getenv("LULU_MCP_CONFIG")
     if not config:
         yield catalog
@@ -312,6 +313,11 @@ def serve(db, path):
         return False
 
     threading.Thread(target=read, daemon=True).start()
+    threading.Thread(
+        target=digest.worker,
+        args=(path, stop, lambda text: emit(event="digest", value=text)),
+        daemon=True,
+    ).start()
     threading.Thread(target=alarms, args=(path, stop), daemon=True).start()
     while (msg := requests.get()) is not None:
         try:

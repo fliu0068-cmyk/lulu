@@ -32,5 +32,6 @@ contextBridge.exposeInMainWorld("lulu", {
   dragBy: (dx, dy) => ipc.send("drag", dx, dy),
   quit: () => ipc.send("quit"),
   onStatus: (cb) => listen("status", cb),
+  onDigest: (cb) => listen("digest", cb),
   onReminder: (cb) => listen("reminder", cb),
 });

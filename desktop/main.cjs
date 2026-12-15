@@ -94,11 +94,14 @@ async function incoming(line) {
           value: res.response === 1,
         }) + "\n",
       );
-  } else if (["status", "delta", "reminder"].includes(m.event)) {
+  } else if (["status", "delta", "reminder", "digest"].includes(m.event)) {
     win.webContents.send(m.event, m.value);
-    if (m.event === "reminder" && !smoke) {
+    if (["reminder", "digest"].includes(m.event) && !smoke) {
       if (Notification.isSupported()) {
-        const note = new Notification({ title: "噜噜提醒你", body: m.value });
+        const note = new Notification({
+          title: m.event === "digest" ? "噜噜 · GitHub 新项目" : "噜噜提醒你",
+          body: m.value.split("\n")[0],
+        });
         note.on("click", reveal);
         note.show();
       }

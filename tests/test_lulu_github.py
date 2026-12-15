@@ -172,3 +172,11 @@ def test_errors_never_quote_response_body(github, response, error):
     result = run(catalog, "github_project", repo="psf/requests")
     assert error in result
     assert "secret detail" not in result and "invalid.example" not in result
+
+
+def test_duplicate_in_same_turn_reuses_approval(github):
+    catalog, calls, responses = github
+    responses.append(httpx.Response(200, json=public()))
+    first = run(catalog, "github_project", repo="psf/requests")
+    assert run(catalog, "github_project", repo="psf/requests") == first
+    assert len(calls) == 2
