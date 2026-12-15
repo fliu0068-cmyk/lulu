@@ -1,3 +1,4 @@
+import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { readFileSync, existsSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { stylePrompt } from "../../../apps/agentherd/packages/herder/src/style.ts";
@@ -48,7 +49,7 @@ export function configuredChat(signal) {
 
 class ModelError extends Error {}
 
-export function chat(complete, log = () => {}) {
+export function chat(complete, log = () => {}, shared) {
 	const system = {
 		role: "system",
 		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。每次回复最多 400 个汉字。\n${stylePrompt()}`,
@@ -56,6 +57,14 @@ export function chat(complete, log = () => {}) {
 	const turns = [];
 	let remaining = 30;
 	return async (text) => {
+		if (isSharedCommand(text)) {
+			if (!shared) return "共享笔记尚未启用，这条命令未发送给模型。";
+			try {
+				return (await shared(text)) || "未识别共享命令。";
+			} catch {
+				return "共享笔记操作结果未确认，请先查询。";
+			}
+		}
 		if (text === "/清空") {
 			turns.length = 0;
 			return "已清空本次微信对话上下文。";

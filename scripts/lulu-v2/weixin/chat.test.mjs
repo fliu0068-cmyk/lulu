@@ -91,3 +91,30 @@ test("a restarted listener routes only fresh private text to the chat and sends 
 		db.close();
 	}
 });
+
+test("shared commands stay out of model calls and chat history even on failure", async () => {
+	const calls = [];
+	const complete = async (messages) => {
+		calls.push(messages);
+		return "收到";
+	};
+	const offline = chat(complete);
+	for (const cmd of [
+		"/共享 标签 内容",
+		" ／改共享 标签 内容",
+		"/撤回共享 标签",
+		"/查共享 标签",
+	]) {
+		assert.match(await offline(cmd), /尚未启用/);
+	}
+	const ask = chat(complete, undefined, async (text) => {
+		if (text.startsWith("/查")) return "私有测试结果";
+		throw Error("隐藏错误");
+	});
+	assert.equal(await ask("/查共享 标签"), "私有测试结果");
+	assert.match(await ask("/共享 标签 内容"), /未确认/);
+	await ask("你好");
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].length, 2);
+	assert.equal(calls[0][1].content, "你好");
+});
