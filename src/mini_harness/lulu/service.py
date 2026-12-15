@@ -14,7 +14,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from . import conversations as chat
-from . import digest, documents
+from . import digest, documents, preferences
 from .brain import Cancelled, reply
 from .catalog import Catalog
 from .conversations import history
@@ -153,7 +153,13 @@ def handle(
         return chat.search(db, value)
     if method == "overview":
         catalog = Catalog(None, db)
-        return {"memories": catalog.memories(), "reminders": catalog.reminders()}
+        return {
+            "candidates": preferences.candidates(db),
+            "memories": catalog.memories(),
+            "reminders": catalog.reminders(),
+        }
+    if method == "decidePreference":
+        return preferences.decide(db, value["id"], value["accept"])
     if method == "forget":
         if type(value) is not int:
             raise ValueError("id")
@@ -208,7 +214,7 @@ def handle(
 
                 catalog.add_tool(
                     "codex_delegate",
-                    "用户明确委托 Codex 查看项目、改代码或跑测试时调用。用户会选择项目并确认任务。一次只委派一项，不支持常驻服务。",
+                    "用户明确委托 Codex 查看项目、改代码或跑测试时调用。用户会选择项目并确认任务。后台排队，每次只委派一项，不支持常驻服务。",
                     {
                         "type": "object",
                         "required": ["task"],
@@ -249,6 +255,8 @@ def handle(
         )
         chat.append(db, "assistant", answer)
         seq = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        if sid not in attachments:
+            preferences.observe(db, value.strip(), source_id=question)
     result = {"content": answer}
     if refs:
         doc = attachments[sid]
@@ -356,7 +364,10 @@ def serve(db, path):
                 "INSERT INTO receipts VALUES (?,?,'unknown',?)",
                 (rid, "Codex", chat.active(db)),
             )
-        emit(event="codex", value={"nonce": rid, "task": task})
+        emit(
+            event="codex",
+            value={"nonce": rid, "task": task, "conversation": chat.active(db)},
+        )
         deadline = time.monotonic() + 610
         while not stop.is_set() and not cancel.is_set() and time.monotonic() < deadline:
             try:

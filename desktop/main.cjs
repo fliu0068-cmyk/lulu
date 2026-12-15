@@ -66,8 +66,8 @@ function rpc(method, value) {
     child.stdin.write(JSON.stringify({ id, method, value }) + "\n");
   });
 }
-let delegation;
-async function delegateCodex({ nonce, task }) {
+let delegation, jobs;
+async function delegateCodex({ nonce, task, conversation }) {
   const owner = child;
   const ctrl = new AbortController();
   delegation = ctrl;
@@ -103,21 +103,15 @@ async function delegateCodex({ nonce, task }) {
         cwd +
           "\n\n" +
           task +
-          "\n\nCodex 将读取项目并使用其账户额度，结果会发给 DeepSeek。写入请求另行确认。",
+          "\n\nCodex 将读取项目并使用其账户额度，结果保存在本机「记录 → 任务」。操作授权另行确认。",
       ))
     )
       return;
     state = "unknown";
-    const { runCodex } = await import("./codex.mjs");
-    const status = () => win.webContents.send("status", "Codex 正在处理项目…");
-    status();
-    const answer = await runCodex(cwd, task, {
-      signal: ctrl.signal,
-      status,
-      approve: (detail) => ask("允许 Codex 执行这一步？", cwd + "\n" + detail),
-    });
+    if (ctrl.signal.aborted) return;
+    jobs.start({ cwd, task, conversation });
     state = "done";
-    value = "Codex 报告（仅作参考）：" + answer;
+    value = "已加入后台队列，尚未完成。在「记录 → 任务」查看进度和结果。";
   } catch {
     value = "Codex 未返回完整结果。请核实项目状态、登录及模型配置，不要重试。";
   } finally {
@@ -299,6 +293,46 @@ async function start() {
     );
     app.on("activate", reveal);
   }
+  const { createJobs } = await import("./jobs.mjs");
+  async function confirmTask(message, detail, signal) {
+    if (signal?.aborted || quitting) return false;
+    const answer = await waitingForUser.whileWaiting(() =>
+      dialog.showMessageBox(win, {
+        message, detail, signal, buttons: ["取消", "允许这一次"],
+        defaultId: 0, cancelId: 0,
+      }),
+    );
+    return answer.response === 1 && !signal?.aborted;
+  }
+  jobs = createJobs({
+    home,
+    approve: (job, detail, signal) =>
+      confirmTask("允许 Codex 执行这一步？", [job.cwd, job.prompt, detail].join("\n\n"), signal),
+    onChange(job) {
+      if (quitting || win.isDestroyed()) return;
+      win.webContents.send("task", job);
+      if (!smoke && ["done", "failed"].includes(job.state) && Notification.isSupported()) {
+        const note = new Notification({title: "Codex · " + job.status, body: "打开噜噜，在记录中查看任务"});
+        note.on("click", () => {
+          reveal();
+          win.webContents.send("showTasks", job.id);
+        });
+        note.show();
+      }
+    },
+  });
+  ipcMain.handle("tasks", () => jobs.list());
+  ipcMain.handle("cancelTask", (_, id) => jobs.cancel(id));
+  ipcMain.handle("resumeTask", async (_, id, text) => {
+    const job = jobs.get(id);
+    if (!job) throw Error("任务不存在");
+    const detail = [job.cwd, job.task, text || "先核实执行结果，再继续未完成的部分。"].join("\n\n");
+    if (!await confirmTask(job.sessionId ? "继续这个 Codex 会话？" : "新建 Codex 会话？", detail))
+      return null;
+    if (job.updatedAt !== jobs.get(id)?.updatedAt) throw Error("任务已更新，请重新确认");
+    return jobs.resume(id, text);
+  });
+  ipcMain.handle("decidePreference", (_, id, accept) => rpc("decidePreference", { id, accept }));
   boot();
   for (const method of [
     "history",
@@ -501,6 +535,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", reveal);
   app.on("before-quit", () => {
+    jobs?.close();
     quitting = true;
     globalShortcut.unregisterAll();
     approval?.abort();

@@ -51,6 +51,8 @@ const handlers = {
   },
   removeDocument() { attachments.delete(active); return null; },
   openGitHub(url) { linked = url; return true; },
+  tasks: () => [{id:"a", cwd:"/tmp/project", task:"检查加法", state:"running", updatedAt:1}],
+  decidePreference: () => { data.candidates = []; },
   overview: () => data,
   switchSession(id) {
     if (id == null) {
@@ -134,7 +136,17 @@ async function check() {
   await click(".danger.confirm");
   await wait("document.querySelectorAll('.record').length===1");
   assert.equal(data.reminders[0].id,13);
+  await click("[data-tab=tasks]");
+  await wait("items.textContent.includes('检查加法')");
+  wc.send("task", {id:"a", task:"检查加法", state:"done", result:"运行成功", updatedAt:2});
+  await wait("items.textContent.includes('运行成功')");
+  await click(".job .toggle");
+  await wait("document.activeElement.tagName==='TEXTAREA'");
+  data.candidates = [{id:1, text:"优先举例", count:2}];
   await click("[data-tab=memories]");
+  await wait("items.textContent.includes('优先举例')");
+  await click(".preference .toggle");
+  await wait("!items.textContent.includes('优先举例')");
   await wait("items.textContent.includes('喜欢简短')");
   await click(".danger");
   await click(".danger.confirm");

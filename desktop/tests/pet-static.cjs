@@ -12,6 +12,7 @@ const handlers = {
   folder: () => null,
   sessions: () => [],
   documentInfo: () => null,
+  tasks: () => [],
   overview: () => ({ memories: [], reminders: [] }),
   switchSession: () => [],
   deleteSession: () => [],

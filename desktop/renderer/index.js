@@ -386,7 +386,7 @@ function openShelf(section = "sessions") {
   }
   search.hidden = tab !== "sessions";
   if (!search.hidden) search.focus();
-  refreshShelf();
+  return refreshShelf();
 }
 
 function summary(title, sub) {
@@ -450,10 +450,16 @@ function managementRow(item, memories) {
   return row;
 }
 
+const library = bindLibrary({api, items, toast, refresh: refreshShelf});
 async function refreshShelf() {
   const version = ++shelfVersion;
   const query = search.value.trim();
   try {
+    if (tab === "tasks" || tab === "memories") {
+      const data = tab === "tasks" ? await api.tasks() : await api.overview();
+      if (version === shelfVersion) library.render(tab, data);
+      return;
+    }
     const rows = tab === "sessions"
       ? await (query ? api.search(query) : api.sessions())
       : (await api.overview())[tab];
@@ -586,6 +592,15 @@ async function init() {
     closeShelf();
     fold(false);
     toEnd();
+  });
+  api.onShowTasks?.(async id => {
+    if (busy || loading) return toast("任务有新进展，稍后在记录中查看");
+    await openShelf("tasks");
+    const row = [...items.querySelectorAll(".job")].find(el => el.dataset.id === id);
+    if (!row) return;
+    const result = row.querySelector("details:last-of-type");
+    if (result) result.open = true;
+    row.scrollIntoView({block: "start"});
   });
   api.onDigest?.(text => {
     message("assistant", text);

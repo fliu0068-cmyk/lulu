@@ -99,3 +99,26 @@ def test_codex_delegation_only_when_connected(tmp_path, monkeypatch):
     )
     assert result["content"] == "done" and tasks == ["run tests"]
     db.close()
+
+
+def test_feedback_suggestion_requires_confirmation_in_desktop_rpc(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("LULU_MCP_CONFIG", raising=False)
+    monkeypatch.setattr(service, "reply", lambda *a, **kw: "好")
+    db = service.database(tmp_path / "chat.db")
+
+    def rpc(method, value=None):
+        return service.handle(db, {"method": method, "value": value}, None, None)
+
+    rpc("send", "简短一点")
+    assert not rpc("overview")["candidates"]
+    rpc("send", "请简短点")
+    overview = rpc("overview")
+    assert not overview["memories"]
+    (candidate,) = overview["candidates"]
+    assert candidate["count"] == 2
+    rpc("decidePreference", {"id": candidate["id"], "accept": True})
+    assert rpc("overview")["memories"][0]["text"] == candidate["text"]
+    assert not rpc("overview")["candidates"]
+    db.close()
