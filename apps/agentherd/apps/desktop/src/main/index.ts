@@ -475,6 +475,16 @@ app.whenReady().then(() => {
   }
   createMenuBar();
   void connect();
+  setInterval(async () => {
+    const current = client;
+    if (quitting || !connected || !current || !notifier.canRemind()) return;
+    try {
+      const body = await current.host.goalReminder();
+      if (body && current === client && !quitting) notifier.goal(body);
+    } catch {
+      /* A disconnected host can be checked again next minute. */
+    }
+  }, 60000).unref();
   // The pet counts as a window; the dock icon brings back the main one.
   app.on("activate", () => showWindow());
 });

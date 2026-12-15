@@ -47,6 +47,7 @@ import {
   dreamModels,
   fallbackOrder,
   goalDialog,
+  goalReminder,
   herderFromSettings,
   LOGIN_FIELD,
   loginsFor,
@@ -1576,6 +1577,11 @@ export class Host implements HostApi {
       (id) => store.task(id)?.task.title,
       (ref) => this.petFeed.isOpen(ref),
     );
+  }
+
+  async goalReminder(): Promise<string | undefined> {
+    if (!this.petFeed.connected || this.petFeed.pending().length) return;
+    return goalReminder(this.opts.home);
   }
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {

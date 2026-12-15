@@ -66,6 +66,8 @@ async function run() {
     );
   };
   if (LULU_ROUND === "0") {
+    await goalCheck("以后叫我小林", "称呼 · 小林", true);
+    await goalCheck("用鼓励的语气提醒我", "语气 · 鼓励", true);
     await goalCheck("新增目标 面试模拟，2099-01-01，共六份，每份二十分钟", "目标草稿", true);
     await goalCheck("确认目标", "0/6", true);
     await goalCheck("面试模拟今天完成了两份", "记录「面试模拟」", true);
@@ -73,6 +75,7 @@ async function run() {
     assert.ok(!(await host("pet")).history.some((h) => h.text.includes("面试模拟")));
   } else {
     await goalCheck("查看我的目标", "2/6", true);
+    await goalCheck("给我打打气", "已经有进展了", true);
   }
   if (process.env.LULU_GOAL_LIVE) {
     if (LULU_ROUND === "0") {

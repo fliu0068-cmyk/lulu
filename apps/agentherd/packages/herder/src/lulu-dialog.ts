@@ -1,6 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { preference } from "./lulu-companion.ts";
 import { goalHelp, openGoals } from "./lulu-goals.ts";
 import { natural } from "./lulu-natural.ts";
 
@@ -17,14 +18,13 @@ export async function goalDialog(
   let input = match?.[1].trim();
   if (match && (!input || input === "帮助"))
     return (
+      "可以说「我下个月要面试，帮我安排一下」。也可以用 /目标 提醒 19:30、称呼 小林、语气 温柔、陪伴、提醒 关闭。\n" +
       "每行单独发送，开头加 /目标。示例：/目标 列表\n" +
       goalHelp +
       "\n拆解 编号 ｜ 阶段 编号 ｜ 复盘 编号\n拆解和复盘会将该目标及其进度发给配置的模型。"
     );
-  const dir =
-    resolve(home) === join(homedir(), ".lulu-v2")
-      ? join(homedir(), "Library", "Application Support", "MiniHarness-Lulu-Goals")
-      : join(home, "goals");
+  const dir = goalDir(home);
+  input ??= preference(text);
   let db: ReturnType<typeof openGoals> | undefined;
   const database = () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -44,11 +44,15 @@ export async function goalDialog(
       if (!input) return undefined;
     }
     const goals = database();
+    const local = goals.buddy.handle(input, today);
+    if (local !== undefined) return local;
     const request = /^(拆解|阶段|复盘)\s+([1-9]\d{0,14})$/u.exec(input);
     if (request) return await advise(goals, Number(request[2]), request[1], today, complete, dir);
     const reply = goals.run(input, today);
     if (reply === goalHelp || /^(列表|计划)(\s|$)/u.test(input)) return reply;
-    return `${reply}\n${goals.run("计划", today)}`;
+    const progress = /^记录\s+(\d+)/u.exec(input);
+    const answer = progress ? goals.afterProgress(Number(progress[1]), today) : reply;
+    return `${progress ? `${reply}\n${answer}` : reply}\n${goals.run("计划", today)}`;
   } finally {
     db?.close();
   }
@@ -137,4 +141,21 @@ async function advise(
   }
   if (split) return `${summary}\n阶段建议\n${describe(JSON.parse(content), goal.done)}`;
   return `${summary}\n阶段复盘 · ${today}\n${stats}\n${content}`;
+}
+
+function goalDir(home: string) {
+  return resolve(home) === join(homedir(), ".lulu-v2")
+    ? join(homedir(), "Library", "Application Support", "MiniHarness-Lulu-Goals")
+    : join(home, "goals");
+}
+export function goalReminder(home: string, now = new Date()) {
+  const file = join(goalDir(home), "goals.sqlite");
+  if (!existsSync(file)) return;
+  const db = openGoals(file);
+  try {
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString();
+    return db.reminder(local.slice(0, 10), local.slice(11, 16));
+  } finally {
+    db.close();
+  }
 }

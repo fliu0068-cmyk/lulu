@@ -1359,6 +1359,8 @@ export interface HostApi {
    * dropped on the pet (ADR 0082): pictures go in as images, the rest as lines with their paths.
    */
   petSay(text: string, paths?: string[]): Promise<PetView>;
+  /** Claim the local daily goal reminder once, after checking notification settings. */
+  goalReminder(): Promise<string | undefined>;
   /** The owner pressed a button on a card in the pet's bubble. */
   petPress(target: string, action: string): Promise<PetView>;
   /** The owner stopped a task (the pet's task card): its agent stops, the task stays (ADR 0072). */
@@ -1501,6 +1503,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "testDanjuan",
   "logoutDanjuan",
   "pet",
+  "goalReminder",
   "petSay",
   "petPress",
   "stopTask",

@@ -46,6 +46,32 @@ export class Notifier {
     this.show(notice, s.sound && notice.ring);
   }
 
+  canRemind(): boolean {
+    const s = this.settings;
+    return (
+      s?.on === true &&
+      s.notify === true &&
+      !isQuiet(s, new Date()) &&
+      !this.opts.looking() &&
+      Notification.isSupported()
+    );
+  }
+
+  goal(body: string): void {
+    if (this.canRemind())
+      this.show(
+        {
+          key: "daily-goal",
+          kind: "result",
+          title: "噜噜 · 今日计划",
+          body,
+          tab: "chat",
+          ring: false,
+        },
+        false,
+      );
+  }
+
   private show(notice: Notice, ring: boolean): void {
     // Two buttons at most (同意 / 拒绝); macOS shows them only for a signed app.
     const options = (notice.options ?? []).slice(0, 2);

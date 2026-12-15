@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { companion } from "./lulu-companion.ts";
 
 export type Goal = {
   id: number;
@@ -99,6 +100,7 @@ export function openGoals(path: string) {
     db.close();
     throw e;
   }
+  const buddy = companion(db);
   function get(id: number | bigint) {
     return db.prepare("SELECT * FROM goals WHERE id=?").get(id) as unknown as Goal;
   }
@@ -168,6 +170,19 @@ export function openGoals(path: string) {
   }
   return {
     close: () => db.close(),
+    buddy,
+    afterProgress: (id: number, today: string) => buddy.feedback(get(id), today),
+    reminder(today: string, time: string) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = buddy.claim(today, time);
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     rows: () => db.prepare("SELECT * FROM goals").all() as unknown as Goal[],
     snapshot(id: number, today: string) {
       const goal = get(id);

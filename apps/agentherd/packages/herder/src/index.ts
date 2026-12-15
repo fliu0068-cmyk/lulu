@@ -194,4 +194,4 @@ export {
   resolveProject,
   type TurnContext,
 } from "./tools.ts";
-export { goalDialog } from "./lulu-dialog.ts";
+export { goalDialog, goalReminder } from "./lulu-dialog.ts";
