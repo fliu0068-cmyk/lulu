@@ -10,8 +10,10 @@ it("shares only explicitly published labels across restarts and both channels", 
   const open = () => Store.open(join(dir, "shared.sqlite"));
   let db = open();
   try {
-    const desktop = (text: string) => sharedNotes(db.memory, "desktop")(text);
-    const phone = (text: string) => sharedNotes(db.memory, "weixin")(text);
+    const desktopSeen = new Map<string, string>();
+    const phoneSeen = new Map<string, string>();
+    const desktop = (text: string) => sharedNotes(db.memory, "desktop", desktopSeen)(text);
+    const phone = (text: string) => sharedNotes(db.memory, "weixin", phoneSeen)(text);
     for (const sourceRef of ["desktop", "weixin"]) {
       db.memory.write([{ op: "add", kind: "note", abstract: "代号：私有内容" }], {
         actor: "owner",
