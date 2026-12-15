@@ -795,7 +795,13 @@ export class MemoryStore {
       ...(opts.kinds === undefined ? {} : { kinds: opts.kinds }),
       limit: limit * 3,
     });
-    if (embedder === undefined || query.trim() === "") return words.slice(0, limit);
+    // A fresh desktop can still be downloading the model. No vectors can match yet.
+    if (
+      embedder === undefined ||
+      query.trim() === "" ||
+      !this.db.prepare("SELECT 1 FROM memory_vectors WHERE model = ? LIMIT 1").get(embedder.model)
+    )
+      return words.slice(0, limit);
     let qv: Float32Array | undefined;
     try {
       qv = (await embedder.embed([query]))?.[0];
@@ -838,6 +844,14 @@ export class MemoryStore {
     opts: { kinds?: readonly MemoryKind[]; limit?: number; minSimilarity: number },
   ): Promise<MemoryHit[]> {
     if (embedder === undefined || query.trim() === "") return [];
+    if (
+      !this.db
+        .prepare(
+          "SELECT 1 FROM memory_vectors WHERE model = ? UNION ALL SELECT 1 FROM memory_example_vectors WHERE model = ? LIMIT 1",
+        )
+        .get(embedder.model, embedder.model)
+    )
+      return [];
     let qv: Float32Array | undefined;
     try {
       qv = (await embedder.embed([query]))?.[0];

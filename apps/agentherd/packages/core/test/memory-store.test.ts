@@ -145,6 +145,27 @@ describe("MemoryStore", () => {
     store.close();
   });
 
+  it("does not wait for an embedding model without indexed vectors", async () => {
+    const store = Store.open(":memory:");
+    try {
+      const m = store.memory;
+      m.write([{ op: "add", kind: "case", abstract: "hello" }], herder);
+      let calls = 0;
+      const embedder = {
+        model: "cold",
+        embed: async () => {
+          calls++;
+          return undefined;
+        },
+      };
+      expect(await m.searchHybrid("hello", embedder)).toHaveLength(1);
+      expect(await m.searchByExamples("hello", embedder, { minSimilarity: 0 })).toEqual([]);
+      expect(calls).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
   it("keeps vectors and finds entries without one", () => {
     const store = Store.open(":memory:");
     const m = store.memory;
