@@ -198,3 +198,7 @@ The listener keeps at most one location question in memory for two minutes. Only
 The optional local preview flag --wait-for-task waits up to five seconds after a successful task start or decision. Subscribe before reading, then verify the bound task and current state before attaching one result or eligible card to the same reply. Never forward event payloads or repeat a mutation on timeout. Command cards retain the original command. Incomplete or visually ambiguous text requires desktop approval. The preview stays in observe mode.
 
 The owner can ask about the previous task or continue a numbered one. Resolve references against the current binding's persisted index. For ambiguous references list up to five recent choices. A selection lasts one message and two minutes and only selects a task. Continuing always requires a separate draft confirmation, with the original owner text and selected task number. Verify membership and task revision again at confirmation. Never fall back to starting another task.
+
+## Lulu preview shared notes (ADR 0119)
+
+The preview pet and bound owner private chat support /共享, /共享列表, /查共享, /改共享 and /撤回共享. Show the source of the latest revision. List labels only. Local storage is plaintext. Withdrawal hides the active entry but retains revisions and prior messages.

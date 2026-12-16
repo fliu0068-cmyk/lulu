@@ -9,3 +9,5 @@ Only public lookup tools run directly. Task start, listing and pending decisions
 2026-12-16 local validation. Desktop task instructions conflicted with phone previews. Keep the resident queue and tools, scope the prompt and task parameters to the channel, and bind a one-turn location clarification in the listener. Only the listener constructs the draft from original owner messages. The serial queue rechecks for work at teardown. Real phone rollout still requires separate acceptance.
 
 2026-12-16 task references. The model may propose continuing but cannot pick an ID or supply prompt text. The binding index and preview ticket remain in the listener. The local host checks the saved task version and workspace, then uses the original-session policy in the task runner. Queued does not imply completion.
+
+2026-12-16 local shared notes. Explicit shared notes bypass the Herder queue and tools. The preview listener holds the binding lock and publishes a local session marker for the matching profile. The Host verifies that marker and the observe channel on each command. A listener restart rotates the session and invalidates previous read versions.

@@ -1232,6 +1232,19 @@ export function Pet() {
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
         />
+        {view.sharedAvailable && !draft && !offline && !drops.length && (
+          <button
+            type="button"
+            className="pet-suggest"
+            title="填入 /共享 查看两端共享记忆的用法，按回车发送"
+            onClick={() => {
+              setDraft("/共享");
+              inputEl.current?.focus();
+            }}
+          >
+            共享记忆
+          </button>
+        )}
         {suggestion !== undefined && (
           <button
             type="button"

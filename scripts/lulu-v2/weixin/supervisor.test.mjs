@@ -16,7 +16,12 @@ import {
 	streamSimple,
 } from "../../../apps/agentherd/packages/herder/node_modules/@earendil-works/pi-ai/dist/compat.js";
 import { supervisor } from "./supervisor.mjs";
-import { controls } from "./controls.mjs";
+import { join } from "node:path";
+import {
+	attachShared,
+	previewName,
+} from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
+import { controls, linkDesktop } from "./controls.mjs";
 import { openState, poll } from "./bridge.mjs";
 
 test("Weixin poll and pet share a live host socket and one Herder without mixing replies", async () => {
@@ -230,4 +235,100 @@ test("a depleted tool round does not present an unverified result or draft", asy
 		reply: "unverified",
 	}));
 	assert.match(await ask("check"), /次数已用完.*没有启动新任务/);
+});
+
+test("explicit notes survive Host restart, reject stale edits and stay out of chat", async () => {
+	const root = mkdtempSync("/tmp/wx-notes-");
+	const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
+	const state = openState(dir);
+	state.bind({ owner: "owner", bot: "bot" }, Date.now());
+	const account = state.get();
+	const home = join(root, previewName(account));
+	writeConfig(home, withLocalBinding({}));
+	assert(linkDesktop(dir, home, account, true));
+	const sharedSession = attachShared(dir, home, account);
+	const start = async () => {
+		const host = new Host({
+			home,
+			userHome: root,
+			env: {},
+			secrets: { get: () => undefined, set() {}, delete() {} },
+			profiles: () => [],
+			createChannel: () => assert.fail(),
+		});
+
+		await host.start();
+		return { host, server: await serveApi(host, socketPath(home)) };
+	};
+	let { host, server } = await start();
+	try {
+		const desktop = async (text, files = []) =>
+			(await host.petSay(text, files)).goalReply;
+		const answer = controls(home, supervisor(home, { sharedSession }), true, {
+			store: state,
+		});
+		const sent = [];
+		let id = 0;
+		const send = async (text, sender = "owner") =>
+			poll(
+				state,
+				{
+					getUpdates: async () => ({
+						msgs: [
+							{
+								message_id: String(++id),
+								message_type: 1,
+								from_user_id: sender,
+								create_time_ms: Date.now(),
+								item_list: [{ type: 1, text_item: { text } }],
+							},
+						],
+					}),
+					sendMessage: async ({ body }) => {
+						sent.push(body.msg.item_list[0].text_item.text);
+						return { ret: 0 };
+					},
+				},
+				answer,
+				() => {},
+			);
+
+		assert.equal(host.pet().sharedAvailable, true);
+		assert.match(await desktop("/共享 代号 青松", ["file"]), /移除附件/);
+		assert.match(await desktop("/共享 代号 青松"), /已共享/);
+		await send("/查共享 代号", "stranger");
+		assert.equal(sent.length, 0);
+		await send("/共享列表");
+		assert.match(sent.at(-1), /代号/);
+		assert.doesNotMatch(sent.at(-1), /青松/);
+		await send("/改共享 代号 白桦");
+		assert.match(sent.at(-1), /核对/);
+		await send("/查共享 代号");
+		assert.match(sent.at(-1), /【桌面】代号：青松/);
+		await send("/改共享 代号 白桦");
+		assert.match(sent.at(-1), /已更新/);
+		assert.match(await desktop("/撤回共享 代号"), /核对/);
+		assert.match(await desktop("/查共享 代号"), /【微信】代号：白桦/);
+		assert.doesNotMatch(JSON.stringify(host.pet()), /青松|白桦/);
+		await server.close();
+		await host.stop();
+		({ host, server } = await start());
+		assert.match(await desktop("/撤回共享 代号"), /核对/);
+		assert.match(await desktop("/查共享 代号"), /白桦/);
+		assert.match(await desktop("/撤回共享 代号"), /已撤回/);
+		await send("/查共享 代号");
+		assert.match(sent.at(-1), /未找到/);
+		assert.match(sent.join(" "), /青松/);
+		assert.match(await desktop("/共享 代号 云杉"), /已共享/);
+		attachShared(dir, home, account);
+		assert.match(await answer("/查共享 代号"), /未连接/);
+		state.bind({ owner: "owner", bot: "other" }, Date.now());
+		assert.match(await desktop("/查共享 代号"), /未连接/);
+		assert.equal(host.tasks().tasks.length, 0);
+	} finally {
+		await server.close();
+		await host.stop();
+		state.close();
+		rmSync(root, { recursive: true, force: true });
+	}
 });

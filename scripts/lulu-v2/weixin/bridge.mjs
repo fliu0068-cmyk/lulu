@@ -1,3 +1,4 @@
+import { detachShared } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -30,12 +31,14 @@ export function openState(dir) {
 				);
 			},
 			bind(auth, since) {
+				detachShared(dir);
 				db.exec("DELETE FROM remote_tasks");
 				db.prepare(
 					"INSERT OR REPLACE INTO binding(id,auth,since) VALUES(1,?,?)",
 				).run(JSON.stringify(auth), since);
 			},
 			clear() {
+				detachShared(dir);
 				db.exec(
 					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM remote_tasks;COMMIT;",
 				);

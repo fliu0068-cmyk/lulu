@@ -8,7 +8,7 @@ import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lul
 // Herder selects tools. No model keys, desktop transcript or fallback model here.
 export function supervisor(
 	home,
-	{ connect = connectHost, signal, timeoutMs = 65000 } = {},
+	{ sharedSession, connect = connectHost, signal, timeoutMs = 65000 } = {},
 ) {
 	const history = [];
 	let budget = 30;
@@ -17,9 +17,11 @@ export function supervisor(
 			history.length = 0;
 			return "已清空本次微信对话上下文。";
 		}
-		if (isSharedCommand(text))
+		const sharing = isSharedCommand(text);
+		if (sharing && !sharedSession)
 			return "共享笔记尚未启用，这条命令未发送给模型。";
-		if (!budget) return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
+		if (!sharing && !budget)
+			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
 		const cancelled = AbortSignal.any([
 			AbortSignal.timeout(timeoutMs),
 			...(signal ? [signal] : []),
@@ -52,6 +54,11 @@ export function supervisor(
 			)
 				throw Error();
 			cancelled.throwIfAborted();
+			if (sharing) {
+				const reply = await wait(client.host.weixinShared(sharedSession, text));
+				if (typeof reply !== "string" || !reply) throw Error();
+				return reply;
+			}
 			const reserved = Math.min(budget, 4);
 			budget -= reserved;
 			const r = await wait(
@@ -93,6 +100,8 @@ export function supervisor(
 			if (history.length > 12) history.splice(0, 2);
 			return r.askLocation ? { askLocation: true, reply: r.reply } : r.reply;
 		} catch {
+			if (sharing)
+				return "共享记忆操作未确认，请先用 /查共享 核对。没有自动重试。";
 			if (cancelled.reason?.name === "TimeoutError")
 				return "等待电脑主管回复超时，没有自动重试。请稍后再试。";
 			return "暂时联系不上电脑主管，请检查预览桌宠是否已更新并启动。没有自动重试。";

@@ -739,6 +739,7 @@ export interface PetPending {
 export interface PetView {
   /** Local response to petSay only, never forwarded to the conversation model. */
   goalReply?: string;
+  sharedAvailable?: boolean;
   /** The chat channel is up, so the owner can talk and press buttons. */
   connected: boolean;
   /** The latest line AgentHerd sent; never the owner's own. */
@@ -1366,6 +1367,7 @@ export interface HostApi {
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
   /** Start a Pi session in the local Weixin workspace and return the task id. */
+  weixinShared(session: string, text: string): string;
   weixinTurn(input: WeixinTurn): Promise<WeixinResult>;
   weixinStart(prompt: string): Promise<string>;
   weixinContinue(
@@ -1516,6 +1518,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "logoutDanjuan",
   "pet",
   "goalReminder",
+  "weixinShared",
   "weixinTurn",
   "weixinStart",
   "weixinContinue",

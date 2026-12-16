@@ -944,6 +944,7 @@ function installFakeBridge(): void {
     weixinTurn: async () => {
       throw new Error("预览模式不支持微信主管");
     },
+    weixinShared: async () => "此预览未连接共享记忆。",
     weixinContinue: async () => "unavailable",
     weixinStart: async () => {
       throw new Error("预览模式不支持微信任务");

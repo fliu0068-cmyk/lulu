@@ -195,3 +195,6 @@ export {
   type TurnContext,
 } from "./tools.ts";
 export { goalDialog, goalReminder } from "./lulu-dialog.ts";
+export { openLuluHost } from "./lulu-host.ts";
+export { readSharedLink } from "./lulu-link.ts";
+export { isSharedCommand } from "./lulu-shared.ts";

@@ -50,6 +50,9 @@ import {
   goalDialog,
   goalReminder,
   herderFromSettings,
+  isSharedCommand,
+  openLuluHost,
+  readSharedLink,
   LOGIN_FIELD,
   loginsFor,
   MemoryModelChain,
@@ -299,6 +302,11 @@ const PI_AUTH_TOKEN_ENV = "AGENTHERD_PI_AUTH_TOKEN";
 
 export class Host implements HostApi {
   private readonly opts: HostOptions;
+  private shared?: {
+    host: ReturnType<typeof openLuluHost>;
+    access: ReturnType<ReturnType<typeof openLuluHost>["bind"]>;
+    session: string;
+  };
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private herd: Herd | undefined;
   private toolCatalog: ToolCatalog | undefined;
@@ -1120,6 +1128,8 @@ export class Host implements HostApi {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.shared?.host.close();
+    delete this.shared;
     this.agentList.stop();
     this.socialList.stop();
     this.westockCli.stop();
@@ -1558,6 +1568,10 @@ export class Host implements HostApi {
         : guess.text;
     return {
       connected: this.petFeed.connected,
+      ...(this.opts.home.includes(".lulu-wx-") &&
+      readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)
+        ? { sharedAvailable: true }
+        : {}),
       ...(last === undefined ? {} : { last }),
       pending: this.petFeed.pending(),
       ...conversation,
@@ -1580,6 +1594,48 @@ export class Host implements HostApi {
     );
   }
 
+  private sharedReply(text: string, session?: string): string {
+    const unavailable = "共享记忆未连接，请检查本人微信绑定和预览桌宠。内容未发送给模型。";
+    if (this.stopped || typeof text !== "string" || !isSharedCommand(text)) return unavailable;
+    const status = this.status();
+    const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
+    if (
+      !link ||
+      status.mode !== "observe" ||
+      !status.channel.local ||
+      !status.channel.bound ||
+      !status.channel.connected ||
+      (session !== undefined && session !== link.session)
+    )
+      return unavailable;
+    try {
+      if (this.shared?.session !== link.session) {
+        this.shared?.host.close();
+        delete this.shared;
+        const host = openLuluHost(join(this.opts.home, "shared-notes"));
+        try {
+          this.shared = { host, access: host.bind(link.owner, link.bot), session: link.session };
+        } catch (error) {
+          host.close();
+          throw error;
+        }
+      }
+      const access = this.shared.access;
+      return (
+        (session === undefined
+          ? access.desktop(text)
+          : access.weixin(link.owner, link.bot, text)) ?? unavailable
+      );
+    } catch {
+      return "共享记忆操作未确认，请先用 /查共享 核对。没有自动重试。";
+    }
+  }
+
+  weixinShared(session: string, text: string): string {
+    if (typeof session !== "string" || !session) return "共享记忆未连接。";
+    return this.sharedReply(text, session);
+  }
+
   async weixinTurn(input: WeixinTurn) {
     const status = this.status();
     const port = this.herd?.herderPort();
@@ -1595,6 +1651,7 @@ export class Host implements HostApi {
       !input ||
       typeof input.text !== "string" ||
       !input.text.trim() ||
+      isSharedCommand(input.text) ||
       input.text.length > 3000 ||
       (input.locationPending !== undefined && typeof input.locationPending !== "boolean") ||
       !Array.isArray(input.history) ||
@@ -1696,6 +1753,10 @@ export class Host implements HostApi {
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    if (isSharedCommand(text)) {
+      const goalReply = paths.length ? "共享记忆仅接收文字，请移除附件。" : this.sharedReply(text);
+      return { ...this.pet(), goalReply };
+    }
     const goalReply = await goalDialog(
       this.opts.home,
       text,

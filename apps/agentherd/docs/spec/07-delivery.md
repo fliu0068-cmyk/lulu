@@ -152,3 +152,7 @@ Test immediate follow-ups without an idle delay. Ask for a folder without a dest
 Exercise the optional immediate reply in remote.test.mjs and desktop-live.mjs under scripts/lulu-v2/weixin. In a disposable desktop, use synthetic delivery receipts to confirm and deny separate writes. Verify the actual files and reject duplicate decisions. Exercise stalled status reads, changed approvals, lost bindings and unrelated events offline. A compound command must keep all steps visible.
 
 For continuation, run node desktop-live.mjs --live --continue from scripts/lulu-v2/weixin in the outer repository. Restart the disposable desktop and listener after one approved synthetic write. Read the same task, confirm a follow-up, reject replay, and verify the ID, task count, report and file. Run node supervisor-live.mjs --live --references for classification only. Both commands use paid model calls. Test ambiguous references, expiry, rebind and unavailable sessions offline.
+
+## Lulu preview shared notes (ADR 0119)
+
+Run node --test supervisor.test.mjs from scripts/lulu-v2/weixin. Add a synthetic fact on the pet, query and edit through owner polling, reject a stale withdrawal, restart the Host and verify the latest source. Withdraw after reading and check absence from lookup, retention in prior replies, rejection of a stale listener session and isolation after rebinding.

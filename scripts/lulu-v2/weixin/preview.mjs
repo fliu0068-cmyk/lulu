@@ -1,6 +1,6 @@
+import { previewName } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 // A standalone development profile. Never switch the old pet's launcher or import its data.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -12,12 +12,7 @@ import {
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { setupModel } from "../model-setup.mjs";
 export function previewHome(account) {
-	if (!account?.owner || !account.bot) throw Error("未绑定");
-	const key = createHash("sha256")
-		.update(JSON.stringify([account.owner, account.bot]))
-		.digest("hex")
-		.slice(0, 24);
-	return join(homedir(), ".lulu-wx-" + key);
+	return join(homedir(), previewName(account));
 }
 export async function desktopReady(home) {
 	let client;

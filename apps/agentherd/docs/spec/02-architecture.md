@@ -187,3 +187,7 @@ Rules:
 - The tray icon shows when keep-awake is on.
 - Every change and restore is logged, and the channel gets a short notice when keep-awake
   stops for battery.
+
+## Lulu preview shared notes (ADR 0119)
+
+The preview Host owns a separate shared MemoryStore under the owner and bot profile. Only the listener accesses the login database. A local marker connects the current listener session to that profile. Rebinding and forgetting remove the marker.

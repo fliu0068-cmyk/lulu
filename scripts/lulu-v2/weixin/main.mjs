@@ -1,3 +1,7 @@
+import {
+	attachShared,
+	detachShared,
+} from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 import { controls, linkDesktop } from "./controls.mjs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +24,7 @@ for (const event of ["SIGINT", "SIGTERM"])
 	});
 async function run() {
 	const state = openState(dir);
+	let sharedSession;
 	try {
 		const saved = state.get();
 		if (command === "status") {
@@ -57,6 +62,8 @@ async function run() {
 				const { previewHome, startPreview } = await import("./preview.mjs");
 				home = previewHome(saved);
 				try {
+					if (!linkDesktop(dir, home, saved, true)) throw Error();
+					sharedSession = attachShared(dir, home, saved);
 					await startPreview(home, stop.signal);
 				} catch {
 					console.error(
@@ -66,7 +73,9 @@ async function run() {
 					return;
 				}
 			}
-			const enabled = command !== "chat" && linkDesktop(dir, home, saved, true);
+			const enabled =
+				!!sharedSession ||
+				(command !== "chat" && linkDesktop(dir, home, saved, true));
 			console.log(
 				enabled
 					? "已连接本机目标库。微信本人可提交 Pi 任务、查询和审批。按 Ctrl+C 停止接收。"
@@ -74,6 +83,7 @@ async function run() {
 			);
 			const chat = enabled
 				? (await import("./supervisor.mjs")).supervisor(home, {
+						sharedSession,
 						signal: stop.signal,
 					})
 				: (await import("./chat.mjs")).configuredChat(stop.signal);
@@ -124,6 +134,7 @@ async function run() {
 			stop.signal,
 		);
 	} finally {
+		if (sharedSession) detachShared(dir);
 		state.close();
 	}
 }

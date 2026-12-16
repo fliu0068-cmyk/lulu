@@ -794,3 +794,7 @@ Run a private text turn on the resident queue with at most six history pairs and
 Use a channel-specific prompt and parameter subset on the same native tools. The private session_start proposal distinguishes file work, a location answer and other work. A file destination must be quoted from the current message. A missing or invented location prompts clarification. A location answer needs a pending question from the listener. A turn reaching the request limit returns no actionable proposal. When the serial drain finishes, recheck the queue for jobs enqueued during promise resolution.
 
 For existing Weixin work the only model action is continue_preview. It takes no arguments. Desktop session_prompt remains unavailable to this private turn. Progress requests use session_list. The task runner acknowledges queueing separately from completion so a pending approval can be answered.
+
+## Lulu preview shared notes (ADR 0119)
+
+Handle explicit shared-note commands locally before model dispatch. Exclude both inputs and results from model history and request budgets. Require the current version known to the writing channel before edits or withdrawal.
