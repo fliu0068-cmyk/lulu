@@ -140,6 +140,36 @@ describe("PetFeed (ADR 0070)", () => {
     });
   });
 
+  it.each(["deny", "allow"])(
+    "delivers only the first concurrent owner decision (%s)",
+    async (first) => {
+      const t = await started();
+      const item: ItemView = {
+        kind: "item",
+        itemId: "shared",
+        title: "创建测试目录",
+        body: "练习资料",
+        risk: "low",
+        options: [
+          { action: "allow", label: "同意" },
+          { action: "deny", label: "拒绝" },
+        ],
+      };
+      const ref = await t.channel.send(item);
+      const other = first === "allow" ? "deny" : "allow";
+      const results = await Promise.allSettled([
+        t.feed.press(item.itemId, first),
+        t.feed.press(item.itemId, other),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+      await t.channel.update(ref, { ...item, options: [], final: first });
+      await expect(t.feed.press(item.itemId, other)).rejects.toThrow("已经处理");
+      expect(t.inbound).toEqual([
+        { kind: "action", target: "shared", action: first, from: "owner" },
+      ]);
+    },
+  );
+
   it("sends a button press and a typed message as the owner", async () => {
     const t = await started((text) => `（在桌宠里说）${text}`);
     await t.channel.send({
