@@ -1,3 +1,4 @@
+import { tools, proposal } from "./dialogue.mjs";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { readFileSync, existsSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -34,12 +35,15 @@ export function configuredChat(signal, linked = false) {
 					messages,
 					max_tokens: 600,
 					stream: false,
+					...(linked ? { tools } : {}),
 				}),
 				signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
 			});
 			if (!res.ok) throw new ModelError("HTTP " + res.status);
 			const result = await res.json();
 			const choice = result.choices?.[0];
+			if (linked && choice?.finish_reason === "tool_calls")
+				return proposal(choice);
 			if (choice?.finish_reason !== "stop")
 				throw new ModelError(
 					choice?.finish_reason === "length" ? "达到输出上限" : "生成未完成",
@@ -57,7 +61,7 @@ class ModelError extends Error {}
 export function chat(complete, log = () => {}, shared, linked = false) {
 	const system = {
 		role: "system",
-		content: `你是噜噜（Lulu），通过个人微信和用户对话。只做文字交流，默认用简体中文。没有设备、文件、联网、审批、发消息或安排任务的能力，不声称做过这些事。上下文只保留本次连接的最近六轮，不能访问桌面聊天和长期记忆。${linked ? "本机另有独立指令入口。用户需要时可介绍 /帮助、/目标 列表、/提醒 19:30（仅电脑通知）、/电脑任务 加内容、/任务、/待审批。仅介绍用法，禁止编造执行结果或确认码。" : ""}每次回复最多 400 个汉字。\n${stylePrompt()}`,
+		content: `你是噜噜（Lulu），通过个人微信和用户对话。默认用简体中文。上下文只保留本次连接的最近六轮，不能访问桌面聊天、屏幕和长期记忆。普通聊天不直接联网搜索。${linked ? "你能帮本人管理目标、设置电脑提醒、查询电脑状态、查看微信任务和待审批事项。用户用自然语言提出完整电脑操作时调用 preview_task 生成草稿，确认后由电脑执行，可能需要审批。任务内容只取用户本条原话，缺信息先追问。只通过工具查询真实状态。不能代替用户确认、编造结果或确认码。" : "当前仅文字聊天，未连接电脑工具。"}每次回复最多 400 个汉字。\n${stylePrompt()}`,
 	};
 	const turns = [];
 	let remaining = 30;
@@ -82,6 +86,7 @@ export function chat(complete, log = () => {}, shared, linked = false) {
 		const user = { role: "user", content: text };
 		try {
 			const result = await complete([system, ...turns, user]);
+			if (linked && result?.intent) return result;
 			if (typeof result !== "string" || !result.trim())
 				throw new ModelError("空回复");
 			const reply = Array.from(result.trim()).slice(0, 800).join("");

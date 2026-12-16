@@ -1,3 +1,4 @@
+import { localCommand, commandFor } from "./dialogue.mjs";
 import { remote, isRemote } from "./remote.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -30,17 +31,22 @@ export function linkDesktop(dir, home, account, enable = false) {
 export function controls(home, chat, enabled, options) {
 	const route = enabled ? remote(home, options) : undefined;
 	return async (text) => {
-		const command = text.replace(/^／/u, "/");
+		const command = localCommand(text) ?? text.replace(/^／/u, "/");
 		if (isRemote(command)) return route ? route(command) : "此绑定未连接电脑。";
 		if (
-			/^(?:\/帮助|你能做什么|你现在能做什么|有什么功能)[？?]?$/u.test(command)
-		)
-			return (
-				"我是噜噜。/清空 清除聊天上下文。" +
-				(enabled
-					? "\n/目标 列表 · /进度 · /目标 计划 · /提醒 19:30 · /提醒 关闭\n也可以说「我下个月要面试，帮我安排一下」。提醒显示在电脑上。\n/电脑任务 加内容 · /任务 · /待审批 · /电脑状态"
-					: "电脑控制未连接。")
-			);
+			/^(?:\/帮助|你是谁[，, ]*能帮我做什么|你能做什么|你现在能做什么|有什么功能)[？?]?$/u.test(
+				command,
+			)
+		) {
+			if (!enabled)
+				return "我是噜噜，目前可以陪你聊天。电脑控制未连接。发 /清空 可以清除聊天上下文。";
+			const intro =
+				"我是噜噜，可以陪你聊、安排目标和设置电脑提醒。直接说「帮我新建一个文件夹，叫面试资料」，我会先给你看电脑任务草稿，确认后交给电脑。问「任务怎么样了」就能查进度。";
+			return command.startsWith("/帮助")
+				? intro +
+						"\n快捷指令：/目标 列表 · /进度 · /提醒 19:30 · /电脑任务 加内容 · /任务 · /待审批 · /电脑状态 · /清空"
+				: intro;
+		}
 		const normalized =
 			command === "/进度" || command === "查看进度" || command === "我的进度"
 				? "/目标 列表"
@@ -93,6 +99,9 @@ export function controls(home, chat, enabled, options) {
 				? msg
 				: "目标操作未确认，请先发 /进度 核对。";
 		}
-		return chat(text);
+		const response = await chat(text);
+		if (typeof response === "string") return response;
+		const request = commandFor(response?.intent, text);
+		return request ? route(request) : "我没弄清楚你的意思，能再具体一点吗？";
 	};
 }

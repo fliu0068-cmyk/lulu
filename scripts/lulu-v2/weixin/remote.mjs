@@ -1,3 +1,4 @@
+import { searchTasks } from "../../../apps/agentherd/packages/herder/src/tools.ts";
 import { randomInt } from "node:crypto";
 import { resolve } from "node:path";
 import {
@@ -14,15 +15,24 @@ const stages = {
 	failed: "失败",
 };
 const help =
-	"发送 /电脑任务 加任务内容，确认后在电脑的 weixin-workspace 中运行 Pi。\n/任务 查结果 · /待审批 查单项授权 · /停止任务 编号";
+	"直接说想让电脑做什么，确认草稿后启动。问「任务怎么样了」查结果，问「待审批」看授权。";
 export const isRemote = (text) =>
-	/^\/(电脑任务|确认执行|任务|待审批|同意|拒绝|停止任务|电脑状态)/u.test(text);
+	/^\/(查找任务|电脑任务|确认执行|任务|待审批|同意|拒绝|停止任务|电脑状态)/u.test(
+		text,
+	);
 function quoted(value) {
 	return String(value ?? "")
 		.replace(/[\u202A-\u202E\u2066-\u2069]/gu, "")
 		.split(/[\r\n]+/u)
 		.map((s) => "｜" + s)
 		.join("\n");
+}
+function report(text, home) {
+	return (text ?? "")
+		.replaceAll(home + "/weixin-workspace/", "")
+		.replaceAll(home, "预览目录")
+		.replace(/^已报告[：:]\s*/u, "")
+		.replace(/ 就在 `预览目录\/[^`]*…$/u, "。");
 }
 function openItems(view, pet, ids) {
 	return view.items.flatMap((item) => {
@@ -60,6 +70,15 @@ export function remote(
 		code: String(randomInt(100000, 1000000)),
 		until: now() + 120000,
 	});
+	function present(current) {
+		const { item, canAllow } = current;
+		approval = { ...ticket(), snapshot: JSON.stringify(current) };
+		const title = quoted(item.title).slice(0, 250);
+		const body =
+			item.title === item.body ? "" : "\n" + quoted(item.body).slice(0, 1050);
+		const level = { low: "低", medium: "中", high: "高" }[item.risk] ?? "未知";
+		return `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${title}${body}\n两分钟内选择一次，斜杠可省略。\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
+	}
 	return async (text) => {
 		if (!isRemote(text)) return;
 		if (signal?.aborted) return "连接已停止。";
@@ -69,9 +88,10 @@ export function remote(
 		const [, op, arg] = match;
 		if (op === "电脑任务") {
 			draft = undefined;
-			if (!arg || arg.length > 800 || arg.startsWith("/")) return help;
+			if (!arg || arg.startsWith("/")) return help;
+			if (arg.length > 800) return "任务超过 800 字，请精简后再发。尚未启动。";
 			draft = { ...ticket(), prompt: arg };
-			return `电脑任务草稿（Pi，可能产生模型费用）\n${quoted(arg)}\n两分钟内发送 /确认执行 ${draft.code}`;
+			return `电脑任务草稿（默认在微信工作目录运行，可能产生模型费用）\n${quoted(arg)}\n两分钟内回复（斜杠可省略）：\n/确认执行 ${draft.code}`;
 		}
 		if (
 			![
@@ -82,6 +102,7 @@ export function remote(
 				"拒绝",
 				"停止任务",
 				"电脑状态",
+				"查找任务",
 			].includes(op)
 		)
 			return help;
@@ -120,17 +141,20 @@ export function remote(
 				if (typeof id !== "string" || !id) throw Error();
 				store?.rememberTask(home, id);
 				ids = [...ids, id];
-				return `已提交电脑任务 #${ids.length}。发送 /任务 查询进度，/待审批 查看授权。`;
+				return `已提交电脑任务 #${ids.length}。问我「任务怎么样了」就能查看进度和待审批操作。`;
 			}
 			const view = await host.tasks();
 			const owned = view.tasks.filter((t) => ids.includes(t.id));
-			if (op === "任务" || op === "停止任务") {
+			if (op === "任务" || op === "停止任务" || op === "查找任务") {
 				const n = Number(arg?.replace(/^#/u, ""));
-				const selected = arg
-					? owned.filter((t) => t.id === ids[n - 1])
-					: owned
-							.sort((a, b) => ids.indexOf(b.id) - ids.indexOf(a.id))
-							.slice(0, 5);
+				const selected =
+					op === "查找任务"
+						? searchTasks(owned, arg ?? "").slice(0, 5)
+						: arg
+							? owned.filter((t) => t.id === ids[n - 1])
+							: owned
+									.sort((a, b) => ids.indexOf(b.id) - ids.indexOf(a.id))
+									.slice(0, 5);
 				if (op === "停止任务") {
 					if (!arg || selected.length !== 1) return "请发 /停止任务 编号。";
 					cancelled.throwIfAborted();
@@ -138,13 +162,24 @@ export function remote(
 					return "已提交停止请求，请用 /任务 查询。";
 				}
 				if (!selected.length) return "没有找到当前微信绑定发起的任务。";
-				return selected
+				const summary = selected
 					.map(
 						(t) =>
-							`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(t.title)}\n${quoted(t.lastReport).slice(0, arg ? 1400 : 200)}`,
+							`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(t.title).slice(0, 130)}\n${quoted(report(t.lastReport, home)).slice(0, arg ? 1400 : 200)}`,
 					)
 					.join("\n")
 					.slice(0, 1800);
+				if (!selected.some((t) => t.stage === "needs-owner")) return summary;
+				const waiting = openItems(
+					view,
+					await host.pet(),
+					selected.map((t) => t.id),
+				);
+				if (waiting.length !== 1)
+					return (
+						summary + "\n可问「待审批」查看单项操作，其他卡片请到电脑查看。"
+					);
+				return summary.slice(0, 370) + "\n\n" + present(waiting[0]);
 			}
 			const items = openItems(view, await host.pet(), ids);
 			if (op === "待审批") {
@@ -152,9 +187,7 @@ export function remote(
 				const current = items[0];
 				if (!current)
 					return "没有可在微信处理的单项审批。其他卡片请到电脑查看。";
-				const { item, canAllow } = current;
-				approval = { ...ticket(), snapshot: JSON.stringify(current) };
-				return `任务 #${ids.indexOf(item.sessionId) + 1} · 风险 ${item.risk}\n${quoted(item.title).slice(0, 250)}\n${quoted(item.body).slice(0, 1050)}\n两分钟内选择一次：\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
+				return present(current);
 			}
 			const current = items.find((x) => JSON.stringify(x) === intent.snapshot);
 			if (!current || intent.until <= now())
@@ -163,7 +196,7 @@ export function remote(
 				return "该操作请在电脑核对后处理。";
 			cancelled.throwIfAborted();
 			await host.petPress(current.item.id, op === "同意" ? "allow" : "deny");
-			return `已提交${op}，请发 /任务 查看后续结果。`;
+			return `已提交${op}，问我「任务怎么样了」查看后续结果。`;
 		} catch {
 			return "电脑未连接或操作结果未确认。请先查看桌宠或发 /任务 核对，不自动重试。";
 		} finally {

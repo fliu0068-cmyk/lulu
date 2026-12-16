@@ -12,7 +12,25 @@
 
 盘点基线为本仓库 `6cc73dc`，含本地扩展，未与远端最新版比较。目标是微信与桌宠共用 AgentHerd 主管，按本人身份和渠道权限提供连续体验。正式入口仍未切换。下文 P0–P6 是原迁移里程碑，新工作按 A–E 排序，发布仍须满足原验收门槛。
 
-**关键差距**：桌面 `petSay` 先处理目标，再将普通对话交给桌宠通道。微信 `controls` 先处理专用指令和目标，余下文字由 `configuredChat` 直接请求模型。微信确认电脑任务后，`weixinStart` 直接调用 `herd.startTask("pi", …)`。因此同一台机器上能执行任务，普通微信对话却无法选择这些工具。单改提示词只能改善介绍。
+**关键差距**：桌面 `petSay` 先处理目标，再将普通对话交给桌宠通道。微信 `controls` 先处理专用指令和目标，余下文字由 `configuredChat` 直接请求模型。微信确认电脑任务后，`weixinStart` 直接调用 `herd.startTask("pi", …)`。因此同一台机器上能执行任务，普通微信对话此前无法选择工具。本轮增加受限的草稿与查询选择，尚未接入完整主管。
+
+#### 2026-12-16 · 桌面和飞书如何共用主管
+
+核查基线 `26eea77`，路径从 `apps/agentherd/packages` 起。当前已开始 B 阶段，A 的写入主流程通过，其他真人测试按用户要求暂缓。先消除对指令的依赖，再验证减少审批的权限条件。
+
+| 环节 | 原生路径 | 微信改造决定 |
+| --- | --- | --- |
+| 装配 | `host/src/host.ts` 用 PetFeed.wrap 包住 LocalChannel 或所选渠道，注入同一 Herd 和绑定。桌宠与飞书可以进入同一实例 | 微信使用本人绑定的独立预览档案。继续限定到当前绑定的任务，不切换正式档案 |
+| 消息 | 桌面 petSay 先走目标处理，再由 `host/src/pet.ts` 的 say 注入 message。飞书 `channel-feishu/src/channel.ts` 和 inbound.ts 解析消息与卡片为 message/action。两者在 PetFeed 包装层汇入同一 sink，桌面注入标 local | 不能把任意微信文字当成本机输入。petSay 返回当前视图，不能保证其中最新一条对应本次请求 |
+| 主管 | `core/src/herd.ts` 转给 owner-commands.ts，校验本人、处理已有交互和命令，普通问题进入 ownerMessage。主管异步工作，回复通过渠道发出 | 下一步为宿主提供带来源、绑定和请求标识的主管入口，按请求返回结果，禁止读取整个桌宠对话作为回复 |
+| 任务 | `herder/src/herder.ts` 注册工具，tools.ts 的 session_start 校验用户原话、项目与执行器等。session_prompt、session_cancel 等处理后续动作 | 本轮直接复用 searchTasks（先按本人任务过滤）、现有 weixinStart → Herd.startTask 及查询。Pi 仍固定，不让模型生成执行参数 |
+| 审批 | 飞书卡片回调和桌面 press 都携带 target/action，经 owner-commands 与 inbox 处理。petPress 会复查卡片。pipeline.ts 在 observe 下规则仅作建议，assist 仍有保护条件 | 继续调用 petPress。保留卡片快照、风险和绑定校验。微信没有直接复用整组审批或“全部同意”，避免跨任务授权 |
+
+**下一项工程验收**。在隔离宿主同时模拟桌面提问、微信提问和一条任务完成事件，要求各端收到对应答复且不泄漏另一端内容。复用原生主管前必须覆盖可启动、续做、转发及授权的工具路径，确保模型不能绕过渠道限制。通过后移除过渡用的微信模型分流。独立测试已授权目录内单个空文件夹的创建，比较原生权限策略，覆盖同名、越界和链接场景。当前不全局开启 assist。
+
+**体验目标**。日常任务不要求记住命令。已授权范围内创建单个空目录目标为一句话；批量改动在展示实际影响后按范围确认；高风险保留人工核对。分别记录输入次数、审批数和手动查询次数。本轮仍需确认启动和操作，尚未达到一句话执行。
+
+复验在 `apps/agentherd` 执行 `node_modules/.bin/vitest run packages/channel-feishu/test/channel.test.ts packages/core/test/{owner-text,pipeline}.test.ts packages/host/test/{pet,weixin-start}.test.ts packages/herder/test/{tools,herder}.test.ts`，270 通过、1 跳过。飞书为本地测试，未连接真实账号。
 
 #### 能力盘点
 
@@ -22,7 +40,7 @@
 | --- | --- | --- |
 | 主管与上下文 · `packages/herder/src/herder.ts` | 主管循环、历史上下文、工具注册 | 微信仅保留进程内最近六轮，无法跟进桌面主管对话 |
 | 检索 · `herder/src/lookup.ts`（位于 packages 下，下同） | web_search 支持网页、GitHub、综合检索，web_read 读公开页面；可关闭 | 本机两项直测成功。未验桌面模型自主选用，微信聊天未注册工具。没有据此推断可查看屏幕或操作浏览器 |
-| 调度 · `herder/src/tools.ts` | 查找项目、启动、续问、取消、结束、检索任务与报告，支持多执行器 | 微信仅 Pi、固定初始目录、观察模式，可查和停，未接自然语言分派、续做和执行器选择。其他执行器未逐个验配 |
+| 调度 · `herder/src/tools.ts` | 查找项目、启动、续问、取消、结束、检索任务与报告，支持多执行器 | 微信仅 Pi、固定初始目录、观察模式，已接自然语言草稿与查询，可用指令停止，尚无续做和执行器选择。其他执行器未逐个验配 |
 | 文件与文档 · `host/src/host.ts`、上游中文 README | 桌宠可接收拖入的文件，任务可生成文档，桌面有版本管理 | 微信只收本人文字。手机写入已验证，拒绝已过合成测试，待手机复验。初始目录不构成系统沙箱 |
 | 授权与跟踪 · `host/src/host.ts`、仓库根 `scripts/lulu-v2/weixin/remote.mjs` | 任务看板、报告、待处理卡片、审批和停止 | 微信按绑定过滤，轮询查询单卡；不可批准的操作转电脑。需验证两端竞争处理只生效一次 |
 | 记忆 · `herder/src/memory.ts`、`memory-jobs.ts` | 主管记忆、检索、维护 | 噜噜共享笔记为隔离原型。微信预览档案独立，正式桌面记忆未共享。先验证授权、纠正、撤回与换绑 |

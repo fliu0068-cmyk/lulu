@@ -150,3 +150,93 @@ test("uncertain results never replay; offline commands never fall through to cha
 	);
 	assert.match(await off("/同意 123456"), /未连接/);
 });
+
+test("plain language to draft, progress with one card, decision and replay", async (t) => {
+	const f = fixture(t);
+	const request = "帮我新建一个文件夹，叫面试资料";
+	const draft = await f.answer(request);
+	assert.ok(draft.includes(request));
+	assert.deepEqual(f.calls, []);
+	const confirm = draft.match(/确认执行 \d{6}/u)[0];
+	await f.answer(confirm);
+	await f.answer(confirm);
+	assert.deepEqual(f.calls, [request]);
+	f.item.body = f.item.title;
+	const progress = await f.answer("任务怎么样了？");
+	assert.equal(progress.split(f.item.title).length, 2);
+	assert.doesNotMatch(progress, /不公开/);
+	const code = progress.match(/同意 \d{6}/u)[0];
+	await f.answer(code);
+	assert.match(await f.answer(code), /无效/);
+	assert.deepEqual(f.calls, [request, ["item", "allow"]]);
+	assert.match(await f.answer("查找任务 测试"), /测试/);
+	assert.doesNotMatch(await f.answer("查找任务 不公开"), /不公开/);
+	assert.match(await f.answer("第1号任务怎么样了"), /等待确认/);
+});
+
+test("model can suggest a preview, never change the prompt or approve", async (t) => {
+	const f = fixture(t);
+	const { chat } = await import("./chat.mjs");
+	const { proposal } = await import("./dialogue.mjs");
+	let name = "preview_task",
+		args = "{}";
+	const ask = chat(
+		async () =>
+			proposal({
+				message: {
+					tool_calls: [
+						{ type: "function", function: { name, arguments: args } },
+					],
+				},
+			}),
+		undefined,
+		undefined,
+		true,
+	);
+	const answer = controls(f.home, ask, true, f.options);
+	const raw = "把面试准备计划整理成 Markdown 保存到电脑";
+	const draft = await answer(raw);
+	assert.ok(draft.includes(raw));
+	assert.deepEqual(f.calls, []);
+	args = '{"prompt":"other"}';
+	assert.match(await answer(raw), /没能生成/);
+	args = "{}";
+	name = "weixinStart";
+	assert.match(await answer("你好"), /没能生成/);
+	name = "allow";
+	assert.match(await answer("可以"), /没能生成/);
+	assert.deepEqual(f.calls, []);
+	await answer(draft.match(/确认执行 \d{6}/u)[0]);
+	assert.deepEqual(f.calls, [raw]);
+	name = "list_tasks";
+	assert.match(await answer("之前那件事办得如何了"), /等待确认/);
+	assert.equal(f.calls.length, 1);
+});
+
+test("no plain language mutation when disconnected, stale or ambiguous", async (t) => {
+	const f = fixture(t);
+	assert.match(
+		await controls(f.home, () => assert.fail(), false)("帮我新建一个文件夹"),
+		/未连接/,
+	);
+	const draft = await f.answer("请在桌面新建一个文件夹，叫资料");
+	f.advance();
+	assert.match(await f.answer(draft.match(/确认执行 \d{6}/u)[0]), /过期/);
+	assert.deepEqual(f.calls, []);
+	const answer = controls(f.home, async () => "聊天", true, f.options);
+	assert.equal(await answer("怎么创建文件夹？"), "聊天");
+	assert.equal(await answer("可以"), "聊天");
+	assert.deepEqual(f.calls, []);
+});
+
+test("shortened desktop paths stay private and malformed codes stay local", async (t) => {
+	const f = fixture(t);
+	await f.answer(await f.start());
+	const { tasks } = await f.host.tasks();
+	tasks[1].lastReport = "已报告：文件建好，test.txt 就在 `" + f.home + "/we…";
+	const result = await f.answer("任务怎么样了");
+	assert.ok(!result.includes(f.home));
+	assert.match(result, /文件建好/);
+	assert.match(await f.answer("同意 12345"), /无效/);
+	assert.deepEqual(f.calls, ["写入 hello"]);
+});
