@@ -8,6 +8,8 @@
 
 ## 功能指南
 
+[成果自检、自动复盘与经验复用](lulu-k-review.md)
+
 [联合分析、任务主动跟进与双端复盘](lulu-j-work.md)
 
 [AH 能力核对与 I 系列执行记录](lulu-i-integration.md)
