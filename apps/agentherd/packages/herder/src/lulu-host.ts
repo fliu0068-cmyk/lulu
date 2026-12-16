@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "@agentherd/core";
 import { sharedNotes } from "./lulu-shared.ts";
+import { topic } from "./lulu-topic.ts";
 
 // The host owns one binding at a time. Identity comes from verified transport metadata,
 // never from command text. Synchronous handlers cannot interleave read/check/write.
@@ -40,6 +41,10 @@ export function openLuluHost(root: string) {
       const desktop = sharedNotes(db.memory, "desktop");
       const phone = sharedNotes(db.memory, "weixin");
       return {
+        topic(text: string, complete: Parameters<typeof topic>[2], valid: () => boolean) {
+          if (active !== db) throw Error("binding changed");
+          return topic(db.memory, text, complete, () => active === db && valid());
+        },
         desktop(text: string) {
           return active === db ? desktop(text) : undefined;
         },

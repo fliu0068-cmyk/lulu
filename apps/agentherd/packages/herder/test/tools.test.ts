@@ -369,6 +369,21 @@ describe("tools", () => {
     expect(rec.started[0]?.model).toBe("relay/gpt-6.1-sol");
     expect(rec.started[0]?.profileId).toBe("codex");
   });
+  it("falls back to a compatible installed runner when no default works", async () => {
+    const { call, rec } = tools(
+      { ownerText: "fix it" },
+      {
+        models: [{ ref: "anthropic/claude-opus-5", agents: ["claude"] }],
+        profiles: [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude Code" },
+        ],
+      },
+    );
+    await call("session_start", { name: "fix", project: tmpdir(), ownerText: "fix it" });
+    expect(rec.started[0]?.model).toBe("anthropic/claude-opus-5");
+    expect(rec.started[0]?.profileId).toBe("claude");
+  });
 
   it("limits omitted-model selection to the named agent's configured models", async () => {
     const { call, rec } = tools(

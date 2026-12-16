@@ -52,6 +52,7 @@ import {
   herderFromSettings,
   isLuluMemoryRequest,
   isSharedCommand,
+  isTopic,
   LOGIN_FIELD,
   loginsFor,
   luluMemory,
@@ -1616,6 +1617,29 @@ export class Host implements HostApi {
     );
   }
 
+  private async topicReply(text: string, session?: string) {
+    const link = () => readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
+    const current = link();
+    if (!current || (session !== undefined && session !== current.session))
+      return "共享记忆未连接。";
+    const check = this.sharedReply("/共享帮助", session);
+    if (
+      !check.startsWith("共享记忆用法") ||
+      !this.shared ||
+      this.shared.session !== current.session
+    )
+      return check;
+    try {
+      return await this.shared.access.topic(
+        text,
+        (system, user, signal) => this.memoryComplete(system, user, signal),
+        () => !this.stopped && link()?.session === current.session,
+      );
+    } catch {
+      return "话题处理未确认，请查看记录后再试。";
+    }
+  }
+
   private sharedReply(text: string, session?: string): string {
     const unavailable = "共享记忆未连接，请检查本人微信绑定和预览桌宠。内容未发送给模型。";
     if (this.stopped || typeof text !== "string" || !isSharedCommand(text)) return unavailable;
@@ -1703,6 +1727,11 @@ export class Host implements HostApi {
     const linked =
       !!session &&
       readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)?.session === session;
+    if (isTopic(input.text))
+      return {
+        requests: 1,
+        reply: linked ? await this.topicReply(input.text, session) : "共享记忆未连接。",
+      };
     const style = linked && this.herd ? sharedStyle(this.herd.store.memory) : undefined;
     const result = await port.weixinTurn({ ...turn, style });
     if (this.herd?.herderPort() !== port) throw Error("Herder changed");
@@ -1796,6 +1825,11 @@ export class Host implements HostApi {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     const pdf = await pdfLookup(text, paths);
     if (pdf !== undefined) return { ...this.pet(), goalReply: pdf };
+    if (isTopic(text))
+      return {
+        ...this.pet(),
+        goalReply: paths.length ? "话题仅接收文字。" : await this.topicReply(text),
+      };
     if (isSharedCommand(text)) {
       const goalReply = paths.length ? "共享记忆仅接收文字，请移除附件。" : this.sharedReply(text);
       return { ...this.pet(), goalReply };

@@ -684,13 +684,24 @@ export function herderTools(
           if (named === undefined && pickable.length === 0) {
             throw new Error("no configured model can run this task; configure models in Lulu");
           }
-          const models = host
+          const compatible = host
             .models()
             .filter((m) =>
-              named === undefined
-                ? m.agents.includes(agentForModel(m.ref, pickable, hard, m.agents))
-                : true,
+              named === undefined ? m.agents.some((id) => pickable.includes(id)) : true,
             );
+          const defaults = compatible.filter(
+            (m) =>
+              named !== undefined ||
+              m.agents.includes(
+                agentForModel(
+                  m.ref,
+                  pickable,
+                  hard,
+                  hard && m.agents.includes("claude") ? m.agents : undefined,
+                ),
+              ),
+          );
+          const models = askedModel || !defaults.length ? compatible : defaults;
           const tiers = modelTiers?.() ?? placeModels(modelsByName(models).map((m) => m.name));
           const runs = (entry: { model: string }, agent?: string) =>
             models.some(

@@ -37,6 +37,7 @@ export function agentForModel(
   hard = false,
   runners?: readonly string[],
 ): string {
+  if (runners) agentIds = agentIds.filter((id) => runners.includes(id));
   const id = ref === undefined ? "" : ref.slice(ref.indexOf("/") + 1);
   if (ref !== undefined && isGptModel(id) && agentIds.includes("codex")) return "codex";
   if (hard && agentIds.includes("claude") && runners?.includes("claude") === true) return "claude";

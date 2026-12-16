@@ -3,6 +3,7 @@ import {
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { isLuluMemoryRequest } from "../../../apps/agentherd/packages/herder/src/lulu-memory.ts";
+import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 
 // The listener keeps recent text pairs for its current owner. The resident
@@ -19,7 +20,7 @@ export function supervisor(
 			return "已清空本次微信对话上下文。";
 		}
 		const sharing = isSharedCommand(text) || isLuluMemoryRequest(text);
-		if (sharing && !sharedSession)
+		if ((sharing || isTopic(text)) && !sharedSession)
 			return "共享笔记尚未启用，这条命令未发送给模型。";
 		if (!sharing && !budget)
 			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
@@ -98,6 +99,7 @@ export function supervisor(
 				return { intent: r.action };
 			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
 				return "主管这次没有返回完整答复，没有启动新任务。";
+			if (isTopic(text)) return r.reply;
 			history.push(text, r.reply);
 			if (history.length > 12) history.splice(0, 2);
 			return r.askLocation ? { askLocation: true, reply: r.reply } : r.reply;

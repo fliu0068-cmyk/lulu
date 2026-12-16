@@ -44,3 +44,9 @@ it("does not publish questions, quotes, negative statements or private project d
   expect(store.memory.list()).toHaveLength(0);
   store.close();
 });
+
+it("recognizes durable phrasing only", () => {
+  expect(isLuluMemoryRequest("以后，你回答都先说结论")).toBe(true);
+  expect(isLuluMemoryRequest("我更喜欢你回复简短一点")).toBe(true);
+  expect(isLuluMemoryRequest("这次你回复简短一点")).toBe(false);
+});

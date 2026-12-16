@@ -318,9 +318,20 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 				return fauxAssistantMessage("ok");
 			}));
 			assert.match(await desktop("以后叫我小枫"), /称呼/);
+			assert.match(await desktop("/话题 甲 隐藏线索"), /已保存/);
+			assert.equal(await answer("/查看话题 甲"), "隐藏线索");
+			assert.match(await answer("/保存流程 默认 分析反转"), /已保存/);
+			const original = host.memoryComplete;
+			try {
+				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
+				assert.equal(await answer("按上次的方法，故事"), "分析反转测试结果");
+				assert.match(await desktop("/查看话题 默认"), /分析反转测试结果/);
+			} finally {
+				host.memoryComplete = original;
+			}
 			await answer("普通聊天");
 			assert.match(seen[0], /本人的回答偏好：详细/);
-			assert.doesNotMatch(seen[0], /小枫|短剧项目|查看回答方式/);
+			assert.doesNotMatch(seen[0], /小枫|短剧项目|查看回答方式|隐藏线索|分析反转/);
 			await host.weixinTurn({ text:"test", budget:1, history:[], session:"stale", style:"forged" });
 			assert.doesNotMatch(seen[1], /本人的回答偏好|forged/);
 		} finally {

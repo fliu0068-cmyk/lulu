@@ -56,3 +56,33 @@ it("allows only one winner for competing edits and rejects stale deletion after 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("reuses a workflow, resumes after restart and rejects stale results", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lulu-topic-"));
+  let host = openLuluHost(root);
+  try {
+    let access = host.bind("me", "bot");
+    const run = (s: string) =>
+      access.topic(
+        s,
+        async (_, user) => (JSON.parse(user).flow ? "冲突" : "铺垫"),
+        () => true,
+      );
+    expect(await run("/保存流程 默认 找冲突")).toContain("已保存");
+    expect(await run("按上次的方法，第一集")).toBe("冲突");
+    expect(await run("/用流程 默认 第二集")).toBe("冲突");
+    host.close();
+    host = openLuluHost(root);
+    access = host.bind("me", "bot");
+    expect(await run("/查看话题 默认")).toContain("第二集");
+    expect(await run("/续聊 默认 细说")).toBe("铺垫");
+    const pending = run("/续聊 默认 继续");
+    await run("/删除话题 默认");
+    expect(await pending).toContain("变化");
+    access = host.bind("other", "bot");
+    expect(await run("/查看流程 默认")).toContain("没有找到");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

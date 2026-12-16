@@ -156,3 +156,8 @@ describe("agent models", () => {
     );
   });
 });
+
+it("limits automatic choices to compatible installed runners", () => {
+  expect(agentForModel("gw/gpt-6.1-sol", ["codex", "pi"], false, ["pi"])).toBe("pi");
+  expect(() => agentForModel("gw/m", ["pi"], false, ["claude"])).toThrow();
+});
