@@ -18,7 +18,7 @@ const stages = {
 const help =
 	"直接说想让电脑做什么，确认草稿后启动。问「任务怎么样了」查结果，问「待审批」看授权。";
 export const isRemote = (text) =>
-	/^\/(查找任务|电脑任务|确认执行|任务|待审批|同意|拒绝|停止任务|电脑状态)/u.test(
+	/^\/(续做|查找任务|电脑任务|确认执行|任务|待审批|同意|拒绝|停止任务|电脑状态)/u.test(
 		text,
 	);
 function quoted(value) {
@@ -81,7 +81,7 @@ export function remote(
 	{ connect = connectHost, now = Date.now, store, signal, updateMs = 0 } = {},
 ) {
 	let ids = store?.taskIds(home) ?? [];
-	let draft, approval, offered;
+	let draft, approval, offered, choice;
 	let busy = false;
 	const ticket = () => ({
 		code: String(randomInt(100000, 1000000)),
@@ -135,13 +135,18 @@ export function remote(
 			return fallback;
 		}
 	}
-	const route = async (text, quick = false) => {
+	const route = async (text, quick = false, selectedId) => {
 		if (!isRemote(text)) return;
 		if (signal?.aborted) return "连接已停止。";
 		if (busy) return "上一条指令还在处理，请稍后查询。";
 		const match = /^\/(\S+)(?:\s+([\s\S]+))?$/u.exec(text.trim());
 		if (!match) return help;
 		const [, op, arg] = match;
+		if (op === "续做") {
+			draft = undefined;
+			if (!arg || arg.length > 800 || arg.startsWith("/"))
+				return "请发「继续第1号任务，补充结论」这样的要求，不超过 800 字。";
+		}
 		if (op === "电脑任务") {
 			draft = undefined;
 			if (!arg || arg.startsWith("/")) return help;
@@ -154,6 +159,8 @@ export function remote(
 		}
 		if (
 			![
+				"续做",
+				"任务追问",
 				"确认执行",
 				"任务",
 				"待审批",
@@ -196,6 +203,22 @@ export function remote(
 			if (op === "电脑状态") return "电脑已连接，本地通道正常。" + help;
 			if (starting) {
 				if (intent.until <= now()) return "确认码过期，请重新提交任务。";
+				if (intent.taskId) {
+					const number = ids.indexOf(intent.taskId) + 1;
+					if (!number || !store?.taskIds(home).includes(intent.taskId))
+						return "绑定已变化，未续做。";
+					const result = await host.weixinContinue(
+						intent.taskId,
+						intent.updatedAt,
+						intent.prompt,
+					);
+					if (result === "changed")
+						return "任务状态已变化，请重新查看进度后再续做。";
+					if (result === "unavailable")
+						return "原会话无法恢复，未新建任务。要另建吗？请发送 /电脑任务 和完整要求。";
+					if (result !== "queued") throw Error();
+					return `已把补充要求交给原任务 #${number}，没有新建任务。发「第${number}号任务进度」查看。`;
+				}
 				const id = await host.weixinStart(intent.prompt);
 				if (typeof id !== "string" || !id) throw Error();
 				store?.rememberTask(home, id);
@@ -209,11 +232,73 @@ export function remote(
 				);
 			}
 			const view = await host.tasks();
-			const owned = view.tasks.filter((t) => ids.includes(t.id));
-			if (op === "任务" || op === "停止任务" || op === "查找任务") {
+			const currentIds = store?.taskIds(home) ?? ids;
+			const owned = view.tasks.filter(
+				(t) => ids.includes(t.id) && currentIds.includes(t.id),
+			);
+			let reference;
+			if (op === "续做" || op === "任务追问") {
+				const number = arg?.match(
+					/(?:^|任务\s*|继续\s*)#(\d+)|(?:第\s*)?(\d+)\s*号?任务/u,
+				);
+				const target =
+					selectedId ??
+					(number ? ids[Number(number[1] ?? number[2]) - 1] : undefined);
+				if (!target && !number && owned.length > 1) {
+					const recent = owned
+						.sort((a, b) => ids.indexOf(b.id) - ids.indexOf(a.id))
+						.slice(0, 5);
+					choice = {
+						op,
+						arg,
+						until: now() + 120000,
+						ids: recent.map((t) => t.id),
+					};
+					return (
+						`你指的是哪一项？请回复「选 #编号」，例如选 #${ids.indexOf(recent[0].id) + 1}。\n` +
+						recent
+							.map(
+								(t) =>
+									`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"} ${quoted(report(t.title, home)).slice(0, 70)}`,
+							)
+							.join("\n")
+					);
+				}
+				reference = target
+					? owned.find((t) => t.id === target)
+					: number
+						? undefined
+						: owned[0];
+				if (!reference) return "没有找到当前微信绑定发起的任务。";
+				if (op === "续做") {
+					if (
+						!reference.updatedAt ||
+						!["done", "failed", "stuck"].includes(reference.stage) ||
+						view.items.some((i) => i.sessionId === reference.id)
+					)
+						return "这项任务还在处理或等待确认，请先查看任务进度。";
+					draft = {
+						...ticket(),
+						prompt: arg,
+						taskId: reference.id,
+						updatedAt: reference.updatedAt,
+					};
+					return offer(
+						draft,
+						`续做草稿 · 原任务 #${ids.indexOf(reference.id) + 1}（可能产生模型费用）\n${quoted(report(reference.title, home)).slice(0, 130)}\n补充要求\n${quoted(arg)}\n两分钟内回复「确认执行」，也可发送 /确认执行 ${draft.code}`,
+					);
+				}
+			}
+			if (
+				op === "任务" ||
+				op === "任务追问" ||
+				op === "停止任务" ||
+				op === "查找任务"
+			) {
 				const n = Number(arg?.replace(/^#/u, ""));
-				const selected =
-					op === "查找任务"
+				const selected = reference
+					? [reference]
+					: op === "查找任务"
 						? searchTasks(owned, arg ?? "").slice(0, 5)
 						: arg
 							? owned.filter((t) => t.id === ids[n - 1])
@@ -230,7 +315,7 @@ export function remote(
 				const summary = selected
 					.map(
 						(t) =>
-							`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(t.title).slice(0, 130)}\n${quoted(report(t.lastReport, home)).slice(0, arg ? 1400 : 200)}`,
+							`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(t.title).slice(0, 130)}\n${quoted(report(t.lastReport, home)).slice(0, arg || reference ? 1400 : 200)}`,
 					)
 					.join("\n")
 					.slice(0, 1800);
@@ -292,6 +377,19 @@ export function remote(
 	route.follow = (text, at) => {
 		const previous = offered;
 		offered = undefined;
+		const pending = choice;
+		choice = undefined;
+		const pick = text.match(/^选\s*#?(\d+)$/u);
+		if (pick) {
+			const id = ids[Number(pick[1]) - 1];
+			if (!pending || pending.until <= now() || !pending.ids.includes(id))
+				return "没有对应的有效选项，请重新查询。";
+			return route(
+				"/" + pending.op + (pending.arg ? " " + pending.arg : ""),
+				false,
+				id,
+			);
+		}
 		if (!["确认执行", "同意这一步", "拒绝这一步"].includes(text)) return;
 		const target = text === "确认执行" ? draft : approval;
 		if (

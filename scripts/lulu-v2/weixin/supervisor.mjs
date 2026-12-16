@@ -81,7 +81,11 @@ export function supervisor(
 					? { intent: "session_start", usePrevious: true }
 					: { intent: "session_start" };
 			}
-			if (r.action === "session_list" || r.action === "decisions_list")
+			if (
+				r.action === "session_list" ||
+				r.action === "decisions_list" ||
+				r.action === "continue_preview"
+			)
 				return { intent: r.action };
 			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
 				return "主管这次没有返回完整答复，没有启动新任务。";

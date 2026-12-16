@@ -1368,6 +1368,11 @@ export interface HostApi {
   /** Start a Pi session in the local Weixin workspace and return the task id. */
   weixinTurn(input: WeixinTurn): Promise<WeixinResult>;
   weixinStart(prompt: string): Promise<string>;
+  weixinContinue(
+    id: string,
+    updatedAt: string,
+    prompt: string,
+  ): Promise<"queued" | "changed" | "unavailable">;
   /** The owner pressed a button on a card in the pet's bubble. */
   petPress(target: string, action: string): Promise<PetView>;
   /** The owner stopped a task (the pet's task card): its agent stops, the task stays (ADR 0072). */
@@ -1513,6 +1518,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "goalReminder",
   "weixinTurn",
   "weixinStart",
+  "weixinContinue",
   "petSay",
   "petPress",
   "stopTask",

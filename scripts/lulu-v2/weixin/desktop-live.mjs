@@ -19,6 +19,8 @@ import {
 	connectHost,
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
+import { supervisor } from "./supervisor.mjs";
+import { openState } from "./bridge.mjs";
 import { controls } from "./controls.mjs";
 
 assert.ok(
@@ -137,10 +139,86 @@ async function exercise(host, send, allow) {
 	);
 }
 
-let child, client, exited, exitCode;
+async function continueTask(host, send) {
+	const initial = (await host.tasks()).tasks;
+	assert.equal(initial.length, 1);
+	const { id, updatedAt } = initial[0];
+	assert.match(await send("刚才那个任务怎么样了"), /hello.txt/);
+	const draft = await send(
+		"请继续刚才的电脑任务，让原来的执行助手根据会话记录汇报上次写入的文件名和内容。不要再读写文件。",
+	);
+	assert.match(draft, /续做草稿.*#1/);
+	const confirmation = draft.match(/\/确认执行 \d{6}/u)[0];
+	const submitted = await send(confirmation);
+	assert.match(submitted, /原任务 #1/);
+	assert.match(await send(confirmation), /无效/);
+	await wait("same Pi session", async () => {
+		const { tasks } = await host.tasks();
+		assert.equal(tasks.length, 1);
+		assert.equal(tasks[0].id, id);
+		return (
+			tasks[0].updatedAt !== updatedAt &&
+			tasks[0].stage === "done" &&
+			tasks[0].lastReport.includes("hello.txt")
+		);
+	});
+	assert.match(await send("第1号任务进度"), /hello\.txt/);
+	assert.equal(
+		readFileSync(join(workspace, "hello.txt"), "utf8").trim(),
+		"hello",
+	);
+	console.log(
+		"Follow-up verified on one original task after host and listener restart",
+	);
+}
+
+let child, client, exited, exitCode, state;
 try {
 	setupModel(home);
 	mkdirSync(workspace, { recursive: true, mode: 0o700 });
+	await launch();
+	state = openState(temp);
+	state.bind({ owner: "fixture", bot: "local" }, Date.now());
+	const listener = () =>
+		controls(
+			home,
+			process.argv.includes("--continue")
+				? supervisor(home)
+				: () => assert.fail("unexpected chat"),
+			true,
+			{
+				store: state,
+				updateMs: 5000,
+			},
+		);
+	const send = listener();
+	await exercise(client.host, send, true);
+	if (process.argv.includes("--continue")) {
+		const original = (await client.host.tasks()).tasks[0].id;
+		state.close();
+		state = undefined;
+		await shutdown();
+		assert.equal(exitCode, 0);
+		for (const marker of ["ready", "quit"]) rmSync(join(temp, marker));
+		await launch();
+		state = openState(temp);
+		assert.deepEqual(state.taskIds(home), [original]);
+		assert.equal((await client.host.tasks()).tasks[0].id, original);
+		await continueTask(client.host, listener());
+	} else await exercise(client.host, send, false);
+} finally {
+	state?.close();
+	await shutdown();
+	const counter = join(temp, "calls");
+	console.log(
+		"Provider calls including setup:",
+		1 + (existsSync(counter) ? statSync(counter).size : 0),
+	);
+	rmSync(temp, { recursive: true, force: true });
+}
+assert.equal(exitCode, 0, "Electron did not exit normally");
+
+async function launch() {
 	child = spawn(electron, [join(import.meta.dirname, "desktop-live.cjs")], {
 		cwd: desktop,
 		env,
@@ -158,12 +236,9 @@ try {
 	client = await connectHost(socketPath(home));
 	assert.equal((await client.host.status()).home, home);
 	await client.host.updateSettings({ pet: { notify: false, suggest: false } });
-	const send = controls(home, () => assert.fail("unexpected chat"), true, {
-		updateMs: 5000,
-	});
-	await exercise(client.host, send, true);
-	await exercise(client.host, send, false);
-} finally {
+}
+
+async function shutdown() {
 	client?.close();
 	if (child) {
 		writeFileSync(join(temp, "quit"), "ok");
@@ -171,11 +246,6 @@ try {
 		exitCode = await exited;
 		clearTimeout(timer);
 	}
-	const counter = join(temp, "calls");
-	console.log(
-		"Provider calls including setup:",
-		1 + (existsSync(counter) ? statSync(counter).size : 0),
-	);
-	rmSync(temp, { recursive: true, force: true });
+	child = undefined;
+	client = undefined;
 }
-assert.equal(exitCode, 0, "Electron did not exit normally");

@@ -626,6 +626,14 @@ export class Herd {
     return this.runner.promptTask(taskId, text, images, from);
   }
 
+  /** Acknowledge only after the original session opens and accepts the prompt.
+   * Waiting for the turn to finish here would block delivery of its approval card. */
+  queueOwnerFollowUp(taskId: string, text: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.runner.promptTask(taskId, text, [], "owner", false, false, resolve).catch(reject);
+    });
+  }
+
   /** Cancels the current turn of a task, then sends the text as the next prompt. */
   interruptTask(
     taskId: string,

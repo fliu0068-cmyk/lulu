@@ -1192,6 +1192,23 @@ describe("Weixin turns on the resident Herder", () => {
     expect(rec.started).toEqual([]);
     expect(rec.said).toEqual([]);
   });
+  it("can propose continuation without exposing task selection or sending a prompt", async () => {
+    const { herder, rec, faux } = setup();
+    faux.setResponses([
+      (ctx) => {
+        expect(JSON.stringify(ctx.messages[0])).toContain('"name":"continue_preview"');
+        expect(JSON.stringify(ctx.messages[0])).not.toContain('"name":"session_prompt"');
+        return fauxAssistantMessage([fauxToolCall("continue_preview", {})], {
+          stopReason: "toolUse",
+        });
+      },
+    ]);
+    const result = await herder.weixinTurn({ text: "继续之前的任务", history: [], budget: 1 });
+    expect(result).toEqual({ requests: 1, action: "continue_preview" });
+    expect(rec.started).toEqual([]);
+    expect(rec.said).toEqual([]);
+  });
+
   it("does not invent a location or combine an unrelated previous request", async () => {
     const { herder, rec, faux } = setup();
     faux.setResponses(

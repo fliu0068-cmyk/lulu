@@ -792,3 +792,5 @@ actions follow §1 in every mode, except that in `observe` it does not act on wa
 Run a private text turn on the resident queue with at most six history pairs and four model rounds. Return text or a preview/list action. Never start a session directly in this turn. Restore desktop messages, tools, session ID and hooks before processing another job.
 
 Use a channel-specific prompt and parameter subset on the same native tools. The private session_start proposal distinguishes file work, a location answer and other work. A file destination must be quoted from the current message. A missing or invented location prompts clarification. A location answer needs a pending question from the listener. A turn reaching the request limit returns no actionable proposal. When the serial drain finishes, recheck the queue for jobs enqueued during promise resolution.
+
+For existing Weixin work the only model action is continue_preview. It takes no arguments. Desktop session_prompt remains unavailable to this private turn. Progress requests use session_list. The task runner acknowledges queueing separately from completion so a pending approval can be answered.

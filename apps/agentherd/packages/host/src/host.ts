@@ -1611,6 +1611,55 @@ export class Host implements HostApi {
     return result;
   }
 
+  async weixinContinue(
+    id: string,
+    updatedAt: string,
+    prompt: string,
+  ): Promise<"queued" | "changed" | "unavailable"> {
+    const herd = this.herd;
+    const status = this.status();
+    if (
+      !herd ||
+      status.mode !== "observe" ||
+      !status.channel.local ||
+      !status.channel.bound ||
+      !status.channel.connected ||
+      typeof id !== "string" ||
+      !id ||
+      typeof updatedAt !== "string" ||
+      !updatedAt ||
+      typeof prompt !== "string" ||
+      !prompt.trim() ||
+      prompt.length > 800 ||
+      prompt.includes("\0")
+    )
+      return "changed";
+    const saved = herd.store.task(id);
+    const dir = join(this.opts.home, "weixin-workspace");
+    if (
+      saved?.profileId !== "pi" ||
+      saved.cwd !== dir ||
+      saved.task.updatedAt !== updatedAt ||
+      !["done", "failed", "stuck"].includes(saved.task.stage) ||
+      herd.store.openItems().some((item) => item.sessionId === id)
+    )
+      return "changed";
+    const info = lstatSync(dir, { throwIfNoEntry: false });
+    if (
+      !info?.isDirectory() ||
+      (process.platform !== "win32" && (info.mode & 0o077) !== 0) ||
+      !saved.agentSessionId ||
+      !status.profiles.includes("pi")
+    )
+      return "unavailable";
+    try {
+      await herd.queueOwnerFollowUp(id, prompt.trim());
+      return "queued";
+    } catch {
+      return "unavailable";
+    }
+  }
+
   async weixinStart(prompt: string): Promise<string> {
     if (
       typeof prompt !== "string" ||

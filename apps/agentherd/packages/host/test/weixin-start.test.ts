@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -88,4 +88,61 @@ it("labels only unambiguous Pi operations without exporting raw inputs", () => {
     undefined,
   ]);
   expect(JSON.stringify(view)).not.toContain("private-fixture");
+});
+
+it("resumes only the unchanged original Pi session in the bound observation workspace", async () => {
+  const home = mkdtempSync(join(tmpdir(), "wx-follow-"));
+  const cwd = join(home, "weixin-workspace");
+  const saved = {
+    task: { updatedAt: "v1", stage: "done" },
+    agentSessionId: "original",
+    profileId: "pi",
+    cwd,
+  };
+  const status = {
+    mode: "observe",
+    profiles: ["pi"],
+    channel: { local: true, bound: true, connected: true },
+  };
+  const items: { sessionId: string }[] = [];
+  const queueOwnerFollowUp = vi.fn(async (_id: string, _prompt: string) => {});
+  const ctx = {
+    opts: { home },
+    status: () => status,
+    herd: {
+      store: { task: (id: string) => (id === "wx" ? saved : undefined), openItems: () => items },
+      queueOwnerFollowUp,
+    },
+  };
+  const run = (id = "wx", version = "v1", text = "继续") =>
+    Host.prototype.weixinContinue.call(ctx as unknown as Host, id, version, text);
+  try {
+    expect(await run()).toBe("unavailable");
+    mkdirSync(cwd, { mode: 0o700 });
+    expect(await run("other")).toBe("changed");
+    expect(await run("wx", "stale")).toBe("changed");
+    expect(await run("wx", "v1", "  ")).toBe("changed");
+    status.mode = "assist";
+    expect(await run()).toBe("changed");
+    status.mode = "observe";
+    saved.profileId = "other";
+    expect(await run()).toBe("changed");
+    saved.profileId = "pi";
+    saved.cwd = home;
+    expect(await run()).toBe("changed");
+    saved.cwd = cwd;
+    items.push({ sessionId: "wx" });
+    expect(await run()).toBe("changed");
+    items.pop();
+    saved.agentSessionId = "";
+    expect(await run()).toBe("unavailable");
+    saved.agentSessionId = "original";
+    expect(queueOwnerFollowUp).not.toHaveBeenCalled();
+    queueOwnerFollowUp.mockRejectedValueOnce(Error("cannot load original session"));
+    expect(await run()).toBe("unavailable");
+    expect(await run()).toBe("queued");
+    expect(queueOwnerFollowUp).toHaveBeenLastCalledWith("wx", "继续");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

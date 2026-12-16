@@ -426,3 +426,118 @@ test("approval notes keep compound commands intact and ambiguous tools unclassif
 	}
 	assert.deepEqual(f.calls, ["写入 hello"]);
 });
+
+async function historyFixture(t) {
+	const f = fixture(t);
+	const view = await f.host.tasks();
+	view.items = [];
+	Object.assign(view.tasks[1], {
+		stage: "done",
+		updatedAt: "v1",
+		lastReport: "第一项完成",
+	});
+	view.tasks.push({
+		id: "wx2",
+		title: "第二项",
+		stage: "done",
+		updatedAt: "v2",
+		lastReport: "第二项完成",
+	});
+	f.store.rememberTask(f.home, "wx1");
+	f.store.rememberTask(f.home, "wx2");
+	f.host.tasks = async () => view;
+	f.host.weixinContinue = async (...args) => {
+		f.calls.push(args);
+		return "queued";
+	};
+	const ask = controls(
+		f.home,
+		async () => ({
+			intent: "continue_preview",
+			taskId: "private",
+			prompt: "wrong",
+		}),
+		true,
+		f.options,
+	);
+	return { ...f, ask, view };
+}
+
+test("ambiguous status asks once and re-reads the chosen task without dispatch", async (t) => {
+	const { ask, view, calls, advance } = await historyFixture(t);
+	const list = await ask("刚才那个任务怎么样了？");
+	assert.match(list, /你指的是哪一项/);
+	assert.doesNotMatch(list, /不公开|第一项完成|第二项完成/);
+	view.tasks[1].lastReport = "桌面刚更新";
+	assert.match(await ask("选 #1"), /桌面刚更新/);
+	assert.match(await ask("选 #1"), /没有对应/);
+	await ask("刚才那个任务怎么样了");
+	advance();
+	assert.match(await ask("选 #2"), /没有对应/);
+	await ask("刚才那个任务怎么样了");
+	await ask("/帮助");
+	assert.match(await ask("选 #2"), /没有对应/);
+	assert.deepEqual(calls, []);
+});
+
+test("continuation uses the selected original id and verbatim text, never model arguments", async (t) => {
+	const { ask, calls, tick, store, home } = await historyFixture(t);
+	const text = "接着刚才的工作补上第2段";
+	assert.match(await ask(text), /你指的是哪一项/);
+	const draft = await ask("选 #1");
+	assert.match(draft, /原任务 #1/);
+	assert.ok(draft.includes(text));
+	assert.doesNotMatch(draft, /wrong|private/);
+	assert.deepEqual(calls, []);
+	ask.delivered(draft);
+	assert.match(await ask("确认执行", tick()), /原任务 #1/);
+	assert.match(await ask(draft.match(/\/确认执行 \d{6}/)[0]), /无效/);
+	assert.deepEqual(calls, [["wx1", "v1", text]]);
+	assert.deepEqual(store.taskIds(home), ["wx1", "wx2"]);
+});
+
+test("missing, changed, or unavailable sessions never start a replacement", async (t) => {
+	const { ask, host, calls, view, store, tick } = await historyFixture(t);
+	assert.match(await ask("继续第9号任务，补充结论"), /没有找到/);
+	for (const result of ["changed", "unavailable"]) {
+		host.weixinContinue = async (id) => {
+			assert.equal(id, "wx2");
+			return result;
+		};
+		const draft = await ask("继续第2号任务，补充结论");
+		ask.delivered(draft);
+		assert.match(
+			await ask("确认执行", tick()),
+			result === "changed" ? /状态已变化/ : /无法恢复.*另建/,
+		);
+	}
+	view.tasks[2].stage = "needs-owner";
+	assert.match(await ask("继续第2号任务，补充结论"), /等待确认/);
+	const draft = await ask("继续第1号任务，补充结论");
+	ask.delivered(draft);
+	store.bind({ owner: "other", bot: "changed" }, 2);
+	assert.match(await ask("确认执行", tick()), /绑定已变化/);
+	assert.deepEqual(calls, []);
+});
+
+test("addressed instructions belong to the original worker, not the chat model", async (t) => {
+	const f = fixture(t);
+	const view = await f.host.tasks();
+	view.tasks[1].stage = "done";
+	view.tasks[1].updatedAt = "v1";
+	view.items = [];
+	f.host.tasks = async () => view;
+	f.store.rememberTask(f.home, "wx1");
+	const ask = controls(
+		f.home,
+		() => assert.fail("worker text leaked into chat"),
+		true,
+		f.options,
+	);
+	const text =
+		"接着刚才那个任务继续做，直接回复「接续成功」，不要操作文件或调用工具。";
+	const draft = await ask(text);
+	assert.match(draft, /续做草稿.*原任务 #1/);
+	assert.ok(draft.includes(text));
+	assert.deepEqual(f.calls, []);
+});

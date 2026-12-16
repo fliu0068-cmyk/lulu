@@ -412,7 +412,7 @@ export interface WeixinResult {
   timedOut?: boolean;
   requests: number;
   reply?: string;
-  action?: "session_start" | "session_list" | "decisions_list";
+  action?: "session_start" | "session_list" | "decisions_list" | "continue_preview";
 }
 
 export interface HerderPort {

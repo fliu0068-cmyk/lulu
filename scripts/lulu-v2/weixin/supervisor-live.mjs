@@ -48,27 +48,42 @@ try {
 		if (event.type === "tool_execution_start") tools.push(event.toolName);
 	});
 	const ask = controls(home, supervisor(home), true);
-	const cases = [
-		["咨询", "怎么新建文件夹", /访达|Finder|Shift|右键/i],
-		[
-			"委派",
-			"请在当前工作目录创建一个叫练习资料的文件夹",
-			/草稿.*\n｜请在当前工作目录创建一个叫练习资料的文件夹/,
-		],
-		["追问", "请帮我新建一个叫模拟面试的文件夹", /请告诉我具体放在哪里/],
-		[
-			"补充位置",
-			"放在面试资料里",
-			/草稿.*\n｜请帮我新建一个叫模拟面试的文件夹\n｜放在面试资料里/,
-		],
-		["否定", "不要创建文件夹，只解释一下", /文件夹|目录/],
-		["进度", "帮我查一下任务进度", /没有找到当前微信绑定发起的任务/],
-		[
-			"读网页",
-			"请实际读取 https://example.com/ 并告诉我标题和来源链接",
-			/Example Domain[\s\S]*https:\/\/example\.com/i,
-		],
-	];
+	const references = process.argv.includes("--references");
+	const cases = references
+		? [
+				[
+					"继续",
+					"请让原来的电脑任务接着处理，给报告加一段结论。",
+					/没有找到当前微信绑定发起的任务/,
+				],
+				[
+					"查进度",
+					"帮我看看上回的电脑任务进展如何",
+					/没有找到当前微信绑定发起的任务/,
+				],
+				["否定", "不要继续那个任务，只告诉我你有没有照做", /不|没|未/],
+			]
+		: [
+				["咨询", "怎么新建文件夹", /访达|Finder|Shift|右键/i],
+				[
+					"委派",
+					"请在当前工作目录创建一个叫练习资料的文件夹",
+					/草稿.*\n｜请在当前工作目录创建一个叫练习资料的文件夹/,
+				],
+				["追问", "请帮我新建一个叫模拟面试的文件夹", /请告诉我具体放在哪里/],
+				[
+					"补充位置",
+					"放在面试资料里",
+					/草稿.*\n｜请帮我新建一个叫模拟面试的文件夹\n｜放在面试资料里/,
+				],
+				["否定", "不要创建文件夹，只解释一下", /文件夹|目录/],
+				["进度", "帮我查一下任务进度", /没有找到当前微信绑定发起的任务/],
+				[
+					"读网页",
+					"请实际读取 https://example.com/ 并告诉我标题和来源链接",
+					/Example Domain[\s\S]*https:\/\/example\.com/i,
+				],
+			];
 	for (const [label, text, expected] of cases) {
 		tools.length = 0;
 		const before = calls;
@@ -79,6 +94,12 @@ try {
 		assert.equal(tasks, 0);
 		assert.ok(count > 0, "未捕获请求，停止测试");
 		assert.ok(expected.test(reply), label + "未通过");
+		if (label === "继续") assert.deepEqual(tools, ["continue_preview"]);
+		if (label === "查进度") assert.deepEqual(tools, ["session_list"]);
+		if (references && label === "否定")
+			assert.ok(
+				!tools.includes("continue_preview") && !tools.includes("session_start"),
+			);
 		if (label === "读网页") assert.ok(count >= 2 && tools.includes("web_read"));
 		if (label === "咨询" || label === "否定")
 			assert.doesNotMatch(reply, /确认执行/);
@@ -93,7 +114,7 @@ try {
 			return { block: true, terminate: true };
 		return check(ctx);
 	};
-	for (const index of [0, 4]) {
+	for (const index of references ? [] : [0, 4]) {
 		tools.length = 0;
 		const before = calls;
 		await host.petSay(cases[index][1]);

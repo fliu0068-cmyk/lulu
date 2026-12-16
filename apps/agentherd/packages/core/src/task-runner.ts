@@ -436,6 +436,7 @@ export class TaskRunner {
     from: PromptFrom = "owner",
     first = false,
     ownerAuthorized = false,
+    queued?: () => void,
   ): Promise<RunResult> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const f = this.ctx.following.get(taskId);
@@ -482,6 +483,7 @@ export class TaskRunner {
         if (first) f.queue.unshift(entry);
         else if (steerable(f, from)) this.steer(f, entry);
         else this.enqueue(f, entry);
+        queued?.();
       });
     };
     return f.reopening === undefined ? queue() : f.reopening.then(queue);
