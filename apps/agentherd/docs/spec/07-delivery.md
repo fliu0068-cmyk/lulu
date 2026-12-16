@@ -184,3 +184,5 @@ After an idle activity finishes, avoid the two most recent resting clips when at
 The upper image adds its premultiplied color to the lower image inside an isolated group. This keeps the shared silhouette opaque at the midpoint without blending with the desktop. In apps/desktop run `node_modules/.bin/electron test/lulu-fade.cjs` to verify the midpoint. After building, run `node scripts/lulu-v2/desktop-test.mjs --motion` from the outer repository root to sample two complete idle cycles with roaming disabled.
 
 The local preview has four quiet resting clips with a longer first frame and unchanged subsequent frame timing. The wave, panda, nightcap and snack clips use the existing occasional activity timer. The static portrait and task-driven moods are unchanged. The outer legacy desktop continues to use its original clips.
+
+Idle transitions use a fixed per-clip offset and uniform scale around the source foot line (188/192). Apply placement to the incoming layer only and clear it for static or fallback portraits. Retain bath and eat in the local library but skip them during automatic selection because of jumps at their boundaries.

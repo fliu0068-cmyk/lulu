@@ -43,12 +43,36 @@ export const clips = [
 ];
 export type LuluClip = (typeof clips)[number];
 
+// Entry/exit silhouettes measured on the 192px source canvas. Keep the
+// original motion inside each clip and correct only its placement as a whole.
+const placements = new Map([
+  ["panda", { x: 7, y: 4, scale: 1.02 }],
+  ["nightcap", { x: 0, y: 7, scale: 1.04 }],
+  ["peek", { x: 4, y: 0, scale: 1.06 }],
+  ["snack", { x: 1, y: 2, scale: 1.02 }],
+  ["wake", { x: 0, y: 0, scale: 0.96 }],
+]);
+
+export function clipTransform(clip?: LuluClip) {
+  const pose = clip?.label && placements.get(clip.label);
+  return pose
+    ? `translate(${(pose.x / 192) * 100}%, ${(pose.y / 192) * 100}%) scale(${pose.scale})`
+    : "none";
+}
+
 export function chooseClip(
   mood: Mood | "activities",
   last?: LuluClip,
   random = Math.random(),
 ): LuluClip | undefined {
-  const list = clips.filter((clip) => clip.mood === mood && clip.src);
+  // These two previews jump over 24px at one end. Retain them in the
+  // catalog but keep them out of automatic idle playback.
+  const list = clips.filter(
+    (clip) =>
+      clip.mood === mood &&
+      clip.src &&
+      !(mood === "activities" && (clip.label === "bath" || clip.label === "eat")),
+  );
   const choices = list.length > 1 ? list.filter((clip) => clip !== last) : list;
   return choices[Math.floor(random * choices.length)];
 }

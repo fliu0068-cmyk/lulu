@@ -1128,6 +1128,7 @@ body {
   transform-origin: 50% 90%;
 }
 .lulu-motion img {
+  transform-origin: 50% 97.9167%; /* Foot line at 188 of 192 source pixels. */
   position: absolute;
   inset: 0;
   width: 100%;

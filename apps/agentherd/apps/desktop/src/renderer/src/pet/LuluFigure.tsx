@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { chooseClip, type LuluClip } from "./lulu-clips";
+import { chooseClip, clipTransform, type LuluClip } from "./lulu-clips";
 import type { Mood } from "./pet-state";
 
 export function LuluFigure({
@@ -47,6 +47,7 @@ export function LuluFigure({
 
     next.style.transition = "none";
     next.style.opacity = "0";
+    next.style.transform = still ? "none" : clipTransform(clip);
     next.onload = () => {
       const transition = still ? "none" : `opacity ${mood === "resting" ? 195 : 140}ms ease-in-out`;
       next.style.transition = transition;
@@ -57,6 +58,7 @@ export function LuluFigure({
     };
     next.onerror = () => {
       next.onerror = null;
+      next.style.transform = "none";
       next.src = portrait;
     };
     next.src = url;

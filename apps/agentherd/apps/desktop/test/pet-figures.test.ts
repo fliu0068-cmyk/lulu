@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DEFAULT_PET, PET_FIGURES } from "@agentherd/host/api";
 import { describe, expect, it } from "vitest";
 
-import { chooseClip, clips, nextRest } from "../src/renderer/src/pet/lulu-clips";
+import { chooseClip, clips, clipTransform, nextRest } from "../src/renderer/src/pet/lulu-clips";
 import { MOODS } from "../src/renderer/src/pet/pet-state";
 
 const SHEETS = PET_FIGURES.filter((f) => f !== "lulu");
@@ -51,6 +51,17 @@ describe("Lulu uses standalone animations", () => {
     const labels = clips.filter((c) => c.mood === "activities").map((c) => c.label);
     expect(new Set(labels).size).toBe(9);
     expect(labels).toEqual(expect.arrayContaining(["wave", "nightcap", "snack", "panda"]));
+  });
+  it("keeps unstable edges out of automatic play and resets placement on rest", () => {
+    const selected = new Set(
+      Array.from({ length: 70 }, (_, i) => chooseClip("activities", undefined, i / 70)?.label),
+    );
+    expect(selected.size).toBe(7);
+    expect(selected.has("eat")).toBe(false);
+    expect(selected.has("bath")).toBe(false);
+    expect(clipTransform(clips.find((c) => c.label === "panda"))).toContain("translate");
+    expect(clipTransform(chooseClip("resting"))).toBe("none");
+    expect(clipTransform()).toBe("none");
   });
   it("encodes the quiet pause in the WebP without slowing the moving frames", () => {
     const dir = join(DIR, "lulu");
