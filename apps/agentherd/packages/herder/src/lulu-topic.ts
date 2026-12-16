@@ -32,13 +32,18 @@ function analysisRequest(s: string) {
   const rest = (named?.[3] ?? direct?.[2] ?? "").trim();
   const body = /^[：:]([\s\S]*)$/u.exec(rest)?.[1]?.trim();
   const file =
-    /^(?:文件 +)?([\p{L}\p{N}_.-]{1,120}\.(?:pdf|docx|txt|md|csv|json|png|jpe?g|webp))(?: *第([1-9]\d{0,6})页)?[。！!]?$/iu.exec(
+    /^(?:文件 +)?([\p{L}\p{N}_.-]{1,120}\.(?:pdf|docx|txt|md|csv|json|png|jpe?g|webp))(?: *第([1-9]\d{0,6})页)?(?:[，, ]*(?:并)?(?:导出|保存)(?:成|为)? *([\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,110}\.docx))?[。！!]?$/iu.exec(
       body ?? rest,
     );
   if (file) {
     if (!flow && !templates.has(name)) return { hint: "未找到此技能，请查看 /技能列表。" };
     const draft =
-      (flow ? "/流程文件 " : "/分析文件 ") + file[1] + " " + name + (file[2] ? " " + file[2] : "");
+      (flow ? "/流程文件 " : "/分析文件 ") +
+      file[1] +
+      " " +
+      name +
+      (file[2] ? " " + file[2] : "") +
+      (file[3] ? " 导出 " + file[3] : "");
     return { hint: "未读取文件。如要把所选文字发给模型，请在本人微信发送：\n" + draft };
   }
   if (body !== undefined || !rest) {

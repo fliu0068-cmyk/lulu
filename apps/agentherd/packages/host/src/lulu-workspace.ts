@@ -134,6 +134,26 @@ export function isWorkCommand(text: string) {
 }
 const help =
   "用法：/工作文件 页码、/读文件 名称 页码、/合并文本 甲.txt 乙.txt 合集.txt、/查文件 关键词、/写文件 名称.txt 内容、/复制文件 来源 目标、/表格统计 表.csv 列名、/导出文档 来源.txt 报告.docx、/打开目录、/打开网页 https://…、/打开应用 备忘录。微信可用 /回传 名称。";
+export function wordName(name: string) {
+  return nameOK(name) && /\.docx$/iu.test(name);
+}
+async function word(data: Buffer) {
+  const original = new TextDecoder("utf-8", { fatal: true }).decode(data);
+  const doc = await convert(
+    "/usr/bin/textutil",
+    ["-convert", "docx", "-format", "txt", "-encoding", "UTF-8", "-stdin", "-stdout"],
+    data,
+  );
+  const check = await convert(
+    "/usr/bin/textutil",
+    ["-convert", "txt", "-format", "docx", "-encoding", "UTF-8", "-stdin", "-stdout"],
+    doc,
+  );
+  const normalize = (s: string) => s.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
+  if (!normalize(original) || normalize(check.toString("utf8")) !== normalize(original))
+    throw Error("Word text mismatch");
+  return doc;
+}
 export function workspace(home: string, phone = false, open = launch, now = Date.now) {
   const files = workFiles(home);
   type Attachment = { name: string; data: Buffer };
@@ -145,7 +165,19 @@ export function workspace(home: string, phone = false, open = launch, now = Date
     pending = { code, until: now() + 120000, apply };
     return label + "\n两分钟内发送 /确认操作 " + code + " 或 /取消操作。";
   }
-  return async (text: string) => {
+  function previewDocument(dest: string, body: string) {
+    if (!wordName(dest) || !body.trim() || body.length > 3000)
+      return "未生成文档预览，请核对文件名或回复长度。";
+    return preview(
+      "请核对下面的回复。确认后原样保存为 " + dest + "，不覆盖、不回传。\n" + body,
+      async () => {
+        const data = await word(Buffer.from(body));
+        files.save(dest, data);
+        return "已导出 " + dest + "。可用 /提取文件 " + dest + " 检查正文。";
+      },
+    );
+  }
+  const run = async (text: string) => {
     const [, cmd = "", raw = ""] = text.trim().match(/^[/／](\S+)(?:\s+([\s\S]+))?$/u) ?? [];
     const arg = raw.trim();
     const old = pending;
@@ -296,25 +328,7 @@ export function workspace(home: string, phone = false, open = launch, now = Date
             const current = files.read(src);
             if (hash(current) !== digest) return "文件已变化，请重新预览。";
             if (send) return { name: src, data: current };
-            files.save(
-              dest,
-              doc
-                ? await convert(
-                    "/usr/bin/textutil",
-                    [
-                      "-convert",
-                      "docx",
-                      "-format",
-                      "txt",
-                      "-encoding",
-                      "UTF-8",
-                      "-stdin",
-                      "-stdout",
-                    ],
-                    current,
-                  )
-                : current,
-            );
+            files.save(dest, doc ? await word(current) : current);
             return (doc ? "已导出 " : "已复制到 ") + dest;
           },
         );
@@ -352,4 +366,5 @@ export function workspace(home: string, phone = false, open = launch, now = Date
       return "未完成操作。请核对工作目录、文件名、大小或应用状态，已有文件不会被覆盖。";
     }
   };
+  return Object.assign(run, { previewDocument });
 }

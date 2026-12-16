@@ -9,6 +9,7 @@ import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	workFiles,
+	wordName,
 	textPage,
 	previewText,
 	maxFile,
@@ -169,10 +170,13 @@ export async function receive(home, item, valid, fetcher = fetch) {
 		return "附件未保存，请检查格式、网络和 8 MB 大小限制。";
 	}
 }
-export async function material(home, text, chat, valid) {
+export async function material(home, text, chat, valid, previewDocument) {
 	const [command, name, ...args] = text.trim().split(/ +/u);
 	const op = command.slice(1);
 	const skill = op === "提取文件" ? undefined : args.shift();
+	const output = args.at(-2) === "导出" ? args.splice(-2)[1] : undefined;
+	if (output && (op === "提取文件" || !previewDocument || !wordName(output)))
+		return "请使用工作目录内的新文件名，例如 导出 报告.docx。";
 	const [page] = args;
 	if (
 		!/^[/／](提取文件|分析文件|流程文件)$/u.test(command) ||
@@ -212,9 +216,10 @@ export async function material(home, text, chat, valid) {
 		const reply = await chat(
 			(op === "分析文件" ? "/用技能 " : "/用流程 ") + skill + " " + selected,
 		);
-		return page && typeof reply === "string"
-			? "第 " + page + "/" + count + " 页 · " + reply
-			: reply;
+		if (!(await valid())) return "连接已变化。";
+		if (typeof reply !== "string") return "未收到文字回复，未生成文档。";
+		const result = page ? "第 " + page + "/" + count + " 页 · " + reply : reply;
+		return output ? previewDocument(output, result) : result;
 	} catch {
 		return "读取或提取失败，请检查文件名、文档格式和本机识别工具。";
 	}

@@ -365,3 +365,9 @@ stuck and failed tasks within the binding. No unsolicited sends or retries.
 The desktop decision shortcut reads the current mode, pending count and
 up to five redacted decision summaries. It does not change rules, authorize
 actions or forward the summaries to the mobile channel.
+
+A named file request may specify a Word filename. The draft names the
+source, optional text page, method and destination. Only the bound Weixin
+file command invokes analysis. Show the returned text for approval before
+writing it as plain text in a Word document. Conversion checks the text
+round trip before exclusive creation. Returning a file is a separate action.

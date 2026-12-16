@@ -242,3 +242,9 @@ unchanged, forget the decision and verify that it disappears without a model cal
 Test an unavailable model with one attempt remaining. A blocked fallback
 must stay available for the next request. Check oversized phone replies,
 whole-pair eviction, and the daily usage breakdown by source.
+
+In a temporary binding, write a long text from desktop and choose page two
+on the phone. Reject an invalid destination before analysis, check the
+workflow receives only the selected text, reject desktop confirmation of
+the phone draft, confirm once on mobile, then reopen the Word file. Check
+invalid UTF-8, a duplicate destination and multiline Unicode conversion.

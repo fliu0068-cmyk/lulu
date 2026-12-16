@@ -338,6 +338,48 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 			const original = host.memoryComplete;
 			try {
 				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
+				assert.match(await desktop("查看跨端记忆"), /短剧/);
+				assert.match(await answer("查看跨端记忆"), /详细/);
+				const missing = await host.weixinTurn({
+					session: sharedSession, text: "按缺失流程分析：样例", history: [], budget: 1,
+				});
+				assert.equal(missing.requests, 0);
+				assert.match(missing.reply, /没有找到/);
+				if (process.platform === "darwin") {
+					const phone = controls(home, supervisor(home, { sharedSession }), true, {
+						store: state, valid: () => true,
+					});
+					const source = "甲".repeat(1500) + "蓝色信封";
+					const draft = await desktop("/写文件 长篇.txt " + source);
+					assert.match(await desktop(draft.match(/\/确认操作 \d+/u)[0]), /已写入/);
+					let attempts = 0;
+					host.memoryComplete = async (_, user, signal, before) => {
+						before();
+						attempts++;
+						const payload = JSON.parse(user);
+						assert.equal(payload.input, "蓝色信封");
+						assert.equal(payload.flow, "分析反转");
+						return "保留蓝色信封的伏笔";
+					};
+					const hint = await phone("按照默认流程分析 长篇.txt 第2页，导出为评审.docx");
+					assert.match(hint, /未读取文件/);
+					const cmd = hint.split("\n").at(-1);
+					assert.match(await phone(cmd.replace("评审.docx", "../越界.docx")), /新文件名/);
+					assert.equal(attempts, 0);
+					const preview = await phone(cmd);
+					assert.match(preview, /保留蓝色信封的伏笔/);
+					assert.doesNotMatch(await desktop("/工作文件"), /评审.docx/);
+					const confirm = preview.match(/\/确认操作 \d+/u)[0];
+					assert.match(await desktop(confirm), /无效/);
+					assert.match(await phone(confirm), /已导出/);
+					assert.match(await phone(confirm), /无效/);
+					assert.match(await desktop("/工作文件"), /评审.docx/);
+					const body = await phone("/提取文件 评审.docx");
+					assert.match(body, /保留蓝色信封的伏笔/);
+					assert.doesNotMatch(body, /甲/);
+					assert.equal(attempts, 1);
+					host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
+				}
 				assert.equal(await answer("按上次的方法，故事"), "分析反转测试结果");
 				assert.match(await desktop("/查看话题 默认"), /分析反转测试结果/);
 				assert.match(await answer("以后分析短剧时，请列出伏笔"), /已记住/);

@@ -206,6 +206,9 @@ it("routes named analysis through the same topic, budget and workflow handlers",
       expect(topicUsesModel(text)).toBe(false);
       await run(text);
     }
+    const exportRequest = "用剧评流程分析示例.pdf第2页，导出为评审.docx";
+    expect(topicUsesModel(exportRequest)).toBe(false);
+    expect(await run(exportRequest)).toContain("/流程文件 示例.pdf 剧评 2 导出 评审.docx");
     expect(await run("按照剧评流程分析 示例.pdf 第2页")).toContain("/流程文件 示例.pdf 剧评 2");
     expect(await run("用剧评流程分析 示例.pdf 第2页")).toContain("/流程文件 示例.pdf 剧评 2");
     expect(await run("用剧评流程分析：未保存")).toContain("没有找到");

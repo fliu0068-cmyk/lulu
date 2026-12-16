@@ -58,6 +58,13 @@ it.skipIf(process.platform !== "darwin")(
       expect(result).toContain("非数值 1");
       files.save("摘要.txt", Buffer.from(String(result)));
       expect(await run(command(await run("/导出文档 摘要.txt 报告.docx")))).toContain("已导出");
+      const preview = run.previewDocument("多行.docx", "第一段 🐱\n第二段：蓝色信封");
+      expect(await run(command(preview))).toContain("已导出");
+      const repeat = run.previewDocument("多行.docx", "第二次");
+      expect(await run(command(repeat))).toContain("未完成");
+      files.save("无效.txt", Buffer.from([255, 255]));
+      expect(await run(command(await run("/导出文档 无效.txt 无效.docx")))).toContain("未完成");
+      expect(files.list()).not.toContain("无效.docx");
       expect(files.read("报告.docx").subarray(0, 2).toString()).toBe("PK");
     } finally {
       rmSync(home, { recursive: true, force: true });
