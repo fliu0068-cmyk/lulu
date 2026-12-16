@@ -311,13 +311,20 @@ export function LuluAssistant({
       {limit > 0 && usage && <progress value={usage.requests} max={limit} />}
       <b>工作文件与时间安排</b>
       <div className="la-tools">
-        {["/工作文件", "/读文件 ", "/合并文本 ", "我只有15分钟，先做什么", "今日用量"].map(
-          (cmd) => (
-            <button type="button" disabled={!!draft} key={cmd} onClick={() => fill(cmd)}>
-              {cmd.replace("/", "").replace("我只有15分钟，先做什么", "安排15分钟")}
-            </button>
-          ),
-        )}
+        {[
+          "/工作文件",
+          "/读文件 ",
+          "/合并文本 ",
+          "我只有15分钟，先做什么",
+          "今日用量",
+          "权限与决策",
+          "查看跨端记忆",
+          "/技能列表",
+        ].map((cmd) => (
+          <button type="button" disabled={!!draft} key={cmd} onClick={() => fill(cmd)}>
+            {cmd.replace("/", "").replace("我只有15分钟，先做什么", "安排15分钟")}
+          </button>
+        ))}
       </div>
       <span>
         读文件可加页码。合并示例：/合并文本 前篇.txt 后篇.txt 合集.txt。核对后确认，不覆盖原件。

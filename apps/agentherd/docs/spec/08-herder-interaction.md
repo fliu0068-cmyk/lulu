@@ -361,3 +361,7 @@ Weixin receipts distinguish missing reports from unverified executor claims.
 Failed or stuck tasks suggest checking prior effects before a confirmed
 same-session follow-up. The five-row list prioritizes pending decisions,
 stuck and failed tasks within the binding. No unsolicited sends or retries.
+
+The desktop decision shortcut reads the current mode, pending count and
+up to five redacted decision summaries. It does not change rules, authorize
+actions or forward the summaries to the mobile channel.

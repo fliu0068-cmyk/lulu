@@ -235,3 +235,6 @@ the task title stays unchanged. Reject gaps, duplicates and decimal lists.
 
 Exercise empty and long reports, older blocked work ahead of recent
 completions, and rejection of stale approval after a change of binding.
+
+Read a local decision at the daily budget limit, check that the mode is
+unchanged, forget the decision and verify that it disappears without a model call.

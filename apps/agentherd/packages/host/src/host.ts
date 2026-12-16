@@ -2025,6 +2025,34 @@ export class Host implements HostApi {
   private workCommand?: ReturnType<typeof workspace>;
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    if (
+      !paths.length &&
+      /^[/／]?(?:权限与决策|查看决策记忆|当前审批模式)[。？?]?$/u.test(text.trim())
+    ) {
+      if (!this.herd) return { ...this.pet(), goalReply: "主管暂未连接。" };
+      const mode = this.herd.getMode();
+      const memory = this.herd.store.memory;
+      const decisions = memory.list({ kinds: ["decision"] });
+      const lines = [
+        "当前审批模式 · " +
+          { observe: "观察", assist: "辅助", auto: "自动" }[mode] +
+          "（" +
+          mode +
+          "）",
+        "待处理 " +
+          this.herd.store.openItems().length +
+          " 项。" +
+          (mode === "observe"
+            ? "观察模式由本人决定。微信仅支持部分 Pi 审批，其余请在电脑处理。"
+            : "微信任务入口仅支持观察模式。"),
+        "长期决策 " + decisions.length + " 条，以下最多显示 5 条。完整记录可在记忆页查看或忘掉。",
+        ...decisions
+          .slice(0, 5)
+          .map((d) => "· " + Array.from(memory.redact(d.abstract)).slice(0, 120).join("")),
+        "本次查看没有批准操作，也没有更改规则。",
+      ];
+      return { ...this.pet(), goalReply: lines.join("\n") };
+    }
     if (!paths.length && localQuestion(text) === "usage")
       return { ...this.pet(), goalReply: this.usageSummary() };
     if (/^[/／]每日预算(?:\s|$)/u.test(text.trim())) {
