@@ -229,6 +229,7 @@ export function Pet() {
   const [play, setPlay] = useState<PlayReaction>();
   /** A small idle move now and then. */
   const [fidget, setFidget] = useState<Fidget>();
+  const [luluRest, setLuluRest] = useState(() => chooseClip("resting"));
   const [activity, setActivity] = useState<LuluClip>();
   const priorActivity = useRef<LuluClip | undefined>(undefined);
   const [still, setStill] = useState(
@@ -508,6 +509,7 @@ export function Pet() {
         priorActivity.current = next;
         setActivity(next);
         timer = setTimeout(() => {
+          if (next) setLuluRest((previous) => chooseClip("resting", previous));
           setActivity(undefined);
           wait();
         }, next?.hold ?? 2000);
@@ -1442,6 +1444,7 @@ export function Pet() {
             <LuluFigure
               portrait={atlas}
               mood={mood}
+              rest={luluRest}
               activity={idleReady ? activity : undefined}
               still={still}
               bounce={mood === "resting" && (hello || jump || play !== undefined)}

@@ -176,3 +176,7 @@ The optional paid check `node desktop-live.mjs --live --offline` uses a disposab
 ## Daily desktop checks (T8)
 
 After building the desktop, run `node scripts/lulu-v2/desktop-test.mjs --daily` at the repository root with Poppler installed. Drop a generated two-page PDF in the real renderer. Verify the quoted text and page, fold the pet, and capture one goal reminder at the notification boundary. The optional paid `--daily --live` run also schedules a one-time reminder and checks its delivery and removal. Use the host mailbox-sources and herder lulu-recall tests for GitHub subscription persistence with fake GitHub responses and note search after edits, deletion and restarts.
+
+### Lulu resting pose rotation
+
+After an idle activity finishes, return to a different available resting clip. Keep the existing idle timer and crossfade. Cancelling the activity before its timeout preserves the previous resting choice. Reduced motion still uses the static portrait.

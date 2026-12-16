@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { chooseClip, type LuluClip } from "./lulu-clips";
 import type { Mood } from "./pet-state";
 
@@ -6,6 +6,7 @@ export function LuluFigure({
   portrait,
   mood,
   activity,
+  rest,
   still,
   bounce,
   walking,
@@ -13,6 +14,7 @@ export function LuluFigure({
   portrait: string;
   mood: Mood;
   activity?: LuluClip;
+  rest?: LuluClip;
   still: boolean;
   bounce: boolean;
   walking: boolean;
@@ -23,7 +25,6 @@ export function LuluFigure({
   const second = useRef<HTMLImageElement>(null);
   const active = useRef(0);
   const choices = useRef<Partial<Record<Mood, LuluClip>>>({});
-  const [rest] = useState(() => chooseClip("resting"));
   const lastMood = useRef<Mood>("resting");
   useEffect(() => {
     const layers = [first.current, second.current];

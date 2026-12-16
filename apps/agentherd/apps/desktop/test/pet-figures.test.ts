@@ -44,6 +44,16 @@ describe("Lulu uses standalone animations", () => {
       expect(clip.hold).toBeGreaterThan(0);
     }
   });
+  it("can return from an activity to every other resting pose without repeating", () => {
+    const rests = clips.filter((clip) => clip.mood === "resting");
+    expect(rests.length).toBeGreaterThan(1);
+    for (const previous of rests) {
+      const others = rests.filter((clip) => clip !== previous);
+      for (const [index, expected] of others.entries()) {
+        expect(chooseClip("resting", previous, (index + 0.5) / others.length)).toBe(expected);
+      }
+    }
+  });
   it("can show every mood and avoids a repeated activity", () => {
     for (const mood of MOODS) expect(chooseClip(mood)?.mood).toBe(mood);
     const a = chooseClip("activities", undefined, 0);
