@@ -1596,6 +1596,7 @@ export class Host implements HostApi {
       typeof input.text !== "string" ||
       !input.text.trim() ||
       input.text.length > 3000 ||
+      (input.locationPending !== undefined && typeof input.locationPending !== "boolean") ||
       !Array.isArray(input.history) ||
       input.history.length > 12 ||
       input.history.length % 2 ||

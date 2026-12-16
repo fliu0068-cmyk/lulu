@@ -58,8 +58,8 @@ test("Weixin poll and pet share a live host socket and one Herder without mixing
 						fauxAssistantMessage(
 							[
 								fauxToolCall("session_start", {
-									name: "demo",
-									ownerText: "wrong prompt",
+									kind: "file",
+									location: "当前工作目录",
 								}),
 							],
 							{ stopReason: "toolUse" },
@@ -96,7 +96,7 @@ test("Weixin poll and pet share a live host socket and one Herder without mixing
 			);
 		await send("phone-only");
 		await send("follow up");
-		await send("帮我创建一个文件夹，叫资料");
+		await send("帮我在当前工作目录创建一个文件夹，叫资料");
 		assert.deepEqual(sent.slice(0, 2), ["phone-reply", "phone-next"]);
 		assert.doesNotMatch(seen[1], /desktop-only|desktop-private/);
 		assert.match(seen[2], /phone-only/);
@@ -194,4 +194,40 @@ test("a host timeout overrides a late proposal and leaves history unchanged", as
 	await ask("next");
 	assert.equal(calls.length, 2);
 	assert.deepEqual(calls[1].history, []);
+});
+
+test("only the immediate location answer can complete an owner's draft", async () => {
+	let now = 0;
+	const { ask, calls } = mockSupervisor(({ text }) =>
+		text === "帮我创建模拟面试文件夹"
+			? { requests: 1, askLocation: true, reply: "放在哪里？" }
+			: { requests: 1, action: "session_start", usePrevious: true },
+	);
+	const answer = controls("/tmp/wx-test", ask, true, { now: () => now });
+	const task = "帮我创建模拟面试文件夹";
+	const where = "放在面试资料里";
+	assert.equal(await answer(task), "放在哪里？");
+	assert.match(
+		await answer(where),
+		/草稿.*\n｜帮我创建模拟面试文件夹\n｜放在面试资料里/,
+	);
+	assert.equal(calls.at(-1).locationPending, true);
+	assert.doesNotMatch(await answer(where), /草稿/);
+	await answer(task);
+	await answer("/帮助");
+	assert.doesNotMatch(await answer(where), /草稿/);
+	await answer(task);
+	now += 120000;
+	assert.doesNotMatch(await answer(where), /草稿/);
+	assert.equal(calls.at(-1).locationPending, false);
+});
+
+test("a depleted tool round does not present an unverified result or draft", async () => {
+	const { ask } = mockSupervisor(() => ({
+		requests: 4,
+		limitReached: true,
+		action: "session_start",
+		reply: "unverified",
+	}));
+	assert.match(await ask("check"), /次数已用完.*没有启动新任务/);
 });

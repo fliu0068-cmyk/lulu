@@ -30,7 +30,11 @@ export function linkDesktop(dir, home, account, enable = false) {
 
 export function controls(home, chat, enabled, options) {
 	const route = enabled ? remote(home, options) : undefined;
+	const now = options?.now ?? Date.now;
+	let pendingLocation;
 	const answer = async (text, at) => {
+		const previous = pendingLocation;
+		pendingLocation = undefined;
 		const follow = route?.follow(text, at);
 		if (follow) return follow;
 		const command = localCommand(text) ?? text.replace(/^／/u, "/");
@@ -101,9 +105,19 @@ export function controls(home, chat, enabled, options) {
 				? msg
 				: "目标操作未确认，请先发 /进度 核对。";
 		}
-		const response = await chat(text);
+		const prompt =
+			previous && now() < previous.expires ? previous.text : undefined;
+		const response = await chat(text, !!prompt);
 		if (typeof response === "string") return response;
-		const request = commandFor(response?.intent, text);
+		if (response?.askLocation) {
+			pendingLocation = { text, expires: now() + 120000 };
+			return response.reply;
+		}
+		if (response?.usePrevious && !prompt) return "请把任务和位置一起发给我。";
+		const request = commandFor(
+			response?.intent,
+			response?.usePrevious ? prompt + "\n" + text : text,
+		);
 		return request ? route(request) : "我没弄清楚你的意思，能再具体一点吗？";
 	};
 	answer.delivered = route?.delivered;

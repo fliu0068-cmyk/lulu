@@ -116,7 +116,8 @@ export async function poll(state, api, answer, log = console.log, signal) {
 	if (r.ret || r.errcode) throw Error("poll");
 	for (const m of r.msgs ?? []) {
 		if (signal?.aborted) return "stop";
-		const input = inbound(m, account, Date.now());
+		const received = Date.now();
+		const input = inbound(m, account, received);
 		if (!input || !state.claim(input.id, input.at)) continue;
 		// Claim before either external call. Never replay an uncertain send.
 		let reply;
@@ -143,6 +144,13 @@ export async function poll(state, api, answer, log = console.log, signal) {
 					},
 				},
 			});
+			// Arrival delta includes transport delay. Never log the account, body or raw receipt.
+			const fields = ["ret", "errcode"].filter(
+				(key) => result?.[key] !== undefined,
+			);
+			log(
+				`回执字段 ${fields.join(",") || "无"}，接收时间差 ${received - input.at} ms。`,
+			);
 			const codes = [result?.ret, result?.errcode].filter(
 				(code) => code !== undefined,
 			);

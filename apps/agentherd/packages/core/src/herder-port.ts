@@ -399,11 +399,15 @@ export function isHerderAlert(view: View): boolean {
 
 /** Calls return at once; the Herder works through them one at a time. */
 export interface WeixinTurn {
+  locationPending?: boolean;
   text: string;
   history: string[];
   budget: number;
 }
 export interface WeixinResult {
+  limitReached?: boolean;
+  askLocation?: boolean;
+  usePrevious?: boolean;
   /** On timeout requests may include reserved calls, not actual usage. */
   timedOut?: boolean;
   requests: number;

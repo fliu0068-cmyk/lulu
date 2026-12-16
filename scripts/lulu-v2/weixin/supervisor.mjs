@@ -12,7 +12,7 @@ export function supervisor(
 ) {
 	const history = [];
 	let budget = 30;
-	return async (text) => {
+	return async (text, locationPending = false) => {
 		if (text === "/清空") {
 			history.length = 0;
 			return "已清空本次微信对话上下文。";
@@ -59,6 +59,7 @@ export function supervisor(
 					text,
 					history: [...history],
 					budget: reserved,
+					locationPending,
 				}),
 			);
 			cancelled.throwIfAborted();
@@ -71,14 +72,22 @@ export function supervisor(
 			budget += reserved - r.requests;
 			if (r.timedOut)
 				return "电脑主管回复超时，没有启动新任务，也没有自动重试。";
-			if (r.action === "session_start") return { intent: "session_start" };
+			if (r.limitReached)
+				return "本轮模型请求次数已用完，没能完成核实。没有启动新任务。";
+			if (r.action === "session_start") {
+				if (r.usePrevious && !locationPending)
+					return "请把任务和位置一起发给我。";
+				return r.usePrevious
+					? { intent: "session_start", usePrevious: true }
+					: { intent: "session_start" };
+			}
 			if (r.action === "session_list" || r.action === "decisions_list")
 				return { intent: r.action };
 			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
 				return "主管这次没有返回完整答复，没有启动新任务。";
 			history.push(text, r.reply);
 			if (history.length > 12) history.splice(0, 2);
-			return r.reply;
+			return r.askLocation ? { askLocation: true, reply: r.reply } : r.reply;
 		} catch {
 			if (cancelled.reason?.name === "TimeoutError")
 				return "等待电脑主管回复超时，没有自动重试。请稍后再试。";

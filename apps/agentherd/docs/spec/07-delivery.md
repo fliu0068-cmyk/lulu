@@ -146,3 +146,5 @@ remains pending.
 ### E2E-WEIXIN-HERDER (local preview)
 
 Use a temporary host, socket, local binding and faux provider. Send desktop text, then two phone messages and a task request. Verify separate replies, retained phone context, original owner text and no task before confirmation. Run supervisor.test.mjs and remote.test.mjs under scripts/lulu-v2/weixin in the outer repository. Live provider and phone acceptance remain separate.
+
+Test immediate follow-ups without an idle delay. Ask for a folder without a destination, supply the destination and verify both owner lines in the preview. Repeat after an intervening command or expiry and verify no stale merge. Exercise missing, conflicting and successful receipt codes. For a paid synthetic run with no phone transport, run node scripts/lulu-v2/weixin/supervisor-live.mjs --live from the outer repository. Check the tool names and zero tasks, including the desktop consultation and negation checks.

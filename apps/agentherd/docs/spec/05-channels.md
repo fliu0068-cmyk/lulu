@@ -192,3 +192,5 @@ check, duplicate action, reply mapping).
 ## Lulu local Weixin preview (ADR 0119)
 
 The bound owner sends text to the existing Herder via weixinTurn on the local observe host. Each reply belongs to one socket request. The listener checks ownership before dispatch. Only the next fresh message after an acknowledged proposal may use the explicit short confirmation. A quick decision requires one unchanged eligible item. Otherwise require the ticket or desktop review. Uncertain deliveries do not enable a quick reply.
+
+The listener keeps at most one location question in memory for two minutes. Only the next inbound owner turn can complete it. A local command also consumes this opportunity. Concatenate the two original messages with a newline for the visible draft and keep the normal confirmation requirement. Never substitute model-supplied task text. Receipt diagnostics include status field names and arrival time difference only. This difference includes delivery latency.

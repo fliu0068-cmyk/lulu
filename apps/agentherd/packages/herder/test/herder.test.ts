@@ -1103,6 +1103,21 @@ describe("Herder after a restart (ADR 0062)", () => {
 });
 
 describe("Weixin turns on the resident Herder", () => {
+  it("drains a follow-up queued as the previous host call resolves", async () => {
+    const { herder, faux } = setup();
+    faux.setResponses(["one", "two"].map((reply) => () => fauxAssistantMessage(reply)));
+    const ask = async (text: string) => {
+      const result = await herder.weixinTurn({ text, history: [], budget: 1 });
+      return result;
+    };
+    expect((await ask("first")).reply).toBe("one");
+    const second = ask("second");
+    await herder.idle();
+    expect(await Promise.race([second, Promise.resolve("stranded")])).toEqual({
+      requests: 1,
+      reply: "two",
+    });
+  });
   it("queues desktop and Weixin without forwarding private replies or events", async () => {
     const { herder, rec, faux } = setup();
     const seen: string[] = [];
@@ -1167,16 +1182,42 @@ describe("Weixin turns on the resident Herder", () => {
         expect(JSON.stringify(ctx.messages[0])).toContain("web_search");
         expect(JSON.stringify(ctx.messages[0])).not.toContain('"name":"session_prompt"');
         return fauxAssistantMessage(
-          [fauxToolCall("session_start", { ownerText: "create folder", name: "example" })],
+          [fauxToolCall("session_start", { kind: "file", location: "here" })],
           { stopReason: "toolUse" },
         );
       },
     ]);
-    const result = await herder.weixinTurn({ text: "create folder", history: [], budget: 3 });
+    const result = await herder.weixinTurn({ text: "create folder here", history: [], budget: 3 });
     expect(result).toEqual({ requests: 1, action: "session_start" });
     expect(rec.started).toEqual([]);
     expect(rec.said).toEqual([]);
   });
+  it("does not invent a location or combine an unrelated previous request", async () => {
+    const { herder, rec, faux } = setup();
+    faux.setResponses(
+      [
+        { kind: "file", location: "invented" },
+        { kind: "location_reply", location: "here" },
+        { kind: "location_reply", location: "here" },
+      ].map(
+        (args) => () =>
+          fauxAssistantMessage([fauxToolCall("session_start", args)], { stopReason: "toolUse" }),
+      ),
+    );
+    const input = { text: "create folder", history: [], budget: 1 };
+    const first = await herder.weixinTurn(input);
+    expect(first.askLocation).toBe(true);
+    expect(first.action).toBeUndefined();
+    const reply = { ...input, text: "here", history: [input.text, first.reply ?? ""] };
+    expect((await herder.weixinTurn(reply)).action).toBeUndefined();
+    expect(await herder.weixinTurn({ ...reply, locationPending: true })).toEqual({
+      requests: 1,
+      action: "session_start",
+      usePrevious: true,
+    });
+    expect(rec.started).toEqual([]);
+  });
+
   it("discards a late task proposal and restores the next desktop turn", async () => {
     const { herder, rec, faux } = setup();
     const start = Date.now();
@@ -1186,7 +1227,7 @@ describe("Weixin turns on the resident Herder", () => {
         () => {
           clock.mockReturnValue(start + 60000);
           return fauxAssistantMessage(
-            [fauxToolCall("session_start", { ownerText: "late-owner", name: "late" })],
+            [fauxToolCall("session_start", { kind: "other", location: "" })],
             { stopReason: "toolUse" },
           );
         },
@@ -1214,7 +1255,7 @@ describe("Weixin turns on the resident Herder", () => {
       () => fauxAssistantMessage("back"),
     ]);
     const result = await herder.weixinTurn({ text: "test", history: [], budget: 1 });
-    expect(result).toEqual({ requests: 1 });
+    expect(result).toEqual({ requests: 1, limitReached: true });
     expect(rec.cancelled).toEqual([]);
     herder.ownerMessage("ok");
     await herder.idle();
