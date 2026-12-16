@@ -2,6 +2,12 @@
 
 A personal AI companion for macOS. Remember preferences, follow up on tasks and continue selected conversations in Weixin.
 
+<p align="center">
+  <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" width="96" alt="Lulu waving hello">
+  <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-guitar.webp" width="96" alt="Lulu playing guitar">
+  <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-rose.webp" width="96" alt="Lulu with a rose">
+</p>
+
 [中文](README.md) · [Setup](docs/README.md) · [Roadmap](ROADMAP.md)
 
 - Save reusable workflows and pick up a topic on another device.
@@ -10,4 +16,8 @@ A personal AI companion for macOS. Remember preferences, follow up on tasks and 
 
 The first Lulu preview, `v1.0.0-beta.1`, is in development. The root launcher still opens the previous desktop app.
 
-Lulu grew out of MiniHarness. The [maintenance workbench](WORKBENCH.md) remains available. The new desktop app builds on [AgentHerd](apps/agentherd/README.md).
+### Credits
+
+Lulu grew out of the [MiniHarness workbench](WORKBENCH.md). The desktop app builds on [AgentHerd](https://github.com/zszz3/AgentHerd) by zszz3 for its desktop pet and agent orchestration. Lulu adds Weixin conversations, personal workflows and Mandarin voice chat.
+
+[Adapted source](apps/agentherd/) · [AgentHerd MIT license](apps/agentherd/LICENSE)
