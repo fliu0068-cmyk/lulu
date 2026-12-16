@@ -857,3 +857,8 @@ At the end of a marked numbered task, compare item numbers in the reply
 and report summary with the expected sequence. Show unrecognized numbers
 on the board and pass the finding into normal lesson selection at task
 close. A numbering gap does not change the stage or grant any action.
+
+Named analyses check quote grounding, length and selected rubric terms
+after generation. Store only a deduplicated fixed hint per detected issue
+in bound experience. Attach hints only for applicable current requirements,
+separate from confirmed feedback. No extra generation, tools or grants.

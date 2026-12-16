@@ -1,4 +1,5 @@
 import type { MemoryStore } from "@agentherd/core";
+import { checks, clearChecks } from "./lulu-quality.ts";
 
 const usage =
   "发送 /复盘 剧评 下次先列原文证据。确认后双端同名分析会参考，最多保留三条。可用 /查看经验 剧评 或 /删除经验 剧评。";
@@ -74,12 +75,17 @@ export function manageLesson(
     return [
       "「" + name + "」经验",
       ...rows.map((r) => "· " + r.abstract),
+      ...checks(memory, name).map((line) => "自动自检 · " + line),
       ...(draft
         ? ["待确认：" + draft.abstract + "\n/确认经验 " + name + " " + draft.id.slice(-8)]
         : []),
     ].join("\n");
   if (action === "删除经验") {
-    const ops = [...discard, ...rows.map((r) => ({ op: "remove" as const, id: r.id }))];
+    const ops = [
+      ...clearChecks(memory, name),
+      ...discard,
+      ...rows.map((r) => ({ op: "remove" as const, id: r.id })),
+    ];
     if (ops.length) memory.write(ops, meta);
     return "已清除同名经验与草稿，历史修订仍保留。";
   }

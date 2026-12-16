@@ -261,3 +261,7 @@ confirmation, retention order and deletion from the other channel.
 
 An ACP mock reports just the first of two requested items. Verify done
 status, a checklist warning and a queued lesson. Ignore unmarked requests.
+
+A mobile joint review omits risk evidence. Check the desktop reads the
+derived hint and uses it with confirmed feedback in the next matching
+analysis. Test removal, changed rubrics, repeated misses and stale binding.

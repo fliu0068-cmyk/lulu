@@ -41,7 +41,7 @@ it("keeps scoped context and learns a reviewed, reversible workflow", async () =
     expect(calls.at(-1)).not.toContain("失踪");
     expect(await run("/查看话题 短剧")).toContain("已定结尾");
     expect(await run("/技能列表")).toContain("营销");
-    expect(await run("/用技能 营销 产品")).toBe("保留悬念");
+    expect(await run("/用技能 营销 产品")).toMatch(/^保留悬念\n自检「营销」/u);
     expect(calls.at(-1)).toContain("卖点证据");
     expect(await run("/删除话题 短剧")).toContain("已删除");
     expect(await run("继续短剧项目")).toContain("没有找到");
@@ -276,10 +276,14 @@ it("fans out independent skills, then joins the successful results in order", as
     expect(partial).toContain("求职 · 未取得结果");
     expect(partial).not.toContain("private failure");
     expect(await run("/联合分析 求职+营销 材料")).toContain("未生成综合建议");
+    const learned = db.memory.list();
+    expect(learned.length).toBeGreaterThan(0);
+    expect(learned.every((r) => r.sourceRef === "lulu:quality")).toBe(true);
+    expect(JSON.stringify(learned)).not.toContain("合成剧本");
     const stale = run(line);
     active = false;
     expect(await stale).toContain("连接已变化");
-    expect(db.memory.list()).toHaveLength(0);
+    expect(db.memory.list()).toEqual(learned);
   } finally {
     db.close();
   }
@@ -321,6 +325,45 @@ it("keeps only confirmed corrections for matching skills, including joint review
     await run("/删除经验 营销");
     await run("/用技能 营销 内容");
     expect(seen.at(-1)).not.toContain("列证据");
+  } finally {
+    db.close();
+  }
+});
+
+it("checks delivery, reuses only matching requirements and forgets automatically derived guidance", async () => {
+  const db = Store.open(":memory:");
+  const sent: string[] = [];
+  let reply = "没有细节的回复";
+  const run = (s: string) =>
+    topic(
+      db.memory,
+      s,
+      async (_, input) => {
+        sent.push(input);
+        return reply;
+      },
+      () => true,
+    );
+  try {
+    await run("/保存流程 月报 列风险和证据，5字以内");
+    expect(await run("/用流程 月报 私人材料")).toMatch(/超过规定字数.*风险.*证据/u);
+    expect(await run("/查看经验 月报")).toContain("自动自检");
+    await run("/用流程 月报 第二份材料");
+    expect(JSON.parse(sent.at(-1) ?? "").qualityChecks).toHaveLength(3);
+    expect(sent.at(-1)).not.toContain("私人材料");
+    expect(db.memory.list({ kinds: ["experience"] })).toHaveLength(3);
+    await run("/用技能 求职 岗位说明");
+    expect(sent.at(-1)).not.toContain("按本次字数");
+    await run("/保存流程 月报 不要列风险，只看进度");
+    expect(await run("/用流程 月报 新材料")).toBe(reply);
+    expect(JSON.parse(sent.at(-1) ?? "").qualityChecks).toBeUndefined();
+    await run("/恢复流程 月报");
+    reply = "风险证据";
+    expect(await run("/用流程 月报 内容")).toBe(reply);
+    expect(JSON.parse(sent.at(-1) ?? "").qualityChecks).toHaveLength(3);
+    await run("/删除经验 月报");
+    await run("/用流程 月报 再次");
+    expect(JSON.parse(sent.at(-1) ?? "").qualityChecks).toBeUndefined();
   } finally {
     db.close();
   }

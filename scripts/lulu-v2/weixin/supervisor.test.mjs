@@ -355,6 +355,17 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 				assert.match(combined, /短剧 · 剧本建议/);
 				assert.match(combined, /营销 · 受众建议/);
 				assert.equal(attemptsUsed, 3);
+				assert.match(await desktop("/查看经验 营销"), /自动自检.*风险/);
+				const savedComplete = host.memoryComplete;
+				host.memoryComplete = async (_, raw, signal, before) => {
+					before();
+					const payload = JSON.parse(raw);
+					assert.ok(payload.qualityChecks.some(x => x.includes("风险")));
+					assert.ok(payload.lessons.includes("下次先标明受众"));
+					return "受众是假设，证据不足，有风险。";
+				};
+				assert.equal(await desktop("/用技能 营销 第二份"), "受众是假设，证据不足，有风险。");
+				host.memoryComplete = savedComplete;
 				const limited = await host.weixinTurn({
 					session: sharedSession, text: "/联合分析 短剧+营销 材料", history: [], budget: 1,
 				});
@@ -362,7 +373,7 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 				assert.match(limited.reply, /未生成综合建议/);
 				assert.equal(attemptsUsed, 4);
 				assert.match(await answer("/删除经验 营销"), /已清除/);
-				assert.doesNotMatch(await desktop("/查看经验 营销"), /标明受众/);
+				assert.doesNotMatch(await desktop("/查看经验 营销"), /标明受众|自动自检/);
 				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
 				assert.match(await desktop("查看跨端记忆"), /短剧/);
 				assert.match(await answer("查看跨端记忆"), /详细/);
