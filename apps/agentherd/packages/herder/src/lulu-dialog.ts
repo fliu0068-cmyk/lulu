@@ -18,7 +18,7 @@ export async function goalDialog(
   let input = match?.[1].trim();
   if (match && (!input || input === "帮助"))
     return (
-      "可以说「我下个月要面试，帮我安排一下」。也可以用 /目标 提醒 19:30、称呼 小林、语气 温柔、陪伴、提醒 关闭。\n" +
+      "可以说「我下个月要面试，帮我安排一下」。也可以用 /目标 提醒 19:30、称呼 小林、语气 温柔、陪伴、提醒 关闭。发送 /简报 查看进度，/目标 简报 09:00 开启电脑简报，/目标 简报 关闭 停用。\n" +
       "每行单独发送，开头加 /目标。示例：/目标 列表\n" +
       goalHelp +
       "\n拆解 编号 ｜ 阶段 编号 ｜ 复盘 编号\n拆解和复盘会将该目标及其进度发给配置的模型。"
@@ -148,13 +148,13 @@ function goalDir(home: string) {
     ? join(homedir(), "Library", "Application Support", "MiniHarness-Lulu-Goals")
     : join(home, "goals");
 }
-export function goalReminder(home: string, now = new Date()) {
+export function goalReminder(home: string, now = new Date(), tasks?: () => string) {
   const file = join(goalDir(home), "goals.sqlite");
   if (!existsSync(file)) return;
   const db = openGoals(file);
   try {
     const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString();
-    return db.reminder(local.slice(0, 10), local.slice(11, 16));
+    return db.reminder(local.slice(0, 10), local.slice(11, 16), tasks);
   } finally {
     db.close();
   }

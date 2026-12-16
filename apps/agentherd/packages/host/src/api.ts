@@ -155,6 +155,28 @@ export interface ItemSummary {
   taskTitle?: string;
 }
 
+export function localDate(at: number) {
+  const d = new Date(at);
+  return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+export function taskBrief(tasks: readonly { stage: string; updatedAt: string }[], day: string) {
+  const finished = tasks.filter(
+    (t) =>
+      t.stage === "done" &&
+      Number.isFinite(Date.parse(t.updatedAt)) &&
+      localDate(Date.parse(t.updatedAt)) === day,
+  ).length;
+  const running = tasks.filter((t) => ["working", "queued"].includes(t.stage)).length;
+  const attention = tasks.filter(
+    (t) =>
+      ["needs-owner", "failed", "stuck"].includes(t.stage) &&
+      (t.stage !== "failed" ||
+        (Number.isFinite(Date.parse(t.updatedAt)) && localDate(Date.parse(t.updatedAt)) === day)),
+  ).length;
+  return { finished, running, attention };
+}
+
 export interface TasksView {
   tasks: Task[];
   /** Open items, waiting for the owner in the channel. */
@@ -740,6 +762,8 @@ export interface PetView {
   usageToday?: Omit<HerderUsageDay, "hitRate">;
   /** Local response to petSay only, never forwarded to the conversation model. */
   goalReply?: string;
+  /** A transient response to explicit owner feedback, never in pet history. */
+  companionCue?: "rest" | "comfort" | "joy" | "stuck";
   sharedAvailable?: boolean;
   /** The chat channel is up, so the owner can talk and press buttons. */
   connected: boolean;

@@ -43,3 +43,37 @@ it("only opens named utilities and separates old tasks from today's work", () =>
     ),
   ).toEqual({ running: 2, attention: 2, finished: 0 });
 });
+
+import { contextualCue, followTasks } from "../src/renderer/src/pet/assistant.ts";
+
+it("groups current changes, waits while blocked, expires stale reports and ignores replay", () => {
+  const track = followTasks();
+  const time = Date.parse("2026-12-16T10:00:00Z");
+  const row = (id: string, stage: string) => ({
+    id,
+    stage,
+    updatedAt: new Date(time).toISOString(),
+  });
+  const started = [row("1", "working"), row("2", "working")];
+  const done = [row("1", "done"), row("2", "done")];
+  expect(track(done, time, false, 5)).toBeUndefined();
+  track(started, time, false, 5);
+  expect(track(done, time, true, 5)).toBeUndefined();
+  expect(track(done, time + 1000, false, 5)).toEqual({ line: "2 项已完成", joy: true });
+  expect(track(done, time + 2000, false, 5)).toBeUndefined();
+  const stuck = [row("1", "stuck")];
+  expect(track(stuck, time + 3000, false, 5)).toBeUndefined();
+  track(started, time + 4000, false, 5);
+  expect(track(started, time + 400000, false, 5)).toBeUndefined();
+  expect(track(stuck, time + 410000, false, 5)?.joy).toBe(false);
+  track(done, time + 420000, true, 5);
+  expect(track(done, time + 3700000, false, 5)).toBeUndefined();
+  expect(track(stuck, time + 3800000, false, 0)).toBeUndefined();
+});
+it("maps feedback to gestures without interrupting approvals", () => {
+  expect(contextualCue("rest", false)?.gesture).toBe("nightcap");
+  expect(contextualCue("joy", false)?.gesture).toBe("rose");
+  expect(contextualCue("comfort", false)?.gesture).toBe("panda");
+  expect(contextualCue("rest", false, ["nightcap"])).toBeUndefined();
+  expect(contextualCue("stuck", true)).toBeUndefined();
+});

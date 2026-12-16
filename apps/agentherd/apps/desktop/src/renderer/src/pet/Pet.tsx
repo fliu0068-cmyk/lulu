@@ -29,7 +29,7 @@ import type { PetFileOpened, PetPose, PetRegion, PetRoom } from "../../../shared
 import { isQuiet, quietLine } from "../../../shared/pet-notify";
 import type { PetArm } from "../../../shared/pet-shortcuts";
 import { devOpen } from "../dev-bridge";
-import { utilityFor } from "./assistant";
+import { contextualCue, utilityFor } from "./assistant";
 import { figureOf } from "./figures";
 import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
@@ -446,8 +446,11 @@ export function Pet() {
     helloTimer.current = setTimeout(() => setHello(false), ms);
   }, []);
 
-  const triggerPlay = useCallback((kind: PlayKind, line?: string) => {
+  const [calmUntil, setCalmUntil] = useState(0);
+  const companionCalm = lulu && now < calmUntil;
+  const triggerPlay = useCallback((kind: PlayKind, line?: string, gesture?: string) => {
     const next = reactionFor(kind, ++playId.current, Math.random());
+    if (gesture) next.gesture = gesture;
     if (line) {
       next.text = line;
       next.durationMs = 4800;
@@ -483,6 +486,7 @@ export function Pet() {
 
   // Autonomous roaming only runs when awake, calm, free on the desktop and untouched.
   const roamAllowed =
+    !companionCalm &&
     !still &&
     settings?.roam !== false &&
     !open &&
@@ -498,7 +502,7 @@ export function Pet() {
 
   // Now and then a calm pet waves, jumps, reads or takes a short stroll along its area.
   const calm = mood === "resting" && !thinking && !collapsed && play === undefined;
-  const idleReady = calm && stroll === undefined && !still && (!lulu || !open);
+  const idleReady = !companionCalm && calm && stroll === undefined && !still && (!lulu || !open);
   useEffect(() => {
     if (!idleReady) {
       setFidget(undefined);
@@ -654,7 +658,8 @@ export function Pet() {
     tasks,
     tools && shown,
     lulu && online && view.connected,
-    !settings ||
+    companionCalm ||
+      !settings ||
       isQuiet(settings, new Date(now)) ||
       !!working ||
       thinking ||
@@ -663,7 +668,7 @@ export function Pet() {
       !!play ||
       !!draft ||
       !!edgeGrip,
-    (s) => triggerPlay("pat", s),
+    (s, joy) => triggerPlay(joy ? "happy" : "pat", s),
   );
   useEffect(() => {
     if (!shown || !lulu) {
@@ -673,13 +678,14 @@ export function Pet() {
   }, [shown, lulu]);
   const gesture = play
     ? byLabel(
-        play.kind === "happy"
-          ? "jump"
-          : play.kind === "poke"
-            ? "tongue"
-            : play.kind === "pout"
-              ? "side"
-              : "tilt",
+        play.gesture ??
+          (play.kind === "happy"
+            ? "jump"
+            : play.kind === "poke"
+              ? "tongue"
+              : play.kind === "pout"
+                ? "side"
+                : "tilt"),
       )
     : open && hello
       ? byLabel("greet")
@@ -981,6 +987,21 @@ export function Pet() {
             line: { id, at, kind: "say", text: next.goalReply },
           },
         ];
+        if (lulu && "companionCue" in next && next.companionCue) {
+          const cue = contextualCue(
+            next.companionCue,
+            !!next.pending.length ||
+              !!working ||
+              collapsed ||
+              still ||
+              isQuiet(settingsRef.current, new Date()),
+            idleOptions.muted,
+          );
+          if (next.companionCue === "rest" || next.companionCue === "comfort")
+            setCalmUntil((old) => Math.max(old, Date.now() + 900000));
+          if (cue)
+            triggerPlay(next.companionCue === "joy" ? "happy" : "pat", cue.line, cue.gesture);
+        }
         setGoalLines((prev) => [...prev, ...pair].slice(-40));
         setNote(undefined);
       }
@@ -1468,6 +1489,8 @@ export function Pet() {
             <LuluAssistant
               height={size.list}
               state={assistant}
+              calm={companionCalm}
+              toggleCalm={() => setCalmUntil(companionCalm ? 0 : Date.now() + 1800000)}
               draft={draft}
               fill={(s) => {
                 setTab("chat");

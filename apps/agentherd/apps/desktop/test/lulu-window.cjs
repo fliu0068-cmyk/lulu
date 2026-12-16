@@ -44,7 +44,11 @@ const run = async () => {
   const active =
     "Array.from(document.querySelectorAll('.lulu-motion img')).find(i=>i.complete && i.naturalWidth && getComputedStyle(i).opacity==='1')?.src";
   const mood = async (value) => {
-    await wait(`document.querySelector('.mood-${value}') && ${active}?.includes('${value}-')`);
+    // Two additional celebration clips keep their activity filenames.
+    const prefix = value === "celebrate" ? "(?:celebrate-|activity-(?:jump|rose)-)" : value + "-";
+    await wait(
+      `document.querySelector('.mood-${value}') && new RegExp('/'+ '${prefix}').test(${active})`,
+    );
     return check(active);
   };
   if (await check("matchMedia('(prefers-reduced-motion: reduce)').matches")) {
@@ -75,6 +79,34 @@ const run = async () => {
   await wait("document.querySelector('.pet-who b')?.textContent==='噜噜'");
   await sleep(180);
   await capture("chat");
+  const button = (text) =>
+    "Array.from(document.querySelectorAll('button')).find(b=>b.textContent===" +
+    JSON.stringify(text) +
+    ")";
+  const press = async (text) => {
+    await wait("!!" + button(text));
+    await check(button(text) + ".click()");
+  };
+  await press("助手");
+  await press("查看目标简报");
+  await wait("document.querySelector('.pet-input')?.value==='/简报'");
+  await check("document.querySelector('.pet-send').click()");
+  await wait("document.querySelector('.pet-chat-list')?.innerText.includes('今日简报测试')");
+  await check(`(()=>{
+    const n=document.querySelector('.pet-input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(n,"我有点累");
+    n.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await wait("!document.querySelector('.pet-send').disabled");
+  await check("document.querySelector('.pet-send').click()");
+  await wait("document.querySelector('.pet-react-bubble')?.textContent==='歇一会儿吧'");
+  await wait(`${active}?.includes('resting-24430')`);
+  await press("助手");
+  await press("恢复日常互动");
+  await press("安静陪伴 30 分钟");
+  await press("恢复日常互动");
+  await press("助手");
+  console.log("Brief draft, emotional cue and reversible quiet mode passed");
   const tasks = (count) =>
     wc.send("event", {
       topic: "tasks",
@@ -122,7 +154,7 @@ const run = async () => {
   assert.equal(await check(active), working);
   pet([], { ...report, id: 2 });
   tasks(0);
-  await mood("celebrate");
+  console.log("Celebration clip", path.basename(await mood("celebrate")));
   await capture("celebrate");
   await click();
   await wait("!document.querySelector('.pet-bubble')");

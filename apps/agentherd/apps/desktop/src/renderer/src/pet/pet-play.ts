@@ -9,6 +9,7 @@ export interface PlayReaction {
   clip: "celebrate" | "error" | "jump";
   text: string;
   durationMs: number;
+  gesture?: string;
 }
 
 /** Max gap between two clicks to treat them as a double-click rather than toggling the chat. */

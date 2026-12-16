@@ -1,6 +1,6 @@
 import type { AgentView, MailboxView, PetView, TasksView } from "@agentherd/host/api";
 import { useEffect, useRef, useState } from "react";
-import { agentDraft, localDate, nudge, taskBrief, utilities } from "./assistant";
+import { agentDraft, followTasks, localDate, nudge, taskBrief, utilities } from "./assistant";
 
 const key = "lulu.assist.";
 function useOption(name: string) {
@@ -18,8 +18,10 @@ export function useAssistant(
   active: boolean,
   enabled: boolean,
   blocked: boolean,
-  notify: (s: string) => void,
+  notify: (s: string, joy?: boolean) => void,
 ) {
+  const [follow, setFollow] = useOption("follow");
+  const tracker = useRef(followTasks());
   const [daily, setDaily] = useOption("daily");
   const [limit, setLimit] = useOption("limit");
   const [mail, setMail] = useOption("mail");
@@ -37,7 +39,7 @@ export function useAssistant(
   }, [rest]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh restarts the poll immediately
   useEffect(() => {
-    if (!enabled || (!active && !limit && !mail && !rest && !daily)) return;
+    if (!enabled || (!active && !limit && !mail && !rest && !daily && !follow)) return;
     let live = true,
       busy = false;
     const poll = async () => {
@@ -66,9 +68,19 @@ export function useAssistant(
       live = false;
       clearInterval(timer);
     };
-  }, [active, enabled, limit, mail, rest, daily, revision]);
+  }, [active, enabled, limit, mail, rest, daily, follow, revision]);
   useEffect(() => {
+    const event = tracker.current(
+      tasks,
+      Date.now(),
+      blocked || error || !check,
+      enabled ? follow : 0,
+    );
     if (!enabled || error || !check) return;
+    if (event) {
+      latest.current(event.line, event.joy);
+      return;
+    }
     const today = localDate(Date.now());
     const mark = today + "-" + limit;
     const atLimit =
@@ -101,8 +113,10 @@ export function useAssistant(
     else if (fresh) localStorage.setItem(key + "seen", String(newest));
     else next.current = Date.now() + rest * 60000;
     latest.current(message);
-  }, [enabled, error, check, usage, box, limit, mail, rest, blocked, tasks, daily]);
+  }, [enabled, error, check, usage, box, limit, mail, rest, blocked, tasks, daily, follow]);
   return {
+    follow,
+    setFollow,
     daily,
     setDaily,
     brief: taskBrief(tasks, localDate(Date.now())),
@@ -125,6 +139,8 @@ export function LuluAssistant({
   fill,
   reply,
   react,
+  calm,
+  toggleCalm,
 }: {
   height: number;
   state: ReturnType<typeof useAssistant>;
@@ -132,6 +148,8 @@ export function LuluAssistant({
   fill: (s: string) => void;
   reply: string;
   react: (s: string) => void;
+  calm: boolean;
+  toggleCalm: () => void;
 }) {
   const { usage, box, limit, setLimit, mail, setMail, rest, setRest, error, refresh } = state;
   const [agents, setAgents] = useState<AgentView[]>([]);
@@ -220,7 +238,7 @@ export function LuluAssistant({
         完成 {state.brief.finished} · 进行中 {state.brief.running} · 待关注 {state.brief.attention}
       </span>
       <label>
-        每日简报
+        任务计数气泡
         <select value={state.daily} onChange={(e) => state.setDaily(Number(e.target.value))}>
           {[0, 9, 12, 18, 21].map((h) => (
             <option key={h} value={h}>
@@ -229,6 +247,28 @@ export function LuluAssistant({
           ))}
         </select>
       </label>
+      <label>
+        任务变化气泡
+        <select value={state.follow} onChange={(e) => state.setFollow(Number(e.target.value))}>
+          {[0, 5, 15, 30].map((n) => (
+            <option key={n} value={n}>
+              {n ? "间隔至少 " + n + " 分钟" : "关"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span>仅提示完成或需处理的任务数，忙碌时暂缓。以下按钮填入草稿，发送后生效。</span>
+      <div className="la-tools">
+        <button type="button" disabled={!!draft} onClick={() => fill("/简报")}>
+          查看目标简报
+        </button>
+        <button type="button" disabled={!!draft} onClick={() => fill("/目标 简报 09:00")}>
+          定时目标简报
+        </button>
+        <button type="button" disabled={!!draft} onClick={() => fill("/目标 简报 关闭")}>
+          关闭目标简报
+        </button>
+      </div>
       <b>信箱 · {box?.sources.length ?? 0} 个来源</b>
       <label>
         新消息提醒
@@ -297,6 +337,13 @@ export function LuluAssistant({
         ))}
       </div>
       <b>陪伴与语音</b>
+      <button type="button" aria-pressed={calm} onClick={toggleCalm}>
+        {calm ? "恢复日常互动" : "安静陪伴 30 分钟"}
+      </button>
+      <span>
+        安静期间暂停闲逛和主动气泡，保留系统通知与审批。说“我有点累”或“我有点难过”可安静陪伴 15
+        分钟。
+      </span>
       <label>
         休息提醒
         <select value={rest} onChange={(e) => setRest(Number(e.target.value))}>

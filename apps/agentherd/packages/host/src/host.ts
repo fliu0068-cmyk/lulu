@@ -48,6 +48,7 @@ import {
   builtinProviders,
   dreamModels,
   fallbackOrder,
+  feeling,
   goalDialog,
   goalReminder,
   herderFromSettings,
@@ -164,11 +165,13 @@ import {
   DEFAULT_PET,
   HERDER_WINDOWS,
   isPetShortcut,
+  localDate,
   PET_FIGURES,
   PET_ON_TOP,
   PROFILE_FIELD_NAMES,
   PROFILE_VALUE_MAX,
   QUIET_HOURS,
+  taskBrief,
 } from "./api.ts";
 import { Apps, newComposioUserId } from "./apps.ts";
 import type { AgentDef, Fetchers } from "./catalog.ts";
@@ -1850,9 +1853,23 @@ export class Host implements HostApi {
     return taskId;
   }
 
+  private briefTasks(now: Date) {
+    if (!this.herd) return "";
+    const b = taskBrief(this.herd.tasks(), localDate(now.getTime()));
+    return (
+      "电脑任务 · 今日完成 " +
+      b.finished +
+      " 项，进行中 " +
+      b.running +
+      " 项，待关注 " +
+      b.attention +
+      " 项。"
+    );
+  }
   async goalReminder(): Promise<string | undefined> {
     if (!this.petFeed.connected || this.petFeed.pending().length) return;
-    return goalReminder(this.opts.home);
+    const now = new Date();
+    return goalReminder(this.opts.home, now, () => this.briefTasks(now));
   }
 
   private workCommand?: ReturnType<typeof workspace>;
@@ -1886,7 +1903,17 @@ export class Host implements HostApi {
       paths.length > 0,
       (system, user, signal) => this.memoryComplete(system, user, signal),
     );
-    if (goalReply !== undefined) return { ...this.pet(), goalReply };
+    if (goalReply !== undefined) {
+      const companionCue = feeling(text);
+      const tasks = /^(?:[/／](?:目标\s*)?简报|今日简报)[。！!？?]?$/u.test(text.trim())
+        ? this.briefTasks(new Date())
+        : "";
+      return {
+        ...this.pet(),
+        goalReply: tasks ? tasks + "\n" + goalReply : goalReply,
+        ...(companionCue ? { companionCue } : {}),
+      };
+    }
     await this.petFeed.say(text, droppedFiles(paths, locale));
     if (!paths.length && this.herd && /\/\.lulu-wx-[a-f0-9]{24}$/.test(this.opts.home)) {
       const hint = styleHint(this.herd.store.memory, text);

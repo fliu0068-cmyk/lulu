@@ -1,8 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
+import { encouragement, feeling, progressBrief } from "./lulu-brief.ts";
 import type { Goal } from "./lulu-goals.ts";
 
 export function preference(text: string) {
   const t = text.trim().replace(/[。！!]$/u, "");
+  if (feeling(t)) return "心情 " + t;
+  if (/^(?:[/／]简报|今日简报|今天先做什么|有哪些目标快到期了)[？?]?$/u.test(t)) return "简报";
+  const daily = /^每天(\d{1,2})[:：](\d\d)(?:给我|发送)?(?:今日|目标)?简报$/u.exec(t);
+  if (daily) return "简报 " + daily[1].padStart(2, "0") + ":" + daily[2];
+  if (t === "关闭每日简报" || t === "关闭目标简报") return "简报 关闭";
   const alarm = /^每天(\d{1,2})[:：](\d\d)提醒我(?:推进|完成|查看)?目标$/u.exec(t);
   if (alarm) return `提醒 ${alarm[1].padStart(2, "0")}:${alarm[2]}`;
   if (/^(关闭|停止)目标提醒$/u.test(t)) return "提醒 关闭";
@@ -21,7 +27,15 @@ export function companion(db: DatabaseSync) {
  id INTEGER PRIMARY KEY CHECK(id=1),name TEXT DEFAULT '',tone TEXT DEFAULT '温柔',
  alarm TEXT DEFAULT '',rest TEXT DEFAULT '',last TEXT DEFAULT '');
  CREATE TABLE IF NOT EXISTS weekly_rest(id INTEGER PRIMARY KEY CHECK(id=1),label TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS lulu_daily(id INTEGER PRIMARY KEY CHECK(id=1),clock TEXT DEFAULT '',last TEXT DEFAULT '');
+ INSERT OR IGNORE INTO lulu_daily(id) VALUES(1);
  INSERT OR IGNORE INTO companion(id) VALUES(1);`);
+  function daily() {
+    return db.prepare("SELECT clock,last FROM lulu_daily WHERE id=1").get() as {
+      clock: string;
+      last: string;
+    };
+  }
   function settings() {
     return db.prepare("SELECT * FROM companion WHERE id=1").get() as unknown as Record<
       string,
@@ -39,7 +53,8 @@ export function companion(db: DatabaseSync) {
       label,
       weekly: days.length,
       off: (offset: number) =>
-        (offset === 0 && skipToday) || days.includes("日一二三四五六"[(start + offset) % 7]),
+        (offset === 0 && skipToday) ||
+        days.includes("日一二三四五六"[(((start + offset) % 7) + 7) % 7]),
     };
   }
   function feedback(g: Goal | undefined, today: string, notification = false) {
@@ -62,6 +77,25 @@ export function companion(db: DatabaseSync) {
     return `${who + summary + (g.due < today ? "时间可以重新安排。" : "不用一次做完。") + step}累了就先休息。`;
   }
   function handle(input: string, today: string) {
+    if (input === "简报") return progressBrief(db, today, calendar(today)).detail;
+    if (input.startsWith("简报 ")) {
+      const clock = input.slice(3).trim();
+      if (clock !== "关闭" && !/^([01]\d|2[0-3]):[0-5]\d$/u.test(clock))
+        return "请用 24 小时制，例如 /目标 简报 09:00";
+      db.prepare("UPDATE lulu_daily SET clock=? WHERE id=1").run(clock === "关闭" ? "" : clock);
+      return clock === "关闭"
+        ? "目标简报已关闭。"
+        : "已设置每天 " + clock + " 在电脑提醒。休息日和免打扰期间不推送。";
+    }
+    if (input.startsWith("心情 ")) {
+      const { name, tone } = settings();
+      return encouragement(
+        feeling(input.slice(3)),
+        tone,
+        name,
+        progressBrief(db, today, calendar(today)),
+      );
+    }
     const m = /^(称呼|语气|提醒)\s+(.+)$/u.exec(input);
     if (m) {
       const [, key, value] = m;
@@ -86,11 +120,24 @@ export function companion(db: DatabaseSync) {
       return feedback(g, today);
     } else if (input !== "陪伴") return;
     const s = settings();
-    return `称呼 · ${s.name || "未设置"}\n语气 · ${s.tone}\n目标提醒 · ${s.alarm || "关闭"}${calendar(today).off(0) ? "（今天休息）" : ""}${s.alarm ? "\n需保持桌宠运行并允许通知。免打扰时段不提醒。" : ""}`;
+    return `称呼 · ${s.name || "未设置"}\n语气 · ${s.tone}\n目标简报 · ${daily().clock || "关闭"}\n目标提醒 · ${s.alarm || "关闭"}${calendar(today).off(0) ? "（今天休息）" : ""}${s.alarm ? "\n需保持桌宠运行并允许通知。免打扰时段不提醒。" : ""}`;
   }
-  function claim(today: string, time: string) {
+  function claim(today: string, time: string, tasks?: () => string) {
     const s = settings();
-    if (!s.alarm || calendar(today).off(0) || s.last >= today || time < s.alarm) return;
+    const cal = calendar(today);
+    if (cal.off(0)) return;
+    const schedule = daily();
+    if (schedule.clock && time >= schedule.clock && schedule.last < today) {
+      const b = progressBrief(db, today, cal);
+      if (
+        db.prepare("UPDATE lulu_daily SET last=? WHERE id=1 AND last<?").run(today, today).changes
+      ) {
+        if (s.alarm && time >= s.alarm && s.last < today)
+          db.prepare("UPDATE companion SET last=? WHERE id=1").run(today);
+        return [b.summary + b.step, tasks?.()].filter(Boolean).join("\n");
+      }
+    }
+    if (!s.alarm || s.last >= today || time < s.alarm) return;
     const g = db
       .prepare(`SELECT * FROM goals WHERE state='进行中'
  AND minutes<=(SELECT budget FROM settings WHERE id=1)-COALESCE((SELECT sum(minutes) FROM work WHERE day=?),0)

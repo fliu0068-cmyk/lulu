@@ -199,10 +199,10 @@ export function openGoals(path: string) {
     close: () => db.close(),
     buddy,
     afterProgress: (id: number, today: string) => buddy.feedback(get(id), today),
-    reminder(today: string, time: string) {
+    reminder(today: string, time: string, tasks?: () => string) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const result = buddy.claim(today, time);
+        const result = buddy.claim(today, time, tasks);
         db.exec("COMMIT");
         return result;
       } catch (error) {

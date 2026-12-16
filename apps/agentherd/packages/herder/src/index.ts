@@ -65,6 +65,7 @@ export {
   type LookupOptions,
   lookupTools,
 } from "./lookup.ts";
+export { feeling } from "./lulu-brief.ts";
 export { goalDialog, goalReminder } from "./lulu-dialog.ts";
 export { openLuluHost } from "./lulu-host.ts";
 export { readSharedLink } from "./lulu-link.ts";
