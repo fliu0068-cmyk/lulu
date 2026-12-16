@@ -254,3 +254,7 @@ failure, ordered synthesis and suppression after a binding change.
 
 Move the desktop clock across both delay thresholds. Verify pending owner
 actions precede stuck work, busy periods defer, and unchanged stages do not repeat.
+
+Propose a correction on desktop, confirm on the bound phone and compare
+the two branches of a joint review. Test a single available attempt, stale
+confirmation, retention order and deletion from the other channel.

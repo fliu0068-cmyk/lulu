@@ -328,7 +328,9 @@ export function LuluAssistant({
           "今日用量",
           "权限与决策",
           "查看跨端记忆",
-          "/技能列表",
+          "/联合分析 自动 ",
+          "/复盘 ",
+          "/查看经验 ",
         ].map((cmd) => (
           <button type="button" disabled={!!draft} key={cmd} onClick={() => fill(cmd)}>
             {cmd.replace("/", "").replace("我只有15分钟，先做什么", "安排15分钟")}
@@ -337,6 +339,9 @@ export function LuluAssistant({
       </div>
       <span>
         读文件可加页码。合并示例：/合并文本 前篇.txt 后篇.txt 合集.txt。核对后确认，不覆盖原件。
+      </span>
+      <span>
+        联合分析会并行调用多个模型请求。复盘示例：/复盘 剧评 先列原文证据。确认后用于双端同名分析。
       </span>
       <b>今日任务</b>
       {state.advice && <span>{state.advice}</span>}

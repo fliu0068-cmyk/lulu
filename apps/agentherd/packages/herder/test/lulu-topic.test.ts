@@ -284,3 +284,44 @@ it("fans out independent skills, then joins the successful results in order", as
     db.close();
   }
 });
+
+it("keeps only confirmed corrections for matching skills, including joint reviews", async () => {
+  const db = Store.open(":memory:");
+  const seen: string[] = [];
+  const run = (s: string) =>
+    topic(
+      db.memory,
+      s,
+      async (_, user) => {
+        seen.push(user);
+        return "建议";
+      },
+      () => true,
+    );
+  const confirm = (s: string) => s.match(/\/确认经验 营销 \S+/u)?.[0] ?? "";
+  try {
+    const natural = "上次的营销，下次先列证据";
+    expect(isTopic(natural)).toBe(true);
+    expect(topicUsesModel(natural)).toBe(false);
+    const first = confirm(await run(natural));
+    const second = confirm(await run("/复盘 营销 不夸大卖点"));
+    expect(await run(first)).toContain("没有匹配");
+    await run("/用技能 营销 内容");
+    expect(seen.at(-1)).not.toContain("夸大");
+    expect(await run(second)).toContain("已保存");
+    expect(await run(second)).toContain("没有匹配");
+    await run("/联合分析 短剧+营销 剧本");
+    expect(seen[1]).not.toContain("夸大");
+    expect(seen[2]).toContain("不夸大卖点");
+    for (const rule of ["列证据", "标注受众", "区分假设"])
+      await run(confirm(await run("/复盘 营销 " + rule)));
+    expect(await run("/查看经验 营销")).not.toContain("夸大");
+    await run("/用技能 营销 内容");
+    expect(JSON.parse(seen.at(-1) ?? "").lessons).toEqual(["区分假设", "标注受众", "列证据"]);
+    await run("/删除经验 营销");
+    await run("/用技能 营销 内容");
+    expect(seen.at(-1)).not.toContain("列证据");
+  } finally {
+    db.close();
+  }
+});

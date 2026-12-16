@@ -377,3 +377,9 @@ additional reminder after fifteen minutes. Queued or working tasks without
 updates qualify after one hour. Use the existing quiet and cooldown gates.
 Only show counts and suggested actions. The assistant also shows the top
 unresolved category without requiring bubbles.
+
+A correction for a named method creates a local proposal. Only confirmation
+of its current version adds a shared experience. Keep three per name and
+show the displaced rule before confirmation. Use only confirmed same-name
+feedback for skill, workflow and individual joint review prompts. Exclude
+it from generic chat. Removing feedback clears the draft and active entries.

@@ -338,6 +338,32 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 			const original = host.memoryComplete;
 			try {
 				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
+				const correction = await desktop("上次的营销，下次先标明受众");
+				const approveLesson = correction.match(/\/确认经验 营销 \S+/u)[0];
+				assert.match(await answer(approveLesson), /已保存/);
+				assert.match(await desktop("/查看经验 营销"), /先标明受众/);
+				let attemptsUsed = 0;
+				host.memoryComplete = async (_, raw, signal, before) => {
+					before();
+					attemptsUsed++;
+					const payload = JSON.parse(raw);
+					if (payload.reviews) return "先看投放";
+					return payload.lessons?.includes("下次先标明受众") ? "受众建议" : "剧本建议";
+				};
+				const combined = await answer("联合分析：短剧剧本投放");
+				assert.match(combined, /综合建议 · 先看投放/);
+				assert.match(combined, /短剧 · 剧本建议/);
+				assert.match(combined, /营销 · 受众建议/);
+				assert.equal(attemptsUsed, 3);
+				const limited = await host.weixinTurn({
+					session: sharedSession, text: "/联合分析 短剧+营销 材料", history: [], budget: 1,
+				});
+				assert.equal(limited.requests, 1);
+				assert.match(limited.reply, /未生成综合建议/);
+				assert.equal(attemptsUsed, 4);
+				assert.match(await answer("/删除经验 营销"), /已清除/);
+				assert.doesNotMatch(await desktop("/查看经验 营销"), /标明受众/);
+				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
 				assert.match(await desktop("查看跨端记忆"), /短剧/);
 				assert.match(await answer("查看跨端记忆"), /详细/);
 				const missing = await host.weixinTurn({
