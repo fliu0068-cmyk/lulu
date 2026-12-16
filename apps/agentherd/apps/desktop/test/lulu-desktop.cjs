@@ -18,6 +18,13 @@ async function wait(label, fn, ms = 15000) {
   throw Error(label);
 }
 async function run() {
+  const notifications = [];
+  if (process.env.LULU_DAILY) {
+    const { Notification } = require("electron");
+    Notification.prototype.show = function () {
+      notifications.push({ title: this.title, body: this.body });
+    };
+  }
   await import("../out/main/index.js");
   const win = await wait("pet window", () =>
     BrowserWindow.getAllWindows().find(
@@ -76,6 +83,10 @@ async function run() {
   } else {
     await goalCheck("查看我的目标", "2/6", true);
     await goalCheck("给我打打气", "已经有进展了", true);
+  }
+  if (process.env.LULU_DAILY) {
+    await require("./lulu-daily.cjs")({ win, js, host, wait, send, goalCheck, notifications });
+    return;
   }
   if (process.env.LULU_GOAL_LIVE) {
     if (LULU_ROUND === "0") {

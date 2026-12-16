@@ -172,3 +172,7 @@ The optional paid check from the repository root is `node scripts/lulu-v2/contex
 In scripts/lulu-v2/weixin run `node --test *.test.mjs`. Include the installed SDK with mocked HTTP and verify that an expired send stops the batch before another confirmation.
 
 The optional paid check `node desktop-live.mjs --live --offline` uses a disposable Electron profile, Pi and a simulated Weixin transport. Drop a denial receipt, interrupt polling twice, try both actions on the old desktop card and chat locally. Replay the message and old code on reconnect. After shutdown verify one persisted denial, no pending approval and no target file.
+
+## Daily desktop checks (T8)
+
+After building the desktop, run `node scripts/lulu-v2/desktop-test.mjs --daily` at the repository root with Poppler installed. Drop a generated two-page PDF in the real renderer. Verify the quoted text and page, fold the pet, and capture one goal reminder at the notification boundary. The optional paid `--daily --live` run also schedules a one-time reminder and checks its delivery and removal. Use the host mailbox-sources and herder lulu-recall tests for GitHub subscription persistence with fake GitHub responses and note search after edits, deletion and restarts.

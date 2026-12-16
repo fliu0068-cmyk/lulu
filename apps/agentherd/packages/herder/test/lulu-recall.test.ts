@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "@agentherd/core";
 import { expect, it } from "vitest";
-import { turnMemory } from "../src/memory.ts";
+import { memoryTools, turnMemory } from "../src/memory.ts";
 
 it("recalls explicit note labels offline across restarts and respects corrections and deletion", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lulu-memory-"));
@@ -25,6 +25,15 @@ it("recalls explicit note labels offline across restarts and respects correction
     const file = add("复习文件：湖面.md", "weixin-test");
     db.close();
     db = open();
+    const search = async (query: string) => {
+      const tool = memoryTools(db.memory, () => {
+        throw Error("unexpected write");
+      }).find((t) => t.name === "memory_search");
+      if (!tool) throw Error("missing memory search");
+      const result = await tool.execute("lookup", { query });
+      return JSON.stringify(result.content);
+    };
+    expect(await search("青松")).toContain("复习代号");
     const recall = (query: string) => turnMemory(db.memory, query);
     expect(db.memory.get(id)?.sourceRef).toBe("desktop-test");
     expect(db.memory.get(file)?.sourceRef).toBe("weixin-test");
@@ -38,6 +47,8 @@ it("recalls explicit note labels offline across restarts and respects correction
       source: "said",
       sourceRef: "weixin-test",
     });
+    expect(await search("青松")).toContain("nothing found");
+    expect(await search("复习代号")).toContain("白桦");
     expect(await recall("复习代号")).toContain("白桦");
     expect(await recall("复习代号")).not.toContain("青松");
     const current = replacement.ids[0];
@@ -47,6 +58,7 @@ it("recalls explicit note labels offline across restarts and respects correction
     db.close();
     db = open();
     expect(await recall("复习代号")).toBe("");
+    expect(await search("白桦")).toContain("nothing found");
     expect(db.memory.search("白桦")).toHaveLength(0);
     expect(db.herderTurns().some((row) => row.text.includes("青松"))).toBe(true);
     expect(await recall("复习文件")).toContain("湖面.md");

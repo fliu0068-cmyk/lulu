@@ -198,6 +198,7 @@ import { mcpServerFor } from "./mcp-socket.ts";
 import { LoginRun } from "./model-logins.ts";
 import { PET_CARDS_MAX, PET_HISTORY_MAX, PetFeed, petConversation } from "./pet.ts";
 import { droppedFiles } from "./pet-drop.ts";
+import { pdfLookup } from "./pet-pdf.ts";
 import type { McpClient } from "./plugin-mcp.ts";
 import { PluginStore, type RunningServer } from "./plugins.ts";
 import { probeModels } from "./probe.ts";
@@ -1754,6 +1755,8 @@ export class Host implements HostApi {
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    const pdf = await pdfLookup(text, paths);
+    if (pdf !== undefined) return { ...this.pet(), goalReply: pdf };
     if (isSharedCommand(text)) {
       const goalReply = paths.length ? "共享记忆仅接收文字，请移除附件。" : this.sharedReply(text);
       return { ...this.pet(), goalReply };

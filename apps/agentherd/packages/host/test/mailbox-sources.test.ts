@@ -1,6 +1,6 @@
 // How the host looks at mailbox sources, and the 信箱 page through the host (ADR 0099).
 
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeChannel } from "@agentherd/channel-fake";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { HostEvent } from "../src/api.ts";
 import { writeConfig } from "../src/config.ts";
 import { Host } from "../src/host.ts";
+import { withLocalBinding } from "../src/local-channel.ts";
 import {
   feedLetters,
   githubLetters,
@@ -408,4 +409,50 @@ describe("the 信箱 page through the host (ADR 0099)", () => {
     expect(removed.sources).toEqual([]);
     expect(removed.letters).toEqual([]);
   });
+});
+
+it("retains a local GitHub subscription, pause state and issue deduplication across restarts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "lulu-sub-"));
+  writeConfig(home, withLocalBinding({}));
+  let shown = issues.slice(1);
+  const create = () =>
+    new Host({
+      home,
+      userHome: home,
+      secrets: memorySecrets(),
+      env: {},
+      profiles: () => [],
+      createChannel: () => new FakeChannel(),
+      gh: async (args) => JSON.stringify(args[1]?.includes("/issues") ? shown : []),
+    });
+  let host = create();
+  try {
+    await host.start();
+    const box = await host.mailboxAdd({
+      kind: "github",
+      name: "fixture",
+      repo: "openai/codex",
+      what: ["issues"],
+    });
+    const source = box.sources[0];
+    if (!source) throw Error("missing source");
+    expect((await host.mailboxRun(source.id)).letters).toEqual([]);
+    shown = issues;
+    expect((await host.mailboxRun(source.id)).letters.map((l) => l.letterId)).toEqual([
+      "issue:902",
+    ]);
+    await host.mailboxSet(source.id, { paused: true });
+    await host.stop();
+    host = create();
+    await host.start();
+    expect(host.mailbox().sources[0]).toMatchObject({ id: source.id, paused: true });
+    await host.mailboxSet(source.id, { paused: false });
+    expect((await host.mailboxRun(source.id)).letters.map((l) => l.letterId)).toEqual([
+      "issue:902",
+    ]);
+    expect((await host.mailboxRemove(source.id)).letters).toEqual([]);
+  } finally {
+    await host.stop();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

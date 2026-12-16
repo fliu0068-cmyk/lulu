@@ -1227,7 +1227,11 @@ export function Pet() {
             offline
               ? "正在连接…"
               : (suggestion ??
-                (drops.length > 0 ? "说点什么，或直接发送" : "说点什么，或输入 /目标…"))
+                (drops.length === 1 && /[.]pdf$/i.test(drops[0]?.name ?? "")
+                  ? "本机查询：/查PDF 关键词"
+                  : drops.length > 0
+                    ? "说点什么，或直接发送"
+                    : "说点什么，或输入 /目标…"))
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}

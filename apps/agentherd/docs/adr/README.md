@@ -124,3 +124,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0118](0118-the-profile-card-keeps-three-fields.md) | The owner's profile card keeps three fields, 称呼, 身份 and 回答方式; entries of 在做, 作息, 喜好 and 在意 are deleted when the database is opened, and the Herder and reviews no longer write them | Accepted |
 | [0119](0119-weixin-turn.md) | Local Weixin preview uses a scoped turn on the resident Herder | Accepted |
 | [0120](0120-local-folder-queue.md) | Queue overlapping local task folders | Accepted |
+| [0121](0121-local-pdf-lookup.md) | Look up text in a dropped PDF locally | Accepted |

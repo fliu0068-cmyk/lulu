@@ -804,3 +804,7 @@ Handle explicit shared-note commands locally before model dispatch. Exclude both
 The event formatter marks a batch containing an owner refusal before the quoted events. Skips, timeouts and approvals do not set that marker. Each projected request can carry up to three folded refusal references and three folded error references from tool results marked isError. This ephemeral note includes no raw arguments or results. It grants no authority. Related follow-ups should read the evidence before acting.
 
 The optional ref argument of decompress selects one original message in the requested block. A reference outside that block fails. The result still has the 60,000 character limit. Existing logs without the new refusal marker remain searchable. This applies to the Herder's stored conversation. The private Weixin turn keeps its own history limits.
+
+### Pet PDF lookup
+
+For a literal query, drop one text PDF and send `/查PDF 关键词`. The local Host displays excerpts with physical page numbers for up to five matching pages. The limits are 80 query characters, 32 MiB input, 4 MiB extracted output and ten seconds. Missing Poppler or invalid input produces a local message. Ordinary attachment handling is unchanged. See [ADR 0121](../adr/0121-local-pdf-lookup.md).
