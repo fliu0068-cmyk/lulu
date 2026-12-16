@@ -846,3 +846,9 @@ Each interactive topic model attempt rechecks daily spend and binding.
 The phone supervisor charges a request per attempted model, including
 fallback, and none for a local refusal. Its chat context keeps at most
 six whole pairs and 6000 UTF-16 units, excluding local notices.
+
+Bound Lulu joint review runs two or three independent text skills in
+parallel. Explicit requests can select skills or use local topic cues.
+A final model call compares successful results. Limit interactive topic
+attempts to four per turn including fallback. Never invoke tools or save
+partial reviews as owner memory.

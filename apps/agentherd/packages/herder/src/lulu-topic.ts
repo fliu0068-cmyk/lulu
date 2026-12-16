@@ -1,6 +1,6 @@
 import type { MemoryStore } from "@agentherd/core";
-
 import { workIntent } from "./lulu-intent.ts";
+import { jointReview, reviewRequest } from "./lulu-review.ts";
 
 const templates = new Map([
   ["短剧", "按集提取人物目标、阻力和反转，标注情绪曲线与结尾钩子，引用原文并给出三条修改建议。"],
@@ -54,6 +54,8 @@ function analysisRequest(s: string) {
 }
 export function topicUsesModel(text: string) {
   const s = text.trim();
+  const review = reviewRequest(s);
+  if (review) return !!review.body;
   const request = analysisRequest(s);
   if (request) return !!request.command;
   const intent = workIntent(s);
@@ -71,6 +73,7 @@ export function isTopic(text: string) {
     /^[/／](?:工作记忆|查看工作记忆|删除工作记忆|偏好|查看偏好|删除偏好|话题|续聊|保存流程|用流程|删除流程|删除话题|查看流程|查看话题|流程列表|学习流程|确认流程|撤销流程|恢复流程|技能列表|用技能|查看技能)/u.test(
       s,
     ) ||
+    !!reviewRequest(s) ||
     !!analysisRequest(s) ||
     preference.test(s) ||
     resume.test(s) ||
@@ -89,6 +92,8 @@ export async function topic(
 ) {
   const unsafe = (s: string) => memory.redact(s) !== s || /\p{Cf}/u.test(s) || s.includes("\0");
   if (text.length > 3000 || unsafe(text)) return "内容过长或包含敏感信息。";
+  const review = reviewRequest(text);
+  if (review) return jointReview(review, templates, complete, active, unsafe);
   const rows = () => memory.list({ kinds: ["note"] }).filter((r) => r.sourceRef === "lulu-topic");
   const focus = (kind: string, id: string) => memory.log("lulu.last." + kind, "", id);
   const last = (kind: string) => memory.lastLog("lulu.last." + kind)?.ref;
@@ -139,7 +144,7 @@ export async function topic(
     return (
       "内置文字技能：" +
       [...templates.keys()].join("、") +
-      "。可说「帮我分析短剧：材料」或「用剧评流程分析：材料」。文字会发给模型。发送 /用技能 名称 材料。"
+      "。可说「帮我分析短剧：材料」或「用剧评流程分析：材料」。文字会发给模型。发送 /用技能 名称 材料。联合分析可用 /联合分析 短剧+营销 材料。"
     );
   if (input === "/工作记忆列表" || input === "/话题列表" || input === "/流程列表") {
     const prefix =

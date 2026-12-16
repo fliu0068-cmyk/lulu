@@ -248,3 +248,6 @@ on the phone. Reject an invalid destination before analysis, check the
 workflow receives only the selected text, reject desktop confirmation of
 the phone draft, confirm once on mobile, then reopen the Word file. Check
 invalid UTF-8, a duplicate destination and multiline Unicode conversion.
+
+Check automatic and named joint reviews, parallel fan-out, partial
+failure, ordered synthesis and suppression after a binding change.

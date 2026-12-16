@@ -1791,6 +1791,7 @@ export class Host implements HostApi {
     if (topicUsesModel(text) && this.overBudget()) return "今日已报费用达到预算，暂停分析。";
     const bound = this.boundNotes(session);
     if (!bound) return "共享记忆未连接。";
+    let attempts = 0;
     try {
       return await bound.access.topic(
         text,
@@ -1798,6 +1799,7 @@ export class Host implements HostApi {
           this.memoryComplete(system, user, signal, () => {
             if (this.overBudget() || this.boundNotes(session)?.access !== bound.access)
               throw Error("topic no longer available");
+            if (++attempts > 4) throw Error("topic attempt limit");
             reserve?.();
           }),
         () => this.boundNotes(session)?.access === bound.access,

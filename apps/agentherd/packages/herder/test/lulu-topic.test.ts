@@ -234,3 +234,53 @@ it("routes named analysis through the same topic, budget and workflow handlers",
     db.close();
   }
 });
+
+it("fans out independent skills, then joins the successful results in order", async () => {
+  const db = Store.open(":memory:");
+  try {
+    let active = true;
+    const calls: string[] = [];
+    let running = 0,
+      peak = 0;
+    const run = (s: string) =>
+      topic(
+        db.memory,
+        s,
+        async (system, body) => {
+          calls.push(body);
+          const input = JSON.parse(body);
+          if (input.reviews) {
+            expect(input.reviews.map((r: { name: string }) => r.name)).toEqual(["短剧", "营销"]);
+            return "先改开头";
+          }
+          peak = Math.max(peak, ++running);
+          await Promise.resolve();
+          running--;
+          if (system.includes("岗位要求")) throw Error("private failure");
+          return system.includes("反转") ? "场景" : "受众";
+        },
+        () => active,
+      );
+    for (const text of ["/联合分析 短剧+短剧 内容", "/联合分析 未知+营销 内容", "/联合分析"])
+      expect(await run(text)).toContain("用法");
+    expect(calls).toHaveLength(0);
+    const line = "从短剧和营销两个角度分析：合成剧本";
+    expect(isTopic(line) && topicUsesModel(line)).toBe(true);
+    expect(await run(line)).toContain("综合建议 · 先改开头");
+    expect(peak).toBe(2);
+    expect(calls).toHaveLength(3);
+    expect(await run("联合分析：只有一个剧本")).toContain("用法");
+    expect(calls).toHaveLength(3);
+    expect(await run("联合分析：短剧剧本如何投放")).toContain("综合建议");
+    const partial = await run("/联合分析 短剧+求职+营销 材料");
+    expect(partial).toContain("求职 · 未取得结果");
+    expect(partial).not.toContain("private failure");
+    expect(await run("/联合分析 求职+营销 材料")).toContain("未生成综合建议");
+    const stale = run(line);
+    active = false;
+    expect(await stale).toContain("连接已变化");
+    expect(db.memory.list()).toHaveLength(0);
+  } finally {
+    db.close();
+  }
+});
