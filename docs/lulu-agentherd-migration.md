@@ -1,8 +1,19 @@
 # 噜噜第二代实施交接计划
 
+主计划 · 2026-12-16 13:34（上海时间）
+
+### 当前交接 · T8 日常使用自动验证通过
+
+分支 `feat/lulu-agentherd`，提交 `36d05ee`。以下测试使用隔离数据，未操作正式账号，未重启在线预览。当前预览仍为 C2，T4、T6、T7、T8 尚未加载。复核微信监听单实例，预览已连接、1 个已完成任务、无待审批。
+
+- PDF 原先仅传递路径。新增拖入一份文字版 PDF 后输入 `/查PDF 关键词`，本机用 Poppler 的 pdftotext 按物理页提取，最多返回 5 页原文片段。桌宠渲染器接受自动拖放事件并显示第 2 页原句，无任务或模型调用。扫描件 OCR、自由问答及点击跳页未覆盖。见 [ADR 0121](../apps/agentherd/docs/adr/0121-local-pdf-lookup.md)。
+- 构建桌面后在仓库根执行 `node scripts/lulu-v2/desktop-test.mjs --daily`。真实折叠后每分钟检查目标提醒，拦截系统通知发送，检查仅一次、隐藏目标标题。追加 `--live` 付费验证一次性定时器到期后进入折叠桌宠聊天并自动移除，本轮 DeepSeek Flash 含探针 2 次。未验收 macOS 实际弹窗。两轮退出码均为 0，临时目录已清理，退出日志仍有原生 mutex lock failed，留待 T9 排查。
+- 在 `apps/agentherd` 运行 `node_modules/.bin/vitest run packages/host/test/{mailbox-sources,pet-pdf}.test.ts packages/herder/test/lulu-recall.test.ts packages/core/test/e2e/mailbox.e2e.test.ts apps/desktop/test/pet-notify.test.ts`。27 项通过。模拟 GitHub 返回，真实本地 Host 验证首次基线、新 issue、暂停、重启恢复、去重与移除。未连真实 GitHub 账号，不等于旧版跨仓库推荐。私有笔记 memory_search 验证重启、纠正后旧值消失、删除后不命中。
+- 回归 156 个文件共 1583 项通过、6 项跳过，微信另 41 项通过。herder、host、desktop 类型检查及构建通过。接手先运行 `git status -sb`。下一项 T9 体验、切换和回退演练，保持正式入口不变，需要本人配合的测试暂缓。
+
 主计划 · 2026-12-16 13:25（上海时间）
 
-### 当前交接 · T7 权限与连接器断线验证通过
+### 历史交接 · T7 权限与连接器断线验证通过
 
 分支 `feat/lulu-agentherd`，提交 `e23fa90`。隔离桌宠实际拒绝一次 Pi 文件写入，模拟微信回复丢失及轮询中断。断线期间桌宠仍能用 DeepSeek Flash 聊天，重复点击和重连重放均未改变决定。关机后查库仅一条拒绝，零待审批，目标文件不存在。发送时发现绑定失效会停止处理当前批次，见[微信阶段](lulu-weixin.md)。
 
