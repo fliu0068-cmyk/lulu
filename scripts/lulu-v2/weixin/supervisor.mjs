@@ -4,9 +4,12 @@ import {
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 
-// The listener keeps only delivered text pairs for its current owner. The resident
+// The listener keeps recent text pairs for its current owner. The resident
 // Herder selects tools. No model keys, desktop transcript or fallback model here.
-export function supervisor(home, { connect = connectHost, signal } = {}) {
+export function supervisor(
+	home,
+	{ connect = connectHost, signal, timeoutMs = 65000 } = {},
+) {
 	const history = [];
 	let budget = 30;
 	return async (text) => {
@@ -18,16 +21,28 @@ export function supervisor(home, { connect = connectHost, signal } = {}) {
 			return "共享笔记尚未启用，这条命令未发送给模型。";
 		if (!budget) return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
 		const cancelled = AbortSignal.any([
-			AbortSignal.timeout(65000),
+			AbortSignal.timeout(timeoutMs),
 			...(signal ? [signal] : []),
 		]);
 		let client;
-		const close = () => client?.close();
-		cancelled.addEventListener("abort", close, { once: true });
+		// Ending a socket does not guarantee that an outstanding RPC will settle.
+		const deadline = Promise.withResolvers();
+		const abort = () => deadline.reject(cancelled.reason);
+		cancelled.addEventListener("abort", abort, { once: true });
+		const wait = (operation) => Promise.race([operation, deadline.promise]);
 		try {
-			client = await connect(socketPath(home));
 			cancelled.throwIfAborted();
-			const s = await client.host.status();
+			client = await wait(
+				Promise.resolve(connect(socketPath(home))).then((connection) => {
+					if (cancelled.aborted) {
+						connection.close();
+						cancelled.throwIfAborted();
+					}
+					return connection;
+				}),
+			);
+			cancelled.throwIfAborted();
+			const s = await wait(client.host.status());
 			if (
 				s.home !== home ||
 				!s.channel.local ||
@@ -39,11 +54,13 @@ export function supervisor(home, { connect = connectHost, signal } = {}) {
 			cancelled.throwIfAborted();
 			const reserved = Math.min(budget, 4);
 			budget -= reserved;
-			const r = await client.host.weixinTurn({
-				text,
-				history: [...history],
-				budget: reserved,
-			});
+			const r = await wait(
+				client.host.weixinTurn({
+					text,
+					history: [...history],
+					budget: reserved,
+				}),
+			);
 			cancelled.throwIfAborted();
 			if (
 				!Number.isInteger(r.requests) ||
@@ -61,10 +78,12 @@ export function supervisor(home, { connect = connectHost, signal } = {}) {
 			if (history.length > 12) history.splice(0, 2);
 			return r.reply;
 		} catch {
+			if (cancelled.reason?.name === "TimeoutError")
+				return "等待电脑主管回复超时，没有自动重试。请稍后再试。";
 			return "暂时联系不上电脑主管，请检查预览桌宠是否已更新并启动。没有自动重试。";
 		} finally {
-			cancelled.removeEventListener("abort", close);
-			close();
+			cancelled.removeEventListener("abort", abort);
+			client?.close();
 		}
 	};
 }

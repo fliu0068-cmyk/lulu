@@ -116,3 +116,70 @@ test("Weixin poll and pet share a live host socket and one Herder without mixing
 		rmSync(home, { force: true, recursive: true });
 	}
 });
+
+function mockSupervisor(turn, options = {}) {
+	const home = "/tmp/wx-test";
+	const calls = [];
+	const status = {
+		home,
+		mode: "observe",
+		channel: { local: true, bound: true, connected: true },
+	};
+	const host = {
+		status: async () => status,
+		weixinTurn: async (input) => {
+			calls.push(input);
+			return turn(input);
+		},
+	};
+	const ask = supervisor(home, {
+		...options,
+		connect: async () => ({ host, close() {} }),
+	});
+	return { ask, calls, status };
+}
+
+test("offline and lost responses do not retry or contaminate the next conversation", async () => {
+	const { ask, calls, status } = mockSupervisor(({ text }) => {
+		if (text === "lost") throw Error("private host detail");
+		return { requests: 1, reply: "ok" };
+	});
+	status.channel.connected = false;
+	assert.match(await ask("offline"), /联系不上/);
+	assert.equal(calls.length, 0);
+	status.channel.connected = true;
+	assert.equal(await ask("first"), "ok");
+	assert.match(await ask("lost"), /没有自动重试/);
+	assert.equal(await ask("next"), "ok");
+	assert.deepEqual(
+		calls.map((c) => c.text),
+		["first", "lost", "next"],
+	);
+	assert.deepEqual(calls.at(-1).history, ["first", "ok"]);
+});
+
+test("the request budget includes tool rounds and is not renewed by clearing chat", async () => {
+	const { ask, calls } = mockSupervisor(({ budget }) => ({
+		requests: budget,
+		reply: "ok",
+	}));
+	for (let i = 0; i < 8; i++) assert.equal(await ask("test"), "ok");
+	await ask("/清空");
+	assert.match(await ask("again"), /30/);
+	assert.deepEqual(
+		calls.map((c) => c.budget),
+		[4, 4, 4, 4, 4, 4, 4, 2],
+	);
+});
+
+test("a stalled host cannot hold the listener open past the deadline", async () => {
+	const { ask, calls } = mockSupervisor(() => new Promise(() => {}), {
+		timeoutMs: 15,
+	});
+	const result = await Promise.race([
+		ask("test"),
+		new Promise((resolve) => setTimeout(() => resolve("stuck"), 200)),
+	]);
+	assert.match(result, /超时/);
+	assert.equal(calls.length, 1);
+});

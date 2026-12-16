@@ -10,7 +10,7 @@ import {
   registerFauxProvider,
   streamSimple,
 } from "@earendil-works/pi-ai/compat";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   beforeToolMarkup,
   Herder,
@@ -1177,6 +1177,33 @@ describe("Weixin turns on the resident Herder", () => {
     expect(rec.started).toEqual([]);
     expect(rec.said).toEqual([]);
   });
+  it("discards a late task proposal and restores the next desktop turn", async () => {
+    const { herder, rec, faux } = setup();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      faux.setResponses([
+        () => {
+          clock.mockReturnValue(start + 60000);
+          return fauxAssistantMessage(
+            [fauxToolCall("session_start", { ownerText: "late-owner", name: "late" })],
+            { stopReason: "toolUse" },
+          );
+        },
+        () => fauxAssistantMessage("desktop-back"),
+      ]);
+      const phone = herder.weixinTurn({ text: "late-owner", history: [], budget: 4 });
+      herder.ownerMessage("still there?");
+      expect(await phone).toEqual({ requests: 1 });
+      await herder.idle();
+      expect(rec.started).toEqual([]);
+      expect(rec.said).toEqual(["desktop-back"]);
+      expect(JSON.stringify(rec.turns)).not.toContain("late-owner");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("limits requests and restores the desktop after blocked calls", async () => {
     const { herder, rec, faux } = setup();
     faux.setResponses([
