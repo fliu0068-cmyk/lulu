@@ -64,3 +64,43 @@ it("ignores ordinary text and rejects malformed commands without writing", () =>
     db.close();
   }
 });
+
+it("withdraws a shared fact from active search while retaining revisions and the original local chat", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lulu-recall-scope-"));
+  const open = () => Store.open(join(dir, "shared.sqlite"));
+  const chat = Store.open(join(dir, "desktop.sqlite"));
+  let db = open();
+  try {
+    const desktop = sharedNotes(db.memory, "desktop");
+    const phone = sharedNotes(db.memory, "weixin");
+    chat.addHerderTurn("owner", "练习代号 SilverPine");
+    expect(phone("/查共享 代号")).toContain("未找到");
+    expect(desktop("/共享 代号 SilverPine")).toContain("已共享");
+    const [first] = db.memory.search("SilverPine");
+    expect(first).toMatchObject({ sourceRef: "desktop", scope: "lulu:shared:v1" });
+    expect(phone("/查共享 代号")).toContain("SilverPine");
+    expect(phone("/改共享 代号 GoldenBirch")).toContain("已更新");
+    expect(db.memory.search("SilverPine")).toHaveLength(0);
+    expect(desktop("/撤回共享 代号")).toContain("已变化");
+    expect(desktop("/查共享 代号")).toContain("GoldenBirch");
+    const [updated] = db.memory.search("GoldenBirch");
+    expect(updated?.sourceRef).toBe("weixin");
+    expect(desktop("/撤回共享 代号")).toContain("已撤回");
+    db.close();
+    db = open();
+    expect(db.memory.search("SilverPine")).toHaveLength(0);
+    expect(db.memory.search("GoldenBirch")).toHaveLength(0);
+    expect(sharedNotes(db.memory, "weixin")("/查共享 代号")).toContain("未找到");
+    expect(
+      db.memory
+        .revisions({ memoryId: updated.id })
+        .some((r) => r.before?.abstract.includes("GoldenBirch")),
+    ).toBe(true);
+    expect(chat.searchHerderTurns("SilverPine")).toHaveLength(1);
+    expect(db.searchHerderTurns("SilverPine")).toHaveLength(0);
+  } finally {
+    db.close();
+    chat.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
