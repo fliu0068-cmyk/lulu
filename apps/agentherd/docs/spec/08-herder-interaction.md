@@ -334,3 +334,15 @@ category and phase. A follow-up phase update requires a current project.
 Only the tagged style is included in ordinary phone prompts. The desktop pet
 handles the same statements locally before goal routing. Unknown phrases
 follow normal conversation rules. The owner card keeps its three fields.
+
+### Shared work context (ADR 0124)
+
+In the bound preview the assistant tab prepares drafts. Work memory commands
+list, inspect, replace and clear a named context. Supported work statements
+use the configured text model and must yield literal evidence. Explicit style
+feedback and native profile review keep their separate paths. A named topic
+can hold material within the 3,000-character command limit. A follow-up uses
+bounded history, never arbitrary desktop or phone history. Named personal
+methods can be taught in a sentence. Reuse requires supplied material.
+Drama workflow quotes must occur in that material and generated suggestions
+are labelled separately. Generated analysis can be wrong.

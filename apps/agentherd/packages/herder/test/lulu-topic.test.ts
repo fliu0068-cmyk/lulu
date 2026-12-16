@@ -79,3 +79,99 @@ it("only retrieves preferences for the selected name and clears them", async () 
     db.close();
   }
 });
+
+it("grounds work facts and applies them only to matching work", async () => {
+  const store = Store.open(":memory:");
+  const inputs: string[] = [];
+  const run = (message: string) =>
+    topic(
+      store.memory,
+      message,
+      async (_, user) => {
+        inputs.push(user);
+        return user.startsWith("{")
+          ? "分析结果"
+          : JSON.stringify({ evidence: ["短剧出海", "东南亚市场", "英文素材我一般不太喜欢直译"] });
+      },
+      () => true,
+    );
+  try {
+    const intro = "最近一直在搞短剧出海，主要做东南亚市场。英文素材我一般不太喜欢直译。";
+    expect(isTopic(intro)).toBe(true);
+    expect(await run(intro)).toContain("东南亚");
+    expect(await run("我的短剧目标市场是哪里？")).toContain("东南亚");
+    await run("我做短剧时更喜欢标出冲突");
+    await run("/用技能 短剧 材料");
+    expect(inputs.at(-1)).toContain("标出冲突");
+    expect(inputs.at(-1)).toContain("不太喜欢直译");
+    await run("/用技能 营销 材料");
+    expect(inputs.at(-1)).not.toContain("东南亚");
+    expect(await run("最近在做短剧出海，主要做日本市场。")).toContain("未修改");
+    expect(await run("/查看工作记忆 短剧")).toContain("东南亚");
+    await run("/工作记忆 短剧 目标市场改为日本");
+    expect(await run("/查看工作记忆 短剧")).not.toContain("东南亚");
+    await run("/删除工作记忆 短剧");
+    expect(await run("/查看工作记忆 短剧")).toContain("暂无");
+    for (const s of [
+      "我最近在做短剧，主要面向哪个市场？",
+      "最近在做短剧，主要面向客户甲",
+      "这次分析短剧，按五步来做",
+      "他说以后分析短剧，按五步来做",
+      "最近在做短剧，主要做国内市场，不要记住",
+    ])
+      expect(isTopic(s)).toBe(false);
+  } finally {
+    store.close();
+  }
+});
+
+it("does not restore stale context or a deleted method when a concurrent edit wins", async () => {
+  const db = Store.open(":memory:");
+  const run = (s: string) =>
+    topic(
+      db.memory,
+      s,
+      async () => "回复",
+      () => true,
+    );
+  try {
+    await run("/话题 甲 第一份");
+    const result = await topic(
+      db.memory,
+      "接着聊，内容是什么",
+      async () => {
+        await run("/话题 乙 第二份");
+        return "过期";
+      },
+      () => true,
+    );
+    expect(result).toContain("已变化");
+    await run("/删除话题 乙");
+    expect(await run("接着聊")).toContain("没有可续聊");
+    await run("/保存流程 默认 旧流程");
+    await run("以后分析短剧，按照钩子、情绪曲线、付费卡点三个维度分析。");
+    expect(await run("/查看流程 短剧")).toContain("情绪曲线");
+    expect(await run("按上次的方法分析这个剧本")).toContain("请把");
+    await run("/删除流程 短剧");
+    expect(await run("按上次的方法，开场")).toContain("已删除");
+  } finally {
+    db.close();
+  }
+});
+
+it("does not pass off an invented quote as the owner's script", async () => {
+  const db = Store.open(":memory:");
+  try {
+    const answer = await topic(
+      db.memory,
+      "/用技能 短剧 雨夜捡到一封信",
+      async () => JSON.stringify({ answer: "建议突出悬念", quote: "虚构台词" }),
+      () => true,
+    );
+    expect(answer).toContain("材料摘录：雨夜捡到一封信");
+    expect(answer).not.toContain("虚构台词");
+    expect(answer).toContain("模型生成");
+  } finally {
+    db.close();
+  }
+});

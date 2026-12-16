@@ -505,6 +505,23 @@ describe("tools", () => {
     expect(noClaude.rec.started[0]?.profileId).toBe("pi");
   });
 
+  it("uses compatible coding workers on a complex request without a model hint", async () => {
+    const text = "排查死锁并修复并发错误";
+    const profiles = [
+      { id: "pi", name: "Pi" },
+      { id: "codex", name: "Codex" },
+    ];
+    const models = [
+      { ref: "deepseek/deepseek-flash", agents: ["pi"] },
+      { ref: "site/gpt-6.1-sol", agents: ["pi", "codex"] },
+    ];
+    const { call, rec } = tools({ ownerText: text }, { profiles, models });
+    const input = { name: "修复并发", ownerText: text, project: tmpdir() };
+    await call("session_start", input);
+    await call("session_start", { ...input, profile: "pi" });
+    expect(rec.started.map((r) => r.profileId)).toEqual(["codex", "pi"]);
+  });
+
   it("swaps a model that does not answer for the next in its tier, then other tiers", async () => {
     const dir = tmpdir();
     const models = [

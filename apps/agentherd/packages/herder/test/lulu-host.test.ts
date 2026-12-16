@@ -86,3 +86,32 @@ it("reuses a workflow, resumes after restart and rejects stale results", async (
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("resumes only this binding's chosen topic and latest named workflow after restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lulu-focus-"));
+  let host = openLuluHost(root);
+  const calls: string[] = [];
+  const complete = async (_: string, input: string) => {
+    calls.push(input);
+    return "结果";
+  };
+  try {
+    let access = host.bind("alice", "bot");
+    await access.topic("/话题 方案 " + "甲".repeat(250) + "第二份是蓝色", complete, () => true);
+    await access.topic("/保存流程 剧本 先写冲突后给建议", complete, () => true);
+    host.close();
+    host = openLuluHost(root);
+    access = host.bind("alice", "bot");
+    await access.topic("刚才那三个，你觉得第二个怎么样？", complete, () => true);
+    expect(calls[0]).toContain("第二份是蓝色");
+    await access.topic("按上次的方法，剧本正文", complete, () => true);
+    expect(calls[1]).toContain("先写冲突");
+    expect(calls[1]).not.toContain("蓝色");
+    access = host.bind("other", "bot");
+    expect(await access.topic("接着聊", complete, () => true)).toContain("没有可续聊");
+    expect(calls).toHaveLength(2);
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

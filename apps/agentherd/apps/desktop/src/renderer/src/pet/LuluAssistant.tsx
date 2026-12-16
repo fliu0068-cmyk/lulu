@@ -206,6 +206,35 @@ export function LuluAssistant({
   };
   return (
     <div className="lulu-gallery lulu-assist" style={{ height }}>
+      <b>双端工作 · 微信与桌宠</b>
+      <span>仅共享选定的话题、流程和工作记忆。分析时会把相关文字发给模型，请勿填写敏感内容。</span>
+      <div className="la-tools">
+        {[
+          ["新建话题", "/话题 "],
+          ["接着聊", "接着聊，"],
+          ["上次方法", "按上次的方法，"],
+          ["保存流程", "/保存流程 "],
+          ["工作记忆", "/工作记忆 "],
+        ].map(([label, prefix]) => (
+          <button key={label} type="button" onClick={() => fill(prefix + draft)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <span>新建时填写「名称 内容」，例如「短剧 开场是雨夜」。按钮只填草稿。</span>
+      <div className="la-tools">
+        {["话题列表", "流程列表", "技能列表", "工作记忆列表"].map((label) => (
+          <button
+            key={label}
+            type="button"
+            disabled={!!draft}
+            title={draft ? "请先保留或清空当前草稿" : label}
+            onClick={() => fill("/" + label)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="la-line">
         <b>今日用量</b>
         <button type="button" onClick={refresh}>

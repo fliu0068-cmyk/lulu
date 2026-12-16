@@ -212,3 +212,9 @@ On macOS with local Pi and Codex assets, run node scripts/package-mac.ts
 signature, launch via the packaged listener command in scripts/lulu-v2/weixin,
 check the bound observe profile, then close the preview and launch the original
 command to restore development mode. No DWS or distribution image in this build.
+
+The Lulu work-context scenario covers grounded extraction, scoped recall,
+deletion, superseded focus, restart, and owner isolation in lulu-topic.test.ts
+and lulu-host.test.ts. tools.test.ts and weixin-start.test.ts cover routing.
+The pet-dock scenario checks a topic button fills an unsent draft. Parent
+supervisor.test.mjs exercises a simulated owner across both endpoints.

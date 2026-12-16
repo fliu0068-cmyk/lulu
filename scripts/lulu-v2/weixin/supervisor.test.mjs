@@ -350,6 +350,20 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 				};
 				assert.equal(await answer("继续昨天那个短剧项目"), "检查失踪原因");
 				assert.match(await desktop("/查看话题 短剧"), /待核实原因/);
+				host.memoryComplete = async () => JSON.stringify({evidence:["短剧出海","东南亚市场"]});
+				assert.match(await answer("最近一直在搞短剧出海，主要做东南亚市场。"),/东南亚市场/);
+				assert.match(await desktop("我的短剧目标市场是哪里？"),/东南亚市场/);
+				assert.match(await desktop("以后分析短剧，按照钩子、冲突和卡点来做。"),/已保存/);
+				host.memoryComplete = async (_,user) => {
+					const data = JSON.parse(user);
+					assert.match(data.flow,/卡点/);
+					assert.match(data.work,/东南亚/);
+					return "节奏建议";
+				};
+				assert.match(await answer("按上次的方法，合成材料"),/节奏建议/);
+				await desktop("/话题 新剧 第一份红色，第二份蓝色，第三份绿色");
+				host.memoryComplete = async (_,user) => JSON.parse(user).context.includes("蓝色")?"蓝色":"缺失";
+				assert.equal(await answer("刚才那三个，第二个是什么？"),"蓝色");
 			} finally {
 				host.memoryComplete = original;
 			}

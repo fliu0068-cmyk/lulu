@@ -179,6 +179,13 @@ Object.assign(window, {
         () => window.speechSynthesis.getVoices().some((v) => v.localService && /^zh/i.test(v.lang)),
         "local Chinese voice",
       );
+    button("新建话题")?.click();
+    await until(
+      () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value === "/话题 ",
+      "topic draft",
+    );
+    button("助手")?.click();
+    await until(() => button("Codex"), "back to agents");
     button("Codex")?.click();
     await until(
       () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value.includes("Codex"),

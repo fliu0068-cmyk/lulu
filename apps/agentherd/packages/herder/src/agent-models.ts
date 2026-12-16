@@ -20,6 +20,16 @@ import {
 export const CODEX_KEY_ENV = "AGENTHERD_CODEX_KEY";
 export const CODEX_PROVIDER = "agentherd";
 
+/** A hint for unnamed tasks. Never grants permissions or overrides a named worker. */
+export function complexCode(text: string) {
+  return (
+    !/(?:只写文案|无需编程|不改代码|不写代码|只做文案|不要重构|只翻译)/u.test(text) &&
+    /重构(?:项目|代码|模块|架构)|跨文件|多文件|排查(?:崩溃|死锁|内存泄漏)|修复.*(?:错误|故障|bug|崩溃)|代码审查|\b(?:refactor|debug|code review|race condition)\b/iu.test(
+      text,
+    )
+  );
+}
+
 /** GPT-family models (gpt-*, o1/o3/o4…, codex-*), optionally behind a vendor prefix. */
 export function isGptModel(id: string): boolean {
   return /(^|\/)(gpt-|chatgpt|codex|o[1-9](-|$))/i.test(id);

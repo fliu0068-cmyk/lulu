@@ -12,6 +12,7 @@ export {
   CODEX_KEY_ENV,
   CODEX_PROVIDER,
   claudeCanRun,
+  complexCode,
   isGptModel,
   type ModelChoice,
   modelChoices,

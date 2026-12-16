@@ -819,3 +819,11 @@ Count returned Weixin assistant messages in the local daily totals with a
 weixin/ model prefix. Omit prompt, sequence and round. The pet optionally
 requests today's aggregate with pet(true). Missing provider cost is unknown.
 This excludes worker and background requests. The threshold is advisory.
+
+### Owner task routing (ADR 0124)
+
+When the hard flag is absent, infer complex coding work from the copied owner
+request. Prefer compatible Claude Code for hard work, then a GPT model with
+Codex, then native tier order. Respect explicit agent and model decisions.
+Private phone tasks still use the configured default model and the preview
+approval path. Refuse unsupported explicit worker names before starting.

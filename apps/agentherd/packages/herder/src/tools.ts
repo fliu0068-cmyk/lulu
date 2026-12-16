@@ -19,7 +19,7 @@ import type { AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { agentForModel } from "./agent-models.ts";
+import { agentForModel, complexCode, isGptModel } from "./agent-models.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
 import {
   decisionsText,
@@ -630,7 +630,7 @@ export function herderTools(
         const t = turn();
         if (t.kind === "event" || t.kind === "letters")
           throw new Error("tasks start only when the owner asks; offer it with ask");
-        const hard = args.hard === true;
+        const hard = args.hard ?? complexCode(args.ownerText);
         const named = args.profile?.trim() || undefined;
         const zcode = named === ZCODE_PROFILE;
         if (!zcode && !isVerbatim(args.ownerText, t.ownerText)) {
@@ -714,7 +714,11 @@ export function herderTools(
           const preferred =
             (named === undefined && hard && ids.includes("claude")
               ? order.find((entry) => runs(entry, "claude"))
-              : undefined) ?? order.find((entry) => runs(entry, named));
+              : undefined) ??
+            (named === undefined && hard && pickable.includes("codex")
+              ? order.find((entry) => isGptModel(entry.model) && runs(entry, "codex"))
+              : undefined) ??
+            order.find((entry) => runs(entry, named));
           const asked = askedModel ?? preferred?.model;
           if (asked === undefined) {
             throw new Error("no configured model can run this task; configure models in Lulu");

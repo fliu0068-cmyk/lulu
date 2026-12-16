@@ -61,6 +61,8 @@ it("starts compatible agents in a private local workspace with the configured mo
       "deepseek/deepseek-flash",
     );
     await expect(run("用Codex：写计划")).rejects.toThrow(/不可用/);
+    await expect(run("使用 DeepSeek Harness 执行任务：写计划")).rejects.toThrow(/不可用/);
+    await expect(run("请用 Codex：写计划")).rejects.toThrow(/不可用/);
     status.profiles.push("codex", "claude");
     Object.assign(service, {
       id: "gw",

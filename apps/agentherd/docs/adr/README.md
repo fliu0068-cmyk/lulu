@@ -127,3 +127,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0121](0121-local-pdf-lookup.md) | Look up text in a dropped PDF locally | Accepted |
 | [0122](0122-lulu-owner-memory.md) | Allow bounded owner memory across the Lulu preview | Accepted |
 | [0123](0123-lulu-assistant.md) | Local reminders, utility controls and preview packaging | Accepted |
+| [0124](0124-lulu-work-context.md) | Scope work memory and last-method references to one binding | Accepted |

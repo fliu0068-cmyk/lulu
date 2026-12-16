@@ -46,6 +46,7 @@ import {
   activityTurns,
   agentForModel,
   builtinProviders,
+  complexCode,
   dreamModels,
   fallbackOrder,
   feeling,
@@ -1913,13 +1914,14 @@ export class Host implements HostApi {
       )
       .map((p) => p.id);
     const runners = modelChoices(settings, ids).find((m) => m.ref === pi.ref)?.agents ?? [];
-    const explicit = /^用(Pi|Codex|Claude(?: Code)?)[：:，, ]/iu
-      .exec(prompt.trim())?.[1]
-      ?.toLowerCase()
-      .split(" ")[0];
+    const explicit =
+      /^(?:请)?(?:使用|用)\s*(Pi|Codex|Claude(?: Code)?|DSH|DeepSeek Harness|ZCode|Antigravity)[：:，, ]/iu
+        .exec(prompt.trim())?.[1]
+        ?.toLowerCase()
+        .split(" ")[0];
     if (!runners.length || (explicit && !runners.includes(explicit)))
       throw new Error("执行器不可用或不支持默认模型");
-    const hard = /重构|跨文件|修复.*(?:错误|故障|bug)|代码审查|refactor|debug/iu.test(prompt);
+    const hard = complexCode(prompt);
     const runner = explicit ?? agentForModel(pi.ref, ids, hard, runners);
     const dir = join(this.opts.home, "weixin-workspace");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
