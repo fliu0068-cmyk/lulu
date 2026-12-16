@@ -20,6 +20,7 @@ export function companion(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS companion(
  id INTEGER PRIMARY KEY CHECK(id=1),name TEXT DEFAULT '',tone TEXT DEFAULT '温柔',
  alarm TEXT DEFAULT '',rest TEXT DEFAULT '',last TEXT DEFAULT '');
+ CREATE TABLE IF NOT EXISTS weekly_rest(id INTEGER PRIMARY KEY CHECK(id=1),label TEXT NOT NULL);
  INSERT OR IGNORE INTO companion(id) VALUES(1);`);
   function settings() {
     return db.prepare("SELECT * FROM companion WHERE id=1").get() as unknown as Record<
@@ -27,10 +28,24 @@ export function companion(db: DatabaseSync) {
       string
     >;
   }
+  function calendar(today: string) {
+    const label = String(
+      db.prepare("SELECT label FROM weekly_rest WHERE id=1").get()?.label ?? "无",
+    );
+    const days = label === "周末" ? "六日" : label.slice(1);
+    const skipToday = settings().rest === today;
+    const start = new Date(today).getUTCDay();
+    return {
+      label,
+      weekly: days.length,
+      off: (offset: number) =>
+        (offset === 0 && skipToday) || days.includes("日一二三四五六"[(start + offset) % 7]),
+    };
+  }
   function feedback(g: Goal | undefined, today: string, notification = false) {
-    const { name, tone, rest } = settings();
+    const { name, tone } = settings();
     const who = name ? `${name}，` : "";
-    if (rest === today) return `${who}今天休息，明天再看看。`;
+    if (calendar(today).off(0)) return `${who}今天休息，改天再看看。`;
     if (!g) return `${who}目前没有进行中的目标。`;
     const complete = g.done === g.total;
     const summary = notification ? "" : `「${g.title}」${g.done}/${g.total} 份。`;
@@ -71,11 +86,11 @@ export function companion(db: DatabaseSync) {
       return feedback(g, today);
     } else if (input !== "陪伴") return;
     const s = settings();
-    return `称呼 · ${s.name || "未设置"}\n语气 · ${s.tone}\n目标提醒 · ${s.alarm || "关闭"}${s.rest === today ? "（今天休息）" : ""}${s.alarm ? "\n需保持桌宠运行并允许通知。免打扰时段不提醒。" : ""}`;
+    return `称呼 · ${s.name || "未设置"}\n语气 · ${s.tone}\n目标提醒 · ${s.alarm || "关闭"}${calendar(today).off(0) ? "（今天休息）" : ""}${s.alarm ? "\n需保持桌宠运行并允许通知。免打扰时段不提醒。" : ""}`;
   }
   function claim(today: string, time: string) {
     const s = settings();
-    if (!s.alarm || s.rest === today || s.last >= today || time < s.alarm) return;
+    if (!s.alarm || calendar(today).off(0) || s.last >= today || time < s.alarm) return;
     const g = db
       .prepare(`SELECT * FROM goals WHERE state='进行中'
  AND minutes<=(SELECT budget FROM settings WHERE id=1)-COALESCE((SELECT sum(minutes) FROM work WHERE day=?),0)
@@ -86,5 +101,5 @@ export function companion(db: DatabaseSync) {
     if (db.prepare("UPDATE companion SET last=? WHERE id=1 AND last<?").run(today, today).changes)
       return body;
   }
-  return { handle, claim, feedback };
+  return { handle, claim, feedback, calendar };
 }

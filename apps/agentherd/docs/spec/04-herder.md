@@ -808,3 +808,7 @@ The optional ref argument of decompress selects one original message in the requ
 ### Pet PDF lookup
 
 For a literal query, drop one text PDF and send `/查PDF 关键词`. The local Host displays excerpts with physical page numbers for up to five matching pages. The limits are 80 query characters, 32 MiB input, 4 MiB extracted output and ten seconds. Missing Poppler or invalid input produces a local message. Ordinary attachment handling is unchanged. See [ADR 0121](../adr/0121-local-pdf-lookup.md).
+
+### Lulu shared calendar
+
+An interview request with a monthly horizon and one hour per day asks for an exact date, budget and weekly rest preference. Confirmation atomically creates twelve 20-minute exercises and sets the disclosed shared budget and rest days. The rolling forecast and local reminder claims skip weekly and one-off rest days. Skipped days never earn progress. Disabling weekly rest leaves recorded work intact.

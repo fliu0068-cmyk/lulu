@@ -63,3 +63,27 @@ test("owner binding, shared progress, desktop reminders and duplicate delivery",
 	await answer("你好");
 	assert.deepEqual(calls, ["你好"]);
 });
+
+test("interview lifecycle shares completed work across both entries", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "lulu-cycle-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const phone = controls(home, () => assert.fail(), true);
+	const desktop = (text) => goalDialog(home, text, false, assert.fail);
+	assert.match(await desktop("下个月面试，每天可用一小时"), /截止日.*休息日/);
+	assert.match(await phone("面试，截止2099-01-01，每天60分钟，周末休息"), /尚未写入/);
+	assert.match(await desktop("目标列表"), /暂无目标/);
+	assert.match(await phone("确认目标"), /每周休息日：周末/);
+	for (const [entry, other, text, result] of [
+		[desktop, phone, "面试完成一份", /1\/12/],
+		[phone, desktop, "暂停面试", /暂停/],
+		[desktop, phone, "恢复面试", /进行中/],
+		[phone, desktop, "面试改期到2099-02-01", /2099-02-01/],
+		[desktop, phone, "面试完成11份", /12\/12/],
+	]) {
+		assert.match(await entry(text), /草稿/);
+		await entry("确认目标");
+		const list = await other("目标列表");
+		assert.match(list, result);
+		assert.match(list, /(?:1|12)\/12/);
+	}
+});

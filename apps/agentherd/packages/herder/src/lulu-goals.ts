@@ -26,6 +26,7 @@ function count(s: string, max = 100000) {
   return Number(s);
 }
 export const goalHelp = [
+  "休息日 周末 / 周日 / 周六 / 无（全局）",
   "新增 截止日期 总份数 每份分钟 目标名称",
   "列表 ｜ 计划 每天可用分钟 ｜ 记录 编号 版本 本次完成份数",
   "暂停 编号 版本 ｜ 恢复 编号 版本 ｜ 取消 编号 版本 ｜ 改期 编号 版本 新日期",
@@ -35,18 +36,27 @@ function show(g: Goal) {
 }
 
 // A seven-day projection on fresh rows. No forecast is written back as actual work.
-function plan(pending: Goal[], today: string, budget: number, spent: number) {
+function plan(
+  pending: Goal[],
+  today: string,
+  budget: number,
+  spent: number,
+  calendar: ReturnType<ReturnType<typeof companion>["calendar"]>,
+) {
   if (!pending.length) return "暂无进行中的目标。";
   const start = day(today);
   const lines = [`今天已记录 ${spent} 分钟，每天预算 ${budget} 分钟。`];
+  if (calendar.weekly) lines.push("每周休息日：" + calendar.label);
   let cumulative = 0;
-  const available = Math.max(0, budget - spent);
+  const available = calendar.off(0) ? 0 : Math.max(0, budget - spent);
   for (const g of pending) {
     cumulative += (g.total - g.done) * g.minutes;
-    const days = day(g.due) - start;
+    const distance = day(g.due) - start;
+    let days = distance - Math.floor(Math.max(distance, 0) / 7) * calendar.weekly;
+    for (let i = 1; i <= distance % 7; i++) if (calendar.off(i)) days--;
     if (days < 0) lines.push(`#${g.id} 已逾期 ${-days} 天，请评估改期。`);
     else if (
-      days >= 7 &&
+      distance >= 7 &&
       (cumulative > available + days * budget ||
         g.total - g.done >
           Math.floor(available / g.minutes) + days * Math.floor(budget / g.minutes))
@@ -54,7 +64,7 @@ function plan(pending: Goal[], today: string, budget: number, spent: number) {
       lines.push(`#${g.id} 截止前时间不足，请增加预算或改期。`);
   }
   for (let offset = 0; offset < 7; offset++) {
-    let free = offset === 0 ? available : budget;
+    let free = calendar.off(offset) ? 0 : offset === 0 ? available : budget;
     const items = [];
     for (const g of pending) {
       const n = Math.min(g.total - g.done, Math.floor(free / g.minutes));
@@ -72,7 +82,9 @@ function plan(pending: Goal[], today: string, budget: number, spent: number) {
         );
     }
     if (items.length || !offset)
-      lines.push(`${date}  ${items.join("，") || "暂无可安排的完整任务"}`);
+      lines.push(
+        `${date}  ${calendar.off(offset) ? "休息日" : items.join("，") || "暂无可安排的完整任务"}`,
+      );
   }
   for (const g of pending)
     if (g.done < g.total) lines.push(`#${g.id} 七天后预计还剩 ${g.total - g.done} 份。`);
@@ -104,7 +116,21 @@ export function openGoals(path: string) {
   function get(id: number | bigint) {
     return db.prepare("SELECT * FROM goals WHERE id=?").get(id) as unknown as Goal;
   }
-  function apply(input: string, today: string) {
+  function apply(input: string, today: string): string {
+    const schedule = /^面试计划 (\d{4}-\d\d-\d\d) (\d+) (周末|周[一二三四五六日]|无)$/.exec(input);
+    if (schedule) {
+      const [, due, budget, label] = schedule;
+      if (count(budget, 1440) < 20) throw Error("每份练习需要至少20分钟");
+      const result = apply("新增 " + due + " 12 20 面试", today);
+      apply("休息日 " + label, today);
+      db.prepare("UPDATE settings SET budget=? WHERE id=1").run(Number(budget));
+      return result;
+    }
+    if (/^休息日 (周末|周[一二三四五六日]|无)$/.test(input)) {
+      const label = input.slice(4);
+      db.prepare("INSERT OR REPLACE INTO weekly_rest VALUES(1,?)").run(label);
+      return "所有目标每周休息日：" + label;
+    }
     const [op, ...args] = input.trim().split(/\s+/u);
     if (op === "列表" || op === "计划") {
       if (op === "计划" && args.length > 1) return goalHelp;
@@ -120,6 +146,7 @@ export function openGoals(path: string) {
         today,
         Number(db.prepare("SELECT budget FROM settings WHERE id=1").get()?.budget),
         spent,
+        buddy.calendar(today),
       );
     }
     if (op === "新增" && args.length >= 4) {

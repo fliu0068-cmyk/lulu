@@ -55,6 +55,23 @@ export function natural(
     )
   )
     return { cmd: "计划" };
+  if (/^我?下个月要?面试[，, ]+每天可用[一1]小时$/.test(text)) {
+    drafts.delete(home);
+    return {
+      reply: `请确认截止日、每天可用时间和休息日。例如「面试，截止${deadline("下个月底", today)}，每天60分钟，周末休息」。也可写周日休息或无休息日。`,
+    };
+  }
+  const interview =
+    /^面试[，, ]+截止 *(\d{4}-\d\d-\d\d)[，, ]+每天 *(\d+) *分钟[，, ]+(周末|周[一二三四五六日]|无)休息日?$/.exec(
+      text,
+    );
+  if (interview) {
+    const [, due, budget, label] = interview;
+    return draft(
+      `面试计划 ${due} ${budget} ${label}`,
+      `面试截止 ${due}，12 份练习，每份 20 分钟。所有目标共享每天 ${budget} 分钟，休息日：${label}。`,
+    );
+  }
   const budget = /^每天(?:能用|有|安排|可用)([一二两三四五六七八九十\d]+)分钟$/.exec(text);
   if (budget) return draft(`计划 ${num(budget[1])}`, `每天可用 ${num(budget[1])} 分钟`);
   const create =

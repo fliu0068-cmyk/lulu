@@ -83,3 +83,23 @@ it("runs the local CLI twice under an isolated home", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("shares rest days between the forecast and delayed reminder checks", () => {
+  const db = openGoals(":memory:");
+  try {
+    db.run("面试计划 2027-01-08 20 周末", today);
+    expect(db.run("计划", today)).toContain("时间不足");
+    expect(() => db.run("面试计划 2027-01-10 60 无", today)).toThrow("已存在");
+    db.buddy.handle("提醒 08:00", today);
+    db.run("记录 1 1 1", today);
+    expect(db.run("计划", "2027-01-02")).toContain("2027-01-04  #1 面试 第2份");
+    expect(db.reminder("2027-01-02", "12:00")).toBeUndefined();
+    expect(db.reminder("2027-01-03", "23:59")).toBeUndefined();
+    expect(db.reminder("2027-01-04", "07:59")).toBeUndefined();
+    expect(db.reminder("2027-01-04", "13:00")).toBeTruthy();
+    expect(db.reminder("2027-01-04", "15:00")).toBeUndefined();
+    expect(db.reminder("2027-01-05", "08:00")).toBeTruthy();
+  } finally {
+    db.close();
+  }
+});
