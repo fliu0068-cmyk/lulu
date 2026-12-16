@@ -1,8 +1,12 @@
 # 噜噜档案总表
 
-档案索引 · 2026-12-16 15:37（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
+档案索引 · 2026-12-16 16:34（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
 
 本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
+
+## 2026-12-16 16:34 记忆更新
+
+[G1–G3 第一版](lulu-g1-g3.md) 已启用。原生复盘合成验证、桌宠画像、两端回答偏好和单项项目近况已测试。15:34 功能盘点保留为更新前快照。
 
 ## 权威顺序
 
