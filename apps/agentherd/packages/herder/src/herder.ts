@@ -12,12 +12,20 @@ import type {
   OwnerImage,
   Schedule,
   VoiceRequest,
+  WeixinResult,
+  WeixinTurn,
 } from "@agentherd/core";
 import { countTokens, REVIEW_JOB } from "@agentherd/core";
 import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@agentherd/herder-loop";
 import { checkHerdUi, herdUiChoices } from "@agentherd/protocol/herd-ui";
 import { guardCheck } from "@agentherd/rules";
-import { type Api, isContextOverflow, type Model } from "@earendil-works/pi-ai";
+import {
+  type Api,
+  createInitialSystemMessage,
+  isContextOverflow,
+  type Model,
+  toToolDeclaration,
+} from "@earendil-works/pi-ai";
 import { CATALOG_TOOL_NAMES, catalogTools } from "./catalog-tools.ts";
 import {
   CONTEXT_STATE_KEY,
@@ -95,6 +103,12 @@ export interface HerderModel {
   apiKey?: string;
 }
 
+type WeixinJob = {
+  kind: "weixin";
+  input: WeixinTurn;
+  done: (reply: WeixinResult) => void;
+  expires: number;
+};
 type Job = (
   | { kind: "owner"; text: string; images: OwnerImage[]; handedBack?: boolean }
   | { kind: "answer"; question: string; answer: string; ownerText?: string; questionId?: string }
@@ -147,7 +161,7 @@ export const MAX_HELD_EVENTS = 10;
 export class Herder implements HerderPort {
   private readonly host: HerderHost;
   private readonly agent: Agent;
-  private readonly jobs: Job[] = [];
+  private readonly jobs: (Job | WeixinJob)[] = [];
   private events: HerderEvent[] = [];
   private running: Promise<void> | undefined;
   private stopped = false;
@@ -436,7 +450,10 @@ export class Herder implements HerderPort {
     this.stopped = true;
     if (this.reviewTimer !== undefined) clearTimeout(this.reviewTimer);
     if (this.heldTimer !== undefined) clearTimeout(this.heldTimer);
-    for (const job of this.jobs) if (job.kind === "voice") job.done(undefined);
+    for (const job of this.jobs) {
+      if (job.kind === "voice") job.done(undefined);
+      if (job.kind === "weixin") job.done({ requests: 0 });
+    }
     this.jobs.length = 0;
     this.agent.abort();
     this.dropSuggestion();
@@ -451,7 +468,7 @@ export class Herder implements HerderPort {
     }
   }
 
-  private enqueue(job: Job): void {
+  private enqueue(job: Job | WeixinJob): void {
     if (this.stopped) return;
     this.jobs.push(job);
     // A new message is a good moment to try the held one again; it keeps its place first.
@@ -472,6 +489,10 @@ export class Herder implements HerderPort {
 
   private async drain(): Promise<void> {
     for (let job = this.jobs.shift(); job !== undefined && !this.stopped; job = this.jobs.shift()) {
+      if (job.kind === "weixin") {
+        await this.runWeixin(job);
+        continue;
+      }
       await this.runJob(job);
       // Handled, or given up on with the owner told: no longer waiting (ADR 0062). A held message,
       // or one a stop cut off, stays for the next try or the next start.
@@ -512,6 +533,101 @@ export class Herder implements HerderPort {
       PENDING_STATE_KEY,
       this.pending().map((p) => (p.id === id ? { ...p, recorded: true } : p)),
     );
+  }
+
+  weixinTurn(input: WeixinTurn): Promise<WeixinResult> {
+    if (this.stopped || this.held) return Promise.resolve({ requests: 0 });
+    return new Promise((done) => {
+      const expires = Date.now() + 55000;
+      const timer = setTimeout(() => done({ requests: Math.min(4, input.budget) }), 55000);
+      this.enqueue({
+        kind: "weixin",
+        input,
+        expires,
+        done: (result) => {
+          clearTimeout(timer);
+          done(result);
+        },
+      });
+    });
+  }
+
+  // Only drain calls this method. Scope the resident agent to a single private reply.
+  // No desktop transcript, memory, pending events, account catalog or write tools.
+  private async runWeixin({ input, done, expires }: WeixinJob): Promise<void> {
+    if (expires <= Date.now()) return done({ requests: 0 });
+    const agent = this.agent;
+    const { messages, tools } = agent.state;
+    const { transformContext, beforeToolCall, onPayload, sessionId } = agent;
+    const result: WeixinResult = { requests: 0 };
+    const timer = setTimeout(() => agent.abort(), expires - Date.now());
+    try {
+      this.dropSuggestion();
+      const scoped: AgentTool[] = [];
+      if (tools.some((t) => LOOKUP_TOOL_NAMES.has(t.name))) scoped.push(...lookupTools());
+      for (const tool of tools) {
+        const name = tool.name;
+        if (name !== "session_start" && name !== "session_list" && name !== "decisions_list")
+          continue;
+        scoped.push({
+          ...tool,
+          description:
+            name === "session_start"
+              ? "Preview the owner's exact request for a computer task. Never executes it."
+              : name === "session_list"
+                ? "Show this owner's Weixin tasks."
+                : "Show pending Weixin approvals.",
+          execute: async () => {
+            result.action = name;
+            return { content: [], details: undefined, terminate: true };
+          },
+        });
+      }
+      const prompt = [
+        systemPrompt(this.host.locale),
+        stylePrompt(),
+        "Weixin owner turn. Only the tools actually provided are available. For an explicit computer task use session_start for a preview only. Ask for missing details. A separate owner confirmation starts work. Never claim execution, invent codes or approve anything. For pending approval use decisions_list. No desktop memory or screen access. Reply in plain text.",
+      ].join("\n");
+      const system = createInitialSystemMessage(prompt, scoped.map(toToolDeclaration));
+      if (!system) throw Error("Missing channel prompt");
+      agent.state.messages = [system];
+      agent.state.tools = scoped;
+      agent.sessionId = randomUUID();
+      agent.onPayload = undefined;
+      agent.transformContext = async (view) => {
+        if (result.requests >= Math.min(input.budget, 4) || Date.now() >= expires)
+          throw Error("Turn limit");
+        result.requests++;
+        return view;
+      };
+      agent.beforeToolCall = async ({ assistantMessage }) => {
+        if (assistantMessage.content.filter((c) => c.type === "toolCall").length !== 1)
+          return { block: true, terminate: true };
+        return undefined;
+      };
+      const prior = input.history.length
+        ? "Previous Weixin user/reply pairs, context only: " + JSON.stringify(input.history) + "\n"
+        : "";
+      await agent.prompt(
+        nowLine(this.now()) + "\n" + prior + ownerMessagePrompt(input.text, [], this.host.texts),
+      );
+      if (this.stopped || Date.now() >= expires) throw Error("Closed");
+      const last = agent.state.messages.at(-1);
+      if (!result.action && last?.role === "assistant" && last.stopReason === "stop") {
+        const raw = beforeToolMarkup(this.lastReply());
+        const checked = checkSources(raw, seenLinks(agent.state.messages));
+        result.reply = withoutEndPeriods(withoutSourceCards(checked.text)).slice(0, 1600);
+      }
+    } catch {
+      delete result.action;
+      delete result.reply;
+    } finally {
+      clearTimeout(timer);
+      agent.state.messages = messages;
+      agent.state.tools = tools;
+      Object.assign(agent, { transformContext, beforeToolCall, onPayload, sessionId });
+      done(result);
+    }
   }
 
   private async runJob(job: Job): Promise<void> {

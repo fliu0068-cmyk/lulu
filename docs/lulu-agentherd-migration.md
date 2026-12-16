@@ -8,7 +8,13 @@
 
 > 请在本机 `~/Downloads/求职与项目/mini-harness` 的现有工作区继续，当前分支 `feat/lulu-agentherd`。先看 `git status -sb`、`git diff --stat`、`git ls-files --others --exclude-standard`，核对本节后从下方最新进展继续。不要从远端重新克隆、再次导入上游、清理未跟踪文件、切换到旧分支或直接重置。默认单 agent，按模块读代码和短日志，避免重复消耗长对话上下文。继续实施并按阶段本地提交，先通过验收，再切换正式入口。
 
-### 当前主线 · 2026-12-16 · 同一个噜噜
+### 当前断点 · 2026-12-16 11:14 · 按用户要求暂停
+
+B 阶段统一主管首版已在本地构建，尚未切换运行中的预览进程。控制预览现使用同一个 Herder 实例及其串行队列，按请求隔离微信与桌面上下文。复用原生工具定义和公开检索，启动任务仍经草稿确认。短回复审批已实现，权限策略未放宽。详见[微信断点](lulu-weixin.md)与 [ADR 0119](../apps/agentherd/docs/adr/0119-weixin-turn.md)。旧版能力表和待办保留作历史比较，以本节和微信页为准。
+
+验证通过 core、herder、host、desktop 类型检查和 Electron 开发版构建。定向回归 318 通过、1 跳过，另有微信 18 通过。复验在 apps/agentherd 运行 `node_modules/.bin/vitest run packages/channel-feishu/test/channel.test.ts packages/core/test/{owner-text,pipeline}.test.ts packages/host/test/{host,pet,weixin-start}.test.ts packages/herder/test/{lookup,tools,herder}.test.ts`。没有执行完整发布验收。恢复前不继续新增功能。
+
+### 历史规划 · 2026-12-16 · 同一个噜噜
 
 盘点基线为本仓库 `6cc73dc`，含本地扩展，未与远端最新版比较。目标是微信与桌宠共用 AgentHerd 主管，按本人身份和渠道权限提供连续体验。正式入口仍未切换。下文 P0–P6 是原迁移里程碑，新工作按 A–E 排序，发布仍须满足原验收门槛。
 

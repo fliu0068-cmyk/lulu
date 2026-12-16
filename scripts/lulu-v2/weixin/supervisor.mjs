@@ -1,0 +1,70 @@
+import {
+	connectHost,
+	socketPath,
+} from "../../../apps/agentherd/packages/host/src/server.ts";
+import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
+
+// The listener keeps only delivered text pairs for its current owner. The resident
+// Herder selects tools. No model keys, desktop transcript or fallback model here.
+export function supervisor(home, { connect = connectHost, signal } = {}) {
+	const history = [];
+	let budget = 30;
+	return async (text) => {
+		if (text === "/清空") {
+			history.length = 0;
+			return "已清空本次微信对话上下文。";
+		}
+		if (isSharedCommand(text))
+			return "共享笔记尚未启用，这条命令未发送给模型。";
+		if (!budget) return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
+		const cancelled = AbortSignal.any([
+			AbortSignal.timeout(65000),
+			...(signal ? [signal] : []),
+		]);
+		let client;
+		const close = () => client?.close();
+		cancelled.addEventListener("abort", close, { once: true });
+		try {
+			client = await connect(socketPath(home));
+			cancelled.throwIfAborted();
+			const s = await client.host.status();
+			if (
+				s.home !== home ||
+				!s.channel.local ||
+				!s.channel.connected ||
+				!s.channel.bound ||
+				s.mode !== "observe"
+			)
+				throw Error();
+			cancelled.throwIfAborted();
+			const reserved = Math.min(budget, 4);
+			budget -= reserved;
+			const r = await client.host.weixinTurn({
+				text,
+				history: [...history],
+				budget: reserved,
+			});
+			cancelled.throwIfAborted();
+			if (
+				!Number.isInteger(r.requests) ||
+				r.requests < 0 ||
+				r.requests > reserved
+			)
+				throw Error();
+			budget += reserved - r.requests;
+			if (r.action === "session_start") return { intent: "session_start" };
+			if (r.action === "session_list" || r.action === "decisions_list")
+				return { intent: r.action };
+			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
+				return "主管这次没有返回完整答复，没有启动新任务。";
+			history.push(text, r.reply);
+			if (history.length > 12) history.splice(0, 2);
+			return r.reply;
+		} catch {
+			return "暂时联系不上电脑主管，请检查预览桌宠是否已更新并启动。没有自动重试。";
+		} finally {
+			cancelled.removeEventListener("abort", close);
+			close();
+		}
+	};
+}

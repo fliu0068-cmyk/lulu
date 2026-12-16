@@ -21,6 +21,8 @@ import type {
   ScheduleWhen,
   Task,
   TranscriptEntry,
+  WeixinResult,
+  WeixinTurn,
 } from "@agentherd/core";
 import type {
   AskView,
@@ -1362,6 +1364,7 @@ export interface HostApi {
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
   /** Start a Pi session in the local Weixin workspace and return the task id. */
+  weixinTurn(input: WeixinTurn): Promise<WeixinResult>;
   weixinStart(prompt: string): Promise<string>;
   /** The owner pressed a button on a card in the pet's bubble. */
   petPress(target: string, action: string): Promise<PetView>;
@@ -1506,6 +1509,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "logoutDanjuan",
   "pet",
   "goalReminder",
+  "weixinTurn",
   "weixinStart",
   "petSay",
   "petPress",

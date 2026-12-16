@@ -941,6 +941,9 @@ function installFakeBridge(): void {
     disconnectDingTalk: clearDingTalk,
     pet: () => delay(pet),
     goalReminder: async () => undefined,
+    weixinTurn: async () => {
+      throw new Error("预览模式不支持微信主管");
+    },
     weixinStart: async () => {
       throw new Error("预览模式不支持微信任务");
     },

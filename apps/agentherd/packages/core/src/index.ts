@@ -67,6 +67,8 @@ export type {
   HerderTurnRole,
   OwnerImage,
   VoiceRequest,
+  WeixinResult,
+  WeixinTurn,
 } from "./herder-port.ts";
 export {
   FEED_SOURCES,

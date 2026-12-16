@@ -64,22 +64,27 @@ export function remote(
 	{ connect = connectHost, now = Date.now, store, signal } = {},
 ) {
 	let ids = store?.taskIds(home) ?? [];
-	let draft, approval;
+	let draft, approval, offered;
 	let busy = false;
 	const ticket = () => ({
 		code: String(randomInt(100000, 1000000)),
 		until: now() + 120000,
 	});
-	function present(current) {
+	function offer(target, message) {
+		offered = { target, message };
+		return message;
+	}
+	function present(current, unique) {
 		const { item, canAllow } = current;
 		approval = { ...ticket(), snapshot: JSON.stringify(current) };
 		const title = quoted(item.title).slice(0, 250);
 		const body =
 			item.title === item.body ? "" : "\n" + quoted(item.body).slice(0, 1050);
 		const level = { low: "低", medium: "中", high: "高" }[item.risk] ?? "未知";
-		return `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${title}${body}\n两分钟内选择一次，斜杠可省略。\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
+		const message = `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${title}${body}\n${unique && canAllow ? "两分钟内直接回复「同意这一步」或「拒绝这一步」。也可用下面的指令。" : "两分钟内选择一次，斜杠可省略。"}\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
+		return unique && canAllow ? offer(approval, message) : message;
 	}
-	return async (text) => {
+	const route = async (text, quick = false) => {
 		if (!isRemote(text)) return;
 		if (signal?.aborted) return "连接已停止。";
 		if (busy) return "上一条指令还在处理，请稍后查询。";
@@ -91,7 +96,10 @@ export function remote(
 			if (!arg || arg.startsWith("/")) return help;
 			if (arg.length > 800) return "任务超过 800 字，请精简后再发。尚未启动。";
 			draft = { ...ticket(), prompt: arg };
-			return `电脑任务草稿（默认在微信工作目录运行，可能产生模型费用）\n${quoted(arg)}\n两分钟内回复（斜杠可省略）：\n/确认执行 ${draft.code}`;
+			return offer(
+				draft,
+				`电脑任务草稿（默认在微信工作目录运行，可能产生模型费用）\n${quoted(arg)}\n两分钟内直接回复「确认执行」，也可发送 /确认执行 ${draft.code}`,
+			);
 		}
 		if (
 			![
@@ -179,7 +187,11 @@ export function remote(
 					return (
 						summary + "\n可问「待审批」查看单项操作，其他卡片请到电脑查看。"
 					);
-				return summary.slice(0, 370) + "\n\n" + present(waiting[0]);
+				return (
+					summary.slice(0, 370) +
+					"\n\n" +
+					present(waiting[0], view.items.length === 1)
+				);
 			}
 			const items = openItems(view, await host.pet(), ids);
 			if (op === "待审批") {
@@ -187,10 +199,14 @@ export function remote(
 				const current = items[0];
 				if (!current)
 					return "没有可在微信处理的单项审批。其他卡片请到电脑查看。";
-				return present(current);
+				return present(current, view.items.length === 1);
 			}
 			const current = items.find((x) => JSON.stringify(x) === intent.snapshot);
-			if (!current || intent.until <= now())
+			if (
+				(quick && view.items.length !== 1) ||
+				!current ||
+				intent.until <= now()
+			)
 				return "审批已处理、已变化或过期，请重新查询。";
 			if (op === "同意" && !current.canAllow)
 				return "该操作请在电脑核对后处理。";
@@ -205,4 +221,33 @@ export function remote(
 			busy = false;
 		}
 	};
+
+	// Only the very next fresh message after a confirmed delivery may omit the ticket.
+	route.delivered = (reply) => {
+		if (offered && reply.endsWith(offered.message)) offered.sent = now();
+	};
+	route.follow = (text, at) => {
+		const previous = offered;
+		offered = undefined;
+		if (!["确认执行", "同意这一步", "拒绝这一步"].includes(text)) return;
+		const target = text === "确认执行" ? draft : approval;
+		if (
+			!target ||
+			previous?.target !== target ||
+			previous.sent === undefined ||
+			!Number.isSafeInteger(at) ||
+			at <= previous.sent ||
+			at > now() ||
+			target.until <= now()
+		)
+			return "没有对应的有效确认。请核对原消息里的六位码，或重新查询。";
+		return route(
+			"/" +
+				(target === draft ? "确认执行" : text.slice(0, 2)) +
+				" " +
+				target.code,
+			true,
+		);
+	};
+	return route;
 }

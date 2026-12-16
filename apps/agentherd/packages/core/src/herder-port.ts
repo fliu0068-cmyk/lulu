@@ -398,7 +398,19 @@ export function isHerderAlert(view: View): boolean {
 }
 
 /** Calls return at once; the Herder works through them one at a time. */
+export interface WeixinTurn {
+  text: string;
+  history: string[];
+  budget: number;
+}
+export interface WeixinResult {
+  requests: number;
+  reply?: string;
+  action?: "session_start" | "session_list" | "decisions_list";
+}
+
 export interface HerderPort {
+  weixinTurn?(input: WeixinTurn): Promise<WeixinResult>;
   /** `text` may be empty when the owner sent only images. */
   ownerMessage(text: string, images?: OwnerImage[], handedBack?: boolean): void;
   ownerAnswer(question: string, answer: string, questionId?: string): void;

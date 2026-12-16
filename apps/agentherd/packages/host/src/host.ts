@@ -37,6 +37,7 @@ import {
   type SecretStore,
   ToolCatalog,
   UnknownTokenError,
+  type WeixinTurn,
   writeActionChoice,
 } from "@agentherd/core";
 import {
@@ -1577,6 +1578,36 @@ export class Host implements HostApi {
       (id) => store.task(id)?.task.title,
       (ref) => this.petFeed.isOpen(ref),
     );
+  }
+
+  async weixinTurn(input: WeixinTurn) {
+    const status = this.status();
+    const port = this.herd?.herderPort();
+    if (
+      !port?.weixinTurn ||
+      status.mode !== "observe" ||
+      !status.channel.local ||
+      !status.channel.bound ||
+      !status.channel.connected
+    )
+      throw Error("Local Herder unavailable");
+    if (
+      !input ||
+      typeof input.text !== "string" ||
+      !input.text.trim() ||
+      input.text.length > 3000 ||
+      !Array.isArray(input.history) ||
+      input.history.length > 12 ||
+      input.history.length % 2 ||
+      input.history.some((s) => typeof s !== "string" || s.length > 3000) ||
+      !Number.isInteger(input.budget) ||
+      input.budget < 1 ||
+      input.budget > 30
+    )
+      throw Error("Invalid Weixin turn");
+    const result = await port.weixinTurn(input);
+    if (this.herd?.herderPort() !== port) throw Error("Herder changed");
+    return result;
   }
 
   async weixinStart(prompt: string): Promise<string> {

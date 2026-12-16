@@ -144,6 +144,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 				},
 			});
 			if (result?.ret || result?.errcode) throw Error();
+			if (result?.ret === 0 || result?.errcode === 0) answer.delivered?.(reply);
 			log("已回复一条本人私聊。");
 		} catch {
 			log("回复结果未确认，不自动重发。");

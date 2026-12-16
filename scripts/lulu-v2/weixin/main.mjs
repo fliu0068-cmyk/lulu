@@ -72,19 +72,18 @@ async function run() {
 					? "已连接本机目标库。微信本人可提交 Pi 任务、查询和审批。按 Ctrl+C 停止接收。"
 					: "仅聊天模式。",
 			);
-			const { configuredChat } = await import("./chat.mjs");
-			const answer = controls(
-				home,
-				configuredChat(stop.signal, enabled),
-				enabled,
-				{
-					store: state,
-					signal: stop.signal,
-				},
-			);
+			const chat = enabled
+				? (await import("./supervisor.mjs")).supervisor(home, {
+						signal: stop.signal,
+					})
+				: (await import("./chat.mjs")).configuredChat(stop.signal);
+			const answer = controls(home, chat, enabled, {
+				store: state,
+				signal: stop.signal,
+			});
 			const since = Date.now();
 			console.log(
-				"噜噜微信文字模式已启动。普通聊天会交给 DeepSeek，最多 30 次请求。按 Ctrl+C 停止。",
+				"噜噜微信文字模式已启动。本次聊天最多 30 次请求。按 Ctrl+C 停止。",
 			);
 			let first = true;
 			const api = {
@@ -101,7 +100,10 @@ async function run() {
 			await listen(
 				state,
 				api,
-				(text, at) => (at >= since - 2000 ? answer(text) : null),
+				Object.assign(
+					(text, at) => (at >= since - 2000 ? answer(text, at) : null),
+					{ delivered: answer.delivered },
+				),
 				stop.signal,
 			);
 			return;

@@ -786,3 +786,7 @@ actions follow §1 in every mode, except that in `observe` it does not act on wa
   provider.
 - Both steps can be skipped. Without a Herder model, the owner uses fixed commands and the
   board; without a Reviewer model, items that no rule decides go to the owner.
+
+## Local Weixin turn (ADR 0119)
+
+Run a private text turn on the resident queue with at most six history pairs and four model rounds. Return text or a preview/list action. Never start a session directly in this turn. Restore desktop messages, tools, session ID and hooks before processing another job.

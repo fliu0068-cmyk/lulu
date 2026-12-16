@@ -56,7 +56,8 @@ function fixture(t) {
 	};
 	const answer = controls(
 		home,
-		async () => {
+		async (text) => {
+			if (text.includes("新建一个文件夹")) return { intent: "session_start" };
 			throw Error("reached chat");
 		},
 		true,
@@ -73,6 +74,7 @@ function fixture(t) {
 		store,
 		options,
 		answer,
+		tick: () => ++at,
 		advance: () => {
 			at += 120001;
 		},
@@ -176,39 +178,27 @@ test("plain language to draft, progress with one card, decision and replay", asy
 
 test("model can suggest a preview, never change the prompt or approve", async (t) => {
 	const f = fixture(t);
-	const { chat } = await import("./chat.mjs");
-	const { proposal } = await import("./dialogue.mjs");
-	let name = "preview_task",
-		args = "{}";
-	const ask = chat(
-		async () =>
-			proposal({
-				message: {
-					tool_calls: [
-						{ type: "function", function: { name, arguments: args } },
-					],
-				},
-			}),
-		undefined,
-		undefined,
-		true,
-	);
+	const { supervisor } = await import("./supervisor.mjs");
+	let name = "session_start";
+	f.host.weixinTurn = async () => ({
+		action: name,
+		requests: 1,
+		prompt: "other",
+	});
+	const ask = supervisor(f.home, f.options);
 	const answer = controls(f.home, ask, true, f.options);
 	const raw = "把面试准备计划整理成 Markdown 保存到电脑";
 	const draft = await answer(raw);
 	assert.ok(draft.includes(raw));
 	assert.deepEqual(f.calls, []);
-	args = '{"prompt":"other"}';
-	assert.match(await answer(raw), /没能生成/);
-	args = "{}";
 	name = "weixinStart";
-	assert.match(await answer("你好"), /没能生成/);
+	assert.match(await answer("你好"), /没有返回/);
 	name = "allow";
-	assert.match(await answer("可以"), /没能生成/);
+	assert.match(await answer("可以"), /没有返回/);
 	assert.deepEqual(f.calls, []);
 	await answer(draft.match(/确认执行 \d{6}/u)[0]);
 	assert.deepEqual(f.calls, [raw]);
-	name = "list_tasks";
+	name = "session_list";
 	assert.match(await answer("之前那件事办得如何了"), /等待确认/);
 	assert.equal(f.calls.length, 1);
 });
@@ -216,7 +206,7 @@ test("model can suggest a preview, never change the prompt or approve", async (t
 test("no plain language mutation when disconnected, stale or ambiguous", async (t) => {
 	const f = fixture(t);
 	assert.match(
-		await controls(f.home, () => assert.fail(), false)("帮我新建一个文件夹"),
+		await controls(f.home, () => assert.fail(), false)("/电脑任务 建文件夹"),
 		/未连接/,
 	);
 	const draft = await f.answer("请在桌面新建一个文件夹，叫资料");
@@ -238,5 +228,47 @@ test("shortened desktop paths stay private and malformed codes stay local", asyn
 	assert.ok(!result.includes(f.home));
 	assert.match(result, /文件建好/);
 	assert.match(await f.answer("同意 12345"), /无效/);
+	assert.deepEqual(f.calls, ["写入 hello"]);
+});
+
+test("direct replies bind to the last delivered unique unchanged card only", async (t) => {
+	const f = fixture(t);
+	const preview = await f.answer("/电脑任务 创建测试目录");
+	f.answer.delivered(preview);
+	assert.match(await f.answer("确认执行", f.tick()), /已提交/);
+	assert.match(await f.answer("确认执行", f.tick()), /没有对应/);
+	const show = async () => f.answer.delivered(await f.answer("任务怎么样了"));
+	await show();
+	f.item.body = "changed";
+	assert.match(await f.answer("同意这一步", f.tick()), /变化/);
+	await show();
+	const view = await f.host.tasks();
+	f.host.tasks = async () => ({
+		...view,
+		items: [f.item, { ...f.item, id: "another" }],
+	});
+	assert.match(await f.answer("同意这一步", f.tick()), /变化/);
+	f.host.tasks = async () => view;
+	await show();
+	await f.answer("电脑状态");
+	assert.match(await f.answer("同意这一步", f.tick()), /没有对应/);
+	await show();
+	assert.match(await f.answer("拒绝这一步", f.tick()), /已提交拒绝/);
+	assert.match(await f.answer("同意这一步", f.tick()), /没有对应/);
+	assert.deepEqual(f.calls, ["创建测试目录", ["item", "deny"]]);
+});
+test("missing delivery, old messages, expiry and high risk cannot use quick approval", async (t) => {
+	const f = fixture(t);
+	await f.answer("/电脑任务 test");
+	assert.match(await f.answer("确认执行", f.tick()), /没有对应/);
+	f.answer.delivered(await f.answer("/电脑任务 test"));
+	assert.match(await f.answer("确认执行", 0), /没有对应/);
+	await f.answer(await f.start());
+	f.answer.delivered(await f.answer("待审批"));
+	f.advance();
+	assert.match(await f.answer("同意这一步", f.tick()), /没有对应/);
+	f.item.risk = "high";
+	f.answer.delivered(await f.answer("待审批"));
+	assert.match(await f.answer("同意这一步", f.tick()), /没有对应/);
 	assert.deepEqual(f.calls, ["写入 hello"]);
 });

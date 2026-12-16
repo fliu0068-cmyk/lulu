@@ -188,3 +188,7 @@ goes to the host log. A Markdown image on the web becomes a link.
 A new channel is a package `channel-<id>` that implements the interface, plus a setup page
 in the desktop app. It must pass the shared channel contract tests (send, update, owner
 check, duplicate action, reply mapping).
+
+## Lulu local Weixin preview (ADR 0119)
+
+The bound owner sends text to the existing Herder via weixinTurn on the local observe host. Each reply belongs to one socket request. The listener checks ownership before dispatch. Only the next fresh message after an acknowledged proposal may use the explicit short confirmation. A quick decision requires one unchanged eligible item. Otherwise require the ticket or desktop review. Uncertain deliveries do not enable a quick reply.

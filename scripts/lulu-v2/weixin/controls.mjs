@@ -30,7 +30,9 @@ export function linkDesktop(dir, home, account, enable = false) {
 
 export function controls(home, chat, enabled, options) {
 	const route = enabled ? remote(home, options) : undefined;
-	return async (text) => {
+	const answer = async (text, at) => {
+		const follow = route?.follow(text, at);
+		if (follow) return follow;
 		const command = localCommand(text) ?? text.replace(/^／/u, "/");
 		if (isRemote(command)) return route ? route(command) : "此绑定未连接电脑。";
 		if (
@@ -104,4 +106,6 @@ export function controls(home, chat, enabled, options) {
 		const request = commandFor(response?.intent, text);
 		return request ? route(request) : "我没弄清楚你的意思，能再具体一点吗？";
 	};
+	answer.delivered = route?.delivered;
+	return answer;
 }

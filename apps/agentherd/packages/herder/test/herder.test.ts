@@ -1101,3 +1101,64 @@ describe("Herder after a restart (ADR 0062)", () => {
     expect(rec.state.get(SESSION_ID_STATE_KEY)).toBe(saved);
   });
 });
+
+describe("Weixin turns on the resident Herder", () => {
+  it("queues desktop and Weixin without forwarding private replies or events", async () => {
+    const { herder, rec, faux } = setup();
+    const seen: string[] = [];
+    faux.setResponses(
+      ["desktop-one", "phone-answer", "desktop-two"].map((reply) => (ctx) => {
+        seen.push(JSON.stringify(ctx.messages));
+        return fauxAssistantMessage(reply);
+      }),
+    );
+    herder.ownerMessage("desktop-secret");
+    const phone = herder.weixinTurn({
+      text: "phone-secret",
+      history: ["old-phone", "old-answer"],
+      budget: 3,
+    });
+    herder.ownerMessage("follow-up");
+    expect(await phone).toEqual({ requests: 1, reply: "phone-answer" });
+    await herder.idle();
+    expect(seen[1]).toContain("old-phone");
+    expect(seen[1]).not.toContain("desktop-secret");
+    expect(seen[2]).toContain("desktop-secret");
+    expect(seen[2]).not.toContain("phone-secret");
+    expect(rec.said).toEqual(["desktop-one", "desktop-two"]);
+    expect(JSON.stringify(rec.turns)).not.toContain("phone-secret");
+  });
+  it("returns a preview for a native session_start and cannot start or approve", async () => {
+    const { herder, rec, faux } = setup();
+    faux.setResponses([
+      (ctx) => {
+        expect(JSON.stringify(ctx.messages[0])).toContain("web_search");
+        expect(JSON.stringify(ctx.messages[0])).not.toContain('"name":"session_prompt"');
+        return fauxAssistantMessage(
+          [fauxToolCall("session_start", { ownerText: "create folder", name: "example" })],
+          { stopReason: "toolUse" },
+        );
+      },
+    ]);
+    const result = await herder.weixinTurn({ text: "create folder", history: [], budget: 3 });
+    expect(result).toEqual({ requests: 1, action: "session_start" });
+    expect(rec.started).toEqual([]);
+    expect(rec.said).toEqual([]);
+  });
+  it("limits requests and restores the desktop after blocked calls", async () => {
+    const { herder, rec, faux } = setup();
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage([fauxToolCall("session_cancel", { taskId: "private" })], {
+          stopReason: "toolUse",
+        }),
+      () => fauxAssistantMessage("back"),
+    ]);
+    const result = await herder.weixinTurn({ text: "test", history: [], budget: 1 });
+    expect(result).toEqual({ requests: 1 });
+    expect(rec.cancelled).toEqual([]);
+    herder.ownerMessage("ok");
+    await herder.idle();
+    expect(rec.said).toEqual(["back"]);
+  });
+});
