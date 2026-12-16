@@ -19,7 +19,7 @@ async function wait(label, fn, ms = 15000) {
 }
 async function run() {
   const notifications = [];
-  if (process.env.LULU_DAILY) {
+  if (process.env.LULU_DAILY || process.env.LULU_SWITCH) {
     const { Notification } = require("electron");
     Notification.prototype.show = function () {
       notifications.push({ title: this.title, body: this.body });
@@ -87,6 +87,13 @@ async function run() {
   if (process.env.LULU_DAILY) {
     await require("./lulu-daily.cjs")({ win, js, host, wait, send, goalCheck, notifications });
     return;
+  }
+  if (process.env.LULU_SWITCH) {
+    if (LULU_ROUND === "0") {
+      await host("petSay", "/目标 提醒 00:00", []);
+      assert.ok(await host("goalReminder"));
+    }
+    assert.equal(await host("goalReminder"), undefined);
   }
   if (process.env.LULU_GOAL_LIVE) {
     if (LULU_ROUND === "0") {
