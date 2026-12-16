@@ -1,6 +1,14 @@
 import type { AgentView, MailboxView, PetView, TasksView } from "@agentherd/host/api";
 import { useEffect, useRef, useState } from "react";
-import { agentDraft, followTasks, localDate, nudge, taskBrief, utilities } from "./assistant";
+import {
+  agentDraft,
+  followTasks,
+  localDate,
+  nudge,
+  stalledAdvice,
+  taskBrief,
+  utilities,
+} from "./assistant";
 
 const key = "lulu.assist.";
 function useOption(name: string) {
@@ -122,6 +130,7 @@ export function useAssistant(
     daily,
     setDaily,
     brief: taskBrief(tasks, localDate(Date.now())),
+    advice: stalledAdvice(tasks, Date.now())?.line,
     usage,
     meter,
     box,
@@ -330,6 +339,7 @@ export function LuluAssistant({
         读文件可加页码。合并示例：/合并文本 前篇.txt 后篇.txt 合集.txt。核对后确认，不覆盖原件。
       </span>
       <b>今日任务</b>
+      {state.advice && <span>{state.advice}</span>}
       <span>
         完成 {state.brief.finished} · 进行中 {state.brief.running} · 待关注 {state.brief.attention}
       </span>
@@ -353,7 +363,10 @@ export function LuluAssistant({
           ))}
         </select>
       </label>
-      <span>仅提示完成或需处理的任务数，忙碌时暂缓。以下按钮填入草稿，发送后生效。</span>
+      <span>
+        开启任务变化气泡后，卡住或等你处理满 15
+        分钟、排队或运行一小时未更新时，会额外提醒一次。忙碌时暂缓。以下按钮填入草稿，发送后生效。
+      </span>
       <div className="la-tools">
         <button type="button" disabled={!!draft} onClick={() => fill("/简报")}>
           查看目标简报

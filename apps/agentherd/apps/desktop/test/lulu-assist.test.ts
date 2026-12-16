@@ -77,3 +77,21 @@ it("maps feedback to gestures without interrupting approvals", () => {
   expect(contextualCue("rest", false, ["nightcap"])).toBeUndefined();
   expect(contextualCue("stuck", true)).toBeUndefined();
 });
+it("nudges once per unresolved stage and defers during quiet or busy periods", () => {
+  const track = followTasks();
+  const t = Date.parse("2026-12-16T08:00:00Z");
+  const row = (stage: string, id: string) => ({ id, stage, updatedAt: new Date(t).toISOString() });
+  const items = [row("working", "x"), row("stuck", "y"), row("needs-owner", "z")];
+  const at = (m: number, blocked = false) => track(items, t + m * 60000, blocked, 5)?.line;
+  expect(at(14)).toBeUndefined();
+  expect(at(15, true)).toBeUndefined();
+  expect(at(16)).toContain("等你处理");
+  expect(at(17)).toBeUndefined();
+  expect(at(21)).toContain("卡住");
+  expect(at(59)).toBeUndefined();
+  expect(at(60)).toContain("一小时未更新");
+  expect(at(120)).toBeUndefined();
+  expect(track([], t + 121 * 60000, false, 5)).toBeUndefined();
+  expect(track(items, t + 122 * 60000, false, 0)).toBeUndefined();
+  expect(at(123)).toContain("等你处理");
+});

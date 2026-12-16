@@ -371,3 +371,9 @@ source, optional text page, method and destination. Only the bound Weixin
 file command invokes analysis. Show the returned text for approval before
 writing it as plain text in a Word document. Conversion checks the text
 round trip before exclusive creation. Returning a file is a separate action.
+
+With task bubbles enabled, a delayed owner decision or stuck stage gets one
+additional reminder after fifteen minutes. Queued or working tasks without
+updates qualify after one hour. Use the existing quiet and cooldown gates.
+Only show counts and suggested actions. The assistant also shows the top
+unresolved category without requiring bubbles.

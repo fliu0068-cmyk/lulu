@@ -29,7 +29,24 @@ export function utilityFor(text: string) {
   return utilities.find(([, label]) => text === "打开" + label || text === "/打开 " + label)?.[0];
 }
 type TrackedTask = { id: string; stage: string; updatedAt: string };
+// No titles in bubbles. A task may contain private material.
+export function stalledAdvice(tasks: readonly TrackedTask[], now: number) {
+  const delayed = tasks.filter(
+    (t) =>
+      ["stuck", "needs-owner", "working", "queued"].includes(t.stage) &&
+      now - Date.parse(t.updatedAt) >=
+        (t.stage === "working" || t.stage === "queued" ? 60 : 15) * 60000,
+  );
+  const waiting = delayed.filter((t) => t.stage === "needs-owner");
+  const stuck = delayed.filter((t) => t.stage === "stuck");
+  if (waiting.length) return { tasks: waiting, line: waiting.length + " 项等你处理，先看待办" };
+  if (stuck.length) return { tasks: stuck, line: stuck.length + " 项卡住，先核对进度" };
+  if (delayed.length)
+    return { tasks: delayed, line: delayed.length + " 项一小时未更新，请查看任务" };
+}
 export function followTasks() {
+  const reminded = new Map<string, string>();
+
   let prior = new Map<string, string>();
   const pending = new Map<string, { stage: string; at: number }>();
   let next = 0;
@@ -59,7 +76,18 @@ export function followTasks() {
     for (const [id, event] of pending) {
       if (current.get(id) !== event.stage || now - event.at >= 3600000) pending.delete(id);
     }
-    if (blocked || !pending.size || now < next) return;
+    for (const [id, stage] of reminded) if (current.get(id) !== stage) reminded.delete(id);
+    if (blocked || now < next) return;
+    if (!pending.size) {
+      const advice = stalledAdvice(
+        tasks.filter((t) => !reminded.has(t.id)),
+        now,
+      );
+      if (!advice) return;
+      for (const t of advice.tasks) reminded.set(t.id, t.stage);
+      next = now + minutes * 60000;
+      return { line: advice.line, joy: false };
+    }
     const issues = Array.from(pending.values()).filter((e) => e.stage !== "done").length;
     const count = pending.size;
     pending.clear();

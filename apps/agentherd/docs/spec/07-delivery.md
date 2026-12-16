@@ -251,3 +251,6 @@ invalid UTF-8, a duplicate destination and multiline Unicode conversion.
 
 Check automatic and named joint reviews, parallel fan-out, partial
 failure, ordered synthesis and suppression after a binding change.
+
+Move the desktop clock across both delay thresholds. Verify pending owner
+actions precede stuck work, busy periods defer, and unchanged stages do not repeat.
