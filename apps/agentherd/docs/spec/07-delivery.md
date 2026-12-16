@@ -197,3 +197,18 @@ Lulu owner memory scenario (scripts/lulu-v2/weixin/supervisor.test.mjs in the pa
 set style and project on the phone, query and correct on desktop, verify a phone
 prompt omits identity and project, restart the Host, update the phase, clear
 both entries, rotate the binding and reject stale edits.
+
+### Lulu assistant and local package (ADR 0123)
+
+The fourth pet tab shows usage, opt-in local reminders, three agent drafts and
+connection checks, fixed Mac shortcuts, reactions, local readback and input focus.
+Timers defer when quiet, busy or awaiting approval. No external message is sent.
+See lulu-assist.test.ts and the pet-dock Electron scenario for the assistant tab,
+utility feedback and unsent draft. The parent supervisor.test.mjs checks numeric
+phone usage and private history isolation.
+
+On macOS with local Pi and Codex assets, run node scripts/package-mac.ts
+--local-preview from apps/desktop with the preview app closed. Verify the ad hoc
+signature, launch via the packaged listener command in scripts/lulu-v2/weixin,
+check the bound observe profile, then close the preview and launch the original
+command to restore development mode. No DWS or distribution image in this build.

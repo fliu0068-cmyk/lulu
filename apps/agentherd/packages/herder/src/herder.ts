@@ -689,6 +689,28 @@ export class Herder implements HerderPort {
       delete result.reply;
     } finally {
       clearTimeout(timer);
+      // Keep numeric usage only. No phone prompt, message index or task link.
+      if (agent.state.messages !== messages && result.requests > 0) {
+        for (const m of agent.state.messages) {
+          if (m.role !== "assistant") continue;
+          const u = m.usage;
+          try {
+            this.host.recordRequest?.({
+              at: new Date(this.now()).toISOString(),
+              model: "weixin/" + m.provider + "/" + m.model,
+              input: u?.input ?? 0,
+              output: u?.output ?? 0,
+              cacheRead: u?.cacheRead ?? 0,
+              cacheWrite: u?.cacheWrite ?? 0,
+              cost: u?.cost?.total ?? 0,
+              tokens: (u?.input ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0),
+              ...(m.stopReason === "error" ? { failed: true } : {}),
+            });
+          } catch {
+            /* Accounting must never prevent restoration. */
+          }
+        }
+      }
       agent.state.messages = messages;
       agent.state.tools = tools;
       Object.assign(agent, { transformContext, beforeToolCall, onPayload, sessionId });

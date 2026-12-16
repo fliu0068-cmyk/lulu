@@ -29,9 +29,11 @@ import type { PetFileOpened, PetPose, PetRegion, PetRoom } from "../../../shared
 import { isQuiet, quietLine } from "../../../shared/pet-notify";
 import type { PetArm } from "../../../shared/pet-shortcuts";
 import { devOpen } from "../dev-bridge";
+import { utilityFor } from "./assistant";
 import { figureOf } from "./figures";
 import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
+import { LuluAssistant, useAssistant } from "./LuluAssistant";
 import { LuluFigure } from "./LuluFigure";
 import { LuluGallery } from "./LuluGallery";
 import {
@@ -240,6 +242,7 @@ export function Pet() {
   /** A small idle move now and then. */
   const [fidget, setFidget] = useState<Fidget>();
   const [idleOptions, setIdleOptions] = useState(readIdle);
+  const [tools, setTools] = useState(false);
   const [library, setLibrary] = useState(false);
   const [selected, setSelected] = useState(gallery[0].clip);
   const [luluRest, setLuluRest] = useState(() => nextRest({}));
@@ -346,6 +349,7 @@ export function Pet() {
       } else {
         if (!openRef.current) {
           setLibrary(false);
+          setTools(false);
           setTabState("chat");
           localStorage.setItem(TAB_KEY, "chat");
         } else if (tabRef.current !== "chat") setChatUnread((n) => n + 1);
@@ -388,6 +392,7 @@ export function Pet() {
       folded.current = false;
       localStorage.setItem(COLLAPSED_KEY, "0");
       setLibrary(false);
+      setTools(false);
       setTabState(next);
       localStorage.setItem(TAB_KEY, next);
       if (next === "chat") setChatUnread(0);
@@ -441,8 +446,12 @@ export function Pet() {
     helloTimer.current = setTimeout(() => setHello(false), ms);
   }, []);
 
-  const triggerPlay = useCallback((kind: PlayKind) => {
+  const triggerPlay = useCallback((kind: PlayKind, line?: string) => {
     const next = reactionFor(kind, ++playId.current, Math.random());
+    if (line) {
+      next.text = line;
+      next.durationMs = 4800;
+    }
     clearTimeout(playTimer.current);
     setLastActive(Date.now());
     setStroll(undefined);
@@ -640,9 +649,27 @@ export function Pet() {
 
   // The conversation opens at its newest message, from its first line, and follows new ones.
   const shown = open && !collapsed;
-  const browsing = lulu && shown && library;
+  const browsing = lulu && shown && (library || tools);
+  const assistant = useAssistant(
+    tasks,
+    tools && shown,
+    lulu && online && view.connected,
+    !settings ||
+      isQuiet(settings, new Date(now)) ||
+      !!working ||
+      thinking ||
+      !!view.pending.length ||
+      collapsed ||
+      !!play ||
+      !!draft ||
+      !!edgeGrip,
+    (s) => triggerPlay("pat", s),
+  );
   useEffect(() => {
-    if (!shown || !lulu) setLibrary(false);
+    if (!shown || !lulu) {
+      setLibrary(false);
+      setTools(false);
+    }
   }, [shown, lulu]);
   const gesture = play
     ? byLabel(
@@ -673,6 +700,10 @@ export function Pet() {
     ),
   ];
   if (goalLines.length) entries.sort((a, b) => a.at.localeCompare(b.at));
+  const recent = entries
+    .slice()
+    .reverse()
+    .find((e) => e.kind === "line" && e.line.kind === "say");
   const newestKey = entries.at(-1)?.key;
   useLayoutEffect(() => {
     const el = listEl.current;
@@ -922,10 +953,18 @@ export function Pet() {
     setNote("已发送，正在等回复…");
     inputEl.current?.focus();
     try {
-      const next = await bridge.host.petSay(
-        text,
-        sending.map((d) => d.path),
-      );
+      const tool = lulu && !sending.length ? utilityFor(text) : undefined;
+      const next = tool
+        ? {
+            ...view,
+            goalReply: (await bridge.pet?.utility?.(tool))
+              ? "已" + text.replace("/打开 ", "打开")
+              : "没有打开，请检查本机应用。",
+          }
+        : await bridge.host.petSay(
+            text,
+            sending.map((d) => d.path),
+          );
       if (next.goalReply !== undefined) {
         const at = new Date().toISOString();
         const pair: Entry[] = [
@@ -945,7 +984,7 @@ export function Pet() {
         setGoalLines((prev) => [...prev, ...pair].slice(-40));
         setNote(undefined);
       }
-      setView(next);
+      if (!tool) setView(next);
       setPendingSays((prev) => {
         // With files the stored line reads differently, so it is not waited for.
         const directReply =
@@ -994,6 +1033,7 @@ export function Pet() {
   // Pages of the expanded pet (ADR 0078); the choice is kept.
   const setTab = (next: PetTab) => {
     setLibrary(false);
+    setTools(false);
     setTabState(next);
     localStorage.setItem(TAB_KEY, next);
     if (next === "chat") setChatUnread(0);
@@ -1162,8 +1202,8 @@ export function Pet() {
     <button
       type="button"
       role="tab"
-      aria-selected={tab === id}
-      className={tab === id ? "pet-tab on" : "pet-tab"}
+      aria-selected={!browsing && tab === id}
+      className={!browsing && tab === id ? "pet-tab on" : "pet-tab"}
       onClick={() => setTab(id)}
     >
       {label}
@@ -1377,10 +1417,13 @@ export function Pet() {
               <button
                 type="button"
                 className="lulu-library"
-                aria-pressed={browsing}
-                onClick={() => setLibrary((v) => !v)}
+                aria-pressed={library}
+                onClick={() => {
+                  setTools(false);
+                  setLibrary((v) => !v);
+                }}
               >
-                {browsing ? "返回" : "动作图鉴"}
+                {library ? "返回" : "动作图鉴"}
               </button>
             )}
             <button
@@ -1406,8 +1449,38 @@ export function Pet() {
             {tabButton("chat", "对话", chatUnread, "blue")}
             {tabButton("tasks", "任务", taskPage.running.length, "blue")}
             {tabButton("cards", "卡片", cardPage.waiting.length, "amber")}
+            {lulu && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tools}
+                className={tools ? "pet-tab on" : "pet-tab"}
+                onClick={() => {
+                  setLibrary(false);
+                  setTools(!tools);
+                }}
+              >
+                助手
+              </button>
+            )}
           </div>
-          {browsing && (
+          {browsing && tools && (
+            <LuluAssistant
+              height={size.list}
+              state={assistant}
+              draft={draft}
+              fill={(s) => {
+                setTab("chat");
+                setDraft(s);
+                setTimeout(() => inputEl.current?.focus(), 60);
+              }}
+              reply={recent?.kind === "line" ? recent.line.text : ""}
+              react={(s) => {
+                if (!view.pending.length) triggerPlay(s.includes("庆祝") ? "happy" : "pat", s);
+              }}
+            />
+          )}
+          {browsing && library && (
             <LuluGallery
               options={idleOptions}
               update={(opts) => {
@@ -1515,7 +1588,9 @@ export function Pet() {
               portrait={atlas}
               mood={mood}
               rest={luluRest.current}
-              activity={browsing ? selected : (gesture ?? (idleReady ? activity : undefined))}
+              activity={
+                browsing && library ? selected : (gesture ?? (idleReady ? activity : undefined))
+              }
               still={still}
               bounce={mood === "resting" && (hello || jump || play !== undefined)}
               walking={walk !== undefined || roamWalk !== undefined}

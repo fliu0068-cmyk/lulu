@@ -99,9 +99,15 @@ test("Weixin poll and pet share a live host socket and one Herder without mixing
 				answer,
 				() => {},
 			);
+		const before = host.pet(true).usageToday.requests;
 		await send("phone-only");
 		await send("follow up");
 		await send("帮我在当前工作目录创建一个文件夹，叫资料");
+		assert.equal(host.pet(true).usageToday.requests, before + 3);
+		assert.equal(host.pet().usageToday, undefined);
+		const rows = host.herd.store.herderRequests("").filter(r=>r.model.startsWith("weixin/"));
+		assert.equal(rows.length,3);
+		assert.doesNotMatch(JSON.stringify(rows), /phone-only|phone-reply/);
 		assert.deepEqual(sent.slice(0, 2), ["phone-reply", "phone-next"]);
 		assert.doesNotMatch(seen[1], /desktop-only|desktop-private/);
 		assert.match(seen[2], /phone-only/);

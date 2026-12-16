@@ -307,6 +307,17 @@ export class PetWindow {
     // A file a message names: an article in the docs folder opens on the 文档 page (ADR 0108),
     // other documents in their app, anything else is shown in Finder. The pet is told what
     // happened, so a file that is gone says so instead of doing nothing.
+    ipcMain.handle("pet:utility", async (e, name: unknown) => {
+      if (this.own(e) === undefined) return false;
+      if (name === "downloads" || name === "documents" || name === "desktop")
+        return (await shell.openPath(app.getPath(name))) === "";
+      if (
+        process.platform === "darwin" &&
+        (name === "Calculator" || name === "Calendar" || name === "Notes")
+      )
+        return (await shell.openPath("/System/Applications/" + name + ".app")) === "";
+      return false;
+    });
     ipcMain.handle("pet:open-file", async (e, path: unknown) => {
       if (this.own(e) === undefined) return "failed";
       const openDoc = this.opts.openDoc;

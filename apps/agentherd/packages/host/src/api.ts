@@ -737,6 +737,7 @@ export interface PetPending {
 }
 
 export interface PetView {
+  usageToday?: Omit<HerderUsageDay, "hitRate">;
   /** Local response to petSay only, never forwarded to the conversation model. */
   goalReply?: string;
   sharedAvailable?: boolean;
@@ -1358,7 +1359,7 @@ export interface HostApi {
   testDanjuan(): Promise<DanjuanTest>;
   logoutDanjuan(): Promise<DanjuanView>;
   /** What the desktop pet shows (ADR 0070). */
-  pet(): PetView;
+  pet(withUsage?: boolean): PetView;
   /**
    * The owner typed this to the pet: it reaches AgentHerd as a chat message. `paths` are files
    * dropped on the pet (ADR 0082): pictures go in as images, the rest as lines with their paths.

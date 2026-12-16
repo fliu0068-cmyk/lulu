@@ -74,6 +74,7 @@ export interface PetBridge {
    * article in the docs folder opens on the main window's 文档 page instead (ADR 0108). Says what
    * happened.
    */
+  utility?(name: string): Promise<boolean>;
   openFile(path: string): Promise<PetFileOpened>;
   /**
    * A picture the Herder shows, as a data URL; undefined when it is not a picture main will read

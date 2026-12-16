@@ -16,7 +16,10 @@ let pose: (value: PetPose) => void = noop;
 Object.assign(window, {
   agentherd: {
     host: {
+      agents: async () => [{ id: "codex", state: "ready", name: "Codex" }],
+      mailbox: async () => ({ letters: [], sources: [] }),
       pet: async () => ({
+        usageToday: { requests: 7, input: 1, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0 },
         connected: true,
         history: [],
         pending: [{ target: "open", title: "Review request", body: "Check it", options: [] }],
@@ -35,6 +38,7 @@ Object.assign(window, {
       status: async () => ({ pet: { figure } }),
     },
     pet: {
+      utility: async (id: string) => id === "Calculator",
       onMouseLeave: () => noop,
       resize: (...args: Parameters<PetBridge["resize"]>) => {
         report = args;
@@ -148,6 +152,39 @@ Object.assign(window, {
         }
       }
     }
+    figure = "lulu";
+    localStorage.clear();
+    const node = document.getElementById("root");
+    if (!node) throw Error("Missing root");
+    const root = createRoot(node);
+    root.render(<Pet />);
+    await until(() => document.querySelector(".pet-badge"), "Lulu badge");
+    document.querySelector<HTMLButtonElement>(".pet-badge")?.click();
+    const button = (text: string) =>
+      Array.from(document.querySelectorAll("button")).find((b) => b.textContent === text);
+    await until(() => button("助手"), "assistant tab");
+    button("助手")?.click();
+    await until(
+      () =>
+        button("Codex") && document.querySelector(".lulu-assist")?.textContent?.includes("7 次"),
+      "usage and agents",
+    );
+    button("计算器")?.click();
+    await until(
+      () => document.querySelector(".lulu-assist output")?.textContent === "已打开计算器",
+      "utility result",
+    );
+    if (navigator.userAgent.includes("Mac OS X"))
+      await until(
+        () => window.speechSynthesis.getVoices().some((v) => v.localService && /^zh/i.test(v.lang)),
+        "local Chinese voice",
+      );
+    button("Codex")?.click();
+    await until(
+      () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value.includes("Codex"),
+      "return to draft",
+    );
+    root.unmount();
     return checked;
   },
 });

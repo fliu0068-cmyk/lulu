@@ -812,3 +812,10 @@ For a literal query, drop one text PDF and send `/查PDF 关键词`. The local H
 ### Lulu shared calendar
 
 An interview request with a monthly horizon and one hour per day asks for an exact date, budget and weekly rest preference. Confirmation atomically creates twelve 20-minute exercises and sets the disclosed shared budget and rest days. The rolling forecast and local reminder claims skip weekly and one-off rest days. Skipped days never earn progress. Disabling weekly rest leaves recorded work intact.
+
+### Lulu private usage (ADR 0123)
+
+Count returned Weixin assistant messages in the local daily totals with a
+weixin/ model prefix. Omit prompt, sequence and round. The pet optionally
+requests today's aggregate with pet(true). Missing provider cost is unknown.
+This excludes worker and background requests. The threshold is advisory.

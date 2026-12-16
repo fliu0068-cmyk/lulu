@@ -1562,7 +1562,23 @@ export class Host implements HostApi {
     }
   }
 
-  pet(): PetView {
+  pet(withUsage = false): PetView {
+    const date = new Date();
+    const today = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 10);
+    const usageToday =
+      withUsage && this.herd
+        ? (this.herd.store.herder.requestDays().days.find((d) => d.day === today) ?? {
+            day: today,
+            requests: 0,
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: 0,
+          })
+        : undefined;
     const last = this.petFeed.last;
     const conversation = this.petConversation();
     const guess = this.petSuggestion;
@@ -1572,6 +1588,7 @@ export class Host implements HostApi {
         ? undefined
         : guess.text;
     return {
+      ...(usageToday ? { usageToday } : {}),
       connected: this.petFeed.connected,
       ...(this.opts.home.includes(".lulu-wx-") &&
       readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)

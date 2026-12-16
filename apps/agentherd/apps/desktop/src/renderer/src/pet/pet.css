@@ -1724,3 +1724,16 @@ body {
 .lulu-tuning { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:12px; flex-wrap:wrap; }
 .lulu-tuning select { color:inherit; background:var(--pet-control); border:1px solid var(--pet-line); border-radius:6px; padding:3px; }
 .lulu-tuning input { vertical-align:middle; accent-color:var(--pet-accent); }
+
+.lulu-assist {font-size:12px; line-height:1.55; color:var(--pet-muted);overflow-wrap:anywhere;}
+.lulu-assist > * {flex:none}
+.lulu-assist b,.lulu-assist strong {color:var(--pet-ink)}
+.lulu-assist > b {border-top:1px solid var(--pet-line); padding-top:9px; margin-top:3px}
+.lulu-assist strong {font-size:15px}
+.lulu-assist label,.la-line {display:flex;align-items:center;justify-content:space-between;gap:4px}
+.lulu-assist select {font:inherit;background:var(--pet-control);color:var(--pet-ink);padding:4px;border:1px solid var(--pet-line);border-radius:7px}
+.la-tools {display:flex;flex-wrap:wrap;gap:5px}
+.lulu-assist button:hover {color:var(--pet-accent)}
+.lulu-assist button:disabled {opacity:.55}
+.lulu-assist output {position:sticky;bottom:0;background:var(--pet-bg);color:var(--pet-accent);padding:6px}
+.lulu-assist progress {width:100%;accent-color:var(--pet-accent)}
