@@ -1,0 +1,107 @@
+[
+  {
+    "file": "01-坐着等候.webp",
+    "name": "坐着等候",
+    "frames": 12,
+    "ms": 1200,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_12024.html"
+  },
+  {
+    "file": "02-抬头眨眼.webp",
+    "name": "抬头眨眼",
+    "frames": 29,
+    "ms": 2900,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11994.html"
+  },
+  {
+    "file": "03-皱眉侧看.webp",
+    "name": "皱眉侧看",
+    "frames": 7,
+    "ms": 700,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_24410.html"
+  },
+  {
+    "file": "04-左右摇摆.webp",
+    "name": "左右摇摆",
+    "frames": 11,
+    "ms": 660,
+    "source": "https://www.aigei.com/item/8_shui_tun_lu_l.html"
+  },
+  {
+    "file": "05-举手招呼.webp",
+    "name": "举手招呼",
+    "frames": 20,
+    "ms": 2000,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_12061.html"
+  },
+  {
+    "file": "06-张臂蹦跳.webp",
+    "name": "张臂蹦跳",
+    "frames": 22,
+    "ms": 2200,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11902.html"
+  },
+  {
+    "file": "07-原地踏步.webp",
+    "name": "原地踏步",
+    "frames": 18,
+    "ms": 1800,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_20163.html"
+  },
+  {
+    "file": "08-墨镜送花.webp",
+    "name": "墨镜送花",
+    "frames": 30,
+    "ms": 3000,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11843.html"
+  },
+  {
+    "file": "09-墨镜吃零食.webp",
+    "name": "墨镜吃零食",
+    "frames": 31,
+    "ms": 3100,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11851.html"
+  },
+  {
+    "file": "10-蓝发弹琴.webp",
+    "name": "蓝发弹琴",
+    "frames": 12,
+    "ms": 1200,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_23498.html"
+  },
+  {
+    "file": "11-紫发歪头.webp",
+    "name": "紫发歪头",
+    "frames": 35,
+    "ms": 2340,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_23510.html"
+  },
+  {
+    "file": "12-举勺挥手.webp",
+    "name": "举勺挥手",
+    "frames": 24,
+    "ms": 2400,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11839.html"
+  },
+  {
+    "file": "13-吐舌头.webp",
+    "name": "吐舌头",
+    "frames": 23,
+    "ms": 2300,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11840.html"
+  },
+  {
+    "file": "14-翻滚起身.webp",
+    "name": "翻滚起身",
+    "frames": 27,
+    "ms": 2700,
+    "source": "https://www.aigei.com/item/image5_90.html"
+  },
+  {
+    "file": "15-泡沫发呆.webp",
+    "name": "泡沫发呆",
+    "frames": 13,
+    "ms": 1300,
+    "source": "https://www.aigei.com/item/shui_tun_lu_lu_11986.html"
+  }
+]

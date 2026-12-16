@@ -1,6 +1,6 @@
 # 噜噜档案总表
 
-档案索引 · 2026-12-16 12:57（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
+档案索引 · 2026-12-16 14:18（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
 
 本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
 
@@ -35,6 +35,10 @@
 - 旧版维护工作台计划 `docs/41-planning-and-scheduling.md` 属于另一条产品线，不是噜噜计划。
 
 ## 最近时间线
+
+- 2026-12-16 14:18 · 本地分支 `feat/lulu-agentherd`，开发基线 `a73b1e5`。[T9、D、E 验收](lulu-t9-de.md)已归档。P5 仍有缺口，P6 未切换。微信明确拒绝修复见 `732d59f`。在线预览仍为 C2，复核一个监听实例、一个已完成任务、无待审批。未重启，后续修复和计划功能尚未加载。
+- 动画沿用 GIF 抠图，不做模型。爱给网“噜噜”检索 44 页，60 条新增候选中选出 15 个透明 WebP，共 314 帧、29.8 秒。[第三批清单](lulu-assets/batch-03.json)含来源、文件名与时长。原 23 段在用，15 段仅供选片，尚未核实分发授权。原始交付位于本次 Codex 工作区 outputs 的 Lulu-03.zip 和 Lulu-03.html。
+- 中断后先检查 `git status -sb` 与最新提交，保留两份规划文件的原有修改和 .idea。先查二代桌宠 `LuluFigure.tsx` 和 `lulu-clips.ts`，小步解决待机长时间重复。保持旧启动器和在线微信不变。
 
 - 2026-12-16 12:57 · 交接基线为 `2e7fa88` 和 `a2b52db`。接手先读[主计划顶部](lulu-agentherd-migration.md)，再读[微信运行断点](lulu-weixin.md)。
 
