@@ -3,7 +3,7 @@ import {
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { isLuluMemoryRequest } from "../../../apps/agentherd/packages/herder/src/lulu-memory.ts";
-import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
+import { isTopic, topicUsesModel } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 
 // The listener keeps recent text pairs for its current owner. The resident
@@ -22,7 +22,8 @@ export function supervisor(
 		const sharing = isSharedCommand(text) || isLuluMemoryRequest(text);
 		if ((sharing || isTopic(text)) && !sharedSession)
 			return "共享笔记尚未启用，这条命令未发送给模型。";
-		if (!sharing && !budget)
+		const localTopic = isTopic(text) && !topicUsesModel(text);
+		if (!sharing && !localTopic && !budget)
 			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
 		const cancelled = AbortSignal.any([
 			AbortSignal.timeout(timeoutMs),
@@ -61,14 +62,14 @@ export function supervisor(
 				if (typeof reply !== "string" || !reply) throw Error();
 				return reply;
 			}
-			const reserved = Math.min(budget, 4);
+			const reserved = localTopic ? 0 : Math.min(budget, 4);
 			budget -= reserved;
 			const r = await wait(
 				client.host.weixinTurn({
 					...(sharedSession ? { session: sharedSession } : {}),
 					text,
 					history: [...history],
-					budget: reserved,
+					budget: reserved || 1,
 					locationPending,
 				}),
 			);

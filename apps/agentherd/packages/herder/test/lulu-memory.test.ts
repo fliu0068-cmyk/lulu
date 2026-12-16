@@ -50,3 +50,35 @@ it("recognizes durable phrasing only", () => {
   expect(isLuluMemoryRequest("我更喜欢你回复简短一点")).toBe(true);
   expect(isLuluMemoryRequest("这次你回复简短一点")).toBe(false);
 });
+
+import { styleHint } from "../src/lulu-memory.ts";
+
+it("only suggests repeated feedback and accepts explicit corrections", () => {
+  const db = Store.open(":memory:");
+  try {
+    const m = db.memory;
+    expect(styleHint(m, "简洁一点")).toBeUndefined();
+    expect(styleHint(m, "再精简一些")).toContain("以后回答简短");
+    expect(m.list()).toHaveLength(0);
+    for (const line of [
+      "这次先给结论",
+      "朋友说以后直奔主题",
+      "我偏好分条吗？",
+      "以后不要分条",
+      "我更喜欢简短的回答，但今天详细一些",
+    ]) {
+      expect(luluMemory(m, line, true)).toBeUndefined();
+    }
+    expect(sharedStyle(m)).toBeUndefined();
+    luluMemory(m, "我更喜欢简短的回答", true);
+    expect(sharedStyle(m)).toBe("简短");
+    luluMemory(m, "从现在开始，回答都先给结论");
+    expect(sharedStyle(m)).toBe("先说结论");
+    expect(styleHint(m, "详细点", 0)).toBeUndefined();
+    expect(styleHint(m, "详细点", 86400001)).toBeUndefined();
+    luluMemory(m, "忘掉回答方式", true);
+    expect(sharedStyle(m)).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});

@@ -326,12 +326,22 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 				host.memoryComplete = async (_, user) => JSON.parse(user).flow + "测试结果";
 				assert.equal(await answer("按上次的方法，故事"), "分析反转测试结果");
 				assert.match(await desktop("/查看话题 默认"), /分析反转测试结果/);
+				assert.match(await answer("以后分析短剧时，请列出伏笔"), /已记住/);
+				assert.equal(await desktop("/查看偏好 短剧"), "列出伏笔");
+				assert.match(await desktop("/话题 短剧 开头失踪"), /已保存/);
+				host.memoryComplete = async (_, user) => {
+					assert.equal(JSON.parse(user).preference, "列出伏笔");
+					assert.equal(JSON.parse(user).topic, "开头失踪");
+					return JSON.stringify({answer:"检查失踪原因",summary:"待核实原因"});
+				};
+				assert.equal(await answer("继续昨天那个短剧项目"), "检查失踪原因");
+				assert.match(await desktop("/查看话题 短剧"), /待核实原因/);
 			} finally {
 				host.memoryComplete = original;
 			}
 			await answer("普通聊天");
 			assert.match(seen[0], /本人的回答偏好：详细/);
-			assert.doesNotMatch(seen[0], /小枫|短剧项目|查看回答方式|隐藏线索|分析反转/);
+			assert.doesNotMatch(seen[0], /小枫|短剧项目|查看回答方式|隐藏线索|分析反转|伏笔|失踪原因/);
 			await host.weixinTurn({ text:"test", budget:1, history:[], session:"stale", style:"forged" });
 			assert.doesNotMatch(seen[1], /本人的回答偏好|forged/);
 		} finally {

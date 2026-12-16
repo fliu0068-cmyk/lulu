@@ -78,7 +78,7 @@ async function run() {
 				(command !== "chat" && linkDesktop(dir, home, saved, true));
 			console.log(
 				enabled
-					? "已连接本机目标库。微信本人可提交 Pi 任务、查询和审批。按 Ctrl+C 停止接收。"
+					? "已连接本机目标库。微信本人可提交和查询任务，非 Pi 任务请在电脑审批。按 Ctrl+C 停止接收。"
 					: "仅聊天模式。",
 			);
 			const chat = enabled

@@ -154,7 +154,7 @@ export function remote(
 			draft = { ...ticket(), prompt: arg };
 			return offer(
 				draft,
-				`电脑任务草稿（默认在微信工作目录运行，可能产生模型费用）\n${quoted(arg)}\n两分钟内直接回复「确认执行」，也可发送 /确认执行 ${draft.code}`,
+				`电脑任务草稿（默认在微信工作目录运行，可能产生模型费用。按兼容性选择 Pi、Codex 或 Claude，后两者需在电脑审批。可在任务开头写“用Pi：”指定执行器）\n${quoted(arg)}\n两分钟内直接回复「确认执行」，也可发送 /确认执行 ${draft.code}`,
 			);
 		}
 		if (

@@ -72,10 +72,12 @@ import {
   serviceReady,
   sharedStyle,
   sourceConfig,
+  styleHint,
   subscriptionProviders,
   TIERS,
   type TierPlacement,
   testModel,
+  topicUsesModel,
   validateDreamReply,
 } from "@agentherd/herder";
 import type { AgentProfile, Channel, Locale, Mode, SetupUI } from "@agentherd/protocol";
@@ -1618,22 +1620,13 @@ export class Host implements HostApi {
   }
 
   private async topicReply(text: string, session?: string) {
-    const link = () => readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
-    const current = link();
-    if (!current || (session !== undefined && session !== current.session))
-      return "共享记忆未连接。";
-    const check = this.sharedReply("/共享帮助", session);
-    if (
-      !check.startsWith("共享记忆用法") ||
-      !this.shared ||
-      this.shared.session !== current.session
-    )
-      return check;
+    const bound = this.boundNotes(session);
+    if (!bound) return "共享记忆未连接。";
     try {
-      return await this.shared.access.topic(
+      return await bound.access.topic(
         text,
         (system, user, signal) => this.memoryComplete(system, user, signal),
-        () => !this.stopped && link()?.session === current.session,
+        () => this.boundNotes(session)?.access === bound.access,
       );
     } catch {
       return "话题处理未确认，请查看记录后再试。";
@@ -1643,6 +1636,22 @@ export class Host implements HostApi {
   private sharedReply(text: string, session?: string): string {
     const unavailable = "共享记忆未连接，请检查本人微信绑定和预览桌宠。内容未发送给模型。";
     if (this.stopped || typeof text !== "string" || !isSharedCommand(text)) return unavailable;
+    const bound = this.boundNotes(session);
+    if (!bound) return unavailable;
+    const { access, link } = bound;
+    try {
+      return (
+        (session === undefined
+          ? access.desktop(text)
+          : access.weixin(link.owner, link.bot, text)) ?? unavailable
+      );
+    } catch {
+      return "共享记忆操作未确认，请先用 /查共享 核对。没有自动重试。";
+    }
+  }
+
+  private boundNotes(session?: string) {
+    if (this.stopped) return;
     const status = this.status();
     const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
     if (
@@ -1653,7 +1662,7 @@ export class Host implements HostApi {
       !status.channel.connected ||
       (session !== undefined && session !== link.session)
     )
-      return unavailable;
+      return;
     try {
       if (this.shared?.session !== link.session) {
         this.shared?.host.close();
@@ -1666,14 +1675,9 @@ export class Host implements HostApi {
           throw error;
         }
       }
-      const access = this.shared.access;
-      return (
-        (session === undefined
-          ? access.desktop(text)
-          : access.weixin(link.owner, link.bot, text)) ?? unavailable
-      );
+      return { access: this.shared.access, link };
     } catch {
-      return "共享记忆操作未确认，请先用 /查共享 核对。没有自动重试。";
+      return;
     }
   }
 
@@ -1729,12 +1733,23 @@ export class Host implements HostApi {
       readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)?.session === session;
     if (isTopic(input.text))
       return {
-        requests: 1,
+        requests: topicUsesModel(input.text) ? 1 : 0,
         reply: linked ? await this.topicReply(input.text, session) : "共享记忆未连接。",
       };
     const style = linked && this.herd ? sharedStyle(this.herd.store.memory) : undefined;
     const result = await port.weixinTurn({ ...turn, style });
     if (this.herd?.herderPort() !== port) throw Error("Herder changed");
+    if (
+      linked &&
+      this.herd &&
+      result.reply &&
+      !result.action &&
+      !result.askLocation &&
+      result.reply.length < 2800
+    ) {
+      const hint = styleHint(this.herd.store.memory, input.text);
+      if (hint) return { ...result, reply: result.reply + "\n" + hint };
+    }
     return result;
   }
 
@@ -1764,7 +1779,8 @@ export class Host implements HostApi {
     const saved = herd.store.task(id);
     const dir = join(this.opts.home, "weixin-workspace");
     if (
-      saved?.profileId !== "pi" ||
+      !saved ||
+      !["pi", "codex", "claude"].includes(saved.profileId) ||
       saved.cwd !== dir ||
       saved.task.updatedAt !== updatedAt ||
       !["done", "failed", "stuck"].includes(saved.task.stage) ||
@@ -1776,7 +1792,7 @@ export class Host implements HostApi {
       !info?.isDirectory() ||
       (process.platform !== "win32" && (info.mode & 0o077) !== 0) ||
       !saved.agentSessionId ||
-      !status.profiles.includes("pi")
+      !status.profiles.includes(saved.profileId)
     )
       return "unavailable";
     try {
@@ -1801,16 +1817,33 @@ export class Host implements HostApi {
       throw new Error("请先连接本地桌宠");
     if (status.mode !== "observe")
       throw new Error("请先在电脑上切换到观察模式（observe），再重新下达微信任务");
-    const pi = piModelEnv(this.settings(), this.opts.secrets, this.opts.env);
-    if (!status.profiles.includes("pi") || !("ref" in pi))
-      throw new Error("请在电脑上配置 Pi 和默认模型");
+    const settings = this.settings();
+    const pi = piModelEnv(settings, this.opts.secrets, this.opts.env);
+    if (!("ref" in pi)) throw new Error("请在电脑上配置 Pi 默认模型");
+    const ids = this.herdProfiles()
+      .filter(
+        (p) =>
+          status.profiles.includes(p.id) &&
+          !p.ownModels &&
+          ["pi", "codex", "claude"].includes(p.id),
+      )
+      .map((p) => p.id);
+    const runners = modelChoices(settings, ids).find((m) => m.ref === pi.ref)?.agents ?? [];
+    const explicit = /^用(Pi|Codex|Claude(?: Code)?)[：:，, ]/iu
+      .exec(prompt.trim())?.[1]
+      ?.toLowerCase()
+      .split(" ")[0];
+    if (!runners.length || (explicit && !runners.includes(explicit)))
+      throw new Error("执行器不可用或不支持默认模型");
+    const hard = /重构|跨文件|修复.*(?:错误|故障|bug)|代码审查|refactor|debug/iu.test(prompt);
+    const runner = explicit ?? agentForModel(pi.ref, ids, hard, runners);
     const dir = join(this.opts.home, "weixin-workspace");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const info = lstatSync(dir);
     if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
       throw new Error("微信任务目录必须是私有目录");
     const text = prompt.trim();
-    const { taskId, turn } = await herd.startTask("pi", dir, text, text, pi.ref);
+    const { taskId, turn } = await herd.startTask(runner, dir, text, text, pi.ref);
     // The native task board owns the result. Do not hold the bridge while waiting for approval.
     turn.catch(() => {});
     return taskId;
@@ -1846,6 +1879,10 @@ export class Host implements HostApi {
     );
     if (goalReply !== undefined) return { ...this.pet(), goalReply };
     await this.petFeed.say(text, droppedFiles(paths, locale));
+    if (!paths.length && this.herd && /\/\.lulu-wx-[a-f0-9]{24}$/.test(this.opts.home)) {
+      const hint = styleHint(this.herd.store.memory, text);
+      if (hint) return { ...this.pet(), goalReply: hint };
+    }
     return this.pet();
   }
 

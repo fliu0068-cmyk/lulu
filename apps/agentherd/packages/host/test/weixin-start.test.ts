@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { Host } from "../src/host.ts";
 
-it("only starts Pi in a private local workspace with the configured model and native approvals", async () => {
+it("starts compatible agents in a private local workspace with the configured model and native approvals", async () => {
   const home = mkdtempSync(join(tmpdir(), "wx-host-"));
   const startTask = vi.fn(async () => ({ taskId: "test", turn: new Promise(() => {}) }));
   const status = {
@@ -22,6 +22,7 @@ it("only starts Pi in a private local workspace with the configured model and na
   const ctx = {
     opts: { home, env: {}, secrets: { get: () => key } },
     status: () => status,
+    herdProfiles: () => status.profiles.map((id) => ({ id })),
     herd: { startTask },
     settings: () => ({
       services: [service],
@@ -59,6 +60,44 @@ it("only starts Pi in a private local workspace with the configured model and na
       "写一份计划",
       "deepseek/deepseek-flash",
     );
+    await expect(run("用Codex：写计划")).rejects.toThrow(/不可用/);
+    status.profiles.push("codex", "claude");
+    Object.assign(service, {
+      id: "gw",
+      kind: "openai-compatible",
+      baseUrl: "https://gw.example/v1/",
+      models: ["gpt-6.1-sol"],
+    });
+    await run("重构项目");
+    expect(startTask).toHaveBeenLastCalledWith(
+      "codex",
+      dir,
+      "重构项目",
+      "重构项目",
+      "gw/gpt-6.1-sol",
+    );
+    await run("用Pi：写计划");
+    expect(startTask).toHaveBeenLastCalledWith(
+      "pi",
+      dir,
+      "用Pi：写计划",
+      "用Pi：写计划",
+      "gw/gpt-6.1-sol",
+    );
+    Object.assign(service, {
+      id: "anthropic",
+      kind: "builtin",
+      provider: "anthropic",
+      models: ["claude-sonnet-4-5"],
+    });
+    await run("重构项目");
+    expect(startTask).toHaveBeenLastCalledWith(
+      "claude",
+      dir,
+      "重构项目",
+      "重构项目",
+      "anthropic/claude-sonnet-4-5",
+    );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -90,7 +129,7 @@ it("labels only unambiguous Pi operations without exporting raw inputs", () => {
   expect(JSON.stringify(view)).not.toContain("private-fixture");
 });
 
-it("resumes only the unchanged original Pi session in the bound observation workspace", async () => {
+it("resumes only the unchanged original supported session in the bound observation workspace", async () => {
   const home = mkdtempSync(join(tmpdir(), "wx-follow-"));
   const cwd = join(home, "weixin-workspace");
   const saved = {
@@ -140,6 +179,10 @@ it("resumes only the unchanged original Pi session in the bound observation work
     expect(queueOwnerFollowUp).not.toHaveBeenCalled();
     queueOwnerFollowUp.mockRejectedValueOnce(Error("cannot load original session"));
     expect(await run()).toBe("unavailable");
+    expect(await run()).toBe("queued");
+    saved.profileId = "codex";
+    expect(await run()).toBe("unavailable");
+    status.profiles.push("codex");
     expect(await run()).toBe("queued");
     expect(queueOwnerFollowUp).toHaveBeenLastCalledWith("wx", "继续");
   } finally {

@@ -117,3 +117,9 @@ test("explicit refusal stays local and invalidates an outstanding task ticket", 
 	assert.match(await answer(code), /确认码无效/);
 	assert.equal(calls, 0);
 });
+
+test("unlinked topics and workflows never fall through to ordinary chat",async()=>{
+ const answer=controls("unused",()=>assert.fail("unexpected model call"),false);
+ for(const line of ["/话题 甲 材料","继续昨天那个短剧项目","按上次的方法，剧本","以后分析短剧时，请标注反转","/学习流程 甲"])
+ assert.match(await answer(line),/未启用/);
+});

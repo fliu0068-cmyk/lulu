@@ -2,6 +2,41 @@ import { type MemoryStore, profileField } from "@agentherd/core";
 
 const styleRequest =
   /^(?:以后|今后|往后|我希望以后|记住[，,]?以后|我平时更喜欢|我习惯你|我更喜欢你)[，,]?(?:你)?(?:都)?(?:给我)?(?:汇报工作|回答|回复|说话)(?:时)?(?:都|请|尽量|最好)?(简短|详细|分点|先说结论)(?:一点|点|一些)?$/u;
+const feedback =
+  /^(?:请|麻烦|能不能)?(?:你)?(?:回复|回答|说话)?(?:再|更)?(简洁|简短|精简|详细|具体|分点|分条|先说结论|先给结论|直奔主题)(?:一些|一点|点|说|回答)?(?:吧|好吗)?[！!。？?]?$/u;
+function canonical(value: string) {
+  if (["简洁", "精简"].includes(value)) return "简短";
+  if (value === "具体") return "详细";
+  if (value === "分条") return "分点";
+  if (["先给结论", "直奔主题"].includes(value)) return "先说结论";
+  return value;
+}
+function durable(line: string) {
+  const direct = styleRequest.exec(line)?.[1];
+  if (direct) return direct;
+  const match =
+    /^(?:我(?:平时)?(?:更喜欢|习惯|偏好)|以后|往后|今后|从现在开始)[，,]?(?:你)?(?:的)?(?:回答|回复|说话|答复)?(?:时)?(?:请|都|尽量|要)?(简洁|精简|具体|分条|先给结论|直奔主题|简短|详细|分点|先说结论)(?:一些|一点|点|的回答|的回复|回答|说)?$/u.exec(
+      line,
+    );
+  return match?.[1] ? canonical(match[1]) : undefined;
+}
+// Keep only a normalized signal in RAM. A suggestion never edits the owner's profile.
+const signals = new WeakMap<MemoryStore, { style: string; at: number }>();
+export function styleHint(memory: MemoryStore, text: string, now = Date.now()) {
+  const word = feedback.exec(text.trim())?.[1];
+  if (!word) return;
+  const style = canonical(word);
+  const last = signals.get(memory);
+  signals.delete(memory);
+  const old = memory
+    .list({ kinds: ["profile"] })
+    .find((r) => profileField(r.abstract) === "回答方式");
+  if (old && (!sharedStyle(memory) || sharedStyle(memory) === style)) return;
+  if (last?.style === style && now - last.at < 86400000) {
+    return "想让两端一直这样回复，可以发送「以后回答" + style + "」。这次没有修改偏好。";
+  }
+  signals.set(memory, { style, at: now });
+}
 const styleQuery = /^(?:忘掉(?:我的)?回答方式|我的回答方式是什么|查看回答方式)$/u;
 const styleRef = "lulu:reply-style";
 const stylePattern = /^回答方式：(简短|详细|分点|先说结论)$/u;
@@ -20,7 +55,7 @@ export function luluPreference(memory: MemoryStore, text: string, phone = false)
   )
     return undefined;
   const line = text.trim().replace(/[。！!]$/u, "");
-  const match = styleRequest.exec(line);
+  const match = durable(line);
   const forget = /^忘掉(?:我的)?回答方式$/u.test(line);
   if (!forget && !match) {
     if (line === "我的回答方式是什么" || line === "查看回答方式")
@@ -54,14 +89,15 @@ export function luluPreference(memory: MemoryStore, text: string, phone = false)
     .list({ kinds: ["profile"] })
     .find((r) => profileField(r.abstract) === "回答方式");
   if (old && !sharedStyle(memory)) return "已有单独设置的回答方式，请在电脑记忆页修改。";
+  signals.delete(memory);
   const meta = { actor: "owner", source: "owner_edit", sourceRef: styleRef } as const;
   if (forget) {
     if (old) memory.write([{ op: "remove", id: old.id }], meta);
     return "已清空两端的回答偏好。";
   }
-  const abstract = "回答方式：" + match?.[1];
+  const abstract = "回答方式：" + match;
   if (old?.abstract !== abstract) memory.write([{ op: "add", kind: "profile", abstract }], meta);
-  return "已记住，电脑和微信都会按这个方式回答：" + match?.[1] + "。";
+  return "已记住，电脑和微信都会按这个方式回答：" + match + "。";
 }
 
 const projectRef = "lulu:current-project";
@@ -80,13 +116,13 @@ export function isLuluMemoryRequest(text: string) {
   if (/[？?]$/u.test(text.trim())) return ask.test(line) || line === "我的回答方式是什么";
   const [first, second, ...extra] = splitStyle(line);
   if (!first || extra.length) return false;
-  if (second !== undefined) return project.test(first) && styleRequest.test(second);
+  if (second !== undefined) return project.test(first) && !!durable(second);
   return (
     project.test(line) ||
     progress.test(line) ||
     ask.test(line) ||
     clear.test(line) ||
-    styleRequest.test(line) ||
+    !!durable(line) ||
     styleQuery.test(line)
   );
 }

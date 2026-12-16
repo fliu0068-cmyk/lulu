@@ -1,4 +1,5 @@
 import { desktopLink } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
+import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { localCommand, commandFor } from "./dialogue.mjs";
 import { remote, isRemote } from "./remote.mjs";
@@ -29,7 +30,7 @@ export function controls(home, chat, enabled, options) {
 		pendingLocation = undefined;
 		const follow = route?.follow(text, at);
 		if (follow) return follow;
-		if (isSharedCommand(text))
+		if (isSharedCommand(text) || isTopic(text))
 			return enabled ? chat(text) : "共享记忆未启用，内容未发送给模型。";
 		const command = localCommand(text) ?? text.replace(/^／/u, "/");
 		if (isRemote(command)) return route ? route(command) : "此绑定未连接电脑。";
@@ -44,7 +45,7 @@ export function controls(home, chat, enabled, options) {
 				"我是噜噜，可以陪你聊、安排目标和设置电脑提醒。直接说「帮我新建一个文件夹，叫面试资料」，我会先给你看电脑任务草稿，确认后交给电脑。问「任务怎么样了」就能查进度。要接着做，可以说「继续第1号任务，补充结论」。";
 			return command.startsWith("/帮助")
 				? intro +
-						"\n快捷指令：/目标 列表 · /进度 · /提醒 19:30 · /电脑任务 加内容 · /任务 · /续做 #编号 内容 · /待审批 · /电脑状态 · /共享 · /清空"
+						"\n快捷指令：/目标 列表 · /进度 · /提醒 19:30 · /电脑任务 加内容 · /任务 · /续做 #编号 内容 · /待审批 · /电脑状态 · /共享 · /话题列表 · /流程列表 · /技能列表 · /清空"
 				: intro;
 		}
 		const normalized =
