@@ -70,7 +70,10 @@ test("interview lifecycle shares completed work across both entries", async (t) 
 	const phone = controls(home, () => assert.fail(), true);
 	const desktop = (text) => goalDialog(home, text, false, assert.fail);
 	assert.match(await desktop("下个月面试，每天可用一小时"), /截止日.*休息日/);
-	assert.match(await phone("面试，截止2099-01-01，每天60分钟，周末休息"), /尚未写入/);
+	assert.match(
+		await phone("面试，截止2099-01-01，每天60分钟，周末休息"),
+		/尚未写入/,
+	);
 	assert.match(await desktop("目标列表"), /暂无目标/);
 	assert.match(await phone("确认目标"), /每周休息日：周末/);
 	for (const [entry, other, text, result] of [
@@ -86,4 +89,31 @@ test("interview lifecycle shares completed work across both entries", async (t) 
 		assert.match(list, result);
 		assert.match(list, /(?:1|12)\/12/);
 	}
+});
+
+test("explicit refusal stays local and invalidates an outstanding task ticket", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "lulu-refusal-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	let calls = 0;
+	const answer = controls(
+		home,
+		() => {
+			calls++;
+			return "old report";
+		},
+		true,
+		{
+			connect: () => {
+				calls++;
+				throw Error();
+			},
+		},
+	);
+	const refuse = "我拒绝覆盖面试资料，请不要执行任何操作，只回复已取消。";
+	assert.match(await answer(refuse), /本条未执行/);
+	const draft = await answer("/电脑任务 整理面试资料");
+	const code = draft.match(/\/确认执行 \d{6}/u)[0];
+	assert.match(await answer(refuse), /已取消.*草稿/);
+	assert.match(await answer(code), /确认码无效/);
+	assert.equal(calls, 0);
 });

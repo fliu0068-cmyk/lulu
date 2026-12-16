@@ -379,6 +379,21 @@ export function remote(
 		offered = undefined;
 		const pending = choice;
 		choice = undefined;
+		if (
+			/^(?:我?拒绝(?:覆盖|写入|修改|删除)[^，,。！!]*[，, ]+)?请?(?:不要|别)执行任何操作(?:[，, ]+只回复已取消)?[。！!]?$/u.test(
+				text.trim(),
+			)
+		) {
+			const cancelled = draft && draft.until > now();
+			draft = undefined;
+			approval = undefined;
+			return (
+				(cancelled
+					? "已取消未提交的电脑任务草稿。"
+					: "本条未执行任何电脑操作。") +
+				"已运行的任务和待审批项未改变。如需拒绝审批，请重新查看待审批。"
+			);
+		}
 		const pick = text.match(/^选\s*#?(\d+)$/u);
 		if (pick) {
 			const id = ids[Number(pick[1]) - 1];
