@@ -13,8 +13,11 @@ module.exports = async (js) => {
       const img=imgs[opacity[0]>opacity[1]?0:1];
       const name=img.src.split("/").pop();
       if(steps.length || name.startsWith("resting-")){
-        const {x,y,width,height}=img.getBoundingClientRect();
-        const rect=[x,y,width,height].map(Math.round).join();
+        // The whole pet may bounce. Compare both layers in screen space and
+        // check their untransformed layout against the initial box.
+        const bounds=imgs.map(i=>JSON.stringify(i.getBoundingClientRect()));
+        if(bounds[0]!==bounds[1]) return reject(Error("misaligned layers"));
+        const rect=[img.offsetLeft,img.offsetTop,img.offsetWidth,img.offsetHeight].join();
         box??=rect;
         if(box!==rect || !img.naturalWidth) return reject(Error("unstable image "+rect+" vs "+box));
         if(opacity.every(o=>o>0 && o<1)) frames++;
