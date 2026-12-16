@@ -162,6 +162,24 @@ async function run() {
   }
   await toggle();
   await wait("chat closed", () => js("!document.querySelector('.pet-bubble')"));
+  if (process.env.LULU_SWITCH) {
+    const { execFile } = require("node:child_process");
+    const { promisify } = require("node:util");
+    const { execPath } = process;
+    const count = () =>
+      BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith("/pet.html"))
+        .length;
+    assert.equal(count(), 1);
+    if (LULU_ROUND === "0") {
+      await promisify(execFile)(execPath, ["."], {
+        cwd: path.resolve(__dirname, ".."),
+        timeout: 12000,
+      });
+      assert.equal(count(), 1);
+      assert.equal((await host("status")).home, AGENTHERD_HOME);
+      console.log("Duplicate launch exited, original pet and host still connected");
+    }
+  }
 }
 async function deny(host, js, send, type) {
   await send(

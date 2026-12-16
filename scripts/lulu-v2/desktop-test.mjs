@@ -27,6 +27,7 @@ try {
   writeFileSync(join(project, "add.js"), "module.exports = (a,b) => a - b;\n");
   git("add", ".");
   git("-c", "user.name=Lulu", "-c", "user.email=lulu@example.invalid", "commit", "-qm", "fixture");
+  if (process.argv.includes("--switch")) env.LULU_SWITCH = "1";
   if (daily) env.LULU_DAILY = "1";
   if (live) {
     setupModel(home);
