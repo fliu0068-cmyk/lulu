@@ -836,3 +836,8 @@ ledger before budget enforcement and distinguish unknown charges.
 Background review preserves owner edits, including indirect replacement of a
 profile field. Consolidation skips Lulu-tagged entries. The bound summary
 shows only validated category, phase and style. Repeating a category preserves its phase.
+
+For two to twelve consecutive numbered items, the standard task prompt
+and Weixin start include an item checklist by source line. Keep one
+session and the original owner text. Do not infer additional grants.
+An automatic hard-task preference only considers pickable agents.

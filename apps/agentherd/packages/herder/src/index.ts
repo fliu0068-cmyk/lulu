@@ -18,6 +18,7 @@ export {
   modelChoices,
   modelEnvFor,
   modelLaunchFor,
+  taskChecklist,
 } from "./agent-models.ts";
 export { CATALOG_TOOL_NAMES, CONNECTIONS, catalogTools } from "./catalog-tools.ts";
 export {

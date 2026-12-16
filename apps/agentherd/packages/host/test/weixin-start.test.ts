@@ -78,6 +78,15 @@ it("starts compatible agents in a private local workspace with the configured mo
       "重构项目",
       "gw/gpt-6.1-sol",
     );
+    const list = "请分两步做\n1. 整理资料\n2. 汇总结果";
+    await run(list);
+    expect(startTask).toHaveBeenLastCalledWith(
+      "codex",
+      dir,
+      list,
+      expect.stringContaining("第 2、3 行"),
+      "gw/gpt-6.1-sol",
+    );
     await run("用Pi：写计划");
     expect(startTask).toHaveBeenLastCalledWith(
       "pi",

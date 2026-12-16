@@ -229,3 +229,6 @@ requests, unbound channels and numeric workflow names with page selection.
 Set a project on desktop, update the phase on mobile, repeat the category,
 query both ends, switch category and forget. Reject malformed project
 details and preserve manually edited profile values during review.
+
+Check a numbered request reaches the worker with line references while
+the task title stays unchanged. Reject gaps, duplicates and decimal lists.

@@ -47,6 +47,7 @@ import {
   agentForModel,
   builtinProviders,
   complexCode,
+  composeTaskPrompt,
   dreamModels,
   fallbackOrder,
   feeling,
@@ -79,6 +80,7 @@ import {
   subscriptionProviders,
   TIERS,
   type TierPlacement,
+  taskChecklist,
   testModel,
   topicUsesModel,
   validateDreamReply,
@@ -1988,7 +1990,14 @@ export class Host implements HostApi {
     if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
       throw new Error("微信任务目录必须是私有目录");
     const text = prompt.trim();
-    const { taskId, turn } = await herd.startTask(runner, dir, text, text, pi.ref);
+    const checklist = taskChecklist(text);
+    const { taskId, turn } = await herd.startTask(
+      runner,
+      dir,
+      text,
+      checklist ? composeTaskPrompt(text, checklist) : text,
+      pi.ref,
+    );
     // The native task board owns the result. Do not hold the bridge while waiting for approval.
     turn.catch(() => {});
     return taskId;

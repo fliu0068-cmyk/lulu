@@ -9,6 +9,7 @@ import {
   modelChoices,
   modelEnvFor,
   modelLaunchFor,
+  taskChecklist,
 } from "../src/agent-models.ts";
 import { PI_KEY_ENV, PI_MODEL_ENV, resolveModel } from "../src/models.ts";
 
@@ -160,4 +161,12 @@ describe("agent models", () => {
 it("limits automatic choices to compatible installed runners", () => {
   expect(agentForModel("gw/gpt-6.1-sol", ["codex", "pi"], false, ["pi"])).toBe("pi");
   expect(() => agentForModel("gw/m", ["pi"], false, ["claude"])).toThrow();
+});
+
+it("references ordered owner items once without copying source material", () => {
+  const plan = taskChecklist("工作清单\n1、材料甲\n  补充说明\n2）材料乙");
+  expect(plan).toContain("第 2、4 行");
+  expect(plan).not.toContain("材料甲");
+  for (const line of ["1. 一个", "1. 第一项\n3. 第三项", "1.2\n2.3", "1. 甲\n1. 乙"])
+    expect(taskChecklist(line)).toBe("");
 });

@@ -19,7 +19,7 @@ import type { AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { agentForModel, complexCode, isGptModel } from "./agent-models.ts";
+import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
 import {
   decisionsText,
@@ -712,7 +712,7 @@ export function herderTools(
           const order = TIERS.flatMap((tier) => tiers[tier]);
           // A hard task prefers a model Claude Code runs (ADR 0066); without one, the usual order.
           const preferred =
-            (named === undefined && hard && ids.includes("claude")
+            (named === undefined && hard && pickable.includes("claude")
               ? order.find((entry) => runs(entry, "claude"))
               : undefined) ??
             (named === undefined && hard && pickable.includes("codex")
@@ -789,6 +789,7 @@ export function herderTools(
         const added = zcode
           ? ""
           : [
+              taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
               ownerPrefsText(host.memory),
               decisionsText(host.memory),
