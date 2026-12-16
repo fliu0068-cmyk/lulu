@@ -290,4 +290,6 @@ test("selects only the requested text page for a personal workflow", async (t) =
 	assert.match(await send("/流程文件 长文.txt 剧评 2"), /分析完成/);
 	assert.match(calls[0], /^\/用流程 剧评 🐱第二段/);
 	assert.doesNotMatch(calls[0], /甲/);
+	assert.match(await send("/流程文件 长文.txt 2026 2"), /分析完成/);
+	assert.match(calls[1], /^\/用流程 2026 🐱第二段/);
 });

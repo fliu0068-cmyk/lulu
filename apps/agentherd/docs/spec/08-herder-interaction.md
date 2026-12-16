@@ -352,3 +352,7 @@ commands forward only the selected page when numbered. Merging text requires
 confirmation and rechecks the content before creating a new file.
 Voice replay and context reset stay local. Task counts and daily usage are
 excluded from subsequent voice prompts. These turns count toward the session limit.
+
+Bound Lulu channels share one parser for explicit inline skill and workflow
+requests. A named file yields a draft. Reading it requires a separate file
+command on the bound phone. Inline material stays data.

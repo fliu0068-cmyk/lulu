@@ -1,3 +1,4 @@
+import { isTextSkill } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -169,17 +170,17 @@ export async function receive(home, item, valid, fetcher = fetch) {
 	}
 }
 export async function material(home, text, chat, valid) {
-	const [, op, name, skill, page] =
-		text
-			.trim()
-			.match(
-				/^[/／](提取文件|分析文件|流程文件) +([^\s]+)(?: +([\p{L}_-][\p{L}\p{N}_-]{0,23}))?(?: +([1-9]\d{0,6}))?$/u,
-			) ?? [];
+	const [command, name, ...args] = text.trim().split(/ +/u);
+	const op = command.slice(1);
+	const skill = op === "提取文件" ? undefined : args.shift();
+	const [page] = args;
 	if (
-		!name ||
-		(op === "提取文件" ? !!skill : !skill) ||
-		(op === "分析文件" &&
-			!["短剧", "营销", "项目开发", "小游戏", "求职"].includes(skill))
+		!/^[/／](提取文件|分析文件|流程文件)$/u.test(command) ||
+		!name || /\s/u.test(name) ||
+		args.length > 1 ||
+		(page && !/^[1-9]\d{0,6}$/u.test(page)) ||
+		(op === "流程文件" && !/^[\p{L}\p{N}_-]{1,24}$/u.test(skill ?? "")) ||
+		(op === "分析文件" && !isTextSkill(skill))
 	)
 		return "用法：/提取文件 文件名 [页码]、/分析文件 文件名 营销 [页码] 或 /流程文件 文件名 流程名 [页码]。分析或调用流程会发送所选文字给模型。";
 	try {

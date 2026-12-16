@@ -123,3 +123,17 @@ test("unlinked topics and workflows never fall through to ordinary chat",async()
  for(const line of ["/话题 甲 材料","继续昨天那个短剧项目","按上次的方法，剧本","以后分析短剧时，请标注反转","/学习流程 甲"])
  assert.match(await answer(line),/未启用/);
 });
+
+test("explicit analysis stays on the bound topic path, never inferred from attachments", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "lulu-analysis-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const calls = [];
+	const route = (text) => calls.push(text);
+	const unlinked = controls(home, route, false);
+	const linked = controls(home, route, true);
+	for (const text of ["用剧评流程分析：第一集", "帮我分析营销文案：新品", "用营销技能分析 材料.pdf 第2页"]) {
+		assert.match(await unlinked(text), /未发送/);
+		await linked(text);
+	}
+	assert.deepEqual(calls, ["用剧评流程分析：第一集", "帮我分析营销文案：新品", "用营销技能分析 材料.pdf 第2页"]);
+});

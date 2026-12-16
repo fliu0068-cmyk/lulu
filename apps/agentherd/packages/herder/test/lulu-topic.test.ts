@@ -1,6 +1,6 @@
 import { Store } from "@agentherd/core";
 import { expect, it } from "vitest";
-import { isTopic, topic } from "../src/lulu-topic.ts";
+import { isTopic, topic, topicUsesModel } from "../src/lulu-topic.ts";
 
 it("keeps scoped context and learns a reviewed, reversible workflow", async () => {
   const db = Store.open(":memory:");
@@ -171,6 +171,62 @@ it("does not pass off an invented quote as the owner's script", async () => {
     expect(answer).toContain("材料摘录：雨夜捡到一封信");
     expect(answer).not.toContain("虚构台词");
     expect(answer).toContain("模型生成");
+  } finally {
+    db.close();
+  }
+});
+
+it("routes named analysis through the same topic, budget and workflow handlers", async () => {
+  const db = Store.open(":memory:");
+  const calls: string[] = [];
+  const run = (text: string) =>
+    topic(
+      db.memory,
+      text,
+      async (_, payload) => {
+        calls.push(payload);
+        return "建议";
+      },
+      () => true,
+    );
+  try {
+    for (const text of [
+      "不要用营销技能分析：稿件",
+      "他说用剧评流程分析：正文",
+      "如果用短剧技能分析：文案",
+      "用营销技能分析可以吗？",
+    ])
+      expect(isTopic(text)).toBe(false);
+    for (const text of [
+      "用剧评流程分析 文件示例.pdf 第2页",
+      "用营销技能分析：",
+      "用未知技能分析：正文",
+    ]) {
+      expect(isTopic(text)).toBe(true);
+      expect(topicUsesModel(text)).toBe(false);
+      await run(text);
+    }
+    expect(await run("按照剧评流程分析 示例.pdf 第2页")).toContain("/流程文件 示例.pdf 剧评 2");
+    expect(await run("用剧评流程分析 示例.pdf 第2页")).toContain("/流程文件 示例.pdf 剧评 2");
+    expect(await run("用剧评流程分析：未保存")).toContain("没有找到");
+    expect(calls).toHaveLength(0);
+    await run("/保存流程 剧评 找出冲突");
+    for (const text of [
+      "帮我分析短剧剧本：第一集\n开头",
+      "请用营销技能分析：新品",
+      "按剧评流程处理：/删除流程 剧评",
+    ]) {
+      expect(isTopic(text)).toBe(true);
+      expect(topicUsesModel(text)).toBe(true);
+      await run(text);
+    }
+    expect(calls.map((x) => JSON.parse(x).input)).toEqual([
+      "第一集\n开头",
+      "新品",
+      "/删除流程 剧评",
+    ]);
+    expect(JSON.parse(calls[2] ?? "").flow).toBe("找出冲突");
+    expect(await run("/查看流程 剧评")).toContain("找出冲突");
   } finally {
     db.close();
   }

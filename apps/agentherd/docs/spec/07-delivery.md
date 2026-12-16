@@ -222,3 +222,6 @@ supervisor.test.mjs exercises a simulated owner across both endpoints.
 Lulu preview regression covers Unicode page boundaries, changed merge
 inputs, selected-page skill and workflow requests, rest days, local voice
 replay, context reset and budget queries after the daily limit.
+
+Lulu analysis scenarios cover multiline text, missing methods, quoted
+requests, unbound channels and numeric workflow names with page selection.

@@ -13,8 +13,44 @@ const resume =
   /^继续(?:昨天的|上次的|昨天那个|上次那个)?([\p{L}\p{N}_-]{1,24}?)项目(?:[，,](.+))?[。！!]?$/u;
 const preference =
   /^(?:以后|今后)(?:分析|做)(短剧|营销|小游戏|项目开发|求职)(?:时)?[，,]?(?:请|都要|记得|都)([^？?！!。\n]{1,120})[。！!]?$/u;
+export const isTextSkill = (name: string) => templates.has(name);
+
+// Classify once per boundary with the same grammar for routing, accounting and execution.
+// A named attachment produces a draft only. Never open a file based on conversational text.
+function analysisRequest(s: string) {
+  const named =
+    /^(?:请)?(?:帮我)?(?:使用|用|按照|按)([\p{L}\p{N}_-]{1,24}?)(技能|流程)(?:来)?(?:分析|评审|处理|看看)?(.*)$/su.exec(
+      s,
+    );
+  const direct =
+    /^(?:请)?(?:帮我)?(?:分析|评审)(?:一下)?(短剧|营销|小游戏|项目开发|求职)(?:剧本|文案|方案|材料)?([：:][\s\S]*)$/u.exec(
+      s,
+    );
+  const name = named?.[1] ?? direct?.[1];
+  if (!name || name.startsWith("上次") || name.startsWith("之前")) return;
+  const flow = named?.[2] === "流程";
+  const rest = (named?.[3] ?? direct?.[2] ?? "").trim();
+  const body = /^[：:]([\s\S]*)$/u.exec(rest)?.[1]?.trim();
+  const file =
+    /^(?:文件 +)?([\p{L}\p{N}_.-]{1,120}\.(?:pdf|docx|txt|md|csv|json|png|jpe?g|webp))(?: *第([1-9]\d{0,6})页)?[。！!]?$/iu.exec(
+      body ?? rest,
+    );
+  if (file) {
+    if (!flow && !templates.has(name)) return { hint: "未找到此技能，请查看 /技能列表。" };
+    const draft =
+      (flow ? "/流程文件 " : "/分析文件 ") + file[1] + " " + name + (file[2] ? " " + file[2] : "");
+    return { hint: "未读取文件。如要把所选文字发给模型，请在本人微信发送：\n" + draft };
+  }
+  if (body !== undefined || !rest) {
+    if (!body) return { hint: "请用冒号接上要分析的文字。所选文字会发给模型。" };
+    if (!flow && !templates.has(name)) return { hint: "未找到此技能，请查看 /技能列表。" };
+    return { command: (flow ? "/用流程 " : "/用技能 ") + name + " " + body };
+  }
+}
 export function topicUsesModel(text: string) {
   const s = text.trim();
+  const request = analysisRequest(s);
+  if (request) return !!request.command;
   const intent = workIntent(s);
   return (
     resume.test(s) ||
@@ -30,6 +66,7 @@ export function isTopic(text: string) {
     /^[/／](?:工作记忆|查看工作记忆|删除工作记忆|偏好|查看偏好|删除偏好|话题|续聊|保存流程|用流程|删除流程|删除话题|查看流程|查看话题|流程列表|学习流程|确认流程|撤销流程|恢复流程|技能列表|用技能|查看技能)/u.test(
       s,
     ) ||
+    !!analysisRequest(s) ||
     preference.test(s) ||
     resume.test(s) ||
     !!workIntent(s)
@@ -57,17 +94,21 @@ export async function topic(
       .find((r) => r.id === ref && r.scope.startsWith(prefix))
       ?.scope.slice(prefix.length);
   };
-  const intent = workIntent(text);
+  const request = analysisRequest(text.trim());
+  if (request?.hint) return request.hint;
+  const intent = request ? undefined : workIntent(text);
   const previous = last("topic");
   const method = last("flow");
-  let input = text
-    .trim()
-    .replace(/^／/u, "/")
-    .replace(
-      resume,
-      (_, name, body) => "/续聊 " + name + " " + (body || "总结当前进展，提出下一步。"),
-    )
-    .replace(preference, (_, name, value) => "/偏好 " + name + " " + value);
+  let input =
+    request?.command ??
+    text
+      .trim()
+      .replace(/^／/u, "/")
+      .replace(
+        resume,
+        (_, name, body) => "/续聊 " + name + " " + (body || "总结当前进展，提出下一步。"),
+      )
+      .replace(preference, (_, name, value) => "/偏好 " + name + " " + value);
   if (intent?.kind === "recall") input = "/查看工作记忆 " + intent.name;
   if (intent?.kind === "follow") {
     const name = focused("topic");
@@ -90,7 +131,11 @@ export async function topic(
   if (intent?.kind === "work") input = "/工作记忆 " + intent.name + " " + intent.body;
 
   if (input === "/技能列表")
-    return "内置文字技能：" + [...templates.keys()].join("、") + "。发送 /用技能 名称 材料。";
+    return (
+      "内置文字技能：" +
+      [...templates.keys()].join("、") +
+      "。可说「帮我分析短剧：材料」或「用剧评流程分析：材料」。文字会发给模型。发送 /用技能 名称 材料。"
+    );
   if (input === "/工作记忆列表" || input === "/话题列表" || input === "/流程列表") {
     const prefix =
       input === "/工作记忆列表"
