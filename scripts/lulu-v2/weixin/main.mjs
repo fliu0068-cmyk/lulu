@@ -78,6 +78,11 @@ async function run() {
 					})
 				: (await import("./chat.mjs")).configuredChat(stop.signal);
 			const answer = controls(home, chat, enabled, {
+				// Preview only. Keep ordinary launches unchanged until phone acceptance.
+				updateMs:
+					command === "preview" && process.argv.includes("--wait-for-task")
+						? 5000
+						: 0,
 				store: state,
 				signal: stop.signal,
 			});

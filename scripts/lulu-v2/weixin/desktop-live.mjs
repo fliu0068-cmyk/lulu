@@ -19,7 +19,7 @@ import {
 	connectHost,
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
-import { remote } from "./remote.mjs";
+import { controls } from "./controls.mjs";
 
 assert.ok(
 	process.argv.includes("--live"),
@@ -73,8 +73,12 @@ async function exercise(host, send, allow) {
 	const confirm = draft.match(/\/确认执行 [A-Za-z0-9]+/)?.[0];
 	assert.ok(confirm, "missing execution proposal");
 	const before = (await host.tasks()).tasks.length;
-	const submitted = await send(confirm);
-	console.log("Submission:", submitted.slice(0, 100));
+	send.delivered(draft);
+	await sleep(5);
+	const submitted = await send("确认执行", Date.now());
+	assert.match(submitted, /已提交电脑任务/);
+
+	console.log("Approval attached:", submitted.includes("/拒绝 "));
 	const task = await wait(
 		"Pi task",
 		async () => {
@@ -87,8 +91,7 @@ async function exercise(host, send, allow) {
 		10000,
 	);
 	assert.match(task.agent, /^Pi/);
-	const query = await send("/任务");
-	assert.ok(query.includes(filename), "missing task in phone list");
+
 	const item = await wait("approval item", async () => {
 		const view = await host.tasks();
 		if (existsSync(target)) throw Error("write before approval");
@@ -98,19 +101,25 @@ async function exercise(host, send, allow) {
 		item.title.includes(filename) || item.body.includes(filename),
 		"unexpected approval",
 	);
-	const options = await send("/待审批");
+	const options = submitted.includes("/拒绝 ")
+		? submitted
+		: await send("/待审批");
 	assert.ok(options.includes(filename), "phone card missing target");
 	const action = options.match(
 		allow ? /\/同意 [A-Za-z0-9]+/ : /\/拒绝 [A-Za-z0-9]+/,
 	)?.[0];
 	assert.ok(action, "missing matching action");
 	assert.ok(!existsSync(target));
-	const result = await send(action);
-	console.log("Decision:", result.slice(0, 100));
+	send.delivered(options);
+	await sleep(5);
+	const result = await send(allow ? "同意这一步" : "拒绝这一步", Date.now());
+	assert.match(result, allow ? /已提交同意/ : /已提交拒绝/);
+	console.log("Final state attached:", /已完成|失败|受阻/.test(result));
 	await wait(
 		"decision applied",
 		async () => !(await host.tasks()).items.some((i) => i.id === item.id),
 	);
+	assert.match(await send(confirm), /无效|已使用/);
 	const replay = await send(action);
 	assert.notEqual(replay, result);
 	assert.match(replay, /失效|过期|无效|已处理|不存在|已使用|重新|已过|没有/);
@@ -149,7 +158,9 @@ try {
 	client = await connectHost(socketPath(home));
 	assert.equal((await client.host.status()).home, home);
 	await client.host.updateSettings({ pet: { notify: false, suggest: false } });
-	const send = remote(home);
+	const send = controls(home, () => assert.fail("unexpected chat"), true, {
+		updateMs: 5000,
+	});
 	await exercise(client.host, send, true);
 	await exercise(client.host, send, false);
 } finally {

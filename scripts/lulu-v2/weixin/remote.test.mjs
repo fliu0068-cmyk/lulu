@@ -272,3 +272,129 @@ test("missing delivery, old messages, expiry and high risk cannot use quick appr
 	assert.match(await f.answer("同意这一步", f.tick()), /没有对应/);
 	assert.deepEqual(f.calls, ["写入 hello"]);
 });
+
+function watching(t, updateMs = 250) {
+	const f = fixture(t);
+	const listeners = new Set();
+	const send = controls(
+		f.home,
+		() => assert.fail("unexpected model call"),
+		true,
+		{
+			...f.options,
+			updateMs,
+			connect: async () => ({
+				host: f.host,
+				onEvent(listener) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				close() {
+					assert.equal(listeners.size, 0);
+				},
+			}),
+		},
+	);
+	async function start() {
+		send.delivered(await send("/电脑任务 创建测试目录"));
+		return send("确认执行", f.tick());
+	}
+	const emit = (topic) => {
+		for (const listener of listeners)
+			listener({ topic, data: "desktop-secret" });
+	};
+	t.after(() => assert.equal(listeners.size, 0));
+	return { ...f, listeners, send, start, emit };
+}
+
+test("immediate approval and final state are attached to the same bound task once", async (t) => {
+	const f = watching(t);
+	const view = await f.host.tasks();
+	view.tasks[1].stage = "working";
+	const submitted = f.start();
+	setImmediate(() => {
+		assert.equal(f.listeners.size, 1);
+		view.tasks[1].stage = "needs-owner";
+		f.emit("tasks");
+		f.emit("pet");
+		f.emit("tasks");
+	});
+	const card = await submitted;
+	assert.match(card, /已提交电脑任务 #1.*\n任务 #1 需要你确认/);
+	assert.doesNotMatch(card, /不公开|desktop-secret/);
+	assert.equal(card.match(/\/同意 /g)?.length, 1);
+	f.send.delivered(card);
+	f.host.petPress = async (...args) => {
+		f.calls.push(args);
+		view.tasks[1].stage = "done";
+		view.tasks[1].lastReport = "已报告：写入完成";
+	};
+	assert.match(
+		await f.send("同意这一步", f.tick()),
+		/已提交同意.*\n任务 #1 已完成\n｜写入完成/,
+	);
+	assert.match(await f.send("同意这一步", f.tick()), /没有对应/);
+	assert.deepEqual(f.calls, ["创建测试目录", ["item", "allow"]]);
+});
+
+test("a changed card is re-read before issuing an approval", async (t) => {
+	const f = watching(t);
+	const view = await f.host.tasks();
+	let reads = 0;
+	f.host.tasks = async () => {
+		assert.equal(f.listeners.size, 1);
+		if (++reads === 2) {
+			view.tasks[1].stage = "done";
+			view.tasks[1].lastReport = "桌面已处理";
+			view.items = [];
+		}
+		return view;
+	};
+	const reply = await f.start();
+	assert.match(reply, /桌面已处理/);
+	assert.doesNotMatch(reply, /\/同意/);
+});
+
+test("unrelated events and stalled snapshots fall back without replay or stale tickets", async (t) => {
+	const f = watching(t, 35);
+	const view = await f.host.tasks();
+	view.tasks[1].stage = "working";
+	view.tasks[0].stage = "done";
+	view.tasks[0].lastReport = "desktop-secret";
+	const submitted = f.start();
+	setImmediate(() => f.emit("tasks"));
+	const result = await submitted;
+	assert.match(result, /已提交电脑任务 #1。问我/);
+	assert.doesNotMatch(result, /desktop-secret|同意/);
+	f.host.weixinStart = async (prompt) => {
+		f.calls.push(prompt);
+		return "wx2";
+	};
+	f.host.tasks = () => new Promise(() => {});
+	assert.match(await f.start(), /已提交电脑任务/);
+	assert.deepEqual(f.calls, ["创建测试目录", "创建测试目录"]);
+});
+
+test("a just-denied item cannot become a new offer while the board catches up", async (t) => {
+	const f = watching(t, 35);
+	f.send.delivered(await f.start());
+	const result = await f.send("拒绝这一步", f.tick());
+	assert.match(result, /已提交拒绝。问我/);
+	assert.doesNotMatch(result, /\/同意/);
+	f.send.delivered(result);
+	assert.match(await f.send("同意这一步", f.tick()), /没有对应/);
+	assert.deepEqual(f.calls, ["创建测试目录", ["item", "deny"]]);
+});
+
+test("a disconnected binding loses its pending update, without repeating the start", async (t) => {
+	const f = watching(t);
+	const original = f.host.pet;
+	f.host.pet = async () => {
+		f.status.channel.bound = false;
+		return original();
+	};
+	const response = await f.start();
+	assert.match(response, /已提交电脑任务/);
+	assert.doesNotMatch(response, /审批|同意|hello.txt/);
+	assert.equal(f.calls.length, 1);
+});

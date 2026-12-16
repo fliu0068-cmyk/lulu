@@ -1,3 +1,4 @@
+import { immediateUpdate } from "./task-update.mjs";
 import { searchTasks } from "../../../apps/agentherd/packages/herder/src/tools.ts";
 import { randomInt } from "node:crypto";
 import { resolve } from "node:path";
@@ -61,7 +62,7 @@ function openItems(view, pet, ids) {
 // Only task ids survive restart. A confirmation never outlives its displayed proposal.
 export function remote(
 	home,
-	{ connect = connectHost, now = Date.now, store, signal } = {},
+	{ connect = connectHost, now = Date.now, store, signal, updateMs = 0 } = {},
 ) {
 	let ids = store?.taskIds(home) ?? [];
 	let draft, approval, offered;
@@ -83,6 +84,38 @@ export function remote(
 		const level = { low: "低", medium: "中", high: "高" }[item.risk] ?? "未知";
 		const message = `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${title}${body}\n${unique && canAllow ? "两分钟内直接回复「同意这一步」或「拒绝这一步」。也可用下面的指令。" : "两分钟内选择一次，斜杠可省略。"}\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
 		return unique && canAllow ? offer(approval, message) : message;
+	}
+	async function receipt(client, id, previousItem, signal, prefix) {
+		const fallback = prefix + "问我「任务怎么样了」查看后续结果。";
+		if (!ids.includes(id) || !updateMs) return fallback;
+		try {
+			const next = await immediateUpdate(
+				client,
+				home,
+				id,
+				previousItem,
+				signal,
+				updateMs,
+			);
+			if (!next || signal.aborted) return fallback;
+			if (next.view) {
+				const cards = openItems(next.view, next.pet, [id]);
+				if (cards.length !== 1) return fallback;
+				return prefix + "\n" + present(cards[0], next.view.items.length === 1);
+			}
+			const result = quoted(report(next.task.lastReport, home)).slice(0, 1400);
+			return (
+				prefix +
+				"\n任务 #" +
+				(ids.indexOf(id) + 1) +
+				" " +
+				stages[next.task.stage] +
+				(result ? "\n" + result : "，请稍后查询详细报告。")
+			);
+		} catch {
+			// The mutation already succeeded. Failure to read its status must not invite replay.
+			return fallback;
+		}
 	}
 	const route = async (text, quick = false) => {
 		if (!isRemote(text)) return;
@@ -149,7 +182,13 @@ export function remote(
 				if (typeof id !== "string" || !id) throw Error();
 				store?.rememberTask(home, id);
 				ids = [...ids, id];
-				return `已提交电脑任务 #${ids.length}。问我「任务怎么样了」就能查看进度和待审批操作。`;
+				return await receipt(
+					client,
+					id,
+					undefined,
+					cancelled,
+					`已提交电脑任务 #${ids.length}。`,
+				);
 			}
 			const view = await host.tasks();
 			const owned = view.tasks.filter((t) => ids.includes(t.id));
@@ -212,7 +251,13 @@ export function remote(
 				return "该操作请在电脑核对后处理。";
 			cancelled.throwIfAborted();
 			await host.petPress(current.item.id, op === "同意" ? "allow" : "deny");
-			return `已提交${op}，问我「任务怎么样了」查看后续结果。`;
+			return await receipt(
+				client,
+				current.item.sessionId,
+				current.item.id,
+				cancelled,
+				`已提交${op}。`,
+			);
 		} catch {
 			return "电脑未连接或操作结果未确认。请先查看桌宠或发 /任务 核对，不自动重试。";
 		} finally {
