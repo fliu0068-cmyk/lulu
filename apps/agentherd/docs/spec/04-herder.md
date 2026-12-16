@@ -862,3 +862,6 @@ Named analyses check quote grounding, length and selected rubric terms
 after generation. Store only a deduplicated fixed hint per detected issue
 in bound experience. Attach hints only for applicable current requirements,
 separate from confirmed feedback. No extra generation, tools or grants.
+
+Read the final report summary from the live session after asynchronous
+agent events, using the same reply and summary for coverage and follow-up.

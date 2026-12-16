@@ -1526,8 +1526,9 @@ export class TaskRunner {
           !told,
         );
       }
+      const delivered = reply + "\n" + (ctx.following.get(sessionId)?.report?.summary ?? "");
       if (f.finished && f.task.stage === "done" && text.includes("行的编号项。")) {
-        const missing = checklistGaps(text, reply + "\n" + (f.report?.summary ?? ""));
+        const missing = checklistGaps(text, delivered);
         if (missing.length) {
           f.task.checklistMissing = missing;
           setReport(
@@ -1540,9 +1541,7 @@ export class TaskRunner {
       }
       await this.tellConflicts(f, conflicts);
       // Pull requests the agent opened or wrote on are looked at (ADR 0047).
-      ctx
-        .github()
-        ?.turnEnded(sessionId, `${reply}\n${ctx.following.get(sessionId)?.report?.summary ?? ""}`);
+      ctx.github()?.turnEnded(sessionId, delivered);
       return { sessionId, stopReason };
     } catch (error) {
       // Ending a task closes its agent, which fails the running turn; report why it ended, not
