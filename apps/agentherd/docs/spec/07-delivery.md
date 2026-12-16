@@ -190,3 +190,5 @@ Idle transitions use a fixed per-clip offset and uniform scale around the source
 ### Local Lulu motion gallery
 
 The expanded Lulu chat header opens a local gallery with the 15 recent additions first and all 38 clips available. Selecting a clip previews it in the panel and on an idle pet. Working and approval states retain priority. Reduced motion keeps the portrait still. The panel can adjust idle intervals (10–25, 20–60 or 60–120 seconds) and exclude individual gestures from automatic idle selection. Preferences persist locally. Manual previews neither send messages nor alter task state. Roll, foam, bath and eat are manual only.
+
+Lulu card scenario (lulu-memory.test.ts): repeat a preference, correct it, forget it and verify a manual field survives.

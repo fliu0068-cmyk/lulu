@@ -65,6 +65,11 @@ export {
   type LookupOptions,
   lookupTools,
 } from "./lookup.ts";
+export { goalDialog, goalReminder } from "./lulu-dialog.ts";
+export { openLuluHost } from "./lulu-host.ts";
+export { readSharedLink } from "./lulu-link.ts";
+export { luluPreference } from "./lulu-memory.ts";
+export { isSharedCommand } from "./lulu-shared.ts";
 export { actFrom, mailboxTools, sourceConfig, sourceLine, whenFrom } from "./mailbox-tools.ts";
 export {
   HERDER_KINDS,
@@ -194,7 +199,3 @@ export {
   resolveProject,
   type TurnContext,
 } from "./tools.ts";
-export { goalDialog, goalReminder } from "./lulu-dialog.ts";
-export { openLuluHost } from "./lulu-host.ts";
-export { readSharedLink } from "./lulu-link.ts";
-export { isSharedCommand } from "./lulu-shared.ts";

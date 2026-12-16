@@ -53,6 +53,7 @@ import {
   isSharedCommand,
   LOGIN_FIELD,
   loginsFor,
+  luluPreference,
   MemoryModelChain,
   MemoryWorker,
   memoryModels,
@@ -1760,6 +1761,10 @@ export class Host implements HostApi {
     if (isSharedCommand(text)) {
       const goalReply = paths.length ? "共享记忆仅接收文字，请移除附件。" : this.sharedReply(text);
       return { ...this.pet(), goalReply };
+    }
+    if (!paths.length && this.herd && /\/\.lulu-wx-[a-f0-9]{24}$/.test(this.opts.home)) {
+      const reply = luluPreference(this.herd.store.memory, text);
+      if (reply !== undefined) return { ...this.pet(), goalReply: reply };
     }
     const goalReply = await goalDialog(
       this.opts.home,
