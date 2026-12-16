@@ -112,3 +112,31 @@ test("reconnects after network loss but stops on expired binding", async (t) => 
 	assert.deepEqual(delays, [1000, 500]);
 	assert.equal(n, 3);
 });
+
+test("only explicit, consistent numeric success enables short replies", async (t) => {
+	const { s } = setup(t);
+	const receipts = [
+		undefined, {}, { ret: "0" }, { ret: 0, errcode: 1 },
+		{ ret: false, errcode: 0 }, { ret: 0, errcode: null },
+		{ ret: 0 }, { errcode: 0 }, { ret: 0, errcode: 0 },
+	];
+	const delivered = [];
+	const logs = [];
+	let index = 0;
+	const answer = () => String(index);
+	answer.delivered = (text) => delivered.push(text);
+	await poll(
+		s,
+		{
+			getUpdates: async () => ({
+				msgs: receipts.map((_, i) => msg({ message_id: String(i + 1) })),
+			}),
+			sendMessage: async () => receipts[index++],
+		},
+		answer,
+		(line) => logs.push(line),
+	);
+	assert.deepEqual(delivered, ["6", "7", "8"]);
+	assert.equal(logs.filter((line) => line.includes("未确认")).length, 6);
+	assert.equal(index, receipts.length);
+});
