@@ -26,6 +26,7 @@ export function useAssistant(
   const [limit, setLimit] = useOption("limit");
   const [mail, setMail] = useOption("mail");
   const [rest, setRest] = useOption("rest");
+  const [meter, setMeter] = useState<PetView["meter"]>();
   const [usage, setUsage] = useState<PetView["usageToday"]>();
   const [box, setBox] = useState<MailboxView>();
   const [error, setError] = useState(false);
@@ -53,6 +54,7 @@ export function useAssistant(
         ]);
         if (!live) return;
         setUsage(v?.usageToday);
+        setMeter(v?.meter);
         setBox(b);
         setError(false);
         setCheck(Date.now());
@@ -121,6 +123,7 @@ export function useAssistant(
     setDaily,
     brief: taskBrief(tasks, localDate(Date.now())),
     usage,
+    meter,
     box,
     limit,
     setLimit,
@@ -152,6 +155,10 @@ export function LuluAssistant({
   toggleCalm: () => void;
 }) {
   const { usage, box, limit, setLimit, mail, setMail, rest, setRest, error, refresh } = state;
+  const meter = state.meter;
+  const rows = meter?.rows ?? [];
+  const today = rows.filter((r) => r.day === usage?.day);
+  const cost = today.reduce((n, r) => n + r.cost, 0);
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [feedback, setFeedback] = useState("");
   const [checking, setChecking] = useState("");
@@ -200,7 +207,7 @@ export function LuluAssistant({
   return (
     <div className="lulu-gallery lulu-assist" style={{ height }}>
       <div className="la-line">
-        <b>今日主管用量</b>
+        <b>今日用量</b>
         <button type="button" onClick={refresh}>
           刷新
         </button>
@@ -210,20 +217,60 @@ export function LuluAssistant({
       ) : usage ? (
         <>
           <strong>
-            {usage.requests} 次 ·{" "}
-            {(usage.input + usage.output + usage.cacheRead + usage.cacheWrite).toLocaleString()}{" "}
+            {meter ? today.reduce((n, r) => n + r.requests, 0) : usage.requests} 次 ·{" "}
+            {(meter
+              ? today.reduce((n, r) => n + r.tokens, 0)
+              : usage.input + usage.output + usage.cacheRead + usage.cacheWrite
+            ).toLocaleString()}{" "}
             tokens
           </strong>
-          <span>
-            桌面与微信 · {usage.cost > 0 ? "已报 $" + usage.cost.toFixed(5) : "费用未报或为零"} ·
-            不含执行器和后台
-          </span>
+          {meter && (
+            <>
+              {today.map((r) => (
+                <span key={r.source}>
+                  {
+                    (
+                      {
+                        herder: "主管",
+                        weixin: "微信",
+                        voice: "语聊",
+                        background: "后台与分析",
+                      } as Record<string, string>
+                    )[r.source]
+                  }{" "}
+                  · {r.requests} 次 · ${r.cost.toFixed(4)}
+                </span>
+              ))}
+              <b>
+                今日已报 ${cost.toFixed(4)} {meter.dailyUSD > 0 ? " / $" + meter.dailyUSD : ""}
+              </b>
+              {meter.dailyUSD > 0 && (
+                <progress value={Math.min(cost, meter.dailyUSD)} max={meter.dailyUSD} />
+              )}
+              <span>
+                近七天已报 ${rows.reduce((n, r) => n + r.cost, 0).toFixed(4)} · 失败{" "}
+                {rows.reduce((n, r) => n + r.failed, 0)} 次 · 零价或未报价{" "}
+                {rows.reduce((n, r) => n + r.unknown, 0)} 次
+              </span>
+              <span>
+                不含外部执行器。达到预算后暂停新对话、语聊和手动分析，后台和已启动任务仍可能计费。
+              </span>
+              <div className="la-tools">
+                <button type="button" disabled={!!draft} onClick={() => fill("/每日预算 2.50")}>
+                  设置预算草稿
+                </button>
+                <button type="button" disabled={!!draft} onClick={() => fill("/每日预算 关闭")}>
+                  关闭预算草稿
+                </button>
+              </div>
+            </>
+          )}
         </>
       ) : (
         <span>用量暂不可用</span>
       )}
       <label>
-        每日提醒（不拦截）
+        主管请求提醒（不拦截）
         <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
           {[0, 10, 30, 60, 100, 200].map((n) => (
             <option key={n} value={n}>
@@ -368,7 +415,7 @@ export function LuluAssistant({
           聚焦输入框听写
         </button>
       </div>
-      <span>听写需按 macOS 听写快捷键，核对后手动发送。朗读限前 1000 字。</span>
+      <span>对话框可开启本机听写或语聊，也可使用 macOS 听写快捷键。朗读限前 1000 字。</span>
       {feedback && <output>{feedback}</output>}
     </div>
   );

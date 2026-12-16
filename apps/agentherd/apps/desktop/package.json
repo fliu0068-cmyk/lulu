@@ -5,8 +5,8 @@
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "node scripts/brand-dev-electron.ts && electron-vite dev",
-    "build": "electron-vite build",
+    "dev": "node scripts/build-voice.ts && node scripts/brand-dev-electron.ts && electron-vite dev",
+    "build": "electron-vite build && node scripts/build-voice.ts",
     "start": "node scripts/brand-dev-electron.ts && electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "brand": "node scripts/brand-dev-electron.ts",

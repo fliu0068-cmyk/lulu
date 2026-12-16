@@ -1,6 +1,6 @@
 import { previewName } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 // A standalone development profile. Never switch the old pet's launcher or import its data.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -33,24 +33,39 @@ export async function desktopReady(home) {
 		client?.close();
 	}
 }
-export async function startPreview(home, signal) {
-	if (await desktopReady(home)) return;
-	const desktop = join(
+export function previewBinary(build, arch = process.arch) {
+	if (build !== "packaged" && build !== "candidate") return;
+	return join(
 		import.meta.dirname,
 		"../../../apps/agentherd/apps/desktop",
-	);
-	const packaged = process.env.LULU_PREVIEW_BUILD === "packaged";
-	const binary = join(
-		desktop,
 		"release",
-		"mac-" + process.arch + "-preview",
+		"mac-" + arch + "-preview" + (build === "candidate" ? "-candidate" : ""),
 		"噜噜预览.app",
 		"Contents",
 		"MacOS",
 		"噜噜预览",
 	);
-	if (packaged && !existsSync(binary))
+}
+export async function startPreview(home, signal) {
+	const build = process.env.LULU_PREVIEW_BUILD;
+	if (await desktopReady(home)) {
+		if (build === "candidate") throw Error("已有桌宠在运行，未切换候选版。");
+		return;
+	}
+	const desktop = join(
+		import.meta.dirname,
+		"../../../apps/agentherd/apps/desktop",
+	);
+	const binary = previewBinary(build);
+	const packaged = !!binary;
+	if (binary && !existsSync(binary))
 		throw Error("找不到本机预览应用，请先打包");
+	if (build === "candidate")
+		execFileSync(
+			"/usr/bin/codesign",
+			["--verify", "--deep", "--strict", join(binary, "../../..")],
+			{ stdio: "ignore", timeout: 20000 },
+		);
 	if (!packaged && !existsSync(join(desktop, "out/main/index.js")))
 		throw Error("请先构建开发版桌宠");
 	const electron = packaged

@@ -34,6 +34,7 @@ import { ensureHost, ownsHost, stopOwnedHost } from "./host-process.ts";
 import { MenuBar } from "./menu-bar.ts";
 import { Notifier } from "./notifier.ts";
 import { PetWindow } from "./pet-window.ts";
+import { deadline, retryDelay } from "./recovery.ts";
 import { Shortcuts } from "./shortcuts.ts";
 
 // A Lulu profile owns both the host sockets and Chromium's singleton lock.
@@ -168,38 +169,64 @@ function onHostEvent(event: HostEvent): void {
   send("host:event", event);
 }
 
+// One loop owns both startup and reconnect. A close during initialization must not
+// schedule a second loop or let a stale status replace a newer connection.
 async function connect(): Promise<void> {
+  let failures = 0;
   while (!quitting) {
+    let c: HostClient | undefined;
+    let since = 0;
     try {
       await ensureHost(home, sock);
-      const c = await connectHost(sock);
-      client = c;
-      c.onEvent(onHostEvent);
-      c.onClose(() => {
-        if (client === c) client = undefined;
-        setConnected(false);
-        if (!quitting) setTimeout(() => void connect(), 1000);
+      if (quitting) return;
+      const current = await connectHost(sock);
+      c = current;
+      if (quitting) return;
+      let dead = false;
+      const closed = new Promise<void>((resolve) =>
+        current.onClose(() => {
+          dead = true;
+          resolve();
+        }),
+      );
+      const status = await deadline(current.host.status(), 12000);
+      if (dead || quitting) throw Error("host disconnected during startup");
+      client = current;
+      current.onEvent((event) => {
+        if (client === current && !dead && !quitting) onHostEvent(event);
       });
+      since = Date.now();
       setConnected(true);
-      const status = await c.host.status();
       onHostEvent({ topic: "status", data: status });
       if (
         process.env.AGENTHERD_CAPTURE === undefined &&
         (!status.pet.on || !status.herder.on || !status.channel.bound)
       )
         showWindow();
-      // What is there now is no news: the notifier only notes it (ADR 0079).
-      const [view, tasks] = await Promise.all([
-        c.host.pet().catch(() => undefined),
-        c.host.tasks().catch(() => undefined),
-      ]);
-      if (view !== undefined) onPetView(view);
-      if (tasks !== undefined) onTasks(tasks);
-      return;
+      const [view, tasks] = await deadline(
+        Promise.all([current.host.pet(), current.host.tasks()]),
+        12000,
+      );
+      if (!dead && !quitting) {
+        onPetView(view);
+        onTasks(tasks);
+        send("host:event", { topic: "pet", data: view });
+        send("host:event", { topic: "tasks", data: tasks });
+      }
+      await closed;
     } catch (error) {
-      console.error(`[desktop] host: ${(error as Error).message}`);
-      await new Promise((r) => setTimeout(r, 2000));
+      console.error("[desktop] host unavailable:", (error as Error).message);
+    } finally {
+      if (c && client === c) {
+        client = undefined;
+        setConnected(false);
+        applyKeepAwake(false);
+      }
+      c?.close();
     }
+    if (quitting) return;
+    if (since && Date.now() - since >= 60000) failures = 0;
+    await new Promise((r) => setTimeout(r, retryDelay(failures++)));
   }
 }
 

@@ -758,7 +758,17 @@ export interface PetPending {
   count?: number;
 }
 
+export type MeterRow = {
+  day: string;
+  source: string;
+  requests: number;
+  tokens: number;
+  cost: number;
+  unknown: number;
+  failed: number;
+};
 export interface PetView {
+  meter?: { rows: MeterRow[]; dailyUSD: number };
   usageToday?: Omit<HerderUsageDay, "hitRate">;
   /** Local response to petSay only, never forwarded to the conversation model. */
   goalReply?: string;
@@ -1388,6 +1398,7 @@ export interface HostApi {
    * The owner typed this to the pet: it reaches AgentHerd as a chat message. `paths` are files
    * dropped on the pet (ADR 0082): pictures go in as images, the rest as lines with their paths.
    */
+  voiceReply(text: string, history: string[]): Promise<string>;
   petSay(text: string, paths?: string[]): Promise<PetView>;
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
@@ -1547,6 +1558,7 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "weixinTurn",
   "weixinStart",
   "weixinContinue",
+  "voiceReply",
   "petSay",
   "petPress",
   "stopTask",

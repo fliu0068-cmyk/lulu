@@ -180,6 +180,51 @@ export class HerderStore {
       );
   }
 
+  // Supplemental usage is separate from conversation requests and never contains messages.
+  private meterTable() {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS lulu_meter(
+      day TEXT NOT NULL, source TEXT NOT NULL, requests INTEGER NOT NULL, tokens INTEGER NOT NULL,
+      cost REAL NOT NULL, unknown_cost INTEGER NOT NULL, failed INTEGER NOT NULL,PRIMARY KEY(day,source))`);
+  }
+  meter(source: "voice" | "background", usage: { tokens: number; cost: number; failed: boolean }) {
+    this.meterTable();
+    const cost = Number.isFinite(usage.cost) && usage.cost > 0 ? usage.cost : 0;
+    const tokens = Number.isSafeInteger(usage.tokens) && usage.tokens > 0 ? usage.tokens : 0;
+    this.db
+      .prepare(`INSERT INTO lulu_meter VALUES(date(?, 'localtime'),?,1,?,?,?,?)
+      ON CONFLICT(day,source) DO UPDATE SET requests=requests+1,tokens=tokens+excluded.tokens,
+      cost=cost+excluded.cost,unknown_cost=unknown_cost+excluded.unknown_cost,failed=failed+excluded.failed`)
+      .run(
+        this.now().toISOString(),
+        source,
+        tokens,
+        cost,
+        cost === 0 ? 1 : 0,
+        usage.failed ? 1 : 0,
+      );
+  }
+  meterRows(since: string) {
+    this.meterTable();
+    return this.db
+      .prepare(`SELECT date(at,'localtime') day,
+      CASE WHEN model LIKE 'weixin/%' THEN 'weixin' ELSE 'herder' END source,
+      count(*) requests,sum(input+output+cache_read+cache_write) tokens,sum(cost) cost,
+      sum(CASE WHEN cost>0 THEN 0 ELSE 1 END) unknown_cost,sum(failed) failed
+      FROM herder_requests WHERE date(at,'localtime')>=? GROUP BY 1,2
+      UNION ALL SELECT day,source,requests,tokens,cost,unknown_cost,failed FROM lulu_meter WHERE day>=?
+      ORDER BY day DESC,source`)
+      .all(since, since)
+      .map((r) => ({
+        day: String(r.day),
+        source: String(r.source),
+        requests: Number(r.requests),
+        tokens: Number(r.tokens),
+        cost: Number(r.cost),
+        unknown: Number(r.unknown_cost),
+        failed: Number(r.failed),
+      }));
+  }
+
   /** Token use per local day, oldest first; `total` sums them all. */
   requestDays(): { days: HerderUsageRow[]; total: HerderUsageRow } {
     const sums =

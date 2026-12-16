@@ -68,7 +68,7 @@ async function run() {
 					await startPreview(home, stop.signal);
 				} catch {
 					console.error(
-						"预览桌宠未就绪，请检查构建、模型和观察模式。未启用手机控制。",
+						"预览桌宠未就绪，请检查构建、模型和观察模式。启动候选版前须先退出已运行的桌宠。未启用手机控制。",
 					);
 					process.exitCode = 1;
 					return;

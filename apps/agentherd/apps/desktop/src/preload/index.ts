@@ -3,7 +3,7 @@
 import type { HostEvent, HostMethod, RemoteHost } from "@agentherd/host/api";
 import { HOST_METHODS } from "@agentherd/host/api";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { Bridge, PetPose, PetRoamStep, PetRoom } from "../shared/bridge.ts";
+import type { Bridge, PetPose, PetRoamStep, PetRoom, VoiceEvent } from "../shared/bridge.ts";
 import type { PetArm, ShortcutState } from "../shared/pet-shortcuts.ts";
 import type { Theme } from "../shared/theme.ts";
 
@@ -37,6 +37,12 @@ const bridge: Bridge = {
     },
     focus: () => ipcRenderer.send("pet:focus"),
     openApp: (taskId) => ipcRenderer.send("pet:open-app", taskId),
+    voice: (id) => ipcRenderer.invoke("pet:voice", id),
+    onVoice(listener) {
+      const handler = (_e: unknown, value: VoiceEvent) => listener(value);
+      ipcRenderer.on("pet:voice-line", handler);
+      return () => ipcRenderer.removeListener("pet:voice-line", handler);
+    },
     utility: (name) => ipcRenderer.invoke("pet:utility", name),
     openFile: (path) => ipcRenderer.invoke("pet:open-file", path),
     readImage: (path) => ipcRenderer.invoke("pet:read-image", path),

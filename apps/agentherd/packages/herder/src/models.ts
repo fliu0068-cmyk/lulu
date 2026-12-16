@@ -313,6 +313,7 @@ function definedEnv(): Record<string, string> {
 }
 
 /** The model for background memory work and how to call it. */
+type UsageReport = (usage: { tokens: number; cost: number; failed: boolean }) => void;
 export interface MemoryModel {
   ref: string;
   complete: (system: string, user: string, signal: AbortSignal) => Promise<string>;
@@ -327,11 +328,12 @@ export function memoryModels(
   secrets: SecretStore,
   tiers?: TierPlacement,
   env?: Record<string, string>,
+  report?: UsageReport,
 ): MemoryModel[] {
   const candidates = tierCandidates(settings, tiers?.fast ?? []);
   const herder = modelFor(settings, "herder");
   if (herder !== undefined) candidates.push(herder);
-  return readyMemoryModels(candidates, settings, secrets, env);
+  return readyMemoryModels(candidates, settings, secrets, env, report);
 }
 
 export function dreamModels(
@@ -339,11 +341,12 @@ export function dreamModels(
   secrets: SecretStore,
   tiers?: TierPlacement,
   env?: Record<string, string>,
+  report?: UsageReport,
 ): MemoryModel[] {
   const candidates = tierCandidates(settings, [...(tiers?.strong ?? []), ...(tiers?.fast ?? [])]);
   const herder = modelFor(settings, "herder");
   if (herder !== undefined) candidates.unshift(herder);
-  return readyMemoryModels(candidates, settings, secrets, env);
+  return readyMemoryModels(candidates, settings, secrets, env, report);
 }
 
 type MemoryCandidate = { service: ModelService; model: string };
@@ -363,6 +366,7 @@ function readyMemoryModels(
   settings: ModelSettings,
   secrets: SecretStore,
   env?: Record<string, string>,
+  report?: UsageReport,
 ): MemoryModel[] {
   const out: MemoryModel[] = [];
   for (const c of candidates) {
@@ -379,24 +383,39 @@ function readyMemoryModels(
     out.push({
       ref,
       complete: async (system, user, signal) => {
-        const stream = requestStream(secrets, () => settings.services);
-        const reply = await (
-          await stream(
-            model,
-            {
-              systemPrompt: system,
-              messages: [{ role: "user", content: user, timestamp: Date.now() }],
-            } as never,
-            { apiKey: key ?? "none", signal },
-          )
-        ).result();
-        if (reply.stopReason === "error" || reply.stopReason === "aborted") {
-          throw new Error(reply.errorMessage ?? reply.stopReason);
+        let stats = { tokens: 0, cost: 0, failed: true };
+        try {
+          const stream = requestStream(secrets, () => settings.services);
+          const reply = await (
+            await stream(
+              model,
+              {
+                systemPrompt: system,
+                messages: [{ role: "user", content: user, timestamp: Date.now() }],
+              } as never,
+              { apiKey: key ?? "none", signal },
+            )
+          ).result();
+          const u = reply.usage;
+          stats = {
+            tokens: (u?.input ?? 0) + (u?.output ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0),
+            cost: u?.cost?.total ?? 0,
+            failed: reply.stopReason === "error" || reply.stopReason === "aborted",
+          };
+          if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+            throw new Error(reply.errorMessage ?? reply.stopReason);
+          }
+          return reply.content
+            .filter((c) => c.type === "text")
+            .map((c) => (c as { text: string }).text)
+            .join("");
+        } finally {
+          try {
+            report?.(stats);
+          } catch {
+            /* Never retry a completed generation on a bookkeeping failure. */
+          }
         }
-        return reply.content
-          .filter((c) => c.type === "text")
-          .map((c) => (c as { text: string }).text)
-          .join("");
       },
     });
   }

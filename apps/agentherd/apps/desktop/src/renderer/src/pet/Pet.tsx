@@ -112,6 +112,7 @@ import {
   thinkingOf,
   walkOf,
 } from "./sprite";
+import { VoicePanel } from "./VoicePanel";
 
 const SCALE = 0.58;
 const W = Math.round(CELL.width * SCALE);
@@ -1326,6 +1327,26 @@ export function Pet() {
         </div>
       )}
       <div className="pet-input-row">
+        {lulu && tab === "chat" && (
+          <VoicePanel
+            blocked={
+              offline || !!draft || !!drops.length || !!view.pending.length || thinking || !!arm
+            }
+            fill={(s) => {
+              setDraft(s);
+              inputEl.current?.focus();
+            }}
+            pair={(s, r) => {
+              const id = nextSayId.current--;
+              const at = new Date().toISOString();
+              const lines: Entry[] = [
+                { kind: "line", key: "voice-q" + id, at, line: { id, at, kind: "owner", text: s } },
+                { kind: "line", key: "voice-a" + id, at, line: { id, at, kind: "say", text: r } },
+              ];
+              setGoalLines((prev) => [...prev, ...lines].slice(-40));
+            }}
+          />
+        )}
         <input
           ref={inputEl}
           className="pet-input"

@@ -26,6 +26,7 @@ import {
   stepRoam,
   tuckedX,
 } from "../shared/pet-edge.ts";
+import { VoiceCapture } from "./lulu-voice.ts";
 import { openFromPet, type PictureDisk, pictureToShow } from "./open-file";
 import { petMenuItems } from "./pet-menu";
 
@@ -105,6 +106,7 @@ export interface PetWindowOptions {
 }
 
 export class PetWindow {
+  private readonly voice = new VoiceCapture();
   private win: BrowserWindow | undefined;
   private dragFrom: DragState | undefined;
   private dragTimer: ReturnType<typeof setInterval> | undefined;
@@ -307,6 +309,27 @@ export class PetWindow {
     // A file a message names: an article in the docs folder opens on the 文档 page (ADR 0108),
     // other documents in their app, anything else is shown in Finder. The pet is told what
     // happened, so a file that is gone says so instead of doing nothing.
+    ipcMain.handle("pet:voice", (event, id: unknown) => {
+      const win = this.own(event);
+      if (!win) return false;
+      if (id === null) {
+        this.voice.stop();
+        return true;
+      }
+      const path = join(app.getAppPath(), "out", "voice", "lulu-voice");
+      if (
+        !win.isVisible() ||
+        process.platform !== "darwin" ||
+        typeof id !== "string" ||
+        !/^[-a-z0-9]{1,64}$/iu.test(id) ||
+        !existsSync(path)
+      )
+        return false;
+      this.voice.start(path, id, (line) => {
+        if (this.win === win && !win.isDestroyed()) win.webContents.send("pet:voice-line", line);
+      });
+      return true;
+    });
     ipcMain.handle("pet:utility", async (e, name: unknown) => {
       if (this.own(e) === undefined) return false;
       if (name === "downloads" || name === "documents" || name === "desktop")
@@ -746,8 +769,15 @@ export class PetWindow {
         this.updateHitTest();
       }
     });
+    const endVoice = () => {
+      if (this.win === created) this.voice.stop();
+    };
+    created.on("hide", endVoice);
+    created.webContents.on("render-process-gone", endVoice);
+    created.webContents.on("did-start-loading", endVoice);
     created.once("ready-to-show", () => created.showInactive());
     created.on("closed", () => {
+      endVoice();
       if (this.win === created) {
         this.win = undefined;
         this.stopDragTimer();
@@ -803,6 +833,7 @@ export class PetWindow {
   }
 
   private close(): void {
+    this.voice.stop();
     const w = this.win;
     this.win = undefined;
     if (this.peekTimer !== undefined) clearTimeout(this.peekTimer);

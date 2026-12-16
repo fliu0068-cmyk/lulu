@@ -1737,3 +1737,8 @@ body {
 .lulu-assist button:disabled {opacity:.55}
 .lulu-assist output {position:sticky;bottom:0;background:var(--pet-bg);color:var(--pet-accent);padding:6px}
 .lulu-assist progress {width:100%;accent-color:var(--pet-accent)}
+
+.pet-input-row:has(.lulu-voice) { flex-wrap:wrap; }
+.lulu-voice { flex: 0 0 100%; display:grid; gap:5px; color:var(--pet-ink); font-size:12px; line-height:1.5; }
+.lulu-voice [role="status"] { overflow-wrap:anywhere; max-height:54px; overflow-y:auto; }
+.lulu-voice button { color:var(--pet-accent); font:inherit; border:1px solid var(--pet-line); background:var(--pet-bg); border-radius:8px; padding:3px 8px; }

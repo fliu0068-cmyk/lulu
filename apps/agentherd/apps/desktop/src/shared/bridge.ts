@@ -43,7 +43,14 @@ export function hitPetRegion(
  */
 export type PetFileOpened = "opened" | "shown" | "missing" | "failed";
 
+export type VoiceEvent = {
+  id: string;
+  kind: "listening" | "partial" | "final" | "error";
+  text: string;
+};
 export interface PetBridge {
+  voice?(id: string | null): Promise<boolean>;
+  onVoice?(listener: (event: VoiceEvent) => void): () => void;
   /** A drag on the figure began; main follows the cursor from here. */
   dragStart(): void;
   /** Nudges main to update the drag position right away. */

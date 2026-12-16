@@ -21,6 +21,7 @@ export interface PluginEntry {
 }
 
 export interface CliConfig {
+  luluDailyUSD?: number;
   channel?: ChannelBinding;
   /** Survives switching to an optional remote channel and back. */
   localOwnerId?: string;

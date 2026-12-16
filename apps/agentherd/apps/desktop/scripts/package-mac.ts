@@ -36,7 +36,12 @@ const version = (
     version: string;
   }
 ).version;
-const out = join(desktop, "release", `mac-${arch()}${local ? "-preview" : ""}`);
+const candidate = local && process.argv.includes("--candidate");
+const out = join(
+  desktop,
+  "release",
+  `mac-${arch()}${local ? "-preview" : ""}${candidate ? "-candidate" : ""}`,
+);
 const appDir = join(out, `${NAME}.app`);
 const resources = join(appDir, "Contents", "Resources");
 
@@ -156,6 +161,8 @@ if (!local) {
 }
 
 makeIcns(join(desktop, "../../../../desktop/renderer/lulu.png"), join(resources, "icon.icns"));
+plist("NSMicrophoneUsageDescription", "仅在你开启语音时使用麦克风。");
+plist("NSSpeechRecognitionUsageDescription", "将中文语音在本机转写为文字。");
 plist("CFBundleName", NAME);
 plist("CFBundleDisplayName", NAME);
 plist("CFBundleIdentifier", BUNDLE_ID);

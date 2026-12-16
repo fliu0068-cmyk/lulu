@@ -2,7 +2,8 @@
 // (e.g. `agentherd start` in a terminal). Node in Electron strips TypeScript types, so the host
 // runs from its sources like the CLI does.
 
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import {appendHostLog} from "./recovery.ts";
+import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isHostRunning } from "@agentherd/host/server";
 import { app, type UtilityProcess, utilityProcess } from "electron";
@@ -73,7 +74,7 @@ export async function ensureHost(home: string, sock: string): Promise<void> {
     });
     const log = (chunk: Buffer) => {
       process.stdout.write(chunk);
-      appendFileSync(logFile, chunk);
+      appendHostLog(logFile, chunk);
     };
     p.stdout?.on("data", log);
     p.stderr?.on("data", log);

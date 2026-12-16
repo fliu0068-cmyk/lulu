@@ -19,6 +19,12 @@ if (process.platform === "darwin") {
     for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
       execFileSync("plutil", ["-replace", key, "-string", NAME, plist]);
     }
+    for (const [key, value] of [
+      ["NSMicrophoneUsageDescription", "开启语音后获取麦克风输入。"],
+      ["NSSpeechRecognitionUsageDescription", "在本机识别中文语音。"],
+    ] as const) {
+      execFileSync("plutil", ["-replace", key, "-string", value, plist]);
+    }
     // The edit breaks Electron's signature, and macOS refuses notifications to an app whose
     // signature is broken (ADR 0079): sign the dev bundle again, ad hoc, when it no longer checks.
     const bundle = join(electronDir, "dist/Electron.app");

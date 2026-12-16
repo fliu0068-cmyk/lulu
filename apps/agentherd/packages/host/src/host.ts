@@ -1335,15 +1335,27 @@ export class Host implements HostApi {
   };
 
   /** Memory jobs try the cheap models in turn, then the Herder's (ADR 0090). */
-  private readonly memoryChain = new MemoryModelChain(
-    () => memoryModels(this.settings(), this.opts.secrets, this.placement(), this.opts.env),
-    this.logMemoryModel,
-  );
+  private readonly memoryChain = new MemoryModelChain(() => {
+    const ledger = this.herd?.store.herder;
+    return memoryModels(
+      this.settings(),
+      this.opts.secrets,
+      this.placement(),
+      this.opts.env,
+      (usage) => ledger?.meter("background", usage),
+    );
+  }, this.logMemoryModel);
 
-  private readonly dreamChain = new MemoryModelChain(
-    () => dreamModels(this.settings(), this.opts.secrets, this.placement(), this.opts.env),
-    this.logMemoryModel,
-  );
+  private readonly dreamChain = new MemoryModelChain(() => {
+    const ledger = this.herd?.store.herder;
+    return dreamModels(
+      this.settings(),
+      this.opts.secrets,
+      this.placement(),
+      this.opts.env,
+      (usage) => ledger?.meter("background", usage),
+    );
+  }, this.logMemoryModel);
 
   private memoryComplete(system: string, user: string, signal: AbortSignal): Promise<string> {
     return this.memoryChain.complete(system, user, signal);
@@ -1569,6 +1581,72 @@ export class Host implements HostApi {
     }
   }
 
+  private meter(days: number) {
+    const date = new Date();
+    date.setDate(date.getDate() - days + 1);
+    return {
+      rows: this.herd?.store.herder.meterRows(localDate(date.getTime())) ?? [],
+      dailyUSD: this.config().luluDailyUSD ?? 0,
+    };
+  }
+  private overBudget() {
+    const cap = this.config().luluDailyUSD;
+    if (!cap || !this.herd) return false;
+    return (
+      this.meter(1)
+        .rows.filter((r) => r.day === localDate(Date.now()))
+        .reduce((sum, r) => sum + r.cost, 0) >= cap
+    );
+  }
+  private voiceBusy = false;
+  async voiceReply(text: string, history: string[]): Promise<string> {
+    const herd = this.herd;
+    if (
+      !herd ||
+      this.stopped ||
+      this.voiceBusy ||
+      !this.petFeed.connected ||
+      this.petFeed.pending().length
+    )
+      throw Error("语聊暂不可用，请先查看桌宠状态。");
+    if (
+      !Array.isArray(history) ||
+      history.length > 6 ||
+      history.length % 2 ||
+      [...history, text].some(
+        (v) =>
+          typeof v !== "string" ||
+          !v.trim() ||
+          v.length > 1800 ||
+          herd.store.memory.redact(v) !== v,
+      )
+    )
+      throw Error("语音内容无效或包含敏感信息。");
+    if (this.overBudget()) throw Error("今日已报费用达到预算，暂停语聊。");
+    const ledger = herd.store.herder;
+    const [model] = memoryModels(
+      this.settings(),
+      this.opts.secrets,
+      this.placement(),
+      this.opts.env,
+      (u) => ledger.meter("voice", u),
+    );
+    if (!model) throw Error("请先配置可用的文字模型。");
+    this.voiceBusy = true;
+    try {
+      const result = await model.complete(
+        "你是噜噜，用简短的口语中文回答，最多120字。仅聊天，没有工具，不能执行操作或代用户确认。history 是最近的问答对。",
+        JSON.stringify({ history, text }),
+        AbortSignal.timeout(30000),
+      );
+      if (this.stopped || this.herd !== herd || !result.trim()) throw Error();
+      return herd.store.memory.redact(result.trim()).slice(0, 600);
+    } catch {
+      throw Error("语聊没有收到完整回复，请稍后再试。");
+    } finally {
+      this.voiceBusy = false;
+    }
+  }
   pet(withUsage = false): PetView {
     const date = new Date();
     const today = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -1595,7 +1673,7 @@ export class Host implements HostApi {
         ? undefined
         : guess.text;
     return {
-      ...(usageToday ? { usageToday } : {}),
+      ...(usageToday ? { usageToday, meter: this.meter(7) } : {}),
       connected: this.petFeed.connected,
       ...(this.opts.home.includes(".lulu-wx-") &&
       readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)
@@ -1624,6 +1702,7 @@ export class Host implements HostApi {
   }
 
   private async topicReply(text: string, session?: string) {
+    if (topicUsesModel(text) && this.overBudget()) return "今日已报费用达到预算，暂停分析。";
     const bound = this.boundNotes(session);
     if (!bound) return "共享记忆未连接。";
     try {
@@ -1740,6 +1819,7 @@ export class Host implements HostApi {
         requests: topicUsesModel(input.text) ? 1 : 0,
         reply: linked ? await this.topicReply(input.text, session) : "共享记忆未连接。",
       };
+    if (this.overBudget()) return { requests: 0, reply: "今日已报费用达到预算，请在电脑查看。" };
     const style = linked && this.herd ? sharedStyle(this.herd.store.memory) : undefined;
     const result = await port.weixinTurn({ ...turn, style });
     if (this.herd?.herderPort() !== port) throw Error("Herder changed");
@@ -1875,6 +1955,26 @@ export class Host implements HostApi {
   private workCommand?: ReturnType<typeof workspace>;
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    if (/^[/／]每日预算(?:\s|$)/u.test(text.trim())) {
+      const amount = text.trim().split(/\s+/u);
+      if (
+        paths.length ||
+        amount.length !== 2 ||
+        !(
+          amount[1] === "关闭" ||
+          (/^\d{1,4}(?:\.\d{1,2})?$/u.test(amount[1]) && Number(amount[1]) > 0)
+        )
+      )
+        return { ...this.pet(), goalReply: "用法：/每日预算 2.50 或 /每日预算 关闭（美元）。" };
+      const daily = amount[1] === "关闭" ? 0 : Number(amount[1]);
+      writeConfig(this.opts.home, { ...this.config(), luluDailyUSD: daily });
+      return {
+        ...this.pet(),
+        goalReply: daily
+          ? "已设每日 $" + daily + "。已报费用达线后暂停新对话和分析，未报价费用无法计入。"
+          : "已关闭每日费用限制。",
+      };
+    }
     if (isWorkCommand(text)) {
       if (paths.length || this.stopped)
         return { ...this.pet(), goalReply: "请在桌宠运行时仅发送文字指令。" };
@@ -1901,7 +2001,10 @@ export class Host implements HostApi {
       this.opts.home,
       text,
       paths.length > 0,
-      (system, user, signal) => this.memoryComplete(system, user, signal),
+      (system, user, signal) =>
+        this.overBudget()
+          ? Promise.reject(Error("今日已报费用达到预算"))
+          : this.memoryComplete(system, user, signal),
     );
     if (goalReply !== undefined) {
       const companionCue = feeling(text);
@@ -1914,6 +2017,11 @@ export class Host implements HostApi {
         ...(companionCue ? { companionCue } : {}),
       };
     }
+    if (this.overBudget())
+      return {
+        ...this.pet(),
+        goalReply: "今日已报费用达到预算，暂停普通对话。可用 /每日预算 调整。",
+      };
     await this.petFeed.say(text, droppedFiles(paths, locale));
     if (!paths.length && this.herd && /\/\.lulu-wx-[a-f0-9]{24}$/.test(this.opts.home)) {
       const hint = styleHint(this.herd.store.memory, text);

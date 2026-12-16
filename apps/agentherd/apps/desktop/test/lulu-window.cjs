@@ -87,6 +87,25 @@ const run = async () => {
     await wait("!!" + button(text));
     await check(button(text) + ".click()");
   };
+  await check(
+    `Object.defineProperty(window,"speechSynthesis",{configurable:true,value:{getVoices:()=>[],cancel:()=>{}}});true`,
+  );
+  await press("语音");
+  await press("听写");
+  await wait("document.querySelector('.lulu-voice')?.innerText.includes('转写中')");
+  await wait("document.querySelector('.pet-input').value==='语音草稿'");
+  assert.equal(
+    await check("document.querySelector('.pet-chat-list').innerText.includes('语音草稿')"),
+    false,
+  );
+  await check(`(()=>{const n=document.querySelector('.pet-input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(n,"");
+    n.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await press("语音");
+  await press("开启语聊");
+  await wait("document.querySelector('.pet-chat-list').innerText.includes('语音测试成功')");
+  await check("document.querySelector('.lulu-voice button:last-child')?.click()");
+  console.log("Mock speech partial, draft and wake phrase passed");
   await press("助手");
   await press("查看目标简报");
   await wait("document.querySelector('.pet-input')?.value==='/简报'");
