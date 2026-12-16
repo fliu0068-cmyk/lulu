@@ -28,6 +28,8 @@ export function setupModel(home) {
   for (const n of ["HOME","USER","PATH","LANG","TMPDIR","HTTP_PROXY","HTTPS_PROXY","NO_PROXY","http_proxy","https_proxy","no_proxy"]) {
     if (process.env[n]) env[n] = process.env[n];
   }
+  // Match the local preview routing and retain existing direct hosts.
+  env.NO_PROXY = [env.NO_PROXY, "localhost", "127.0.0.1", "api.deepseek.com"].filter(Boolean).join(",");
   const cli = (args, input = "") => {
     const res = spawnSync(process.execPath, ["packages/cli/bin/agentherd.ts", "model", ...args], {
       cwd: upstream, encoding: "utf8", env, input, timeout: 60000,

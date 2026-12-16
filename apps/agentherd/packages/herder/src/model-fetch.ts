@@ -28,8 +28,10 @@ export function createModelFetch(env: ProxyEnv): typeof fetch {
   let dispatcher: EnvHttpProxyAgent;
   try {
     dispatcher = new EnvHttpProxyAgent({
-      ...(httpProxy === undefined ? {} : { httpProxy }),
-      ...(httpsProxy === undefined ? {} : { httpsProxy }),
+      // Undici forwards domain names to SOCKS5 but only accepts the socks5: spelling.
+      // Empty strings prevent an implicit fallback to process.env.
+      httpProxy: httpProxy?.replace(/^socks5h:/i, "socks5:") ?? "",
+      httpsProxy: httpsProxy?.replace(/^socks5h:/i, "socks5:") ?? "",
       noProxy: direct(proxyValue(env, "no_proxy") ?? proxyValue(env, "NO_PROXY")),
     });
   } catch {

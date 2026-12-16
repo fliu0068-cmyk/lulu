@@ -42,6 +42,16 @@ describe("model requests and the system proxy (ADR 0098)", () => {
     expect(tunnels).toEqual(["model.invalid:80"]);
   });
 
+  it("accepts SOCKS5h alongside a separate HTTPS proxy", async () => {
+    const port = await serve(() => "local");
+    const doFetch = createModelFetch({
+      http_proxy: "socks5h://127.0.0.1:1",
+      https_proxy: "http://127.0.0.1:2",
+    });
+    const res = await doFetch(`http://127.0.0.1:${port}/`);
+    expect(await res.text()).toBe("local");
+  });
+
   it("keeps an IPv6 loopback model direct even without NO_PROXY", async () => {
     const tunnels: string[] = [];
     const proxy = await proxyRecording(tunnels);
