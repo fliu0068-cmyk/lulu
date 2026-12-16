@@ -410,7 +410,7 @@ def create_app(root: Path, db: Path, *, planner=None, model_name=None,
     return app
 
 
-def main():
+def main(*, worker=False):
     import uvicorn
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
@@ -420,6 +420,7 @@ def main():
     parser.add_argument("--workers", type=int, choices=range(1, 5))
     parser.add_argument("--engine", choices=("native", "graph"), default="native")
     parser.add_argument("--adapter", choices=("native", "langchain"), default="native")
+    parser.add_argument("--always-on", action="store_true", help="Supervise a local single-project graph worker (macOS/Linux)")
     parser.add_argument("--autonomous", action="store_true", help="Goal-driven mode for trusted projects; state stored next to --db")
     parser.add_argument("--verify", metavar="TEST_PATH", help="Auto-run pytest after writing (trusted projects only)")
     parser.add_argument("--include", action="append", help="Limit migration to a relative Python path (repeatable)")
@@ -431,6 +432,14 @@ def main():
         parser.error("Use --autonomous to select an engine or adapter")
     if args.engine == "graph":
         from .maintenance import graph  # noqa: F401
+    if args.always_on:
+        import os
+        from .maintenance.supervisor import supervise
+        if (os.name != "posix" or args.repo or not args.autonomous or args.engine != "graph"
+                or not args.model or args.verify or args.include):
+            parser.error("--always-on requires macOS/Linux, one project, --autonomous --engine graph --model")
+        if not worker:
+            return supervise(main)
     planner = None
     if args.model:
         from dotenv import load_dotenv
@@ -454,13 +463,22 @@ def main():
         from .maintenance.web import create_app as maintenance_app
         state = Path(str(args.db) + ".jobs")
         options = dict(engine=args.engine, adapter=args.adapter)
-        if args.repo:
-            from .maintenance.batch import Batch
-            service = Batch([args.workspace, *args.repo], state, planner, args.model,
-                            workers=args.workers or 2, **options)
-        else:
-            service = Service(args.workspace, state, planner, args.model, **options)
-        uvicorn.run(maintenance_app(service), host="127.0.0.1", port=args.port)
+        from .maintenance.supervisor import exclusive
+        if args.always_on:
+            config = uvicorn.Config(None, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=5)
+            with exclusive(state), config.bind_socket() as sock:
+                service = Service(args.workspace, state, planner, args.model, always_on=True, **options)
+                config.app = maintenance_app(service)
+                uvicorn.Server(config).run(sockets=[sock])
+            return
+        with exclusive(state):
+            if args.repo:
+                from .maintenance.batch import Batch
+                service = Batch([args.workspace, *args.repo], state, planner, args.model,
+                                workers=args.workers or 2, **options)
+            else:
+                service = Service(args.workspace, state, planner, args.model, **options)
+            uvicorn.run(maintenance_app(service), host="127.0.0.1", port=args.port)
         return
     uvicorn.run(create_app(args.workspace, args.db, planner=planner, model_name=args.model,
                            verify=args.verify, paths=args.include), host="127.0.0.1", port=args.port)

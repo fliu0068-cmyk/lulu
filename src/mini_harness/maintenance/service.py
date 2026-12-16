@@ -16,6 +16,7 @@ from ..storage.sqlite_store import TERMINAL_TOOL_STATUSES
 from .engine import PauseRequested, execute
 from .patches import approval, manifest
 from .restricted import available
+from .schedule import Schedule
 from .workspace import (
     atomic,
     changes,
@@ -32,7 +33,18 @@ from .workspace import (
 
 
 class Service:
-    def __init__(self, root, state, model, name, *, engine="native", adapter="native", pool=None):
+    def __init__(
+        self,
+        root,
+        state,
+        model,
+        name,
+        *,
+        engine="native",
+        adapter="native",
+        pool=None,
+        always_on=False,
+    ):
         self.engine, self.adapter = engine, adapter
         self.root, self.state = root.resolve(strict=True), state.resolve()
         if self.state.is_relative_to(self.root) or self.root.is_relative_to(self.state):
@@ -45,6 +57,9 @@ class Service:
         self.stop = threading.Event()
         self.pause = threading.Event()
         self.current = None
+        self.always_on = always_on and engine == "graph" and not self.batch
+        self.schedule = Schedule(self)
+        self.recoverable = []
         for file in self.state.glob("*/job.json"):
             job = json.loads(file.read_text())
             if job["root"] == str(self.root) and job["status"] in (
@@ -52,8 +67,89 @@ class Service:
                 "queued",
                 "applying",
             ):
+                if self.always_on and job["status"] == "running" and job.get("auto_resume"):
+                    self.recoverable.append(job["id"])
                 job["status"] = "interrupted" if job["status"] != "applying" else "partial"
                 self.save(job)
+
+    def recover_on_start(self):
+        # Only jobs running at this exact restart qualify. Never scan old interrupted jobs.
+        with self.lock:
+            candidates, self.recoverable = self.recoverable, []
+            if len(candidates) != 1 or self.current:
+                return
+            job = self.get(candidates[0])
+            if job["status"] != "interrupted":
+                return
+            try:
+                reason = self.recovery_blocker(job)
+            except Exception:
+                logging.exception("无法核对任务记录")
+                reason = "无法核对任务记录"
+            if reason:
+                job["events"].append(dict(source="service", action="未自动恢复", detail=reason))
+                job["recovery_notice"] = reason
+                self.save(job)
+                return
+            job["recoveries"] = job.get("recoveries", 0) + 1
+            job["events"].append(
+                dict(
+                    source="service",
+                    action="服务重启，自动继续",
+                    detail=str(job["recoveries"]),
+                )
+            )
+            self.save(job)
+            self.launch(key=job["id"])
+
+    def recovery_blocker(self, job):
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        if (
+            job.get("protocol") != 4
+            or not job.get("clarify")
+            or job.get("agent_done")
+            or job.get("verify_only")
+            or job.get("pending")
+        ):
+            return "当前阶段需要人工核对"
+        if (job["model"], job["engine"], job["adapter"]) != (
+            self.name,
+            self.engine,
+            self.adapter,
+        ):
+            return "执行配置已变化"
+        if job.get("recoveries", 0) >= 2 or job["requests"] >= job["request_limit"]:
+            return "自动恢复次数或模型请求额度已用完"
+        key = job["id"]
+        folder = self.attempt(job)
+        if (self.state / key / "manual-stop").exists():
+            return "已收到暂停或停止指令"
+        if not all((folder / name).is_file() for name in ("ledger.db", "graph.db")):
+            return "缺少执行记录"
+        ledger = SQLiteStore(folder / "ledger.db")
+        if not ledger.get_session(key):
+            return "缺少工具会话"
+        rows = ledger.get_session_tool_calls(key)
+        for row in rows:
+            if row["status"] not in TERMINAL_TOOL_STATUSES and not (
+                row["tool_name"] == "ask_user" and row["status"] == "intent"
+            ):
+                return "尚有工具未确认完成"
+        with SqliteSaver.from_conn_string(str(folder / "graph.db")) as saver:
+            if not saver.get_tuple({"configurable": {"thread_id": key}}):
+                return "缺少流程检查点"
+        if not (folder / "work").is_dir() or manifest(folder / "base") != job["baseline"]:
+            return "任务副本不完整"
+        with tempfile.TemporaryDirectory(dir=self.state) as tmp:
+            source = Path(tmp) / "source"
+            snapshot(self.root, source)
+            if manifest(source) != job["baseline"]:
+                return "原项目已变化"
+            rebuild_candidate(source, rows, multi=True)
+            if manifest(source) != manifest(folder / "work"):
+                return "副本与已确认修改不一致"
+        return None
 
     def save(self, job):
         job.pop("can_verify", None)  # Derived for the UI, never persist it as authorization.
@@ -86,9 +182,12 @@ class Service:
     def history(self):
         files = sorted(self.state.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         jobs = [json.loads(p.read_text()) for p in files]
+        local = [j for j in jobs if j["root"] == str(self.root)]
         return [
-            dict(id=j["id"], goal=j["goal"], status=j["status"]) for j in jobs if j["root"] == str(self.root)
-        ][:20]
+            dict(id=j["id"], goal=j["goal"], status=j["status"])
+            for index, j in enumerate(local)
+            if index < 20 or j["status"] in ("scheduled", "awaiting_answer", "waiting_human", "running")
+        ]
 
     def stage(self, key, goal, patch=False, continuous=False, restricted=False, flexible=False):
         if flexible and (not continuous or patch or self.batch):
@@ -111,6 +210,11 @@ class Service:
             results=[],
             applied=[],
         )
+        if flexible:
+            job["conversational"] = True
+        if flexible and self.engine == "graph":
+            job["clarify"] = True
+            job["planning"] = True
         if continuous:
             job["repair_limit"] = 2
             job["request_limit"] = 30
@@ -136,6 +240,8 @@ class Service:
         continuous=False,
         restricted=False,
         flexible=False,
+        auto_resume=False,
+        plan_first=False,
     ):
         with self.lock:
             if self.current:
@@ -153,15 +259,30 @@ class Service:
             else:
                 if restricted and (not continuous or not available()):
                     raise ValueError("受限测试环境不可用，未启动任务")
+                if plan_first and not (flexible and self.engine == "graph"):
+                    raise ValueError("先规划仅适用于 Graph 自主任务")
+                if auto_resume and not (self.always_on and flexible):
+                    raise ValueError("当前模式未开启自动恢复")
                 key = uuid.uuid4().hex
                 job = self.stage(key, goal, patch, continuous, restricted, flexible)
-            job["status"] = "queued" if self.batch else "running"
-            self.save(job)
-            self.stop.clear()
-            self.pause.clear()
-            self.current = key
-            self.pool.submit(self.run, job, consent)
-            return key
+                if plan_first:
+                    job["plan_first"] = True
+                if auto_resume:
+                    job["auto_resume"] = True
+            return self.start_job(job, consent)
+
+    def start_job(self, job, consent=None):
+        # Caller holds the service lock. Claim on disk before submitting to the pool.
+        key = job["id"]
+        job.pop("recovery_notice", None)
+        (self.state / key / "manual-stop").unlink(missing_ok=True)
+        job["status"] = "queued" if self.batch else "running"
+        self.save(job)
+        self.stop.clear()
+        self.pause.clear()
+        self.current = key
+        self.pool.submit(self.run, job, consent)
+        return key
 
     def run(self, job, consent=None):
         try:
@@ -170,6 +291,7 @@ class Service:
         finally:
             with self.lock:
                 self.current = None
+                self.schedule.wake()
 
     def _attempt(self, job, consent):
         flexible = job.get("protocol") == 4
@@ -260,6 +382,8 @@ class Service:
                         raise ValueError("原始基线已变化，停止补修")
                 else:
                     snapshot(self.root, base)
+                    if job.get("scheduled_source") and manifest(base) != job["scheduled_source"]:
+                        raise ValueError("排队期间原项目已变化，请核对后重新提交")
                     if continuous:
                         modules = sorted(
                             p.relative_to(base).as_posix()
@@ -287,6 +411,10 @@ class Service:
                     self.pause.is_set,
                 )
                 job["report"] = result.final_text[:3000]
+                if result.status == "awaiting_answer":
+                    job.update(status="awaiting_answer", phase="等待补充需求")
+                    event("service", "等待补充需求")
+                    return
                 if result.status == "waiting_human":
                     ledger = SQLiteStore(folder / "ledger.db")
                     row = next(
@@ -555,17 +683,51 @@ class Service:
             )
         )
 
+    def answer(self, key, question_id, text):
+        with self.lock:
+            job = self.get(key)
+            if self.current or job["status"] != "awaiting_answer" or job["question"]["id"] != question_id:
+                raise ValueError("问题已失效或有任务正在运行")
+            if (self.name, self.engine, self.adapter) != (
+                job["model"],
+                job["engine"],
+                job["adapter"],
+            ):
+                raise ValueError("请沿用原模型和执行配置")
+            if not text.strip() or len(text) > 1000:
+                raise ValueError("请输入 1 到 1000 个字符")
+            folder = self.attempt(job)
+            if not all((folder / name).is_file() for name in ("graph.db", "ledger.db")):
+                raise ValueError("提问时的执行记录缺失，无法继续")
+            with tempfile.TemporaryDirectory(dir=self.state) as tmp:
+                source = Path(tmp) / "source"
+                snapshot(self.root, source)
+                if manifest(source) != job["baseline"]:
+                    raise ValueError("等待期间原项目已变化，请核对后重新发起任务")
+            job.setdefault("answers", {})[question_id] = text.strip()
+            job.setdefault("clarifications", []).append([job.pop("question")["question"], text.strip()])
+            job.update(status="interrupted", phase="继续处理")
+            self.save(job)
+            return self.launch(key=key)
+
     def action(self, key, op):
         with self.lock:
             if op == "resume":
                 return self.launch(key=key)
+            if op == "cancel" and self.current != key:
+                waiting = self.get(key)
+                if waiting["status"] == "scheduled":
+                    return self.schedule.cancel(waiting)
+                raise ValueError("任务已结束或不可取消")
             if op == "pause" and self.current == key:
                 job = self.get(key)
                 if job.get("protocol") not in (3, 4) or job["status"] != "running" or job.get("agent_done"):
                     raise ValueError("当前阶段无法暂停")
+                (self.state / key / "manual-stop").touch()
                 self.pause.set()
                 return
             if op == "cancel" and self.current == key:
+                (self.state / key / "manual-stop").touch()
                 self.stop.set()
                 return
             if self.current:
@@ -645,6 +807,7 @@ class Service:
                 "paused",
                 "cancelled",
                 "waiting_human",
+                "awaiting_answer",
             ):
                 job["status"] = "discarded"
                 self.save(job)

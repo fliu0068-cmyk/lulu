@@ -20,6 +20,8 @@ classifiers = [
 dependencies = [
     "anthropic>=0.40.0",
     "python-dotenv>=1.0.0",
+    "httpx>=0.27,<1",
+    "pypdf>=6,<8",
 ]
 
 [project.optional-dependencies]
@@ -33,15 +35,15 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
-mini_harness = ["dashboard.html", "maintenance/index.html"]
+mini_harness = ["dashboard.html", "maintenance/*.html", "maintenance/*.css", "maintenance/*.js"]
 
 [project.scripts]
 mini-migrate = "mini_harness.workbench:main"
 mini-harness = "mini_harness.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/fliu0068-cmyk/mini-harness"
-Repository = "https://github.com/fliu0068-cmyk/mini-harness"
+Homepage = "https://github.com/fliu0068-cmyk/lulu"
+Repository = "https://github.com/fliu0068-cmyk/lulu"
 
 [tool.setuptools.packages.find]
 where = ["src"]

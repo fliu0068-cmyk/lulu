@@ -1,0 +1,14 @@
+{
+  "name": "@agentherd/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./herd-ui": "./src/herd-ui.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run --root ../.. packages/protocol"
+  }
+}

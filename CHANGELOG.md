@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to this project are recorded here. Versions correspond to the
+## Lulu 1.0.0-beta.1 · 未发布
+
+- MiniHarness 更名为 Lulu，保留旧版工作台、启动入口与数据目录。[路径说明](docs/paths.md)
+- 新增桌面陪伴、微信话题续聊、文件操作、每日简报、语聊、费用统计和数据库备份。[功能指南](docs/README.md)
+
+## MiniHarness 历史版本
+
+Earlier versions correspond to the
 Gate milestones documented in the archived [supervisor review](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/00-supervisor-review.md).
 
 ## 0.6.0

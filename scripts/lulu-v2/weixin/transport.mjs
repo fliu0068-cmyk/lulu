@@ -1,0 +1,77 @@
+// Tencent's MIT plugin owns QR login, polling and replies. Only its OpenClaw
+// account lookup and verbose on-disk logger are replaced in this process.
+import { registerHooks } from "node:module";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import qr from "qrcode";
+
+const base = new URL(
+	"./node_modules/@tencent-weixin/openclaw-weixin/dist/src/",
+	import.meta.url,
+);
+const local = new Map([
+	[
+		new URL("auth/accounts.js", base).href,
+		'export const listIndexedWeixinAccountIds=()=>[],loadWeixinAccount=()=>undefined,loadConfigRouteTag=()=>undefined,loadConfigBotAgent=()=>"Lulu/0.1";',
+	],
+	[
+		new URL("util/logger.js", base).href,
+		"export const logger={debug(){},info(){},warn(){},error(){}};",
+	],
+]);
+const hooks = registerHooks({
+	load(url, ctx, next) {
+		return local.has(url)
+			? { format: "module", shortCircuit: true, source: local.get(url) }
+			: next(url, ctx);
+	},
+});
+const { startWeixinLoginWithQr, waitForWeixinLogin } = await import(
+	new URL("auth/login-qr.js", base)
+);
+const { getUpdates, sendMessage } = await import(new URL("api/api.js", base));
+const { uploadFileAttachmentToWeixin } = await import(
+	new URL("cdn/upload.js", base)
+);
+hooks.deregister();
+export const transport = {
+	getUpdates,
+	sendMessage,
+	upload: uploadFileAttachmentToWeixin,
+};
+
+export async function login(dir) {
+	const file = join(dir, "微信扫一扫-噜噜.png");
+	const clean = () => rmSync(file, { force: true });
+	process.once("exit", clean);
+	const deadline = setTimeout(() => {
+		console.log("扫码超时，请重新运行。");
+		process.exit(1);
+	}, 165000);
+	try {
+		const { qrcodeUrl, sessionKey } = await startWeixinLoginWithQr({});
+		if (!qrcodeUrl) throw Error();
+		await qr.toFile(file, qrcodeUrl, { width: 420, margin: 4 });
+		console.log(
+			"请用微信扫描预览中的二维码。如提示替换其他绑定，请先取消。配对码仅在本机输入。",
+		);
+		execFileSync("open", ["-a", "Preview", file]);
+		const auth = await waitForWeixinLogin({ sessionKey, timeoutMs: 140000 });
+		if (!auth.connected || !auth.botToken || !auth.userId || !auth.accountId)
+			throw Error();
+		const url = new URL(auth.baseUrl || "https://ilinkai.weixin.qq.com");
+		if (url.protocol !== "https:" || !url.hostname.endsWith(".weixin.qq.com"))
+			throw Error();
+		return {
+			owner: auth.userId,
+			bot: auth.accountId,
+			baseUrl: url.origin,
+			token: auth.botToken,
+		};
+	} finally {
+		clearTimeout(deadline);
+		clean();
+		process.off("exit", clean);
+	}
+}

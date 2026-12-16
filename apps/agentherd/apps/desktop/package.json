@@ -1,0 +1,38 @@
+{
+  "name": "@agentherd/desktop",
+  "version": "1.0.0-beta.1",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "node scripts/build-voice.ts && node scripts/brand-dev-electron.ts && electron-vite dev",
+    "build": "electron-vite build && node scripts/build-voice.ts",
+    "start": "node scripts/brand-dev-electron.ts && electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "brand": "node scripts/brand-dev-electron.ts",
+    "fetch-agents": "node scripts/fetch-agents.ts",
+    "fetch-dws": "node scripts/fetch-dws.ts",
+    "package:mac": "node scripts/package-mac.ts"
+  },
+  "dependencies": {
+    "@agentherd/host": "workspace:*",
+    "@agentherd/protocol": "workspace:*",
+    "@milkdown/crepe": "^7.23.1",
+    "@milkdown/kit": "^7.23.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@vitejs/plugin-react": "^4.6.0",
+    "electron": "44.7.0",
+    "electron-vite": "^4.0.0",
+    "lucide-react": "^1.31.0",
+    "rcedit": "5.0.2",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "tailwindcss": "^4.3.3",
+    "vite": "^7.3.6",
+    "zustand": "^5.0.15"
+  }
+}

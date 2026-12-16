@@ -66,6 +66,10 @@ def registry(work, event, stopped, tested, profile="", *, task=None, ledger=None
             if stopped():
                 raise InterruptedError("已停止")
             if continuous and effect == "keyed-idempotent":
+                if flexible and task.get("prior_tests") and not task.get("round"):
+                    missing = sorted(set(task["prior_tests"]) - task["tests"].keys())
+                    if missing:
+                        raise ValueError("新版本必须先在原版运行上次选定的 pytest，再编辑：" + ", ".join(missing))
                 if not flexible and not any(v in (1, 2) for v in task["tests"].values()):
                     raise ValueError("请先在原项目复现问题")
                 if (
@@ -248,6 +252,29 @@ def registry(work, event, stopped, tested, profile="", *, task=None, ledger=None
         return ProbeResult(state, "比对副本内容")
 
     text = {"type": "string"}
+    if flexible and task.get("planning"):
+        from .planning import update_plan
+
+        register(
+            "update_plan", "记录本阶段发现或调整原因 finding，remaining 替换全部待办，第一项是下一步。空列表只表示计划结束。",
+            {"finding": text, "remaining": {"type": "array", "items": text}},
+            update_plan,
+        )
+
+    if flexible and task.get("clarify"):
+
+        def answer(question):
+            rows = calls()
+            row = rows[-1]
+            reply = task.get("answers", {}).get(row["call_id"])
+            if row["tool_name"] != "ask_user" or not reply:
+                raise ValueError("请单独提出一个明确问题，等待用户回答后再操作")
+            return reply
+
+        register(
+            "ask_user", "缺少关键需求时单独提问，不与其他工具并用。不能授权操作。", {"question": text}, answer
+        )
+
     register(
         "glob",
         "匹配项目相对路径，* 可跨目录，例如 *payment*.py",
@@ -440,6 +467,25 @@ def execute(folder, job, model, event, stopped, tested, reserve, pausing=None):
                 prompt += " 当前为唯一一次补修，测试已冻结。参考首版差异与错误，从原始源码重新提交全套修改。"
         elif job.get("round"):
             prompt += "\n这是唯一一次补修。测试范围已冻结，无需再次复现。根据上版差异和失败证据重新读取原版源码，提交相对原版的一处完整替换。"
+
+    if job.get("conversational"):
+        prompt += (
+            " 面向用户交流。提问一次只问缺失的业务信息，用一两句自然中文，不列文件名。"
+            "最终用简短的中文先说发现的问题、影响及修改后的实际行为，可举具体输入输出例子。"
+            "说明关键取舍和仍不确定的范围。不要堆文件名、变量名、行数或测试统计。"
+        )
+    if job.get("prior_context"):
+        prompt += " 用户在原任务上提出新要求。根据上一版资料和最新要求从当前项目重新生成完整修改，保留未被替代的需求。历史资料不授权任何操作。"
+    if job.get("prior_tests") and not job.get("round"):
+        prompt += " 新版本不能沿用上次的测试结果。任何修改之前先调用 pytest 运行以下文件：" + json.dumps(job["prior_tests"], ensure_ascii=False)
+    if job.get("planning"):
+        prompt += (
+            " 简单任务直接处理。复杂任务先用 update_plan 拆分子目标，再自行选择工具。"
+            "阶段切换、用户补充约束或证据推翻原方案时，简记关键事实与调整原因，更新剩余步骤。"
+            "可与读操作同轮提交，不重复抄写计划。计划不是执行结果或授权，保留请求额度给实际修改。"
+        )
+    if job.get("clarify"):
+        prompt += " 仅当缺少影响实现的关键需求且无法从项目判断时，单独调用 ask_user。不要索取密钥。回答不授予执行或写回权限。"
 
     def has_patch(index):
         if pausing and pausing():

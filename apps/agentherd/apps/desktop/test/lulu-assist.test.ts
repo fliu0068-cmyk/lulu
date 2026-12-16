@@ -1,0 +1,79 @@
+import { expect, it } from "vitest";
+import {
+  agentDraft,
+  localDate,
+  nudge,
+  taskBrief,
+  utilities,
+  utilityFor,
+} from "../src/renderer/src/pet/assistant.ts";
+
+it("switches a single explicit delegation without sending", () => {
+  expect(agentDraft("codex", agentDraft("pi", "总结"))).toBe("使用 Codex 执行任务：总结");
+  expect(agentDraft("dsh", "")).toContain("DeepSeek Harness");
+  expect(agentDraft("invalid", "草稿")).toBe("草稿");
+});
+it("defers all reminders while busy and prioritizes usage", () => {
+  const all = { blocked: true, mail: true, limit: true, rest: true };
+  expect(nudge(all)).toBeUndefined();
+  expect(nudge({ ...all, blocked: false })).toContain("用量");
+  expect(nudge({ ...all, blocked: false, limit: false })).toContain("信箱");
+  expect(nudge({ ...all, blocked: false, limit: false, mail: false })).toContain("歇");
+  expect(localDate(new Date(2026, 11, 16, 0, 1).getTime())).toBe("2026-12-16");
+  expect(utilities.map(([id]) => id)).toEqual([
+    "downloads",
+    "documents",
+    "desktop",
+    "Calculator",
+    "Calendar",
+    "Notes",
+  ]);
+});
+it("only opens named utilities and separates old tasks from today's work", () => {
+  expect(utilityFor("打开计算器")).toBe("Calculator");
+  expect(utilityFor("不要打开计算器")).toBeUndefined();
+  expect(utilityFor("/打开 /tmp")).toBeUndefined();
+  expect(
+    taskBrief(
+      ["done", "failed", "queued", "working", "stuck", "needs-owner"].map((stage) => ({
+        stage,
+        updatedAt: "2026-12-15T12:00:00",
+      })),
+      "2026-12-16",
+    ),
+  ).toEqual({ running: 2, attention: 2, finished: 0 });
+});
+
+import { contextualCue, followTasks } from "../src/renderer/src/pet/assistant.ts";
+
+it("groups current changes, waits while blocked, expires stale reports and ignores replay", () => {
+  const track = followTasks();
+  const time = Date.parse("2026-12-16T10:00:00Z");
+  const row = (id: string, stage: string) => ({
+    id,
+    stage,
+    updatedAt: new Date(time).toISOString(),
+  });
+  const started = [row("1", "working"), row("2", "working")];
+  const done = [row("1", "done"), row("2", "done")];
+  expect(track(done, time, false, 5)).toBeUndefined();
+  track(started, time, false, 5);
+  expect(track(done, time, true, 5)).toBeUndefined();
+  expect(track(done, time + 1000, false, 5)).toEqual({ line: "2 项已完成", joy: true });
+  expect(track(done, time + 2000, false, 5)).toBeUndefined();
+  const stuck = [row("1", "stuck")];
+  expect(track(stuck, time + 3000, false, 5)).toBeUndefined();
+  track(started, time + 4000, false, 5);
+  expect(track(started, time + 400000, false, 5)).toBeUndefined();
+  expect(track(stuck, time + 410000, false, 5)?.joy).toBe(false);
+  track(done, time + 420000, true, 5);
+  expect(track(done, time + 3700000, false, 5)).toBeUndefined();
+  expect(track(stuck, time + 3800000, false, 0)).toBeUndefined();
+});
+it("maps feedback to gestures without interrupting approvals", () => {
+  expect(contextualCue("rest", false)?.gesture).toBe("nightcap");
+  expect(contextualCue("joy", false)?.gesture).toBe("rose");
+  expect(contextualCue("comfort", false)?.gesture).toBe("panda");
+  expect(contextualCue("rest", false, ["nightcap"])).toBeUndefined();
+  expect(contextualCue("stuck", true)).toBeUndefined();
+});
