@@ -1,6 +1,6 @@
 # 噜噜档案总表
 
-2026-12-15 20:42（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
+档案索引 · 2026-12-16 12:57（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
 
 本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
 
@@ -26,13 +26,17 @@
 
 ## 对接参考（不是计划）
 
-- 渠道接口与 owner 绑定：[apps/agentherd/docs/spec/05-channels.md](apps/agentherd/docs/spec/05-channels.md)
-- Host 本地 API（`herd.sock`、`petSay`、`petPress`、`stopTask`）：[apps/agentherd/docs/spec/02-architecture.md](apps/agentherd/docs/spec/02-architecture.md)
-- 微信插件能力：[scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md](scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md)
+- 微信主管与共享记忆边界：[ADR 0119](../apps/agentherd/docs/adr/0119-weixin-turn.md)
+
+- 渠道接口与 owner 绑定：[apps/agentherd/docs/spec/05-channels.md](../apps/agentherd/docs/spec/05-channels.md)
+- Host 本地 API（`herd.sock`、`petSay`、`petPress`、`stopTask`）：[apps/agentherd/docs/spec/02-architecture.md](../apps/agentherd/docs/spec/02-architecture.md)
+- 微信插件能力：[scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md](../scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md)
 - 桌宠动画行为与素材：[lulu-animation.md](lulu-animation.md)（历史/素材）
 - 旧版维护工作台计划 `docs/41-planning-and-scheduling.md` 属于另一条产品线，不是噜噜计划。
 
 ## 最近时间线
+
+- 2026-12-16 12:57 · 交接基线为 `2e7fa88` 和 `a2b52db`。接手先读[主计划顶部](lulu-agentherd-migration.md)，再读[微信运行断点](lulu-weixin.md)。
 
 - 2026-12-16 11:14：统一主管预览本地构建完成，按用户要求暂停，未重启旧进程。恢复位置见[主计划](lulu-agentherd-migration.md)及[微信断点](lulu-weixin.md)。此前 `20a10c5` 能力盘点、`26eea77` 真人写入验收、`018928e` 自然语言过渡版。
 
