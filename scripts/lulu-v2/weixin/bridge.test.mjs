@@ -148,3 +148,96 @@ test("only explicit, consistent numeric success enables short replies", async (t
 	assert.match(logs.join("\n"), /回执字段 ret,errcode，接收时间差 -?\d+ ms/);
 	assert.doesNotMatch(logs.join("\n"), /你好|owner|message_id|text_item/);
 });
+
+test("lost reply after a write survives restart without reapplying or crossing bindings", async (t) => {
+	const { controls } = await import("./controls.mjs");
+	const { appendFileSync, readFileSync } = await import("node:fs");
+	const { dir, s } = setup(t);
+	const file = join(dir, "result.txt");
+	let starts = 0;
+	let decisions = 0;
+	let attempts = 0;
+	const host = {
+		status: async () => ({
+			mode: "observe",
+			home: dir,
+			channel: { connected: true, local: true, bound: true },
+		}),
+		weixinStart: async () => {
+			starts++;
+			return "task-1";
+		},
+		tasks: async () => ({
+			tasks: [
+				{ id: "private", title: "other-user", stage: "done" },
+				{
+					id: "task-1",
+					title: "写入测试",
+					stage: decisions ? "done" : "needs-owner",
+					lastReport: decisions ? "只写入一次" : "",
+				},
+			],
+			items: decisions
+				? []
+				: [
+						{
+							id: "item",
+							sessionId: "task-1",
+							profileId: "pi",
+							risk: "medium",
+							title: "写入",
+							body: "result.txt",
+						},
+					],
+		}),
+		pet: async () => ({
+			pending: [
+				{ target: "item", options: [{ action: "allow" }, { action: "deny" }] },
+			],
+		}),
+		petPress: async (id, action) => {
+			assert.equal(id, "item");
+			assert.equal(action, "allow");
+			decisions++;
+			appendFileSync(file, "once\n");
+		},
+	};
+	const controller = (store) =>
+		controls(dir, () => assert.fail("unexpected model request"), true, {
+			store,
+			connect: async () => ({ host, close() {} }),
+		});
+	const first = controller(s);
+	const draft = await first("/电脑任务 写入测试");
+	await first(draft.match(/\/确认执行 \d{6}/u)[0]);
+	const card = await first("/待审批");
+	const code = card.match(/\/同意 \d{6}/u)[0];
+	const input = msg({ item_list: [{ type: 1, text_item: { text: code } }] });
+	const api = {
+		getUpdates: async () => ({ msgs: [input] }),
+		sendMessage: async () => {
+			attempts++;
+			throw Error("connection lost after write");
+		},
+	};
+	await poll(s, api, first, () => {});
+	assert.equal(readFileSync(file, "utf8"), "once\n");
+	s.close();
+	s.isOpen = false;
+	const restored = openState(dir);
+	try {
+		const second = controller(restored);
+		await poll(restored, api, second, () => {});
+		assert.match(await second(code), /无效/);
+		const progress = await second("/任务 1");
+		assert.match(progress, /已完成.*\n.*写入测试\n.*只写入一次/);
+		assert.doesNotMatch(progress, /other-user/);
+		assert.deepEqual(restored.taskIds(dir), ["task-1"]);
+		assert.deepEqual([starts, decisions, attempts], [1, 1, 1]);
+		assert.equal(readFileSync(file, "utf8"), "once\n");
+		restored.bind({ owner: "new-owner", bot: "test" }, Date.now());
+		assert.match(await controller(restored)("/任务 1"), /没有找到/);
+	} finally {
+		restored.close();
+	}
+});
