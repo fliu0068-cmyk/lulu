@@ -297,6 +297,23 @@ describe("memory models fall back (ADR 0090)", () => {
     expect(seen).toEqual(["a/x", "b/y", "a/x", "b/y"]);
   });
 
+  it("checks the caller budget before each fallback without penalizing an untried model", async () => {
+    const seen: string[] = [];
+    const chain = new MemoryModelChain(() => [
+      fake("first", new Error("offline"), seen),
+      fake("second", "ok", seen),
+    ]);
+    const signal = new AbortController().signal;
+    let left = 1;
+    await expect(
+      chain.complete("s", "u", signal, undefined, () => {
+        if (!left--) throw Error("budget");
+      }),
+    ).rejects.toThrow("budget");
+    expect(seen).toEqual(["first"]);
+    expect(await chain.complete("s", "u", signal)).toBe("ok");
+    expect(seen).toEqual(["first", "second"]);
+  });
   it("falls through malformed dream replies and cools down the models that returned them", async () => {
     const seen: string[] = [];
     const valid = '{"operations":[]}';

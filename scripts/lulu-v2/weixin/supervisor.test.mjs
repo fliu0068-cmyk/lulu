@@ -453,3 +453,17 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("bounds history by whole pairs and excludes budget notices", async () => {
+	const { ask, calls } = mockSupervisor(({ text }) => ({
+		requests: text === "limit" ? 0 : 1,
+		reply: text === "large" ? "x".repeat(3001) : "ok",
+	}));
+	await ask("a".repeat(3000));
+	await ask("b".repeat(3000));
+	await ask("limit");
+	await ask("large");
+	assert.deepEqual(calls.at(-1).history, ["b".repeat(3000), "ok"]);
+	await ask("next");
+	assert.deepEqual(calls.at(-1).history, []);
+});

@@ -100,9 +100,15 @@ export function supervisor(
 				return { intent: r.action };
 			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
 				return "主管这次没有返回完整答复，没有启动新任务。";
-			if (isTopic(text)) return r.reply;
-			history.push(text, r.reply);
-			if (history.length > 12) history.splice(0, 2);
+			if (isTopic(text) || !r.requests) return r.reply;
+			if (r.reply.length > 3000) history.length = 0;
+			else history.push(text, r.reply);
+			// Keep complete pairs. The host accepts 3000 units per message.
+			while (
+				history.length > 12 ||
+				history.reduce((sum, line) => sum + line.length, 0) > 6000
+			)
+				history.splice(0, 2);
 			return r.askLocation ? { askLocation: true, reply: r.reply } : r.reply;
 		} catch {
 			if (sharing)

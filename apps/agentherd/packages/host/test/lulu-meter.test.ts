@@ -126,6 +126,7 @@ it("keeps voice tool-free over loopback, enforces a persisted budget and leaves 
     host.forgetMemory(ids[0]);
     expect((await host.petSay("查看决策记忆")).goalReply).not.toContain("只发布中文版");
     expect((await host.petSay("今日用量")).goalReply).toContain("近七天");
+    expect((await host.petSay("今日用量")).goalReply).toContain("后台及话题 · 1 次 · 20 tokens");
     expect(await host.voiceReply("预算还剩多少？", [])).toContain("已达每日预算");
     expect(await host.voiceReply("任务进度", [])).toContain("电脑任务");
     await expect(host.voiceReply("问题", [])).rejects.toThrow(/预算/);

@@ -1361,8 +1361,13 @@ export class Host implements HostApi {
     );
   }, this.logMemoryModel);
 
-  private memoryComplete(system: string, user: string, signal: AbortSignal): Promise<string> {
-    return this.memoryChain.complete(system, user, signal);
+  private memoryComplete(
+    system: string,
+    user: string,
+    signal: AbortSignal,
+    beforeAttempt?: () => void,
+  ): Promise<string> {
+    return this.memoryChain.complete(system, user, signal, undefined, beforeAttempt);
   }
 
   private startMemoryWorker(herd: Herd): void {
@@ -1618,6 +1623,25 @@ export class Host implements HostApi {
     if (short) return summary + "不含外部执行器。";
     return [
       summary,
+      ...Object.entries({
+        herder: "桌面主管",
+        weixin: "微信主管",
+        voice: "语聊",
+        background: "后台及话题",
+      }).flatMap(([source, label]) => {
+        const group = daily.filter((r) => r.source === source);
+        return group.length
+          ? [
+              label +
+                " · " +
+                sum(group, "requests") +
+                " 次 · " +
+                sum(group, "tokens") +
+                " tokens · $" +
+                sum(group, "cost").toFixed(4),
+            ]
+          : [];
+      }),
       "近七天 " +
         sum(rows, "requests") +
         " 次请求，" +
@@ -1763,14 +1787,19 @@ export class Host implements HostApi {
     );
   }
 
-  private async topicReply(text: string, session?: string) {
+  private async topicReply(text: string, session?: string, reserve?: () => void) {
     if (topicUsesModel(text) && this.overBudget()) return "今日已报费用达到预算，暂停分析。";
     const bound = this.boundNotes(session);
     if (!bound) return "共享记忆未连接。";
     try {
       return await bound.access.topic(
         text,
-        (system, user, signal) => this.memoryComplete(system, user, signal),
+        (system, user, signal) =>
+          this.memoryComplete(system, user, signal, () => {
+            if (this.overBudget() || this.boundNotes(session)?.access !== bound.access)
+              throw Error("topic no longer available");
+            reserve?.();
+          }),
         () => this.boundNotes(session)?.access === bound.access,
       );
     } catch {
@@ -1876,11 +1905,17 @@ export class Host implements HostApi {
     const linked =
       !!session &&
       readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)?.session === session;
-    if (isTopic(input.text))
-      return {
-        requests: topicUsesModel(input.text) ? 1 : 0,
-        reply: linked ? await this.topicReply(input.text, session) : "共享记忆未连接。",
-      };
+    if (isTopic(input.text)) {
+      let requests = 0;
+      const limit = topicUsesModel(input.text) ? input.budget : 0;
+      const reply = linked
+        ? await this.topicReply(input.text, session, () => {
+            if (requests >= limit) throw Error("topic attempt limit");
+            requests++;
+          })
+        : "共享记忆未连接。";
+      return { requests, reply };
+    }
     if (this.overBudget()) return { requests: 0, reply: "今日已报费用达到预算，请在电脑查看。" };
     const style = linked && this.herd ? sharedStyle(this.herd.store.memory) : undefined;
     const result = await port.weixinTurn({ ...turn, style });

@@ -458,6 +458,7 @@ export class MemoryModelChain {
     user: string,
     signal: AbortSignal,
     validate?: (text: string) => void,
+    beforeAttempt?: () => void,
   ): Promise<string> {
     const all = this.models();
     if (all.length === 0) throw new Error("no model for memory");
@@ -467,6 +468,7 @@ export class MemoryModelChain {
     const errors: string[] = [];
     for (const m of order) {
       if (signal.aborted) break;
+      beforeAttempt?.();
       try {
         const text = await m.complete(
           system,

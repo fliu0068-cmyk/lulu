@@ -841,3 +841,8 @@ For two to twelve consecutive numbered items, the standard task prompt
 and Weixin start include an item checklist by source line. Keep one
 session and the original owner text. Do not infer additional grants.
 An automatic hard-task preference only considers pickable agents.
+
+Each interactive topic model attempt rechecks daily spend and binding.
+The phone supervisor charges a request per attempted model, including
+fallback, and none for a local refusal. Its chat context keeps at most
+six whole pairs and 6000 UTF-16 units, excluding local notices.

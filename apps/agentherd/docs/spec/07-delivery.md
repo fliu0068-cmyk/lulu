@@ -238,3 +238,7 @@ completions, and rejection of stale approval after a change of binding.
 
 Read a local decision at the daily budget limit, check that the mode is
 unchanged, forget the decision and verify that it disappears without a model call.
+
+Test an unavailable model with one attempt remaining. A blocked fallback
+must stay available for the next request. Check oversized phone replies,
+whole-pair eviction, and the daily usage breakdown by source.
