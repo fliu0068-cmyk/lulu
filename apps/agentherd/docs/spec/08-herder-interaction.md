@@ -383,3 +383,7 @@ of its current version adds a shared experience. Keep three per name and
 show the displaced rule before confirmation. Use only confirmed same-name
 feedback for skill, workflow and individual joint review prompts. Exclude
 it from generic chat. Removing feedback clears the draft and active entries.
+
+Completed tasks with a numbered coverage warning count as attention in
+today's desktop brief. The task keeps its native stage. The opt-in bubble
+uses a quiet-aware review notice instead of celebrating that result.

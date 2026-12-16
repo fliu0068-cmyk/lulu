@@ -95,3 +95,17 @@ it("nudges once per unresolved stage and defers during quiet or busy periods", (
   expect(track(items, t + 122 * 60000, false, 0)).toBeUndefined();
   expect(at(123)).toContain("等你处理");
 });
+it("separates a checklist warning from a verified completion and surfaces late review", () => {
+  const track = followTasks();
+  const now = Date.now();
+  const row = { stage: "done", id: "a", updatedAt: new Date(now).toISOString() };
+  const flagged = { ...row, checklistMissing: [2] };
+  track([row], now, false, 5);
+  expect(track([flagged], now + 10, true, 5)).toBeUndefined();
+  expect(track([flagged], now + 20, false, 5)).toEqual({
+    line: "1 项报告待核对，请查看任务",
+    joy: false,
+  });
+  expect(track([flagged], now + 400000, false, 5)).toBeUndefined();
+  expect(taskBrief([flagged], localDate(now))).toEqual({ attention: 1, finished: 0, running: 0 });
+});

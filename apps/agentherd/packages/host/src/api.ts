@@ -168,19 +168,28 @@ export function localDate(at: number) {
   return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
-export function taskBrief(tasks: readonly { stage: string; updatedAt: string }[], day: string) {
+export function taskBrief(
+  tasks: readonly { stage: string; updatedAt: string; checklistMissing?: number[] }[],
+  day: string,
+) {
   const finished = tasks.filter(
     (t) =>
       t.stage === "done" &&
+      !t.checklistMissing?.length &&
       Number.isFinite(Date.parse(t.updatedAt)) &&
       localDate(Date.parse(t.updatedAt)) === day,
   ).length;
   const running = tasks.filter((t) => ["working", "queued"].includes(t.stage)).length;
   const attention = tasks.filter(
     (t) =>
-      ["needs-owner", "failed", "stuck"].includes(t.stage) &&
-      (t.stage !== "failed" ||
-        (Number.isFinite(Date.parse(t.updatedAt)) && localDate(Date.parse(t.updatedAt)) === day)),
+      (t.stage === "done" &&
+        !!t.checklistMissing?.length &&
+        Number.isFinite(Date.parse(t.updatedAt)) &&
+        localDate(Date.parse(t.updatedAt)) === day) ||
+      (["needs-owner", "failed", "stuck"].includes(t.stage) &&
+        (t.stage !== "failed" ||
+          (Number.isFinite(Date.parse(t.updatedAt)) &&
+            localDate(Date.parse(t.updatedAt)) === day))),
   ).length;
   return { finished, running, attention };
 }

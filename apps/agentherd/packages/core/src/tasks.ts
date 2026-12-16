@@ -19,6 +19,8 @@ export interface Task {
   stage: Stage;
   /** Last report or event in one line, for the board. */
   lastReport: string;
+  /** Unrecognized item numbers in the latest marked report. */
+  checklistMissing?: number[];
   startedAt: string;
   updatedAt: string;
   /** Lines like "Allowed by rule r1: npm test", for the completion report. */

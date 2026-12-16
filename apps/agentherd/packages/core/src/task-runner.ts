@@ -1452,7 +1452,7 @@ export class TaskRunner {
     // A herd_report speaks for the turn it came in; the next turn starts without one.
     delete f.report;
     delete f.reportAt;
-    delete f.checklistMissing;
+    delete f.task.checklistMissing;
     delete f.notified;
     f.acked = false;
     f.waking = wake;
@@ -1529,7 +1529,7 @@ export class TaskRunner {
       if (f.finished && f.task.stage === "done" && text.includes("行的编号项。")) {
         const missing = checklistGaps(text, reply + "\n" + (f.report?.summary ?? ""));
         if (missing.length) {
-          f.checklistMissing = missing;
+          f.task.checklistMissing = missing;
           setReport(
             ctx,
             f,
@@ -1644,10 +1644,10 @@ export function promptWords(text: string): string {
 /** Why a task may hold a lesson (ADR 0054); empty for a task that simply went well. */
 export function lessonSignals(f: Following): string[] {
   const signals: string[] = [];
-  if (f.checklistMissing?.length)
+  if (f.task.checklistMissing?.length)
     signals.push(
       "the final report lacked item numbers " +
-        f.checklistMissing.join(", ") +
+        f.task.checklistMissing.join(", ") +
         "; check coverage, do not assume the work was omitted",
     );
   if (f.failed || f.task.stage === "failed") signals.push("it failed");

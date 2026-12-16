@@ -28,7 +28,10 @@ export { localDate, taskBrief } from "@agentherd/host/api";
 export function utilityFor(text: string) {
   return utilities.find(([, label]) => text === "打开" + label || text === "/打开 " + label)?.[0];
 }
-type TrackedTask = { id: string; stage: string; updatedAt: string };
+type TrackedTask = { id: string; stage: string; updatedAt: string; checklistMissing?: number[] };
+function progress(t: TrackedTask) {
+  return t.stage === "done" && t.checklistMissing?.length ? "review" : t.stage;
+}
 // No titles in bubbles. A task may contain private material.
 export function stalledAdvice(tasks: readonly TrackedTask[], now: number) {
   const delayed = tasks.filter(
@@ -41,6 +44,10 @@ export function stalledAdvice(tasks: readonly TrackedTask[], now: number) {
   const stuck = delayed.filter((t) => t.stage === "stuck");
   if (waiting.length) return { tasks: waiting, line: waiting.length + " 项等你处理，先看待办" };
   if (stuck.length) return { tasks: stuck, line: stuck.length + " 项卡住，先核对进度" };
+  const review = tasks.filter(
+    (t) => progress(t) === "review" && now - Date.parse(t.updatedAt) < 3600000,
+  );
+  if (review.length) return { tasks: review, line: review.length + " 项报告待核对，请查看任务" };
   if (delayed.length)
     return { tasks: delayed, line: delayed.length + " 项一小时未更新，请查看任务" };
 }
@@ -51,7 +58,7 @@ export function followTasks() {
   const pending = new Map<string, { stage: string; at: number }>();
   let next = 0;
   return (tasks: readonly TrackedTask[], now: number, blocked: boolean, minutes: number) => {
-    const current = new Map(tasks.map((t) => [t.id, t.stage]));
+    const current = new Map(tasks.map((t) => [t.id, progress(t)]));
     if (!minutes) {
       pending.clear();
       prior = current;
@@ -63,13 +70,13 @@ export function followTasks() {
       const updated = Date.parse(t.updatedAt);
       if (
         previous &&
-        previous !== t.stage &&
+        previous !== progress(t) &&
         ["done", "failed", "stuck", "needs-owner"].includes(t.stage) &&
         Number.isFinite(updated) &&
         updated <= now + 60000 &&
         now - updated < 3600000
       ) {
-        pending.set(t.id, { stage: t.stage, at: updated });
+        pending.set(t.id, { stage: progress(t), at: updated });
       }
     }
     prior = current;
@@ -84,14 +91,21 @@ export function followTasks() {
         now,
       );
       if (!advice) return;
-      for (const t of advice.tasks) reminded.set(t.id, t.stage);
+      for (const t of advice.tasks) reminded.set(t.id, progress(t));
       next = now + minutes * 60000;
       return { line: advice.line, joy: false };
     }
     const issues = Array.from(pending.values()).filter((e) => e.stage !== "done").length;
     const count = pending.size;
+    let reviews = 0;
+    for (const [id, event] of pending)
+      if (event.stage === "review") {
+        reviews++;
+        reminded.set(id, "review");
+      }
     pending.clear();
     next = now + minutes * 60000;
+    if (reviews === count) return { line: reviews + " 项报告待核对，请查看任务", joy: false };
     return issues
       ? {
           line: (count > issues ? count - issues + " 完成 · " : "") + issues + " 项待查看",
