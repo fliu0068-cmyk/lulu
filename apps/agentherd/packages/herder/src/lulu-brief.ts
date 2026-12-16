@@ -23,7 +23,8 @@ export function progressBrief(db: DatabaseSync, today: string, calendar: Calenda
       if (!calendar.off(i) && ++elapsed >= 3) return true;
     return false;
   });
-  const next = rows.find((g) => g.minutes <= free);
+  const priority = [...new Set([...overdue, ...soon, ...stalled, ...rows])];
+  const next = priority.find((g) => g.minutes <= free);
   const counts = [
     overdue.length && overdue.length + " 项逾期",
     soon.length && soon.length + " 项两天内到期",
@@ -45,7 +46,6 @@ export function progressBrief(db: DatabaseSync, today: string, calendar: Calenda
       : next
         ? "下一份约 " + next.minutes + " 分钟。"
         : "今天剩余时间不够完整做一份，可以调整计划。";
-  const priority = [...new Set([...overdue, ...soon, ...stalled, ...rows])];
   const detail = priority.slice(0, 5).map((g) => {
     const status = [
       g.due < today ? "已逾期" : g.due === today ? "今天截止" : "截止 " + g.due,
@@ -58,6 +58,9 @@ export function progressBrief(db: DatabaseSync, today: string, calendar: Calenda
     : step;
   return {
     spent,
+    free,
+    priority,
+    resting: calendar.off(0),
     next,
     summary,
     step,
@@ -70,6 +73,46 @@ export function progressBrief(db: DatabaseSync, today: string, calendar: Calenda
   };
 }
 
+// A one-off time window never changes a goal, its budget or its reminder schedule.
+export function timeWindow(text: string) {
+  const s = text.trim().replace(/[。！!？?]+$/u, "");
+  const match =
+    /^(?:我)?(?:现在|今天)?(?:只有|有|还有|还剩|只剩|能抽出)(半小时|一小时|[1-9]\d{0,3}分钟)(?:空闲|时间)?[，, ]?(?:能做什么|先做什么|怎么安排|帮我安排一下|想做点事)?$/u.exec(
+      s,
+    );
+  if (!match) return;
+  const n =
+    match[1] === "半小时" ? 30 : match[1] === "一小时" ? 60 : Number.parseInt(match[1] ?? "", 10);
+  return n <= 1440 ? n : undefined;
+}
+export function windowPlan(brief: ReturnType<typeof progressBrief>, minutes: number) {
+  if (brief.resting || !brief.priority.length) return brief.step;
+  if (!brief.free) return "今天的计划用时已满，先休息吧。";
+  const cap = Math.min(minutes, brief.free);
+  let left = cap;
+  const steps: string[] = [];
+  for (const g of brief.priority) {
+    if (g.minutes > left) continue;
+    steps.push(
+      "#" + g.id + " " + g.title + " · 第 " + (g.done + 1) + " 份，" + g.minutes + " 分钟",
+    );
+    left -= g.minutes;
+    if (steps.length === 3) break;
+  }
+  if (!steps.length)
+    return (
+      "可用 " +
+      cap +
+      " 分钟，不够完成一整份。可以先为 #" +
+      brief.priority[0]?.id +
+      " 列一个小提纲，不计入进度。"
+    );
+  return [
+    "可用 " + cap + " 分钟，建议安排 " + (cap - left) + " 分钟：",
+    ...steps,
+    "仅供参考，未修改目标或记录进度。",
+  ].join("\n");
+}
 const signals = [
   ["rest", /^(?:我|我今天|今天)?(?:有点累|好累|太累了|累了|累坏了|好困|想歇一会儿|想休息一下)$/u],
   [
@@ -87,6 +130,20 @@ const signals = [
 ] as const;
 export function feeling(text: string) {
   const s = text.trim().replace(/[。！!～~]+$/u, "");
+  if (
+    /^(?:我)?(?:今天|现在)?(?:工作|写稿|改稿|加班|开会)(?:了)?(?:一整天|一下午|一上午|好久|半天)[，, ]?(?:真的|有点|太|好)?累(?:了|死了)?$/u.test(
+      s,
+    )
+  )
+    return "rest";
+  if (
+    /^(?:我)?(?:今天|现在)?(?:写稿|写剧本|做项目|做方案|写代码)(?:又|一直)?(?:卡住了|没思路|没有头绪|不知道从哪开始)$/u.test(
+      s,
+    )
+  )
+    return "stuck";
+  if (/^(?:我)?(?:今天|刚刚)?终于(?:交稿了|写完了|上线了|通过了|做完了|搞定了)$/u.test(s))
+    return "joy";
   return signals.find(([, pattern]) => pattern.test(s))?.[0];
 }
 export function encouragement(
@@ -110,6 +167,8 @@ export function encouragement(
         (tone === "简洁" ? "我在，慢慢来。" : "我在这儿。你想说的话，我听着。想安静一会儿也可以。")
       );
     case "stuck":
+      if (brief.resting || (!brief.free && brief.spent))
+        return who + "今天先缓一缓，想聊的时候我在。";
       return (
         who +
         (brief.next

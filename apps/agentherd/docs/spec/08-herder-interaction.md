@@ -346,3 +346,9 @@ bounded history, never arbitrary desktop or phone history. Named personal
 methods can be taught in a sentence. Reuse requires supplied material.
 Drama workflow quotes must occur in that material and generated suggestions
 are labelled separately. Generated analysis can be wrong.
+
+Lulu file previews use numbered text pages. Explicit analysis and workflow
+commands forward only the selected page when numbered. Merging text requires
+confirmation and rechecks the content before creating a new file.
+Voice replay and context reset stay local. Task counts and daily usage are
+excluded from subsequent voice prompts. These turns count toward the session limit.

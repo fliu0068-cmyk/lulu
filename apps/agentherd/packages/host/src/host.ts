@@ -167,6 +167,7 @@ import {
   HERDER_WINDOWS,
   isPetShortcut,
   localDate,
+  localQuestion,
   PET_FIGURES,
   PET_ON_TOP,
   PROFILE_FIELD_NAMES,
@@ -1590,6 +1591,54 @@ export class Host implements HostApi {
       dailyUSD: this.config().luluDailyUSD ?? 0,
     };
   }
+  private usageSummary(short = false) {
+    if (!this.herd) return "用量暂不可用。";
+    const { rows, dailyUSD } = this.meter(7);
+    const today = localDate(Date.now());
+    const daily = rows.filter((r) => r.day === today);
+    const sum = (set: typeof rows, field: "requests" | "tokens" | "cost" | "unknown" | "failed") =>
+      set.reduce((n, r) => n + r[field], 0);
+    const cost = sum(daily, "cost");
+    const cap = !dailyUSD
+      ? "未设每日预算。"
+      : cost >= dailyUSD
+        ? "已达每日预算。"
+        : "按已报费用，今日预算还剩 " + (dailyUSD - cost).toFixed(4) + " 美元。";
+    const summary =
+      "今天 " +
+      sum(daily, "requests") +
+      " 次请求，已报 " +
+      cost.toFixed(4) +
+      " 美元，" +
+      sum(daily, "unknown") +
+      " 次费用未知或为零。" +
+      cap;
+    if (short) return summary + "不含外部执行器。";
+    return [
+      summary,
+      "近七天 " +
+        sum(rows, "requests") +
+        " 次请求，" +
+        sum(rows, "tokens") +
+        " tokens，已报 $" +
+        sum(rows, "cost").toFixed(4) +
+        "，失败 " +
+        sum(rows, "failed") +
+        " 次，未报价或零费用 " +
+        sum(rows, "unknown") +
+        " 次。",
+      ...[...new Set(rows.map((r) => r.day))]
+        .sort()
+        .reverse()
+        .map((day) => {
+          const dailyRows = rows.filter((r) => r.day === day);
+          return (
+            day + " · " + sum(dailyRows, "requests") + " 次 · $" + sum(dailyRows, "cost").toFixed(4)
+          );
+        }),
+      "未计入外部执行器。实际账单以服务商为准。",
+    ].join("\n");
+  }
   private overBudget() {
     const cap = this.config().luluDailyUSD;
     if (!cap || !this.herd) return false;
@@ -1623,6 +1672,9 @@ export class Host implements HostApi {
       )
     )
       throw Error("语音内容无效或包含敏感信息。");
+    const local = localQuestion(text);
+    if (local === "usage") return this.usageSummary(true);
+    if (local === "brief") return this.briefTasks(new Date());
     if (this.overBudget()) throw Error("今日已报费用达到预算，暂停语聊。");
     const ledger = herd.store.herder;
     const [model] = memoryModels(
@@ -1640,7 +1692,14 @@ export class Host implements HostApi {
         JSON.stringify({ history, text }),
         AbortSignal.timeout(30000),
       );
-      if (this.stopped || this.herd !== herd || !result.trim()) throw Error();
+      if (
+        this.stopped ||
+        this.herd !== herd ||
+        !this.petFeed.connected ||
+        this.petFeed.pending().length ||
+        !result.trim()
+      )
+        throw Error();
       return herd.store.memory.redact(result.trim()).slice(0, 600);
     } catch {
       throw Error("语聊没有收到完整回复，请稍后再试。");
@@ -1957,6 +2016,8 @@ export class Host implements HostApi {
   private workCommand?: ReturnType<typeof workspace>;
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    if (!paths.length && localQuestion(text) === "usage")
+      return { ...this.pet(), goalReply: this.usageSummary() };
     if (/^[/／]每日预算(?:\s|$)/u.test(text.trim())) {
       const amount = text.trim().split(/\s+/u);
       if (

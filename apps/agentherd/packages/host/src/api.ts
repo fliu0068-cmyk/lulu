@@ -155,6 +155,14 @@ export interface ItemSummary {
   taskTitle?: string;
 }
 
+/** These read-only voice shortcuts must never enter a later model request. */
+export function localQuestion(text: string) {
+  const s = text.trim().replace(/[。！？?!]+$/u, "");
+  if (/^[/／]?(?:今日用量|今天用量|查看用量|近七天用量|今天花了多少|预算还剩多少)$/u.test(s))
+    return "usage";
+  if (/^(?:今日简报|今天的简报|今天的任务|任务进度|简报)$/u.test(s)) return "brief";
+  return undefined;
+}
 export function localDate(at: number) {
   const d = new Date(at);
   return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);

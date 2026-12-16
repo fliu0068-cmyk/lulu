@@ -106,3 +106,24 @@ it("limits retries, times out a stuck handshake and rotates exactly one log", as
     rmSync(home, { recursive: true, force: true });
   }
 });
+it("replays locally, keeps usage out of chat and clears context on request", async () => {
+  const h = harness();
+  h.loop.start(true);
+  for (const [i, line] of [
+    "早上好",
+    "再说一遍",
+    "今日用量",
+    "继续",
+    "换个话题",
+    "新问题",
+  ].entries()) {
+    await h.finish("噜噜，" + line);
+    h.spoken[i]?.();
+  }
+  expect(h.answer.mock.calls).toEqual([
+    ["早上好", []],
+    ["今日用量", []],
+    ["继续", ["早上好", "回复"]],
+    ["新问题", []],
+  ]);
+});

@@ -218,3 +218,7 @@ deletion, superseded focus, restart, and owner isolation in lulu-topic.test.ts
 and lulu-host.test.ts. tools.test.ts and weixin-start.test.ts cover routing.
 The pet-dock scenario checks a topic button fills an unsent draft. Parent
 supervisor.test.mjs exercises a simulated owner across both endpoints.
+
+Lulu preview regression covers Unicode page boundaries, changed merge
+inputs, selected-page skill and workflow requests, rest days, local voice
+replay, context reset and budget queries after the daily limit.

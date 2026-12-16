@@ -75,7 +75,8 @@ export function VoicePanel({
   return (
     <div className="lulu-voice">
       <span role="status">
-        {line || "听写只填草稿。语聊每轮说“噜噜”加问题，文字发给模型并朗读，最多 6 轮或 3 分钟。"}
+        {line ||
+          "听写只填草稿。每轮说“噜噜”加问题。今日用量、任务进度、再说一遍、换个话题在本机处理。其他问题发给模型。最多 6 轮或 3 分钟。"}
       </span>
       <div className="la-tools">
         {phase === "idle" && (

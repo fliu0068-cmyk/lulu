@@ -264,3 +264,30 @@ test("Tencent upload adapter round trips through mocked network", async (t) => {
 	const files = workFiles(home);
 	assert.deepEqual(files.read(files.list()[0]), data);
 });
+
+test("selects only the requested text page for a personal workflow", async (t) => {
+	const home = temp(t),
+		calls = [];
+	const send = controls(
+		home,
+		async (text) => {
+			calls.push(text);
+			return "分析完成";
+		},
+		true,
+		{ valid: () => true },
+	);
+	workFiles(home).save(
+		"长文.txt",
+		Buffer.from(
+			"甲".repeat(1499) + "🐱第二段" + "乙".repeat(1490) + "结尾".repeat(20),
+		),
+	);
+	assert.match(await send("/提取文件 长文.txt 2"), /🐱第二段/);
+	assert.match(await send("/分析文件 长文.txt 营销"), /指定页码/);
+	assert.match(await send("/流程文件 长文.txt 剧评 9"), /页码无效/);
+	assert.equal(calls.length, 0);
+	assert.match(await send("/流程文件 长文.txt 剧评 2"), /分析完成/);
+	assert.match(calls[0], /^\/用流程 剧评 🐱第二段/);
+	assert.doesNotMatch(calls[0], /甲/);
+});

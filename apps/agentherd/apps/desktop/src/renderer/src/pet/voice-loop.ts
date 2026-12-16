@@ -1,3 +1,4 @@
+import { localQuestion } from "@agentherd/host/api";
 import type { VoiceEvent } from "../../../shared/bridge";
 
 export type VoiceStage = "idle" | "starting" | "listening" | "waiting" | "speaking";
@@ -11,6 +12,7 @@ export type VoiceIO = {
   pair: (text: string, answer: string) => void;
 };
 export function voiceLoop(io: VoiceIO) {
+  let lastReply = "";
   let token = "",
     chat = false,
     rounds = 0,
@@ -24,6 +26,7 @@ export function voiceLoop(io: VoiceIO) {
   function stop(message = "已停止语音。") {
     const active = stage !== "idle";
     token = "";
+    lastReply = "";
     history = [];
     rounds = 0;
     clearTimeout(timer);
@@ -89,10 +92,23 @@ export function voiceLoop(io: VoiceIO) {
     const id = e.id;
     show("waiting", "正在回答…");
     try {
-      const reply = await io.answer(text, [...history]);
+      const replay = /^(?:再说一遍|重复上一句|再读一遍)[。！!？?]?$/u.test(text);
+      const clear = /^(?:清空语聊|清空本次语聊|换个话题)[。！!]?$/u.test(text);
+      const local = localQuestion(text);
+      const reply = clear
+        ? "已清空本轮语聊上下文。"
+        : replay
+          ? lastReply || "还没有可以重复的回答。"
+          : await io.answer(text, local ? [] : [...history]);
       if (token !== id) return;
-      io.pair(text, reply);
-      history = [...history, text, reply].slice(-6);
+      if (clear) {
+        history = [];
+        lastReply = "";
+      } else if (!replay) {
+        lastReply = reply;
+        io.pair(text, reply);
+        if (!local) history = [...history, text, reply].slice(-6);
+      }
       rounds++;
       show("speaking", "正在朗读");
       io.speak(

@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
-import { encouragement, feeling, progressBrief } from "./lulu-brief.ts";
+import { encouragement, feeling, progressBrief, timeWindow, windowPlan } from "./lulu-brief.ts";
 import type { Goal } from "./lulu-goals.ts";
 
 export function preference(text: string) {
   const t = text.trim().replace(/[。！!]$/u, "");
+  const minutes = timeWindow(t);
+  if (minutes) return "空档 " + minutes;
   if (feeling(t)) return "心情 " + t;
   if (/^(?:[/／]简报|今日简报|今天先做什么|有哪些目标快到期了)[？?]?$/u.test(t)) return "简报";
   const daily = /^每天(\d{1,2})[:：](\d\d)(?:给我|发送)?(?:今日|目标)?简报$/u.exec(t);
@@ -77,6 +79,9 @@ export function companion(db: DatabaseSync) {
     return `${who + summary + (g.due < today ? "时间可以重新安排。" : "不用一次做完。") + step}累了就先休息。`;
   }
   function handle(input: string, today: string) {
+    const slot = /^空档 ([1-9]\d{0,3})$/u.exec(input);
+    if (slot && Number(slot[1]) <= 1440)
+      return windowPlan(progressBrief(db, today, calendar(today)), Number(slot[1]));
     if (input === "简报") return progressBrief(db, today, calendar(today)).detail;
     if (input.startsWith("简报 ")) {
       const clock = input.slice(3).trim();

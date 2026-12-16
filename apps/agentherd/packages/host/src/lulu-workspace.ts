@@ -98,13 +98,42 @@ export function workFiles(home: string) {
         .sort(),
   };
 }
+// Bound messages by UTF-16 length and never cut a surrogate pair.
+export function textPage(text: string, page: number) {
+  let start = 0,
+    count = 0,
+    part = "";
+  while (start < text.length) {
+    let end = Math.min(text.length, start + 1500);
+    if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1] ?? "")) end--;
+    count++;
+    if (count === page) part = text.slice(start, end);
+    start = end;
+  }
+  return { part, count };
+}
+export function previewText(text: string, page: number, command: string) {
+  const { part, count } = textPage(text, page);
+  if (!count) return "文件为空。";
+  if (!part) return "页码无效，共 " + count + " 页。";
+  if (count === 1) return part;
+  return (
+    "第 " +
+    page +
+    "/" +
+    count +
+    " 页\n" +
+    part +
+    (page < count ? "\n下一页：" + command + " " + (page + 1) : "")
+  );
+}
 export function isWorkCommand(text: string) {
-  return /^[/／](电脑操作|表格统计|导出文档|工作文件|读文件|查文件|写文件|复制文件|打开应用|打开网页|打开目录|回传|确认操作|取消操作)(?:\s|$)/u.test(
+  return /^[/／](电脑操作|合并文本|表格统计|导出文档|工作文件|读文件|查文件|写文件|复制文件|打开应用|打开网页|打开目录|回传|确认操作|取消操作)(?:\s|$)/u.test(
     text.trim(),
   );
 }
 const help =
-  "用法：/工作文件、/读文件 名称、/查文件 关键词、/写文件 名称.txt 内容、/复制文件 来源 目标、/表格统计 表.csv 列名、/导出文档 来源.txt 报告.docx、/打开目录、/打开网页 https://…、/打开应用 备忘录。微信可用 /回传 名称。";
+  "用法：/工作文件 页码、/读文件 名称 页码、/合并文本 甲.txt 乙.txt 合集.txt、/查文件 关键词、/写文件 名称.txt 内容、/复制文件 来源 目标、/表格统计 表.csv 列名、/导出文档 来源.txt 报告.docx、/打开目录、/打开网页 https://…、/打开应用 备忘录。微信可用 /回传 名称。";
 export function workspace(home: string, phone = false, open = launch, now = Date.now) {
   const files = workFiles(home);
   type Attachment = { name: string; data: Buffer };
@@ -127,11 +156,75 @@ export function workspace(home: string, phone = false, open = launch, now = Date
         if (!old || old.code !== arg || old.until <= now()) return "确认码无效或已过期。";
         return await old.apply();
       }
-      if (cmd === "工作文件")
-        return files.list().slice(0, 40).join("\n").slice(0, 1800) || "工作目录暂无支持的文件。";
-      if (cmd === "读文件" && plain(arg)) {
-        const data = files.read(arg).toString("utf8");
-        return data.slice(0, 1600) + (data.length > 1600 ? "…（已截断）" : "") || "文件为空。";
+      if (cmd === "工作文件") {
+        if (arg && !/^[1-9]\d{0,6}$/u.test(arg)) return "用法：/工作文件 页码";
+        const list = files.list();
+        const page = Number(arg || 1);
+        if (!list.length) return "工作目录暂无支持的文件。";
+        const pages: string[] = [];
+        let group: string[] = [];
+        for (const name of list) {
+          if (group.length === 40 || group.join("\n").length + name.length > 1499) {
+            pages.push(group.join("\n"));
+            group = [];
+          }
+          group.push(name);
+        }
+        pages.push(group.join("\n"));
+        if (page > pages.length) return "页码无效，共 " + pages.length + " 页。";
+        return pages.length === 1
+          ? pages[0]
+          : "第 " +
+              page +
+              "/" +
+              pages.length +
+              " 页\n" +
+              pages[page - 1] +
+              (page < pages.length ? "\n下一页：/工作文件 " + (page + 1) : "");
+      }
+      if (cmd === "读文件") {
+        const [, name = "", n = "1"] =
+          arg.match(/^(.+\.(?:txt|md|csv|json))(?: +([1-9]\d{0,6}))?$/iu) ?? [];
+        if (!name) return "用法：/读文件 名称 页码";
+        return previewText(
+          new TextDecoder("utf-8", { fatal: true }).decode(files.read(name)),
+          Number(n),
+          "/读文件 " + name,
+        );
+      }
+      if (cmd === "合并文本") {
+        const names = arg.split(/\s+/u);
+        const dest = names.pop() ?? "";
+        if (
+          names.length < 2 ||
+          names.length > 8 ||
+          new Set(names).size !== names.length ||
+          ![...names, dest].every((n) => nameOK(n) && /\.(txt|md)$/iu.test(n)) ||
+          names.includes(dest)
+        )
+          return "用法：/合并文本 甲.txt 乙.md 合集.txt（2 至 8 份，不覆盖）";
+        const merge = () => {
+          const chunks: string[] = [];
+          let bytes = 0;
+          for (const name of names) {
+            const data = files.read(name);
+            bytes += data.length + (chunks.length ? 2 : 0);
+            if (bytes > maxFile) throw Error("size");
+            chunks.push(new TextDecoder("utf-8", { fatal: true }).decode(data));
+          }
+          return Buffer.from(chunks.join("\n\n"));
+        };
+        const digest = createHash("sha256").update(merge()).digest("hex");
+        return preview(
+          "按顺序合并 " + names.join("、") + " 到 " + dest + "（不覆盖）",
+          async () => {
+            const data = merge();
+            if (createHash("sha256").update(data).digest("hex") !== digest)
+              return "来源已变化，请重新预览。";
+            files.save(dest, data);
+            return "已合并到 " + dest;
+          },
+        );
       }
       if (cmd === "查文件" && arg && arg.length < 81) {
         const out: string[] = [];
@@ -145,7 +238,10 @@ export function workspace(home: string, phone = false, open = launch, now = Date
               .toString("utf8")
               .split("\n")
               .find((s) => s.includes(arg));
-            if (line) out.push(name + " · " + line.slice(0, 90));
+            if (line) {
+              const start = Math.max(0, line.indexOf(arg) - 22);
+              out.push(name + " · " + (start ? "…" : "") + line.slice(start, start + 118));
+            }
             if (out.length >= 8) break;
           } catch {}
         }

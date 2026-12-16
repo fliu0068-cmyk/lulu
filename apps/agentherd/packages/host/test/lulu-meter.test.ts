@@ -113,6 +113,9 @@ it("keeps voice tool-free over loopback, enforces a persisted budget and leaves 
     expect(readConfig(home).luluDailyUSD).toBe(0.05);
     const store = (host as unknown as { herd: { store: Store } }).herd.store;
     store.herder.meter("background", { tokens: 20, cost: 0.05, failed: false });
+    expect((await host.petSay("今日用量")).goalReply).toContain("近七天");
+    expect(await host.voiceReply("预算还剩多少？", [])).toContain("已达每日预算");
+    expect(await host.voiceReply("任务进度", [])).toContain("电脑任务");
     await expect(host.voiceReply("问题", [])).rejects.toThrow(/预算/);
     expect((await host.petSay("测试")).goalReply).toContain("预算");
     expect((await host.petSay("/简报")).goalReply).toContain("电脑任务");

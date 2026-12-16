@@ -64,3 +64,29 @@ it.skipIf(process.platform !== "darwin")(
     }
   },
 );
+it("pages Unicode without loss and refuses a changed merge preview", async () => {
+  const home = mkdtempSync(join(tmpdir(), "lulu-pages-"));
+  try {
+    const files = workFiles(home),
+      run = workspace(home);
+    const text = "甲".repeat(1499) + "🐱结尾";
+    files.save("前 文.txt", Buffer.from(text));
+    expect(await run("/读文件 前 文.txt")).toContain("/读文件 前 文.txt 2");
+    expect(await run("/读文件 前 文.txt 2")).toContain("🐱结尾");
+    expect(await run("/读文件 前 文.txt 3")).toContain("页码无效");
+    expect(await run("/查文件 结尾")).toContain("结尾");
+    for (let i = 0; i < 42; i++) files.save("稿" + i + ".txt", Buffer.from("段" + i));
+    expect(await run("/工作文件")).toContain("/工作文件 2");
+    expect(await run("/工作文件 2")).toContain("2/2");
+    const merge = "/合并文本 稿1.txt 稿2.txt 全文.md";
+    const stale = command(await run(merge));
+    writeFileSync(join(files.dir(), "稿2.txt"), "更新");
+    expect(await run(stale)).toContain("变化");
+    expect(files.list()).not.toContain("全文.md");
+    expect(await run(command(await run(merge)))).toContain("已合并");
+    expect(await run("/读文件 全文.md")).toBe("段1\n\n更新");
+    expect(await run(command(await run(merge)))).toContain("未完成");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -8,6 +8,8 @@ import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	workFiles,
+	textPage,
+	previewText,
 	maxFile,
 } from "../../../apps/agentherd/packages/host/src/lulu-workspace.ts";
 import { decryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js";
@@ -167,14 +169,19 @@ export async function receive(home, item, valid, fetcher = fetch) {
 	}
 }
 export async function material(home, text, chat, valid) {
-	const [, op, name, skill] =
+	const [, op, name, skill, page] =
 		text
 			.trim()
 			.match(
-				/^[/／](提取文件|分析文件) +([^\s]+)(?: +(短剧|营销|项目开发|小游戏|求职))?$/u,
+				/^[/／](提取文件|分析文件|流程文件) +([^\s]+)(?: +([\p{L}_-][\p{L}\p{N}_-]{0,23}))?(?: +([1-9]\d{0,6}))?$/u,
 			) ?? [];
-	if (!name || (op === "分析文件" && !skill))
-		return "用法：/提取文件 文件名 或 /分析文件 文件名 短剧（发送提取文字给模型）。";
+	if (
+		!name ||
+		(op === "提取文件" ? !!skill : !skill) ||
+		(op === "分析文件" &&
+			!["短剧", "营销", "项目开发", "小游戏", "求职"].includes(skill))
+	)
+		return "用法：/提取文件 文件名 [页码]、/分析文件 文件名 营销 [页码] 或 /流程文件 文件名 流程名 [页码]。分析或调用流程会发送所选文字给模型。";
 	try {
 		const files = workFiles(home);
 		const content = (
@@ -182,15 +189,31 @@ export async function material(home, text, chat, valid) {
 		).trim();
 		if (!content) return "没有识别到文字。";
 		if (!(await valid())) return "连接已变化。";
-		if (op === "分析文件") {
-			if (content.length > 2700) return "内容超过 2700 字，请先节选后再分析。";
-			return chat("/用技能 " + skill + " " + content);
-		}
-		return (
-			"提取文字（仅供查看）\n" +
-			content.slice(0, 1600) +
-			(content.length > 1600 ? "…（已截断）" : "")
+		if (op === "提取文件")
+			return (
+				"提取文字（仅供查看）\n" +
+				previewText(content, Number(page || 1), "/提取文件 " + name)
+			);
+		const { part, count } = textPage(content, Number(page || 1));
+		if (!part) return "页码无效，共 " + count + " 页。";
+		if (!page && content.length > 2700)
+			return (
+				"全文过长，共 " +
+				count +
+				" 页。请先 /提取文件 " +
+				name +
+				" 1 查看，再指定页码，例如 " +
+				text.trim() +
+				" 1"
+			);
+		const selected = page ? part : content;
+		if (!selected.trim()) return "本页没有可分析的文字。";
+		const reply = await chat(
+			(op === "分析文件" ? "/用技能 " : "/用流程 ") + skill + " " + selected,
 		);
+		return page && typeof reply === "string"
+			? "第 " + page + "/" + count + " 页 · " + reply
+			: reply;
 	} catch {
 		return "读取或提取失败，请检查文件名、文档格式和本机识别工具。";
 	}

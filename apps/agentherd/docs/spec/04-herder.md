@@ -827,3 +827,8 @@ request. Prefer compatible Claude Code for hard work, then a GPT model with
 Codex, then native tier order. Respect explicit agent and model decisions.
 Private phone tasks still use the configured default model and the preview
 approval path. Refuse unsupported explicit worker names before starting.
+
+Lulu can fit up to three distinct goal steps into a stated time window
+within the remaining daily plan. This read-only suggestion respects rest
+days and never records progress. Desktop usage queries read the local
+ledger before budget enforcement and distinguish unknown charges.

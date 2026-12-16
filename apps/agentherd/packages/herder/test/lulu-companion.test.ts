@@ -106,6 +106,8 @@ it("keeps standalone feelings local, responds to real progress and does not infe
     expect(await say("查看陪伴设置")).toContain("目标简报 · 09:00");
     await say("/目标 新增 2099-01-01 4 15 小说");
     await say("/目标 记录 1 1 1");
+    expect(await say("我只有15分钟，先做什么")).toContain("建议安排");
+    expect(await say("我今天工作了一整天，有点累")).toContain("15 分钟");
     expect(await say("我有点累")).toContain("15 分钟");
     expect(await say("我有点难过")).toContain("我在");
     expect(await say("卡住了")).toContain("第 2 份");
@@ -116,5 +118,26 @@ it("keeps standalone feelings local, responds to real progress and does not infe
     expect(await say("关闭每日简报")).toContain("关闭");
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("fits a short gap to actual time left and leaves the plan untouched", () => {
+  const db = openGoals(":memory:");
+  const day = "2027-01-04";
+  try {
+    db.run("计划 40", day);
+    db.run("新增 2027-01-06 4 30 长文", day);
+    db.run("新增 2027-01-07 4 10 短文", day);
+    db.run("记录 2 1 1", day);
+    const before = db.rows();
+    expect(db.buddy.handle("空档 15", day)).toContain("短文 · 第 2 份");
+    expect(db.buddy.handle("空档 60", day)).toContain("可用 30 分钟");
+    expect(db.buddy.handle("空档 5", day)).toContain("不计入进度");
+    expect(db.rows()).toEqual(before);
+    db.buddy.handle("今天休息", day);
+    expect(db.buddy.handle("空档 30", day)).toContain("休息");
+    expect(db.buddy.handle("心情 写代码卡住了", day)).toContain("先缓一缓");
+  } finally {
+    db.close();
   }
 });
