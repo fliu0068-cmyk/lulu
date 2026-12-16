@@ -1,3 +1,8 @@
+import {
+	workspace,
+	isWorkCommand,
+} from "../../../apps/agentherd/packages/host/src/lulu-workspace.ts";
+import { material, receive } from "./media.mjs";
 import { desktopLink } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
@@ -24,10 +29,17 @@ export function linkDesktop(dir, home, account, enable = false) {
 export function controls(home, chat, enabled, options) {
 	const route = enabled ? remote(home, options) : undefined;
 	const now = options?.now ?? Date.now;
+	const valid = enabled ? options?.valid : undefined;
+	const work = workspace(home, true, options?.open, now);
 	let pendingLocation;
 	const answer = async (text, at) => {
 		const previous = pendingLocation;
 		pendingLocation = undefined;
+		const fileCommand = /^[/／](提取文件|分析文件)(?:\s|$)/u.test(text.trim());
+		if (isWorkCommand(text) || fileCommand) {
+			if (!(await valid?.())) return "请连接本人微信预览桌宠并使用观察模式。";
+			return fileCommand ? material(home, text, chat, valid) : work(text);
+		}
 		const follow = route?.follow(text, at);
 		if (follow) return follow;
 		if (isSharedCommand(text) || isTopic(text))
@@ -45,7 +57,7 @@ export function controls(home, chat, enabled, options) {
 				"我是噜噜，可以陪你聊、安排目标和设置电脑提醒。直接说「帮我新建一个文件夹，叫面试资料」，我会先给你看电脑任务草稿，确认后交给电脑。问「任务怎么样了」就能查进度。要接着做，可以说「继续第1号任务，补充结论」。";
 			return command.startsWith("/帮助")
 				? intro +
-						"\n快捷指令：/目标 列表 · /进度 · /提醒 19:30 · /电脑任务 加内容 · /任务 · /续做 #编号 内容 · /待审批 · /电脑状态 · /共享 · /话题列表 · /流程列表 · /技能列表 · /清空"
+						"\n快捷指令：/目标 列表 · /进度 · /提醒 19:30 · /电脑任务 加内容 · /任务 · /续做 #编号 内容 · /待审批 · /电脑状态 · /共享 · /话题列表 · /流程列表 · /技能列表 · /电脑操作 · /提取文件 · /分析文件 · /清空"
 				: intro;
 		}
 		const normalized =
@@ -115,6 +127,13 @@ export function controls(home, chat, enabled, options) {
 		);
 		return request ? route(request) : "我没弄清楚你的意思，能再具体一点吗？";
 	};
+	if (valid) {
+		answer.valid = valid;
+		answer.media = async (item) =>
+			(await valid())
+				? receive(home, item, valid, options?.fetcher)
+				: "请检查桌宠连接和观察模式。";
+	}
 	answer.delivered = route?.delivered;
 	return answer;
 }

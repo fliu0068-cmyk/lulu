@@ -1,3 +1,4 @@
+import { isWorkCommand, workspace } from "./lulu-workspace.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
 
@@ -1854,8 +1855,16 @@ export class Host implements HostApi {
     return goalReminder(this.opts.home);
   }
 
+  private workCommand?: ReturnType<typeof workspace>;
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     const locale = this.config().locale ?? DEFAULT_LOCALE;
+    if (isWorkCommand(text)) {
+      if (paths.length || this.stopped)
+        return { ...this.pet(), goalReply: "请在桌宠运行时仅发送文字指令。" };
+      this.workCommand ??= workspace(this.opts.home);
+      const reply = await this.workCommand(text);
+      return { ...this.pet(), goalReply: typeof reply === "string" ? reply : "仅微信可回传文件。" };
+    }
     const pdf = await pdfLookup(text, paths);
     if (pdf !== undefined) return { ...this.pet(), goalReply: pdf };
     if (isTopic(text))

@@ -300,6 +300,12 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 			);
 
 		assert.equal(host.pet().sharedAvailable, true);
+		const workPhone=controls(home,()=>assert.fail("unexpected model call"),true,{valid:()=>true});
+		const create=await desktop("/写文件 测试.txt 桌面草稿");
+		const approve=create.match(/\/确认操作 \d+/u)[0];
+		assert.match(await workPhone(approve),/无效/);
+		assert.match(await desktop(approve),/已写入/);
+		assert.equal(await workPhone("/读文件 测试.txt"),"桌面草稿");
 		await send("我最近在做动画项目", "stranger");
 		assert.match(await desktop("我最近在忙什么？"), /还没有/);
 		assert.match(await answer("我最近在做短剧项目，以后给我汇报工作尽量简短一点。"), /简短/);

@@ -31,8 +31,15 @@ const { startWeixinLoginWithQr, waitForWeixinLogin } = await import(
 	new URL("auth/login-qr.js", base)
 );
 const { getUpdates, sendMessage } = await import(new URL("api/api.js", base));
+const { uploadFileAttachmentToWeixin } = await import(
+	new URL("cdn/upload.js", base)
+);
 hooks.deregister();
-export const transport = { getUpdates, sendMessage };
+export const transport = {
+	getUpdates,
+	sendMessage,
+	upload: uploadFileAttachmentToWeixin,
+};
 
 export async function login(dir) {
 	const file = join(dir, "微信扫一扫-噜噜.png");

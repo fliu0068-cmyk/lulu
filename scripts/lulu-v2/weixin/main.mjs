@@ -1,5 +1,6 @@
 import {
 	attachShared,
+	readSharedLink,
 	detachShared,
 } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 import { controls, linkDesktop } from "./controls.mjs";
@@ -87,7 +88,17 @@ async function run() {
 						signal: stop.signal,
 					})
 				: (await import("./chat.mjs")).configuredChat(stop.signal);
+			const ready = sharedSession
+				? (await import("./preview.mjs")).desktopReady
+				: undefined;
+			const valid = ready
+				? async () =>
+						!stop.signal.aborted &&
+						readSharedLink(homedir(), home)?.session === sharedSession &&
+						(await ready(home))
+				: undefined;
 			const answer = controls(home, chat, enabled, {
+				valid,
 				// Preview only. Keep ordinary launches unchanged until phone acceptance.
 				updateMs:
 					command === "preview" && process.argv.includes("--wait-for-task")
@@ -98,7 +109,7 @@ async function run() {
 			});
 			const since = Date.now();
 			console.log(
-				"噜噜微信文字模式已启动。本次聊天最多 30 次请求。按 Ctrl+C 停止。",
+				"噜噜微信监听已启动。本次聊天最多 30 次请求。按 Ctrl+C 停止。",
 			);
 			let first = true;
 			const api = {
@@ -117,7 +128,13 @@ async function run() {
 				api,
 				Object.assign(
 					(text, at) => (at >= since - 2000 ? answer(text, at) : null),
-					{ delivered: answer.delivered },
+					{
+						delivered: answer.delivered,
+						valid,
+						media: answer.media
+							? (item, at) => (at >= since - 2000 ? answer.media(item) : null)
+							: undefined,
+					},
 				),
 				stop.signal,
 			);

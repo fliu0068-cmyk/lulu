@@ -22,6 +22,7 @@ export async function desktopReady(home) {
 		return (
 			s.home === home &&
 			s.channel.local === true &&
+			s.channel.bound === true &&
 			s.channel.connected &&
 			s.mode === "observe" &&
 			s.profiles.includes("pi")
@@ -39,12 +40,22 @@ export async function startPreview(home, signal) {
 		"../../../apps/agentherd/apps/desktop",
 	);
 	const packaged = process.env.LULU_PREVIEW_BUILD === "packaged";
-	const binary = join(desktop, "release", "mac-" + process.arch + "-preview",
-		"噜噜预览.app", "Contents", "MacOS", "噜噜预览");
-	if (packaged && !existsSync(binary)) throw Error("找不到本机预览应用，请先打包");
+	const binary = join(
+		desktop,
+		"release",
+		"mac-" + process.arch + "-preview",
+		"噜噜预览.app",
+		"Contents",
+		"MacOS",
+		"噜噜预览",
+	);
+	if (packaged && !existsSync(binary))
+		throw Error("找不到本机预览应用，请先打包");
 	if (!packaged && !existsSync(join(desktop, "out/main/index.js")))
 		throw Error("请先构建开发版桌宠");
-	const electron = packaged ? binary : createRequire(join(desktop, "package.json"))("electron");
+	const electron = packaged
+		? binary
+		: createRequire(join(desktop, "package.json"))("electron");
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	const dir = lstatSync(home);
 	if (!dir.isDirectory() || (dir.mode & 0o077) !== 0)

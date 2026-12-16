@@ -1,3 +1,4 @@
+import { attachmentItem } from "./media.mjs";
 import { detachShared } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
@@ -72,7 +73,7 @@ export function openState(dir) {
 	}
 }
 
-export function inbound(m, account, now) {
+export function inbound(m, account, now, allowMedia = false) {
 	if (
 		m?.from_user_id !== account.owner ||
 		m.group_id ||
@@ -82,9 +83,14 @@ export function inbound(m, account, now) {
 	)
 		return;
 	const item = m.item_list[0];
-	const text = item?.text_item?.text;
+	const media =
+		allowMedia &&
+		((item?.type === 2 && item.image_item) ||
+			(item?.type === 3 && item.voice_item) ||
+			(item?.type === 4 && item.file_item));
+	const text = media ? "media:" + item.type : item?.text_item?.text;
 	if (
-		item?.type !== 1 ||
+		(!media && item?.type !== 1) ||
 		typeof text !== "string" ||
 		!text.trim() ||
 		text.length > 3000
@@ -102,7 +108,7 @@ export function inbound(m, account, now) {
 			JSON.stringify([account.bot, m.message_id || m.client_id || [at, text]]),
 		)
 		.digest("hex");
-	return { id, text: text.trim(), at };
+	return media ? { id, media: item, at } : { id, text: text.trim(), at };
 }
 
 function expired(result) {
@@ -124,12 +130,14 @@ export async function poll(state, api, answer, log = console.log, signal) {
 	for (const m of r.msgs ?? []) {
 		if (signal?.aborted) return "stop";
 		const received = Date.now();
-		const input = inbound(m, account, received);
+		const input = inbound(m, account, received, !!answer.media);
 		if (!input || !state.claim(input.id, input.at)) continue;
 		// Claim before either external call. Never replay an uncertain send.
 		let reply;
 		try {
-			reply = await answer(input.text, input.at);
+			reply = input.media
+				? await answer.media(input.media, input.at)
+				: await answer(input.text, input.at);
 		} catch {
 			log("模型请求失败，未重试。");
 			continue;
@@ -137,6 +145,14 @@ export async function poll(state, api, answer, log = console.log, signal) {
 		if (!reply) continue;
 		if (signal?.aborted) return "stop";
 		try {
+			let outgoing;
+			if (typeof reply === "string")
+				outgoing = { type: 1, text_item: { text: reply } };
+			else {
+				if (!Buffer.isBuffer(reply.data) || !(await answer.valid?.())) continue;
+				outgoing = await attachmentItem(reply, account.owner, opts, api.upload);
+				if (signal?.aborted || !(await answer.valid())) continue;
+			}
 			const result = await api.sendMessage({
 				...opts,
 				body: {
@@ -146,7 +162,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 						client_id: randomUUID(),
 						message_type: 2,
 						message_state: 2,
-						item_list: [{ type: 1, text_item: { text: reply } }],
+						item_list: [outgoing],
 						context_token: m.context_token,
 					},
 				},
@@ -163,7 +179,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 				(code) => code !== undefined,
 			);
 			if (!codes.length || codes.some((code) => code !== 0)) throw Error();
-			answer.delivered?.(reply);
+			if (typeof reply === "string") answer.delivered?.(reply);
 			log("已回复一条本人私聊。");
 		} catch (error) {
 			// The SDK throws on nonzero sendMessage ret. Never log its raw error.
