@@ -1041,3 +1041,25 @@ describe("example requests (ADR 0117)", () => {
     expect(m.asked).toHaveLength(2);
   });
 });
+
+it("keeps owner edits during review while accepting unrelated operations", async () => {
+  const operations = [
+    { action: "add", kind: "profile", content: "回答方式：详细", evidence: "详细" },
+    { action: "add", kind: "profile", content: "称呼：小林", evidence: "小林" },
+  ];
+  const { store, worker } = setup({ [REVIEW_SYSTEM]: [JSON.stringify({ operations })] });
+  store.memory.write([{ op: "add", kind: "profile", abstract: "回答方式：简短" }], {
+    actor: "owner",
+    source: "owner_edit",
+    sourceRef: "lulu:reply-style",
+  });
+  store.addHerderTurn("owner", "叫我小林，这次详细一点");
+  store.memory.enqueueJob(REVIEW_JOB, { afterId: 0 });
+  await worker.drain();
+  expect(
+    store.memory
+      .list({ kinds: ["profile"] })
+      .map((r) => r.abstract)
+      .sort(),
+  ).toEqual(["回答方式：简短", "称呼：小林"].sort());
+});

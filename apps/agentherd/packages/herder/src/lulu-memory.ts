@@ -103,6 +103,9 @@ export function luluPreference(memory: MemoryStore, text: string, phone = false)
 const projectRef = "lulu:current-project";
 const project =
   /^我(?:最近|现在)在做(短剧|动画|软件|桌宠|设计|视频|写作|剪辑|营销)项目(?:[，,](?:目前|已经)?(?:在|到)?(策划|写剧本|开发|拍摄|剪辑|测试|上线|已完成)(?:阶段)?)?$/u;
+const overview = /^(?:查看跨端记忆|两端记住了什么|[/／]跨端记忆)$/u;
+const storedProject =
+  /^(短剧|动画|软件|桌宠|设计|视频|写作|剪辑|营销)项目(?:，(策划|写剧本|开发|拍摄|剪辑|测试|上线|已完成))?$/u;
 const ask =
   /^(?:我(?:最近|现在)在(?:忙|做)什么(?:项目)?|(?:当前|这个)?项目(?:到哪了|进度如何|进展怎么样))$/u;
 const progress =
@@ -113,6 +116,7 @@ const splitStyle = (line: string) => line.split(/[，,](?=以后)/u);
 
 export function isLuluMemoryRequest(text: string) {
   const line = normalize(text);
+  if (overview.test(line)) return true;
   if (/[？?]$/u.test(text.trim())) return ask.test(line) || line === "我的回答方式是什么";
   const [first, second, ...extra] = splitStyle(line);
   if (!first || extra.length) return false;
@@ -133,10 +137,19 @@ export function luluMemory(memory: MemoryStore, text: string, phone = false) {
   const [first, second] = splitStyle(line);
   const found = project.exec(first ?? "");
   const update = progress.exec(line);
-  if (!found && !update && !ask.test(line) && !clear.test(line))
+  if (!overview.test(line) && !found && !update && !ask.test(line) && !clear.test(line))
     return luluPreference(memory, line, phone);
   const old = memory.list({ kinds: ["project"] }).find((r) => r.sourceRef === projectRef);
   const meta = { actor: "owner", source: "owner_edit", sourceRef: projectRef } as const;
+  const saved = old?.source === "owner_edit" ? storedProject.exec(old.abstract) : null;
+  if (overview.test(line))
+    return [
+      "跨端近况（本人陈述）",
+      "当前项目：" + (saved?.[0] ?? "未设置"),
+      "回答方式：" + (sharedStyle(memory) ?? "未设置"),
+      "单独共享的笔记可用 /共享列表 查看。",
+    ].join("\n");
+  if (old && !saved && !clear.test(line)) return "项目记录格式已变化，请在电脑记忆页核对。";
   if (ask.test(line)) return old ? "你最近在做" + old.abstract + "。" : "还没有记录跨端项目近况。";
   if (clear.test(line)) {
     if (old) memory.write([{ op: "remove", id: old.id }], meta);
@@ -144,7 +157,7 @@ export function luluMemory(memory: MemoryStore, text: string, phone = false) {
   }
   if (update && !old) return "还没有记录当前项目，请先告诉我项目类型。";
   const title = found ? found[1] + "项目" : old?.abstract.split("，")[0];
-  const phase = update?.[1] ?? found?.[2];
+  const phase = update?.[1] ?? found?.[2] ?? (saved?.[1] === found?.[1] ? saved?.[2] : undefined);
   const abstract = title + (phase ? "，" + phase : "");
   if (old?.abstract !== abstract) {
     const data = { abstract, examples: ["我最近在忙什么", "我在做什么项目"] };

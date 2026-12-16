@@ -82,3 +82,41 @@ it("only suggests repeated feedback and accepts explicit corrections", () => {
     db.close();
   }
 });
+
+it("summarizes only shared fields and keeps the phase on a repeated category", () => {
+  const store = Store.open(":memory:");
+  try {
+    const m = store.memory;
+    luluMemory(m, "以后叫我小林");
+    luluMemory(m, "我最近在做短剧项目，以后回答分点");
+    luluMemory(m, "项目进入拍摄阶段", true);
+    luluMemory(m, "我最近在做短剧项目");
+    expect(isLuluMemoryRequest("两端记住了什么？")).toBe(true);
+    const summary = luluMemory(m, "两端记住了什么？", true);
+    expect(summary).toContain("短剧项目，拍摄");
+    expect(summary).toContain("分点");
+    expect(summary).not.toContain("小林");
+    luluMemory(m, "我现在在做软件项目", true);
+    expect(luluMemory(m, "查看跨端记忆")).not.toContain("拍摄");
+    luluMemory(m, "忘掉当前项目");
+    expect(luluMemory(m, "/跨端记忆", true)).not.toContain("软件");
+  } finally {
+    store.close();
+  }
+});
+
+it("does not echo a noncanonical current project into a phone query", () => {
+  const store = Store.open(":memory:");
+  try {
+    const m = store.memory;
+    m.write([{ op: "add", kind: "project", abstract: "短剧项目，拍摄，私人备注" }], {
+      actor: "owner",
+      source: "owner_edit",
+      sourceRef: "lulu:current-project",
+    });
+    for (const line of ["我最近在忙什么", "两端记住了什么", "项目进入剪辑阶段"])
+      expect(luluMemory(m, line, true)).not.toContain("私人备注");
+  } finally {
+    store.close();
+  }
+});

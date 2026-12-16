@@ -832,3 +832,7 @@ Lulu can fit up to three distinct goal steps into a stated time window
 within the remaining daily plan. This read-only suggestion respects rest
 days and never records progress. Desktop usage queries read the local
 ledger before budget enforcement and distinguish unknown charges.
+
+Background review preserves owner edits, including indirect replacement of a
+profile field. Consolidation skips Lulu-tagged entries. The bound summary
+shows only validated category, phase and style. Repeating a category preserves its phase.

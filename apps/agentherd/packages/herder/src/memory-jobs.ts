@@ -20,6 +20,7 @@ import {
   type MemoryOp,
   type MemoryRow,
   type MemoryStore,
+  profileField,
   REVIEW_JOB,
   type TranscriptEntry,
 } from "@agentherd/core";
@@ -683,7 +684,12 @@ export class MemoryWorker {
         (row) => row.id === prefix || (prefix.length === 8 && row.id.startsWith(prefix)),
       );
       const row = matches[0];
-      if (matches.length !== 1 || !row || shown.get(row.id)?.updatedAt !== row.updatedAt)
+      if (
+        matches.length !== 1 ||
+        !row ||
+        row.sourceRef?.startsWith("lulu:") ||
+        shown.get(row.id)?.updatedAt !== row.updatedAt
+      )
         return undefined;
       return row;
     };
@@ -885,6 +891,17 @@ export class MemoryWorker {
       }
       if (content === "") return "content is empty";
       if (evidence === "") return "no evidence: what in the conversation shows it";
+      // Adding a profile field replaces its previous value in the native store.
+      if (
+        kind === "profile" &&
+        memory
+          .list({ kinds: ["profile"] })
+          .some(
+            (row) =>
+              row.source === "owner_edit" && profileField(row.abstract) === profileField(content),
+          )
+      )
+        return "owner-edited profile field";
       const twin = memory.list({ kinds: [kind] }).find((r) => sameWords(r.abstract, content));
       if (twin !== undefined) return `already kept as ${twin.id.slice(0, 8)}`;
       return contentProblem(kind, content, `${content}\n${op.details ?? ""}`, typed, op.until);
@@ -893,6 +910,7 @@ export class MemoryWorker {
       return "action must be add, replace or remove";
     const old = this.reviewTarget(op.id);
     if (old === undefined) return `no kept entry ${str(op.id) || "(no id)"}`;
+    if (old.source === "owner_edit") return "owner-edited entry";
     if (!REVIEW_KINDS.includes(old.kind as (typeof REVIEW_KINDS)[number])) {
       return `${old.kind} entries are changed only by the owner or the Herder`;
     }
