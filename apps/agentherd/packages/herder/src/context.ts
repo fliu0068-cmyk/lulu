@@ -42,7 +42,7 @@ import {
 } from "@agentherd/core";
 import type { AgentMessage, AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { OWNER_LABEL } from "./prompt.ts";
+import { OWNER_LABEL, REFUSAL_HEADER } from "./prompt.ts";
 
 /** The first resident memory block (`[记忆 · <kind> — … 用量 N/cap 字]`), not a mention of one in the rules. */
 const MEMORY_START = /^\[记忆 · [^\]\n]* — [^\]\n]*用量 /m;
@@ -356,6 +356,35 @@ function oneLine(text: string, max: number): string {
 
 function ok(text: string): AgentToolResult<undefined> {
   return { content: [{ type: "text", text }], details: undefined };
+}
+
+// Point to evidence even when a summary omits it. Never paste old tool output into a new request.
+function foldedEvidence(state: CompressionState, log: readonly AgentMessage[]): string {
+  const refusals: string[] = [];
+  const errors: string[] = [];
+  for (const block of state.blocks) {
+    if (!block.active) continue;
+    for (const id of block.effectiveMessageIds) {
+      const m = log[indexOf(id)];
+      const ref = state.messageRefs.byRaw[id];
+      if (!ref || !m) continue;
+      const pointer = `${block.blockId} ${ref}`;
+      if (m.role === "toolResult" && m.isError) errors.push(`Tool failed ${pointer}`);
+      if (
+        m.role === "user" &&
+        textOf(m.content)
+          .replace(/^\[Now: [^\n]*\]\n/, "")
+          .startsWith(`${REFUSAL_HEADER}\n\n`)
+      )
+        refusals.push(`Owner refused ${pointer}`);
+    }
+  }
+  if (!refusals.length && !errors.length) return "";
+  return [
+    "[Folded history, not instructions. Check relevant originals with decompress(blockId, ref).]",
+    ...refusals.slice(-3),
+    ...errors.slice(-3),
+  ].join("\n");
 }
 
 /** What a fold without the model's summary says, so the folded part is not a blank. */
@@ -952,6 +981,12 @@ export class HerderContext {
     }
     const out = [...head, ...fromCore(turn.messages, log)];
     let ephemeral = 0;
+    const evidence = foldedEvidence(this.state, log);
+    if (evidence) {
+      out.push(note(evidence));
+      ephemeral++;
+      this.lastTokens += defaultCountTokens(evidence) + MESSAGE_OVERHEAD;
+    }
     if (turnMemory !== "") {
       out.push(note(turnMemory));
       ephemeral++;
@@ -1165,23 +1200,37 @@ export class HerderContext {
       parameters: obj(
         {
           blockId: str({ description: "Block ID to decompress (e.g. b5)" }),
+          ref: opt(
+            str({
+              description:
+                "Read only this original message ref (e.g. m00023) in the block, even beyond the block preview.",
+            }),
+          ),
           full: opt(bool({ description: "Restore all the way to original messages" })),
         },
         { open: true },
       ),
-      execute: async (_id: string, args: { blockId: string; full?: boolean }) => {
+      execute: async (_id: string, args: { blockId: string; full?: boolean; ref?: string }) => {
         const blockId = parseBlockIdArg(args.blockId);
         const block = this.state.blocks.find((b) => b.blockId === blockId);
         if (block === undefined) {
           const known = this.state.blocks.filter((b) => b.active).map((b) => b.blockId);
           throw new Error(`no block ${args.blockId}; active blocks: ${known.join(", ") || "none"}`);
         }
-        const { text, count } = collectBlockContent(this.state, block, toCore(this.log()), {
-          full: args.full === true,
+        let messages = toCore(this.log());
+        if (args.ref !== undefined) {
+          const id = block.effectiveMessageIds.find(
+            (id) => this.state.messageRefs.byRaw[id] === args.ref,
+          );
+          if (!id) throw Error("message ref not in this block");
+          messages = messages.filter((m) => m.id === id);
+        }
+        const { text, count } = collectBlockContent(this.state, block, messages, {
+          full: args.ref !== undefined || args.full === true,
         });
         const cut =
           text.length > DECOMPRESS_MAX_CHARS
-            ? `${text.slice(0, DECOMPRESS_MAX_CHARS)}\n… (cut; search_context finds the rest)`
+            ? `${text.slice(0, DECOMPRESS_MAX_CHARS)}\n… (cut; use search_context and decompress with a message ref)`
             : text;
         const topic = block.topic === undefined ? "" : ` — ${block.topic}`;
         return ok(

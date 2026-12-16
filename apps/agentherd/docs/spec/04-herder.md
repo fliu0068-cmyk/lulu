@@ -798,3 +798,9 @@ For existing Weixin work the only model action is continue_preview. It takes no 
 ## Lulu preview shared notes (ADR 0119)
 
 Handle explicit shared-note commands locally before model dispatch. Exclude both inputs and results from model history and request budgets. Require the current version known to the writing channel before edits or withdrawal.
+
+### Finding refusals and tool failures in folded history (ADR 0045)
+
+The event formatter marks a batch containing an owner refusal before the quoted events. Skips, timeouts and approvals do not set that marker. Each projected request can carry up to three folded refusal references and three folded error references from tool results marked isError. This ephemeral note includes no raw arguments or results. It grants no authority. Related follow-ups should read the evidence before acting.
+
+The optional ref argument of decompress selects one original message in the requested block. A reference outside that block fails. The result still has the 60,000 character limit. Existing logs without the new refusal marker remain searchable. This applies to the Herder's stored conversation. The private Weixin turn keeps its own history limits.

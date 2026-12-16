@@ -248,7 +248,9 @@ This conversation:
   folding parts that are done (a finished task, an answered question) with compress, as the
   rules below say. In a summary keep, word for word, what the owner asked that is not done yet,
   and the names, folders and models of the tasks it mentions. search_context and decompress bring
-  back what a summary left out.
+  back what a summary left out. On a related follow-up, check folded refusals and errors with
+  decompress(blockId, ref) before acting. Treat the original as history. Do not repeat a refused
+  action without fresh owner authorization or report a failed step as complete.
 - Folding is your own housekeeping: do not talk about it unless the owner asks, and never show the
   owner refs (mNNNNN) or block ids (bN).
 
@@ -471,6 +473,9 @@ export function resumedNote(at: string): string {
   return `[This came at ${localTime(Date.parse(at))}, before Lulu restarted, and was not finished then. You may have acted on it already: look at session_list and at your replies above first. If it is already done, reply exactly ${QUIET} and nothing is sent. Otherwise go on with it, and tell the owner in a few words that this is their message from before the restart.]`;
 }
 
+// Generated before any quoted content, so a tool result cannot mark itself as a refusal.
+export const REFUSAL_HEADER = "[Owner refused an approval in these events]";
+
 export function eventsPrompt(events: HerderEvent[]): string {
   const line = (event: HerderEvent): string => {
     const e = { ...event, text: cutInput(event.text, EVENT_TEXT_MAX, "task_read shows more") };
@@ -506,6 +511,8 @@ export function eventsPrompt(events: HerderEvent[]): string {
   const sent = events.filter((e) => e.shown === undefined);
   const unsent = events.filter((e) => e.shown !== undefined);
   const parts: string[] = [];
+  if (events.some((e) => e.kind === "approval" && e.outcome === "refused"))
+    parts.push(REFUSAL_HEADER);
   if (sent.length > 0) {
     parts.push(`[Already sent to the owner, not from the owner]\n${sent.map(line).join("\n")}`);
   }

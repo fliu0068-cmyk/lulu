@@ -160,3 +160,9 @@ Run node --test supervisor.test.mjs from scripts/lulu-v2/weixin. Add a synthetic
 ## Local task concurrency (ADR 0120)
 
 Run the core local-concurrency E2E and workspace tests. Hold one approval, submit a second turn in an overlapping folder, and let a sibling task finish. Verify stale approval taps cannot decide a new card. Cancel one waiter and crash a writer after its approved append. Check file contents and that the next waiter proceeds. Synchronize two Git copies with both shared and independent edits and verify that the conflicting version is recoverable and the index is unchanged.
+
+## Long conversation follow-up (T6)
+
+Run packages/herder/test/context.test.ts. Force a fold with 40 synthetic tool rounds, reopen SQLite and check both the original refusal and a tool error beyond the normal block preview. Verify that a model-written fold also retains a refusal pointer and that skipped or quoted text does not create one.
+
+The optional paid check from the repository root is `node scripts/lulu-v2/context-live.mjs --live`. It uses a synthetic transcript and a fake task host. Verify the answer names the declined operation, cause and error code, that the original was read and that no task was started or continued.

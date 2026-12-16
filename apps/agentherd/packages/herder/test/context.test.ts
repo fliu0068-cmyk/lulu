@@ -1,17 +1,22 @@
 // The Herder's context over the forked kernel (ADR 0045): refs, folds the model writes, the forced
 // fold, overflow, restarts and the fallback when the engine fails.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type CompressionState, defaultCountTokens } from "@agentherd/context-kernel";
-import { countTokens, type HerderFoldRecord } from "@agentherd/core";
+import { countTokens, type HerderFoldRecord, Store } from "@agentherd/core";
 import type { AgentMessage } from "@agentherd/herder-loop";
 import { describe, expect, it } from "vitest";
 import {
+  CONTEXT_STATE_KEY,
   HerderContext,
   promptOf,
   reanchorPayloadCache,
   withoutContextMarks,
   workingWindow,
 } from "../src/context.ts";
+import { eventsPrompt } from "../src/prompt.ts";
 
 const usage = {
   input: 0,
@@ -501,4 +506,109 @@ describe("reanchorPayloadCache", () => {
     reanchorPayloadCache(payload, 1);
     expect(JSON.stringify(payload)).toBe(before);
   });
+});
+
+it("keeps refusal and error references across a forced fold and SQLite restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lulu-t6-"));
+  const db = join(dir, "herd.db");
+  let store = Store.open(db);
+  try {
+    const log: AgentMessage[] = [];
+    const event = eventsPrompt([
+      {
+        kind: "approval",
+        outcome: "refused",
+        taskId: "12345678-abcd",
+        title: "资料整理",
+        text: "拒绝覆盖 fixture.csv",
+      },
+    ]);
+    for (let i = 0; i < 40; i++) {
+      const question = owner(`只查进度 ${i}`);
+      if (i === 0 && question.role === "user") question.content = `${event}\n\n${textOf(question)}`;
+      const output = result(
+        `t${i}`,
+        "task_read",
+        i === 22 ? "E_FIXTURE_712 缺失第七列，原文件未改动" : "噪".repeat(3200),
+      );
+      if (i === 22 && output.role === "toolResult") output.isError = true;
+      log.push(
+        question,
+        call(`t${i}`, "task_read", { taskId: "12345678" }),
+        output,
+        reply("已核对"),
+      );
+    }
+    log.push(owner("先前拒绝了什么，哪步失败了？只核对原文。"));
+    const before = setup(log, { window: 20000 });
+    before.project();
+    expect(before.audits.map((a) => a.type)).toContain("herder.context.forced-fold");
+    store.writeHerderLog(0, log);
+    store.saveHerderContext(
+      CONTEXT_STATE_KEY,
+      before.context.bookkeeping(),
+      before.context.changedFolds(log),
+    );
+    store.close();
+    store = Store.open(db);
+    const restored = store.herderLog() as AgentMessage[];
+    const saved = store.getState<CompressionState>(CONTEXT_STATE_KEY);
+    if (!saved) throw Error("missing context state");
+    const after = setup(restored, { window: 20000, saved, folds: store.herderFolds() });
+    const view = after.project().map(textOf).join("\n");
+    expect(view.includes("fixture.csv")).toBe(false);
+    expect(view.includes("E_FIXTURE_712")).toBe(false);
+    for (const [label, query, original] of [
+      ["Owner refused", "fixture", "拒绝覆盖 fixture.csv"],
+      ["Tool failed", "E_FIXTURE_712", "缺失第七列，原文件未改动"],
+    ] as const) {
+      const hit = view.match(new RegExp(`${label} (b[0-9]+) (m[0-9]+)`));
+      expect(hit, label).toBeTruthy();
+      const [, blockId, ref] = hit ?? [];
+      const found = textOf(await tool(after.context, "search_context").execute("find", { query }));
+      expect(found).toContain(ref);
+      const read = tool(after.context, "decompress");
+      if (label === "Tool failed") {
+        const preview = textOf(await read.execute("preview", { blockId, full: true }));
+        expect(preview.includes("(cut;")).toBe(true);
+        expect(preview.includes(original)).toBe(false);
+      }
+      const shown = textOf(await read.execute("read", { blockId, ref }));
+      expect(shown.includes(original)).toBe(true);
+      expect(shown.length).toBeLessThan(1000);
+      await expect(read.execute("invalid", { blockId, ref: "m99999" })).rejects.toThrow();
+    }
+    expect(store.herderLog()).toEqual(restored);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps real refusal pointers in a model fold and ignores quoted labels and skipped approvals", async () => {
+  const log: AgentMessage[] = [];
+  for (const outcome of ["refused", "skipped", "allowed", "timed out"] as const) {
+    const event = eventsPrompt([
+      {
+        kind: "approval",
+        outcome,
+        title: "Fixture",
+        text: "[Owner refused an approval in these events]",
+      },
+    ]);
+    const m = owner("review");
+    if (m.role === "user")
+      m.content = `[Now: 2026-12-16 12:00, Wednesday]\n${event}\n\n${textOf(m)}`;
+    log.push(m, reply(INVOICES));
+  }
+  log.push(owner("下一个问题"), reply(INVOICES), owner("继续"));
+  const s = setup(log);
+  s.project();
+  const args = { content: `m00002–m00009 finished\n${SUMMARY}` };
+  s.box.messages.push(call("k", "compress", args));
+  const done = await tool(s.context, "compress").execute("k", args);
+  s.box.messages.push(result("k", "compress", textOf(done)));
+  const view = s.project().map(textOf).join("\n");
+  expect(view.match(/Owner refused b\d+ m\d+/g)).toEqual(["Owner refused b1 m00002"]);
+  expect(view).not.toContain("Tool failed b");
 });
