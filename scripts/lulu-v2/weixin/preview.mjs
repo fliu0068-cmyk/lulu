@@ -38,9 +38,13 @@ export async function startPreview(home, signal) {
 		import.meta.dirname,
 		"../../../apps/agentherd/apps/desktop",
 	);
-	if (!existsSync(join(desktop, "out/main/index.js")))
+	const packaged = process.env.LULU_PREVIEW_BUILD === "packaged";
+	const binary = join(desktop, "release", "mac-" + process.arch + "-preview",
+		"噜噜预览.app", "Contents", "MacOS", "噜噜预览");
+	if (packaged && !existsSync(binary)) throw Error("找不到本机预览应用，请先打包");
+	if (!packaged && !existsSync(join(desktop, "out/main/index.js")))
 		throw Error("请先构建开发版桌宠");
-	const electron = createRequire(join(desktop, "package.json"))("electron");
+	const electron = packaged ? binary : createRequire(join(desktop, "package.json"))("electron");
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	const dir = lstatSync(home);
 	if (!dir.isDirectory() || (dir.mode & 0o077) !== 0)
@@ -64,7 +68,7 @@ export async function startPreview(home, signal) {
 		"__CF_USER_TEXT_ENCODING",
 	])
 		if (process.env[key]) env[key] = process.env[key];
-	const app = spawn(electron, ["."], {
+	const app = spawn(electron, packaged ? [] : ["."], {
 		cwd: desktop,
 		env,
 		stdio: "ignore",

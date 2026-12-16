@@ -26,8 +26,9 @@ import { arch } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fetchAgents } from "./fetch-agents.ts";
 
-const NAME = "噜噜";
-const BUNDLE_ID = "local.miniharness.lulu";
+const local = process.argv.includes("--local-preview");
+const NAME = local ? "噜噜预览" : "噜噜";
+const BUNDLE_ID = local ? "local.miniharness.lulu.preview" : "local.miniharness.lulu";
 const desktop = join(import.meta.dirname, "..");
 const repo = join(desktop, "..", "..");
 const version = (
@@ -35,7 +36,7 @@ const version = (
     version: string;
   }
 ).version;
-const out = join(desktop, "release", `mac-${arch()}`);
+const out = join(desktop, "release", `mac-${arch()}${local ? "-preview" : ""}`);
 const appDir = join(out, `${NAME}.app`);
 const resources = join(appDir, "Contents", "Resources");
 
@@ -119,10 +120,13 @@ function packHost(dest: string): void {
 
 if (process.platform !== "darwin") throw new Error("package-mac builds on macOS only");
 
-run("pnpm", ["run", "build"]);
+run(local ? "npm" : "pnpm", ["run", "build"]);
 const agents = join(desktop, "agents");
-await fetchAgents(agents);
-run(process.execPath, [join(desktop, "scripts", "fetch-dws.ts")]);
+if (local) {
+  for (const id of ["pi", "codex"])
+    if (!existsSync(join(agents, id, "current.json"))) throw Error("Missing local agent: " + id);
+} else await fetchAgents(agents);
+if (!local) run(process.execPath, [join(desktop, "scripts", "fetch-dws.ts")]);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -142,12 +146,14 @@ writeFileSync(
 );
 packHost(join(resources, "host"));
 run("ditto", [agents, join(resources, "agents")]);
-run("ditto", [join(desktop, "dws"), join(resources, "dws")]);
-const dws = join(resources, "dws", "dws");
-run("codesign", ["--force", "--sign", "-", dws]);
-// DWS materializes its embedded native runtime beside the CLI on first use.
-// Include those files in the app's resource seal rather than creating them after signing.
-run(dws, ["--version"]);
+if (!local) {
+  run("ditto", [join(desktop, "dws"), join(resources, "dws")]);
+  const dws = join(resources, "dws", "dws");
+  run("codesign", ["--force", "--sign", "-", dws]);
+  // DWS materializes its embedded native runtime beside the CLI on first use.
+  // Include those files in the app's resource seal rather than creating them after signing.
+  run(dws, ["--version"]);
+}
 
 makeIcns(join(desktop, "../../../../desktop/renderer/lulu.png"), join(resources, "icon.icns"));
 plist("CFBundleName", NAME);
@@ -166,6 +172,11 @@ rmSync(join(resources, "electron.icns"), { force: true });
 // The edits above break Electron's signature; sign the whole bundle again, ad hoc.
 run("codesign", ["--force", "--deep", "--sign", "-", appDir]);
 
+if (local) {
+  run("codesign", ["--verify", "--deep", "--strict", appDir]);
+  console.log(appDir);
+  process.exit(0);
+}
 const stage = join(out, "dmg");
 mkdirSync(stage);
 run("ditto", [appDir, join(stage, `${NAME}.app`)]);
