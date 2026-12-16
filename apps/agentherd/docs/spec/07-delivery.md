@@ -166,3 +166,9 @@ Run the core local-concurrency E2E and workspace tests. Hold one approval, submi
 Run packages/herder/test/context.test.ts. Force a fold with 40 synthetic tool rounds, reopen SQLite and check both the original refusal and a tool error beyond the normal block preview. Verify that a model-written fold also retains a refusal pointer and that skipped or quoted text does not create one.
 
 The optional paid check from the repository root is `node scripts/lulu-v2/context-live.mjs --live`. It uses a synthetic transcript and a fake task host. Verify the answer names the declined operation, cause and error code, that the original was read and that no task was started or continued.
+
+## Weixin denial and connection recovery (T7)
+
+In scripts/lulu-v2/weixin run `node --test *.test.mjs`. Include the installed SDK with mocked HTTP and verify that an expired send stops the batch before another confirmation.
+
+The optional paid check `node desktop-live.mjs --live --offline` uses a disposable Electron profile, Pi and a simulated Weixin transport. Drop a denial receipt, interrupt polling twice, try both actions on the old desktop card and chat locally. Replay the message and old code on reconnect. After shutdown verify one persisted denial, no pending approval and no target file.

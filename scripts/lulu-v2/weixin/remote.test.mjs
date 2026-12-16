@@ -1,3 +1,4 @@
+import { checkOffline } from "./offline-check.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -540,4 +541,22 @@ test("addressed instructions belong to the original worker, not the chat model",
 	assert.match(draft, /续做草稿.*原任务 #1/);
 	assert.ok(draft.includes(text));
 	assert.deepEqual(f.calls, []);
+});
+
+test("a lost denial receipt and connection recovery cannot decide the same item twice", async (t) => {
+	const f = fixture(t);
+	await f.answer(await f.start());
+	const deny = "/拒绝 " + (await f.code());
+	f.host.petPress = async (...args) => {
+		f.calls.push(args);
+		f.host.pet = async () => ({ pending: [] });
+	};
+	await checkOffline(f.store, f.answer, deny, async () => {
+		assert.deepEqual(f.calls, ["写入 hello", ["item", "deny"]]);
+		assert.match(
+			await f.answer(deny.replace("拒绝", "同意")),
+			/无效|已使用|过期/,
+		);
+	});
+	assert.deepEqual(f.calls, ["写入 hello", ["item", "deny"]]);
 });

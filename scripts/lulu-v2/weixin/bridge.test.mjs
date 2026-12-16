@@ -307,3 +307,79 @@ test("an abrupt exit after a write cannot replay the side effect or lose the nex
 	assert.deepEqual(replies, ["task-1"]);
 	assert.equal(state.get().cursor, "second");
 });
+
+test("send-side expiry stops the batch before a queued confirmation", async (t) => {
+	const { s } = setup(t);
+	for (const [i, sendMessage] of [
+		async () => ({ errcode: -14 }),
+		async () => ({ ret: -14 }),
+		async () => {
+			throw Error("sendMessage ret=-14 errmsg=private-detail");
+		},
+	].entries()) {
+		const seen = [],
+			logs = [];
+		const status = await poll(
+			s,
+			{
+				getUpdates: async () => ({
+					msgs: [
+						msg({ message_id: "request-" + i }),
+						msg({
+							message_id: "confirm-" + i,
+							item_list: [{ type: 1, text_item: { text: "确认执行" } }],
+						}),
+					],
+					get_updates_buf: "bad",
+				}),
+				sendMessage,
+			},
+			async (text) => {
+				seen.push(text);
+				return "ok";
+			},
+			(line) => logs.push(line),
+		);
+		assert.equal(status, "expired");
+		assert.deepEqual(seen, ["你好"]);
+		assert.equal(s.get().cursor, "");
+		assert.doesNotMatch(logs.join(" "), /private-detail/);
+	}
+});
+
+test("the installed SDK's expired send stops polling without logging the remote error", async (t) => {
+	const { s } = setup(t);
+	const paths = [],
+		logs = [],
+		seen = [];
+	t.mock.method(globalThis, "fetch", async (url) => {
+		const path = new URL(url).pathname;
+		paths.push(path);
+		if (path.endsWith("/getupdates"))
+			return Response.json(
+				paths.length === 1
+					? { ret: 0, msgs: [msg(), msg({ message_id: "second" })] }
+					: { ret: -14 },
+			);
+		return Response.json({ ret: -14, errmsg: "synthetic-detail" });
+	});
+	const { transport } = await import("./transport.mjs");
+	s.bind(
+		{ owner: "owner", bot: "test", baseUrl: "https://fixture.invalid/" },
+		Date.now(),
+	);
+	await listen(
+		s,
+		transport,
+		async (text) => {
+			seen.push(text);
+			return "ok";
+		},
+		new AbortController().signal,
+		(line) => logs.push(line),
+		async () => assert.fail("unexpected reconnect"),
+	);
+	assert.deepEqual(paths, ["/ilink/bot/getupdates", "/ilink/bot/sendmessage"]);
+	assert.deepEqual(seen, ["你好"]);
+	assert.deepEqual(logs, ["绑定已失效。请运行 login 重新扫码。"]);
+});

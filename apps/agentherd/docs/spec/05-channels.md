@@ -202,3 +202,7 @@ The owner can ask about the previous task or continue a numbered one. Resolve re
 ## Lulu preview shared notes (ADR 0119)
 
 The preview pet and bound owner private chat support /共享, /共享列表, /查共享, /改共享 and /撤回共享. Show the source of the latest revision. List labels only. Local storage is plaintext. Withdrawal hides the active entry but retains revisions and prior messages.
+
+### Weixin preview disconnection
+
+A binding-expired response (-14) during polling or sending ends the listener before the next message in the batch. The local Host remains available. A lost reply receipt does not undo a decision or trigger a resend. Temporary polling errors retry with backoff from the saved cursor. Never include remote error details in listener logs.

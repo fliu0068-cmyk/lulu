@@ -105,6 +105,10 @@ export function inbound(m, account, now) {
 	return { id, text: text.trim(), at };
 }
 
+function expired(result) {
+	return result?.ret === -14 || result?.errcode === -14;
+}
+
 export async function poll(state, api, answer, log = console.log, signal) {
 	const account = state.get();
 	if (!account) throw Error("unbound");
@@ -115,7 +119,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 		timeoutMs: 25000,
 		abortSignal: signal,
 	});
-	if (r.ret === -14 || r.errcode === -14) return "expired";
+	if (expired(r)) return "expired";
 	if (r.ret || r.errcode) throw Error("poll");
 	for (const m of r.msgs ?? []) {
 		if (signal?.aborted) return "stop";
@@ -147,6 +151,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 					},
 				},
 			});
+			if (expired(result)) return "expired";
 			// Arrival delta includes transport delay. Never log the account, body or raw receipt.
 			const fields = ["ret", "errcode"].filter(
 				(key) => result?.[key] !== undefined,
@@ -160,7 +165,13 @@ export async function poll(state, api, answer, log = console.log, signal) {
 			if (!codes.length || codes.some((code) => code !== 0)) throw Error();
 			answer.delivered?.(reply);
 			log("已回复一条本人私聊。");
-		} catch {
+		} catch (error) {
+			// The SDK throws on nonzero sendMessage ret. Never log its raw error.
+			if (
+				error instanceof Error &&
+				/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
+			)
+				return "expired";
 			log("回复结果未确认，不自动重发。");
 		}
 	}

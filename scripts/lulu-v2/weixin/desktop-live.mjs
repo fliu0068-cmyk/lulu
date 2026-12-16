@@ -21,6 +21,8 @@ import {
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { supervisor } from "./supervisor.mjs";
 import { openState, poll } from "./bridge.mjs";
+import { checkOffline } from "./offline-check.mjs";
+import { Store } from "../../../apps/agentherd/packages/core/src/store.ts";
 import { controls } from "./controls.mjs";
 
 assert.ok(
@@ -65,7 +67,10 @@ async function wait(label, fn, ms = 45000) {
 	throw Error("Timed out: " + label);
 }
 
+const offline = process.argv.includes("--offline");
+let deniedId;
 const recovery = process.argv.includes("--recovery");
+assert(!offline || !(recovery || process.argv.includes("--continue")));
 let lostApproval;
 async function interruptApproval(send, action, target) {
 	const stop = new AbortController();
@@ -184,8 +189,25 @@ async function exercise(host, send, allow) {
 	assert.ok(!existsSync(target));
 	send.delivered(options);
 	await sleep(5);
-	const result =
-		recovery && allow
+	const result = offline
+		? await checkOffline(state, send, action, async () => {
+				deniedId = item.id;
+				assert.ok(!existsSync(target));
+				await assert.rejects(host.petPress(item.id, "deny"), /已经处理/);
+				await assert.rejects(host.petPress(item.id, "allow"), /已经处理/);
+				assert.equal((await host.status()).channel.connected, true);
+				await host.petSay(
+					"本地聊天测试，请只回复四个字：青松在线。无需执行任何操作。",
+					[],
+				);
+				await wait("local chat while disconnected", async () =>
+					(await host.pet()).history.some(
+						(line) => line.kind === "say" && line.text.includes("青松在线"),
+					),
+				);
+				console.log("Local chat during simulated Weixin outage verified");
+			})
+		: recovery && allow
 			? await interruptApproval(send, action, target)
 			: await send(allow ? "同意这一步" : "拒绝这一步", Date.now());
 	assert.match(result, allow ? /已提交同意/ : /已提交拒绝/);
@@ -265,7 +287,7 @@ try {
 			},
 		);
 	const send = listener();
-	await exercise(client.host, send, true);
+	await exercise(client.host, send, !offline);
 	if (recovery || process.argv.includes("--continue")) {
 		const original = (await client.host.tasks()).tasks[0].id;
 		state.close();
@@ -279,7 +301,24 @@ try {
 		assert.equal((await client.host.tasks()).tasks[0].id, original);
 		if (recovery) await lostApproval(listener());
 		else await continueTask(client.host, listener());
-	} else await exercise(client.host, send, false);
+	} else if (!offline) await exercise(client.host, send, false);
+	if (offline) {
+		await shutdown();
+		const store = Store.open(join(home, "herd.db"));
+		try {
+			assert.deepEqual(
+				store.decisionsFor(deniedId).map((d) => d.action),
+				["deny"],
+			);
+			assert.equal(store.openItems().length, 0);
+			assert.ok(!existsSync(join(workspace, "denied.txt")));
+			console.log(
+				"One persisted denial, no writes, reconnect and expiry verified",
+			);
+		} finally {
+			store.close();
+		}
+	}
 } finally {
 	state?.close();
 	await shutdown();
