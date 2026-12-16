@@ -83,3 +83,9 @@ with first-frame durations of 3400 and 4100 ms. The two additional clips
 [11994](https://www.aigei.com/item/shui_tun_lu_lu_11994.html) use the first
 two entries of the outer `docs/lulu-assets/batch-03.json` with first-frame
 durations of 4300 and 3700 ms. The same local-only restriction applies.
+
+The local gallery also uses entries 03–15 of the same batch manifest,
+unchanged, in order: side, sway, greet, jump, step, rose, shades, guitar,
+tilt, spoon, tongue, roll and foam (activity-NAME.webp). Each source URL is
+recorded in the outer docs/lulu-assets/batch-03.json. These clips are also
+local previews, outside the upstream MIT license.

@@ -33,7 +33,17 @@ import { figureOf } from "./figures";
 import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
 import { LuluFigure } from "./LuluFigure";
-import { chooseClip, type LuluClip, nextRest } from "./lulu-clips";
+import { LuluGallery } from "./LuluGallery";
+import {
+  byLabel,
+  chooseClip,
+  gallery,
+  idleDelay,
+  idleKey,
+  type LuluClip,
+  nextRest,
+  readIdle,
+} from "./lulu-clips";
 import { CardView, TaskCard } from "./PetCards";
 import { LineView, Separator } from "./PetConversation";
 import {
@@ -229,6 +239,9 @@ export function Pet() {
   const [play, setPlay] = useState<PlayReaction>();
   /** A small idle move now and then. */
   const [fidget, setFidget] = useState<Fidget>();
+  const [idleOptions, setIdleOptions] = useState(readIdle);
+  const [library, setLibrary] = useState(false);
+  const [selected, setSelected] = useState(gallery[0].clip);
   const [luluRest, setLuluRest] = useState(() => nextRest({}));
   const [activity, setActivity] = useState<LuluClip>();
   const priorActivity = useRef<LuluClip | undefined>(undefined);
@@ -332,6 +345,7 @@ export function Pet() {
         setUnread((n) => n + 1);
       } else {
         if (!openRef.current) {
+          setLibrary(false);
           setTabState("chat");
           localStorage.setItem(TAB_KEY, "chat");
         } else if (tabRef.current !== "chat") setChatUnread((n) => n + 1);
@@ -373,6 +387,7 @@ export function Pet() {
       setCollapsed(false);
       folded.current = false;
       localStorage.setItem(COLLAPSED_KEY, "0");
+      setLibrary(false);
       setTabState(next);
       localStorage.setItem(TAB_KEY, next);
       if (next === "chat") setChatUnread(0);
@@ -483,10 +498,7 @@ export function Pet() {
     }
     let timer: ReturnType<typeof setTimeout>;
     const wait = () => {
-      timer = setTimeout(
-        playIdle,
-        lulu ? 20_000 + Math.random() * 40_000 : fidgetDelay(Math.random()),
-      );
+      timer = setTimeout(playIdle, lulu ? idleDelay(idleOptions.pace) : fidgetDelay(Math.random()));
     };
     const playIdle = () => {
       if (
@@ -505,7 +517,18 @@ export function Pet() {
       }
       lastWasRoam.current = false;
       if (lulu) {
-        const next = chooseClip("activities", priorActivity.current);
+        const next = chooseClip(
+          "activities",
+          priorActivity.current,
+          Math.random(),
+          idleOptions.muted,
+        );
+        if (!next) {
+          const random = Math.random();
+          setLuluRest((history) => nextRest(history, random));
+          wait();
+          return;
+        }
         priorActivity.current = next;
         setActivity(next);
         timer = setTimeout(() => {
@@ -528,7 +551,7 @@ export function Pet() {
     };
     wait();
     return () => clearTimeout(timer);
-  }, [idleReady, still, lulu]);
+  }, [idleReady, still, lulu, idleOptions]);
 
   // Drives one autonomous stroll step by step through main so bounds stay clamped to the screen.
   useEffect(() => {
@@ -617,6 +640,25 @@ export function Pet() {
 
   // The conversation opens at its newest message, from its first line, and follows new ones.
   const shown = open && !collapsed;
+  const browsing = lulu && shown && library;
+  useEffect(() => {
+    if (!shown || !lulu) setLibrary(false);
+  }, [shown, lulu]);
+  const gesture = play
+    ? byLabel(
+        play.kind === "happy"
+          ? "jump"
+          : play.kind === "poke"
+            ? "tongue"
+            : play.kind === "pout"
+              ? "side"
+              : "tilt",
+      )
+    : open && hello
+      ? byLabel("greet")
+      : roamWalk
+        ? byLabel("step")
+        : undefined;
   const shownSays = remainingSays(pendingSays, view.history);
   const entries: Entry[] = [
     ...conversationOf(view, tasks, now),
@@ -658,8 +700,8 @@ export function Pet() {
   useLayoutEffect(() => {
     const r = root.current;
     const p = panelEl.current;
-    const l = listEl.current;
-    if (!shown || r === null || p === null || l === null) return;
+    const l = browsing ? p?.querySelector<HTMLElement>(".lulu-gallery") : listEl.current;
+    if (!shown || r === null || p === null || !l) return;
     const next = {
       width: space.width - (r.offsetWidth - p.offsetWidth),
       list: space.height - (r.offsetHeight - l.offsetHeight),
@@ -951,6 +993,7 @@ export function Pet() {
 
   // Pages of the expanded pet (ADR 0078); the choice is kept.
   const setTab = (next: PetTab) => {
+    setLibrary(false);
     setTabState(next);
     localStorage.setItem(TAB_KEY, next);
     if (next === "chat") setChatUnread(0);
@@ -1330,6 +1373,16 @@ export function Pet() {
                 {statusOf(!offline, working)}
               </small>
             </span>
+            {lulu && (
+              <button
+                type="button"
+                className="lulu-library"
+                aria-pressed={browsing}
+                onClick={() => setLibrary((v) => !v)}
+              >
+                {browsing ? "返回" : "动作图鉴"}
+              </button>
+            )}
             <button
               type="button"
               className="pet-icon"
@@ -1354,11 +1407,25 @@ export function Pet() {
             {tabButton("tasks", "任务", taskPage.running.length, "blue")}
             {tabButton("cards", "卡片", cardPage.waiting.length, "amber")}
           </div>
+          {browsing && (
+            <LuluGallery
+              options={idleOptions}
+              update={(opts) => {
+                setIdleOptions(opts);
+                localStorage.setItem(idleKey, JSON.stringify(opts));
+              }}
+              height={size.list}
+              selected={selected}
+              onSelect={setSelected}
+              still={still}
+              busy={mood !== "resting"}
+            />
+          )}
           <div
             className="pet-chat-list"
             ref={listEl}
             role="tabpanel"
-            style={{ height: size.list }}
+            style={{ height: size.list, display: browsing ? "none" : undefined }}
             onScroll={(e) => {
               if (tab !== "chat") return;
               const el = e.currentTarget;
@@ -1383,7 +1450,7 @@ export function Pet() {
               })
             )}
           </div>
-          {talk}
+          {!browsing && talk}
         </div>
       )}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: hovering only shows the fold button */}
@@ -1448,7 +1515,7 @@ export function Pet() {
               portrait={atlas}
               mood={mood}
               rest={luluRest.current}
-              activity={idleReady ? activity : undefined}
+              activity={browsing ? selected : (gesture ?? (idleReady ? activity : undefined))}
               still={still}
               bounce={mood === "resting" && (hello || jump || play !== undefined)}
               walking={walk !== undefined || roamWalk !== undefined}

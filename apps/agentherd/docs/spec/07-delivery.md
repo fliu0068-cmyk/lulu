@@ -186,3 +186,7 @@ The upper image adds its premultiplied color to the lower image inside an isolat
 The local preview has four quiet resting clips with a longer first frame and unchanged subsequent frame timing. The wave, panda, nightcap and snack clips use the existing occasional activity timer. The static portrait and task-driven moods are unchanged. The outer legacy desktop continues to use its original clips.
 
 Idle transitions use a fixed per-clip offset and uniform scale around the source foot line (188/192). Apply placement to the incoming layer only and clear it for static or fallback portraits. Retain bath and eat in the local library but skip them during automatic selection because of jumps at their boundaries.
+
+### Local Lulu motion gallery
+
+The expanded Lulu chat header opens a local gallery with the 15 recent additions first and all 38 clips available. Selecting a clip previews it in the panel and on an idle pet. Working and approval states retain priority. Reduced motion keeps the portrait still. The panel can adjust idle intervals (10–25, 20–60 or 60–120 seconds) and exclude individual gestures from automatic idle selection. Preferences persist locally. Manual previews neither send messages nor alter task state. Roll, foam, bath and eat are manual only.

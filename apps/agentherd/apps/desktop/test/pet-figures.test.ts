@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { DEFAULT_PET, PET_FIGURES } from "@agentherd/host/api";
 import { describe, expect, it } from "vitest";
 
-import { chooseClip, clips, clipTransform, nextRest } from "../src/renderer/src/pet/lulu-clips";
+import {
+  chooseClip,
+  clips,
+  clipTransform,
+  gallery,
+  idleDelay,
+  nextRest,
+} from "../src/renderer/src/pet/lulu-clips";
 import { MOODS } from "../src/renderer/src/pet/pet-state";
 
 const SHEETS = PET_FIGURES.filter((f) => f !== "lulu");
@@ -37,26 +44,35 @@ describe("Lulu uses standalone animations", () => {
     expect(existsSync(join(import.meta.dirname, "../../../../../desktop/renderer/lulu.png"))).toBe(
       true,
     );
-    expect(clips.length).toBe(25);
+    expect(clips.length).toBe(38);
     expect(new Set(clips.map((c) => c.src)).size).toBe(clips.length);
     for (const clip of clips) {
       expect(clip.src).toBeTruthy();
       expect(clip.hold).toBeGreaterThan(0);
     }
   });
+  it("lists the entire third batch and respects idle preferences", () => {
+    expect(gallery.filter((g) => g.fresh)).toHaveLength(15);
+    expect(gallery.filter((g) => g.group === "仅点播")).toHaveLength(4);
+    expect(new Set(gallery.map((g) => g.name)).size).toBe(38);
+    expect(idleDelay("active", 0)).toBe(10000);
+    expect(idleDelay("quiet", 0)).toBe(60000);
+    const muted = clips.filter((c) => c.mood === "activities").map((c) => c.label ?? "");
+    expect(chooseClip("activities", undefined, 0, muted)).toBeUndefined();
+  });
   it("reserves long quiet clips for idle and keeps gestures on the activity clock", () => {
     const rests = clips.filter((c) => c.mood === "resting");
     expect(rests).toHaveLength(4);
     for (const clip of rests) expect(clip.hold).toBeGreaterThanOrEqual(5000);
     const labels = clips.filter((c) => c.mood === "activities").map((c) => c.label);
-    expect(new Set(labels).size).toBe(9);
+    expect(new Set(labels).size).toBe(17);
     expect(labels).toEqual(expect.arrayContaining(["wave", "nightcap", "snack", "panda"]));
   });
   it("keeps unstable edges out of automatic play and resets placement on rest", () => {
     const selected = new Set(
       Array.from({ length: 70 }, (_, i) => chooseClip("activities", undefined, i / 70)?.label),
     );
-    expect(selected.size).toBe(7);
+    expect(selected.size).toBe(15);
     expect(selected.has("eat")).toBe(false);
     expect(selected.has("bath")).toBe(false);
     expect(clipTransform(clips.find((c) => c.label === "panda"))).toContain("translate");
@@ -65,7 +81,9 @@ describe("Lulu uses standalone animations", () => {
   });
   it("encodes the quiet pause in the WebP without slowing the moving frames", () => {
     const dir = join(DIR, "lulu");
-    for (const file of readdirSync(dir).filter((f) => f.endsWith(".webp"))) {
+    for (const file of readdirSync(dir).filter(
+      (f) => f.startsWith("resting-") && f.endsWith(".webp"),
+    )) {
       const data = readFileSync(join(dir, file));
       const durations: number[] = [];
       // RIFF chunks carry an eight-byte header and word-aligned payload.
