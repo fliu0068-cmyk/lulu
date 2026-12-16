@@ -20,7 +20,7 @@ import {
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { supervisor } from "./supervisor.mjs";
-import { openState } from "./bridge.mjs";
+import { openState, poll } from "./bridge.mjs";
 import { controls } from "./controls.mjs";
 
 assert.ok(
@@ -63,6 +63,76 @@ async function wait(label, fn, ms = 45000) {
 		await sleep(400);
 	}
 	throw Error("Timed out: " + label);
+}
+
+const recovery = process.argv.includes("--recovery");
+let lostApproval;
+async function interruptApproval(send, action, target) {
+	const stop = new AbortController();
+	const msg = {
+		message_id: "fixture-approval",
+		from_user_id: "fixture",
+		message_type: 1,
+		create_time_ms: Date.now(),
+		item_list: [{ type: 1, text_item: { text: action } }],
+	};
+	const api = {
+		getUpdates: async () => ({ msgs: [msg], get_updates_buf: "after" }),
+		sendMessage: async () => {
+			sends++;
+			return { ret: 0 };
+		},
+	};
+	let sends = 0,
+		dispatched = 0,
+		result;
+	const status = await poll(
+		state,
+		api,
+		async (text, at) => {
+			dispatched++;
+			result = await send(text, at);
+			await wait(
+				"approved file",
+				() =>
+					existsSync(target) && readFileSync(target, "utf8").trim() === "hello",
+			);
+			stop.abort();
+			return result;
+		},
+		() => {},
+		stop.signal,
+	);
+	assert.equal(status, "stop");
+	assert.equal(state.get().cursor, "");
+	assert.equal(sends, 0);
+	const stamp = statSync(target, { bigint: true }).mtimeNs;
+	lostApproval = async (resumed) => {
+		assert.equal(
+			await poll(
+				state,
+				api,
+				async (...args) => {
+					dispatched++;
+					return resumed(...args);
+				},
+				() => {},
+			),
+			"ok",
+		);
+		assert.equal(state.get().cursor, "after");
+		assert.equal(dispatched, 1);
+		assert.equal(sends, 0);
+		assert.match(await resumed(action), /无效|过期/);
+		assert.match(await resumed("/任务 1"), /#1 已完成/);
+		assert.equal((await client.host.tasks()).tasks.length, 1);
+		assert.equal(statSync(target, { bigint: true }).mtimeNs, stamp);
+		assert.equal(readFileSync(target, "utf8").trim(), "hello");
+		console.log(
+			"Recovery verified: one dispatch, same task, unchanged file, no replay",
+		);
+	};
+	return result;
 }
 
 async function exercise(host, send, allow) {
@@ -114,7 +184,10 @@ async function exercise(host, send, allow) {
 	assert.ok(!existsSync(target));
 	send.delivered(options);
 	await sleep(5);
-	const result = await send(allow ? "同意这一步" : "拒绝这一步", Date.now());
+	const result =
+		recovery && allow
+			? await interruptApproval(send, action, target)
+			: await send(allow ? "同意这一步" : "拒绝这一步", Date.now());
 	assert.match(result, allow ? /已提交同意/ : /已提交拒绝/);
 	console.log("Final state attached:", /已完成|失败|受阻/.test(result));
 	await wait(
@@ -193,7 +266,7 @@ try {
 		);
 	const send = listener();
 	await exercise(client.host, send, true);
-	if (process.argv.includes("--continue")) {
+	if (recovery || process.argv.includes("--continue")) {
 		const original = (await client.host.tasks()).tasks[0].id;
 		state.close();
 		state = undefined;
@@ -204,7 +277,8 @@ try {
 		state = openState(temp);
 		assert.deepEqual(state.taskIds(home), [original]);
 		assert.equal((await client.host.tasks()).tasks[0].id, original);
-		await continueTask(client.host, listener());
+		if (recovery) await lostApproval(listener());
+		else await continueTask(client.host, listener());
 	} else await exercise(client.host, send, false);
 } finally {
 	state?.close();

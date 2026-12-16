@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
@@ -240,4 +242,68 @@ test("lost reply after a write survives restart without reapplying or crossing b
 	} finally {
 		restored.close();
 	}
+});
+
+test("an abrupt exit after a write cannot replay the side effect or lose the next message", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lu-wx-crash-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const item = msg({ message_id: "write" });
+	const file = join(dir, "counter");
+	// Terminate before sendMessage, cursor advance, and normal database cleanup.
+	const child = spawnSync(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`
+ import {openState,poll} from "./bridge.mjs";
+ import {appendFileSync} from "node:fs";
+ const [dir,file,input]=process.argv.slice(1);
+ const state=openState(dir);
+ state.bind({owner:"owner",bot:"test"},Date.now());
+ state.rememberTask(dir,"task-1");
+ await poll(state,{getUpdates:async()=>({msgs:[JSON.parse(input)],get_updates_buf:"first"})},async()=>{
+ appendFileSync(file,"1");
+ process.exit(42);
+ });
+ `,
+			dir,
+			file,
+			JSON.stringify(item),
+		],
+		{ cwd: import.meta.dirname, timeout: 10000, encoding: "utf8" },
+	);
+	assert.equal(child.status, 42, child.stderr);
+	const state = openState(dir);
+	t.after(() => state.close());
+	assert.deepEqual(state.taskIds(dir), ["task-1"]);
+	assert.equal(state.get().cursor, "");
+	const replies = [];
+	await poll(
+		state,
+		{
+			getUpdates: async () => ({
+				msgs: [
+					item,
+					msg({
+						message_id: "next",
+						item_list: [{ type: 1, text_item: { text: "/任务" } }],
+					}),
+				],
+				get_updates_buf: "second",
+			}),
+			sendMessage: async ({ body }) => {
+				replies.push(body.msg.item_list[0].text_item.text);
+				return { ret: 0 };
+			},
+		},
+		async (text) => {
+			if (text !== "/任务") appendFileSync(file, "1");
+			return state.taskIds(dir)[0];
+		},
+		() => {},
+	);
+	assert.equal(readFileSync(file, "utf8"), "1");
+	assert.deepEqual(replies, ["task-1"]);
+	assert.equal(state.get().cursor, "second");
 });

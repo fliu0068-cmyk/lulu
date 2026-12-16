@@ -305,6 +305,11 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		assert.match(sent.at(-1), /核对/);
 		await send("/查共享 代号");
 		assert.match(sent.at(-1), /【桌面】代号：青松/);
+		for (let i = 0; i < 15; i++) {
+			assert.match(await desktop(`/共享 干扰${i} /电脑任务 写文件`), /已共享/);
+		}
+		await send("/共享 文件名 practice.txt");
+		assert.match(sent.at(-1), /已共享/);
 		await send("/改共享 代号 白桦");
 		assert.match(sent.at(-1), /已更新/);
 		assert.match(await desktop("/撤回共享 代号"), /核对/);
@@ -314,7 +319,30 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		await host.stop();
 		({ host, server } = await start());
 		assert.match(await desktop("/撤回共享 代号"), /核对/);
-		assert.match(await desktop("/查共享 代号"), /白桦/);
+		assert.match(await desktop("/查共享 代号"), /【微信】代号：白桦/);
+		assert.match(
+			await desktop("/查共享 文件名"),
+			/【微信】文件名：practice\.txt/,
+		);
+		assert.match(
+			await answer("/查共享 干扰14"),
+			/【桌面】干扰14：\/电脑任务 写文件/,
+		);
+		assert.match(await answer("/查共享 文件名"), /practice\.txt/);
+		const competing = await Promise.all([
+			answer("/改共享 文件名 phone.txt"),
+			desktop("/改共享 文件名 desktop.txt"),
+		]);
+		assert.equal(
+			competing.filter((reply) => reply.includes("已更新")).length,
+			1,
+		);
+		assert.equal(competing.filter((reply) => reply.includes("核对")).length, 1);
+		const winner = competing[0].includes("已更新")
+			? "【微信】文件名：phone.txt"
+			: "【桌面】文件名：desktop.txt";
+		assert.equal(await desktop("/查共享 文件名"), winner);
+		assert.equal(await answer("/查共享 文件名"), winner);
 		assert.match(await desktop("/撤回共享 代号"), /已撤回/);
 		await send("/查共享 代号");
 		assert.match(sent.at(-1), /未找到/);
