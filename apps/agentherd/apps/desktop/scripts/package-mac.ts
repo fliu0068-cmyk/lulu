@@ -170,8 +170,10 @@ plist("CFBundleIconFile", "icon.icns");
 // Electron reports app.isPackaged only when the executable is not called Electron.
 renameSync(join(appDir, "Contents", "MacOS", "Electron"), join(appDir, "Contents", "MacOS", NAME));
 plist("CFBundleExecutable", NAME);
-plist("CFBundleShortVersionString", version);
-plist("CFBundleVersion", version);
+// Keep the prerelease label in package.json and the DMG name, not the numeric macOS version.
+const macVersion = version.split(/[-+]/)[0];
+plist("CFBundleShortVersionString", macVersion);
+plist("CFBundleVersion", macVersion);
 // Notifications stay until answered and can carry 同意 / 拒绝 buttons (ADR 0079).
 plist("NSUserNotificationAlertStyle", "alert");
 rmSync(join(resources, "electron.icns"), { force: true });

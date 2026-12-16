@@ -1,6 +1,8 @@
 # MiniHarness / 噜噜项目对齐记录
 
-2026-12-16 · 本地功能基线 `05255dc` · [GitHub 公开仓库](https://github.com/fliu0068-cmyk/mini-harness)
+> 历史记录，保留当时的运行状态和计划。[当前入口与进度](README.md) · [路径兼容](paths.md)
+
+2026-12-16 · 本地功能基线 `05255dc` · [GitHub 公开仓库](https://github.com/fliu0068-cmyk/lulu)
 
 **当前结论**　噜噜已完成 H0～H10 本地候选版。GitHub 主分支合并到 #9，旧版噜噜在 #12，AgentHerd 迁移及 H 系列尚未推送。要复现候选版，应使用本地 `feat/lulu-agentherd`，仅克隆 GitHub 主分支无法得到这版功能。
 
@@ -21,12 +23,12 @@
 
 | PR | 内容 | 源分支 → 目标分支 | 检查 |
 | --- | --- | --- | --- |
-| [#10](https://github.com/fliu0068-cmyk/mini-harness/pull/10) | 长任务、重启续答、恢复和调度 | feat/resumable-clarification → main | 4/4 |
-| [#11](https://github.com/fliu0068-cmyk/mini-harness/pull/11) | 对话式维护、追问和版本复核 | feat/conversational-workbench → feat/resumable-clarification | 4/4 |
-| [#12](https://github.com/fliu0068-cmyk/mini-harness/pull/12) | 早期噜噜、文档问答、检索、提醒和项目订阅 | feat/lulu-personal-agent → feat/conversational-workbench | 4/4 |
-| [#13](https://github.com/fliu0068-cmyk/mini-harness/pull/13) | README 功能说明 | docs/lulu-homepage → feat/lulu-personal-agent | 2/2 |
+| [#10](https://github.com/fliu0068-cmyk/lulu/pull/10) | 长任务、重启续答、恢复和调度 | feat/resumable-clarification → main | 4/4 |
+| [#11](https://github.com/fliu0068-cmyk/lulu/pull/11) | 对话式维护、追问和版本复核 | feat/conversational-workbench → feat/resumable-clarification | 4/4 |
+| [#12](https://github.com/fliu0068-cmyk/lulu/pull/12) | 早期噜噜、文档问答、检索、提醒和项目订阅 | feat/lulu-personal-agent → feat/conversational-workbench | 4/4 |
+| [#13](https://github.com/fliu0068-cmyk/lulu/pull/13) | README 功能说明 | docs/lulu-homepage → feat/lulu-personal-agent | 2/2 |
 
-只有 #10 直接面向 main。#13 是文档分支，合并它不会带入 AgentHerd。最新 [Release v0.6.0](https://github.com/fliu0068-cmyk/mini-harness/releases/tag/v0.6.0) 发布于 12 月 9 日。以上 CI 和发行版均不覆盖本地 H 系列。
+只有 #10 直接面向 main。#13 是文档分支，合并它不会带入 AgentHerd。最新 [Release v0.6.0](https://github.com/fliu0068-cmyk/lulu/releases/tag/v0.6.0) 发布于 12 月 9 日。以上 CI 和发行版均不覆盖本地 H 系列。
 
 ## 三、功能进度与验收边界
 
