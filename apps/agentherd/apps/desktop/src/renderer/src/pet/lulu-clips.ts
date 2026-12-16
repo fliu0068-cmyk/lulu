@@ -3,19 +3,44 @@
 import manifest from "../../../../../../../../desktop/renderer/poses/manifest.json";
 import type { Mood } from "./pet-state";
 
-const sources = import.meta.glob<string>("../../../../../../../../desktop/renderer/poses/*.webp", {
-  import: "default",
-  query: "?url",
-  eager: true,
-});
+const sources = import.meta.glob<string>(
+  [
+    "../../../../../../../../desktop/renderer/poses/*.webp",
+    "!../../../../../../../../desktop/renderer/poses/resting-{11940,12033}.webp",
+    "./figures/lulu/*.webp",
+  ],
+  {
+    import: "default",
+    query: "?url",
+    eager: true,
+  },
+);
 const urls = new Map(Object.entries(sources).map(([path, url]) => [path.split("/").at(-1), url]));
 
-export const clips = manifest.items.map((item) => ({
-  mood: item.state,
-  src: urls.get(item.file),
-  hold: item.hold_ms,
-  label: item.label,
-}));
+// Props and gestures play once on the existing activity clock.
+const occasional = new Map([
+  ["resting-11938.webp", "wave"],
+  ["resting-11829.webp", "panda"],
+  ["resting-24430.webp", "nightcap"],
+  ["resting-12081.webp", "snack"],
+]);
+const calm = [
+  ["resting-11940.webp", 6000],
+  ["resting-12033.webp", 6600],
+  ["resting-12024.webp", 5400],
+  ["resting-11994.webp", 6500],
+] as const;
+export const clips = [
+  ...manifest.items
+    .filter((item) => item.state !== "resting" || occasional.has(item.file))
+    .map((item) => ({
+      mood: occasional.has(item.file) ? "activities" : item.state,
+      src: urls.get(item.file),
+      hold: item.hold_ms,
+      label: occasional.get(item.file) ?? item.label,
+    })),
+  ...calm.map(([file, hold]) => ({ mood: "resting", src: urls.get(file), hold, label: null })),
+];
 export type LuluClip = (typeof clips)[number];
 
 export function chooseClip(

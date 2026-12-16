@@ -37,11 +37,38 @@ describe("Lulu uses standalone animations", () => {
     expect(existsSync(join(import.meta.dirname, "../../../../../desktop/renderer/lulu.png"))).toBe(
       true,
     );
-    expect(clips.length).toBe(23);
+    expect(clips.length).toBe(25);
     expect(new Set(clips.map((c) => c.src)).size).toBe(clips.length);
     for (const clip of clips) {
       expect(clip.src).toBeTruthy();
       expect(clip.hold).toBeGreaterThan(0);
+    }
+  });
+  it("reserves long quiet clips for idle and keeps gestures on the activity clock", () => {
+    const rests = clips.filter((c) => c.mood === "resting");
+    expect(rests).toHaveLength(4);
+    for (const clip of rests) expect(clip.hold).toBeGreaterThanOrEqual(5000);
+    const labels = clips.filter((c) => c.mood === "activities").map((c) => c.label);
+    expect(new Set(labels).size).toBe(9);
+    expect(labels).toEqual(expect.arrayContaining(["wave", "nightcap", "snack", "panda"]));
+  });
+  it("encodes the quiet pause in the WebP without slowing the moving frames", () => {
+    const dir = join(DIR, "lulu");
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".webp"))) {
+      const data = readFileSync(join(dir, file));
+      const durations: number[] = [];
+      // RIFF chunks carry an eight-byte header and word-aligned payload.
+      for (let offset = 12; offset + 8 <= data.length; ) {
+        const size = data.readUInt32LE(offset + 4);
+        if (data.toString("ascii", offset, offset + 4) === "ANMF")
+          durations.push(data.readUIntLE(offset + 20, 3));
+        offset += 8 + size + (size % 2);
+      }
+      expect(durations.length).toBeGreaterThan(1);
+      expect(durations[0]).toBeGreaterThanOrEqual(3000);
+      expect(Math.max(...durations.slice(1))).toBeLessThanOrEqual(150);
+      const clip = clips.find((c) => c.src?.endsWith("/" + file));
+      expect(clip?.hold).toBe(durations.reduce((total, ms) => total + ms, 0));
     }
   });
   it("avoids cycling back to the first resting pose after two activities", () => {

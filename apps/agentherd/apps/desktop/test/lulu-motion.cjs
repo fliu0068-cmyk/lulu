@@ -31,8 +31,8 @@ module.exports = async (js) => {
   })`);
   console.log(result);
   const [a, b, c, d, e] = result.steps;
-  for (const name of [a, c, e]) assert.match(name, /^resting-/);
-  for (const name of [b, d]) assert.match(name, /^activity-/);
+  for (const name of [a, c, e]) assert.match(name, /^resting-(11940|12033|12024|11994)-/);
+  for (const name of [b, d]) assert.match(name, /^(activity-|resting-(11938|11829|24430|12081)-)/);
   assert.notEqual(a, e);
   assert.notEqual(a, c);
   assert.notEqual(c, e);
