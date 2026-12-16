@@ -35,6 +35,19 @@ function report(text, home) {
 		.replace(/^已报告[：:]\s*/u, "")
 		.replace(/ 就在 `预览目录\/[^`]*…$/u, "。");
 }
+function operationNote(item, home) {
+	if (item.operation === "command")
+		return "运行命令，可能包含多个操作。请核对完整原文，无法保证撤销。";
+	if (!["file-read", "file-edit"].includes(item.operation)) return "";
+	const base =
+		item.cwd === resolve(home, "weixin-workspace")
+			? "工作目录为微信工作目录。"
+			: "请在电脑核对工作目录。";
+	return item.operation === "file-read"
+		? "读取文件。" + base
+		: "写入或修改文件，可能覆盖原内容，无法保证撤销。" + base;
+}
+
 function openItems(view, pet, ids) {
 	return view.items.flatMap((item) => {
 		const card = pet.pending.find(
@@ -51,6 +64,9 @@ function openItems(view, pet, ids) {
 				canAllow:
 					actions.includes("allow") &&
 					["low", "medium"].includes(item.risk) &&
+					!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/u.test(
+						item.title + item.body,
+					) &&
 					quoted(item.title).length <= 250 &&
 					quoted(item.body).length <= 1050,
 			},
@@ -82,7 +98,9 @@ export function remote(
 		const body =
 			item.title === item.body ? "" : "\n" + quoted(item.body).slice(0, 1050);
 		const level = { low: "低", medium: "中", high: "高" }[item.risk] ?? "未知";
-		const message = `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${title}${body}\n${unique && canAllow ? "两分钟内直接回复「同意这一步」或「拒绝这一步」。也可用下面的指令。" : "两分钟内选择一次，斜杠可省略。"}\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
+		const note = operationNote(item, home);
+		const details = canAllow ? "" : "\n请到电脑查看完整审批详情。";
+		const message = `任务 #${ids.indexOf(item.sessionId) + 1} 需要你确认（风险${level}）\n${note ? note + "\n" : ""}${title}${body}${details}\n${unique && canAllow ? "两分钟内直接回复「同意这一步」或「拒绝这一步」。也可用下面的指令。" : "两分钟内选择一次，斜杠可省略。"}\n${canAllow ? "/同意 " + approval.code : "此操作仅可在电脑同意"}\n/拒绝 ${approval.code}`;
 		return unique && canAllow ? offer(approval, message) : message;
 	}
 	async function receipt(client, id, previousItem, signal, prefix) {

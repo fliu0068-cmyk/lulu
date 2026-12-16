@@ -686,3 +686,23 @@ describe("connection actions the owner chose (ADR 0114)", () => {
     expect(result).toMatchObject({ apply: false, decision: { action: "escalate" } });
   });
 });
+
+describe("Weixin folder preview policy comparison (no execution)", () => {
+  it.each([
+    "mkdir practice",
+    "mkdir ../outside",
+    "mkdir practice && mkdir another",
+    "mkdir -p existing",
+    "mkdir linked/child",
+  ])("does not infer an authorized single directory from %s", (command) => {
+    const request = item({ command }, { profileId: "pi" });
+    const context = { home: HOME, rules: [] };
+    const observe = decide(request, { ...context, mode: "observe" });
+    const assist = decide(request, { ...context, mode: "assist" });
+    expect(observe.apply).toBe(false);
+    expect(observe.decision.action).toBe("escalate");
+    // This is a baseline comparison, not an authorization for Weixin.
+    expect(assist.apply).toBe(true);
+    expect(assist.decision.action).toBe("allow");
+  });
+});

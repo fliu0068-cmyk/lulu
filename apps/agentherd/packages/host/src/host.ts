@@ -1676,6 +1676,19 @@ export class Host implements HostApi {
     const titles = new Map(tasks.map((t) => [t.id, t.title]));
     const items: ItemSummary[] = herd.store.openItems().map((i) => {
       const taskTitle = titles.get(i.sessionId);
+      const tool = i.toolCall;
+      let operation: ItemSummary["operation"];
+      if (i.profileId === "pi" && tool && i.body) {
+        if (tool.kind === "execute" && tool.command === i.body) operation = "command";
+        else if (
+          tool.command === undefined &&
+          tool.paths?.length === 1 &&
+          tool.paths[0] === i.body
+        ) {
+          if (tool.kind === "edit") operation = "file-edit";
+          if (tool.kind === "read") operation = "file-read";
+        }
+      }
       return {
         id: i.id,
         sessionId: i.sessionId,
@@ -1685,6 +1698,7 @@ export class Host implements HostApi {
         createdAt: i.createdAt,
         cwd: i.cwd,
         profileId: i.profileId,
+        ...(operation ? { operation } : {}),
         ...(taskTitle === undefined ? {} : { taskTitle }),
       };
     });

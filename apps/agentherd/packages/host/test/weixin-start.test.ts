@@ -63,3 +63,29 @@ it("only starts Pi in a private local workspace with the configured model and na
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("labels only unambiguous Pi operations without exporting raw inputs", () => {
+  const rows = [
+    { kind: "edit", paths: ["note"] },
+    { kind: "read", paths: ["note"] },
+    { kind: "execute", paths: [], command: "note" },
+    { kind: "edit", paths: ["note", "other"] },
+    { kind: "edit", paths: ["note"], command: "note" },
+    { kind: "read", paths: ["different"] },
+  ].map((call) => ({
+    profileId: "pi",
+    body: "note",
+    toolCall: { ...call, rawInput: { content: "private-fixture" } },
+  }));
+  const ctx = { herd: { tasks: () => [], store: { openItems: () => rows } } };
+  const view = Host.prototype.tasks.call(ctx as unknown as Host);
+  expect(view.items.map((row) => row.operation)).toEqual([
+    "file-edit",
+    "file-read",
+    "command",
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(JSON.stringify(view)).not.toContain("private-fixture");
+});

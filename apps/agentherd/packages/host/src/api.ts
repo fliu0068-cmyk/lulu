@@ -142,6 +142,8 @@ export interface AgentCheck {
 }
 
 export interface ItemSummary {
+  /** Display hint only. No tool arguments beyond the existing redacted body. */
+  operation?: "command" | "file-edit" | "file-read";
   id: string;
   sessionId: string;
   title: string;

@@ -398,3 +398,31 @@ test("a disconnected binding loses its pending update, without repeating the sta
 	assert.doesNotMatch(response, /审批|同意|hello.txt/);
 	assert.equal(f.calls.length, 1);
 });
+
+test("approval notes keep compound commands intact and ambiguous tools unclassified", async (t) => {
+	const f = fixture(t);
+	await f.answer(await f.start());
+	f.item.operation = "command";
+	f.item.title = "创建目录";
+	f.item.body = "mkdir practice && mkdir another";
+	const command = await f.answer("待审批");
+	assert.match(command, /可能包含多个操作/);
+	assert.ok(command.includes("｜" + f.item.body));
+	f.item.operation = "file-edit";
+	f.item.cwd = join(f.home, "weixin-workspace");
+	f.item.body = "practice.txt";
+	const edit = await f.answer("待审批");
+	assert.match(edit, /可能覆盖原内容.*微信工作目录/);
+	assert.ok(!edit.includes(f.home));
+	delete f.item.operation;
+	assert.doesNotMatch(await f.answer("待审批"), /可能覆盖原内容|运行命令/);
+	for (const unsafe of ["x".repeat(1200), "a\u202eb", "a\u200bb"]) {
+		f.item.body = unsafe;
+		const preview = await f.answer("待审批");
+		assert.match(preview, /电脑查看完整审批详情/);
+		assert.doesNotMatch(preview, /\/同意 |同意这一步/);
+		const code = preview.match(/\/拒绝 (\d{6})/)[1];
+		assert.match(await f.answer("同意 " + code), /电脑核对/);
+	}
+	assert.deepEqual(f.calls, ["写入 hello"]);
+});

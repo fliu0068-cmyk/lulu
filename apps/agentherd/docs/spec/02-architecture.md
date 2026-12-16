@@ -119,6 +119,8 @@ Rules:
   0072). Later:
   `rule.*`, `export.*`.
 
+For Pi approvals, tasks may include a display-only operation field when the redacted body matches the command or one declared file path. Never copy raw tool inputs to the task summary. The hint does not authorize an operation.
+
 ## 5. Storage
 
 All state is under `~/.agentherd/` (overridable by `AGENTHERD_HOME`):
