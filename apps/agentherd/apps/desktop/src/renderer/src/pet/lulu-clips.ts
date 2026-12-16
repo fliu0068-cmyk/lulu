@@ -27,3 +27,16 @@ export function chooseClip(
   const choices = list.length > 1 ? list.filter((clip) => clip !== last) : list;
   return choices[Math.floor(random * choices.length)];
 }
+
+export function nextRest(
+  history: { current?: LuluClip; previous?: LuluClip },
+  random = Math.random(),
+) {
+  const options = clips.filter(
+    (c) => c.mood === "resting" && c.src && c !== history.current && c !== history.previous,
+  );
+  const current = options.length
+    ? options[Math.floor(random * options.length)]
+    : chooseClip("resting", history.current, random);
+  return { current, previous: history.current };
+}

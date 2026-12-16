@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DEFAULT_PET, PET_FIGURES } from "@agentherd/host/api";
 import { describe, expect, it } from "vitest";
 
-import { chooseClip, clips } from "../src/renderer/src/pet/lulu-clips";
+import { chooseClip, clips, nextRest } from "../src/renderer/src/pet/lulu-clips";
 import { MOODS } from "../src/renderer/src/pet/pet-state";
 
 const SHEETS = PET_FIGURES.filter((f) => f !== "lulu");
@@ -42,6 +42,16 @@ describe("Lulu uses standalone animations", () => {
     for (const clip of clips) {
       expect(clip.src).toBeTruthy();
       expect(clip.hold).toBeGreaterThan(0);
+    }
+  });
+  it("avoids cycling back to the first resting pose after two activities", () => {
+    let history = nextRest({}, 0);
+    for (const random of [0, 0, 0, 0.99, 0.5, 0.5]) {
+      const next = nextRest(history, random);
+      expect(next.current?.mood).toBe("resting");
+      expect(next.current).not.toBe(history.current);
+      expect(next.current).not.toBe(history.previous);
+      history = next;
     }
   });
   it("can return from an activity to every other resting pose without repeating", () => {

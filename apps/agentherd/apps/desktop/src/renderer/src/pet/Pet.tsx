@@ -33,7 +33,7 @@ import { figureOf } from "./figures";
 import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
 import { LuluFigure } from "./LuluFigure";
-import { chooseClip, type LuluClip } from "./lulu-clips";
+import { chooseClip, type LuluClip, nextRest } from "./lulu-clips";
 import { CardView, TaskCard } from "./PetCards";
 import { LineView, Separator } from "./PetConversation";
 import {
@@ -229,7 +229,7 @@ export function Pet() {
   const [play, setPlay] = useState<PlayReaction>();
   /** A small idle move now and then. */
   const [fidget, setFidget] = useState<Fidget>();
-  const [luluRest, setLuluRest] = useState(() => chooseClip("resting"));
+  const [luluRest, setLuluRest] = useState(() => nextRest({}));
   const [activity, setActivity] = useState<LuluClip>();
   const priorActivity = useRef<LuluClip | undefined>(undefined);
   const [still, setStill] = useState(
@@ -509,7 +509,10 @@ export function Pet() {
         priorActivity.current = next;
         setActivity(next);
         timer = setTimeout(() => {
-          if (next) setLuluRest((previous) => chooseClip("resting", previous));
+          if (next) {
+            const random = Math.random();
+            setLuluRest((history) => nextRest(history, random));
+          }
           setActivity(undefined);
           wait();
         }, next?.hold ?? 2000);
@@ -1444,7 +1447,7 @@ export function Pet() {
             <LuluFigure
               portrait={atlas}
               mood={mood}
-              rest={luluRest}
+              rest={luluRest.current}
               activity={idleReady ? activity : undefined}
               still={still}
               bounce={mood === "resting" && (hello || jump || play !== undefined)}

@@ -8,6 +8,7 @@ import { setupModel } from "./model-setup.mjs";
 
 const desktop = join(import.meta.dirname, "../../apps/agentherd/apps/desktop");
 const electron = createRequire(join(desktop, "package.json"))("electron");
+const motion = process.argv.includes("--motion");
 const daily = process.argv.includes("--daily");
 const goalLive = process.argv.includes("--goals-live");
 const live = goalLive || process.argv.includes("--live");
@@ -28,6 +29,7 @@ try {
   git("add", ".");
   git("-c", "user.name=Lulu", "-c", "user.email=lulu@example.invalid", "commit", "-qm", "fixture");
   if (process.argv.includes("--switch")) env.LULU_SWITCH = "1";
+  if (motion) env.LULU_MOTION = "1";
   if (daily) env.LULU_DAILY = "1";
   if (live) {
     setupModel(home);
@@ -36,7 +38,7 @@ try {
     env.AGENTHERD_HOST_ENTRY = join(import.meta.dirname, "desktop-host.mjs");
   }
   let owner;
-  for (let i = 0; i < (daily ? 1 : 3); i++) {
+  for (let i = 0; i < (daily || motion ? 1 : 3); i++) {
     execFileSync(electron, ["test/lulu-desktop.cjs"], {
       cwd: desktop,
       env: { ...env, LULU_ROUND: String(i) },

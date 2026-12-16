@@ -44,6 +44,10 @@ async function run() {
   assert.equal(status.channel.connected, true);
   assert.equal(status.mode, "observe");
   console.log("Connected to local host, observe mode");
+  if (process.env.LULU_MOTION) {
+    await host("updateSettings", { pet: { roam: false, suggest: false } });
+    return require("./lulu-motion.cjs")(js);
+  }
   const toggle = () =>
     js(
       `(()=>{const n=document.querySelector('.pet-figure');for(const t of ['pointerdown','pointerup'])n.dispatchEvent(new PointerEvent(t,{pointerId:7,button:0,screenX:100,screenY:40,bubbles:true}));})()`,
