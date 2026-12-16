@@ -241,3 +241,22 @@ turns:
     expect(job?.payload.signals).toContain("it failed");
   });
 });
+
+it("flags missing numbered results on the board and queues native review without changing completion", async () => {
+  const { herd } = await setup(`
+turns:
+  - - message: "1. 已核对第一项"
+    - end_turn: end_turn
+`);
+  await herd.run("mock", dir, "1. 校验甲\n2. 校验乙\n核对原文第 1、2 行的编号项。");
+  expect(herd.tasks()[0]?.stage).toBe("done");
+  expect(herd.tasks()[0]?.lastReport).toContain("第 2 项编号");
+  expect(JSON.stringify(herd.store.memory.jobs())).toContain("lacked item numbers 2");
+});
+it("recognizes Markdown results and ignores unmarked lists", async () => {
+  const { checklistGaps } = await import("../../src/checklist.ts");
+  const marked = "核对原文第 2、4 行的编号项。";
+  expect(checklistGaps(marked, "**1.** 通过\n2、待核对")).toEqual([]);
+  expect(checklistGaps(marked, "1.4 版本\n2.")).toEqual([1, 2]);
+  expect(checklistGaps("1. 甲\n2. 乙", "完成")).toEqual([]);
+});

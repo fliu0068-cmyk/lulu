@@ -852,3 +852,8 @@ parallel. Explicit requests can select skills or use local topic cues.
 A final model call compares successful results. Limit interactive topic
 attempts to four per turn including fallback. Never invoke tools or save
 partial reviews as owner memory.
+
+At the end of a marked numbered task, compare item numbers in the reply
+and report summary with the expected sequence. Show unrecognized numbers
+on the board and pass the finding into normal lesson selection at task
+close. A numbering gap does not change the stage or grant any action.

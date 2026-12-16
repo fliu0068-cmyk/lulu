@@ -1,3 +1,4 @@
+import { checklistGaps } from "./checklist.ts";
 // Task lifecycle: start an agent, run prompts one turn at a time, end the task.
 
 import { randomUUID } from "node:crypto";
@@ -1451,6 +1452,7 @@ export class TaskRunner {
     // A herd_report speaks for the turn it came in; the next turn starts without one.
     delete f.report;
     delete f.reportAt;
+    delete f.checklistMissing;
     delete f.notified;
     f.acked = false;
     f.waking = wake;
@@ -1523,6 +1525,18 @@ export class TaskRunner {
             ),
           !told,
         );
+      }
+      if (f.finished && f.task.stage === "done" && text.includes("行的编号项。")) {
+        const missing = checklistGaps(text, reply + "\n" + (f.report?.summary ?? ""));
+        if (missing.length) {
+          f.checklistMissing = missing;
+          setReport(
+            ctx,
+            f,
+            "待核对：报告未识别到第 " + missing.join("、") + " 项编号。" + f.task.lastReport,
+          );
+          ctx.store.audit("task.checklist-gap", { taskId: sessionId, missing });
+        }
       }
       await this.tellConflicts(f, conflicts);
       // Pull requests the agent opened or wrote on are looked at (ADR 0047).
@@ -1630,6 +1644,12 @@ export function promptWords(text: string): string {
 /** Why a task may hold a lesson (ADR 0054); empty for a task that simply went well. */
 export function lessonSignals(f: Following): string[] {
   const signals: string[] = [];
+  if (f.checklistMissing?.length)
+    signals.push(
+      "the final report lacked item numbers " +
+        f.checklistMissing.join(", ") +
+        "; check coverage, do not assume the work was omitted",
+    );
   if (f.failed || f.task.stage === "failed") signals.push("it failed");
   if (f.task.stage === "stuck" || f.report?.state === "blocked") signals.push("it got stuck");
   if (f.alarm) signals.push("the watchdog raised an alarm");

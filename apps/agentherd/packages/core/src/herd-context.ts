@@ -237,6 +237,7 @@ export interface Following {
   report?: HerdReport;
   /** Tool calls of the turn when `report` came: later calls mean the agent went on working. */
   reportAt?: number;
+  checklistMissing?: number[];
   /** The report already sent to the owner when it came (waiting, blocked, failed). */
   notified?: HerdReport;
   /** The agent sent its `herd_ack` line in this turn. */

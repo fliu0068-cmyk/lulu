@@ -258,3 +258,6 @@ actions precede stuck work, busy periods defer, and unchanged stages do not repe
 Propose a correction on desktop, confirm on the bound phone and compare
 the two branches of a joint review. Test a single available attempt, stale
 confirmation, retention order and deletion from the other channel.
+
+An ACP mock reports just the first of two requested items. Verify done
+status, a checklist warning and a queued lesson. Ignore unmarked requests.
