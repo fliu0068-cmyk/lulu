@@ -383,3 +383,7 @@ tool for development, because Claude Code and Codex cannot run on the developmen
   terminal through its hooks, for users who need channel escalation there.
 - **ACP proxy:** AgentHerd also acts as an ACP agent, so an ACP editor (for example Zed)
   connects to AgentHerd, which forwards to the real agent and supervises in between.
+
+### Local task concurrency
+
+The local Host queues turns on overlapping physical folders, including parent and child paths and directory links. Independent folders can run while a turn waits for approval. Two isolated Git copies can run together and synchronize through the existing conflict handling. See [ADR 0120](../adr/0120-local-folder-queue.md).

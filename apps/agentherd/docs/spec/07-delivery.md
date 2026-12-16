@@ -156,3 +156,7 @@ For continuation, run node desktop-live.mjs --live --continue from scripts/lulu-
 ## Lulu preview shared notes (ADR 0119)
 
 Run node --test supervisor.test.mjs from scripts/lulu-v2/weixin. Add a synthetic fact on the pet, query and edit through owner polling, reject a stale withdrawal, restart the Host and verify the latest source. Withdraw after reading and check absence from lookup, retention in prior replies, rejection of a stale listener session and isolation after rebinding.
+
+## Local task concurrency (ADR 0120)
+
+Run the core local-concurrency E2E and workspace tests. Hold one approval, submit a second turn in an overlapping folder, and let a sibling task finish. Verify stale approval taps cannot decide a new card. Cancel one waiter and crash a writer after its approved append. Check file contents and that the next waiter proceeds. Synchronize two Git copies with both shared and independent edits and verify that the conflicting version is recoverable and the index is unchanged.

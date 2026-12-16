@@ -1,7 +1,8 @@
 // Task lifecycle: start an agent, run prompts one turn at a time, end the task.
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type AgentConnection, type StdioMcpServer, startAgent } from "@agentherd/acp-client";
 import type { AgentProfile, MessageRef, ToolCallInfo } from "@agentherd/protocol";
 import { bridgeVersionError, ZCODE_PROFILE } from "@agentherd/protocol";
@@ -50,6 +51,11 @@ export const HISTORY_MAX_CHARS = 8000;
 /** Target of the 「用任务的版本」 button, followed by the task id (ADR 0043). */
 export const WORKSPACE_TARGET = "workspace:";
 
+function containsFolder(parent: string, child: string): boolean {
+  const path = relative(parent, child);
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
 /**
  * The `agentherd` MCP server for a new or loaded session, with a fresh token for the task
  * (docs/spec/09-agent-tools.md §1). None when the host has no gateway or the profile opts out.
@@ -85,6 +91,35 @@ export class TaskRunner {
   >();
   private readonly startingTasks = new Map<Following, Promise<unknown>>();
   private stopping = false;
+  // Insertion order gives earlier waiters priority without blocking unrelated folders.
+  private readonly folders = new Map<Following, string>();
+
+  private folderReady(f: Following): boolean {
+    if (!this.ctx.opts.serializeLocalFolders) return true;
+    let path = this.folders.get(f);
+    if (path === undefined) {
+      const dir = f.workspace?.top ?? f.cwd;
+      try {
+        path = realpathSync.native(dir);
+      } catch {
+        path = resolve(dir);
+      }
+      this.folders.set(f, path);
+    }
+    for (const [earlier, other] of this.folders) {
+      if (earlier === f) break;
+      if (earlier.workspace?.kind === "copy" && f.workspace?.kind === "copy") continue;
+      if (containsFolder(other, path) || containsFolder(path, other)) return false;
+    }
+    return true;
+  }
+
+  private releaseFolder(f: Following): void {
+    if (!this.folders.delete(f)) return;
+    for (const waiting of this.folders.keys()) {
+      if (!waiting.busy) void this.pump(waiting);
+    }
+  }
 
   constructor(ctx: HerdContext, relay: Relay, ops: TaskOps) {
     this.ctx = ctx;
@@ -861,6 +896,9 @@ export class TaskRunner {
     this.stopBackground(f);
     for (const off of f.offs) off();
     f.offs = [];
+    // A cancelled folder waiter must not return as a fresh owner request.
+    const cancelled = !f.busy && this.folders.has(f) && why === ctx.texts.endedByOwner;
+    if (!f.busy) this.releaseFolder(f);
     const unread = f.queue.splice(0);
     for (const queued of unread) queued.reject(new Error(`the task ended: ${why}`));
     delete f.connection;
@@ -869,7 +907,7 @@ export class TaskRunner {
     for (const [abort, launch] of this.starting) {
       if (launch.task === f) abort.abort(new Error(why));
     }
-    const ending = this.finishEnd(f, connection, unread, why);
+    const ending = this.finishEnd(f, connection, cancelled ? [] : unread, why);
     this.ending.set(f, ending);
     try {
       await ending;
@@ -1144,10 +1182,12 @@ export class TaskRunner {
   /** Runs queued prompts one turn at a time. */
   private async pump(f: Following): Promise<void> {
     if (this.stopping || f.busy || f.ended || f.starting === true) return;
+    if (!f.queue.length) return;
+    f.idleTimer?.cancel();
+    if (!this.folderReady(f)) return;
     const next = f.queue.shift();
     if (next === undefined) return;
     f.busy = true;
-    f.idleTimer?.cancel();
     // AgentHerd's own prompts (background checks, pull request activity) are not the owner's asks.
     if (next.wake !== true && next.from !== "pull-request") f.ownerTurns = (f.ownerTurns ?? 0) + 1;
     f.steered = [];
@@ -1171,6 +1211,7 @@ export class TaskRunner {
     } finally {
       this.turns.delete(f);
       f.busy = false;
+      this.releaseFolder(f);
     }
     if (f.ended) return;
     if (f.queue.length > 0) {

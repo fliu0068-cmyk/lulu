@@ -419,3 +419,30 @@ describe("clean task publish", () => {
     expectEmptyRemote();
   });
 });
+
+it("merges disjoint edits and preserves both versions on simultaneous conflicting copy sync", async () => {
+  const spaces = new Workspaces(home);
+  const [a, b] = await Promise.all([
+    spaces.create("task-one", project),
+    spaces.create("task-two", project),
+  ]);
+  expect(a.kind).toBe("copy");
+  expect(b.kind).toBe("copy");
+  writeFileSync(join(a.cwd, "a.txt"), "first");
+  writeFileSync(join(b.cwd, "a.txt"), "second");
+  writeFileSync(join(a.cwd, "first.txt"), "one");
+  writeFileSync(join(b.cwd, "second.txt"), "two");
+  const results = await Promise.all([
+    spaces.afterTurn(a, "task-one"),
+    spaces.afterTurn(b, "task-two"),
+  ]);
+  expect(results.flatMap((r) => r.conflicts)).toEqual(["a.txt"]);
+  expect(read(join(project, "first.txt"))).toBe("one");
+  expect(read(join(project, "second.txt"))).toBe("two");
+  const conflict = a.conflicts?.length ? a : b;
+  expect(read(join(project, "a.txt"))).toBe(conflict === a ? "second" : "first");
+  expect(await spaces.takeTask(conflict)).toEqual(["a.txt"]);
+  expect(read(join(project, "a.txt"))).toBe(conflict === a ? "first" : "second");
+  expect(await spaces.takeTask(conflict)).toEqual([]);
+  expect(git("diff", "--cached", "--name-only")).toBe("");
+}, 15000);

@@ -44,6 +44,8 @@ import type { Watchdog } from "./watchdog.ts";
 import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 
 export interface HerdOptions {
+  /** Queue overlapping local turns when either task works directly in the folder. */
+  serializeLocalFolders?: boolean;
   /** Never resubmit a dispatched prompt or substitute a new session on recovery. */
   requireOriginalSession?: boolean;
   /** AgentHerd home (`AGENTHERD_HOME` or `~/.agentherd`). `herd.db` lives here. */
