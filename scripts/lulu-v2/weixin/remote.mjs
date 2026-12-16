@@ -35,6 +35,34 @@ function report(text, home) {
 		.replace(/^已报告[：:]\s*/u, "")
 		.replace(/ 就在 `预览目录\/[^`]*…$/u, "。");
 }
+function priority(stage) {
+	return ["needs-owner", "stuck", "failed"].indexOf(stage) + 1 || 4;
+}
+function taskResult(task, home, number, detail) {
+	const raw = report(task.lastReport, home).trim();
+	const text = raw ? quoted(raw) : "";
+	const limit = detail ? 1250 : 125;
+	const lines = [];
+	if (text)
+		lines.push(
+			text.length > limit
+				? text.slice(0, limit) + (detail ? "…（完整报告见电脑）" : "…")
+				: text,
+		);
+	if (task.stage === "done") {
+		if (!text) lines.push("尚无结果报告，请在电脑核对产物。");
+		else if (detail) lines.push("以上是执行器报告，产物尚未独立核验。");
+	} else if (["failed", "stuck"].includes(task.stage)) {
+		lines.push(
+			detail
+				? "请先核对已执行的步骤和已有文件，避免重复操作。如需继续可发「继续第" +
+						number +
+						"号任务，先核对进度并说明阻塞原因」，确认草稿后才会续做。"
+				: "先核对进度，再决定是否续做。",
+		);
+	}
+	return lines.length ? "\n" + lines.join("\n") : "";
+}
 function operationNote(item, home) {
 	if (item.operation === "command")
 		return "运行命令，可能包含多个操作。请核对完整原文，无法保证撤销。";
@@ -115,20 +143,25 @@ export function remote(
 				signal,
 				updateMs,
 			);
-			if (!next || signal.aborted) return fallback;
+			if (
+				!next ||
+				signal.aborted ||
+				(store && !store.taskIds(home).includes(id))
+			)
+				return fallback;
 			if (next.view) {
 				const cards = openItems(next.view, next.pet, [id]);
 				if (cards.length !== 1) return fallback;
 				return prefix + "\n" + present(cards[0], next.view.items.length === 1);
 			}
-			const result = quoted(report(next.task.lastReport, home)).slice(0, 1400);
+			const result = taskResult(next.task, home, ids.indexOf(id) + 1, true);
 			return (
 				prefix +
 				"\n任务 #" +
 				(ids.indexOf(id) + 1) +
 				" " +
 				stages[next.task.stage] +
-				(result ? "\n" + result : "，请稍后查询详细报告。")
+				result
 			);
 		} catch {
 			// The mutation already succeeded. Failure to read its status must not invite replay.
@@ -303,7 +336,11 @@ export function remote(
 						: arg
 							? owned.filter((t) => t.id === ids[n - 1])
 							: owned
-									.sort((a, b) => ids.indexOf(b.id) - ids.indexOf(a.id))
+									.sort(
+										(a, b) =>
+											priority(a.stage) - priority(b.stage) ||
+											ids.indexOf(b.id) - ids.indexOf(a.id),
+									)
 									.slice(0, 5);
 				if (op === "停止任务") {
 					if (!arg || selected.length !== 1) return "请发 /停止任务 编号。";
@@ -312,13 +349,25 @@ export function remote(
 					return "已提交停止请求，请用 /任务 查询。";
 				}
 				if (!selected.length) return "没有找到当前微信绑定发起的任务。";
-				const summary = selected
-					.map(
-						(t) =>
-							`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(t.title).slice(0, 130)}\n${quoted(report(t.lastReport, home)).slice(0, arg || reference ? 1400 : 200)}`,
-					)
-					.join("\n")
-					.slice(0, 1800);
+				const detailed = selected.length === 1;
+				const attention = owned.filter(
+					(task) => priority(task.stage) < 4,
+				).length;
+				const reminder =
+					op === "任务" && !arg && attention
+						? "有 " +
+							attention +
+							" 项需要关注，优先显示待确认、受阻和失败的任务。\n"
+						: "";
+				const summary =
+					reminder +
+					selected
+						.map(
+							(t) =>
+								`#${ids.indexOf(t.id) + 1} ${stages[t.stage] ?? "未知"}\n${quoted(report(t.title, home)).slice(0, 130)}${taskResult(t, home, ids.indexOf(t.id) + 1, detailed)}`,
+						)
+						.join("\n")
+						.slice(0, 1800);
 				if (!selected.some((t) => t.stage === "needs-owner")) return summary;
 				const waiting = openItems(
 					view,
@@ -335,7 +384,11 @@ export function remote(
 					present(waiting[0], view.items.length === 1)
 				);
 			}
-			const items = openItems(view, await host.pet(), ids);
+			const items = openItems(
+				view,
+				await host.pet(),
+				owned.map((task) => task.id),
+			);
 			if (op === "待审批") {
 				approval = undefined;
 				const current = items[0];

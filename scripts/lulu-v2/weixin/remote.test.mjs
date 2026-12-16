@@ -560,3 +560,48 @@ test("a lost denial receipt and connection recovery cannot decide the same item 
 	});
 	assert.deepEqual(f.calls, ["写入 hello", ["item", "deny"]]);
 });
+test("empty and long task reports do not imply verified deliverables", async (t) => {
+	const f = fixture(t);
+	f.store.rememberTask(f.home, "wx1");
+	const ask = remote(f.home, f.options);
+	const task = (await f.host.tasks()).tasks[1];
+	task.stage = "done";
+	task.lastReport = "已报告：  ";
+	const empty = await ask("/任务 1");
+	assert.match(empty, /尚无结果报告/);
+	assert.doesNotMatch(empty, /｜\s*$/);
+	task.lastReport = "输出".repeat(1200);
+	assert.match(await ask("/任务 1"), /完整报告见电脑.*\n.*尚未独立核验/);
+	task.stage = "failed";
+	assert.match(await ask("/任务 1"), /避免重复操作.*继续第1号任务/);
+	assert.deepEqual(f.calls, []);
+});
+test("attention comes before recent completions within the current binding", async (t) => {
+	const f = fixture(t);
+	const { tasks } = await f.host.tasks();
+	tasks[0].stage = "needs-owner";
+	tasks[1].stage = "stuck";
+	f.store.rememberTask(f.home, "wx1");
+	for (let i = 2; i <= 8; i++) {
+		const id = "wx" + i;
+		tasks.push({ id, title: id, stage: "done", lastReport: "完成" });
+		f.store.rememberTask(f.home, id);
+	}
+	const ask = remote(f.home, f.options);
+	const list = await ask("/任务");
+	assert.match(list, /^有 1 项需要关注.*\n#1 受阻/);
+	assert.match(list, /#8 已完成/);
+	assert.doesNotMatch(list, /不公开|#2 已完成/);
+	assert.deepEqual(f.calls, []);
+});
+
+test("a changed owner binding invalidates an offered action on the old router", async (t) => {
+	const f = fixture(t);
+	f.store.rememberTask(f.home, "wx1");
+	const ask = remote(f.home, f.options);
+	const code = (await ask("/待审批")).match(/\/同意 \d{6}/u)[0];
+	f.store.bind({ owner: "new", bot: "y" }, 2);
+	assert.match(await ask(code), /已变化/);
+	assert.doesNotMatch(await ask("/待审批"), /hello/);
+	assert.deepEqual(f.calls, []);
+});

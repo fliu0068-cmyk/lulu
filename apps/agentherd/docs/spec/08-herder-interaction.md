@@ -356,3 +356,8 @@ excluded from subsequent voice prompts. These turns count toward the session lim
 Bound Lulu channels share one parser for explicit inline skill and workflow
 requests. A named file yields a draft. Reading it requires a separate file
 command on the bound phone. Inline material stays data.
+
+Weixin receipts distinguish missing reports from unverified executor claims.
+Failed or stuck tasks suggest checking prior effects before a confirmed
+same-session follow-up. The five-row list prioritizes pending decisions,
+stuck and failed tasks within the binding. No unsolicited sends or retries.

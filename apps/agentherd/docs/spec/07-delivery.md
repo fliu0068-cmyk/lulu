@@ -232,3 +232,6 @@ details and preserve manually edited profile values during review.
 
 Check a numbered request reaches the worker with line references while
 the task title stays unchanged. Reject gaps, duplicates and decimal lists.
+
+Exercise empty and long reports, older blocked work ahead of recent
+completions, and rejection of stale approval after a change of binding.
