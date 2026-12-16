@@ -23,3 +23,24 @@ it("keeps a single corrected preference and respects manual fields", () => {
   expect(m.list().map((r) => r.abstract)).toContain("回答方式：自定义");
   store.close();
 });
+
+import { isLuluMemoryRequest, luluMemory } from "../src/lulu-memory.ts";
+
+it("does not publish questions, quotes, negative statements or private project details", () => {
+  const store = Store.open(":memory:");
+  for (const text of [
+    "我最近在做软件项目？",
+    "以后回答详细？",
+    "朋友说以后回答简短",
+    "以后不要回答详细",
+    "我最近在做客户甲的项目",
+    "我最近在做短剧项目，地址是公园",
+    "以后叫我小松",
+    "记住我的身份是编剧",
+  ]) {
+    expect(isLuluMemoryRequest(text)).toBe(false);
+    expect(luluMemory(store.memory, text, true)).toBeUndefined();
+  }
+  expect(store.memory.list()).toHaveLength(0);
+  store.close();
+});

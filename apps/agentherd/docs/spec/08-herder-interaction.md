@@ -326,3 +326,11 @@ strolls off; 「减少动态效果」 in the system stops them too. Waiting for 
 a reaction.
 
 Lulu preview: standalone owner requests for a name or explicit role edit the desktop card. A fixed vocabulary of reply styles may be shared. Preserve manual styles.
+
+### Lulu owner memory (ADR 0122)
+
+The bound phone can set or clear a fixed reply style and a current project
+category and phase. A follow-up phase update requires a current project.
+Only the tagged style is included in ordinary phone prompts. The desktop pet
+handles the same statements locally before goal routing. Unknown phrases
+follow normal conversation rules. The owner card keeps its three fields.

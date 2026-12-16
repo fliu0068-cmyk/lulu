@@ -294,6 +294,34 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 			);
 
 		assert.equal(host.pet().sharedAvailable, true);
+		await send("我最近在做动画项目", "stranger");
+		assert.match(await desktop("我最近在忙什么？"), /还没有/);
+		assert.match(await answer("我最近在做短剧项目，以后给我汇报工作尽量简短一点。"), /简短/);
+		assert.match(await desktop("我最近在忙什么？"), /短剧/);
+		assert.equal(host.ownerProfile()["回答方式"], "简短");
+		assert.match(await desktop("以后回答详细一点"), /详细/);
+		assert.equal(await answer("查看回答方式"), "详细");
+		const model = registerFauxProvider();
+		try {
+			await host.herd.setHerder((h) => new Herder({
+				host: h, model: model.getModel(), streamFn: streamSimple,
+			}));
+			const seen = [];
+			model.setResponses([1, 2].map(() => (ctx) => {
+				seen.push(JSON.stringify(ctx));
+				return fauxAssistantMessage("ok");
+			}));
+			assert.match(await desktop("以后叫我小枫"), /称呼/);
+			await answer("普通聊天");
+			assert.match(seen[0], /本人的回答偏好：详细/);
+			assert.doesNotMatch(seen[0], /小枫|短剧项目|查看回答方式/);
+			await host.weixinTurn({ text:"test", budget:1, history:[], session:"stale", style:"forged" });
+			assert.doesNotMatch(seen[1], /本人的回答偏好|forged/);
+		} finally {
+			model.unregister();
+		}
+		assert.match(await desktop("我最近在做软件项目，目前在测试阶段"), /测试/);
+		assert.match(await answer("我现在在做什么项目？"), /软件项目，测试/);
 		assert.match(await desktop("/共享 代号 青松", ["file"]), /移除附件/);
 		assert.match(await desktop("/共享 代号 青松"), /已共享/);
 		await send("/查共享 代号", "stranger");
@@ -318,6 +346,14 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		await server.close();
 		await host.stop();
 		({ host, server } = await start());
+		assert.equal(await answer("查看回答方式"), "详细");
+		assert.match(await answer("我最近在忙什么"), /软件项目，测试/);
+		assert.match(await answer("项目已经进入上线阶段"), /软件项目，上线/);
+		assert.match(await desktop("这个项目到哪了？"), /软件项目，上线/);
+		assert.match(await answer("忘掉我的回答方式"), /清空/);
+		assert.equal(host.ownerProfile()["回答方式"], undefined);
+		assert.match(await desktop("忘掉当前项目"), /清空/);
+		assert.match(await answer("我最近在忙什么"), /还没有/);
 		assert.match(await desktop("/撤回共享 代号"), /核对/);
 		assert.match(await desktop("/查共享 代号"), /【微信】代号：白桦/);
 		assert.match(
@@ -350,6 +386,8 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		assert.match(await desktop("/共享 代号 云杉"), /已共享/);
 		attachShared(dir, home, account);
 		assert.match(await answer("/查共享 代号"), /未连接/);
+		assert.match(await answer("以后回答详细一点"), /未连接/);
+		assert.equal(host.ownerProfile()["回答方式"], undefined);
 		state.bind({ owner: "owner", bot: "other" }, Date.now());
 		assert.match(await desktop("/查共享 代号"), /未连接/);
 		assert.equal(host.tasks().tasks.length, 0);

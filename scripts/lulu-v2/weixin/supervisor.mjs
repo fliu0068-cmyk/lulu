@@ -2,6 +2,7 @@ import {
 	connectHost,
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
+import { isLuluMemoryRequest } from "../../../apps/agentherd/packages/herder/src/lulu-memory.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 
 // The listener keeps recent text pairs for its current owner. The resident
@@ -17,7 +18,7 @@ export function supervisor(
 			history.length = 0;
 			return "已清空本次微信对话上下文。";
 		}
-		const sharing = isSharedCommand(text);
+		const sharing = isSharedCommand(text) || isLuluMemoryRequest(text);
 		if (sharing && !sharedSession)
 			return "共享笔记尚未启用，这条命令未发送给模型。";
 		if (!sharing && !budget)
@@ -63,6 +64,7 @@ export function supervisor(
 			budget -= reserved;
 			const r = await wait(
 				client.host.weixinTurn({
+					...(sharedSession ? { session: sharedSession } : {}),
 					text,
 					history: [...history],
 					budget: reserved,

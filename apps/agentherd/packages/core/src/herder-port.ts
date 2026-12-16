@@ -399,6 +399,8 @@ export function isHerderAlert(view: View): boolean {
 
 /** Calls return at once; the Herder works through them one at a time. */
 export interface WeixinTurn {
+  session?: string;
+  style?: string;
   locationPending?: boolean;
   text: string;
   history: string[];

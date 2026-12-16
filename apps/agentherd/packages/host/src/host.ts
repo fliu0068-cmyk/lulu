@@ -50,10 +50,11 @@ import {
   goalDialog,
   goalReminder,
   herderFromSettings,
+  isLuluMemoryRequest,
   isSharedCommand,
   LOGIN_FIELD,
   loginsFor,
-  luluPreference,
+  luluMemory,
   MemoryModelChain,
   MemoryWorker,
   memoryModels,
@@ -68,6 +69,7 @@ import {
   resolveModel,
   serviceKey,
   serviceReady,
+  sharedStyle,
   sourceConfig,
   subscriptionProviders,
   TIERS,
@@ -1636,6 +1638,20 @@ export class Host implements HostApi {
 
   weixinShared(session: string, text: string): string {
     if (typeof session !== "string" || !session) return "共享记忆未连接。";
+    if (typeof text === "string" && isLuluMemoryRequest(text)) {
+      const status = this.status();
+      if (
+        this.stopped ||
+        !this.herd ||
+        status.mode !== "observe" ||
+        !status.channel.local ||
+        !status.channel.bound ||
+        !status.channel.connected ||
+        readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)?.session !== session
+      )
+        return "共享记忆未连接。";
+      return luluMemory(this.herd.store.memory, text, true) ?? "未识别记忆请求。";
+    }
     return this.sharedReply(text, session);
   }
 
@@ -1666,7 +1682,12 @@ export class Host implements HostApi {
       input.budget > 30
     )
       throw Error("Invalid Weixin turn");
-    const result = await port.weixinTurn(input);
+    const { session, ...turn } = input;
+    const linked =
+      !!session &&
+      readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)?.session === session;
+    const style = linked && this.herd ? sharedStyle(this.herd.store.memory) : undefined;
+    const result = await port.weixinTurn({ ...turn, style });
     if (this.herd?.herderPort() !== port) throw Error("Herder changed");
     return result;
   }
@@ -1763,7 +1784,7 @@ export class Host implements HostApi {
       return { ...this.pet(), goalReply };
     }
     if (!paths.length && this.herd && /\/\.lulu-wx-[a-f0-9]{24}$/.test(this.opts.home)) {
-      const reply = luluPreference(this.herd.store.memory, text);
+      const reply = luluMemory(this.herd.store.memory, text);
       if (reply !== undefined) return { ...this.pet(), goalReply: reply };
     }
     const goalReply = await goalDialog(
