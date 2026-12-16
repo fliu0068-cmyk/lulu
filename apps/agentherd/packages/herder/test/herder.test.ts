@@ -1128,6 +1128,38 @@ describe("Weixin turns on the resident Herder", () => {
     expect(rec.said).toEqual(["desktop-one", "desktop-two"]);
     expect(JSON.stringify(rec.turns)).not.toContain("phone-secret");
   });
+  it("keeps reports queued before and during a Weixin turn for the next desktop turn", async () => {
+    const { herder, rec, faux } = setup();
+    const seen: string[] = [];
+    const report = (text: string) =>
+      herder.event({ kind: "task-reported", taskId: "aaaa1111", title: "Build", text });
+    faux.setResponses([
+      (ctx) => {
+        seen.push(JSON.stringify(ctx.messages));
+        report("desktop-report-during");
+        return fauxAssistantMessage("phone-only");
+      },
+      (ctx) => {
+        seen.push(JSON.stringify(ctx.messages));
+        return fauxAssistantMessage("desktop-only");
+      },
+    ]);
+    report("desktop-report-before");
+    const phone = herder.weixinTurn({ text: "hello", history: [], budget: 1 });
+    herder.ownerMessage("What finished?");
+    expect(await phone).toEqual({ requests: 1, reply: "phone-only" });
+    await herder.idle();
+    expect(seen[0]).not.toContain("desktop-report-");
+    expect(seen[1]).not.toContain("phone-only");
+    expect(seen[1]).toContain("desktop-report-before");
+    expect(seen[1]).toContain("desktop-report-during");
+    expect(rec.turns.filter((turn) => turn.role === "event").map((turn) => turn.text)).toEqual([
+      "Build: desktop-report-before",
+      "Build: desktop-report-during",
+    ]);
+    expect(rec.said).toEqual(["desktop-only"]);
+  });
+
   it("returns a preview for a native session_start and cannot start or approve", async () => {
     const { herder, rec, faux } = setup();
     faux.setResponses([
