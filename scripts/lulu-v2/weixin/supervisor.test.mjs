@@ -183,3 +183,15 @@ test("a stalled host cannot hold the listener open past the deadline", async () 
 	assert.match(result, /超时/);
 	assert.equal(calls.length, 1);
 });
+
+test("a host timeout overrides a late proposal and leaves history unchanged", async () => {
+	const { ask, calls } = mockSupervisor(() => ({
+		requests: 4,
+		timedOut: true,
+		action: "session_start",
+	}));
+	assert.match(await ask("late"), /超时.*没有启动新任务/);
+	await ask("next");
+	assert.equal(calls.length, 2);
+	assert.deepEqual(calls[1].history, []);
+});

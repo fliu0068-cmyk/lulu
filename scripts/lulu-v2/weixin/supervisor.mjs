@@ -69,6 +69,8 @@ export function supervisor(
 			)
 				throw Error();
 			budget += reserved - r.requests;
+			if (r.timedOut)
+				return "电脑主管回复超时，没有启动新任务，也没有自动重试。";
 			if (r.action === "session_start") return { intent: "session_start" };
 			if (r.action === "session_list" || r.action === "decisions_list")
 				return { intent: r.action };

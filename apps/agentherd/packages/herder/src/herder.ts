@@ -539,7 +539,10 @@ export class Herder implements HerderPort {
     if (this.stopped || this.held) return Promise.resolve({ requests: 0 });
     return new Promise((done) => {
       const expires = Date.now() + 55000;
-      const timer = setTimeout(() => done({ requests: Math.min(4, input.budget) }), 55000);
+      const timer = setTimeout(
+        () => done({ requests: Math.min(4, input.budget), timedOut: true }),
+        55000,
+      );
       this.enqueue({
         kind: "weixin",
         input,
@@ -555,7 +558,7 @@ export class Herder implements HerderPort {
   // Only drain calls this method. Scope the resident agent to a single private reply.
   // No desktop transcript, memory, pending events, account catalog or write tools.
   private async runWeixin({ input, done, expires }: WeixinJob): Promise<void> {
-    if (expires <= Date.now()) return done({ requests: 0 });
+    if (expires <= Date.now()) return done({ requests: 0, timedOut: true });
     const agent = this.agent;
     const { messages, tools } = agent.state;
     const { transformContext, beforeToolCall, onPayload, sessionId } = agent;
@@ -619,6 +622,7 @@ export class Herder implements HerderPort {
         result.reply = withoutEndPeriods(withoutSourceCards(checked.text)).slice(0, 1600);
       }
     } catch {
+      if (Date.now() >= expires) result.timedOut = true;
       delete result.action;
       delete result.reply;
     } finally {

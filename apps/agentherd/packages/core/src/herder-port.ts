@@ -404,6 +404,8 @@ export interface WeixinTurn {
   budget: number;
 }
 export interface WeixinResult {
+  /** On timeout requests may include reserved calls, not actual usage. */
+  timedOut?: boolean;
   requests: number;
   reply?: string;
   action?: "session_start" | "session_list" | "decisions_list";

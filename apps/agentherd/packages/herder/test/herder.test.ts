@@ -1194,7 +1194,7 @@ describe("Weixin turns on the resident Herder", () => {
       ]);
       const phone = herder.weixinTurn({ text: "late-owner", history: [], budget: 4 });
       herder.ownerMessage("still there?");
-      expect(await phone).toEqual({ requests: 1 });
+      expect(await phone).toEqual({ requests: 1, timedOut: true });
       await herder.idle();
       expect(rec.started).toEqual([]);
       expect(rec.said).toEqual(["desktop-back"]);
