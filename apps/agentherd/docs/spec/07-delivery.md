@@ -180,3 +180,5 @@ After building the desktop, run `node scripts/lulu-v2/desktop-test.mjs --daily` 
 ### Lulu resting pose rotation
 
 After an idle activity finishes, return to a different available resting clip. Keep the existing idle timer and crossfade. Cancelling the activity before its timeout preserves the previous resting choice. Reduced motion still uses the static portrait.
+
+The upper image adds its premultiplied color to the lower image inside an isolated group. This keeps the shared silhouette opaque at the midpoint without blending with the desktop. In apps/desktop run `node_modules/.bin/electron test/lulu-fade.cjs` to verify the midpoint. After building, run `node scripts/lulu-v2/desktop-test.mjs --motion` from the outer repository root to sample two complete idle cycles with roaming disabled.

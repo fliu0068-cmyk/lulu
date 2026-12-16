@@ -1118,6 +1118,8 @@ body {
 
 /* Square transparent clips inside the original grip and drag target. */
 .lulu-motion {
+  /* Blend only the two pose layers, never the desktop behind them. */
+  isolation: isolate;
   display: block;
   position: relative;
   width: 100%;
@@ -1133,6 +1135,7 @@ body {
   object-fit: contain;
 }
 .lulu-motion :where(img + img) {
+  mix-blend-mode: plus-lighter;
   opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
