@@ -1019,3 +1019,25 @@ test("an explicitly selected waiting task can be handled without touching anothe
  await port.follow("拒绝这一步",f.tick())
  assert.deepEqual(f.calls,[["next","deny"]])
 })
+
+test("continuation is rechecked after host connection before dispatch", async (t) => {
+	const f = await historyFixture(t);
+	let port;
+	const ask = controls(f.home, async () => "", true, {
+		...f.options,
+		valid: async () => true,
+		onTaskPort: (value) => { port = value; },
+	});
+	let checked = false;
+	const result = await port.submitConfirmed({
+		id: "wx2",
+		updatedAt: "v2",
+		prompt: "核对统计",
+		managed: true,
+		guard: () => { checked = true; return false; },
+	});
+	assert.equal(checked, true);
+	assert.match(result, /未自动提交/);
+	assert.deepEqual(f.calls, []);
+	await ask.close?.();
+});

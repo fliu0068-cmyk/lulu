@@ -832,3 +832,72 @@ test("independent follow-up validator sees later owner corrections", async (t) =
 	assert.deepEqual(received.later, ["第二份先别查了"]);
 	assert.equal(k.submitted.length, 1);
 });
+
+for (const command of ["撤销授权", "停止 #1"]) {
+	test(
+		command + " prevents queued continuation without deleting the note",
+		async (t) => {
+			const k = fixture(t);
+			const home = join(k.lab, "profile");
+			for (const n of [1, 2]) {
+				const id = "task" + n;
+				k.store.rememberTask(home, id);
+				k.tasks.push({
+					id,
+					updatedAt: "one",
+					stage: "working",
+					title: "计划" + n,
+				});
+				k.plan.push(
+					tool("revise_task", { number: n, instruction: "调整日期" + n }),
+					{ content: "已排队" },
+				);
+				await k.ask("update" + n, "计划" + n + "调整日期");
+			}
+			for (const task of k.tasks)
+				Object.assign(task, { stage: "done", updatedAt: "two" });
+			const input = { id: "stop", text: command };
+			k.answer.arrival(input);
+			k.answer.processing(input);
+			await k.ask("stop", command);
+			k.event({ completed: "task1", version: "two", n: 1 });
+			assert.match(await k.answer.notice(), /调整日期1/);
+			assert.equal(k.submitted.length, 0);
+			k.event({ completed: "task2", version: "two", n: 2 });
+			await k.answer.notice();
+			assert.deepEqual(
+				k.submitted.map((x) => x.id),
+				command === "撤销授权" ? [] : ["task2"],
+			);
+		},
+	);
+}
+test("owner control messages cannot bypass dispatch even if a model declares independence", async (t) => {
+	const k = fixture(t, { split: async () => true });
+	const normal = { text: "独立工作", at: 1 };
+	assert.equal(
+		await k.answer.canOverlap(normal, { text: "另一件工作", at: 2 }),
+		true,
+	);
+	for (const text of ["撤销授权", "拒绝这一步", "停止 #2", "旧版模式"]) {
+		assert.equal(await k.answer.canOverlap(normal, { text, at: 2 }), false);
+		assert.equal(await k.answer.canOverlap({ text, at: 0 }, normal), false);
+	}
+});
+
+test("a denied model stop proposal cannot revoke an unrelated queued revision", async (t) => {
+	const k = fixture(t, { policy: async (r) => r.operation !== "stop_task" });
+	k.store.rememberTask(join(k.lab, "profile"), "a");
+	const task = { id: "a", updatedAt: "one", stage: "working", title: "计划" };
+	k.tasks.push(task);
+	k.plan.push(tool("revise_task", { number: 1, instruction: "更新日期" }), {
+		content: "已排队",
+	});
+	await k.ask("u", "更新日期");
+	k.plan.push(tool("stop_task", { number: 1 }), { content: "查询状态" });
+	await k.ask("q", "进度怎么样了");
+	Object.assign(task, { stage: "done", updatedAt: "two" });
+	k.event({ completed: "a", version: "two", n: 1 });
+	await k.answer.notice();
+	assert.equal(k.submitted.length, 1);
+});

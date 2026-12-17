@@ -499,6 +499,8 @@ export function remote(
 					const number = ids.indexOf(intent.taskId) + 1;
 					if (!number || !store?.taskIds(home).includes(intent.taskId))
 						return "绑定已变化，未续做。";
+					if (intent.guard && intent.guard() !== true)
+						return "续做条件已变化，未自动提交。";
 					revoke(intent.taskId);
 					const result = await rpc.call(
 						"weixinContinue",
@@ -995,6 +997,7 @@ export function remote(
 	// to this exact prompt. Reuse the original registry, watch and host checks.
 	route.compileDelegation = compileDelegation;
 	route.submitConfirmed = async ({
+		guard,
 		id,
 		updatedAt,
 		prompt,
@@ -1039,6 +1042,7 @@ export function remote(
 			starting: true,
 			intent: {
 				taskId: id,
+				guard,
 				boundary: boundary && {
 					...boundary,
 					prompt,

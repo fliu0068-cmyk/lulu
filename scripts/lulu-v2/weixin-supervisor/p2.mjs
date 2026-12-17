@@ -273,12 +273,20 @@ export function p2(
 	};
 	const register = (id, goal, extra = {}) =>
 		set(managedKey(id), JSON.stringify({ goal, at: now(), ...extra }));
-	const revokeInvestigation = () => {
-		for (const id of ids()) {
-			const job = managed(id);
-			if (job?.investigate)
-				set(managedKey(id), JSON.stringify({ ...job, investigate: false }));
-		}
+	const revokeContinuation = (id) => {
+		const job = managed(id);
+		if (!job?.investigate && !job?.queued) return;
+		set(
+			managedKey(id),
+			JSON.stringify({
+				...job,
+				investigate: false,
+				queued: false,
+			}),
+		);
+	};
+	const revokeAll = () => {
+		for (const id of ids()) revokeContinuation(id);
 	};
 	const forgetQueue = (id) => {
 		const m = managed(id);
@@ -576,6 +584,7 @@ export function p2(
 				"未执行，未核实该范围的授权。必要时问清目标或范围，不可换工具绕过。",
 		};
 		const submit = async (prompt, t, deadline) => {
+			if (deadline.aborted || stopped() || epoch !== revision) return denied;
 			const id = t?.id,
 				version = t?.updatedAt;
 			if (t && (!resumable(t) || t.waiting)) {
@@ -829,6 +838,9 @@ export function p2(
 				const row = lane().notice;
 				if (
 					!row ||
+					deadline.aborted ||
+					epoch !== revision ||
+					!managed(t.id)?.investigate ||
 					incoming.size ||
 					!follow.transition(row, "pending", "dispatch")
 				)
@@ -843,6 +855,11 @@ export function p2(
 					result = await port.submitConfirmed({
 						id: t.id,
 						updatedAt: event.updatedAt,
+						guard: () =>
+							epoch === revision &&
+							!deadline.aborted &&
+							!stopped() &&
+							!incoming.size,
 						prompt,
 						managed: true,
 					});
@@ -1174,7 +1191,16 @@ export function p2(
 				return results;
 			}
 			if (!t) return "请确认你指哪一项";
-			if (name === "stop_task") return stop(draft("stop", t));
+			if (name === "stop_task") {
+				if (
+					!(await check(name, { number, title: clean(t.title) }, deadline)) ||
+					deadline.aborted ||
+					epoch !== revision ||
+					stopped()
+				)
+					return denied;
+				return stop(draft("stop", t));
+			}
 			if (name === "revise_task" || name === "submit_note") {
 				const prompt = name === "submit_note" ? note(t.id) : args.instruction;
 				if (
@@ -1327,14 +1353,14 @@ export function p2(
 		)
 			return "内容过长、可能含凭据或格式不支持，未提交。请精简并移除敏感内容。";
 		if (t && (!t.updatedAt || !t.id)) return "任务状态不完整，未操作。";
-		if (t && op === "stop" && managed(t.id)?.investigate) {
-			set(
-				managedKey(t.id),
-				JSON.stringify({ ...managed(t.id), investigate: false }),
-			);
-			if (resumable(t)) return "这轮执行已经结束，后续不会自动补查。";
+		if (t && op === "stop") {
+			const queued = managed(t.id)?.queued;
+			revokeContinuation(t.id);
+			if (resumable(t))
+				return queued
+					? "这轮已结束，已取消自动续做，补充仍保留。"
+					: "这轮执行已经结束，后续不会自动补查。";
 		}
-		if (t && op === "stop" && resumable(t)) return "任务已结束，无需停止。";
 		if (t && op === "update" && (!resumable(t) || t.waiting)) op = "save";
 		if (t && op === "save" && fromNote)
 			return "原任务仍在进行或等待审批。暂存内容保留，请稍后再提交。";
@@ -1478,6 +1504,8 @@ export function p2(
 			(!t || t.n !== p.n || t.title !== p.title || ids()[p.n - 1] !== p.id)
 		)
 			return "任务归属或标题已变化，请重新查看。";
+		if (t && t.updatedAt !== p.version)
+			return "任务状态已变化，未执行。请查询后重新提交。";
 		if (p.op === "save" && p.natural && !note(p.id)) {
 			db.prepare("INSERT OR REPLACE INTO notes VALUES(?,?)").run(
 				p.id,
@@ -1501,8 +1529,6 @@ export function p2(
 				"」。"
 			);
 		}
-		if (t && t.updatedAt !== p.version)
-			return "任务状态已变化，未执行。请查询后重新提交。";
 		if (p.op === "stop" && t && managed(t.id))
 			set(
 				managedKey(t.id),
@@ -1649,6 +1675,32 @@ export function p2(
 			};
 		return { reply: result };
 	}
+	const taskCommand =
+		/^(查询|查看|补充|续做|继续|恢复|停止|提交补充|清空补充)\s*(?:任务)?\s*#?(\d+)(?:[，,：:\s]+([\s\S]*))?$/u;
+	const serialControl = (raw) => {
+		const text = raw.trim();
+		return (
+			text.startsWith("/") ||
+			text.startsWith("／") ||
+			taskCommand.test(text) ||
+			[
+				"撤销授权",
+				"同意这一步",
+				"拒绝这一步",
+				"授权本任务",
+				"停止",
+				"停止执行",
+				"别发",
+				"先别发",
+				"取消",
+				"直连",
+				"旧版模式",
+				"新版模式",
+				"切回旧版",
+				"切回新版",
+			].includes(text)
+		);
+	};
 	async function dispatch(raw, at) {
 		const text = raw.trim(),
 			old = lastQuestion;
@@ -1658,7 +1710,7 @@ export function p2(
 		if (/^(?:旧版模式|切回旧版|\/旧版|新版模式|切回新版|\/新版)$/u.test(text)) {
 			book.clear();
 			revision++;
-			revokeInvestigation();
+			revokeAll();
 			port.clearReview?.();
 			active = /(新版)/u.test(text);
 			port.inlineReviews?.(active);
@@ -1677,10 +1729,10 @@ export function p2(
 		if (!active) return legacy(raw, at);
 		if (text === "撤销授权") {
 			book.clear();
-			revokeInvestigation();
+			revokeAll();
 		}
 		if (text === "直连") {
-			revokeInvestigation();
+			revokeAll();
 			book.clear();
 			port.clearReview?.();
 			direct = true;
@@ -1768,9 +1820,7 @@ export function p2(
 			);
 		const create = text.match(/^(?:新建(?:任务)?|创建任务)[：:\s]+([\s\S]+)$/u);
 		if (create) return draft("start", null, create[1]);
-		const cmd = text.match(
-			/^(查询|查看|补充|续做|继续|恢复|停止|提交补充|清空补充)\s*(?:任务)?\s*#?(\d+)(?:[，,：:\s]+([\s\S]*))?$/u,
-		);
+		const cmd = text.match(taskCommand);
 		if (cmd) {
 			if (lane().offline) return hostUnavailable;
 			const t = all.find((x) => x.n === Number(cmd[2]));
@@ -1888,7 +1938,8 @@ export function p2(
 			next.at < first.at ||
 			clean(first.text) !== first.text ||
 			clean(next.text) !== next.text ||
-			/^[/／]/.test(next.text) ||
+			serialControl(first.text) ||
+			serialControl(next.text) ||
 			lastQuestion ||
 			port.review?.()
 		)
@@ -1926,7 +1977,7 @@ export function p2(
 			].includes(input.text.trim())
 		) {
 			revision++;
-			revokeInvestigation();
+			if (input.text.trim() === "撤销授权") revokeAll();
 			for (const context of activeTurns) context.thinking?.abort();
 			main.thinking?.abort();
 		} else {
@@ -2083,11 +2134,17 @@ export function p2(
 			}
 			if (!follow.transition(notice, "pending", "dispatch")) return;
 			forgetQueue(t.id);
+			const issued = revision;
 			let result;
 			try {
 				result = await port.submitConfirmed({
 					id: t.id,
 					updatedAt: t.updatedAt,
+					guard: () =>
+						issued === revision &&
+						!stopped() &&
+						!incoming.size &&
+						note(t.id) === prompt,
 					prompt,
 					managed: true,
 				});
