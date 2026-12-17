@@ -193,6 +193,24 @@ const tools = [
 	tool("submit_note", "将已有暂存要求交回原任务。", { number }),
 	tool("stop_task", "用户明确放弃某项工作时，准备停止。", { number }),
 ];
+// Unknown tools are never available in a read-only repair.
+const observationsOnly = new Set([
+	"describe_capabilities",
+	"task_activity",
+	"browse_folder",
+	"find_application",
+	"delivery_status",
+	"read_website",
+	"read_usage_limits",
+	"computer_observe",
+	"observe_window",
+	"inspect_application",
+	"find_files",
+	"task_files",
+	"read_file",
+	"read_task",
+	"list_tasks",
+]);
 const computerTools = new Set(["computer_observe", "computer_act"]);
 const legacyUI = new Set(["observe_window", "navigate_window"]);
 export async function flash(messages, key, signal, final, allowed) {
@@ -349,7 +367,8 @@ export async function converse({
 	let previousView, checkpoints;
 	const trail = [];
 	let uncertain = false;
-	const seen = new Map();
+	const attempted = new Set();
+	let readOnly = false;
 	const repeated = new Map();
 	const views = new Map();
 	let count = 0,
@@ -400,7 +419,10 @@ export async function converse({
 					},
 				]
 			: messages;
-		const reply = await call(request, deadline, final, final ? [] : allowed);
+		const available = readOnly
+			? allowed.filter((name) => observationsOnly.has(name))
+			: allowed;
+		const reply = await call(request, deadline, final, final ? [] : available);
 		if (deadline.aborted || !(await valid())) throw Error("stale");
 		const calls = reply.tool_calls || [];
 		if (!calls.length) {
@@ -437,14 +459,17 @@ export async function converse({
 			);
 			if (outcome.retry) {
 				repairs++;
+				readOnly = attempted.size > 0;
 				messages.push(
 					{ role: "assistant", content: answer },
 					{
 						role: "system",
 						content:
-							(event
-								? "修改你上一条拟回复，直接给出报告中满足本子任务要求的实质结果。独立复核针对你的措辞，不代表执行器失败。不要提及内部审核。"
-								: "询问能力时只依据 describe_capabilities，切勿实际操作。其他请求请核对已有证据，按原授权使用真实工具完成未做的行动。委派、续做和读取报告必须有本轮对应工具调用，不可自行编造报告或重复已有副作用。") +
+							(readOnly
+								? "本轮已尝试操作。只允许重新观察和修订回答，逐项核对实际结果，缺少证据时说明未完成部分，不重复执行。"
+								: event
+									? "修改你上一条拟回复，直接给出报告中满足本子任务要求的实质结果。独立复核针对你的措辞，不代表执行器失败。不要提及内部审核。"
+									: "询问能力时只依据 describe_capabilities，切勿实际操作。其他请求请核对已有证据，按原授权使用真实工具完成未做的行动。委派、续做和读取报告必须有本轮对应工具调用，不可自行编造报告或重复已有副作用。") +
 							({
 								missing: "缺少直接依据或关键结果。",
 								incomplete: "未完整回答目标。",
@@ -477,44 +502,53 @@ export async function converse({
 			const id = JSON.stringify([name, Object.entries(args).sort()]);
 			const loops = repeated.get(id) || 0;
 			repeated.set(id, loops + 1);
-			let result =
-				++count > 22
-					? { error: "工具预算已用完，未执行。按已有证据说明完成项和缺口。" }
-					: !allowed.includes(name)
-						? { error: "该工具本轮不可用" }
-						: name === "describe_capabilities"
-							? capabilitiesOf(context?.本机可用能力, allowed)
-							: calls.some((c) => c.function.name === "describe_capabilities")
-								? { error: "能力查询不同时执行其他操作" }
-								: name === "computer_act" && (uncertain || calls.length > 1)
-									? {
-											error: uncertain
-												? "前次操作结果不明，只能核对现状"
-												: "未执行，请依据当前界面单独调用一个动作",
-										}
-									: (name === "computer_observe" ? loops >= 6 : loops >= 2)
-										? {
-												status: "no_progress",
-												detail:
-													"同一参数重复调用，已停止此路径。请根据证据调整方法，遵守原范围。",
-											}
-										: seen.has(id)
-											? seen.get(id)
-											: await invoke(name, args, deadline, calls.length > 1);
-			// Fresh control handles do not count as evidence of navigation.
-			if (name === "computer_observe" && Array.isArray(result?.entries)) {
-				const view = JSON.stringify(result.entries, (k, v) =>
-					k === "control" ? undefined : v,
-				);
-				if (views.get(id) !== view) {
-					views.set(id, view);
-					repeated.set(id, 1);
-				} else if (loops >= 2) {
-					result = {
-						...result,
-						guidance:
-							"多次观察没有可见变化。保留原目标，尝试其他可用视图或说明缺口。不要重复不确定的动作。",
-					};
+			const observation = observationsOnly.has(name);
+			let result;
+			if (++count > 22) {
+				result = {
+					error: "工具预算已用完，未执行。按已有证据说明完成项和缺口。",
+				};
+			} else if (!available.includes(name)) {
+				result = { error: "该工具本轮不可用，未执行" };
+			} else if (name === "describe_capabilities") {
+				result = capabilitiesOf(context?.本机可用能力, available);
+			} else if (
+				calls.some((c) => c.function.name === "describe_capabilities")
+			) {
+				result = { error: "能力查询不同时执行其他操作" };
+			} else if (name === "computer_act" && (uncertain || calls.length > 1)) {
+				result = {
+					error: uncertain
+						? "前次操作结果不明，只能核对现状"
+						: "未执行，请依据当前界面单独调用一个动作",
+				};
+			} else if (!observation && attempted.has(id)) {
+				result = {
+					status: "already_attempted",
+					detail: "相同操作已经尝试过，未重复执行。请核对实际结果。",
+				};
+			} else if (
+				observation &&
+				loops >= (name === "computer_observe" ? 6 : 3)
+			) {
+				result = {
+					status: "no_progress",
+					detail: "观察未见进展，已停止此路径。请在原范围内调整方法。",
+				};
+			} else {
+				if (!observation) attempted.add(id);
+				result = await invoke(name, args, deadline, calls.length > 1, readOnly);
+				if (observation) {
+					// Compare observable data only. Pass the fresh handles to the model.
+					const view = JSON.stringify(result ?? null, (k, v) =>
+						k === "control" || (name === "read_website" && k === "ref")
+							? undefined
+							: v,
+					);
+					if (views.get(id) !== view) {
+						views.set(id, view);
+						repeated.set(id, 1);
+					}
 				}
 			}
 			if (computerTools.has(name)) {
@@ -558,23 +592,6 @@ export async function converse({
 					computerTools.has(name) ? 6500 : name === "read_task" ? 5600 : 2000,
 				),
 			});
-			if (
-				![
-					"delivery_status",
-					"task_activity",
-					"read_task",
-					"list_tasks",
-					"task_files",
-					"inspect_application",
-					"computer_observe",
-					"computer_act",
-					"observe_window",
-					"read_website",
-					"follow_web_link",
-					"navigate_window",
-				].includes(name)
-			)
-				seen.set(id, result);
 			messages.push({
 				role: "tool",
 				tool_call_id: c.id,

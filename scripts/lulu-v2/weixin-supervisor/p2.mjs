@@ -717,7 +717,7 @@ export function p2(
 			live: async () => !stopped() && (await valid()),
 			now,
 		});
-		async function invoke(name, args, deadline) {
+		async function invoke(name, args, deadline, readOnly) {
 			const { number, ref } = args;
 			if (
 				previous?.declined &&
@@ -910,8 +910,11 @@ export function p2(
 				return result;
 			}
 			if (name === "list_tasks") {
-				const tasks =
-					args.scope === "history" ? all.filter(historical) : current;
+				const freshTasks = await snapshot();
+				all.splice(0, all.length, ...freshTasks);
+				const tasks = freshTasks.filter((x) =>
+					args.scope === "history" ? historical(x) : !historical(x),
+				);
 				for (const x of tasks) exposed.add(x.id);
 				return tasks.map(card);
 			}
@@ -921,7 +924,7 @@ export function p2(
 				name === "review_operation"
 			) {
 				if (!t) return "未找到该编号";
-				if (!event && !lane().parallel) set("focus", t.id);
+				if (!event && !lane().parallel && !readOnly) set("focus", t.id);
 				if (name === "task_files")
 					return files
 						.outputs(t)
@@ -1270,7 +1273,7 @@ export function p2(
 				signal: AbortSignal.any([signal, round.signal]),
 				call: (messages, deadline, final, allowed) =>
 					complete(messages, key, deadline, final, allowed),
-				invoke: async (name, args, deadline, group) => {
+				invoke: async (name, args, deadline, group, readOnly) => {
 					const id = book.write(
 						"tool",
 						"attempting",
@@ -1281,7 +1284,7 @@ export function p2(
 						const execute = () =>
 							deadline.aborted || stopped()
 								? denied
-								: invoke(name, args, deadline);
+								: invoke(name, args, deadline, readOnly);
 						const result = await ([
 							"read_task",
 							"list_tasks",
