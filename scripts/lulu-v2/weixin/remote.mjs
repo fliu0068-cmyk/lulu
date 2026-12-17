@@ -465,6 +465,7 @@ export function remote(
 		return dispatch({ op, arg, quick, selectedId, starting, intent });
 	};
 	async function dispatch({ op, arg, quick, selectedId, starting, intent }) {
+		const issued = generation;
 		if (signal?.aborted || busy) return "电脑暂时无法接收任务，请稍后再试。";
 		busy = true;
 		const rpc = hostDeadline(timeoutMs, signal);
@@ -495,12 +496,12 @@ export function remote(
 			if (op === "电脑状态") return "电脑已连接，本地通道正常。" + help;
 			if (starting) {
 				if (intent.until <= now()) return "确认码过期，请重新提交任务。";
+				if (issued !== generation || (intent.guard && intent.guard() !== true))
+					return "授权或续做条件已变化，未自动提交。";
 				if (intent.taskId) {
 					const number = ids.indexOf(intent.taskId) + 1;
 					if (!number || !store?.taskIds(home).includes(intent.taskId))
 						return "绑定已变化，未续做。";
-					if (intent.guard && intent.guard() !== true)
-						return "续做条件已变化，未自动提交。";
 					revoke(intent.taskId);
 					const result = await rpc.call(
 						"weixinContinue",
@@ -742,6 +743,7 @@ export function remote(
 			)
 				return "授权范围有变化，请重新查看待审批。";
 			cancelled.throwIfAborted();
+			if (issued !== generation) return "授权已撤销，未操作。";
 			if (op === "拒绝") revoke(current.item.sessionId);
 			await rpc.call(
 				"petPress",
@@ -749,6 +751,7 @@ export function remote(
 				op === "同意" ? "allow" : "deny",
 			);
 			if (intent.whole) {
+				if (issued !== generation) return "这一步已提交，后续授权已撤销。";
 				grant(current.item.sessionId, intent.boundary);
 				return (
 					"我会继续处理任务 #" +
@@ -869,6 +872,12 @@ export function remote(
 		}
 		inline = enable;
 	};
+	route.revokeAll = () => {
+		generation++;
+		grants.clear();
+		draft = undefined;
+		route.clearReview();
+	};
 	route.clearReview = () => {
 		held = undefined;
 		offered = undefined;
@@ -934,9 +943,7 @@ export function remote(
 		}
 		text = text.trim().replace(/[！!。]+$/u, "");
 		if (text === "撤销授权") {
-			generation++;
-			grants.clear();
-			approval = undefined;
+			route.revokeAll();
 			return "已撤销所有微信任务的临时授权。已开始的操作不会回滚。";
 		}
 		if (text === "查看授权")
@@ -1042,7 +1049,7 @@ export function remote(
 			starting: true,
 			intent: {
 				taskId: id,
-				guard,
+				guard: () => generation === issued && (!guard || guard() === true),
 				boundary: boundary && {
 					...boundary,
 					prompt,

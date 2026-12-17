@@ -20,7 +20,8 @@ function kit(t) {
 		ops.push(s);
 		return s;
 	};
-	port.submitConfirmed = async (x) => {
+	port.submitConfirmed = async ({guard, ...x}) => {
+		assert.equal(guard(), true);
 		ops.push(x);
 		if (x.id) return "已把补充要求交给原任务";
 		ids.push(String(ids.length + 1));

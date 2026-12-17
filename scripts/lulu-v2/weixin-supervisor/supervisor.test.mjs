@@ -901,3 +901,26 @@ test("a denied model stop proposal cannot revoke an unrelated queued revision", 
 	await k.answer.notice();
 	assert.equal(k.submitted.length, 1);
 });
+
+test("revocation during consent lookup invalidates the previous answer", async (t) => {
+	const k = fixture(t, {
+		resolveConsent: async () => {
+			k.answer.arrival({ id: "revoke", text: "撤销授权" });
+			return { decision: "accept", index: 0, explicit: true };
+		},
+	});
+	k.plan.push(tool("open_application", { name: "编辑器" }));
+	await k.ask("offer", "假设打开应用");
+	const reply = await k.ask("accept", "好");
+	assert.match(reply.text_item.text, /失效/);
+	assert.deepEqual(k.opened, []);
+});
+
+test("earlier messages in a batch cannot create work after revocation arrives", async (t) => {
+	const k = fixture(t);
+	k.answer.arrival({ id: "earlier", text: "新建 工作" });
+	k.answer.arrival({ id: "revoke", text: "撤销授权" });
+	k.answer.processing({ id: "earlier" });
+	assert.match(await k.answer("新建 工作", Date.now()), /未处理/);
+	assert.equal(k.submitted.length, 0);
+});

@@ -877,8 +877,10 @@ test("delivered task permission follows matching steps only and can be revoked",
 			JSON.stringify({ itemId: id, reason: "weixin: review required" }),
 		);
 	}
+	let port;
 	const ask = controls(home, () => assert.fail(), true, {
 		...f.options,
+		onTaskPort: (value) => { port = value; },
 		valid: async () => true,
 		conversational: true,
 	});
@@ -906,6 +908,16 @@ test("delivered task permission follows matching steps only and can be revoked",
 	step("d", "ls .");
 	await wait(1300);
 	assert.equal(f.calls.length, 2);
+	// A late host acknowledgement cannot restore a revoked grant.
+	ask.delivered(await ask("待审批"));
+	const press = f.host.petPress;
+	f.host.petPress = async (...args) => {
+		port.revokeAll();
+		return press(...args);
+	};
+	assert.match(await ask("授权本任务", f.tick()), /后续授权已撤销/);
+	assert.match(await ask("查看授权"), /没有|暂无/);
+	assert.deepEqual(f.calls.at(-1), ["d", "allow"]);
 });
 
 test("task scope excludes overwrite, symlinks, command chains and paths outside roots", async (t) => {
@@ -1041,3 +1053,36 @@ test("continuation is rechecked after host connection before dispatch", async (t
 	assert.deepEqual(f.calls, []);
 	await ask.close?.();
 });
+
+for (const pause of ["valid", "status"]) {
+	test("revocation during " + pause + " prevents a new host dispatch", async (t) => {
+		const f = fixture(t);
+		const entered = Promise.withResolvers();
+		const release = Promise.withResolvers();
+		const barrier = async () => {
+			entered.resolve();
+			await release.promise;
+		};
+		let port;
+		const status = f.host.status;
+		if (pause === "status") f.host.status = async () => {
+			await barrier();
+			return status();
+		};
+		const ask = controls(f.home, async () => "", true, {
+			...f.options,
+			valid: async () => {
+				if (pause === "valid") await barrier();
+				return true;
+			},
+			onTaskPort: (value) => { port = value; },
+		});
+		const pending = port.submitConfirmed({prompt:"检查进度",managed:true});
+		await entered.promise;
+		port.revokeAll();
+		release.resolve();
+		assert.match(await pending, /未自动提交/);
+		assert.deepEqual(f.calls, []);
+		await ask.close?.();
+	});
+}

@@ -132,6 +132,7 @@ export function p2(
 		return next;
 	}
 	const incoming = new Set();
+	const revokedInputs = new Set();
 	const stopped = () => closed || signal.aborted;
 	const archived = new Set(JSON.parse(pref("archive") ?? "[]"));
 	const historical = (t) =>
@@ -332,6 +333,7 @@ export function p2(
 		const f = await files.file(ref, expected);
 		const key = "send:" + f.digest;
 
+		const issued = lane().issued ?? revision;
 		const statement = lane().text;
 		const signature = digest(statement || "");
 		const transfer = book.write(
@@ -402,7 +404,9 @@ export function p2(
 						!stopped() &&
 						!incoming.size &&
 						(await valid()) &&
-						!!(await files.file(ref, f.digest))
+						!!(await files.file(ref, f.digest)) &&
+						issued === revision &&
+						!incoming.size
 					);
 				} catch {
 					return false;
@@ -411,6 +415,7 @@ export function p2(
 		};
 	}
 	async function talk(text, all, event, previous, at) {
+		if (!event && lane().issued !== revision) return "请求已中断，未执行。";
 		if (clean(text) !== text && !event)
 			return "这句话里可能有敏感信息，去掉后再发给我吧。";
 		const current = all.filter((t) => !historical(t));
@@ -623,6 +628,7 @@ export function p2(
 				boundary = port.compileDelegation(text, plan);
 			}
 			const result = await port.submitConfirmed({
+				guard: () => epoch === revision && !deadline.aborted && !stopped(),
 				boundary,
 				id,
 				updatedAt: version,
@@ -635,7 +641,7 @@ export function p2(
 				register(actual, prompt, {
 					request: text.slice(0, 1800),
 					target: id ? text.slice(0, 1800) : prompt,
-					investigate: !id && text.length <= 1800,
+					investigate: epoch === revision && !id && text.length <= 1800,
 					origin: lane().requestId,
 				});
 				exposed.add(actual);
@@ -1446,6 +1452,8 @@ export function p2(
 		return message;
 	}
 	async function commit(p, at, code) {
+		const issued = lane().issued ?? revision;
+		const guard = () => issued === revision && !stopped() && now() < p.expires;
 		if (
 			!p ||
 			p.ticket !== code ||
@@ -1457,7 +1465,7 @@ export function p2(
 		)
 			return "确认码不匹配、未送达或已过期。未执行，请重新发起。";
 
-		if (now() >= p.expires || stopped()) return "确认已过期。";
+		if (!guard()) return "确认已过期。";
 		if (p.op === "delivery") {
 			try {
 				return await attachment(p.ref, p.digest);
@@ -1470,10 +1478,7 @@ export function p2(
 				return await openApplication(
 					p.app,
 					async () =>
-						!stopped() &&
-						!incoming.size &&
-						now() < p.expires &&
-						(await valid()),
+						!stopped() && !incoming.size && (await valid()) && guard(),
 				);
 			} catch {
 				return "没能确认应用启动成功，我没有重试。";
@@ -1481,6 +1486,7 @@ export function p2(
 		}
 		const all = await snapshot(),
 			t = all.find((x) => x.id === p.id);
+		if (!guard()) return "确认已失效，未提交。";
 		if (p.op === "batch") {
 			const receipts = [];
 			for (const [i, prompt] of p.prompts.entries()) {
@@ -1489,7 +1495,7 @@ export function p2(
 					break;
 				}
 				const prior = ids().length;
-				const r = await port.submitConfirmed({ prompt });
+				const r = await port.submitConfirmed({ prompt, guard });
 				receipts.push(i + 1 + " · " + r);
 				if (ids().length !== prior + 1) {
 					receipts.push("已中止批次。请发「任务列表」核对，勿整批重发。");
@@ -1549,6 +1555,7 @@ export function p2(
 		if (!["start", "update"].includes(p.op)) return "未执行。";
 		const prior = ids().length;
 		let reply = await port.submitConfirmed({
+			guard,
 			id: p.id,
 			updatedAt: p.version,
 			prompt: p.prompt,
@@ -1609,6 +1616,7 @@ export function p2(
 		} catch {
 			return { reply: "这次没能核对确认内容，原操作仍保留，没有执行。" };
 		}
+		if (lane().issued !== revision) return { reply: "确认已失效，未执行。" };
 		if (d?.decision === "other") return;
 		const chosen = Number.isSafeInteger(d?.index) ? options[d.index] : null;
 		if (d?.decision === "status") {
@@ -1647,6 +1655,7 @@ export function p2(
 			at > now() ||
 			now() >= chosen.expires ||
 			!(await valid()) ||
+			lane().issued !== revision ||
 			!book.take(chosen)
 		)
 			return { reply: "这次确认已失效，未执行。" };
@@ -1707,6 +1716,7 @@ export function p2(
 		lastQuestion = undefined;
 		lane().pending = undefined;
 		if (stopped() || !(await valid())) return "微信绑定已变化，未处理。";
+		if (lane().issued !== revision) return "请求已中断，未执行。";
 		if (/^(?:旧版模式|切回旧版|\/旧版|新版模式|切回新版|\/新版)$/u.test(text)) {
 			book.clear();
 			revision++;
@@ -1853,6 +1863,11 @@ export function p2(
 		return talk(text, all, undefined, decision?.resume, at);
 	}
 	const answer = Object.assign(async (text, at) => {
+		lane().issued = revision;
+		if (lane().revoked) {
+			lane().revoked = false;
+			return "已收到撤销授权，未处理此前排队的请求。";
+		}
 		lane().turn = undefined;
 		lane().keep = undefined;
 		lane().text = text;
@@ -1977,7 +1992,13 @@ export function p2(
 			].includes(input.text.trim())
 		) {
 			revision++;
-			if (input.text.trim() === "撤销授权") revokeAll();
+			if (input.text.trim() === "撤销授权") {
+				for (const id of incoming) if (id !== input.id) revokedInputs.add(id);
+				lastQuestion = undefined;
+				book.clear();
+				port.revokeAll?.();
+				revokeAll();
+			}
 			for (const context of activeTurns) context.thinking?.abort();
 			main.thinking?.abort();
 		} else {
@@ -1986,7 +2007,10 @@ export function p2(
 			if (main.background) main.thinking?.abort();
 		}
 	};
-	answer.processing = (input) => incoming.delete(input.id);
+	answer.processing = (input) => {
+		incoming.delete(input.id);
+		lane().revoked = revokedInputs.delete(input.id);
+	};
 	answer.noticeUnconfirmed = (reply) => {
 		if (lane().outgoing?.text !== reply || !lane().outgoing) return;
 		follow.transition(lane().outgoing.row, "sending", "unknown");
@@ -2019,6 +2043,7 @@ export function p2(
 			set("coreDialogue", JSON.stringify(messages.slice(-24)));
 			lane().turn = undefined;
 		}
+		if (lane().issued !== undefined && lane().issued !== revision) return;
 		lastQuestion = lane().keep;
 		lane().keep = undefined;
 		if (lane().pending?.message === reply) {
@@ -2222,6 +2247,7 @@ export function p2(
 		);
 	}
 	answer.media = (item, at) => {
+		if (lane().revoked) return "已撤销授权，跳过此前排队的附件。";
 		port.clearReview?.();
 		const wasPending = !!lastQuestion || book.list().length > 0;
 		lastQuestion = undefined;
