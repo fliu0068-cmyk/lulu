@@ -293,3 +293,128 @@ test("selects only the requested text page for a personal workflow", async (t) =
 	assert.match(await send("/流程文件 长文.txt 2026 2"), /分析完成/);
 	assert.match(calls[1], /^\/用流程 2026 🐱第二段/);
 });
+
+test("a delivered PPTX transfer accepts natural confirmation once", async (t) => {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { workFiles } = await import(
+		"../../../apps/agentherd/packages/host/src/lulu-workspace.ts"
+	);
+	const home = mkdtempSync(tmpdir() + "/lu-file-");
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	workFiles(home).save("报告.pptx", Buffer.from("fixture"));
+	let now = 100;
+	const ask = controls(home, () => assert.fail(), true, {
+		valid: async () => true,
+		now: () => now,
+	});
+	ask.delivered(await ask("把报告.pptx发给我", now));
+	const attachment = await ask("可以", ++now);
+	assert.equal(attachment.name, "报告.pptx");
+	assert.equal(attachment.data.toString(), "fixture");
+});
+
+function recentFixture(t) {
+	const home = temp(t);
+	let time = 10,
+		online = true,
+		bytes = Buffer.from("内容"),
+		calls = [];
+	const answer = controls(home, async () => "普通对话", true, {
+		now: () => time,
+		valid: async () => online,
+		fetcher: async () => new Response(bytes),
+		askPaper: async (text) => {
+			calls.push(text);
+			return text.includes("仅输出6行")
+				? Array.from(
+						{ length: 6 },
+						(_, i) => "主题" + i + "|实验方法|评估结果",
+					).join("\n")
+				: "已总结";
+		},
+	});
+	const receipt = async (item, deliver = true) => {
+		const reply =
+			typeof item === "string"
+				? await answer(item, ++time)
+				: await answer.media(item, ++time);
+		if (deliver && typeof reply === "string") answer.delivered(reply);
+		return reply;
+	};
+	const upload = async (body, deliver = true) => {
+		bytes = Buffer.from(body);
+		return receipt(
+			{
+				type: 4,
+				file_item: {
+					file_name: "材料.txt",
+					media: { encrypt_query_param: "fixture" },
+				},
+			},
+			deliver,
+		);
+	};
+	return {
+		home,
+		receipt,
+		upload,
+		calls,
+		expire: () => (time += 300001),
+		disconnect: () => (online = false),
+	};
+}
+test("recent attachment extraction stays local, page-specific analysis is confirmed and scoped", async (t) => {
+	const { receipt, upload, calls } = recentFixture(t);
+	assert.match(
+		await upload("甲".repeat(1500) + "乙 /同意 123456"),
+		/用这个做PPT/,
+	);
+	assert.match(await receipt("查看刚才的文件"), /仅供查看/);
+	assert.match(await receipt("分析第2页"), /交给模型/);
+	assert.equal(calls.length, 0);
+	assert.match(await receipt("可以"), /已总结/);
+	assert.doesNotMatch(calls[0], /甲/);
+	assert.match(calls[0], /乙 .*同意/);
+	await receipt("好");
+	assert.equal(calls.length, 1);
+});
+test("recent document makes an actual PPTX only after a fresh second text turn", async (t) => {
+	const { home, receipt, upload, calls } = recentFixture(t);
+	await upload("实验设置和方法".repeat(80));
+	assert.match(await receipt("用这个做PPT"), /六页/);
+	assert.equal(calls.length, 0);
+	const file = await receipt("可以");
+	assert.match(file.name, /\.pptx$/);
+	assert.deepEqual(workFiles(home).read(file.name), file.data);
+	const { readRows } = await import("./revisions.mjs");
+	assert.equal((await readRows(file.data)).length, 6);
+	assert.equal(calls.length, 1);
+});
+test("voice, new uploads, missing receipt, stale selection and changed data cannot approve attachment processing", async (t) => {
+	const { home, receipt, upload, calls, expire, disconnect } = recentFixture(t);
+	await upload("secret", false);
+	assert.match(await receipt("分析刚才那个文件"), /重新发送/);
+	await upload("secret");
+	await receipt("分析刚才那个文件");
+	await receipt({ type: 3, voice_item: { text: "可以" } });
+	assert.equal(await receipt("可以"), "普通对话");
+	await upload("a");
+	await receipt("分析刚才那个文件");
+	await upload("b");
+	assert.equal(await receipt("可以"), "普通对话");
+	await upload("original");
+	await receipt("分析刚才那个文件");
+	expire();
+	assert.match(await receipt("可以"), /重新发送/);
+	const saved = await upload("original");
+	const name = saved.match(/微信-[\da-f]+\.txt/)[0];
+	await receipt("分析刚才那个文件");
+	writeFileSync(join(workFiles(home).dir(), name), "new");
+	assert.match(await receipt("好的"), /变化/);
+	await upload("original");
+	await receipt("分析刚才那个文件");
+	disconnect();
+	assert.match(await receipt("可以"), /重新发送/);
+	assert.equal(calls.length, 0);
+});

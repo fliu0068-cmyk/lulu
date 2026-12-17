@@ -6,6 +6,7 @@ export async function immediateUpdate(
 	previousItem,
 	signal,
 	ms,
+	previousUpdate,
 ) {
 	if (!ms || !client.onEvent || signal.aborted) return;
 	const { host } = client;
@@ -29,6 +30,12 @@ export async function immediateUpdate(
 		const view = await host.tasks();
 		const task = view.tasks.find((row) => row.id === id);
 		if (stopped || !task) return;
+		// The previous completed turn may still be visible immediately after queueing.
+		if (
+			previousUpdate &&
+			(!task.updatedAt || task.updatedAt === previousUpdate)
+		)
+			return;
 		if (["done", "failed", "stuck"].includes(task.stage)) return { task };
 		if (task.stage !== "needs-owner") return;
 		const items = view.items.filter((row) => row.sessionId === id);
@@ -53,7 +60,7 @@ export async function immediateUpdate(
 						!status.channel.local ||
 						!status.channel.bound ||
 						!status.channel.connected ||
-						status.mode !== "observe" ||
+						!["observe", "assist"].includes(status.mode) ||
 						status.home !== home
 					)
 						return;

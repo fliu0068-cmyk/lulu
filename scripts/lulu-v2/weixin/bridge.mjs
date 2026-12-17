@@ -17,6 +17,8 @@ export function openState(dir) {
  BEGIN EXCLUSIVE;
  CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),auth TEXT NOT NULL,cursor TEXT DEFAULT '',since INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS remote_tasks(seq INTEGER PRIMARY KEY,home TEXT NOT NULL,id TEXT NOT NULL,UNIQUE(home,id));
+ CREATE TABLE IF NOT EXISTS watches(home TEXT, n INTEGER, payload TEXT, PRIMARY KEY(home,n));
+ CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,at INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,at INTEGER);
  COMMIT;`);
 		return {
@@ -33,7 +35,9 @@ export function openState(dir) {
 			},
 			bind(auth, since) {
 				detachShared(dir);
-				db.exec("DELETE FROM remote_tasks");
+				db.exec(
+					"DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks",
+				);
 				db.prepare(
 					"INSERT OR REPLACE INTO binding(id,auth,since) VALUES(1,?,?)",
 				).run(JSON.stringify(auth), since);
@@ -41,8 +45,24 @@ export function openState(dir) {
 			clear() {
 				detachShared(dir);
 				db.exec(
-					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM remote_tasks;COMMIT;",
+					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks;COMMIT;",
 				);
+			},
+			pendingWatches(home) {
+				return db
+					.prepare("SELECT n,payload FROM watches WHERE home=?")
+					.all(home)
+					.map(({ n, payload }) => [n, JSON.parse(payload)]);
+			},
+			saveWatch(home, n, value) {
+				if (value)
+					db.prepare("INSERT OR REPLACE INTO watches VALUES(?,?,?)").run(
+						home,
+						n,
+						JSON.stringify(value),
+					);
+				else
+					db.prepare("DELETE FROM watches WHERE home=? AND n=?").run(home, n);
 			},
 			taskIds(home) {
 				return db
@@ -56,14 +76,34 @@ export function openState(dir) {
 					id,
 				);
 			},
+			seen(id) {
+				return !!db.prepare("SELECT 1 FROM seen WHERE id=?").get(id);
+			},
+			receipt(id, status) {
+				db.prepare("UPDATE receipts SET state=? WHERE id=?").run(status, id);
+			},
 			claim(id, at) {
-				return (
-					db.prepare("INSERT OR IGNORE INTO seen VALUES(?,?)").run(id, at)
-						.changes === 1
-				);
+				db.exec("BEGIN IMMEDIATE");
+				try {
+					const ok =
+						db.prepare("INSERT OR IGNORE INTO seen VALUES(?,?)").run(id, at)
+							.changes === 1;
+					if (ok)
+						db.prepare("INSERT OR REPLACE INTO receipts VALUES(?,?,?)").run(
+							id,
+							at,
+							"claimed",
+						);
+					db.exec("COMMIT");
+					return ok;
+				} catch (e) {
+					db.exec("ROLLBACK");
+					throw e;
+				}
 			},
 			advance(cursor, now) {
 				db.prepare("UPDATE binding SET cursor=?").run(cursor);
+				db.prepare("DELETE FROM receipts WHERE at < ?").run(now - 86400000);
 				db.prepare("DELETE FROM seen WHERE at < ?").run(now - 86400000);
 			},
 		};
@@ -73,7 +113,13 @@ export function openState(dir) {
 	}
 }
 
-export function inbound(m, account, now, allowMedia = false) {
+export function inbound(
+	m,
+	account,
+	now,
+	allowMedia = false,
+	reportLong = false,
+) {
 	if (
 		m?.from_user_id !== account.owner ||
 		m.group_id ||
@@ -93,7 +139,7 @@ export function inbound(m, account, now, allowMedia = false) {
 		(!media && item?.type !== 1) ||
 		typeof text !== "string" ||
 		!text.trim() ||
-		text.length > 3000
+		(!reportLong && text.length > 3000)
 	)
 		return;
 	const at = Number(m.create_time_ms);
@@ -108,13 +154,40 @@ export function inbound(m, account, now, allowMedia = false) {
 			JSON.stringify([account.bot, m.message_id || m.client_id || [at, text]]),
 		)
 		.digest("hex");
+	if (!media && text.length > 3000) return { id, at, tooLong: true };
 	return media ? { id, media: item, at } : { id, text: text.trim(), at };
+}
+
+// Never dispatch queued commands or attachments from before startup.
+export function startupGuard(answer, since) {
+	let warned = false;
+	const guarded = Object.assign((text, at) => answer(text, at), answer);
+	guarded.reject = (input) => {
+		if (input.at < since - 2000) {
+			if (warned) return null;
+			warned = true;
+			answer.interrupt?.();
+			return "噜噜刚恢复连接，已跳过重启前积压的消息。请先核对任务进度和待审批，再重发未提交的需求或附件。";
+		}
+		if (input.tooLong) {
+			answer.interrupt?.();
+			return "这条消息超过 3000 字，未执行。请缩短后重发。";
+		}
+	};
+	guarded.failure = () => {
+		answer.interrupt?.();
+		return "这次处理出了问题，执行结果不确定，未自动重试。请先核对任务进度或文件，再决定是否重发。";
+	};
+	return guarded;
 }
 
 function expired(result) {
 	return result?.ret === -14 || result?.errcode === -14;
 }
 
+// The SDK needs the owner's current conversation token for delayed replies.
+// Keep it in memory only, and never carry it across a binding change.
+const replyContexts = new WeakMap();
 export async function poll(state, api, answer, log = console.log, signal) {
 	const account = state.get();
 	if (!account) throw Error("unbound");
@@ -130,18 +203,35 @@ export async function poll(state, api, answer, log = console.log, signal) {
 	for (const m of r.msgs ?? []) {
 		if (signal?.aborted) return "stop";
 		const received = Date.now();
-		const input = inbound(m, account, received, !!answer.media);
+		const input = inbound(
+			m,
+			account,
+			received,
+			!!answer.media,
+			!!answer.reject,
+		);
 		if (!input || !state.claim(input.id, input.at)) continue;
+		answer.processing?.(input);
+		if (m.context_token)
+			replyContexts.set(state, {
+				owner: account.owner,
+				bot: account.bot,
+				since: account.since,
+				token: m.context_token,
+			});
 		// Claim before either external call. Never replay an uncertain send.
 		let reply;
 		try {
-			reply = input.media
-				? await answer.media(input.media, input.at)
-				: await answer(input.text, input.at);
+			reply = answer.reject?.(input);
+			if (reply === undefined)
+				reply = input.media
+					? await answer.media(input.media, input.at)
+					: await answer(input.text, input.at);
 		} catch {
-			log("模型请求失败，未重试。");
-			continue;
+			log("消息处理异常，未重试。");
+			reply = answer.failure?.();
 		}
+		state.receipt?.(input.id, reply ? "handled" : "silent");
 		if (!reply) continue;
 		if (signal?.aborted) return "stop";
 		try {
@@ -150,8 +240,30 @@ export async function poll(state, api, answer, log = console.log, signal) {
 				outgoing = { type: 1, text_item: { text: reply } };
 			else {
 				if (!Buffer.isBuffer(reply.data) || !(await answer.valid?.())) continue;
-				outgoing = await attachmentItem(reply, account.owner, opts, api.upload);
+				if (reply.recheck && !(await reply.recheck())) throw Error("changed");
+				answer.attempted?.(reply);
+				try {
+					outgoing = await attachmentItem(
+						reply,
+						account.owner,
+						opts,
+						api.upload,
+					);
+				} catch {
+					// No attachment message has been dispatched yet. Do not retry the upload.
+					log("附件上传未完成，改为提示本人手动取回。");
+					outgoing = {
+						type: 1,
+						text_item: {
+							text: reply.lookupResult
+								? reply.lookupResult + "\n附件上传未完成，未重试。"
+								: "附件上传未完成，未自动重试。可说「再发一次」核对并重发，或说「查看工作文件」选择回传。",
+						},
+					};
+				}
 				if (signal?.aborted || !(await answer.valid())) continue;
+				if (reply.recheck && outgoing.type === 4 && !(await reply.recheck()))
+					throw Error("changed");
 			}
 			const result = await api.sendMessage({
 				...opts,
@@ -179,8 +291,16 @@ export async function poll(state, api, answer, log = console.log, signal) {
 				(code) => code !== undefined,
 			);
 			if (!codes.length || codes.some((code) => code !== 0)) throw Error();
+			state.receipt?.(input.id, "accepted");
 			if (typeof reply === "string") answer.delivered?.(reply);
-			log("已回复一条本人私聊。");
+			else reply.receipt?.(outgoing.type === 4 ? "accepted" : "upload_failed");
+			log(
+				result.hasServerId
+					? "微信接口返回消息编号，手机送达未知。"
+					: result.acceptedOnly
+						? "微信接口返回空对象，已受理，手机送达未知。"
+						: "已回复一条本人私聊。",
+			);
 		} catch (error) {
 			// The SDK throws on nonzero sendMessage ret. Never log its raw error.
 			if (
@@ -188,10 +308,99 @@ export async function poll(state, api, answer, log = console.log, signal) {
 				/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
 			)
 				return "expired";
+			state.receipt?.(input.id, "unknown");
+			reply?.receipt?.("unknown");
 			log("回复结果未确认，不自动重发。");
 		}
 	}
 	if (r.get_updates_buf) state.advance(r.get_updates_buf, Date.now());
+	// Keep notices out of the middle of a request/response or approval batch.
+	if (answer.notice && !r.msgs?.length && !signal?.aborted) {
+		const notice = await answer.notice();
+		const text = typeof notice === "string" ? notice : notice?.text;
+		if (text && !signal?.aborted && (await answer.valid?.())) {
+			const current = state.get();
+			if (
+				!current ||
+				current.owner !== account.owner ||
+				current.bot !== account.bot ||
+				current.since !== account.since ||
+				signal?.aborted
+			)
+				return "stop";
+			try {
+				const ctx = replyContexts.get(state);
+				const token =
+					ctx?.since === account.since &&
+					ctx?.owner === account.owner &&
+					ctx?.bot === account.bot
+						? ctx.token
+						: undefined;
+				const send = async (item) => {
+					const binding = state.get();
+					if (
+						signal?.aborted ||
+						binding?.owner !== account.owner ||
+						binding?.since !== account.since ||
+						binding?.bot !== account.bot ||
+						!(await answer.valid?.())
+					)
+						return "stop";
+					const result = await api.sendMessage({
+						...opts,
+						body: {
+							msg: {
+								from_user_id: "",
+								to_user_id: account.owner,
+								client_id: randomUUID(),
+								message_type: 2,
+								message_state: 2,
+								item_list: [item],
+								context_token: token,
+							},
+						},
+					});
+					if (expired(result)) return "expired";
+					const codes = [result?.ret, result?.errcode].filter(
+						(x) => x !== undefined,
+					);
+					if (!codes.length || codes.some((x) => x !== 0)) throw Error();
+				};
+				let failure = "";
+				for (const file of notice.files ?? []) {
+					if (signal?.aborted || !(await answer.valid?.())) return "stop";
+					try {
+						const item = await attachmentItem(
+							file,
+							account.owner,
+							opts,
+							api.upload,
+						);
+						const stop = await send(item);
+						if (stop) return stop;
+					} catch (e) {
+						if (/^sendMessage ret=-14(?:\s|$)/u.test(e?.message))
+							return "expired";
+						failure += "\n" + file.name + " 发送未确认，可从工作文件中取回。";
+					}
+				}
+				const stop = await send({
+					type: 1,
+					text_item: { text: text + failure },
+				});
+				if (stop) return stop;
+				answer.delivered?.(text + failure);
+				log("任务通知已提交，手机送达未知。");
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
+				)
+					return "expired";
+				log("任务通知结果未确认，不重复发送。");
+			}
+		}
+	}
 	return "ok";
 }
 

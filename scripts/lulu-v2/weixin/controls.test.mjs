@@ -137,3 +137,78 @@ test("explicit analysis stays on the bound topic path, never inferred from attac
 	}
 	assert.deepEqual(calls, ["用剧评流程分析：第一集", "帮我分析营销文案：新品", "用营销技能分析 材料.pdf 第2页"]);
 });
+
+test("unlinked phone memory requests and desktop-only profile edits never invoke chat",async()=>{
+ const answer=controls("unused",()=>assert.fail("unexpected model call"),false);
+ for(const line of ["查看回答方式？","以后回答简短一点","我最近在做软件项目","我现在在做什么项目？","你还记住了什么？","忘掉当前项目"])
+  assert.match(await answer(line),/尚未启用/);
+ for(const line of ["以后叫我小明","记住我的身份是编剧","忘掉我的称呼"])
+  assert.match(await answer(line),/只能在电脑/);
+});
+
+test("long text uses explicit paged reads without model repeats or split emoji", async()=>{
+ let now=123,calls=0;
+ const body="甲".repeat(3799)+"🐼"+"乙".repeat(4100);
+ const answer=controls("unused",async text=>{
+  calls++;
+  return text==="普通问题"?body:"其他内容";
+ },false,{now:()=>now});
+ const send=async(text,receipt=true)=>{
+  const result=await answer(text,++now);
+  assert.ok(result.length<=4000);
+  assert.ok(result.isWellFormed());
+  if(receipt)answer.delivered(result);
+  return result;
+ };
+ const first=await send("普通问题");
+ const second=await send("下一页");
+ assert.equal(await send("上一页"),first);
+ assert.equal(await send("下一页"),second);
+ const third=await send("继续阅读");
+ assert.equal([first,second,third].map(page=>page.split("\n")[1]).join(""),body);
+ assert.equal(calls,1);
+ await send("普通问题",false);
+ assert.match(await send("下一页"),/过期/);
+ await send("普通问题");
+ now+=300001;
+ assert.match(await send("下一页"),/过期/);
+ await send("普通问题");
+ await send("/清空");
+ assert.equal(await send("下一页"),"其他内容");
+});
+
+test("phone file and goal offers understand ordinary conversation",async t=>{
+ const home=mkdtempSync(join(tmpdir(),"lulu-talk-"));
+ t.after(()=>rmSync(home,{recursive:true,force:true}));
+ let at=0;
+ const ask=controls(home,async()=>"普通对话",true,{now:()=>at,valid:async()=>true,conversational:true});
+ const send=async text=>{
+ const out=await ask(text,++at);
+ if(typeof out==="string"){
+ assert.doesNotMatch(out,/备用指令|确认码|回复「|\/确认操作/);
+ ask.delivered(out);
+ }
+ return out;
+ };
+ await send("/写文件 测试.txt hello");
+ assert.match(await send("嗯，那就这么办吧"),/已写入/);
+ await send("把测试.txt发到我的微信上");
+ assert.equal(await send("可以，但先别发"),"普通对话");
+ await send("把测试.txt发到我的微信上");
+ assert.equal((await send("好啊，发过来吧")).data.toString(),"hello");
+ await send("我下个月要面试，帮我安排一下");
+ assert.match(await send("就这么安排吧"),/0\/12/);
+});
+
+test("conversational voice is an owner turn without a file command", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "lulu-voice-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const turns = [];
+	const answer = controls(home, async text => {
+		turns.push(text);
+		return "篮球";
+	}, true, { conversational: true, valid: async () => true });
+	const speech = "我喜欢什么运动，噜噜？";
+	assert.equal(await answer.media({ type: 3, voice_item: { text: speech } }, Date.now()), "篮球");
+	assert.deepEqual(turns, [speech]);
+});

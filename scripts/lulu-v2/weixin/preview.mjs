@@ -1,3 +1,4 @@
+import { hostDeadline } from "./host-deadline.mjs";
 import { previewName } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 // A standalone development profile. Never switch the old pet's launcher or import its data.
 import { execFileSync, spawn } from "node:child_process";
@@ -14,32 +15,35 @@ import { setupModel } from "../model-setup.mjs";
 export function previewHome(account) {
 	return join(homedir(), previewName(account));
 }
-export async function desktopReady(home) {
-	let client;
+export async function desktopReady(
+	home,
+	{ connect = connectHost, timeoutMs = 5000, signal } = {},
+) {
+	const rpc = hostDeadline(timeoutMs, signal);
 	try {
-		client = await connectHost(socketPath(home));
-		const s = await client.host.status();
+		await rpc.open(connect, socketPath(home));
+		const s = await rpc.call("status");
 		return (
 			s.home === home &&
 			s.channel.local === true &&
 			s.channel.bound === true &&
 			s.channel.connected &&
-			s.mode === "observe" &&
+			["observe", "assist"].includes(s.mode) &&
 			s.profiles.includes("pi")
 		);
 	} catch {
 		return false;
 	} finally {
-		client?.close();
+		rpc.close();
 	}
 }
 export function previewBinary(build, arch = process.arch) {
-	if (build !== "packaged" && build !== "candidate") return;
+	if (build !== "independent" && build !== "packaged" && build !== "candidate") return;
 	return join(
 		import.meta.dirname,
 		"../../../apps/agentherd/apps/desktop",
 		"release",
-		"mac-" + arch + "-preview" + (build === "candidate" ? "-candidate" : ""),
+		"mac-" + arch + "-preview" + (build === "independent" ? "-independent" : build === "candidate" ? "-candidate" : ""),
 		"噜噜预览.app",
 		"Contents",
 		"MacOS",
@@ -48,10 +52,11 @@ export function previewBinary(build, arch = process.arch) {
 }
 export async function startPreview(home, signal) {
 	const build = process.env.LULU_PREVIEW_BUILD;
-	if (await desktopReady(home)) {
+	if (await desktopReady(home, { signal })) {
 		if (build === "candidate") throw Error("已有桌宠在运行，未切换候选版。");
 		return;
 	}
+	signal.throwIfAborted();
 	const desktop = join(
 		import.meta.dirname,
 		"../../../apps/agentherd/apps/desktop",
@@ -60,7 +65,7 @@ export async function startPreview(home, signal) {
 	const packaged = !!binary;
 	if (binary && !existsSync(binary))
 		throw Error("找不到本机预览应用，请先打包");
-	if (build === "candidate")
+	if (build === "candidate" || build === "independent")
 		execFileSync(
 			"/usr/bin/codesign",
 			["--verify", "--deep", "--strict", join(binary, "../../..")],
@@ -105,10 +110,17 @@ export async function startPreview(home, signal) {
 		failed = true;
 	});
 	app.unref();
-	for (let i = 0; i < 60 && !failed; i++) {
+	const deadline = Date.now() + 30000;
+	while (!failed && Date.now() < deadline) {
 		signal.throwIfAborted();
-		if (await desktopReady(home)) return;
-		await sleep(500);
+		if (
+			await desktopReady(home, {
+				signal,
+				timeoutMs: Math.max(1, Math.min(5000, deadline - Date.now())),
+			})
+		)
+			return;
+		await sleep(500, undefined, { signal });
 	}
 	throw Error("请检查开发版桌宠的本地通道、观察模式和 Pi 配置");
 }

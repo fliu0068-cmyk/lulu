@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openState, listen, poll } from "./bridge.mjs";
+import { openState, listen, poll, startupGuard } from "./bridge.mjs";
 const msg = (changes = {}) => ({
 	message_id: "m",
 	from_user_id: "owner",
@@ -382,4 +382,152 @@ test("the installed SDK's expired send stops polling without logging the remote 
 	assert.deepEqual(paths, ["/ilink/bot/getupdates", "/ilink/bot/sendmessage"]);
 	assert.deepEqual(seen, ["你好"]);
 	assert.deepEqual(logs, ["绑定已失效。请运行 login 重新扫码。"]);
+});
+
+test("installed SDK accepts empty JSON on HTTP success only", async (t) => {
+	const { transport } = await import("./transport.mjs");
+	const replies = [
+		Response.json({}),
+		Response.json({ errcode: 1 }),
+		Response.json({}, { status: 503 }),
+	];
+	t.mock.method(globalThis, "fetch", async () => replies.shift());
+	const send = () =>
+		transport.sendMessage({ baseUrl: "https://fixture.invalid/", body: {} });
+	assert.equal((await send()).acceptedOnly, true);
+	assert.equal((await send()).errcode, 1);
+	await assert.rejects(send);
+});
+
+test("SDK message id enables a short response without disclosing it or overriding errors", async (t) => {
+	const { transport } = await import("./transport.mjs");
+	const responses = [
+		{ message_id: "123456789123456789" },
+		{ message_id: "42", errcode: 1 },
+		{ message_id: "", errmsg: "error" },
+		{ message_id: "42", error: "failed" },
+	];
+	t.mock.method(globalThis, "fetch", async () =>
+		Response.json(responses.shift()),
+	);
+	const send = () =>
+		transport.sendMessage({ baseUrl: "https://fixture.invalid/", body: {} });
+	assert.deepEqual(await send(), {
+		ret: 0,
+		acceptedOnly: true,
+		hasServerId: true,
+	});
+	for (let i = 0; i < 3; i++) assert.notEqual((await send()).ret, 0);
+});
+
+test("failed upload gives recovery guidance once, without retrying or forwarding errors", async (t) => {
+	const { s } = setup(t);
+	let uploads = 0;
+	const sent = [];
+	const answer = Object.assign(
+		async () => ({ name: "demo.pptx", data: Buffer.from("test") }),
+		{ valid: async () => true },
+	);
+	const api = {
+		getUpdates: async () => ({ msgs: [msg()] }),
+		upload: async () => {
+			uploads++;
+			throw Error("private");
+		},
+		sendMessage: async (p) => {
+			sent.push(p.body.msg.item_list[0]);
+			return { ret: 0 };
+		},
+	};
+	await poll(s, api, answer, () => {});
+	await poll(s, api, answer, () => {});
+	assert.equal(uploads, 1);
+	assert.equal(sent.length, 1);
+	assert.match(sent[0].text_item.text, /回传/);
+	assert.doesNotMatch(sent[0].text_item.text, /private/);
+});
+
+test("idle notices require a current private binding and never join incoming batches", async (t) => {
+	const { s } = setup(t);
+	let attempts = 0,
+		check = 0;
+	const answer = Object.assign(async () => "chat", {
+		valid: async () => true,
+		notice: async () => {
+			check++;
+			return "任务 #1 已结束";
+		},
+	});
+	const api = {
+		getUpdates: async () => ({ msgs: [msg({context_token:"owner-session"})] }),
+		sendMessage: async ({ body }) => {
+			assert.equal(body.msg.to_user_id, "owner");
+			assert.equal(body.msg.context_token,"owner-session");
+			attempts++;
+			return { ret: 0 };
+		},
+	};
+	await poll(s, api, answer, () => {});
+	assert.equal(check, 0);
+	api.getUpdates = async () => ({ msgs: [] });
+	await poll(s, api, answer, () => {});
+	assert.equal(attempts, 2);
+	answer.valid = async () => {
+		s.bind({ owner: "other", bot: "test" }, Date.now());
+		return true;
+	};
+	assert.equal(await poll(s, api, answer, () => {}), "stop");
+	assert.equal(attempts, 2);
+});
+
+test("restart skips stale approvals and files, explains interruptions without replay", async (t) => {
+	const { s } = setup(t);
+	const now = Date.now();
+	s.bind({ owner: "owner", bot: "test" }, now - 60000);
+	const stale = { create_time_ms: now - 5000 };
+	const file = { item_list: [{ type: 4, file_item: {} }] };
+	const messages = [
+		{ ...stale, group_id: "x" },
+		{ ...stale, from_user_id: "other" },
+		{ ...stale, item_list: [{ type: 1, text_item: { text: "可以" } }] },
+		{ ...stale, ...file },
+		{ item_list: [{ type: 1, text_item: { text: "A".repeat(3001) } }] },
+		{},
+		file,
+	].map((m, i) => msg({ ...m, message_id: String(i) }));
+	const results = [];
+	let calls = 0,
+		media = 0,
+		interrupts = 0;
+	const answer = startupGuard(
+		Object.assign(
+			() => {
+				calls++;
+				throw Error("private");
+			},
+			{
+				media: () => {
+					media++;
+					return "新文件";
+				},
+				interrupt: () => interrupts++,
+			},
+		),
+		now,
+	);
+	const api = {
+		getUpdates: async () => ({ msgs: messages, get_updates_buf: "end" }),
+		sendMessage: async (p) => {
+			results.push(p.body.msg.item_list[0].text_item.text);
+			return { ret: 0 };
+		},
+	};
+	for (let i = 0; i < 2; i++) await poll(s, api, answer, () => {});
+	assert.deepEqual([calls, media, interrupts, results.length], [1, 1, 3, 4]);
+	assert.match(results[0], /跳过/);
+	assert.match(results[1], /3000/);
+	assert.match(results[2], /结果不确定/);
+	assert.doesNotMatch(results[2], /private/);
+	assert.equal(results[3], "新文件");
+	assert.equal(s.get().cursor, "end");
 });

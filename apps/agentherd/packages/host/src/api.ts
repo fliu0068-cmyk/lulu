@@ -1422,7 +1422,7 @@ export interface HostApi {
   /** Start a Pi session in the local Weixin workspace and return the task id. */
   weixinShared(session: string, text: string): string;
   weixinTurn(input: WeixinTurn): Promise<WeixinResult>;
-  weixinStart(prompt: string): Promise<string>;
+  weixinStart(prompt: string, independent?: boolean): Promise<string>;
   weixinContinue(
     id: string,
     updatedAt: string,

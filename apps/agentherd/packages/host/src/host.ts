@@ -1,3 +1,5 @@
+import { weixinDir } from "../../core/src/weixin-dir.ts";
+import { findLessons } from "./lulu-class.ts";
 import { isWorkCommand, workspace } from "./lulu-workspace.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -1832,7 +1834,7 @@ export class Host implements HostApi {
     const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
     if (
       !link ||
-      status.mode !== "observe" ||
+      (status.mode !== "observe" && status.mode !== "assist") ||
       !status.channel.local ||
       !status.channel.bound ||
       !status.channel.connected ||
@@ -1864,7 +1866,7 @@ export class Host implements HostApi {
       if (
         this.stopped ||
         !this.herd ||
-        status.mode !== "observe" ||
+        (status.mode !== "observe" && status.mode !== "assist") ||
         !status.channel.local ||
         !status.channel.bound ||
         !status.channel.connected ||
@@ -1881,7 +1883,7 @@ export class Host implements HostApi {
     const port = this.herd?.herderPort();
     if (
       !port?.weixinTurn ||
-      status.mode !== "observe" ||
+      (status.mode !== "observe" && status.mode !== "assist") ||
       !status.channel.local ||
       !status.channel.bound ||
       !status.channel.connected
@@ -1945,7 +1947,7 @@ export class Host implements HostApi {
     const status = this.status();
     if (
       !herd ||
-      status.mode !== "observe" ||
+      (status.mode !== "observe" && status.mode !== "assist") ||
       !status.channel.local ||
       !status.channel.bound ||
       !status.channel.connected ||
@@ -1960,11 +1962,11 @@ export class Host implements HostApi {
     )
       return "changed";
     const saved = herd.store.task(id);
-    const dir = join(this.opts.home, "weixin-workspace");
+    const dir = saved?.cwd;
     if (
       !saved ||
       !["pi", "codex", "claude"].includes(saved.profileId) ||
-      saved.cwd !== dir ||
+      !dir || !weixinDir(this.opts.home, dir) ||
       saved.task.updatedAt !== updatedAt ||
       !["done", "failed", "stuck"].includes(saved.task.stage) ||
       herd.store.openItems().some((item) => item.sessionId === id)
@@ -1986,7 +1988,7 @@ export class Host implements HostApi {
     }
   }
 
-  async weixinStart(prompt: string): Promise<string> {
+  async weixinStart(prompt: string, independent = false): Promise<string> {
     if (
       typeof prompt !== "string" ||
       !prompt.trim() ||
@@ -1998,8 +2000,8 @@ export class Host implements HostApi {
     const status = this.status();
     if (!herd || !status.channel.local || !status.channel.bound || !status.channel.connected)
       throw new Error("请先连接本地桌宠");
-    if (status.mode !== "observe")
-      throw new Error("请先在电脑上切换到观察模式（observe），再重新下达微信任务");
+    if (status.mode !== "observe" && status.mode !== "assist")
+      throw new Error("微信任务仅支持观察或辅助模式");
     const settings = this.settings();
     const pi = piModelEnv(settings, this.opts.secrets, this.opts.env);
     if (!("ref" in pi)) throw new Error("请在电脑上配置 Pi 默认模型");
@@ -2021,8 +2023,9 @@ export class Host implements HostApi {
       throw new Error("执行器不可用或不支持默认模型");
     const hard = complexCode(prompt);
     const runner = explicit ?? agentForModel(pi.ref, ids, hard, runners);
-    const dir = join(this.opts.home, "weixin-workspace");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dir = join(this.opts.home, independent === true
+      ? "weixin-task-" + randomBytes(12).toString("hex") : "weixin-workspace");
+    mkdirSync(dir, { recursive: independent !== true, mode: 0o700 });
     const info = lstatSync(dir);
     if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
       throw new Error("微信任务目录必须是私有目录");
@@ -2118,6 +2121,10 @@ export class Host implements HostApi {
       this.workCommand ??= workspace(this.opts.home);
       const reply = await this.workCommand(text);
       return { ...this.pet(), goalReply: typeof reply === "string" ? reply : "仅微信可回传文件。" };
+    }
+    if (!paths.length) {
+      const result = findLessons(this.opts.home, text);
+      if (result !== undefined) return { ...this.pet(), goalReply: result };
     }
     const pdf = await pdfLookup(text, paths);
     if (pdf !== undefined) return { ...this.pet(), goalReply: pdf };

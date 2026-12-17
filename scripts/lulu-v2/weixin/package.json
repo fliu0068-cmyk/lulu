@@ -2,10 +2,16 @@
   "name": "lulu-weixin-local",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
-  "scripts": {"test":"node --test *.test.mjs"},
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
   "dependencies": {
     "@tencent-weixin/openclaw-weixin": "2.4.10",
+    "jszip": "^3.10.1",
+    "pptxgenjs": "^4.0.1",
     "qrcode": "1.5.4"
   }
 }

@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 
 export const maxFile = 8 * 1024 * 1024;
 const nameOK = (s: string) =>
-  /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,110}\.(?:txt|md|csv|json|pdf|docx|png|jpe?g|webp)$/iu.test(s);
+  /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,110}\.(?:txt|md|csv|json|pdf|docx|pptx|png|jpe?g|webp)$/iu.test(s);
 const plain = (s: string) => /\.(txt|md|csv|json)$/iu.test(s);
 const launch = async (args: string[]) => {
   await promisify(execFile)("/usr/bin/open", args, { timeout: 8000 });
@@ -68,9 +68,26 @@ export function workFiles(home: string) {
     if (!nameOK(name)) throw Error("name");
     return join(dir(), name);
   }
+  // Stable, collision-free names for independent task outputs in the existing file picker.
+  function outputs() {
+    const result = new Map<string, string>();
+    for (const entry of readdirSync(home, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^weixin-task-[0-9a-f]{24}$/u.test(entry.name)) continue;
+      const folder = join(home, entry.name);
+      const stat = lstatSync(folder, { throwIfNoEntry: false });
+      if (!stat?.isDirectory() || (stat.mode & 0o077) !== 0) continue;
+      for (const file of readdirSync(folder, { withFileTypes: true })) {
+        if (!file.isFile() || !nameOK(file.name)) continue;
+        const alias = entry.name.slice(12) + "_" + file.name;
+        if (!lstatSync(join(root,alias), {throwIfNoEntry:false})) result.set(alias, join(folder,file.name));
+      }
+    }
+    return result;
+  }
   function read(name: string) {
+    const target = /^[0-9a-f]{24}_/u.test(name) ? outputs().get(name) : undefined;
     const fd = openSync(
-      path(name),
+      target ?? path(name),
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
@@ -95,6 +112,7 @@ export function workFiles(home: string) {
       readdirSync(dir(), { withFileTypes: true })
         .filter((e) => e.isFile() && nameOK(e.name))
         .map((e) => e.name)
+        .concat([...outputs().keys()])
         .sort(),
   };
 }
@@ -177,7 +195,7 @@ export function workspace(home: string, phone = false, open = launch, now = Date
       },
     );
   }
-  const run = async (text: string) => {
+  const run = async (text: string, expectedDigest?: string) => {
     const [, cmd = "", raw = ""] = text.trim().match(/^[/／](\S+)(?:\s+([\s\S]+))?$/u) ?? [];
     const arg = raw.trim();
     const old = pending;
@@ -316,6 +334,8 @@ export function workspace(home: string, phone = false, open = launch, now = Date
         const data = files.read(src);
         const hash = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
         const digest = hash(data);
+        if (send && expectedDigest !== undefined && expectedDigest !== digest)
+          return "上次发送的文件已变化，未重发。请说「查看工作文件」重新选择。";
         return preview(
           (send
             ? "上传并发给本人微信 "
@@ -366,5 +386,5 @@ export function workspace(home: string, phone = false, open = launch, now = Date
       return "未完成操作。请核对工作目录、文件名、大小或应用状态，已有文件不会被覆盖。";
     }
   };
-  return Object.assign(run, { previewDocument });
+  return Object.assign(run, { previewDocument, pendingCode: () => pending?.code });
 }

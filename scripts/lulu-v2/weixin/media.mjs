@@ -1,3 +1,4 @@
+import { modelProblem } from "./usage.mjs";
 import { isTextSkill } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -29,7 +30,7 @@ async function temporary(bytes, ext, fn) {
 		await rm(dir, { recursive: true, force: true });
 	}
 }
-async function download(item, fetcher) {
+export async function download(item, fetcher) {
 	const m = item.media;
 	const url = new URL(
 		m.full_url || buildCdnDownloadUrl(m.encrypt_query_param || "", cdn),
@@ -70,7 +71,7 @@ async function download(item, fetcher) {
 	if (key.length !== 16) throw Error();
 	return decryptAesEcb(buf, key);
 }
-function imageExt(buf) {
+export function imageExt(buf) {
 	if (buf.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return ".png";
 	if (buf.subarray(0, 3).toString("hex") === "ffd8ff") return ".jpg";
 	if (
@@ -128,7 +129,7 @@ export async function extract(data, ext) {
 		).stdout;
 	});
 }
-export async function receive(home, item, valid, fetcher = fetch) {
+export async function receive(home, item, valid, fetcher = fetch, saved) {
 	try {
 		const files = workFiles(home);
 		const base = "微信-" + randomUUID().replaceAll("-", "").slice(0, 12);
@@ -157,6 +158,7 @@ export async function receive(home, item, valid, fetcher = fetch) {
 		if (!(await valid())) return "连接已变化，未保存。";
 		const name = base + ext;
 		files.save(name, data);
+		saved?.(name, data);
 		return (
 			"已保存" +
 			(item.type === 3 ? "语音转写" : "附件") +
@@ -180,7 +182,8 @@ export async function material(home, text, chat, valid, previewDocument) {
 	const [page] = args;
 	if (
 		!/^[/／](提取文件|分析文件|流程文件)$/u.test(command) ||
-		!name || /\s/u.test(name) ||
+		!name ||
+		/\s/u.test(name) ||
 		args.length > 1 ||
 		(page && !/^[1-9]\d{0,6}$/u.test(page)) ||
 		(op === "流程文件" && !/^[\p{L}\p{N}_-]{1,24}$/u.test(skill ?? "")) ||
@@ -217,7 +220,8 @@ export async function material(home, text, chat, valid, previewDocument) {
 			(op === "分析文件" ? "/用技能 " : "/用流程 ") + skill + " " + selected,
 		);
 		if (!(await valid())) return "连接已变化。";
-		if (typeof reply !== "string") return "未收到文字回复，未生成文档。";
+		const problem = modelProblem(reply);
+		if (problem) return problem + (output ? "未生成文档。" : "");
 		const result = page ? "第 " + page + "/" + count + " 页 · " + reply : reply;
 		return output ? previewDocument(output, result) : result;
 	} catch {

@@ -77,7 +77,7 @@ function fixture(t) {
 		answer,
 		tick: () => ++at,
 		advance: () => {
-			at += 120001;
+			at += 300001;
 		},
 		calls,
 		status,
@@ -605,3 +605,417 @@ test("a changed owner binding invalidates an offered action on the old router", 
 	assert.doesNotMatch(await ask("/待审批"), /hello/);
 	assert.deepEqual(f.calls, []);
 });
+
+test("plain Chinese and compact fallback approve only the displayed step", async (t) => {
+	const f = fixture(t);
+	f.answer.delivered(await f.answer("/电脑任务 写入 hello"));
+	assert.match(await f.answer("好的。", f.tick()), /已提交/);
+	f.answer.delivered(await f.answer("待审批"));
+	assert.match(await f.answer("可以！", f.tick()), /已提交同意/);
+	const code = await f.code();
+	assert.match(await f.answer("/同意000000"), /不匹配/);
+	assert.match(await f.answer("/拒绝" + code), /已提交拒绝/);
+	assert.deepEqual(f.calls, [
+		"写入 hello",
+		["item", "allow"],
+		["item", "deny"],
+	]);
+});
+
+test("new tasks automatically emit minimal delayed status once per approval and terminal state", async (t) => {
+	const f = fixture(t);
+	const ask = controls(f.home, () => assert.fail(), true, {
+		...f.options,
+		valid: async () => true,
+	});
+	const view = await f.host.tasks();
+	view.tasks[1].stage = "working";
+	assert.match(await ask("完成后通知我"), /还没有/);
+	ask.delivered(await ask("/电脑任务 报告"));
+	assert.match(await ask("好的", f.tick()), /通知你/);
+	assert.equal(await ask.notice(), undefined);
+	assert.match(await ask("任务完成后通知我"), /已关注/);
+	assert.equal(await ask.notice(), undefined);
+	view.tasks[1].stage = "needs-owner";
+	f.advance();
+	const card = await ask.notice();
+	assert.match(card, /任务 #1 等待确认/);
+	assert.doesNotMatch(card, /不公开|hello|同意|报告/);
+	f.advance();
+	assert.equal(await ask.notice(), undefined);
+	f.item.id = "another";
+	f.advance();
+	assert.match(await ask.notice(), /等待确认/);
+	view.tasks[1].stage = "done";
+	view.tasks[1].lastReport = "private";
+	f.advance();
+	const done = await ask.notice();
+	assert.match(done, /已结束/);
+	assert.doesNotMatch(done, /private/);
+	assert.match(await ask("第1号任务完成后通知我"), /已尝试/);
+	f.advance();
+	assert.equal(await ask.notice(), undefined);
+	assert.equal(f.calls.length, 1);
+});
+
+test("cancellation, expiry, interrupted binding and a pending confirmation silence watches", async (t) => {
+	const f = fixture(t);
+	let valid = true;
+	const ask = controls(f.home, () => assert.fail(), true, {
+		...f.options,
+		valid: async () => valid,
+	});
+	ask.delivered(await ask("/电脑任务 报告"));
+	await ask("好的", f.tick());
+	await ask("完成后通知我");
+	await ask("取消任务通知");
+	assert.equal(await ask.notice(), undefined);
+	await ask("完成后通知我");
+	ask.delivered(await ask("/待审批"));
+	assert.equal(await ask.notice(), undefined);
+	f.advance();
+	valid = false;
+	assert.equal(await ask.notice(), undefined);
+	valid = true;
+	for (let i = 0; i < 73; i++) f.advance();
+	assert.equal(await ask.notice(), undefined);
+	await ask("完成后通知我");
+	f.store.clear();
+	f.advance();
+	assert.equal(await ask.notice(), undefined);
+});
+
+test("a silent host after dispatch releases the listener without repeating the task", async (t) => {
+	const f = fixture(t);
+	const route = remote(f.home, { ...f.options, timeoutMs: 20 });
+	const draft = await route("/电脑任务 测试");
+	const code = draft.match(/\/确认执行 \d{6}/u)[0];
+	let calls = 0;
+	f.host.weixinStart = () => {
+		calls++;
+		return new Promise(() => {});
+	};
+	assert.match(await route(code), /未确认/);
+	assert.match(await route(code), /无效/);
+	assert.match(await route("/电脑状态"), /已连接/);
+	assert.equal(calls, 1);
+});
+
+test("a continuation ignores the previous completed turn until fresh approval", async (t) => {
+	const f = watching(t);
+	const view = await f.host.tasks();
+	const task = view.tasks[1];
+	const item = view.items[0];
+	task.stage = "done";
+	task.updatedAt = "before";
+	task.lastReport = "stale report";
+	view.items = [];
+	f.host.tasks = async () => view;
+	f.host.weixinContinue = async () => "queued";
+	await f.start();
+	f.send.delivered(await f.send("继续第1号任务，另存新版"));
+	const result = f.send("好的", f.tick());
+	setImmediate(() => {
+		task.stage = "needs-owner";
+		task.updatedAt = "after";
+		view.items = [item];
+		f.emit("tasks");
+	});
+	const reply = await result;
+	assert.doesNotMatch(reply, /stale report/);
+	assert.match(reply, /原任务 #1[\s\S]*直接回复/);
+});
+
+test("subscribed follow-up never reports a previous terminal snapshot", async (t) => {
+	const { taskWatch } = await import("./task-watch.mjs");
+	const f = fixture(t);
+	f.store.rememberTask(f.home, "wx1");
+	const view = await f.host.tasks();
+	const task = view.tasks[1];
+	task.stage = "done";
+	task.updatedAt = "old";
+	let now = 1;
+	const watch = taskWatch(f.home, {
+		...f.options,
+		now: () => now,
+		valid: async () => true,
+	});
+	watch.startedTask("wx1", 1, "old");
+	watch.command("第1号任务完成后通知我");
+	assert.equal(await watch.take(), undefined);
+	now += 11000;
+	task.updatedAt = "new";
+	assert.match(await watch.take(), /已结束/);
+});
+
+test("live phone wording accepts conversational decisions without displaying tickets", async (t) => {
+	const f = fixture(t);
+	const ask = controls(f.home, async () => "普通对话", true, {
+		...f.options,
+		conversational: true,
+	});
+	async function send(text) {
+		const out = await ask(text, f.tick());
+		assert.doesNotMatch(
+			out,
+			/备用指令|确认码|回复「|\/(确认执行|拒绝|同意|确认操作)/,
+		);
+		ask.delivered(out);
+		return out;
+	}
+	await send("/电脑任务 写入 hello");
+	await send("可以，但先别发");
+	await send("好的");
+	assert.deepEqual(f.calls, []);
+	await send("/电脑任务 写入 hello");
+	assert.match(await send("行，就按你说的做吧！"), /已提交/);
+	assert.match(await send("待审批"), /我可以继续/);
+	await send("这样做可以吗？");
+	assert.equal(f.calls.length, 1);
+	await send("待审批");
+	assert.match(await send("没问题，你直接执行吧"), /已提交同意/);
+	assert.equal(f.calls.length, 2);
+});
+
+test("speech request to a new task, restart, bound owner receives only that task's files once", async (t) => {
+	const f = fixture(t);
+	const { poll } = await import("./bridge.mjs");
+	const { workFiles } = await import(
+		"../../../apps/agentherd/packages/host/src/lulu-workspace.ts"
+	);
+	const files = workFiles(f.home);
+	const opts = { ...f.options, valid: async () => true, conversational: true };
+	const ask = controls(
+		f.home,
+		async (text) => {
+			assert.match(text, /AdBid/);
+			return {
+				intent: "session_start",
+				deliver: true,
+				goal: "找到 AdBid 发给本人",
+			};
+		},
+		true,
+		opts,
+	);
+	const result = await ask.media(
+		{ type: 3, voice_item: { text: "去下载目录找 AdBid 文档发给我" } },
+		f.tick(),
+	);
+	assert.match(result, /已提交/);
+	assert.equal(f.calls.length, 1);
+	const prefix = f.calls[0].match(/Lulu_[0-9a-f]{12}_/)[0];
+	files.save("无关.md", Buffer.from("private"));
+	files.save("Lulu_abcdef123456_old.md", Buffer.from("old"));
+	for (const n of [1, 2])
+		files.save(prefix + n + "-AdBid.md", Buffer.from("doc"));
+	const resumed = controls(f.home, assert.fail, true, opts);
+	const view = await f.host.tasks();
+	view.tasks[1].stage = "done";
+	const sent = [];
+	const api = {
+		getUpdates: async () => ({ msgs: [] }),
+		upload: async ({ toUserId, filePath }) => {
+			assert.equal(toUserId, "x");
+			assert.equal(
+				(await import("node:fs")).readFileSync(filePath, "utf8"),
+				"doc",
+			);
+			return {
+				downloadEncryptedQueryParam: "test",
+				aeskey: "test",
+				fileSize: 3,
+			};
+		},
+		sendMessage: async ({ body }) => {
+			assert.equal(body.msg.to_user_id, "x");
+			sent.push(body.msg.item_list[0]);
+			return { ret: 0 };
+		},
+	};
+	for (let i = 0; i < 2; i++) await poll(f.store, api, resumed, () => {});
+	assert.deepEqual(
+		sent.map((x) => x.file_item?.file_name),
+		["1-AdBid.md", "2-AdBid.md", undefined],
+	);
+	assert.match(sent[2].text_item.text, /2 份/);
+	assert.deepEqual(f.store.pendingWatches(f.home), []);
+});
+
+test("delivered task permission follows matching steps only and can be revoked", async (t) => {
+	const { DatabaseSync } = await import("node:sqlite");
+	const { mkdirSync, realpathSync } = await import("node:fs");
+	const f = fixture(t);
+	const home = realpathSync(f.home),
+		cwd = join(home, "weixin-workspace");
+	mkdirSync(cwd);
+	f.status.home = home;
+	f.store.rememberTask(home, "wx1");
+	const db = new DatabaseSync(join(home, "herd.db"));
+	t.after(() => db.close());
+	db.exec(`create table items(id,session_id,state,profile_id,cwd,risk,tool_call_json);
+ create table tasks(id,stage,ended_at,profile_id,cwd);
+ create table owner_cards(view_json);`);
+	db.prepare("insert into tasks values('wx1','needs-owner',null,'pi',?)").run(cwd);
+	function step(id, command) {
+		Object.assign(f.item, {
+			id,
+			cwd,
+			title: command,
+			body: command,
+			operation: "command",
+		});
+		f.card.target = id;
+		db.prepare(
+			"insert into items values(?,'wx1','open','pi',?,'medium',?)",
+		).run(
+			id,
+			cwd,
+			JSON.stringify({ kind: "execute", command, rawInput: { command } }),
+		);
+		db.prepare("insert into owner_cards values(?)").run(
+			JSON.stringify({ itemId: id, reason: "weixin: review required" }),
+		);
+	}
+	const ask = controls(home, () => assert.fail(), true, {
+		...f.options,
+		valid: async () => true,
+		conversational: true,
+	});
+	step("a", "ls -la .");
+	const msg = await ask("待审批");
+	assert.match(msg, /授权本任务/);
+	assert.match(await ask("授权本任务", f.tick()), /未执行|有效确认/);
+	ask.delivered(await ask("待审批"));
+	f.advance();
+	assert.match(await ask("授权本任务", f.tick()), /有效确认/);
+	ask.delivered(await ask("待审批"));
+	assert.match(await ask("授权本任务", f.tick()), /超出范围/);
+	step("b", "find . -iname '*.pdf'");
+	const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+	await wait(800);
+	assert.deepEqual(f.calls, [
+		["a", "allow"],
+		["b", "allow"],
+	]);
+	step("c", "ls /");
+	await wait(1300);
+	assert.equal(f.calls.length, 2);
+	assert.match(await ask("待审批"), /单独确认/);
+	await ask("撤销授权");
+	step("d", "ls .");
+	await wait(1300);
+	assert.equal(f.calls.length, 2);
+});
+
+test("task scope excludes overwrite, symlinks, command chains and paths outside roots", async (t) => {
+	const { inScope } = await import("./task-grant.mjs");
+	const { mkdirSync, realpathSync, writeFileSync, symlinkSync } = await import(
+		"node:fs"
+	);
+	const f = fixture(t),
+		base = realpathSync(f.home),
+		cwd = join(base, "work");
+	mkdirSync(cwd);
+	mkdirSync(join(base, "Desktop"));
+	symlinkSync(base, join(cwd, "escape"));
+	const ok = (command) =>
+		inScope({ kind: "execute", command, rawInput: { command } }, cwd, base);
+	assert.ok(ok('find ~/Desktop -maxdepth 4 -iname "*.pdf" -print'));
+	for (const s of [
+		"ls ~",
+		"ls ../",
+		"cat escape/channel.sqlite",
+		"find . -delete",
+		"find . -exec echo x",
+		"ls . && date",
+		"ls . >out",
+		"cat $(pwd)",
+		"ls /",
+	])
+		assert.equal(ok(s), false, s);
+	const create = () =>
+		inScope(
+			{
+				kind: "edit",
+				paths: ["report.md"],
+				rawInput: { path: "report.md", content: "hi" },
+			},
+			cwd,
+			base,
+		);
+	assert.ok(create());
+	writeFileSync(join(cwd, "report.md"), "old");
+	assert.equal(create(), false);
+});
+
+test("paper search date upper bound stays read only within the three approved folders", async (t) => {
+	const { inScope } = await import("./task-grant.mjs");
+	const { mkdirSync, realpathSync } = await import("node:fs");
+	const base = realpathSync(fixture(t).home);
+	for (const name of ["Desktop", "Documents", "Downloads", "work"])
+		mkdirSync(join(base, name));
+	const check = (command) =>
+		inScope(
+			{ kind: "execute", command, rawInput: { command, timeout: 15 } },
+			join(base, "work"),
+			base,
+		);
+	const cmd =
+		'find ~/Desktop ~/Documents ~/Downloads -maxdepth 3 -newermt "2026-12-15 12:00" ! -newermt "2026-12-17 00:00" -print';
+	assert.equal(check(cmd), true);
+	for (const bad of [
+		cmd.replace("~/Desktop", "~"),
+		cmd + " -delete",
+		cmd + " ! -exec touch x",
+		cmd + "; echo x",
+		cmd + " >out",
+	])
+		assert.equal(check(bad), false);
+});
+
+test("paper preview accepts a bounded byte count but no extra command or outside file", async (t) => {
+	const { inScope } = await import("./task-grant.mjs");
+	const { realpathSync, writeFileSync } = await import("node:fs");
+	const cwd = realpathSync(fixture(t).home);
+	writeFileSync(join(cwd, "paper"), "text");
+	const check = (command) =>
+		inScope({ kind: "execute", command, rawInput: { command } }, cwd, cwd);
+	assert.equal(check("head -c 1200 paper"), true);
+	assert.ok(
+		check(
+			"mdls -name kMDItemTitle -name kMDItemNumberOfPages -name kMDItemCreator paper",
+		),
+	);
+	for (const cmd of [
+		"mdls -name kMDItemTitle /etc/hosts",
+		"mdls -name kMDItemTitle -plist out paper",
+		"mdls -name kMDItemTextContent paper",
+		"mdls paper",
+	])
+		assert.equal(check(cmd), false);
+	for (const cmd of [
+		"head -c 1200 /etc/hosts",
+		"head -c 1200 paper; date",
+		"head -c 1200 paper >copy",
+		"head -c 1200 paper /etc/hosts",
+	])
+		assert.equal(check(cmd), false);
+});
+test("an explicitly selected waiting task can be handled without touching another", async t=>{
+ const f=fixture(t)
+ for(const id of ["wx1","wx2"]) f.store.rememberTask(f.home,id)
+ const items=[f.item,{...f.item,id:"next",sessionId:"wx2",title:"second"}]
+ f.host.tasks=async()=>({tasks:items.map(i=>({id:i.sessionId,stage:"needs-owner",title:i.title})),items})
+ f.host.pet=async()=>({pending:items.map(i=>({...f.card,target:i.id}))})
+ let port
+ controls(f.home,async()=>"",true,{...f.options,valid:async()=>true,conversational:true,onTaskPort:r=>port=r})
+ const show=async()=>{const msg=await port("/待审批",false,"wx2");assert.match(msg,/#2/);port.delivered(msg)}
+ await show()
+ items[1].body="changed"
+ await port.follow("同意这一步",f.tick())
+ assert.deepEqual(f.calls,[])
+ await show()
+ await port.follow("拒绝这一步",f.tick())
+ assert.deepEqual(f.calls,[["next","deny"]])
+})

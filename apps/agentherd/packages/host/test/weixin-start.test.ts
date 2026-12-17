@@ -39,9 +39,9 @@ it("starts compatible agents in a private local workspace with the configured mo
       await expect(run()).rejects.toThrow(/本地/);
       status.channel[field] = true;
     }
-    status.mode = "assist";
+    status.mode = "auto";
     await expect(run()).rejects.toThrow(/观察/);
-    status.mode = "observe";
+    status.mode = "assist";
     await expect(run("  ")).rejects.toThrow();
     await expect(run("a".repeat(3001))).rejects.toThrow();
     const dir = join(home, "weixin-workspace");
@@ -60,6 +60,14 @@ it("starts compatible agents in a private local workspace with the configured mo
       "写一份计划",
       "deepseek/deepseek-flash",
     );
+    const isolated = () => Host.prototype.weixinStart.call(ctx as unknown as Host, "并行", true);
+    await Promise.all([isolated(), isolated()]);
+    const paths = (startTask.mock.calls as unknown as string[][]).slice(-2).map(c => c[1]!);
+    expect(new Set(paths).size).toBe(2);
+    for (const path of paths) {
+      expect(path.startsWith(join(home,"weixin-task-"))).toBe(true);
+      if (process.platform !== "win32") expect(statSync(path).mode & 0o077).toBe(0);
+    }
     await expect(run("用Codex：写计划")).rejects.toThrow(/不可用/);
     await expect(run("使用 DeepSeek Harness 执行任务：写计划")).rejects.toThrow(/不可用/);
     await expect(run("请用 Codex：写计划")).rejects.toThrow(/不可用/);
@@ -172,9 +180,9 @@ it("resumes only the unchanged original supported session in the bound observati
     expect(await run("other")).toBe("changed");
     expect(await run("wx", "stale")).toBe("changed");
     expect(await run("wx", "v1", "  ")).toBe("changed");
-    status.mode = "assist";
+    status.mode = "auto";
     expect(await run()).toBe("changed");
-    status.mode = "observe";
+    status.mode = "assist";
     saved.profileId = "other";
     expect(await run()).toBe("changed");
     saved.profileId = "pi";

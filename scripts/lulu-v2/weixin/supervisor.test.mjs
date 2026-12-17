@@ -63,9 +63,7 @@ test("Weixin poll and pet share a live host socket and one Herder without mixing
 						fauxAssistantMessage(
 							[
 								fauxToolCall("session_start", {
-									kind: "file",
-									location: "当前工作目录",
-								}),
+									}),
 							],
 							{ stopReason: "toolUse" },
 						),
@@ -169,17 +167,17 @@ test("offline and lost responses do not retry or contaminate the next conversati
 	assert.deepEqual(calls.at(-1).history, ["first", "ok"]);
 });
 
-test("the request budget includes tool rounds and is not renewed by clearing chat", async () => {
+test("each turn keeps its own tool budget beyond 30 requests", async () => {
 	const { ask, calls } = mockSupervisor(({ budget }) => ({
 		requests: budget,
 		reply: "ok",
 	}));
-	for (let i = 0; i < 8; i++) assert.equal(await ask("test"), "ok");
+	for (let i = 0; i < 40; i++) assert.equal(await ask("test"), "ok");
 	await ask("/清空");
-	assert.match(await ask("again"), /30/);
+	assert.equal(await ask("again"), "ok");
 	assert.deepEqual(
 		calls.map((c) => c.budget),
-		[4, 4, 4, 4, 4, 4, 4, 2],
+		Array(41).fill(4),
 	);
 });
 
@@ -300,6 +298,11 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 			);
 
 		assert.equal(host.pet().sharedAvailable, true);
+		const lesson=controls(home,()=>assert.fail("lesson reached model"),true,{valid:async()=>true});
+		await lesson("现在上数据库课");
+		await lesson("记一下，事务的隔离级别与脏读");
+		await lesson("下课");
+		assert.match(await desktop("找找老师说的两个人同时改一条记录"),/数据库.*\n｜事务/);
 		assert.match(await desktop("/简报"),/电脑任务/);
 		assert.doesNotMatch(await answer("/简报"),/电脑任务/);
 		assert.match(await answer("我有点累"),/歇|放下/);
@@ -321,6 +324,10 @@ test("explicit notes survive Host restart, reject stale edits and stay out of ch
 		assert.equal(host.ownerProfile()["回答方式"], "简短");
 		assert.match(await desktop("以后回答详细一点"), /详细/);
 		assert.equal(await answer("查看回答方式"), "详细");
+		assert.equal(await answer("查看回答方式？"), "详细");
+		assert.match(await answer("你还记住了什么？"), /短剧项目[\s\S]*详细/);
+		assert.match(await answer("记住我的身份是编剧"), /只能在电脑/);
+		assert.equal(host.ownerProfile()["身份"], undefined);
 		const model = registerFauxProvider();
 		try {
 			await host.herd.setHerder((h) => new Herder({
@@ -545,4 +552,12 @@ test("bounds history by whole pairs and excludes budget notices", async () => {
 	assert.deepEqual(calls.at(-1).history, ["b".repeat(3000), "ok"]);
 	await ask("next");
 	assert.deepEqual(calls.at(-1).history, []);
+});
+
+test("empty supervisor proposal retries once inside budget without repeating the dispatch", async () => {
+	const { ask, calls } = mockSupervisor(({budget}) => budget === 4
+		? {requests:1}
+		: {requests:1, action:"session_start",goal:"找文档",deliver:true});
+	assert.deepEqual(await ask("找一下资料发给我"),{intent:"session_start",goal:"找文档",deliver:true});
+	assert.deepEqual(calls.map(c=>c.budget),[4,3]);
 });

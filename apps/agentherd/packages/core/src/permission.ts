@@ -1,3 +1,4 @@
+import { weixinDir } from "./weixin-dir.ts";
 // Permission requests from an agent: rules decide, or the owner gets an inbox item.
 
 import { randomUUID } from "node:crypto";
@@ -61,6 +62,7 @@ export async function onPermission(
   };
   const result = decide(item, {
     mode: ctx.mode(),
+    weixinWorkspace: weixinDir(opts.home, cwd),
     rules: store.listRules(),
     home: opts.userHome,
     ...(opts.extraGuards === undefined ? {} : { extraGuards: opts.extraGuards }),

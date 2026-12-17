@@ -37,7 +37,29 @@ const { uploadFileAttachmentToWeixin } = await import(
 hooks.deregister();
 export const transport = {
 	getUpdates,
-	sendMessage,
+	async sendMessage(options) {
+		// SDK 2.4.10 parses a successful HTTP response. Default-valued
+		// protobuf fields can all be absent. Never infer success on exceptions.
+		const response = await sendMessage(options);
+		if (
+			!response ||
+			Object.getPrototypeOf(response) !== Object.prototype ||
+			response.ret !== undefined ||
+			response.errcode !== undefined
+		)
+			return response;
+		const id = response.message_id;
+		if (
+			((typeof id === "string" && id.trim() && id !== "0") ||
+				(Number.isSafeInteger(id) && id > 0)) &&
+			!response.errmsg &&
+			!response.error
+		)
+			return { ret: 0, acceptedOnly: true, hasServerId: true };
+		return Object.keys(response).length === 0
+			? { ret: 0, acceptedOnly: true }
+			: response;
+	},
 	upload: uploadFileAttachmentToWeixin,
 };
 

@@ -1,3 +1,4 @@
+import { phoneMemory } from "./phone-memory.mjs";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { readFileSync, existsSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -55,8 +56,10 @@ export function chat(complete, log = () => {}, shared) {
 		content: `你是噜噜（Lulu），通过个人微信和用户对话。默认用简体中文。上下文只保留本次连接的最近六轮，不能访问桌面聊天、屏幕和长期记忆。普通聊天不直接联网搜索。当前仅文字聊天，未连接电脑工具。每次回复最多 400 个汉字。\n${stylePrompt()}`,
 	};
 	const turns = [];
-	let remaining = 30;
 	return async (text) => {
+		const memory = phoneMemory(text);
+		if (memory)
+			return memory.reply ?? "跨端记忆尚未启用，这条消息未发送给模型。";
 		if (isSharedCommand(text)) {
 			if (!shared) return "共享笔记尚未启用，这条命令未发送给模型。";
 			try {
@@ -71,9 +74,6 @@ export function chat(complete, log = () => {}, shared) {
 		}
 		if (text === "/帮助")
 			return "我是噜噜，当前只支持文字聊天。发 /清空 可清除本次上下文。";
-		if (remaining === 0)
-			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
-		remaining--;
 		const user = { role: "user", content: text };
 		try {
 			const result = await complete([system, ...turns, user]);

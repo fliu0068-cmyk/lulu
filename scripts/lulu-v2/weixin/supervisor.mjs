@@ -1,9 +1,13 @@
+import { day } from "./local-search.mjs";
 import {
 	connectHost,
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { isLuluMemoryRequest } from "../../../apps/agentherd/packages/herder/src/lulu-memory.ts";
-import { isTopic, topicUsesModel } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
+import {
+	isTopic,
+	topicUsesModel,
+} from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 
 // The listener keeps recent text pairs for its current owner. The resident
@@ -13,18 +17,27 @@ export function supervisor(
 	{ sharedSession, connect = connectHost, signal, timeoutMs = 65000 } = {},
 ) {
 	const history = [];
-	let budget = 30;
-	return async (text, locationPending = false) => {
+
+	function remember(text, reply) {
+		if (reply.length > 3000) history.length = 0;
+		else history.push(text, reply);
+		// Keep complete pairs. The host accepts 3000 units per message.
+		while (
+			history.length > 12 ||
+			history.reduce((sum, line) => sum + line.length, 0) > 6000
+		)
+			history.splice(0, 2);
+	}
+	const chat = async (text, locationPending = false) => {
 		if (text === "/清空") {
 			history.length = 0;
+
 			return "已清空本次微信对话上下文。";
 		}
 		const sharing = isSharedCommand(text) || isLuluMemoryRequest(text);
 		if ((sharing || isTopic(text)) && !sharedSession)
 			return "共享笔记尚未启用，这条命令未发送给模型。";
 		const localTopic = isTopic(text) && !topicUsesModel(text);
-		if (!sharing && !localTopic && !budget)
-			return "本次连接已用完 30 次模型请求，请在电脑上重新启动。";
 		const cancelled = AbortSignal.any([
 			AbortSignal.timeout(timeoutMs),
 			...(signal ? [signal] : []),
@@ -53,7 +66,7 @@ export function supervisor(
 				!s.channel.local ||
 				!s.channel.connected ||
 				!s.channel.bound ||
-				s.mode !== "observe"
+				!["observe", "assist"].includes(s.mode)
 			)
 				throw Error();
 			cancelled.throwIfAborted();
@@ -62,17 +75,36 @@ export function supervisor(
 				if (typeof reply !== "string" || !reply) throw Error();
 				return reply;
 			}
-			const reserved = localTopic ? 0 : Math.min(budget, 4);
-			budget -= reserved;
-			const r = await wait(
-				client.host.weixinTurn({
-					...(sharedSession ? { session: sharedSession } : {}),
-					text,
-					history: [...history],
-					budget: reserved || 1,
-					locationPending,
-				}),
-			);
+			const reserved = localTopic ? 0 : 4;
+			const propose = (budget) =>
+				wait(
+					client.host.weixinTurn({
+						...(sharedSession
+							? { session: sharedSession, discoveryDate: day() }
+							: {}),
+						text,
+						history: [...history],
+						budget,
+						locationPending,
+					}),
+				);
+			let r = await propose(reserved || 1);
+			// One empty read-only proposal can be retried inside this turn's budget.
+			// Never retry a timeout, a tool decision, or a task dispatch.
+			if (
+				!cancelled.aborted &&
+				!isTopic(text) &&
+				!r.action &&
+				!r.reply &&
+				!r.timedOut &&
+				!r.limitReached &&
+				Number.isInteger(r.requests) &&
+				r.requests > 0 &&
+				r.requests < reserved
+			) {
+				const second = await propose(reserved - r.requests);
+				r = { ...second, requests: r.requests + second.requests };
+			}
 			cancelled.throwIfAborted();
 			if (
 				!Number.isInteger(r.requests) ||
@@ -80,35 +112,29 @@ export function supervisor(
 				r.requests > reserved
 			)
 				throw Error();
-			budget += reserved - r.requests;
 			if (r.timedOut)
 				return "电脑主管回复超时，没有启动新任务，也没有自动重试。";
 			if (r.limitReached)
 				return "本轮模型请求次数已用完，没能完成核实。没有启动新任务。";
-			if (r.action === "session_start") {
+			if (sharedSession && r.search && r.action)
+				return { intent: "session_start", lookup: true };
+			if (r.action === "session_start" || r.action === "continue_preview") {
+				const delivery = r.deliver === true ? { deliver: true } : {};
+				if (r.goal) delivery.goal = r.goal;
+				if (r.action === "continue_preview")
+					return { intent: r.action, ...delivery };
 				if (r.usePrevious && !locationPending)
 					return "请把任务和位置一起发给我。";
 				return r.usePrevious
-					? { intent: "session_start", usePrevious: true }
-					: { intent: "session_start" };
+					? { intent: "session_start", ...delivery, usePrevious: true }
+					: { intent: "session_start", ...delivery };
 			}
-			if (
-				r.action === "session_list" ||
-				r.action === "decisions_list" ||
-				r.action === "continue_preview"
-			)
+			if (r.action === "session_list" || r.action === "decisions_list")
 				return { intent: r.action };
 			if (r.action || typeof r.reply !== "string" || !r.reply.trim())
 				return "主管这次没有返回完整答复，没有启动新任务。";
 			if (isTopic(text) || !r.requests) return r.reply;
-			if (r.reply.length > 3000) history.length = 0;
-			else history.push(text, r.reply);
-			// Keep complete pairs. The host accepts 3000 units per message.
-			while (
-				history.length > 12 ||
-				history.reduce((sum, line) => sum + line.length, 0) > 6000
-			)
-				history.splice(0, 2);
+			remember(text, r.reply);
 			return r.askLocation ? { askLocation: true, reply: r.reply } : r.reply;
 		} catch {
 			if (sharing)
@@ -121,4 +147,13 @@ export function supervisor(
 			client?.close();
 		}
 	};
+	// Keep the actual task outcome so a follow-up can refer to it.
+	chat.taskResult = (question, answer) => {
+		if (typeof answer !== "string" || question.length > 3000) return;
+		const summary = answer.includes("风险")
+			? "当前任务需要本人确认，未代为批准。"
+			: answer.slice(0, 1200);
+		remember(question, summary);
+	};
+	return chat;
 }

@@ -18,13 +18,14 @@ test("includes only six recent turns and clears on demand", async () => {
 	assert.equal(calls.length, 9);
 	assert.equal(calls[8].length, 2);
 });
-test("does not retry failures or leak details, and stops at 30 requests", async () => {
+test("does not retry failures or leak details, and continues after 30 requests", async () => {
 	const logs = [];
 	let n = 0;
 	const ask = chat(
 		async () => {
 			n++;
-			throw Error("hidden");
+			if (n <= 30) throw Error("hidden");
+			return "ok";
 		},
 		(line) => logs.push(line),
 	);
@@ -32,8 +33,8 @@ test("does not retry failures or leak details, and stops at 30 requests", async 
 	assert.equal(n, 1);
 	assert.deepEqual(logs, ["模型请求失败，请求异常，使用提示语。"]);
 	for (let i = 0; i < 29; i++) await ask("再说一次");
-	assert.match(await ask("再来"), /30/);
-	assert.equal(n, 30);
+	assert.equal(await ask("再来"), "ok");
+	assert.equal(n, 31);
 });
 
 test("a restarted listener routes only fresh private text to the chat and sends once", async (t) => {
@@ -100,6 +101,8 @@ test("shared commands stay out of model calls and chat history even on failure",
 	};
 	const offline = chat(complete);
 	for (const cmd of [
+		"我最近在做软件项目",
+		"查看跨端记忆？",
 		"/共享 标签 内容",
 		" ／改共享 标签 内容",
 		"/撤回共享 标签",
