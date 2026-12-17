@@ -42,7 +42,12 @@ export function followup(db, now) {
 			);
 		return row;
 	}
-	return { capture, next, transition };
+	function status(task, version) {
+		return db
+			.prepare("SELECT phase FROM followup WHERE task=? AND version=?")
+			.get(task, version)?.phase;
+	}
+	return { capture, next, transition, status };
 }
 export function activity(entries) {
 	const current = entries.slice(

@@ -185,6 +185,100 @@ function expired(result) {
 	return result?.ret === -14 || result?.errcode === -14;
 }
 
+// The recipient and transport configuration always come from the live binding.
+export async function dispatchReply(state, api, answer, reply, {
+	account: expected, input, received, contextToken, signal, log = console.log,
+}) {
+	const account = state.get();
+	const currentBinding = () => {
+		const live = state.get();
+		return !signal?.aborted && live && expected && live.owner === expected.owner &&
+			live.bot === expected.bot && live.since === expected.since;
+	};
+	if (!account || !currentBinding()) return "stop";
+	const opts = { baseUrl: account.baseUrl, token: account.token };
+	try {
+		let outgoing;
+		if (typeof reply === "string")
+			outgoing = { type: 1, text_item: { text: reply } };
+		else {
+			if (!Buffer.isBuffer(reply.data) || !(await answer.valid?.())) return;
+			if (reply.recheck && !(await reply.recheck())) throw Error("changed");
+			if (!currentBinding()) return "stop";
+			answer.attempted?.(reply);
+			try {
+				outgoing = await attachmentItem(
+					reply,
+					account.owner,
+					opts,
+					api.upload,
+				);
+			} catch {
+				// No attachment message has been dispatched yet. Do not retry the upload.
+				log("附件上传未完成，改为提示本人手动取回。");
+				outgoing = {
+					type: 1,
+					text_item: {
+						text: reply.lookupResult
+							? reply.lookupResult + "\n附件上传未完成，未重试。"
+							: "附件上传未完成，未自动重试。可说「再发一次」核对并重发，或说「查看工作文件」选择回传。",
+					},
+				};
+			}
+			if (signal?.aborted || !(await answer.valid())) return;
+			if (reply.recheck && outgoing.type === 4 && !(await reply.recheck()))
+				throw Error("changed");
+		}
+		if (!currentBinding()) return "stop";
+		const result = await api.sendMessage({
+			...opts,
+			body: {
+				msg: {
+					from_user_id: "",
+					to_user_id: account.owner,
+					client_id: randomUUID(),
+					message_type: 2,
+					message_state: 2,
+					item_list: [outgoing],
+					context_token: contextToken,
+				},
+			},
+		});
+		if (expired(result)) return "expired";
+		// Arrival delta includes transport delay. Never log the account, body or raw receipt.
+		const fields = ["ret", "errcode"].filter(
+			(key) => result?.[key] !== undefined,
+		);
+		log(
+			`回执字段 ${fields.join(",") || "无"}，接收时间差 ${input ? received - input.at : 0} ms。`,
+		);
+		const codes = [result?.ret, result?.errcode].filter(
+			(code) => code !== undefined,
+		);
+		if (!codes.length || codes.some((code) => code !== 0)) throw Error();
+		if (input) state.receipt?.(input.id, "accepted");
+		if (typeof reply === "string") answer.delivered?.(reply);
+		else reply.receipt?.(outgoing.type === 4 ? "accepted" : "upload_failed");
+		log(
+			result.hasServerId
+				? "微信接口返回消息编号，手机送达未知。"
+				: result.acceptedOnly
+					? "微信接口返回空对象，已受理，手机送达未知。"
+					: "已回复一条本人私聊。",
+		);
+	} catch (error) {
+		// The SDK throws on nonzero sendMessage ret. Never log its raw error.
+		if (
+			error instanceof Error &&
+			/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
+		)
+			return "expired";
+		if (input) state.receipt?.(input.id, "unknown");
+		reply?.receipt?.("unknown");
+		log("回复结果未确认，不自动重发。");
+	}
+}
+
 // The SDK needs the owner's current conversation token for delayed replies.
 // Keep it in memory only, and never carry it across a binding change.
 const replyContexts = new WeakMap();
@@ -234,171 +328,103 @@ export async function poll(state, api, answer, log = console.log, signal) {
 		state.receipt?.(input.id, reply ? "handled" : "silent");
 		if (!reply) continue;
 		if (signal?.aborted) return "stop";
-		try {
-			let outgoing;
-			if (typeof reply === "string")
-				outgoing = { type: 1, text_item: { text: reply } };
-			else {
-				if (!Buffer.isBuffer(reply.data) || !(await answer.valid?.())) continue;
-				if (reply.recheck && !(await reply.recheck())) throw Error("changed");
-				answer.attempted?.(reply);
-				try {
-					outgoing = await attachmentItem(
-						reply,
-						account.owner,
-						opts,
-						api.upload,
-					);
-				} catch {
-					// No attachment message has been dispatched yet. Do not retry the upload.
-					log("附件上传未完成，改为提示本人手动取回。");
-					outgoing = {
-						type: 1,
-						text_item: {
-							text: reply.lookupResult
-								? reply.lookupResult + "\n附件上传未完成，未重试。"
-								: "附件上传未完成，未自动重试。可说「再发一次」核对并重发，或说「查看工作文件」选择回传。",
-						},
-					};
-				}
-				if (signal?.aborted || !(await answer.valid())) continue;
-				if (reply.recheck && outgoing.type === 4 && !(await reply.recheck()))
-					throw Error("changed");
-			}
-			const result = await api.sendMessage({
-				...opts,
-				body: {
-					msg: {
-						from_user_id: "",
-						to_user_id: account.owner,
-						client_id: randomUUID(),
-						message_type: 2,
-						message_state: 2,
-						item_list: [outgoing],
-						context_token: m.context_token,
-					},
-				},
-			});
-			if (expired(result)) return "expired";
-			// Arrival delta includes transport delay. Never log the account, body or raw receipt.
-			const fields = ["ret", "errcode"].filter(
-				(key) => result?.[key] !== undefined,
-			);
-			log(
-				`回执字段 ${fields.join(",") || "无"}，接收时间差 ${received - input.at} ms。`,
-			);
-			const codes = [result?.ret, result?.errcode].filter(
-				(code) => code !== undefined,
-			);
-			if (!codes.length || codes.some((code) => code !== 0)) throw Error();
-			state.receipt?.(input.id, "accepted");
-			if (typeof reply === "string") answer.delivered?.(reply);
-			else reply.receipt?.(outgoing.type === 4 ? "accepted" : "upload_failed");
-			log(
-				result.hasServerId
-					? "微信接口返回消息编号，手机送达未知。"
-					: result.acceptedOnly
-						? "微信接口返回空对象，已受理，手机送达未知。"
-						: "已回复一条本人私聊。",
-			);
-		} catch (error) {
-			// The SDK throws on nonzero sendMessage ret. Never log its raw error.
-			if (
-				error instanceof Error &&
-				/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
-			)
-				return "expired";
-			state.receipt?.(input.id, "unknown");
-			reply?.receipt?.("unknown");
-			log("回复结果未确认，不自动重发。");
-		}
+		const status = await dispatchReply(state, api, answer, reply, {
+			account, input, received, contextToken: m.context_token, signal, log,
+		});
+		if (status) return status;
 	}
 	if (r.get_updates_buf) state.advance(r.get_updates_buf, Date.now());
 	// Keep notices out of the middle of a request/response or approval batch.
 	if (answer.notice && !r.msgs?.length && !signal?.aborted) {
 		const notice = await answer.notice();
 		const text = typeof notice === "string" ? notice : notice?.text;
-		if (text && !signal?.aborted && (await answer.valid?.())) {
-			const current = state.get();
-			if (
-				!current ||
-				current.owner !== account.owner ||
-				current.bot !== account.bot ||
-				current.since !== account.since ||
-				signal?.aborted
-			)
-				return "stop";
-			try {
-				const ctx = replyContexts.get(state);
-				const token =
-					ctx?.since === account.since &&
-					ctx?.owner === account.owner &&
-					ctx?.bot === account.bot
-						? ctx.token
-						: undefined;
-				const send = async (item) => {
-					const binding = state.get();
-					if (
-						signal?.aborted ||
-						binding?.owner !== account.owner ||
-						binding?.since !== account.since ||
-						binding?.bot !== account.bot ||
-						!(await answer.valid?.())
-					)
-						return "stop";
-					const result = await api.sendMessage({
-						...opts,
-						body: {
-							msg: {
-								from_user_id: "",
-								to_user_id: account.owner,
-								client_id: randomUUID(),
-								message_type: 2,
-								message_state: 2,
-								item_list: [item],
-								context_token: token,
-							},
-						},
-					});
-					if (expired(result)) return "expired";
-					const codes = [result?.ret, result?.errcode].filter(
-						(x) => x !== undefined,
-					);
-					if (!codes.length || codes.some((x) => x !== 0)) throw Error();
-				};
-				let failure = "";
-				for (const file of notice.files ?? []) {
-					if (signal?.aborted || !(await answer.valid?.())) return "stop";
-					try {
-						const item = await attachmentItem(
-							file,
-							account.owner,
-							opts,
-							api.upload,
-						);
-						const stop = await send(item);
-						if (stop) return stop;
-					} catch (e) {
-						if (/^sendMessage ret=-14(?:\s|$)/u.test(e?.message))
-							return "expired";
-						failure += "\n" + file.name + " 发送未确认，可从工作文件中取回。";
-					}
-				}
-				const stop = await send({
-					type: 1,
-					text_item: { text: text + failure },
-				});
-				if (stop) return stop;
-				answer.delivered?.(text + failure);
-				log("任务通知已提交，手机送达未知。");
-			} catch (error) {
+		let acknowledged = false;
+		try {
+			if (text && !signal?.aborted && (await answer.valid?.())) {
+				const current = state.get();
 				if (
-					error instanceof Error &&
-					/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
+					!current ||
+					current.owner !== account.owner ||
+					current.bot !== account.bot ||
+					current.since !== account.since ||
+					signal?.aborted
 				)
-					return "expired";
-				log("任务通知结果未确认，不重复发送。");
+					return "stop";
+				try {
+					const ctx = replyContexts.get(state);
+					const token =
+						ctx?.since === account.since &&
+						ctx?.owner === account.owner &&
+						ctx?.bot === account.bot
+							? ctx.token
+							: undefined;
+					const send = async (item) => {
+						const binding = state.get();
+						if (
+							signal?.aborted ||
+							binding?.owner !== account.owner ||
+							binding?.since !== account.since ||
+							binding?.bot !== account.bot ||
+							!(await answer.valid?.())
+						)
+							return "stop";
+						const result = await api.sendMessage({
+							...opts,
+							body: {
+								msg: {
+									from_user_id: "",
+									to_user_id: account.owner,
+									client_id: randomUUID(),
+									message_type: 2,
+									message_state: 2,
+									item_list: [item],
+									context_token: token,
+								},
+							},
+						});
+						if (expired(result)) return "expired";
+						const codes = [result?.ret, result?.errcode].filter(
+							(x) => x !== undefined,
+						);
+						if (!codes.length || codes.some((x) => x !== 0)) throw Error();
+					};
+					let failure = "";
+					for (const file of notice.files ?? []) {
+						if (signal?.aborted || !(await answer.valid?.())) return "stop";
+						try {
+							const item = await attachmentItem(
+								file,
+								account.owner,
+								opts,
+								api.upload,
+							);
+							const stop = await send(item);
+							if (stop) return stop;
+						} catch (e) {
+							if (/^sendMessage ret=-14(?:\s|$)/u.test(e?.message))
+								return "expired";
+							failure += "\n" + file.name + " 发送未确认，可从工作文件中取回。";
+						}
+					}
+					const stop = await send({
+						type: 1,
+						text_item: { text: text + failure },
+					});
+					if (stop) return stop;
+					answer.delivered?.(text + failure);
+					acknowledged = !failure;
+					log("任务通知已提交，手机送达未知。");
+				} catch (error) {
+					if (
+						error instanceof Error &&
+						/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
+					)
+						return "expired";
+					log("任务通知结果未确认，不重复发送。");
+				}
 			}
+		} finally {
+			if (text && !acknowledged) answer.noticeUnconfirmed?.(text);
 		}
 	}
 	return "ok";

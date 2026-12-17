@@ -94,7 +94,12 @@ export function taskWatch(
 			const view = await client.host.tasks();
 			if (closed || !(await valid()) || closed || stop.aborted) return;
 			const ids = store.taskIds(home);
-			for (const [n, w] of watching) {
+			// Snapshot the queue so moving an inspected task cannot revisit it.
+			for (const [n, w] of [...watching]) {
+				if (closed || stop.aborted) return;
+				if (watching.get(n) !== w) continue;
+				watching.delete(n);
+				watching.set(n, w);
 				if (ids[n - 1] !== w.id || now() >= w.until) {
 					save(n);
 					continue;
@@ -115,7 +120,13 @@ export function taskWatch(
 						.join(",");
 					if (!key || key === w.notified) continue;
 					const proposal = await present?.(view, client.host, w.id);
-					if (closed || stop.aborted || proposal === "") continue;
+					if (
+						closed ||
+						stop.aborted ||
+						watching.get(n) !== w ||
+						proposal === ""
+					)
+						continue;
 					w.notified = key;
 					save(n, w);
 					if (proposal) return proposal;

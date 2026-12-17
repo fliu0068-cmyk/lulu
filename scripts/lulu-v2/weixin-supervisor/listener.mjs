@@ -152,7 +152,7 @@ async function main() {
 				return r;
 			},
 		};
-		console.log("测试入口已启动");
+		console.log("微信监听已启动", process.env.LULU_BUILD ?? "local");
 		shutdown = outbox({
 			answer,
 			poll,

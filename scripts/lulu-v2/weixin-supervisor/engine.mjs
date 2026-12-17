@@ -1,9 +1,8 @@
 import { collect } from "./subprocess.mjs";
 import { parseEnv } from "node:util";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-export const root = join(homedir(), "Downloads/求职与项目/lulu");
+import { resolve, join } from "node:path";
+export const root = resolve(import.meta.dirname, "../../..");
 export const wx = join(root, "scripts/lulu-v2/weixin");
 export const dsh =
 	"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";

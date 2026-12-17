@@ -762,7 +762,8 @@ export function p2(
 				const latest = (await snapshot()).find((x) => x.id === t.id);
 				if (!latest || latest.updatedAt !== t.updatedAt)
 					return { error: "任务正在变化，请重新查看" };
-				return data;
+				const phase = follow.status(t.id, t.updatedAt);
+				return phase ? { ...data, followup: phase } : data;
 			}
 			if (name === "continue_investigation") {
 				if (!event || !lane().canInvestigate || event.id !== t?.id)
@@ -1935,6 +1936,11 @@ export function p2(
 		}
 	};
 	answer.processing = (input) => incoming.delete(input.id);
+	answer.noticeUnconfirmed = (reply) => {
+		if (lane().outgoing?.text !== reply || !lane().outgoing) return;
+		follow.transition(lane().outgoing.row, "sending", "unknown");
+		lane().outgoing = undefined;
+	};
 	answer.delivered = (reply) => {
 		if (lane().outgoing?.text === reply) {
 			set(

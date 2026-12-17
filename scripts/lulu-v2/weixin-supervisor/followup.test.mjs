@@ -148,3 +148,45 @@ test("real bridge binds an independent workspace, preserves owner scope and resu
 	assert.deepEqual(calls[1], ["original", "v", "只读补查"]);
 	assert.equal(record.previousUpdate, "v");
 });
+test("a recurring progress notice cannot starve a second task after recovery", async () => {
+	let at = 5000;
+	const managing = () => true;
+	managing.progress = () => "progress";
+	managing.capture = () => true;
+	const watch = taskWatch("home", {
+		valid: async () => true,
+		now: () => at,
+		store: {
+			taskIds: () => ["a", "b"],
+			pendingWatches: () => [
+				[1, { id: "a", until: 99999 }],
+				[2, { id: "b", until: 99999 }],
+			],
+			saveWatch() {},
+		},
+		connect: async () => ({
+			close() {},
+			host: {
+				status: async () => ({
+					home: "home",
+					mode: "assist",
+					channel: { local: true, bound: true, connected: true },
+				}),
+				tasks: async () => ({
+					tasks: [
+						{ id: "a", stage: "working" },
+						{ id: "b", stage: "done", updatedAt: "v" },
+					],
+					items: [],
+				}),
+			},
+		}),
+	});
+	assert.equal(await watch.take(null, managing), "progress");
+	at += 11000;
+	assert.deepEqual(await watch.take(null, managing), {
+		completed: "b",
+		version: "v",
+		n: 2,
+	});
+});

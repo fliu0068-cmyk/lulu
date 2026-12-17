@@ -202,3 +202,13 @@ test("empty after-action snapshot is never evidence of progress", async () => {
 	assert.equal(r.uncertain, true);
 	assert.ok(!r.changed);
 });
+test("same label cannot replay across views and returned effects identify the actual control", async () => {
+	const s = scenario();
+	const first = (await s.observe()).entries[1];
+	const second = (await s.observe()).entries[1];
+	assert.notEqual(first.control, second.control);
+	assert.equal((await s.act(first.control)).error, "stale");
+	const current = (await s.observe()).entries[1];
+	const r = await s.act(current.control);
+	assert.deepEqual(r.performed, { action: "press", label: current.label });
+});

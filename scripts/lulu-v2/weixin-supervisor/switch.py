@@ -10,7 +10,7 @@ import tempfile
 import time
 
 LAB = Path(__file__).resolve().parent
-WX = Path.home() / 'Downloads/求职与项目/lulu/scripts/lulu-v2/weixin'
+WX = LAB.parent / 'weixin'
 STATE = Path.home() / 'Library/Application Support/MiniHarness-Lulu-Weixin'
 COMMANDS = {'test': ['node', 'listener.mjs'], 'original': ['node', 'main.mjs', 'preview']}
 TIMEOUT = 45
@@ -54,6 +54,14 @@ def find():
                 except ProcessLookupError:
                     continue
                 raise SwitchError('无法核对监听目录，未切换')
+            # Explicit one-time migration from a previously installed copy.
+            old = os.environ.get('LULU_PREVIOUS_SUPERVISOR')
+            if label == 'test' and old and 'n' + str(Path(old).resolve()) in cwd.stdout.splitlines():
+                if not all((Path(old) / f).is_file() for f in ('listener.mjs','p2.mjs','switch.py')):
+                    raise SwitchError('原监听目录未通过校验')
+                if Path(old).resolve() != LAB:
+                    result.append((int(pid), 'previous'))
+                    continue
             if 'n' + str(folder(label)) in cwd.stdout.splitlines():
                 result.append((int(pid), label))
     return result
@@ -75,6 +83,10 @@ def preflight(target):
     for file in files:
         subprocess.run(['node', '--check', file], check=True, timeout=10)
     if target == 'test':
+        subprocess.run(['node', '--input-type=module', '-e',
+                        'await import("./p2.mjs"); await import("../weixin/transport.mjs"); '
+                        'await import("../weixin/controls.mjs"); await import("../weixin/preview.mjs")'],
+                       cwd=LAB, check=True, timeout=20)
         subprocess.run(['node', '--test', 'channel.test.mjs'], cwd=LAB,
                        check=True, timeout=60)
 
@@ -98,7 +110,12 @@ def start(label):
     if find():
         raise SwitchError('已有监听接管，未重复启动')
     with tempfile.NamedTemporaryFile(prefix='lulu-' + label + '-', delete=False) as log:
+        revision = subprocess.run(['git','rev-parse','--short','HEAD'], cwd=LAB,
+                                  capture_output=True, text=True, timeout=5)
+        build = revision.stdout.strip() or 'unversioned'
+        print('启动', label, build, folder(label), flush=True)
         proc = subprocess.Popen(COMMANDS[label], cwd=folder(label), start_new_session=True,
+                                env={**os.environ, 'LULU_BUILD': build},
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         print('PID', proc.pid, log.name, flush=True)
         healthy = False

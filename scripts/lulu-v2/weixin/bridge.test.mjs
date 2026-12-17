@@ -531,3 +531,34 @@ test("restart skips stale approvals and files, explains interruptions without re
 	assert.equal(results[3], "新文件");
 	assert.equal(s.get().cursor, "end");
 });
+
+test("failed background send marks only the attempted notice unconfirmed", async (t) => {
+	const { s } = setup(t);
+	const results = [];
+	const api = {
+		getUpdates: async () => ({ msgs: [] }),
+		sendMessage: async () => { throw Error("timeout"); },
+	};
+	const answer = {
+		valid: async () => true,
+		notice: async () => "report",
+		delivered: () => assert.fail(),
+		noticeUnconfirmed: text => results.push(text),
+	};
+	await poll(s, api, answer, () => {});
+	assert.deepEqual(results, ["report"]);
+});
+
+test("owner changed during file preparation prevents any upload or message", async (t) => {
+	const { dispatchReply } = await import("./bridge.mjs");
+	const { s } = setup(t);
+	const status = await dispatchReply(s, {upload: assert.fail, sendMessage: assert.fail},
+		{valid: async () => true}, {
+			name: "report.txt", data: Buffer.from("sample"),
+			recheck: async () => {
+				s.bind({owner:"another",bot:"test"},Date.now());
+				return true;
+			},
+		}, {account:s.get()});
+	assert.equal(status,"stop");
+});

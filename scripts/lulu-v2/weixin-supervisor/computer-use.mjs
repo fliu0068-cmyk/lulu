@@ -1,7 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
 	mkdir,
 	lstat,
@@ -108,6 +108,8 @@ export function computerUse({
 	verify = signed,
 }) {
 	const refs = new Map();
+	const session = randomUUID().slice(0, 6);
+	let generation = 0;
 	let blocked = false,
 		lastAction;
 	function unknown() {
@@ -277,6 +279,7 @@ export function computerUse({
 				blocked = true;
 			if (act) lastAction = { action: args.action, label: target.label };
 			const entries = [];
+			const viewId = session + "." + ++generation;
 			let size = 0,
 				current = 1,
 				nextPage;
@@ -292,7 +295,12 @@ export function computerUse({
 					key &&
 					rows.filter((r) => r.key === key).length === 1
 				) {
-					const control = randomBytes(8).toString("hex");
+					const control =
+						viewId +
+						"." +
+						(i + 1) +
+						":" +
+						Array.from(label).slice(0, 16).join("");
 					handle = {
 						requested,
 						identity: JSON.stringify(app),
@@ -326,7 +334,13 @@ export function computerUse({
 				page,
 				...(nextPage ? { nextPage } : {}),
 				entries,
-				...(act ? { changed, verified: result.verified === true } : {}),
+				...(act
+					? {
+							performed: lastAction,
+							changed,
+							verified: result.verified === true,
+						}
+					: {}),
 				...(blocked ? { uncertain: true } : {}),
 				notice: blocked
 					? "无法验证执行效果，本轮仅可观察。"
