@@ -924,3 +924,98 @@ test("earlier messages in a batch cannot create work after revocation arrives", 
 	assert.match(await k.answer("新建 工作", Date.now()), /未处理/);
 	assert.equal(k.submitted.length, 0);
 });
+
+for (const change of [
+	"summary",
+	"late report",
+	"new turn",
+	"temporarily unavailable",
+]) {
+	test("queued revision across version drift: " + change, async (t) => {
+		const { DatabaseSync } = await import("node:sqlite");
+		const k = fixture(t),
+			home = join(k.lab, "profile");
+		k.store.rememberTask(home, "id");
+		const task = {
+			id: "id",
+			updatedAt: "2026-01-01T00:00:00Z",
+			stage: "working",
+			title: "Review",
+		};
+		k.tasks.push(task);
+		const db = new DatabaseSync(join(home, "herd.db"));
+		try {
+			db.exec(
+				"CREATE TABLE tasks(id,stage,updated_at); CREATE TABLE transcript(id INTEGER PRIMARY KEY,task_id,role,at,text)",
+			);
+			const add = (role, at, text = "") =>
+				db
+					.prepare(
+						"INSERT INTO transcript(task_id,role,at,text) VALUES('id',?,?,?)",
+					)
+					.run(role, at, text);
+			add("prompt", task.updatedAt);
+			k.plan.push(tool("revise_task", { number: 1, instruction: "加上日期" }), {
+				content: "已排队",
+			});
+			await k.ask("m", "加上日期");
+			const version = "2026-01-01T00:00:01Z";
+			task.updatedAt = "2026-01-01T00:00:03Z";
+			task.stage = "done";
+			db.prepare("INSERT INTO tasks VALUES('id','done',?)").run(task.updatedAt);
+			if (change === "new turn") add("prompt", "2026-01-01T00:00:02Z");
+			if (change === "late report") add("tool", version, "herd_report");
+			if (change !== "temporarily unavailable")
+				add("agent", change === "summary" ? version : task.updatedAt);
+			const event = { completed: "id", version, n: 1 };
+			k.event(event);
+			let result = await k.answer.notice();
+			if (change === "temporarily unavailable") {
+				assert.equal(result, undefined);
+				assert.equal(k.submitted.length, 0);
+				k.expire();
+				add("agent", version);
+				result = await k.answer.notice();
+			}
+			if (change === "new turn") {
+				assert.match(result, /没有自动提交/);
+				assert.equal(k.submitted.length, 0);
+			} else {
+				assert.match(result, /已接上/);
+				assert.equal(k.submitted.length, 1);
+				assert.equal(k.submitted[0].updatedAt, task.updatedAt);
+				assert.equal(k.submitted[0].prompt, "加上日期");
+			}
+			k.event(event);
+			assert.equal(await k.answer.notice(), undefined);
+		} finally {
+			db.close();
+		}
+	});
+}
+
+test("preflight conflict requires a refreshed task and a second independent check", async (t) => {
+	let checks = 0;
+	const k = fixture(t, {
+		policy: async (req) => {
+			assert.equal(req.operation, "revise_task");
+			if (++checks === 1) k.tasks[0].updatedAt = "v2";
+			return true;
+		},
+	});
+	k.store.rememberTask(join(k.lab, "profile"), "id");
+	k.tasks.push({ id: "id", stage: "done", title: "Review", updatedAt: "v1" });
+	const change = tool("revise_task", { number: 1, instruction: "加上日期" });
+	k.plan.push(
+		change,
+		change,
+		tool("read_task", { number: 1 }),
+		change,
+		change,
+		{ content: "已提交" },
+	);
+	await k.ask("x", "加上日期");
+	assert.equal(checks, 2);
+	assert.equal(k.submitted.length, 1);
+	assert.equal(k.submitted[0].updatedAt, "v2");
+});

@@ -440,6 +440,7 @@ export function p2(
 			.slice(0, 14);
 		const fresh = new Set();
 		const mutate = new Set();
+		const observed = new Map();
 		const check = async (name, args, deadline) => {
 			if (event || stopped() || deadline.aborted) return false;
 			const request = {
@@ -601,6 +602,7 @@ export function p2(
 				);
 				register(id, managed(id)?.goal || t.title, {
 					queued: true,
+					turn: managed(id)?.queued ? managed(id).turn : promptId(id),
 					request: text.slice(0, 1800),
 				});
 				port.track?.(id, t.n);
@@ -933,7 +935,9 @@ export function p2(
 					return t.waiting
 						? stop(await port("/待审批", false, t.id))
 						: "目前无需审批";
-				return detail(t, args.page);
+				const info = await detail(t, args.page);
+				if (!event && !readOnly) observed.set(t.id, t);
+				return info;
 			}
 			if (["read_website", "open_website", "follow_web_link"].includes(name))
 				return web(name, args, deadline);
@@ -1211,6 +1215,7 @@ export function p2(
 				return stop(draft("stop", t));
 			}
 			if (name === "revise_task" || name === "submit_note") {
+				if (observed.get(t.id)?.n === number) t = observed.get(t.id);
 				const prompt = name === "submit_note" ? note(t.id) : args.instruction;
 				if (
 					typeof prompt !== "string" ||
@@ -1230,8 +1235,14 @@ export function p2(
 				)
 					return stop(draft("update", t, prompt, name === "submit_note", true));
 				const latest = (await snapshot()).find((x) => x.id === t.id);
-				if (!latest || latest.n !== number || latest.updatedAt !== t.updatedAt)
-					return "任务已变化，需重新查看";
+				if (!latest || latest.n !== number) return denied;
+				if (latest.updatedAt !== t.updatedAt) {
+					return {
+						status: "version_conflict",
+						detail:
+							"尚未提交。任务已变化，可用 read_task 核对新状态后重新判断是否补充。",
+					};
+				}
 				if (name === "submit_note" && !resumable(t))
 					return "补充仍在等待本轮任务结束";
 				mutate.add(t.id);
@@ -1520,7 +1531,7 @@ export function p2(
 				p.id,
 				p.prompt,
 			);
-			register(p.id, t.title, { queued: true });
+			register(p.id, t.title, { queued: true, turn: promptId(p.id) });
 			port.track?.(p.id, t.n);
 			return "我会在这轮结束后把补充交给原任务。";
 		}
@@ -2074,6 +2085,22 @@ export function p2(
 		lane().requestId = undefined;
 		return notify();
 	};
+	// A task may have multiple turns. Only read an identifier, never the prompt body.
+	function promptId(id) {
+		let d;
+		try {
+			d = new DatabaseSync(join(home, "herd.db"), { readOnly: true });
+			return d
+				.prepare(
+					"SELECT id FROM transcript WHERE task_id=? AND role='prompt' ORDER BY id DESC LIMIT 1",
+				)
+				.get(id)?.id;
+		} catch {
+			return undefined;
+		} finally {
+			d?.close();
+		}
+	}
 	// AgentHerd can update its short desktop summary after publishing the
 	// executor response. Reconcile only when the same completed turn is proven.
 	function sameReport(t, notice) {
@@ -2081,7 +2108,6 @@ export function p2(
 			!t ||
 			t.stage !== "done" ||
 			t.waiting ||
-			note(t.id) ||
 			t.id !== notice.completed ||
 			ids()[t.n - 1] !== t.id
 		)
@@ -2132,23 +2158,39 @@ export function p2(
 			t = all.find((x) => x.id === notice.completed && x.n === notice.n);
 		const refreshed =
 			t && t.updatedAt !== notice.version && sameReport(t, notice);
-		if (
-			!t ||
-			(t.updatedAt !== notice.version && !refreshed) ||
-			t.waiting ||
-			!resumable(t)
-		) {
-			if (t && t.updatedAt !== notice.version)
+		const drift = t && t.updatedAt !== notice.version;
+		if (!t || t.waiting || !resumable(t)) {
+			if (drift && !note(t.id))
 				follow.transition(notice, "pending", "superseded");
 			return;
 		}
 		const job = managed(t.id);
+		if (drift && !refreshed && !note(t.id)) {
+			follow.transition(notice, "pending", "superseded");
+			return;
+		}
 		if (incoming.size) return;
 		const emit = (text) => {
 			if (!text || !follow.transition(notice, "pending", "sending")) return;
 			lane().outgoing = { text, row: notice };
 			return text;
 		};
+		const turn = job?.queued && job.turn ? promptId(t.id) : undefined;
+		const different = turn != null && turn !== job.turn;
+		if (
+			note(t.id) &&
+			((drift && !refreshed) ||
+				(job?.queued && (job.turn !== turn || (drift && !turn))))
+		) {
+			// Report and transcript can arrive separately. Retry reads, never guessed writes.
+			if (!different && now() - notice.created < 120000) return;
+			if (job?.queued) forgetQueue(t.id);
+			return emit(
+				"#" +
+					t.n +
+					" 的执行记录已变化，无法确认仍是原来那一轮。补充已保留，没有自动提交。",
+			);
+		}
 		if (!job) return emit(summary(t, true));
 		if (job.queued && note(t.id)) {
 			const prompt = note(t.id);
@@ -2172,14 +2214,17 @@ export function p2(
 						issued === revision &&
 						!stopped() &&
 						!incoming.size &&
+						(!turn || promptId(t.id) === turn) &&
 						note(t.id) === prompt,
 					prompt,
 					managed: true,
 				});
 			} catch {}
 			if (result?.state === "queued" && result.number === t.n) {
-				forget(t.id);
-				register(t.id, prompt, { request: job.request });
+				if (note(t.id) === prompt && !managed(t.id)?.queued) {
+					forget(t.id);
+					register(t.id, prompt, { request: job.request });
+				}
 				follow.transition(notice, "dispatch", "continued");
 				return "#" + t.n + " 已接上你刚才补充的要求，等新结果出来我再告诉你。";
 			}

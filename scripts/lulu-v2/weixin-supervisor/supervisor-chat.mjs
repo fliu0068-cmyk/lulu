@@ -191,7 +191,11 @@ const tools = [
 		{ number, instruction: { type: "string" } },
 	),
 	tool("submit_note", "将已有暂存要求交回原任务。", { number }),
-	tool("stop_task", "用户明确要求终止某项工作时，准备停止。可能无法恢复，不能代替临时暂停。", { number }),
+	tool(
+		"stop_task",
+		"用户明确要求终止某项工作时，准备停止。可能无法恢复，不能代替临时暂停。",
+		{ number },
+	),
 ];
 // Unknown tools are never available in a read-only repair.
 const observationsOnly = new Set([
@@ -368,6 +372,8 @@ export async function converse({
 	const trail = [];
 	let uncertain = false;
 	const attempted = new Set();
+	const conflicts = new Map();
+	const retried = new Set();
 	let readOnly = false;
 	const repeated = new Map();
 	const views = new Map();
@@ -538,6 +544,21 @@ export async function converse({
 			} else {
 				if (!observation) attempted.add(id);
 				result = await invoke(name, args, deadline, calls.length > 1, readOnly);
+				// Release a pre-dispatch conflict once, only after a fresh read of that task.
+				if (
+					(name === "revise_task" || name === "submit_note") &&
+					result?.status === "version_conflict" &&
+					!retried.has(id)
+				)
+					conflicts.set(id, args.number);
+				if (name === "read_task" && !result?.error && !readOnly) {
+					for (const [key, number] of conflicts)
+						if (number === args.number) {
+							conflicts.delete(key);
+							retried.add(key);
+							attempted.delete(key);
+						}
+				}
 				if (observation) {
 					// Compare observable data only. Pass the fresh handles to the model.
 					const view = JSON.stringify(result ?? null, (k, v) =>
