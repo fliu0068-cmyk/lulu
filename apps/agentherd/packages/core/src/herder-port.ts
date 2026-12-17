@@ -402,6 +402,8 @@ export interface WeixinTurn {
   session?: string;
   style?: string;
   locationPending?: boolean;
+  discoveryDate?: string;
+  fileCandidates?: string;
   text: string;
   history: string[];
   budget: number;
@@ -410,6 +412,9 @@ export interface WeixinResult {
   limitReached?: boolean;
   askLocation?: boolean;
   usePrevious?: boolean;
+  deliver?: boolean;
+  search?: {terms:string;date:string;extension:string};
+  goal?: string;
   /** On timeout requests may include reserved calls, not actual usage. */
   timedOut?: boolean;
   requests: number;

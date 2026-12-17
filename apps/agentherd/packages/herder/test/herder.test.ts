@@ -1181,10 +1181,7 @@ describe("Weixin turns on the resident Herder", () => {
       (ctx) => {
         expect(JSON.stringify(ctx.messages[0])).toContain("web_search");
         expect(JSON.stringify(ctx.messages[0])).not.toContain('"name":"session_prompt"');
-        return fauxAssistantMessage(
-          [fauxToolCall("session_start", { kind: "file", location: "here" })],
-          { stopReason: "toolUse" },
-        );
+        return fauxAssistantMessage([fauxToolCall("session_start", {})], { stopReason: "toolUse" });
       },
     ]);
     const result = await herder.weixinTurn({ text: "create folder here", history: [], budget: 3 });
@@ -1209,29 +1206,23 @@ describe("Weixin turns on the resident Herder", () => {
     expect(rec.said).toEqual([]);
   });
 
-  it("does not invent a location or combine an unrelated previous request", async () => {
+  it("delegates without a path and carries explicit owner delivery separately", async () => {
     const { herder, rec, faux } = setup();
     faux.setResponses(
       [
-        { kind: "file", location: "invented" },
-        { kind: "location_reply", location: "here" },
-        { kind: "location_reply", location: "here" },
+        { deliver: true, deliveryQuote: "发给我" },
+        { deliver: true, deliveryQuote: "找 smart doc" },
+        { deliver: false, deliveryQuote: "" },
       ].map(
         (args) => () =>
           fauxAssistantMessage([fauxToolCall("session_start", args)], { stopReason: "toolUse" }),
       ),
     );
-    const input = { text: "create folder", history: [], budget: 1 };
-    const first = await herder.weixinTurn(input);
-    expect(first.askLocation).toBe(true);
-    expect(first.action).toBeUndefined();
-    const reply = { ...input, text: "here", history: [input.text, first.reply ?? ""] };
-    expect((await herder.weixinTurn(reply)).action).toBeUndefined();
-    expect(await herder.weixinTurn({ ...reply, locationPending: true })).toEqual({
-      requests: 1,
-      action: "session_start",
-      usePrevious: true,
-    });
+    const input = { text: "找一下 AdBid 文档发给我", history: [], budget: 1 };
+    const task = { requests: 1, action: "session_start" };
+    expect(await herder.weixinTurn(input)).toEqual({ ...task, deliver: true });
+    expect(await herder.weixinTurn({ ...input, text: "撤回，我现在要找 smart doc" })).toEqual(task);
+    expect(await herder.weixinTurn({ ...input, text: "保存这张面包照片，以后复习" })).toEqual(task);
     expect(rec.started).toEqual([]);
   });
 
@@ -1243,10 +1234,9 @@ describe("Weixin turns on the resident Herder", () => {
       faux.setResponses([
         () => {
           clock.mockReturnValue(start + 60000);
-          return fauxAssistantMessage(
-            [fauxToolCall("session_start", { kind: "other", location: "" })],
-            { stopReason: "toolUse" },
-          );
+          return fauxAssistantMessage([fauxToolCall("session_start", {})], {
+            stopReason: "toolUse",
+          });
         },
         () => fauxAssistantMessage("desktop-back"),
       ]);
