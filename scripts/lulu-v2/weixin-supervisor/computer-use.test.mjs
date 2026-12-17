@@ -53,8 +53,8 @@ function scenario(options = {}) {
 		checked,
 		observe: (page) =>
 			invoke("computer_observe", { name: "Test", page }, signal),
-		act: (control, action = "press", text) =>
-			invoke("computer_act", { control, action, text }, signal),
+		act: (control, action = "press", text, page) =>
+			invoke("computer_act", { control, action, text, page }, signal),
 		deny: () => (ok = false),
 		expire: () => (at += 46000),
 	};
@@ -211,4 +211,102 @@ test("same label cannot replay across views and returned effects identify the ac
 	const current = (await s.observe()).entries[1];
 	const r = await s.act(current.control);
 	assert.deepEqual(r.performed, { action: "press", label: current.label });
+});
+
+test("action policy sees the issued page even if the model specifies another page", async () => {
+	const s = scenario();
+	for (let i = 0; i < 120; i++)
+		s.rows.push({
+			key: "k" + i,
+			role: "AXButton",
+			label: "item " + i,
+			actions: ["press"],
+		});
+	const second = await s.observe(2);
+	const target = second.entries[2];
+	const result = await s.act(target.control, "press", undefined, 1);
+	assert.equal(s.checked.at(-1).page, 2);
+	assert.equal(result.sourcePage, 2);
+	assert.equal(result.page, 2);
+	assert.ok(
+		result.entries.some(
+			(x) => x.label === target.label && x.control !== target.control,
+		),
+	);
+});
+test("page boundaries stay stable across generation changes", async () => {
+	const s = scenario();
+	for (let i = 0; i < 170; i++)
+		s.rows.push({
+			key: "k" + i,
+			role: "AXButton",
+			label: "item " + i,
+			actions: ["press"],
+		});
+	const labels = async () => {
+		let page = 1;
+		const out = [];
+		do {
+			const r = await s.observe(page);
+			out.push(...r.entries.map((e) => e.label));
+			page = r.nextPage;
+		} while (page);
+		return out;
+	};
+	for (let n = 0; n < 4; n++)
+		assert.deepEqual(
+			await labels(),
+			s.rows.map((r) => r.label),
+		);
+});
+test("action readback follows a unique anchor, then falls back for a new window", async () => {
+	const rows = Array.from({ length: 110 }, (_, i) => ({
+		key: "id" + i,
+		role: "AXButton",
+		label: "row " + i,
+		actions: ["press"],
+	}));
+	let calls = 0;
+	const s = scenario({
+		read: async (req) => {
+			const result = { pid: "8", performed: !!req.action, verified: true };
+			if (++calls === 1) return { ...result, rows };
+			if (calls === 2)
+				return {
+					...result,
+					rows: [
+						rows.find((x) => x.key === req.key),
+						...rows.filter((x) => x.key !== req.key),
+					],
+				};
+			return { ...result, rows: [{ role: "AXWindow", label: "different" }] };
+		},
+	});
+	const button = (await s.observe(2)).entries[1];
+	const moved = await s.act(button.control);
+	assert.equal(moved.sourcePage, 2);
+	assert.equal(moved.page, 1);
+	assert.equal(moved.entries[0].label, button.label);
+	const next = await s.act(moved.entries[0].control);
+	assert.equal(next.page, 1);
+	assert.equal(next.entries[0].label, "different");
+});
+test("application tree never yields menu labels, controls or action evidence", async () => {
+	const menu = {
+		role: "AXApplication",
+		label: "private menu",
+		key: "menu",
+		actions: ["press"],
+	};
+	const s = scenario();
+	s.rows.unshift(menu);
+	const hidden = await s.observe();
+	assert.equal(hidden.error, "window_unavailable");
+	assert.ok(!JSON.stringify(hidden).includes(menu.label));
+	s.rows.shift();
+	const button = (await s.observe()).entries[1];
+	s.rows.unshift(menu);
+	const result = await s.act(button.control);
+	assert.equal(result.uncertain, true);
+	assert.equal(result.entries, undefined);
 });

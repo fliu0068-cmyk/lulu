@@ -191,7 +191,7 @@ const tools = [
 		{ number, instruction: { type: "string" } },
 	),
 	tool("submit_note", "将已有暂存要求交回原任务。", { number }),
-	tool("stop_task", "用户明确放弃某项工作时，准备停止。", { number }),
+	tool("stop_task", "用户明确要求终止某项工作时，准备停止。可能无法恢复，不能代替临时暂停。", { number }),
 ];
 // Unknown tools are never available in a read-only repair.
 const observationsOnly = new Set([

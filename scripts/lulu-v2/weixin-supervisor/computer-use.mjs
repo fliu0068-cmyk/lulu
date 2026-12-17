@@ -139,7 +139,7 @@ export function computerUse({
 					!target.actions.includes(args.action))
 			)
 				return fail("stale", "控件已变化或不支持此操作，请重新观察。");
-			const page = act || args.page === undefined ? 1 : args.page;
+			const page = act ? target.page : args.page === undefined ? 1 : args.page;
 			if (!Number.isSafeInteger(page) || page < 1 || page > 32)
 				return fail("invalid", "页码无效");
 			const text = args.text;
@@ -220,6 +220,17 @@ export function computerUse({
 				throw Error("missing snapshot");
 			if (act && (result.pid !== target.pid || result.performed !== true))
 				return unknown();
+			// Some sessions expose the application menu tree as the focused window.
+			// Never forward those labels or issue controls outside the requested window.
+			const wrongRoot = (rows) =>
+				["AXApplication", "AXMenuBar", "AXMenuBarItem"].includes(rows[0]?.role);
+			if (wrongRoot(result.rows))
+				return act
+					? unknown()
+					: fail(
+							"window_unavailable",
+							"应用已运行，但没有可读的目标窗口，可能已锁屏或窗口未就绪。无需重新启动或翻页，不能推断缺少授权。",
+						);
 			const snapshot = (rawRows) => {
 				const rows = rawRows
 					.slice(0, 350)
@@ -265,6 +276,7 @@ export function computerUse({
 					later.error ||
 					later.pid !== target.pid ||
 					!Array.isArray(later.rows) ||
+					wrongRoot(later.rows) ||
 					!later.rows.length
 				)
 					return unknown();
@@ -278,11 +290,14 @@ export function computerUse({
 			)
 				blocked = true;
 			if (act) lastAction = { action: args.action, label: target.label };
-			const entries = [];
-			const viewId = session + "." + ++generation;
-			let size = 0,
-				current = 1,
-				nextPage;
+			// Compute stable page boundaries before issuing new references. The
+			// selected page may move if the native tree changed after an action.
+			const pages = [[]];
+			const viewId = session + "." + String(++generation).padStart(3, "0");
+			let size = 0;
+			const counts = new Map();
+			for (const row of rows)
+				counts.set(row.key, (counts.get(row.key) ?? 0) + 1);
 			for (const [i, row] of rows.entries()) {
 				const { key, actions, role, label } = row;
 				if (!label && !actions.length) continue;
@@ -293,7 +308,7 @@ export function computerUse({
 					actions.length &&
 					typeof key === "string" &&
 					key &&
-					rows.filter((r) => r.key === key).length === 1
+					counts.get(key) === 1
 				) {
 					const control =
 						viewId +
@@ -317,22 +332,35 @@ export function computerUse({
 					Object.assign(item, { control, actions: [...actions] });
 				}
 				const cost = JSON.stringify(item).length + 1;
-				if (size + cost > 5750) {
-					if (current === page) {
-						nextPage = page + 1;
-						break;
-					}
-					current++;
+				if (size && size + cost > 5200) {
+					pages.push([]);
 					size = 0;
 				}
-				if (current === page && handle) refs.set(item.control, handle);
+				pages.at(-1).push({ item, handle, key });
 				size += cost;
-				if (current === page) entries.push(item);
 			}
+			let selected = page;
+			if (act) {
+				const anchor =
+					counts.get(target.key) === 1
+						? pages.findIndex((group) =>
+								group.some((r) => r.key === target.key),
+							) + 1
+						: 0;
+				selected =
+					anchor ||
+					(target.window === rows[0]?.label && pages[page - 1] ? page : 1);
+			}
+			const entries = (pages[selected - 1] ?? []).map(({ item, handle }) => {
+				if (handle) refs.set(item.control, { ...handle, page: selected });
+				return item;
+			});
 			return {
 				application: app.name,
-				page,
-				...(nextPage ? { nextPage } : {}),
+				page: selected,
+				pageCount: pages.length,
+				...(act ? { sourcePage: page } : {}),
+				...(selected < pages.length ? { nextPage: selected + 1 } : {}),
 				entries,
 				...(act
 					? {

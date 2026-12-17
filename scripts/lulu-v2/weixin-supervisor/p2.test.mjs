@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { p2 } from "./p2.mjs";
 const code = (s) => s.match(/确认 (\d{6})/u)[0];
-function kit(t) {
+function kit(t, policy = async () => false) {
 	const lab = mkdtempSync(join(tmpdir(), "p2-check-")),
 		ops = [],
 		all = [
@@ -31,6 +31,7 @@ function kit(t) {
 	const boot = () =>
 		p2(async (s) => "legacy " + s, {
 			port,
+			policy,
 			home: lab,
 			lab,
 			saved,
@@ -122,13 +123,21 @@ test("save running supplement, restart and submit to matching ID only", async (t
 	assert.doesNotMatch(await ask("查询 #1"), /加日期/);
 });
 test("stop requires confirmed current version; model cannot dispatch", async (t) => {
-	const { ask, ops, all } = kit(t);
-	const c = code(await ask("暂停这项"));
+	const { ask, ops, all } = kit(t, async ({ operation, parameters }) =>
+		operation === "stop_task" && parameters.number === 1,
+	);
+	const c = code(await ask("停止这项"));
 	all[0].updatedAt = "v2";
 	await ask(c);
 	assert.deepEqual(ops, []);
 	await ask(code(await ask("停止 #1")));
 	assert.deepEqual(ops, ["/停止任务 1"]);
+});
+test("denied stop proposal cannot become a confirmable action", async (t) => {
+	const { ask, ops } = kit(t);
+	assert.doesNotMatch(await ask("暂停这项"), /确认 \d{6}/u);
+	await ask("好");
+	assert.deepEqual(ops, []);
 });
 test("rollback persists", async (t) => {
 	const { ask, restart } = kit(t);
