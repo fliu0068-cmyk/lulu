@@ -1,5 +1,3 @@
 #!/bin/zsh -f
 set -eu
-cd "${0:A:h}"
-export LULU_PREVIEW_BUILD=packaged
-exec ./启用微信电脑控制.command
+exec "${0:A:h}/../../../启动噜噜.command"

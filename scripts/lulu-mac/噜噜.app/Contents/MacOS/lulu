@@ -1,15 +1,4 @@
 #!/bin/zsh -f
 set -eu
-# Resolve from this bundle, even when launched via a Finder alias.
-cd "${0:A:h}/../../../../.."
-electron="$PWD/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
-if [[ ! -x .venv/bin/python || ! -x "$electron" ]]; then
-  /usr/bin/osascript -e 'display alert "噜噜还没有安装完成" message "请按仓库 desktop/README.md 安装 Python 环境和 Electron，然后再打开噜噜。"'
-  exit 1
-fi
-# Finder starts with a minimal PATH. MCP commands may live in Homebrew.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-if [[ ${1-} == --smoke ]]; then
-  exec "$electron" "$PWD/desktop" --smoke
-fi
-exec "$electron" "$PWD/desktop"
+# Resolve from this bundle, including when opened via a Finder alias.
+exec "${0:A:h}/../../../../../启动噜噜.command"

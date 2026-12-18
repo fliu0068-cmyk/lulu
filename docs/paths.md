@@ -9,10 +9,10 @@ git remote -v
 
 SSH 用户使用 `git@github.com:fliu0068-cmyk/lulu.git`。克隆目录可自定，所有文档中的相对路径均以仓库根目录为起点。
 
-| 旧入口 | 当前处理 |
+| 路径或入口 | 当前处理 |
 | --- | --- |
 | 本机原目录 mini-harness | 同级相对符号链接指向 lulu，共用同一份 .git、.env 和本地依赖 |
-| 启动噜噜.command | 继续打开旧版。新版入口见[指南](README.md) |
+| 启动噜噜.command | 启动当前桌面端和微信主管，见[指南](lulu-beta.md) |
 | mini-harness、mini-migrate、mini_harness | 保留工作台命令、Python 包名和导入路径。工作台版本独立于桌面产品 |
 | apps/agentherd、@agentherd/*、scripts/lulu-v2 | 保留技术目录与工作区包名，避免破坏模块解析和构建 |
 | MiniHarness-Lulu、MiniHarness-Lulu-Goals、MiniHarness-Lulu-Weixin | 保留 macOS 用户目录 Library/Application Support 下的现有目录 |

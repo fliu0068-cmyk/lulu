@@ -2,6 +2,13 @@
 set -eu
 cd "${0:A:h}"
 found=0
+supervisor="${PWD:h}/weixin-supervisor"
+for pid in $(/usr/bin/pgrep -u "$UID" -f '^node listener[.]mjs$' || true); do
+  if /usr/sbin/lsof -a -p "$pid" -d cwd -Fn | /usr/bin/grep -Fxq "n$supervisor"; then
+    kill -TERM "$pid"
+    found=1
+  fi
+done
 for pid in $(/usr/bin/pgrep -u "$UID" -f '^node main[.]mjs (preview|control|chat|echo)$' || true); do
   if /usr/sbin/lsof -a -p "$pid" -d cwd -Fn | /usr/bin/grep -Fxq "n$PWD"; then
     kill -TERM "$pid"

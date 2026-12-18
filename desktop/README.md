@@ -6,9 +6,9 @@
 
 <img src="../docs/lulu-source.png" width="360" alt="噜噜查阅学习计划，回答周四复习 Java 内存模型，展开后可核对原文">
 
-## 打开
+## 当前启动入口
 
-装好依赖后，双击仓库里的 [噜噜.app](../scripts/lulu-mac/噜噜.app) 或 [启动噜噜.command](../启动噜噜.command)。启动器依赖这个仓库，放在桌面时请创建 Finder 替身。无需绑定飞书。
+根目录的 [启动噜噜.command](../启动噜噜.command) 和 [噜噜.app](../scripts/lulu-mac/噜噜.app) 均启动当前主管。请按[当前安装指南](../docs/lulu-beta.md)配置。下文仅存档原桌面开发环境。
 
 首次安装需要 Python 3.11+、Node.js 22+ 和 DeepSeek API。在仓库根目录的 `.env` 填写 `DEEPSEEK_API_KEY`，可通过 `DEEPSEEK_MODEL` 指定模型。兼容项目原有的 DeepSeek 官方 Anthropic 接口配置。然后在仓库根目录运行以下命令。
 

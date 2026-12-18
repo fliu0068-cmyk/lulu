@@ -28,7 +28,7 @@
 | [#12](https://github.com/fliu0068-cmyk/lulu/pull/12) | 早期噜噜、文档问答、检索、提醒和项目订阅 | feat/lulu-personal-agent → feat/conversational-workbench | 4/4 |
 | [#13](https://github.com/fliu0068-cmyk/lulu/pull/13) | README 功能说明 | docs/lulu-homepage → feat/lulu-personal-agent | 2/2 |
 
-只有 #10 直接面向 main。#13 是文档分支，合并它不会带入 AgentHerd。最新 [Release v0.6.0](https://github.com/fliu0068-cmyk/lulu/releases/tag/v0.6.0) 发布于 12 月 9 日。以上 CI 和发行版均不覆盖本地 H 系列。
+只有 #10 直接面向 main。#13 是文档分支，合并它不会带入 AgentHerd。当时的版本 v0.6.0 发布于 12 月 9 日。以上 CI 和发行版均不覆盖本地 H 系列。
 
 ## 三、功能进度与验收边界
 

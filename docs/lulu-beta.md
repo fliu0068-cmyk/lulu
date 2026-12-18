@@ -47,7 +47,7 @@ cd lulu
 )
 ```
 
-3. 首次绑定本人微信时运行 `scripts/lulu-v2/weixin/绑定微信.command` 并扫码。确认没有其他监听、退出已有预览桌宠后，在根目录运行 `LULU_PREVIEW_BUILD=independent scripts/lulu-v2/weixin/启用微信电脑控制.command` 完成桌面关联。看到连接成功后，在该终端按 Ctrl+C 停止旧监听，再切换主管。已有正常绑定的用户无需重新扫码。
+3. 首次绑定本人微信时运行 `scripts/lulu-v2/weixin/绑定微信.command` 并扫码。确认没有其他监听、退出已有预览桌宠后，在根目录运行 `scripts/lulu-v2/weixin/启用微信电脑控制.command`。此命令关联桌面后直接启动当前主管。已有正常绑定的用户无需重新扫码。
 4. 如需操作应用，阅读并运行 `scripts/lulu-v2/weixin-supervisor/build-computer.command`，在 macOS 辅助功能中授权 Lulu Computer Plus。已有该组件时保留现有签名。网页读取和旧版界面工具各有独立组件，见[组件目录](../scripts/lulu-v2/weixin-supervisor/)。
 
 ## 启动与升级
@@ -62,6 +62,8 @@ cd scripts/lulu-v2/weixin-supervisor
 # 仅在预检通过并准备切换时运行
 ./switch.command restart
 ```
+
+需要停止接收时，可双击 `scripts/lulu-v2/weixin/停止微信监听.command`。已提交的任务仍在桌面端运行。
 
 检查日志中的轮询连接提示，再运行 `./switch.command check` 核对单监听。源码压缩包没有 Git 元数据，日志版本可能显示为 `unversioned`。
 

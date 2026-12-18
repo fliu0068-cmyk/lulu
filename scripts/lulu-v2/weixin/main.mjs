@@ -55,6 +55,12 @@ async function run() {
 			process.exitCode = 1;
 			return;
 		}
+		if (command === "link") {
+			const { previewHome } = await import("./preview.mjs");
+			if (!linkDesktop(dir, previewHome(saved), saved, true)) throw Error();
+			console.log("已关联本人微信和本机桌面。");
+			return;
+		}
 		if (command === "chat" || command === "control" || command === "preview") {
 			let home = resolve(
 				process.env.AGENTHERD_HOME || join(homedir(), ".lulu-v2"),

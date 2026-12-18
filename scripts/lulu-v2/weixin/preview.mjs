@@ -43,7 +43,7 @@ export function previewBinary(build, arch = process.arch) {
 		import.meta.dirname,
 		"../../../apps/agentherd/apps/desktop",
 		"release",
-		"mac-" + arch + "-preview" + (build === "independent" ? "-independent" : build === "candidate" ? "-candidate" : ""),
+		"mac-" + arch + "-preview-independent",
 		"噜噜预览.app",
 		"Contents",
 		"MacOS",
@@ -53,7 +53,6 @@ export function previewBinary(build, arch = process.arch) {
 export async function startPreview(home, signal) {
 	const build = process.env.LULU_PREVIEW_BUILD;
 	if (await desktopReady(home, { signal })) {
-		if (build === "candidate") throw Error("已有桌宠在运行，未切换候选版。");
 		return;
 	}
 	signal.throwIfAborted();
@@ -65,7 +64,7 @@ export async function startPreview(home, signal) {
 	const packaged = !!binary;
 	if (binary && !existsSync(binary))
 		throw Error("找不到本机预览应用，请先打包");
-	if (build === "candidate" || build === "independent")
+	if (packaged)
 		execFileSync(
 			"/usr/bin/codesign",
 			["--verify", "--deep", "--strict", join(binary, "../../..")],
