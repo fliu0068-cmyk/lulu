@@ -274,7 +274,10 @@ export function p2(
 	};
 	const register = (id, goal, extra = {}) =>
 		set(managedKey(id), JSON.stringify({ goal, at: now(), ...extra }));
+	// Continuation capabilities live only in this process and never in persisted notes.
+	const continuationGrants = new Map();
 	const revokeContinuation = (id) => {
+		continuationGrants.delete(id);
 		const job = managed(id);
 		if (!job?.investigate && !job?.queued) return;
 		set(
@@ -290,6 +293,7 @@ export function p2(
 		for (const id of ids()) revokeContinuation(id);
 	};
 	const forgetQueue = (id) => {
+		continuationGrants.delete(id);
 		const m = managed(id);
 		if (m?.queued) register(id, m.goal);
 	};
@@ -589,30 +593,17 @@ export function p2(
 			status:
 				"未执行，未核实该范围的授权。必要时问清目标或范围，不可换工具绕过。",
 		};
-		const submit = async (prompt, t, deadline) => {
+		const submit = async (prompt, t, deadline, revisionRequest = false) => {
 			if (deadline.aborted || stopped() || epoch !== revision) return denied;
 			const id = t?.id,
 				version = t?.updatedAt;
-			if (t && (!resumable(t) || t.waiting)) {
-				const combined = [note(id), prompt].filter(Boolean).join("\n");
-				if (combined.length > 800) return "补充太长，不能追加";
-				db.prepare("INSERT OR REPLACE INTO notes VALUES(?,?)").run(
-					id,
-					combined,
-				);
-				register(id, managed(id)?.goal || t.title, {
-					queued: true,
-					turn: managed(id)?.queued ? managed(id).turn : promptId(id),
-					request: text.slice(0, 1800),
-				});
-				port.track?.(id, t.n);
-				const recorded =
-					"已为 #" + t.n + " 暂存补充，当前轮结束后会尝试交回原会话。";
-				outcomes.push(recorded);
-				return recorded;
-			}
 			let boundary;
-			if (!t && !event && active && port.compileDelegation) {
+			if (
+				(!t || (revisionRequest && !note(id))) &&
+				!event &&
+				active &&
+				port.compileDelegation
+			) {
 				const rev = revision;
 				const plan = await delegation(
 					{ owner: text, task: prompt },
@@ -628,9 +619,43 @@ export function p2(
 				)
 					return "本轮请求已变化，未提交";
 				boundary = port.compileDelegation(text, plan);
+				if (t && boundary) {
+					const turn = promptId(id, t.updatedAt);
+					boundary =
+						turn &&
+						!boundary.entries.length &&
+						boundary.create.length &&
+						!note(id)
+							? { ...boundary, turn }
+							: undefined;
+				}
+			}
+			if (t && (!resumable(t) || t.waiting)) {
+				const combined = [note(id), prompt].filter(Boolean).join("\n");
+				if (combined.length > 800) return "补充太长，不能追加";
+				db.prepare("INSERT OR REPLACE INTO notes VALUES(?,?)").run(
+					id,
+					combined,
+				);
+				register(id, managed(id)?.goal || t.title, {
+					queued: true,
+					turn: managed(id)?.queued
+						? managed(id).turn
+						: promptId(id, t.updatedAt),
+					request: text.slice(0, 1800),
+				});
+				continuationGrants.delete(id);
+				if (boundary && combined === prompt)
+					continuationGrants.set(id, { prompt, boundary });
+				port.track?.(id, t.n);
+				const recorded =
+					"已为 #" + t.n + " 暂存补充，当前轮结束后会尝试交回原会话。";
+				outcomes.push(recorded);
+				return recorded;
 			}
 			const result = await port.submitConfirmed({
 				guard: () => epoch === revision && !deadline.aborted && !stopped(),
+				authorized: () => epoch === revision && !deadline.aborted && !stopped(),
 				boundary,
 				id,
 				updatedAt: version,
@@ -1236,6 +1261,18 @@ export function p2(
 					return stop(draft("update", t, prompt, name === "submit_note", true));
 				const latest = (await snapshot()).find((x) => x.id === t.id);
 				if (!latest || latest.n !== number) return denied;
+				// Tool progress changes updatedAt. A stable prompt and task identity
+				// distinguish progress from an unrelated turn. Never rebase a stop.
+				if (
+					latest.updatedAt !== t.updatedAt &&
+					name === "revise_task" &&
+					["working", "needs-owner"].includes(t.stage) &&
+					["working", "needs-owner", "done"].includes(latest.stage) &&
+					t.title === latest.title &&
+					Date.parse(latest.updatedAt) > Date.parse(t.updatedAt) &&
+					promptId(t.id, t.updatedAt)
+				)
+					t = latest;
 				if (latest.updatedAt !== t.updatedAt) {
 					return {
 						status: "version_conflict",
@@ -1248,7 +1285,12 @@ export function p2(
 				mutate.add(t.id);
 				if (note(t.id) && name !== "submit_note" && !managed(t.id)?.queued)
 					return "该任务有旧的暂存内容，请先向用户核对哪一版生效。";
-				const result = await submit(prompt, t, deadline);
+				const result = await submit(
+					prompt,
+					t,
+					deadline,
+					name === "revise_task",
+				);
 				if (name === "submit_note" && result?.state === "queued") forget(t.id);
 				return result;
 			}
@@ -2086,15 +2128,18 @@ export function p2(
 		return notify();
 	};
 	// A task may have multiple turns. Only read an identifier, never the prompt body.
-	function promptId(id) {
+	function promptId(id, before) {
 		let d;
 		try {
 			d = new DatabaseSync(join(home, "herd.db"), { readOnly: true });
-			return d
+			const row = d
 				.prepare(
-					"SELECT id FROM transcript WHERE task_id=? AND role='prompt' ORDER BY id DESC LIMIT 1",
+					"SELECT id,at FROM transcript WHERE task_id=? AND role='prompt' ORDER BY id DESC LIMIT 1",
 				)
-				.get(id)?.id;
+				.get(id);
+			if (before !== undefined && !(Date.parse(row?.at) <= Date.parse(before)))
+				return;
+			return row?.id;
 		} catch {
 			return undefined;
 		} finally {
@@ -2203,6 +2248,7 @@ export function p2(
 				);
 			}
 			if (!follow.transition(notice, "pending", "dispatch")) return;
+			const grant = continuationGrants.get(t.id);
 			forgetQueue(t.id);
 			const issued = revision;
 			let result;
@@ -2210,6 +2256,15 @@ export function p2(
 				result = await port.submitConfirmed({
 					id: t.id,
 					updatedAt: t.updatedAt,
+					boundary:
+						grant?.prompt === prompt && turn && grant.boundary.turn === turn
+							? grant.boundary
+							: undefined,
+					authorized: () =>
+						issued === revision &&
+						!stopped() &&
+						!incoming.size &&
+						note(t.id) === prompt,
 					guard: () =>
 						issued === revision &&
 						!stopped() &&

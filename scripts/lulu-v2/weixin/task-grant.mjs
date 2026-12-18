@@ -125,7 +125,40 @@ export function inScope(call, cwd, base = homedir()) {
 	}
 }
 
-function original(home, item, prompt) {
+// A continuation may create new documents only. Snapshot the previous turn
+// before the host accepts the versioned continuation, never after the RPC.
+export function continuationScope(home, id, version, boundary) {
+	let db;
+	try {
+		if (
+			boundary?.automatic !== true ||
+			boundary.entries.length ||
+			!boundary.create.length
+		)
+			return;
+		db = new DatabaseSync(join(home, "herd.db"), { readOnly: true });
+		const saved = db
+			.prepare(`SELECT t.cwd,e.id AS previous FROM tasks t JOIN transcript e ON e.task_id=t.id
+ WHERE t.id=? AND t.updated_at=? AND t.profile_id='pi' AND t.stage='done' AND e.role='prompt'
+ ORDER BY e.id DESC LIMIT 1`)
+			.get(id, version);
+		if (
+			!saved ||
+			!Number.isSafeInteger(saved.previous) ||
+			!weixinDir(home, saved.cwd) ||
+			saved.cwd === join(home, "weixin-workspace") ||
+			realpathSync(saved.cwd) !== saved.cwd ||
+			boundary.turn !== saved.previous
+		)
+			return;
+		return { ...boundary, continuation: { id, ...saved } };
+	} catch {
+		return;
+	} finally {
+		db?.close();
+	}
+}
+function original(home, item, prompt, continuation) {
 	let db;
 	try {
 		const cwd = item.cwd;
@@ -137,9 +170,10 @@ function original(home, item, prompt) {
 		)
 			return false;
 		db = new DatabaseSync(join(home, "herd.db"), { readOnly: true });
+		db.exec("BEGIN");
 		const row = db
 			.prepare(
-				`SELECT i.tool_call_json AS tool FROM items i JOIN tasks t ON t.id=i.session_id
+				`SELECT i.tool_call_json AS tool${continuation ? ",i.created_at AS created" : ""} FROM items i JOIN tasks t ON t.id=i.session_id
 			WHERE i.id=? AND i.session_id=? AND i.state='open' AND i.profile_id='pi' AND i.cwd=? AND i.risk='medium'
 			AND t.cwd=i.cwd AND t.profile_id=i.profile_id AND t.stage='needs-owner' AND t.ended_at IS NULL AND EXISTS
 			(SELECT 1 FROM owner_cards WHERE
@@ -149,13 +183,28 @@ function original(home, item, prompt) {
               AND json_extract(line.value,'$.final') IS NULL AND json_extract(line.value,'$.reason')='weixin: review required')))`,
 			)
 			.get(item.id, item.sessionId, cwd);
+		if (
+			continuation &&
+			(!row ||
+				continuation.id !== item.sessionId ||
+				continuation.cwd !== cwd ||
+				!prompt)
+		)
+			return false;
 		if (prompt !== undefined) {
 			const turns = db
 				.prepare(
-					"SELECT text FROM transcript WHERE task_id=? AND role='prompt'",
+					"SELECT id,text,at FROM transcript WHERE task_id=? AND role='prompt' ORDER BY id DESC LIMIT 2",
 				)
 				.all(item.sessionId);
-			if (turns.length !== 1 || turns[0].text !== prompt) return false;
+			if (turns[0]?.text !== prompt) return false;
+			if (continuation) {
+				if (
+					turns[1]?.id !== continuation.previous ||
+					!(Date.parse(row.created) >= Date.parse(turns[0].at))
+				)
+					return false;
+			} else if (turns.length !== 1) return false;
 		}
 		return row && JSON.parse(row.tool);
 	} catch {
@@ -364,7 +413,8 @@ function delegated(home, item, b, reserve = false) {
 		realpathSync(item.cwd) !== item.cwd
 	)
 		return false;
-	const c = original(home, item, b.prompt);
+	if (!b.prompt) return false;
+	const c = original(home, item, b.prompt, b.continuation);
 	if (!c) return false;
 	const raw = c.rawInput;
 	if (c.kind === "read")
@@ -377,8 +427,8 @@ function delegated(home, item, b, reserve = false) {
 		c.kind !== "edit" ||
 		typeof raw.content !== "string" ||
 		raw.content.length > 200000 ||
- // AgentHerd stores long strings as a prefix and original character count.
- Number(/… \((\d+) chars\)$/.exec(raw.content)?.[1]||0)>200000 ||
+		// AgentHerd stores long strings as a prefix and original character count.
+		Number(/… \((\d+) chars\)$/.exec(raw.content)?.[1] || 0) > 200000 ||
 		c.paths?.length !== 1
 	)
 		return false;

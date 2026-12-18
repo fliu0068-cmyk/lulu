@@ -1,6 +1,7 @@
 import { weixinDir } from "../../../apps/agentherd/packages/core/src/weixin-dir.ts";
 import {
 	reserveDelegated,
+	continuationScope,
 	compileDelegation,
 	scoped,
 	readBoundary,
@@ -514,6 +515,16 @@ export function remote(
 					if (result === "unavailable")
 						return "原会话无法恢复，未新建任务。要另建吗？请发送 /电脑任务 和完整要求。";
 					if (result !== "queued") throw Error();
+					if (
+						inline &&
+						intent.managed &&
+						intent.boundary?.continuation?.id === intent.taskId &&
+						intent.boundary.generation === generation &&
+						!cancelled.aborted &&
+						store.taskIds(home).includes(intent.taskId) &&
+						intent.authorized?.() === true
+					)
+						grant(intent.taskId, intent.boundary);
 					watch?.startedTask(
 						intent.taskId,
 						number,
@@ -1005,6 +1016,7 @@ export function remote(
 	route.compileDelegation = compileDelegation;
 	route.submitConfirmed = async ({
 		guard,
+		authorized,
 		id,
 		updatedAt,
 		prompt,
@@ -1030,14 +1042,17 @@ export function remote(
 			(!updatedAt || !ids.includes(id) || !store.taskIds(home).includes(id))
 		)
 			return "任务绑定已变化，未续做。";
-		if (boundary && inline && managed === true && !id) {
+		if (boundary && inline && managed === true && id)
+			boundary = continuationScope(home, id, updatedAt, boundary);
+		if (boundary && inline && managed === true) {
 			const guide =
 				"\n【本轮最小授权，取代探索性列目录】清单已核验。仅读取指定绝对路径，用 read 工具，可分段。只用 write 工具在当前目录按指定文件名新建文档，创建后用 read 回读验证。不要用终端、脚本、列目录、探测环境或执行代码。计算和分析直接推理。未列出的权限未授予。" +
 				JSON.stringify({
 					read: boundary.entries.map(([f]) => f),
 					create: boundary.create,
 				});
-			if (prompt.length + guide.length <= 3000) prompt += guide;
+			if (prompt.length + guide.length <= (id ? 800 : 3000))
+				prompt = prompt.trim() + guide;
 			else boundary = undefined;
 		} else boundary = undefined;
 		if (managed === true && !id) {
@@ -1049,6 +1064,7 @@ export function remote(
 			starting: true,
 			intent: {
 				taskId: id,
+				authorized,
 				guard: () => generation === issued && (!guard || guard() === true),
 				boundary: boundary && {
 					...boundary,
