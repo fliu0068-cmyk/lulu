@@ -1,6 +1,11 @@
 # Changelog
 
-## [Lulu 1.0.0-beta.1](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1) · 2026-12-18
+## [Lulu 1.0.0-beta.2](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2) · 2026-12-18
+
+- 默认分支和根目录启动器统一使用当前微信主管。已运行时复用监听，未完成绑定时提示配置。移除单独的旧版快捷入口。
+- [安装与升级指南](docs/lulu-beta.md) 说明如何使用同一份本地桌面构建。
+
+## Lulu 1.0.0-beta.1 · 2026-12-18
 
 - 发布 macOS 源码预览版，附[构建、测试与回退指南](docs/lulu-beta.md)。
 - 微信主管由 DeepSeek Flash 选择工具，支持界面观察、控件操作、结果复核与后台委派。

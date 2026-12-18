@@ -14,11 +14,11 @@ A personal AI companion for macOS. Remember preferences, follow up on tasks and 
 - Work with local files and schedule daily summaries.
 - Dictate in Mandarin on device. Voice chat sends transcripts to your configured model.
 
-## [v1.0.0-beta.1 · macOS source preview](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1)
+## [v1.0.0-beta.2 · macOS source preview](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2)
 
 Ask Lulu for a report in Weixin, add a request while the task runs, then check another task. DeepSeek Flash selects tools and can delegate longer work to AgentHerd and Pi. Follow-ups can return to the same task. New document permissions are checked for the current turn. A pending approval can wait while other work continues.
 
-[Build, test and roll back](docs/lulu-beta.md) · [Validation notes](docs/lulu-weixin-release-2026-12-18.md) (Chinese)
+[Build, test and upgrade](docs/lulu-beta.md) · [Validation notes](docs/lulu-weixin-release-2026-12-18.md) (Chinese)
 
 The release includes source and checksums. The root launcher still opens the previous app. Start with macOS, Node.js 24, pnpm, Python 3 and Xcode command line tools. Run the Weixin tests from the repository root after installing dependencies.
 

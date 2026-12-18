@@ -1,8 +1,8 @@
 # Lulu 路线图
 
-## v1.0.0-beta.1 · 源码预览版
+## v1.0.0-beta.2 · 源码预览版
 
-[阶段发布](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1) 包含桌面陪伴、微信主管、原任务续做和独立权限校验。[验收记录](docs/lulu-weixin-release-2026-12-18.md)
+[阶段发布](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2) 包含桌面陪伴、微信主管、原任务续做和独立权限校验。[验收记录](docs/lulu-weixin-release-2026-12-18.md)
 
 ## 下一步
 

@@ -2,7 +2,7 @@
 
 在微信里交代目标，让 Mac 上的 Lulu 查找资料、操作应用、跟进后台任务，把结果带回对话。
 
-**[v1.0.0-beta.1 · macOS 源码预览版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1)**　[安装、升级与回退](docs/lulu-beta.md) · [English](README.en.md)
+**[v1.0.0-beta.2 · macOS 源码预览版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2)**　[安装与升级](docs/lulu-beta.md) · [English](README.en.md)
 
 <p align="center">
   <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" width="96" alt="噜噜打招呼">
@@ -28,7 +28,7 @@
 
 [使用指南](docs/README.md) · [路线图](ROADMAP.md) · [变更记录](CHANGELOG.md)
 
-本次发布提供源码和校验值。首次使用请按[安装指南](docs/lulu-beta.md)构建本地预览版。根目录的 `启动噜噜.command` 仍打开旧版。
+本次发布提供源码和校验值。首次使用请按[安装指南](docs/lulu-beta.md)构建本地预览版。完成配置后双击根目录的 `启动噜噜.command`，直接启动当前微信主管。
 
 ## 微信主管
 
@@ -45,10 +45,9 @@
 cd scripts/lulu-v2/weixin-supervisor
 ./switch.command check       # 预检，不切换
 ./switch.command restart     # 从本仓库启动或更新主管，短暂中断轮询
-# 仅需要回退时执行 ./switch.command original
 ```
 
-首次从外部副本迁移时，将 `LULU_PREVIOUS_SUPERVISOR` 设为原监听目录的绝对路径，再预检和切换。运行日志会标出 Git 版本。切换不会重新签名原生组件。原版监听和主管内的「旧版模式」可分别回退。
+首次从外部副本迁移时，将 `LULU_PREVIOUS_SUPERVISOR` 设为原监听目录的绝对路径，再预检和切换。运行日志会标出 Git 版本。切换不会重新签名原生组件。
 
 [主管源码](scripts/lulu-v2/weixin-supervisor/) · [部署与验收记录](docs/lulu-weixin-release-2026-12-18.md)
 
