@@ -1,6 +1,11 @@
 # Changelog
 
-## Lulu 1.0.0-beta.1 · 未发布
+## [Lulu 1.0.0-beta.1](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1) · 2026-12-18
+
+- 发布 macOS 源码预览版，附[构建、测试与回退指南](docs/lulu-beta.md)。
+- 微信主管由 DeepSeek Flash 选择工具，支持界面观察、控件操作、结果复核与后台委派。
+- 任务补充绑定原会话与执行轮次。续做时独立核验本轮新建文档的权限。发送结果不明时不自动重试。
+- [实测范围与已知限制](docs/lulu-weixin-release-2026-12-18.md)
 
 - MiniHarness 更名为 Lulu，保留旧版工作台、启动入口与数据目录。[路径说明](docs/paths.md)
 - 新增桌面陪伴、微信话题续聊、文件操作、每日简报、语聊、费用统计和数据库备份。[功能指南](docs/README.md)
