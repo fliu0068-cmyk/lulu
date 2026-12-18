@@ -8,13 +8,23 @@
   <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-rose.webp" width="96" alt="噜噜送玫瑰">
 </p>
 
+## [Lulu v1.0.0-beta.1 · macOS 源码预览版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.1)
+
+在微信里交代任务、追加要求、跟进进度。DeepSeek Flash 可以选择工具、观察 Mac 上的应用界面，或将较长的工作交给 AgentHerd 和 Pi。每次操作仍需通过独立权限校验。
+
+**请使用发布标签中的源码和文档体验新版。** 主分支保留原有运行代码。此次发布提供源码和 SHA-256 校验值，需在本地构建。
+
+[版本首页](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.0-beta.1/README.md) · [安装与回退](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.0-beta.1/docs/lulu-beta.md) · [验收记录](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.0-beta.1/docs/lulu-weixin-release-2026-12-18.md)
+
+## 主分支指南
+
 [快速开始](docs/README.md) · [开发路线](ROADMAP.md) · [English](README.en.md)
 
 - **记忆与对话**　保存偏好和常用流程，按话题跨端续聊。
 - **工作与陪伴**　整理文件、跟进任务，按约定时间发送简报。
 - **语音**　本机中文听写，支持朗读和打断。语聊会把识别文字发送给配置的模型。
 
-**预览阶段** · 正在准备 `v1.0.0-beta.1`。根目录的 `启动噜噜.command` 仍打开旧版，避免影响已有用户。
+根目录的 `启动噜噜.command` 仍打开旧版。
 
 ### 项目来源
 
