@@ -1,3 +1,4 @@
+import { configuredCompletion } from "../setup/models.mjs";
 import { phoneMemory } from "./phone-memory.mjs";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { readFileSync, existsSync } from "node:fs";
@@ -7,6 +8,8 @@ import { resolveModel } from "../../../apps/agentherd/packages/herder/src/models
 
 // Reuse the desktop model and voice, without the desktop tools, transcript or task authority.
 export function configuredChat(signal) {
+  if(process.env.LULU_MODEL_HOME) return chat(async messages=>
+    (await configuredCompletion(messages,[],signal,600)).message.content);
 	const file = new URL("../../../.env", import.meta.url);
 	const env = existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
 	const key =

@@ -1,3 +1,4 @@
+import { filesHome, vision } from "./native.mjs";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join, basename, relative } from "node:path";
@@ -20,7 +21,7 @@ export function place(t) {
 	if (/文稿|documents/iu.test(t)) return "文稿";
 	return "";
 }
-export async function portraits(home, where = "", root = homedir()) {
+export async function portraits(home, where = "", root = filesHome()) {
 	const dirs = {
 		下载: join(root, "Downloads"),
 		桌面: join(root, "Desktop"),
@@ -94,8 +95,7 @@ export async function portraits(home, where = "", root = homedir()) {
 	}
 	const result = await new Promise((resolve, reject) => {
 		const child = execFile(
-			"/usr/bin/swift",
-			[fileURLToPath(new URL("./portrait.swift", import.meta.url))],
+			...vision("portrait"),
 			{ timeout: 40000, maxBuffer: 2000000 },
 			(err, out) => {
 				if (err) return reject(err);

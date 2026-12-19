@@ -1,8 +1,15 @@
 # Lulu 路线图
 
+## Lulu 1.0.0
+
+- [Mac 安装指南](docs/lulu-install.md)涵盖首次设置、个人微信和可选授权。
+- 桌面和微信支持共用所选模型服务，增加兼容接口和本机模型设置。
+- 随包提供 Computer Plus、应用和网页辅助组件、证件照候选筛选、图片文字识别和 PDF 提取。
+- 微信可显式使用已有绑定。查找论文汇报等大文件时，超过回传限制仍可查看检索信息。
+
 ## v1.0.0-beta.2 · 源码预览版
 
-[阶段发布](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2) 包含桌面陪伴、微信主管、原任务续做和独立权限校验。[验收记录](docs/lulu-weixin-release-2026-12-18.md)
+[阶段发布](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.0-beta.2) 包含桌面陪伴、微信主管、原任务续做和独立权限校验。[验收记录](docs/lulu-weixin-release-2026-12-18.md)
 
 ## 下一步
 

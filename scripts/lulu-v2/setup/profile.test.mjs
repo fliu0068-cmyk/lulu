@@ -1,3 +1,4 @@
+import {openState} from "../weixin/bridge.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, existsSync, rmSync, statSync, readFileSync, symlinkSync } from "node:fs";
@@ -12,8 +13,9 @@ function fixture(t) {
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   return {root,profile:trial(root)};
 }
+const config=JSON.stringify({models:{services:[{id:"deepseek",kind:"builtin",provider:"deepseek",models:["deepseek-flash"]}],roles:{herder:{serviceId:"deepseek",model:"deepseek-flash"}}}});
 function prepare(home) {
-  writeFileSync(join(home,"config.json"),"{}",{mode:0o600});
+  writeFileSync(join(home,"config.json"),config,{mode:0o600});
   writeFileSync(join(home,"secrets.json"),JSON.stringify({"model:deepseek":"fixture-only"}),{mode:0o600});
 }
 test("a failed model test leaves a clean retry and does not create a binding",t=>{
@@ -67,7 +69,25 @@ test("a desktop-only secret or channel cannot propagate to Weixin",t=>{
   writeFileSync(join(home,"secrets.json"),'{"other":"private"}');
   const bound=profile.activate(profile.bind(user,100));
   assert.notEqual(home,bound);
-  assert.equal(readFileSync(join(bound,"config.json"),"utf8"),"{}");
+  assert.equal(readFileSync(join(bound,"config.json"),"utf8"),config);
   assert.deepEqual(JSON.parse(readFileSync(join(bound,"secrets.json"))),{"model:deepseek":"fixture-only"});
   assert.equal(profile.getKey(),"fixture-only");
+});
+test("reuse waits for the old listener, leaves its links and secrets in place", t=>{
+  const {root,profile}=fixture(t);
+  profile.prepareModel(prepare);
+  const token=profile.bind(user,100);
+  profile.activate(token);
+  const prior=join(profile.dir,"channel.sqlite");
+  const next=trial(join(root,"next"),prior);
+  next.prepareModel(prepare);
+  const db=openState(profile.dir);
+  try { assert.throws(()=>next.paired()); }
+  finally {db.close();}
+  const id=next.paired();
+  assert.notEqual(id,token);
+  assert.throws(()=>next.activate(token));
+  assert.equal(next.activate(id),next.boundHome(id));
+  assert.equal(existsSync(join(next.dir,"channel.sqlite")),false);
+  assert.equal(readFileSync(join(profile.dir,"desktop.link"),"utf8"),token);
 });

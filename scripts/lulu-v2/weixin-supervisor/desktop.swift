@@ -18,6 +18,7 @@ guard AXIsProcessTrusted() else {
     }
     finish(["error":"需要在 Mac 辅助功能中允许 Lulu UI"])
 }
+if job["probe"] != nil { finish(["trusted":true]) }
 guard let bid = job["id"], let path = job["path"],
       ["/Applications","/System/Applications","/System/Applications/Utilities"].contains((path as NSString).deletingLastPathComponent)
 else {finish(["trusted":true])}

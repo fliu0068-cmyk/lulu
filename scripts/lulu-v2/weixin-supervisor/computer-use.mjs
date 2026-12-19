@@ -1,3 +1,4 @@
+import { filesHome, bundled, launchOnce } from "../weixin/native.mjs";
 import { setTimeout as wait } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -15,7 +16,7 @@ import { homedir } from "node:os";
 const run = promisify(execFile),
 	// Release selection is fixed at startup. A refused request never switches helpers.
 	release = process.env.LULU_COMPUTER_RELEASE ?? "plus",
-	helper = join(
+	helper = bundled("Lulu Computer Plus.app") ?? join(
 		homedir(),
 		release === "plus"
 			? "Applications/Lulu Computer Plus.app"
@@ -33,7 +34,7 @@ async function signed(path, signal) {
 }
 async function exchange(job, signal) {
 	const id = randomUUID(),
-		base = join(homedir(), "Library/Application Support/Lulu-Computer"),
+		base = join(filesHome(), "Library/Application Support/Lulu-Computer"),
 		dir = join(base, id);
 	await signed(helper, signal);
 	await mkdir(base, { recursive: true, mode: 0o700 });
@@ -53,10 +54,7 @@ async function exchange(job, signal) {
 			flag: "wx",
 			signal,
 		});
-		await run("/usr/bin/open", ["-gnW", helper, "--args", id], {
-			timeout: 14000,
-			signal,
-		});
+		await launchOnce(run,helper,id,signal);
 		const reply = join(dir, "reply"),
 			info = await lstat(reply);
 		if (!info.isFile() || info.nlink !== 1 || info.size > 1_000_000)
@@ -66,7 +64,7 @@ async function exchange(job, signal) {
 		await rm(dir, { recursive: true, force: true });
 	}
 }
-export async function computerStatus(signal = new AbortController().signal) {
+export async function computerStatus(signal = new AbortController().signal, prompt = false) {
 	const installed = await lstat(helper).then(
 		(s) => s.isDirectory(),
 		() => false,
@@ -74,7 +72,7 @@ export async function computerStatus(signal = new AbortController().signal) {
 	if (!installed) return { installed, trusted: false };
 	try {
 		const result = await exchange(
-			{ probe: "status" },
+			{ probe: prompt ? "yes" : "status" },
 			AbortSignal.any([signal, AbortSignal.timeout(5000)]),
 		);
 		if (result.error)

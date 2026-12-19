@@ -1,3 +1,4 @@
+import { configuredCompletion } from "../setup/models.mjs";
 const tool = (
 	name,
 	description,
@@ -140,7 +141,7 @@ const tools = [
 	),
 	tool(
 		"find_files",
-		"本机按文件名关键词或日期检索。一次限一个目录。按用户指定范围查找，不扩大。folder 是相对子目录；日期格式 YYYY-MM-DD；扩展名不带点。",
+		"本机按文件名关键词或日期检索。用户明确找证件照时，使用证件照关键词并留空扩展名，按目录在本机筛选缩略图。一次限一个目录。按用户指定范围查找，不扩大。folder 是相对子目录；日期格式 YYYY-MM-DD；扩展名不带点。",
 		{
 			scope: { type: "string", enum: ["desktop", "documents", "downloads"] },
 			terms: str,
@@ -232,6 +233,11 @@ const observationsOnly = new Set([
 const computerTools = new Set(["computer_observe", "computer_act"]);
 const legacyUI = new Set(["observe_window", "navigate_window"]);
 export async function flash(messages, key, signal, final, allowed) {
+  if (process.env.LULU_MODEL_HOME) {
+    const selected=final ? [] : tools.filter(t=>allowed ? allowed.includes(t.function.name)
+      : t.function.name!=="continue_investigation" && !computerTools.has(t.function.name));
+    return (await configuredCompletion(messages,selected,signal)).message;
+  }
 	const res = await fetch("https://api.deepseek.com/chat/completions", {
 		method: "POST",
 		redirect: "error",

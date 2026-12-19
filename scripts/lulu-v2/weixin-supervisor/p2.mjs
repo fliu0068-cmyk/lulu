@@ -49,7 +49,7 @@ const stages = {
 };
 const resumable = (t) => ["done", "failed", "stuck"].includes(t.stage);
 const help =
-	"Lulu P2 · DeepSeek Flash｜多任务\n发「新建 写一份出行清单」或直接说需求。也可发「批量新建」，同一条消息换行列出 2–4 项。\n任务列表 · 查询 #2 · 补充 #2 加上雨具 · 停止 #2 · 继续 #2\n按预览回复「确认 六位码」，可发「取消草稿」。运行中可暂存，结束后发「提交补充 #2」。\n发「待审批」单独处理权限。发「旧版模式」回退，「新版模式」返回。";
+	"噜噜｜多任务\n发「新建 写一份出行清单」或直接说需求。也可发「批量新建」，同一条消息换行列出 2–4 项。\n任务列表 · 查询 #2 · 补充 #2 加上雨具 · 停止 #2 · 继续 #2\n按预览回复「确认 六位码」，可发「取消草稿」。运行中可暂存，结束后发「提交补充 #2」。\n发「待审批」单独处理权限。发「旧版模式」回退，「新版模式」返回。";
 const clean = (s) =>
 	redact(String(s ?? ""), process.env).replace(
 		/[\u202a-\u202e\u2066-\u2069]/gu,
@@ -1398,7 +1398,7 @@ export function p2(
 			if (name === "find_files") {
 				if (!(await check(name, args, deadline))) return denied;
 				return files
-					.search(args)
+					.search(args, /只看文件名|只按文件名|别看图片|不要看图片|不识别|不要识别/u.test(text) ? "" : text)
 					.catch(() => ({ error: "指定目录不可用，未扩大范围" }));
 			}
 			if (name === "read_file" || name === "deliver_file") {

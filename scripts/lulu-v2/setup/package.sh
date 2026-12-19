@@ -11,7 +11,7 @@ temp=$(mktemp -d "${TMPDIR:-/tmp}/lulu-install.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
 stage="$temp/image"
 mkdir -p "$stage"
-app="$stage/噜噜试用.app"
+app="$stage/噜噜.app"
 ditto "$candidate" "$app"
 res="$app/Contents/Resources"
 runtime="$res/trial"
@@ -21,7 +21,7 @@ for part in weixin weixin-supervisor setup; do
   target="$runtime/scripts/lulu-v2/$part"
   mkdir -p "$target"
   for file in scripts/lulu-v2/"$part"/*.mjs; do
-    case "$file" in *.test.mjs|*desktop-live.mjs|*offline-check.mjs) continue;; esac
+    case "$file" in *.test.mjs|*live.mjs|*offline-check.mjs) continue;; esac
     cp "$file" "$target/"
   done
 done
@@ -33,17 +33,29 @@ cp -R apps/agentherd/packages/cli/{src,bin,package.json} "$res/host/packages/cli
 cp apps/agentherd/LICENSE "$runtime/AgentHerd-LICENSE"
 cp scripts/lulu-v2/setup/{index.html,style.css,view.js,preload.cjs,main.cjs,entry.mjs} "$res/app/setup/"
 cp "$desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" "$res/app/setup/greet.webp"
-node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜试用"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
-mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜试用"
+node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.0"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
+mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜"
 for field in CFBundleExecutable CFBundleName CFBundleDisplayName; do
-  plutil -replace "$field" -string 噜噜试用 "$app/Contents/Info.plist"
+  plutil -replace "$field" -string 噜噜 "$app/Contents/Info.plist"
 done
+plutil -replace CFBundleShortVersionString -string 1.0.0 "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string local.lulu.trial "$app/Contents/Info.plist"
 lipo "$(node -p 'process.execPath')" -thin arm64 -output "$res/trial/node" 2>/dev/null || cp "$(node -p 'process.execPath')" "$res/trial/node"
+helpers="$res/Helpers"
+mkdir -p "$helpers" "$temp/native"
+for kind in computer ui web; do
+  HOME="$temp/native" /bin/zsh -f "scripts/lulu-v2/weixin-supervisor/build-$kind.command"
+done
+ditto "$temp/native/Applications" "$helpers"
+for name in portrait recognize pdf; do
+  swiftc -target arm64-apple-macosx14.0 "scripts/lulu-v2/weixin/$name.swift" -o "$helpers/$name"
+  codesign --force --sign - "$helpers/$name"
+done
 chmod +x "$runtime/node"
 codesign --force --sign - "$runtime/node"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
+for tool in "$helpers"/*; do codesign --verify --strict "$tool"; done
 mkdir "$temp/clean"
 (
  cd "$runtime"
@@ -52,9 +64,9 @@ mkdir "$temp/clean"
  grep -q deepseek-flash "$temp/models"
 )
 ln -s /Applications "$stage/Applications"
-dmg="$output/Lulu-Trial-arm64.dmg"
+dmg="$output/Lulu-arm64.dmg"
 if [ -e "$dmg" ]; then echo "目标文件已存在，请移走旧镜像后重试。"; exit 1; fi
-hdiutil create -volname "噜噜试用" -srcfolder "$stage" -format UDZO "$dmg"
+hdiutil create -volname "噜噜" -srcfolder "$stage" -format UDZO "$dmg"
 hdiutil verify "$dmg"
-(cd "$output" && shasum -a 256 Lulu-Trial-arm64.dmg > Lulu-Trial-arm64.dmg.sha256)
+(cd "$output" && shasum -a 256 Lulu-arm64.dmg > Lulu-arm64.dmg.sha256)
 echo "镜像已生成：$dmg"

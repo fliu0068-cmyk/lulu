@@ -1,3 +1,4 @@
+import { bundled, vision } from "./native.mjs";
 import { modelProblem } from "./usage.mjs";
 import { isTextSkill } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { randomUUID } from "node:crypto";
@@ -91,7 +92,7 @@ export async function extract(data, ext) {
 			encoding: "utf8",
 		};
 		if (ext === ".pdf") {
-			const tool = [
+			const tool = bundled("pdf") ?? [
 				"/opt/homebrew/bin/pdftotext",
 				"/usr/local/bin/pdftotext",
 				"/usr/bin/pdftotext",
@@ -122,8 +123,7 @@ export async function extract(data, ext) {
 		imageExt(data);
 		return (
 			await run(
-				"/usr/bin/swift",
-				[fileURLToPath(new URL("./recognize.swift", import.meta.url)), path],
+				...vision("recognize",path),
 				opts,
 			)
 		).stdout;

@@ -1,18 +1,8 @@
 # Lulu 1.0 Beta · macOS 源码预览
 
-[发布页](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2)提供源码压缩包及 SHA-256 校验值。需要本机构建桌面端，暂未提供经 Apple 公证的安装包。
+本页仅记录历史源码的构建方法。[当前安装指南](lulu-install.md)
 
-## 取得源码
-
-可以下载发布附件和同页的 `SHA256SUMS`，在下载目录运行以下命令。
-
-```sh
-shasum -a 256 -c SHA256SUMS
-tar -xzf Lulu-v1.0.0-beta.2-source.tar.gz
-cd Lulu-v1.0.0-beta.2
-```
-
-也可以用 Git 固定到同一版本。两种方法任选其一。
+## 取得历史源码
 
 ```sh
 git clone --branch v1.0.0-beta.2 --depth 1 https://github.com/fliu0068-cmyk/lulu.git

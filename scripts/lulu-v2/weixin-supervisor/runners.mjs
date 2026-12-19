@@ -47,7 +47,7 @@ export const runners = {
 		label: "DeepSeek Harness · Flash",
 		execute: run,
 		measure: metrics,
-		ready: true,
+		ready: !process.env.LULU_MODEL_HOME,
 	},
 	codex: {
 		label: "Codex · 使用本机 Codex 账号，按其渠道计费",

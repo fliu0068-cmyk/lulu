@@ -1,7 +1,8 @@
+import { configuredCompletion } from "../setup/models.mjs";
 // Directory-bound tool loop. The model receives opaque file IDs, not a shell.
 import { open, lstat, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
-import { homedir } from "node:os";
+import { filesHome as homedir } from "../weixin/native.mjs";
 import { join, extname, basename, relative } from "node:path";
 import { modelKey } from "./engine.mjs";
 const eligible =
@@ -172,6 +173,10 @@ export function library(roots, signal) {
 	return { find, read, ids };
 }
 async function ask(messages, signal) {
+  if(process.env.LULU_MODEL_HOME) {
+    const {message,usage}=await configuredCompletion(messages,[],signal,1000);
+    return {content:message.content,usage};
+  }
 	const res = await fetch("https://api.deepseek.com/chat/completions", {
 		method: "POST",
 		redirect: "error",
@@ -202,10 +207,10 @@ export function restricted({
 	query = ask,
 } = {}) {
 	return {
-		label: "DeepSeek Flash · 限定目录",
+		label: "当前模型 · 限定目录",
 		ready: true,
 		scope:
-			"仅查桌面、文稿、下载中的常用文档与媒体。文件名和文本片段可交给 Flash，不运行命令。每版最多 8 次模型请求，同任务合计最多 12 次，附件上限 8 MiB。",
+			"仅查桌面、文稿、下载中的常用文档与媒体。文件名和文本片段可交给所选模型，不运行命令。每版最多 8 次模型请求，同任务合计最多 12 次，附件上限 8 MiB。",
 		measure: (r) => r.usage,
 		async execute(goal, cwd, { signal, delivery, budget = { remaining: 12 } }) {
 			const start = Date.now(),
@@ -251,7 +256,7 @@ export function restricted({
 				usage.cache += cached;
 				usage.input += Math.max(0, (u?.prompt_tokens ?? 0) - cached);
 				usage.output += u?.completion_tokens ?? 0;
-				if (!u) usage.usd = null;
+				if (!u || process.env.LULU_MODEL_HOME) usage.usd = null;
 				else if (usage.usd !== null)
 					usage.usd =
 						(usage.cache * 0.006 + usage.input * 0.3 + usage.output * 1.2) /

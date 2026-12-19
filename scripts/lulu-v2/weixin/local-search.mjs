@@ -1,3 +1,4 @@
+import { filesHome } from "./native.mjs";
 // Bounded read-only discovery. Paths come from the filesystem, never from model output.
 import { homedir } from "node:os";
 import { join, relative, basename, extname } from "node:path";
@@ -49,7 +50,7 @@ async function title(path) {
 export async function discover(
 	home,
 	{ terms = "", date = "", extension = "" },
-	root = homedir(),
+	root = filesHome(),
 	locations,
 ) {
 	const keys = [

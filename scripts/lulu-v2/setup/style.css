@@ -95,3 +95,13 @@ footer {text-align:center;padding:8px 30px;color:#d1e3ff;font-size:14px}
 @media (prefers-reduced-transparency:reduce) {
   html {background:#10131a}
 }
+.model {padding:18px 24px}
+.row {display:grid;grid-template-columns:75px minmax(0,1fr);align-items:center}
+.model input,.model select {margin:4px 0;padding:9px 12px;width:100%;font:inherit;border-radius:12px}
+.model select {background:#252e3d;border:1px solid #ffffff26;color:white}
+input[hidden] {display:none}
+#permissions {display:flex;align-items:center;justify-content:center;gap:10px;margin-top:12px;font-size:13px;color:var(--secondary)}
+#permissions[hidden] {display:none}
+#permissions button {padding:5px 10px;box-shadow:var(--rim);background:#ffffff0d;-webkit-app-region:no-drag}
+#summary,#modelInfo {overflow-wrap:anywhere}
+#summary {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:530px}

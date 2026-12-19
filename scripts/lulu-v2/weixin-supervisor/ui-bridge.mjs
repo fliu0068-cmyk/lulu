@@ -1,3 +1,4 @@
+import { filesHome, bundled, launchOnce } from "../weixin/native.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -7,26 +8,17 @@ import { homedir } from "node:os";
 const run = promisify(execFile);
 export async function bridge(job, signal, web = false) {
 	const id = randomUUID(),
-		dir = join(homedir(), "Library/Application Support/Lulu-UI", id);
+		dir = join(filesHome(), "Library/Application Support/Lulu-UI", id);
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	try {
 		await writeFile(join(dir, "request"), JSON.stringify(job), {
 			mode: 0o600,
 			flag: "wx",
 		});
-		await run(
-			"/usr/bin/open",
-			[
-				"-gnW",
-				join(
-					homedir(),
-					web ? "Applications/Lulu Web.app" : "Applications/Lulu UI.app",
-				),
-				"--args",
-				id,
-			],
-			{ signal, timeout: 14000 },
-		);
+		const helper = bundled(web ? "Lulu Web.app" : "Lulu UI.app") ??
+      join(homedir(), web ? "Applications/Lulu Web.app" : "Applications/Lulu UI.app");
+    await run("/usr/bin/codesign",["--verify","--strict",helper],{signal,timeout:8000});
+		await launchOnce(run,helper,id,signal);
 		return JSON.parse(await readFile(join(dir, "reply"), "utf8"));
 	} finally {
 		await rm(dir, { force: true, recursive: true });

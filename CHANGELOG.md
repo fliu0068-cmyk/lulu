@@ -1,6 +1,13 @@
 # Changelog
 
-## [Lulu 1.0.0-beta.2](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.0-beta.2) · 2026-12-18
+## Lulu 1.0.0
+
+- [Mac 安装指南](docs/lulu-install.md)涵盖首次设置、个人微信和可选授权。
+- 桌面和微信支持共用所选模型服务，增加兼容接口和本机模型设置。
+- 随包提供 Computer Plus、应用和网页辅助组件、证件照候选筛选、图片文字识别和 PDF 提取。
+- 微信可显式使用已有绑定。查找论文汇报等大文件时，超过回传限制仍可查看检索信息。
+
+## [Lulu 1.0.0-beta.2](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.0-beta.2) · 2026-12-18
 
 - 默认分支和根目录启动器统一使用当前微信主管。已运行时复用监听，未完成绑定时提示配置。移除单独的旧版快捷入口。
 - [安装与升级指南](docs/lulu-beta.md) 说明如何使用同一份本地桌面构建。

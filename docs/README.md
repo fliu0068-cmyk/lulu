@@ -1,17 +1,6 @@
 # Lulu 使用与开发
 
-**开发与验收先读** [微信真实使用失败复盘与验收要求](lulu-weixin-acceptance.md)。先跑用户原话到取得成果的完整场景，分别标记真实和模拟环节。手机未实收不得写成全链路通过。
-
-
-## Mac 预发布版
-
-从[四步安装指南](lulu-install.md)开始。预发布版 DMG 使用独立档案，打开「噜噜试用」即可进入向导。
-
-## 旧版源码入口
-
-请按[安装与升级指南](lulu-beta.md)构建桌面端并完成微信绑定。日常使用双击根目录的 `启动噜噜.command`，由统一主管启动桌面端和微信监听。
-
-[验收记录](lulu-weixin-release-2026-12-18.md) · [本机构建与备份](lulu-h9-h10.md)
+从[Mac 安装指南](lulu-install.md)开始。打开「噜噜」即可配置模型、微信和可选权限。
 
 ## 功能指南
 
@@ -55,3 +44,7 @@
 [早期档案索引](lulu-archive.md) · [迁移记录](lulu-agentherd-migration.md) · [品牌迁移前快照](lulu-status.md)
 
 这些记录中的运行状态、分支关系、绝对路径和测试数字仅对应记录当时。当前入口和目录以本页及兼容路径文档为准。
+
+## 开发与验收
+
+[日常场景验证](lulu-onboarding-progress.md) · [微信验收要求](lulu-weixin-acceptance.md) · [历史源码构建](lulu-beta.md)

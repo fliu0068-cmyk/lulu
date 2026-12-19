@@ -2,14 +2,15 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { trial } from "./profile.mjs";
-import { setupModel } from "../model-setup.mjs";
+import { catalog, verifySelection } from "./models.mjs";
 import { login } from "../weixin/transport.mjs";
 
 process.umask(0o077);
-const profile = trial(homedir());
+const prior = process.env.LULU_USE_PRIOR === "1" ? process.env.LULU_PRIOR_DB : undefined;
+const profile = trial(homedir(),prior);
 const send = (type, data) => process.send?.({type, data});
 function guardBinding() {
-  if (!process.env.LULU_PRIOR_DB || existsSync(process.env.LULU_PRIOR_DB)) throw Error("prior binding");
+  if (!process.env.LULU_PRIOR_DB || existsSync(process.env.LULU_PRIOR_DB) !== !!prior) throw Error("prior binding");
 }
 let listening = false;
 process.on("disconnect", () => {
@@ -18,16 +19,25 @@ process.on("disconnect", () => {
 });
 process.once("message", async ({action, value}) => {
   try {
-    if (action === "status") {
-      send("done", {configured: profile.configured(), binding: profile.paired()});
+    if (action === "reuse" && prior) {
+      guardBinding();
+      send("done",profile.paired());
+    } else if (action === "permission") {
+      if (value === "computer") {
+        const { computerStatus } = await import("../weixin-supervisor/computer-use.mjs");
+        send("done", await computerStatus(undefined,true));
+      } else {
+        const { bridge } = await import("../weixin-supervisor/ui-bridge.mjs");
+        send("done", await bridge({probe:"yes"},AbortSignal.timeout(12000),value==="web"));
+      }
+    } else if (action === "status") {
+      send("done", {catalog:catalog(), model:profile.model(), configured: profile.configured(), binding: profile.paired()});
     } else if (action === "model") {
-      if (typeof value !== "string" || !/^[!-~]{8,512}$/.test(value)) throw Error();
-      process.env.DEEPSEEK_API_KEY = value;
-      profile.prepareModel(setupModel);
+      profile.prepareModel(await verifySelection(value));
       send("done", true);
     } else if (action === "qr") {
       guardBinding();
-      if (!profile.configured() || profile.paired()) throw Error();
+      if (prior || !profile.configured() || profile.paired()) throw Error();
       const since = Date.now();
       const auth = await login(profile.dir, data => send("qr",data));
       guardBinding();
@@ -38,9 +48,10 @@ process.once("message", async ({action, value}) => {
     } else if (action === "listen") {
       guardBinding();
       if (!value || profile.paired() !== value) throw Error();
-      process.env.DEEPSEEK_API_KEY = profile.getKey();
+      process.env.LULU_MODEL_HOME = profile.boundHome(value);
+      if(prior) process.env.LULU_CHANNEL_DB=prior;
       process.env.LULU_TRIAL_DESKTOP = "1";
-      process.env.LULU_COMPUTER_DISABLED = "1";
+
       listening = true;
       await import("../weixin-supervisor/listener.mjs");
       return;

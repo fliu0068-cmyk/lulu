@@ -1,8 +1,9 @@
+import { portraits, isPortrait, place } from "../weixin/portrait.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readdir, lstat, realpath, mkdir, writeFile } from "node:fs/promises";
 import { join, dirname, basename, extname } from "node:path";
-import { homedir } from "node:os";
+import { filesHome as homedir, bundled } from "../weixin/native.mjs";
 import { execFile } from "node:child_process";
 import { wx } from "./engine.mjs";
 const { discover, readMatch } = await import(wx + "/local-search.mjs");
@@ -65,7 +66,7 @@ async function extract(data, name) {
 	if (ext !== ".pdf") throw Error("目前仅支持提取文本和 PDF 正文");
 	return new Promise((ok, fail) => {
 		const child = execFile(
-			"/opt/homebrew/bin/pdftotext",
+			bundled("pdf") ?? "/opt/homebrew/bin/pdftotext",
 			["-f", "1", "-l", "40", "-", "-"],
 			{ timeout: 6500, maxBuffer: 2 * 1024 * 1024 },
 			(e, s) => (e ? fail(Error("PDF 文字提取失败")) : ok(s)),
@@ -209,7 +210,7 @@ export function artifacts({
 		date = "",
 		extension = "",
 		folder = "",
-	}) {
+	}, portraitRequest = "") {
 		if (
 			!Object.hasOwn(roots, scope) ||
 			typeof folder !== "string" ||
@@ -219,11 +220,32 @@ export function artifacts({
 			throw Error("目录超出可检索范围");
 		const dir = join(roots[scope], folder);
 		if ((await realpath(dir)) !== dir) throw Error("目录不可用");
+    if (portraitRequest && isPortrait(portraitRequest) && !folder && !date &&
+        (!extension || /^(png|jpe?g|webp)$/i.test(extension))) {
+      const where={downloads:"下载",documents:"文稿",desktop:"桌面"}[scope];
+      const requestedPlace=place(portraitRequest);
+      if (requestedPlace && requestedPlace!==where) throw Error("scope");
+      const color=portraitRequest.match(/([白蓝红])色?底/u)?.[1];
+      const result=await portraits(home,where,root);
+      const hits=[];
+      if(!(await valid())) throw Error("binding");
+      for(const row of result.hits) {
+        if(color && row.color!==color) continue;
+        if(extension && extname(row.path).toLowerCase()!=="."+extension.toLowerCase()) continue;
+        const item=await register(row.path,scope).catch(()=>null);
+        if(item) hits.push({...item,background:row.color});
+        if(hits.length>=8) break;
+      }
+      if(hits.length || color) return {scope,hits,coverage:"本机缩略图候选，不能确认身份或精确尺寸，可能遗漏。"};
+    }
 		const rows = await discover(home, { terms, date, extension }, root, [dir]);
 		const hits = [];
 		for (const row of rows) {
 			const hit = await register(row.path, scope).catch(() => null);
 			if (hit) hits.push(hit);
+      else if (row.st.size > max && safeName(row.info.name) && (await realpath(row.path).catch(()=>null))===row.path)
+        hits.push({name:row.info.name,bytes:row.st.size,modified:row.info.modified,location:row.info.folder,
+          limitation:"超过 8 MiB，仅显示文件信息，无法通过微信回传。"});
 		}
 		return {
 			scope,

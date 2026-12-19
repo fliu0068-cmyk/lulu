@@ -5,7 +5,7 @@ import { wx, root } from "./engine.mjs";
 import { outbox } from "./outbox.mjs";
 import { channel, version } from "./channel.mjs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import {
 	appendFileSync,
 	mkdirSync,
@@ -36,7 +36,7 @@ const stop = new AbortController(),
 for (const event of ["SIGINT", "SIGTERM"])
 	process.once(event, () => stop.abort());
 async function main() {
-	const store = openState(dir);
+	const store = openState(process.env.LULU_CHANNEL_DB ? dirname(process.env.LULU_CHANNEL_DB) : dir);
 	let sharedSession, answer, shutdown, taskPort;
 	try {
 		const saved = store.get(),
@@ -137,6 +137,7 @@ async function main() {
 				);
 			const { p2 } = await import("./p2.mjs");
 			answer = p2(answer, {
+				searchRoot: process.env.LULU_FILES_HOME,
 				lab,
 				home,
 				saved,
@@ -162,7 +163,7 @@ async function main() {
 					console.log(
 						process.env.LULU_P2_DISABLED === "1"
 							? "微信轮询已连通，Lulu 直连实验版 " + version
-							: "微信轮询已连通，Lulu · DeepSeek Flash 工具主管",
+							: "微信轮询已连通，噜噜助手",
 					);
 				}
 				return r;

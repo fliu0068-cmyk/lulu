@@ -1,3 +1,4 @@
+import { filesHome, bundled } from "./native.mjs";
 import { decision } from "./consent.mjs";
 import { modelProblem, ModelNotice } from "./usage.mjs";
 import { recordDeck, revisions } from "./revisions.mjs";
@@ -61,7 +62,7 @@ async function generate(home, file, valid, ask) {
 	)
 		throw Error("changed");
 	const { stdout } = await promisify(execFile)(
-		"pdftotext",
+		bundled("pdf") ?? "pdftotext",
 		["-f", "1", "-l", "40", file.path, "-"],
 		{ timeout: 15000, maxBuffer: 2 ** 21 },
 	);
@@ -186,7 +187,7 @@ export async function saveDeck(home, source, valid, rows, parent) {
 
 export function paperFlow(
 	home,
-	{ valid, now = Date.now, root = homedir(), signal, askPaper },
+	{ valid, now = Date.now, root = filesHome(), signal, askPaper },
 ) {
 	let pending;
 	const revise = revisions(home, {
@@ -282,7 +283,7 @@ export function paperFlow(
 									"no text": "PDF 没有可提取的文字。",
 									format: "模型未按汇报格式返回内容。",
 									link: "桌宠连接变化。",
-								}[e.message] ?? "请检查 PDF、模型连接和本机 pdftotext。");
+								}[e.message] ?? "请检查 PDF 文字层和模型连接。");
 				}
 			}
 		}

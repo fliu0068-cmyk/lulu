@@ -13,12 +13,15 @@
 <button id="begin">开始设置 <span aria-hidden="true">→</span></button>
 </section>
 <section hidden>
-<h1>连接 DeepSeek Flash</h1>
-<p>让噜噜听懂你的话，帮你处理任务。</p>
-<div class="box">
-<label for="key">DeepSeek API Key</label><button class="link" id="help">获取密钥 ↗</button>
-<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="在这里粘贴 API Key" maxlength="512">
-<p id="modelInfo">测试会向 DeepSeek 发送一条请求，可能产生费用。密钥只保存在本机，请勿发到聊天里。</p>
+<h1>连接你的模型</h1>
+<div class="box model">
+<div id="choices">
+<div class="row"><label for="provider">服务商</label><select id="provider"></select></div>
+<input id="baseUrl" aria-label="接口地址" placeholder="接口地址，例如 http://localhost:11434/v1" hidden autocomplete="off" maxlength="512">
+<div class="row"><label for="model">模型</label><input id="model" list="models" autocomplete="off" placeholder="选择或填写模型 ID" maxlength="180"><datalist id="models"></datalist></div>
+<div class="row"><label for="key">API Key</label><input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴密钥，仅保存在本机" maxlength="1024"></div>
+</div>
+<p id="modelInfo">测试会向所选服务发送一条简短请求，可能产生费用。使用微信工具请选择支持工具调用的模型。</p>
 </div>
 <div class="actions"><button class="back">返回</button><button id="test">测试并保存</button></div>
 </section>
@@ -33,9 +36,13 @@
 <section hidden>
 <h1 id="finishTitle">来试试第一件小事</h1>
 <p id="summary"></p>
-<div class="box"><b>试着说</b><p class="sample">周一有 500 件库存，周二发出 120 件，周三收到 80 件。帮我按天列出结余。</p>
-<small>可以接着问“哪天少于 400 件？” 答案是周二，剩 380 件。</small></div>
+<div class="box"><b>试着说</b><p class="sample">帮我在文稿里找一下昨天做的论文汇报 PPT，先告诉我文件名。</p>
+<small>也可以试试「在下载里找找白底证件照，先别发」。</small></div>
 <p id="scope"></p>
+<div id="permissions" hidden><span>可选授权</span>
+<button data-helper="computer">操作 Mac</button>
+<button data-helper="web">读取网页</button>
+<button data-helper="ui">查看应用</button></div>
 <div class="actions"><button class="back">返回</button><button id="start">打开桌宠</button></div>
 </section>
 </main>
