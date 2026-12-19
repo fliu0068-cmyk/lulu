@@ -1,25 +1,18 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
-const { fork, spawn } = require("node:child_process");
+const { fork } = require("node:child_process");
 const { join } = require("node:path");
 const { homedir } = require("node:os");
-const { mkdirSync, existsSync, lstatSync } = require("node:fs");
-const root = join(homedir(), ".lulu-trial");
-{
-  process.umask(0o077);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const info = lstatSync(root);
-  if (!info.isDirectory() || (info.mode & 0o077) || info.uid !== process.getuid()) throw Error("本机档案目录权限不正确");
-  app.setPath("userData", join(root, "welcome"));
-  if (!app.requestSingleInstanceLock()) app.quit();
-  else setup();
-}
+const { existsSync } = require("node:fs");
+const state = require("./startup.cjs").startup(homedir());
+const {root,prior}=state;
+setup();
 
 function setup() {
   const runtime = join(process.resourcesPath, "trial");
   const env = { HOME: root, PATH: join(runtime) + ":/usr/bin:/bin:/usr/sbin:/sbin", LANG: "zh_CN.UTF-8", TMPDIR: app.getPath("temp") };
-  const prior = join(homedir(), "Library/Application Support/MiniHarness-Lulu-Weixin/channel.sqlite");
+
   const oldBinding = () => existsSync(prior);
-  let reuse=false, catalog, model, win, pending, listener, desktop, binding, configured = false, busy = false, exiting = false;
+  let reuse=false, catalog, model, win, pending, binding, configured = false, busy = false, exiting = false;
   const send = (type, data) => {
     if (!win?.isDestroyed()) win.webContents.send("setup:state", {type,data});
   };
@@ -51,18 +44,6 @@ function setup() {
       proc.send({action,value});
     });
   }
-  function listen() {
-    const proc = child();
-    listener = proc;
-    proc.on("message", m => {
-      if (listener === proc && m.type === "online") send("online");
-    });
-    proc.once("error", () => send("offline"));
-    proc.once("close", () => {
-      if (listener === proc) { listener = undefined; send("offline"); }
-    });
-    proc.send({action:"listen",value:binding});
-  }
   ipcMain.handle("setup:request", async (event, action, value) => {
     if (event.senderFrame !== win.webContents.mainFrame || event.sender !== win.webContents || exiting) return {error:"closed"};
 
@@ -74,12 +55,13 @@ function setup() {
     if (busy) return {error:"busy"};
     busy = true;
     try {
-      if (action === "permission" && ["computer","ui","web"].includes(value)) {
-        return await run(action,value);
+      if(action==="access" && configured) {
+        require("./access.cjs").openAccess(state,win);
+        return {};
       }
       if (action === "status") {
-        if(!listener) reuse=false;
-        if (!listener) ({binding,configured,catalog,model} = await run("status"));
+        reuse=false;
+        ({binding,configured,catalog,model} = await run("status"));
         return {configured,catalog,model,paired:!!binding,blocked:oldBinding()};
       }
       if (action === "model" && !configured) {
@@ -87,7 +69,7 @@ function setup() {
         if(configured) model=value.model;
         return {configured};
       }
-      if (action === "reuse" && configured && oldBinding() && !listener && !desktop) {
+      if (action === "reuse" && configured && oldBinding()) {
         reuse=true;
         try {
           binding=await run("reuse");
@@ -104,27 +86,13 @@ function setup() {
       }
       if (action === "start" && configured && typeof value === "boolean") {
         if (value && (!binding || oldBinding()!==reuse)) return {error:"blocked"};
-        if (desktop || listener) return {error:"running"};
+
         const home = await run("activate",value ? binding : null);
         if (exiting || win.isDestroyed()) return {error:"closed"};
         if (value && oldBinding()!==reuse) return {error:"blocked"};
-        const proc = spawn(process.execPath, [], {
-          cwd: runtime, env:{...env, AGENTHERD_HOME:home, LULU_TRIAL_CHILD:"desktop"},
-          stdio:"ignore"
-        });
-        desktop = proc;
-        proc.once("close", () => {
-          if (desktop === proc) {
-            desktop = undefined;
-            listener?.kill("SIGTERM");
-            send("ended");
-          }
-        });
-        await new Promise((ok,fail) => {proc.once("spawn",ok);proc.once("error",fail);});
-        if (value && !exiting) {
-          if (oldBinding()!==reuse) { proc.kill(); return {error:"blocked"}; }
-          listen();
-        }
+        state.save(home,value ? binding : null,value && reuse);
+        app.relaunch({args:[]});
+        setImmediate(()=>app.quit());
         return {started:true};
       }
       return {error:"blocked"};
@@ -135,11 +103,12 @@ function setup() {
   app.on("before-quit",()=>{
     exiting = true;
     pending?.proc.kill();
-    listener?.kill("SIGTERM");
+
   });
   app.on("window-all-closed",()=>app.quit());
   require("electron").nativeTheme.themeSource = "dark";
   app.whenReady().then(()=>{
+    app.dock?.setIcon(join(__dirname,"lulu.png"));
     win = new BrowserWindow({
       title:"噜噜 · 开始使用",width:920,height:640,minWidth:760,minHeight:570,
       vibrancy:"under-window",visualEffectState:"active",backgroundColor:"#00000000",titleBarStyle:"hiddenInset",show:false,

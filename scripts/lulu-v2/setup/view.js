@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const api = window.setup;
-let step = 0, configured = false, paired = false, blocked = false, busy = false, phone = false, scanning = false, running = false;
+let step = 0, configured = false, paired = false, blocked = false, busy = false, phone = false, scanning = false;
 let catalog=[], chosen="";
 const names={deepseek:"DeepSeek",openai:"OpenAI",anthropic:"Anthropic · Claude",google:"Google · Gemini",
   "moonshotai-cn":"Kimi 中国","zai":"智谱 Z.ai",openrouter:"OpenRouter",
@@ -32,7 +32,7 @@ function lock(active) {
   busy = active;
   for (const button of document.querySelectorAll("button")) button.disabled = active;
   for(const el of document.querySelectorAll("input,select")) el.disabled=active||configured;
-  for(const b of document.querySelectorAll("[data-helper]")) b.disabled=false;
+
 }
 async function request(action,value) {
   try {return await api.request(action,value);}
@@ -66,7 +66,7 @@ function show(n) {
     $("summary").textContent = chosen+(phone?" · 个人微信已绑定，等待启动":" · 仅使用桌面");
     $("permissions").hidden=!phone;
     $("start").textContent = phone ? "关联并启动微信与桌宠" : "打开桌宠";
-    $("scope").textContent = phone ? "将启用本人微信收发与任务提交。请保持此窗口打开，退出向导将停止本次监听。" :
+    $("scope").textContent = phone ? "设置完成后向导会关闭，噜噜在后台收发微信。右键点击程序坞中的噜噜可查看状态。" :
       "无需微信。桌宠启动后，点击噜噜开始对话。";
   }
 }
@@ -85,11 +85,9 @@ $("begin").onclick = async ()=>{
   fillModels();
   show(1);
 };
-for(const b of document.querySelectorAll("[data-helper]")) b.onclick=async()=>{
-  b.disabled=true;
-  const result=await request("permission",b.dataset.helper);
-  b.disabled=false;
-  note(result.trusted?"已获辅助功能权限。":result.error==="permission"||result.unavailable?"组件未响应，请稍后再试。":"请在系统设置的辅助功能中允许对应组件，再点此处复查。");
+$("access").onclick=async()=>{
+  const result=await request("access");
+  if(result.error) note("未能打开权限检查，请重试。");
 };
 $("test").onclick = async ()=>{
   if(configured) return show(2);
@@ -129,17 +127,12 @@ $("start").onclick=async()=>{
   lock(true); note("正在启动桌宠…");
   const result=await request("start",phone);
   if(!result.started){lock(false);return note(errors[result.error] || errors.start);}
-  running=true;
-  $("start").textContent="已请求启动";
-  note(phone?"正在等待微信连通，请稍候…":"请点击桌宠开始对话，可关闭本向导。");
+  note("设置完成，正在打开噜噜…");
 };
 api.observe(({type,data})=>{
   if(type==="qr"&&scanning&&typeof data==="string"&&data.startsWith("data:image/png;base64,")) {
     const img=document.createElement("img"); img.alt="请用本人微信扫码"; img.src=data;
     $("code").replaceChildren(img);note("等待微信确认…");
   }
-  if(type==="online") note("微信轮询已连通。请在手机上发一句话确认收发。");
-  if(type==="offline"&&running) note("微信连接已停止。请退出噜噜并重新打开。");
-  if(type==="ended"){running=false;lock(false);show(3);note("桌宠已退出，可重新打开。");}
 });
 show(0);

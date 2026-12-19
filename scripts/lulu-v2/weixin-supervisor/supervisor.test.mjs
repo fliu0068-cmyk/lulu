@@ -1971,3 +1971,21 @@ test("delayed handoff inputs stay out of normal and parallel planning across wit
 	assert.deepEqual(ops, ["discover", "grant", "revoke", "discover", "grant"]);
 	assert.match((await k.ask("8", "返回噜噜")).text_item.text, /已撤销/);
 });
+
+test("owner's named search is metadata only, scoped to the requested directory and type", async t=>{
+  const k=fixture(t,{policy:async()=>false,complete:async()=>{throw Error("unexpected model")}});
+  mkdirSync(join(k.lab,"Documents","散步"));
+  const file=join(k.lab,"Documents","散步","青湖散步计划-终稿.pdf");
+  writeFileSync(file,"private body");
+  writeFileSync(join(k.lab,"Documents","青湖散步计划-草稿.pdf"),"draft");
+  writeFileSync(join(k.lab,"Desktop","青湖散步计划-终稿-桌面.pdf"),"outside");
+  writeFileSync(join(k.lab,"Documents","青湖散步计划-终稿.txt"),"text");
+  writeFileSync(join(k.lab,"Documents","其他终稿.pdf"),"unrelated");
+  symlinkSync(file,join(k.lab,"Documents","青湖散步计划-终稿链接.pdf"));
+  for(const [i,question] of ["帮我在文稿里找一下青湖散步计划的终稿pdf","在文稿里找一下青湖散步计划的终稿 PDF，先不要发送。"].entries()){
+    const result=await k.ask("qa"+i,question);
+    assert.match(result.text_item.text,/青湖散步计划-终稿.pdf/);
+    assert.doesNotMatch(result.text_item.text,/private body|桌面|草稿|链接|txt|其他/);
+  }
+  assert.equal(k.uploads.length,0);
+});

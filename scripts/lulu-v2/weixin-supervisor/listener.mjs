@@ -156,7 +156,12 @@ async function main() {
 		const api = {
 			...transport,
 			async getUpdates(o) {
-				const r = await transport.getUpdates(o);
+				const offline=()=>{
+          if(!first && process.env.LULU_TRIAL_DESKTOP==="1") process.send?.({type:"offline"});
+          first=true;
+        };
+        const r = await transport.getUpdates(o).catch(error=>{offline();throw error;});
+        if(r.ret || r.errcode) offline();
 				if (first && !r.ret && !r.errcode) {
 					first = false;
 					if (process.env.LULU_TRIAL_DESKTOP === "1") process.send?.({ type: "online" });
@@ -194,7 +199,10 @@ async function main() {
 		store.close();
 	}
 }
-main().catch(() => {
+main().then(()=>{
+  if(process.env.LULU_TRIAL_DESKTOP==="1" && process.connected) process.disconnect();
+}).catch(() => {
 	console.error("启动失败，请检查原监听是否占用、桌宠或微信绑定。");
 	process.exitCode = 1;
+  if (process.env.LULU_TRIAL_DESKTOP==="1" && process.connected) process.disconnect();
 });

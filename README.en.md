@@ -27,9 +27,9 @@ Weixin file searches cover Desktop, Documents and Downloads. Photo matching uses
 1. Open the DMG, drag 噜噜 to Applications, launch it and select 开始设置.
 2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.
 3. Scan with your own Weixin account or choose 只用桌面 for desktop only.
-4. Click Lulu to chat. Grant macOS Accessibility access when you want Lulu to interact with apps.
+4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. Follow the macOS prompts. You can repeat the checks from Lulu’s Dock menu.
 
-Keep your Mac awake and online with the setup window open when using Weixin. Your model provider may receive task text and relevant file excerpts. Never send API keys in chat.
+Setup closes automatically. Keep Lulu running and your Mac awake and online for Weixin. Right-click Lulu in the Dock to check the connection. Your model provider may receive task text and relevant file excerpts. Never send API keys in chat.
 
 [Feature guide](docs/README.md) · [Changelog](CHANGELOG.md) · [Development](WORKBENCH.md)
 

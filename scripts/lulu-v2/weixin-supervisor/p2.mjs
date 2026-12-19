@@ -1,3 +1,4 @@
+import { namedSearch } from "./named-search.mjs";
 import { taskAccess, hostAgent } from "./task-access.mjs";
 import { phoneMemory } from "../weixin/phone-memory.mjs";
 import { styleOutbox } from "./style-outbox.mjs";
@@ -607,6 +608,27 @@ export function p2(
 		if (!event && lane().issued !== revision) return "请求已中断，未执行。";
 		if (clean(text) !== text && !event)
 			return "这句话里可能有敏感信息，去掉后再发给我吧。";
+    const query = !event && !previous && !lane().parallel && active && !direct && namedSearch(text);
+    if(query) {
+      const live=async()=>!stopped() && active && !direct && lane().issued===revision && await valid();
+      if(!await live())return "请求已中断，未执行。";
+      const id=book.write("tool","attempting",{name:"find_files",mode:"filename"},lane().requestId);
+      try {
+        const {hits}=await files.search(query,"",query.required);
+        if(!await live()) {
+          book.move(id,"denied","attempting");
+          return "连接已变化，未返回文件信息。";
+        }
+        book.move(id,"returned","attempting");
+        if(!hits.length)return "在"+query.label+"里没找到匹配的文件名。可以换个关键词，或告诉我更具体的位置。";
+        return "在"+query.label+"里找到以下匹配项：\n"+hits.slice(0,6).map(h=>
+          "「"+h.name+"」（"+h.location+"）"+(h.limitation||"")).join("\n");
+      } catch (error) {
+        book.move(id,"failed","attempting");
+        if(error.code==="INCOMPLETE_SEARCH") return query.label+"里还有部分目录未能查完。请缩小范围或稍后重试。";
+        return "未能访问"+query.label+"。请在 Mac 上右键点击程序坞中的噜噜，选择「检查远程权限」后重试。";
+      }
+    }
 		const current = all.filter((t) => !historical(t));
 		const exposed = new Set(current.map((t) => t.id));
 		const card = (t) => ({
@@ -1410,7 +1432,12 @@ export function p2(
 				}
 				if (event && f.info.task !== event.n) return denied;
 				if (name === "read_file") {
-					if (!fresh.has(ref) && !(await check(name, f.info, deadline)))
+					if (!fresh.has(ref) && !(await check(name, {...f.info,
+              onlyShownCandidate: recentFiles.filter(x=>history.at(-1)?.role==="assistant" &&
+                history.at(-1).content.includes(x.name)).length===1 &&
+                history.at(-1)?.content.includes(f.name) &&
+                files.list().filter(x=>x.name===f.name).length===1
+            }, deadline)))
 						return denied;
 					return files
 						.read(ref, args.page)

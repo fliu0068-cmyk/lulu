@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<link rel="stylesheet" href="style.css"><title>噜噜 · 离开 Mac 前</title>
+</head><body class="access">
+<main><section>
+<h1>离开 Mac 前</h1>
+<p>点「逐项检查」后，请按系统提示允许访问。也可以只点需要的项目。</p>
+<div class="box">
+<b>文件与文件夹</b><small>只检查目录能否打开，不读取文件内容</small>
+<button data-key="Documents">文稿<span>待检查</span></button>
+<button data-key="Desktop">桌面<span>待检查</span></button>
+<button data-key="Downloads">下载<span>待检查</span></button>
+<b>辅助功能</b><small>允许组件读取界面或操作控件</small>
+<button data-key="computer">操作 Mac · Lulu Computer Plus<span>待检查</span></button>
+<button data-key="web">读取网页 · Lulu Web<span>待检查</span></button>
+<button data-key="ui">查看应用 · Lulu UI<span>待检查</span></button>
+</div>
+<p id="hint" role="status">在「系统设置 → 隐私与安全性」中修改后，请回来复查。<br>远程使用时请保持 Mac 唤醒、联网，操作界面还需解锁。</p>
+<div class="actions"><button id="close" class="back">完成</button><button id="all">逐项检查</button></div>
+</section></main><script src="access.js"></script></body></html>

@@ -105,3 +105,14 @@ input[hidden] {display:none}
 #permissions button {padding:5px 10px;box-shadow:var(--rim);background:#ffffff0d;-webkit-app-region:no-drag}
 #summary,#modelInfo {overflow-wrap:anywhere}
 #summary {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:530px}
+body.access {display:grid;grid-template-rows:1fr;padding-top:20px}
+.access p {font-size:14px}
+.access .box {padding:8px 22px 14px;margin-top:18px}
+.access b {display:inline-block;margin:12px 12px 5px 0}
+.access small {font-size:12px}
+.access [data-key] {display:flex;justify-content:space-between;width:100%;background:none;box-shadow:none;border-radius:8px;padding:8px;font-size:14px}
+.access [data-key]:hover {background:#ffffff0d}
+.access [data-key] span {color:#9ccaff}
+.access [data-status=ready] span {color:#81e4b0}
+.access [data-status=denied] span {color:#ffcb85}
+#hint {margin-top:16px;min-height:46px}

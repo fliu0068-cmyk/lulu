@@ -210,7 +210,7 @@ export function artifacts({
 		date = "",
 		extension = "",
 		folder = "",
-	}, portraitRequest = "") {
+	}, portraitRequest = "", required) {
 		if (
 			!Object.hasOwn(roots, scope) ||
 			typeof folder !== "string" ||
@@ -238,9 +238,13 @@ export function artifacts({
       }
       if(hits.length || color) return {scope,hits,coverage:"本机缩略图候选，不能确认身份或精确尺寸，可能遗漏。"};
     }
-		const rows = await discover(home, { terms, date, extension }, root, [dir]);
+		const filter = required && ((name,ext) =>
+      required.every(part=>name.includes(part)) && (!extension || extension===ext ||
+        (["ppt","doc","xls"].includes(extension) && ext===extension+"x")));
+    const rows = await discover(home, { terms, date, extension }, root, [dir], filter);
 		const hits = [];
 		for (const row of rows) {
+			if (clean(row.info.name)!==row.info.name || clean(row.info.folder)!==row.info.folder) continue;
 			const hit = await register(row.path, scope).catch(() => null);
 			if (hit) hits.push(hit);
       else if (row.st.size > max && safeName(row.info.name) && (await realpath(row.path).catch(()=>null))===row.path)

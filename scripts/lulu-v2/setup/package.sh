@@ -31,14 +31,21 @@ mkdir -p "$res/host/packages/cli"
 ln -s ../../packages/host "$res/host/node_modules/@agentherd/host"
 cp -R apps/agentherd/packages/cli/{src,bin,package.json} "$res/host/packages/cli/"
 cp apps/agentherd/LICENSE "$runtime/AgentHerd-LICENSE"
-cp scripts/lulu-v2/setup/{index.html,style.css,view.js,preload.cjs,main.cjs,entry.mjs} "$res/app/setup/"
+cp scripts/lulu-v2/setup/{access.html,access.js,access.cjs,access-preload.cjs,index.html,style.css,view.js,preload.cjs,main.cjs,startup.cjs,entry.mjs} "$res/app/setup/"
+cp desktop/renderer/lulu.png "$res/app/setup/lulu.png"
+mkdir "$temp/lulu.iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" desktop/renderer/lulu.png --out "$temp/lulu.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size*2))" "$((size*2))" desktop/renderer/lulu.png --out "$temp/lulu.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns -o "$res/icon.icns" "$temp/lulu.iconset"
 cp "$desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" "$res/app/setup/greet.webp"
-node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.0"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
+node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.2"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
 mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜"
 for field in CFBundleExecutable CFBundleName CFBundleDisplayName; do
   plutil -replace "$field" -string 噜噜 "$app/Contents/Info.plist"
 done
-plutil -replace CFBundleShortVersionString -string 1.0.0 "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string 1.0.2 "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string local.lulu.trial "$app/Contents/Info.plist"
 lipo "$(node -p 'process.execPath')" -thin arm64 -output "$res/trial/node" 2>/dev/null || cp "$(node -p 'process.execPath')" "$res/trial/node"
 helpers="$res/Helpers"

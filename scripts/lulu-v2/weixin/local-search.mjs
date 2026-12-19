@@ -52,6 +52,8 @@ export async function discover(
 	{ terms = "", date = "", extension = "" },
 	root = filesHome(),
 	locations,
+	nameFilter,
+	{ list = readdir, now = Date.now } = {},
 ) {
 	const keys = [
 		...new Set(
@@ -69,17 +71,28 @@ export async function discover(
 					join(home, "weixin-workspace"),
 					...["Desktop", "Documents", "Downloads"].map((n) => join(root, n)),
 				];
-	const stop = Date.now() + 7000;
+	const scoped = locations?.length === 1;
+	// The first directory listing can block on a macOS consent dialog.
+	let stop = scoped ? Infinity : now() + 7000;
+	let incomplete = false;
 	let visited = 0;
-	while (queue.length && visited < 10000 && Date.now() < stop) {
+	while (queue.length && visited < 10000 && now() < stop) {
 		const dirs = queue.splice(0, 12);
 		await Promise.all(
 			dirs.map(async (dir) => {
-				if ((await realpath(dir).catch(() => null)) !== dir) return;
+				const first = scoped && dir === locations[0];
+				if ((await realpath(dir).catch(() => null)) !== dir) {
+					if (first) throw Error("目录不可用");
+					incomplete = true;
+					return;
+				}
 				visited++;
-				const entries = await readdir(dir, { withFileTypes: true }).catch(
-					() => [],
-				);
+				const entries = await list(dir, { withFileTypes: true }).catch(error => {
+					if (first) throw error;
+					incomplete = true;
+					return [];
+				});
+				if (first) stop = now() + 7000;
 				for (const ent of entries) {
 					const n = ent.name;
 					if (
@@ -96,14 +109,14 @@ export async function discover(
 						relative(root, path).split("/").length < 10
 					)
 						queue.push(path);
-					if (ent.isFile() && extensions.test(n) && files.length < 20000)
+					if (ent.isFile() && extensions.test(n) && (!nameFilter || nameFilter(normalized(n),extname(n).slice(1).toLowerCase())) && files.length < 20000)
 						files.push(path);
 				}
 			}),
 		);
 	}
 	const rows = [];
-	for (let i = 0; i < files.length && Date.now() < stop; i += 64) {
+	for (let i = 0; i < files.length && now() < stop; i += 64) {
 		await Promise.all(
 			files.slice(i, i + 64).map(async (path) => {
 				const st = await lstat(path).catch(() => null);
@@ -134,11 +147,13 @@ export async function discover(
 			}),
 		);
 	}
+	if (nameFilter && !rows.length && (incomplete || queue.length || now() >= stop))
+		throw Object.assign(Error("检索未完成"), { code: "INCOMPLETE_SEARCH" });
 	const sort = () =>
 		rows.sort((a, b) => b.score - a.score || b.st.mtimeMs - a.st.mtimeMs);
 	sort();
-	const pdfs = rows.filter((r) => r.kind === "pdf").slice(0, 60);
-	for (let i = 0; i < pdfs.length && Date.now() < stop + 2400; i += 10) {
+	const pdfs = nameFilter ? [] : rows.filter((r) => r.kind === "pdf").slice(0, 60);
+	for (let i = 0; i < pdfs.length && now() < stop + 2400; i += 10) {
 		await Promise.all(
 			pdfs.slice(i, i + 10).map(async (r) => {
 				r.title = await title(r.path);

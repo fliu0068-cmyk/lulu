@@ -17,19 +17,11 @@ process.on("disconnect", () => {
   if (listening) process.kill(process.pid, "SIGTERM");
   else process.exit(0);
 });
-process.once("message", async ({action, value}) => {
+process.once("message", async ({action, value, home}) => {
   try {
     if (action === "reuse" && prior) {
       guardBinding();
       send("done",profile.paired());
-    } else if (action === "permission") {
-      if (value === "computer") {
-        const { computerStatus } = await import("../weixin-supervisor/computer-use.mjs");
-        send("done", await computerStatus(undefined,true));
-      } else {
-        const { bridge } = await import("../weixin-supervisor/ui-bridge.mjs");
-        send("done", await bridge({probe:"yes"},AbortSignal.timeout(12000),value==="web"));
-      }
     } else if (action === "status") {
       send("done", {catalog:catalog(), model:profile.model(), configured: profile.configured(), binding: profile.paired()});
     } else if (action === "model") {
@@ -49,6 +41,7 @@ process.once("message", async ({action, value}) => {
       guardBinding();
       if (!value || profile.paired() !== value) throw Error();
       process.env.LULU_MODEL_HOME = profile.boundHome(value);
+      if(home!==process.env.LULU_MODEL_HOME) throw Error("profile mismatch");
       if(prior) process.env.LULU_CHANNEL_DB=prior;
       process.env.LULU_TRIAL_DESKTOP = "1";
 
