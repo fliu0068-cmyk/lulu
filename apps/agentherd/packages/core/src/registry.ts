@@ -14,7 +14,10 @@ export class Registry {
   private readonly store: Store;
   private readonly clock: Clock;
 
-  constructor(store: Store, clock: Clock) {
+  private readonly owner: string | undefined;
+
+  constructor(store: Store, clock: Clock, owner?: string) {
+    this.owner = owner;
     this.store = store;
     this.clock = clock;
   }
@@ -29,8 +32,8 @@ export class Registry {
       createdAt: now,
       updatedAt: now,
     };
+    if (!this.store.upsertSession(row, this.owner)) throw Error("session runner ownership changed");
     this.sessions.set(id, row);
-    this.store.upsertSession(row);
     for (const l of this.listeners) l(row, null);
     return row;
   }
@@ -41,9 +44,10 @@ export class Registry {
     // `ended` is final.
     if (row.state === "ended") return;
     const previous = row.state;
+    const updatedAt = this.clock.now().toISOString();
+    if (!this.store.upsertSession({ ...row, state, updatedAt }, this.owner)) return;
     row.state = state;
-    row.updatedAt = this.clock.now().toISOString();
-    this.store.upsertSession(row);
+    row.updatedAt = updatedAt;
     for (const l of this.listeners) l({ ...row }, previous);
   }
 

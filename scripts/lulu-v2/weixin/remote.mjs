@@ -543,10 +543,22 @@ export function remote(
 						intent.updatedAt,
 					);
 				}
-				const id = intent.p2
-					? await rpc.call("weixinStart", intent.prompt, true)
-					: await rpc.call("weixinStart", intent.prompt);
+				const id = intent.route
+					? await rpc.call("weixinDispatch", intent.prompt, intent.route)
+					: intent.p2
+						? await rpc.call("weixinStart", intent.prompt, true)
+						: await rpc.call("weixinStart", intent.prompt);
 				if (typeof id !== "string" || !id) throw Error();
+				if (intent.route) {
+					if (!(await valid()) || cancelled.aborted || generation !== issued)
+						throw Error();
+					if (ids.includes(id))
+						return {
+							number: ids.indexOf(id) + 1,
+							state: "queued",
+							recovered: true,
+						};
+				}
 				store?.rememberTask(home, id);
 				ids = [...ids, id];
 				watch?.startedTask(id, ids.length, undefined, intent.prefix);
@@ -557,7 +569,8 @@ export function remote(
 					intent.boundary
 				)
 					grant(id, intent.boundary);
-				if (intent.managed) return { number: ids.length, state: "queued" };
+				if (intent.managed || intent.route)
+					return { number: ids.length, state: "queued" };
 				if (intent.p2 && inline && intent.live)
 					return await receipt(
 						client,
@@ -1014,7 +1027,28 @@ export function remote(
 	// Internal only. The listener binds a delivered, one-use owner confirmation
 	// to this exact prompt. Reuse the original registry, watch and host checks.
 	route.compileDelegation = compileDelegation;
+	route.reconcile = async (session, requestId) => {
+		const rpc = hostDeadline(Math.min(timeoutMs, 2500), signal);
+		try {
+			if (!session || !store || !(await valid())) return;
+			await rpc.open(connect, socketPath(home));
+			const id = await rpc.call("weixinLookup", session, requestId);
+			if (
+				typeof id !== "string" ||
+				!id ||
+				!(await valid()) ||
+				rpc.signal.aborted
+			)
+				return;
+			if (!store.taskIds(home).includes(id)) store.rememberTask(home, id);
+			ids = store.taskIds(home);
+			return { id, number: ids.indexOf(id) + 1 };
+		} finally {
+			rpc.close();
+		}
+	};
 	route.submitConfirmed = async ({
+		route: selected,
 		guard,
 		authorized,
 		id,
@@ -1064,6 +1098,7 @@ export function remote(
 			starting: true,
 			intent: {
 				taskId: id,
+				route: selected,
 				authorized,
 				guard: () => generation === issued && (!guard || guard() === true),
 				boundary: boundary && {

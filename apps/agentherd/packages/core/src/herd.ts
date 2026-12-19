@@ -3,6 +3,7 @@
 // owner-commands.ts (inbound), relay.ts, task-runner.ts (task lifecycle and turns),
 // task-report.ts (reports, alarms, stages) and permission.ts.
 
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AgentProfile, Inbound, Item, Mode, Rule } from "@agentherd/protocol";
 import { DEFAULT_LOCALE, normalizeZcodeProfile, ZCODE_PROFILE } from "@agentherd/protocol";
@@ -10,7 +11,7 @@ import type { OutboundStep } from "@agentherd/rules";
 import { readActionChoices } from "./action-choices.ts";
 import { approveAppCalls, blockDeniedOfficePreflight, recordAppCalls } from "./app-calls.ts";
 import { Board } from "./board.ts";
-import { type Clock, systemClock } from "./clock.ts";
+import { type Clock, systemClock, type Timer } from "./clock.ts";
 import { GitHubWatch } from "./github-watch.ts";
 import {
   allTasks,
@@ -45,7 +46,13 @@ import { Registry } from "./registry.ts";
 import { Relay, type RelayState } from "./relay.ts";
 import type { SocialPlatform } from "./social-watch.ts";
 import { SourceHealth, type SourceState } from "./source-health.ts";
-import { OWNER_CARDS_KEEP, Store, type TranscriptEntry } from "./store.ts";
+import {
+  INTERRUPTED_STATE,
+  type OutboxRow,
+  OWNER_CARDS_KEEP,
+  Store,
+  type TranscriptEntry,
+} from "./store.ts";
 import { applyReport, onAlarm, restage } from "./task-report.ts";
 import { TaskRunner, unfinished } from "./task-runner.ts";
 import type { Task } from "./tasks.ts";
@@ -64,8 +71,7 @@ export type {
 export { RELAY_IDLE_MINUTES, RELAY_KEY, type RelayState } from "./relay.ts";
 export { SESSION_IDLE_MINUTES } from "./task-runner.ts";
 
-/** State key: ids of tasks the last stop cut off (ADR 0040). */
-export const INTERRUPTED_STATE = "tasks.interrupted";
+export { INTERRUPTED_STATE };
 /** Tasks named in the "continue?" question after a restart. */
 export const RESUME_ASK_MAX = 5;
 /** How long stopping waits for the turns it cut off to send their reports. */
@@ -93,11 +99,18 @@ export class Herd {
   readonly waits: WaitWatch;
   /** Tasks cut off by the last stop or crash, asked about once the channel is up. */
   private interrupted: string[] = [];
+  private piScan?: Timer;
+  private stopPiScan = false;
+  private readonly recoveredPi = new Set<string>();
   private mode: Mode;
 
   private readonly opts: HerdOptions;
 
+  private readonly localAlertRefs?: Set<string>;
+
   constructor(opts: HerdOptions) {
+    const closeStale = opts.closeStaleTasks !== false;
+    if (!closeStale) this.localAlertRefs = new Set();
     opts = { ...opts, profiles: opts.profiles.map(normalizeZcodeProfile) };
     this.opts = opts;
     this.mode = opts.mode;
@@ -105,7 +118,8 @@ export class Herd {
     this.clock = opts.clock ?? systemClock;
     const storeOptions = opts.secrets === undefined ? {} : { secrets: opts.secrets };
     this.store = opts.store ?? Store.open(join(opts.home, "herd.db"), storeOptions);
-    this.registry = new Registry(this.store, this.clock);
+    const runnerId = randomUUID();
+    this.registry = new Registry(this.store, this.clock, closeStale ? undefined : runnerId);
     const inbox = new Inbox({
       channel: opts.channel,
       binding: opts.binding,
@@ -137,6 +151,7 @@ export class Herd {
       ...(opts.maxQuietMinutes === undefined ? {} : { maxQuietMinutes: opts.maxQuietMinutes }),
     });
     this.ctx = {
+      runnerId,
       opts,
       store: this.store,
       registry: this.registry,
@@ -162,9 +177,18 @@ export class Herd {
         },
       ),
       // A 「重试」 card is kept with the owner's cards when it goes out, so it can be closed later.
-      outbox: new Outbox(opts.channel, this.store, this.clock, (view, ref) => {
-        if (isHerderAlert(view)) this.store.putOwnerCard(`${ref.channelId}:${ref.id}`, view);
-      }),
+      outbox: new Outbox(
+        opts.channel,
+        this.store,
+        this.clock,
+        (view, ref) => {
+          if (!isHerderAlert(view)) return;
+          const key = `${ref.channelId}:${ref.id}`;
+          this.store.putOwnerCard(key, view);
+          this.localAlertRefs?.add(key);
+        },
+        closeStale ? "shared" : "local",
+      ),
       workspaces: new Workspaces(opts.home),
       sources: new SourceHealth(() => this.ctx, opts.sourceDownMinutes),
       herder: () => this.herder,
@@ -173,7 +197,7 @@ export class Herd {
       mailbox: () => this.mailbox,
       waits: () => this.waits,
     };
-    this.relays = new Relay(this.ctx);
+    this.relays = new Relay(this.ctx, (id) => this.runner.desktopRelay(id));
     this.runner = new TaskRunner(this.ctx, this.relays, this);
     this.owner = new OwnerCommands(this.ctx, this.relays, this);
     this.registry.onChange((row) => {
@@ -183,20 +207,21 @@ export class Herd {
     });
     // Tasks from before a restart stay on the board and can be continued (ADR 0039).
     // `agentherd run` beside a running host must not end or ask about that host's tasks.
-    const closeStale = opts.closeStaleTasks !== false;
-    const crashed = this.runner.restore(undefined, closeStale);
+    // Board changes persist all followed tasks. A one-off runner must never
+    // acquire a writable snapshot of another process's tasks.
     if (closeStale) {
+      this.runner.restore(this.store.getState<string[]>(INTERRUPTED_STATE) ?? [], RESUME_ASK_MAX);
       // Outside steps that were running when AgentHerd stopped: nobody saw them end (ADR 0115).
       try {
-        const unsure = this.store.actions.unsureStarted(this.clock.now().toISOString());
+        const unsure = this.store.recoverHostActions(this.clock.now().toISOString());
         if (unsure > 0) this.store.audit("actions.unsure", { count: unsure });
       } catch (error) {
         this.store.audit("actions.error", { message: (error as Error).message });
       }
     }
     const stopped = closeStale ? (this.store.getState<string[]>(INTERRUPTED_STATE) ?? []) : [];
-    this.interrupted = [...new Set([...stopped, ...crashed])].filter((id) =>
-      this.ctx.following.has(id),
+    this.interrupted = stopped.filter(
+      (id) => this.ctx.following.has(id) && this.store.matchesPiTransfer(id),
     );
     this.mailbox =
       opts.mailbox === undefined
@@ -454,6 +479,7 @@ export class Herd {
     // A 「重试」 card from the last run waits on nothing: what it held is taken up again below.
     void this.closeHerderAlerts("stale");
     // What the last run could not send goes out now.
+    if (this.opts.closeStaleTasks !== false) this.store.settleResumeNotice();
     this.ctx.outbox.start();
     this.github?.start();
     this.mailbox?.start();
@@ -464,10 +490,57 @@ export class Herd {
     // The owner's messages the last run had not finished are taken up now (ADR 0062).
     this.herder?.resume?.();
     if (this.opts.closeStaleTasks !== false) {
+      this.schedulePiScan();
       void this.runner.cleanupWorkspaces().catch((error: Error) => {
         this.store.audit("workspace.error", { step: "cleanup", message: error.message });
       });
     }
+  }
+
+  /** Retry only verified orphan claims. The interval is never an exit proof. */
+  private schedulePiScan(): void {
+    if (this.stopPiScan || process.platform === "win32") return;
+    this.piScan = this.clock.after(10000, () => {
+      if (this.stopPiScan) return;
+      try {
+        for (const id of this.store.piTransferIds()) {
+          try {
+            if (this.store.recoverPiTransfers(id).length) this.recoveredPi.add(id);
+          } catch {
+            // A failed transaction retains the claim for the next scan.
+          }
+        }
+        for (const id of this.recoveredPi) {
+          try {
+            if (this.runner.restoreRecoveredPi(id)) this.stageRecoveredPi(id);
+            this.recoveredPi.delete(id);
+          } catch {
+            // Keep the exact ID across board or outbox failures.
+          }
+        }
+      } catch {
+        // A temporarily unavailable database must not stop subsequent scans.
+      } finally {
+        this.schedulePiScan();
+      }
+    });
+  }
+
+  /** A late notice must not replace the owner's current interactive question. */
+  private stageRecoveredPi(id: string): void {
+    const f = this.ctx.following.get(id);
+    if (!f || !f.ended) return;
+    const rows: OutboxRow[] = [];
+    this.store.takeInterrupted([id], 1, () => {
+      const title = [f.task.title, ...this.unsureLines(id, true)].join("\n");
+      const row = this.ctx.outbox.prepare(
+        { kind: "text", text: this.texts.interruptedTasks([title]) },
+        id,
+      );
+      this.store.addOutbox(row);
+      rows.push(row);
+    });
+    for (const row of rows) void this.ctx.outbox.attempt(row);
   }
 
   /**
@@ -476,7 +549,11 @@ export class Herd {
    */
   private async closeHerderAlerts(why: "done" | "stale"): Promise<void> {
     const dropped = this.ctx.outbox.drop(isHerderAlert);
-    const cards = this.store.ownerCards(OWNER_CARDS_KEEP).filter((c) => isHerderAlert(c.view));
+    const cards = this.store
+      .ownerCards(OWNER_CARDS_KEEP)
+      .filter(
+        (c) => (!this.localAlertRefs || this.localAlertRefs.has(c.ref)) && isHerderAlert(c.view),
+      );
     const text = why === "done" ? this.texts.herderHeldDone : this.texts.herderHeldStale;
     const view = { kind: "text" as const, text, target: HERDER_RETRY_TARGET };
     let closed = 0;
@@ -489,6 +566,7 @@ export class Herd {
           view,
         );
         this.store.putOwnerCard(card.ref, view);
+        this.localAlertRefs?.delete(card.ref);
         closed++;
       } catch (error) {
         this.store.audit("herder.alert.error", {
@@ -511,46 +589,65 @@ export class Herd {
 
   /** Offer continuation without starting work. ZCode needs a direct reply to its own notice. */
   private async askToResume(): Promise<void> {
-    const ids = this.interrupted;
-    this.interrupted = [];
-    if (ids.length === 0) return;
-    this.store.setState(INTERRUPTED_STATE, []);
-    const tasks: Task[] = [];
-    for (const id of ids.slice(0, RESUME_ASK_MAX)) {
-      const f = this.ctx.following.get(id);
-      if (f === undefined) continue;
-      if (f.profile.id === ZCODE_PROFILE) {
-        await say(this.ctx, this.texts.interruptedZCode(f.task.title), f.task.title, undefined, id);
-      } else {
-        tasks.push(f.task);
-      }
-    }
-    if (tasks.length === 0) return;
+    if (this.interrupted.length === 0) return;
     const t = this.texts;
-    if (this.herder === undefined) {
-      // Nobody could act on an answer, but the owner still learns what was cut off.
-      await say(
-        this.ctx,
-        t.interruptedTasks(
-          tasks.map((task) => [task.title, ...this.unsureLines(task.id)].join("\n")),
-        ),
-      );
-      return;
-    }
+    const rows: OutboxRow[] = [];
+    const tasks: Task[] = [];
+    const lines: string[] = [];
+    let fallback: OutboxRow | undefined;
+    const outbox = this.ctx.outbox;
+    // The queue, action evidence and all outgoing notices move together.
+    // No channel call runs inside the SQLite transaction.
+    this.store.takeInterrupted(this.interrupted, RESUME_ASK_MAX, (ids) => {
+      const titles: string[] = [];
+      for (const id of ids) {
+        const f = this.ctx.following.get(id);
+        if (!f) throw Error("Missing interrupted task");
+        const task = f.task;
+        if (f.profile.id === ZCODE_PROFILE) {
+          rows.push(
+            outbox.prepare(
+              { kind: "text", text: t.interruptedZCode(task.title), taskLabel: task.title },
+              id,
+            ),
+          );
+          continue;
+        }
+        tasks.push(task);
+        const unsure = this.unsureLines(id);
+        titles.push([task.title, ...unsure].join("\n"));
+        lines.push(`- ${task.title}（${task.project} · ${task.agent}）`, ...unsure);
+      }
+      if (titles.length) {
+        const notice = outbox.prepare({ kind: "text", text: t.interruptedTasks(titles) });
+        if (this.herder === undefined) rows.push(notice);
+        else {
+          this.store.holdResumeNotice(notice);
+          fallback = notice;
+        }
+      }
+      for (const row of rows) this.store.addOutbox(row);
+    });
+    this.interrupted = [];
+    await Promise.all(rows.map((row) => outbox.attempt(row)));
+    if (!fallback) return;
     const options =
       tasks.length === 1
         ? [t.resumeYes, t.resumeNo]
         : [t.resumeAll, t.resumeNo, ...tasks.slice(0, 2).map((task) => t.resumeOnly(task.title))];
-    const lines = tasks.flatMap((task) => [
-      `- ${task.title}（${task.project} · ${task.agent}）`,
-      ...this.unsureLines(task.id),
-    ]);
-    await this.owner.ask(t.resumeQuestion(lines.join("\n")), [...options, t.otherOption]);
+    try {
+      await this.owner.ask(t.resumeQuestion(lines.join("\n")), [...options, t.otherOption]);
+    } catch {
+      const pending = this.store.settleResumeNotice(fallback.id);
+      if (pending) await outbox.attempt(pending);
+      return;
+    }
+    this.store.settleResumeNotice(fallback.id, true);
     this.store.audit("tasks.resume-asked", { taskIds: tasks.map((task) => task.id) });
   }
 
   /** A task's outside actions nobody saw end, for the restart question; then marked told (ADR 0115). */
-  private unsureLines(taskId: string): string[] {
+  private unsureLines(taskId: string, retryOnFailure = false): string[] {
     try {
       const unsure = this.store.actions.untold(taskId, "owner");
       this.store.actions.told(
@@ -564,6 +661,8 @@ export class Herd {
         lines.push(this.texts.unsureMore(unsure.length - UNSURE_SHOWN));
       return lines;
     } catch (error) {
+      // The late scan can retry the whole transaction without dropping action evidence.
+      if (retryOnFailure) throw error;
       this.store.audit("actions.error", { taskId, message: (error as Error).message });
       return [];
     }
@@ -609,8 +708,19 @@ export class Herd {
     images?: OwnerImage[],
     allowed?: readonly OutboundStep[],
     from: PromptFrom = "owner",
+    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
-    return this.runner.startTask(profileId, cwd, ownerText, prompt, model, images, allowed, from);
+    return this.runner.startTask(
+      profileId,
+      cwd,
+      ownerText,
+      prompt,
+      model,
+      images,
+      allowed,
+      from,
+      beforeStart,
+    );
   }
 
   /**
@@ -624,6 +734,18 @@ export class Herd {
     from: PromptFrom = "owner",
   ): Promise<RunResult> {
     return this.runner.promptTask(taskId, text, images, from);
+  }
+
+  textHandoff(id: string) {
+    return this.runner.textHandoff(id);
+  }
+
+  canRelayText(id: string): boolean {
+    return this.runner.canRelayText(id);
+  }
+
+  relayText(id: string, text: string, valid: () => boolean, signal?: AbortSignal) {
+    return this.runner.relayText(id, text, valid, signal);
   }
 
   /** Acknowledge only after the original session opens and accepts the prompt.
@@ -738,6 +860,8 @@ export class Herd {
   }
 
   async stop(): Promise<void> {
+    this.stopPiScan = true;
+    this.piScan?.cancel();
     this.runner.stopDispatch();
     await this.herder?.stop();
     this.board.stop();
@@ -747,6 +871,13 @@ export class Herd {
     const cut = [...this.ctx.following.values()]
       .filter((f) => !f.ended && unfinished(f))
       .map((f) => f.task.id);
+    let retryQueue = false;
+    try {
+      this.store.queueInterrupted(cut);
+    } catch {
+      // A transient write failure must not prevent closing the agents.
+      retryQueue = true;
+    }
     if (cut.length > 0 && this.started) {
       const titles = cut.map((id) => this.ctx.following.get(id)?.task.title ?? id);
       await say(this.ctx, this.texts.stoppingTasks(titles));
@@ -756,13 +887,14 @@ export class Herd {
     }
     await this.runner.settle(STOP_SETTLE_MS);
     await this.runner.settleLaunches();
-    if (cut.length > 0) this.store.setState(INTERRUPTED_STATE, cut);
     await this.ctx.inbox.stop();
     this.ctx.outbox.stop();
     this.github?.stop();
     this.mailbox?.stop();
     this.waits.stop();
     if (this.started) await this.opts.channel.stop();
+    if (retryQueue) this.store.queueInterrupted(cut);
+    this.runner.releaseOneOff();
     this.store.audit("herd.stopped", {});
     if (this.opts.store === undefined) this.store.close();
   }

@@ -1,13 +1,18 @@
 import { weixinDir } from "../../core/src/weixin-dir.ts";
+import type { WeixinExecutor, WeixinRoute, WeixinStyleEdit, WeixinStyleResult } from "./api.ts";
 import { findLessons } from "./lulu-class.ts";
 import { isWorkCommand, workspace } from "./lulu-workspace.ts";
+import { executorIntent, manualExecutor } from "./weixin-choice.ts";
+import { dispatchRecord } from "./weixin-dispatch.ts";
+import { type WeixinPolicy, WeixinRead } from "./weixin-read.ts";
+import { weixinStyle } from "./weixin-style.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
 
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, posix, win32 } from "node:path";
+import { basename, isAbsolute, join, posix, win32 } from "node:path";
 import {
   type CatalogSource,
   chooseModel,
@@ -162,6 +167,8 @@ import type {
   TranscriptView,
   WatchView,
   WecomView,
+  WeixinReadRequest,
+  WeixinReadResult,
   WestockTest,
   WestockView,
 } from "./api.ts";
@@ -218,7 +225,7 @@ import { pdfLookup } from "./pet-pdf.ts";
 import type { McpClient } from "./plugin-mcp.ts";
 import { PluginStore, type RunningServer } from "./plugins.ts";
 import { probeModels } from "./probe.ts";
-import { availableProfiles } from "./profiles.ts";
+import { availableProfiles, piProfile } from "./profiles.ts";
 import { withSystemProxy } from "./proxy.ts";
 import { RuntimeStore } from "./runtimes.ts";
 import { combineApps, Socials } from "./socials.ts";
@@ -316,6 +323,11 @@ const HERDER_ROUTINE = new Set(["herder.turn", "herder.tool", "herder.answer"]);
 const MODEL_AUTH_METHOD = "agentherd/modelAuth";
 const PI_AUTH_SOCKET_ENV = "AGENTHERD_PI_AUTH_SOCKET";
 const PI_AUTH_TOKEN_ENV = "AGENTHERD_PI_AUTH_TOKEN";
+
+// Structured starts must go through weixinDispatch. Socket clients cannot forge a symbol.
+const verifiedRoute = Symbol("weixinDispatch");
+// A revision compares a selection with the current local configuration. It grants no authority.
+const selectionKey = randomBytes(32);
 
 export class Host implements HostApi {
   private readonly opts: HostOptions;
@@ -1162,6 +1174,7 @@ export class Host implements HostApi {
 
   private async stopHerd(): Promise<void> {
     const herd = this.herd;
+    if (herd) this.weixinRead.get(herd)?.reclaim();
     this.herd = undefined;
     this.connected = false;
     const worker = this.memoryWorker;
@@ -1283,6 +1296,16 @@ export class Host implements HostApi {
             this.settings(),
             this.profileList.map((p) => p.id),
           ),
+        previewLaunch: (profileId, ref) => {
+          const launch = modelLaunchFor(
+            this.settings(),
+            this.opts.secrets,
+            profileId,
+            ref,
+            this.opts.env,
+          );
+          return { env: this.withToolPath(launch.env) };
+        },
         launchFor: (profileId, ref) => {
           const launch = modelLaunchFor(
             this.settings(),
@@ -1859,6 +1882,135 @@ export class Host implements HostApi {
     }
   }
 
+  private readonly weixinRead = new WeakMap<Herd, WeixinRead>();
+
+  weixinAgent(input: WeixinReadRequest): WeixinReadResult {
+    const herd = this.herd;
+    if (this.stopped || !herd || !input?.session || typeof input.session !== "string")
+      return { state: "denied" };
+    const status = this.status();
+    const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
+    if (
+      !link ||
+      (status.mode !== "observe" && status.mode !== "assist") ||
+      !status.channel.local ||
+      !status.channel.bound ||
+      !status.channel.connected
+    ) {
+      if (this.weixinRead.get(herd)?.reclaim()) this.emitTasks?.();
+      return { state: "denied" };
+    }
+    if (link.session !== input.session) {
+      if (this.weixinRead.get(herd)?.bind(JSON.stringify(link))) this.emitTasks?.();
+      return { state: "denied" };
+    }
+    let access = this.weixinRead.get(herd);
+    if (!access) {
+      access = new WeixinRead();
+      this.weixinRead.set(herd, access);
+    }
+    const binding = JSON.stringify(link);
+    return access.run(input, binding, this.opts.home, herd, this.weixinPolicy(herd, link));
+  }
+
+  weixinOpen(taskId: string, scope: "read" | "text"): boolean {
+    const herd = this.herd;
+    const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
+    if (!herd || !link || typeof taskId !== "string") return false;
+    try {
+      this.weixinBinding(link.session);
+    } catch {
+      return false;
+    }
+    let access = this.weixinRead.get(herd);
+    if (!access) {
+      access = new WeixinRead();
+      this.weixinRead.set(herd, access);
+    }
+    return access.open(
+      taskId,
+      scope,
+      JSON.stringify(link),
+      this.opts.home,
+      herd,
+      this.weixinPolicy(herd, link),
+    );
+  }
+
+  private weixinPolicy(
+    herd: Herd,
+    link: NonNullable<ReturnType<typeof readSharedLink>>,
+  ): WeixinPolicy {
+    const binding = JSON.stringify(link);
+    return {
+      bindingId: link.link,
+      changed: () => {
+        if (this.herd === herd && !this.stopped) this.emitTasks?.();
+      },
+      authority: (row) => {
+        try {
+          if (
+            this.herd !== herd ||
+            this.stopped ||
+            row.profileId !== "pi" ||
+            !row.task.model ||
+            this.opts.profiles ||
+            this.config().profiles?.some((p) => p.id === "pi")
+          )
+            return;
+          if (
+            this.weixinBinding(link.session) !== link.link ||
+            JSON.stringify(readSharedLink(this.opts.userHome ?? homedir(), this.opts.home)) !==
+              binding
+          )
+            return;
+          const bin = this.agentList.find("pi");
+          const profile = this.herdProfiles().find((p) => p.id === "pi");
+          if (
+            !bin ||
+            !["managed", "bundled"].includes(bin.source) ||
+            !profile ||
+            JSON.stringify(profile.command) !== JSON.stringify(piProfile(bin.path).command) ||
+            profile.env.AGENTHERD_PI_SESSION_DIR !== join(this.opts.home, "pi-sessions")
+          )
+            return;
+          const files = [bin.path, profile.command[1]].map((file) => {
+            if (!file) throw Error();
+            const st = lstatSync(file);
+            if (!st.isFile()) throw Error();
+            return [st.dev, st.ino, st.ctimeMs, st.size];
+          });
+          // The fingerprint lives only in this grant. A changed account or endpoint
+          // cannot inherit permission to send the original session to another model.
+          const launch = modelLaunchFor(
+            this.settings(),
+            this.opts.secrets,
+            "pi",
+            row.task.model,
+            this.opts.env,
+          );
+          return createHash("sha256")
+            .update(JSON.stringify([bin, files, launch.env]))
+            .digest("hex");
+        } catch {
+          return;
+        }
+      },
+    };
+  }
+
+  weixinReclaim(taskId: string): boolean {
+    if (!this.herd || typeof taskId !== "string" || !taskId) return false;
+    const revoked = this.weixinRead.get(this.herd)?.reclaim(taskId) ?? false;
+    if (revoked) this.emitTasks();
+    return revoked;
+  }
+
+  weixinStyle(session: string, edit?: WeixinStyleEdit): WeixinStyleResult {
+    if (!this.herd) return { state: "denied" };
+    return weixinStyle(this.herd.store.memory, () => this.weixinBinding(session), edit);
+  }
+
   weixinShared(session: string, text: string): string {
     if (typeof session !== "string" || !session) return "共享记忆未连接。";
     if (typeof text === "string" && isLuluMemoryRequest(text)) {
@@ -1966,7 +2118,8 @@ export class Host implements HostApi {
     if (
       !saved ||
       !["pi", "codex", "claude"].includes(saved.profileId) ||
-      !dir || !weixinDir(this.opts.home, dir) ||
+      !dir ||
+      !weixinDir(this.opts.home, dir) ||
       saved.task.updatedAt !== updatedAt ||
       !["done", "failed", "stuck"].includes(saved.task.stage) ||
       herd.store.openItems().some((item) => item.sessionId === id)
@@ -1988,7 +2141,147 @@ export class Host implements HostApi {
     }
   }
 
-  async weixinStart(prompt: string, independent = false): Promise<string> {
+  private weixinBinding(session: string) {
+    const s = this.status();
+    const link = readSharedLink(this.opts.userHome ?? homedir(), this.opts.home);
+    if (
+      this.stopped ||
+      !this.herd ||
+      !link ||
+      link.session !== session ||
+      !s.channel.local ||
+      !s.channel.bound ||
+      !s.channel.connected ||
+      !["observe", "assist"].includes(s.mode)
+    )
+      throw Error("微信绑定或本机权限失效");
+    return link.link;
+  }
+
+  weixinExecutors(session: string) {
+    const binding = this.weixinBinding(session);
+    const settings = this.settings();
+    const status = this.status();
+    const profiles = this.herdProfiles().filter(
+      (p) =>
+        status.profiles.includes(p.id) && !p.ownModels && ["pi", "codex", "claude"].includes(p.id),
+    );
+    const primary = settings.roles.pi;
+    const executors: WeixinExecutor[] = [];
+    const now = Date.now();
+    for (const { ref, agents } of modelChoices(
+      settings,
+      profiles.map((p) => p.id),
+    )) {
+      const cached = this.modelChecks?.get(ref);
+      if (cached && !cached.result.ok && cached.until > now) continue;
+      for (const profile of agents) {
+        try {
+          // Only resolve local configuration. No sign-in, provider call or model grant.
+          const launch = modelLaunchFor(settings, this.opts.secrets, profile, ref, this.opts.env);
+          const pi = launch.env[PI_MODEL_ENV];
+          if (pi && typeof JSON.parse(pi)[LOGIN_FIELD] === "string" && !this.opts.mcpSocket)
+            continue;
+          const runner = profiles.find((p) => p.id === profile);
+          const preferred = !!primary && ref === primary.serviceId + "/" + primary.model;
+          const revision = createHmac("sha256", selectionKey)
+            .update(
+              JSON.stringify([
+                binding,
+                session,
+                ref,
+                profile,
+                preferred,
+                runner?.command,
+                runner?.env,
+                launch.env,
+              ]),
+            )
+            .digest("hex");
+          executors.push({
+            profile,
+            model: ref,
+            cost: "unknown",
+            primary: preferred,
+            credentials: "configured",
+            workspace: "private",
+            resume:
+              profile === "pi" && runner?.env?.AGENTHERD_PI_SESSION_DIR
+                ? "check-original"
+                : "unverified",
+            revision,
+          });
+        } catch {
+          /* A missing credential or incompatible endpoint removes only this pair. */
+        }
+      }
+    }
+    executors.sort((a, b) => Number(b.primary) - Number(a.primary));
+    return { state: executors.length ? "ok" : "unconfigured", executors };
+  }
+
+  weixinLookup(session: string, requestId: string) {
+    return dispatchRecord(this.opts.home, this.weixinBinding(session), requestId).lookup(
+      (id, folder) => {
+        const row = this.herd?.store.task(id);
+        return row?.task.id === id && row.cwd === join(this.opts.home, folder);
+      },
+    );
+  }
+
+  async weixinDispatch(prompt: string, route: WeixinRoute): Promise<string> {
+    const binding = this.weixinBinding(route.session);
+    if (
+      typeof route.ownerRequest !== "string" ||
+      !route.ownerRequest.trim() ||
+      route.ownerRequest.length > 6000
+    )
+      throw Error("执行器或模型已变化");
+    const {
+      named,
+      model: specified,
+      conflict,
+      limited,
+      excluded,
+    } = executorIntent(route.ownerRequest);
+    if (limited) throw Error("无法保证费用上限，未提交");
+    if (conflict) throw Error("本人指定的执行器不唯一");
+    const choices = this.weixinExecutors(route.session).executors.filter(
+      (c) => !excluded.has(c.profile) && (!specified || specified === c.model),
+    );
+    if (named && route.profile && named !== route.profile)
+      throw Error("不允许替换本人指定的执行器");
+    if (route.profile === undefined && route.model === undefined && route.ownerRequest === prompt) {
+      const preferred = manualExecutor(prompt, choices);
+      if (!preferred) throw Error("没有唯一的可用模型，请指定执行器和模型");
+      route = { ...route, model: preferred.model, profile: preferred.profile };
+    }
+    const taskIntent = executorIntent(prompt);
+    if (
+      taskIntent.conflict ||
+      taskIntent.limited ||
+      (taskIntent.named && taskIntent.named !== route.profile) ||
+      (taskIntent.model && taskIntent.model !== route.model) ||
+      (route.profile && taskIntent.excluded.has(route.profile))
+    )
+      throw Error("任务内容与所选执行器、模型或费用限制不一致");
+    const selected = choices.find((c) => c.profile === route.profile && c.model === route.model);
+    if (!selected || (route.revision !== undefined && route.revision !== selected.revision))
+      throw Error("执行器或模型已变化");
+    if (!selected.primary && (!route.revision || route.confirmed !== true))
+      throw Error("请先确认所选非默认模型和可能的费用");
+    route = { ...route, revision: selected.revision };
+    return dispatchRecord(this.opts.home, binding, route.requestId).submit(() =>
+      this.weixinStart(prompt, true, { ...route, [verifiedRoute]: binding }),
+    );
+  }
+
+  async weixinStart(
+    prompt: string,
+    independent = false,
+    route?: WeixinRoute & { [verifiedRoute]: string },
+  ): Promise<string> {
+    if (route && !route[verifiedRoute]) throw Error("需先登记微信请求");
     if (
       typeof prompt !== "string" ||
       !prompt.trim() ||
@@ -2002,42 +2295,81 @@ export class Host implements HostApi {
       throw new Error("请先连接本地桌宠");
     if (status.mode !== "observe" && status.mode !== "assist")
       throw new Error("微信任务仅支持观察或辅助模式");
-    const settings = this.settings();
-    const pi = piModelEnv(settings, this.opts.secrets, this.opts.env);
-    if (!("ref" in pi)) throw new Error("请在电脑上配置 Pi 默认模型");
-    const ids = this.herdProfiles()
-      .filter(
-        (p) =>
-          status.profiles.includes(p.id) &&
-          !p.ownModels &&
-          ["pi", "codex", "claude"].includes(p.id),
-      )
-      .map((p) => p.id);
-    const runners = modelChoices(settings, ids).find((m) => m.ref === pi.ref)?.agents ?? [];
-    const explicit =
-      /^(?:请)?(?:使用|用)\s*(Pi|Codex|Claude(?: Code)?|DSH|DeepSeek Harness|ZCode|Antigravity)[：:，, ]/iu
-        .exec(prompt.trim())?.[1]
-        ?.toLowerCase()
-        .split(" ")[0];
-    if (!runners.length || (explicit && !runners.includes(explicit)))
-      throw new Error("执行器不可用或不支持默认模型");
-    const hard = complexCode(prompt);
-    const runner = explicit ?? agentForModel(pi.ref, ids, hard, runners);
-    const dir = join(this.opts.home, independent === true
-      ? "weixin-task-" + randomBytes(12).toString("hex") : "weixin-workspace");
+    const intent = executorIntent(route?.ownerRequest ?? prompt);
+    if (intent.limited || intent.conflict) throw Error("费用上限或执行器要求无法核实");
+    let runner: string, model: string;
+    if (route) {
+      const selected = this.weixinExecutors(route.session).executors.find(
+        (c) =>
+          c.profile === route.profile && c.model === route.model && c.revision === route.revision,
+      );
+      if (!independent || !selected || this.weixinBinding(route.session) !== route[verifiedRoute])
+        throw Error("执行器选择已失效");
+      runner = selected.profile;
+      model = selected.model;
+    } else {
+      const settings = this.settings();
+      const pi = piModelEnv(settings, this.opts.secrets, this.opts.env);
+      if (!("ref" in pi)) throw Error("请在电脑上配置 Pi 默认模型");
+      model = pi.ref;
+      if (intent.model && intent.model !== model)
+        throw Error("指定模型与默认模型不同，请在新版选择");
+      const ids = this.herdProfiles()
+        .filter(
+          (p) =>
+            status.profiles.includes(p.id) &&
+            !p.ownModels &&
+            ["pi", "codex", "claude"].includes(p.id) &&
+            !intent.excluded.has(p.id),
+        )
+        .map((p) => p.id);
+      const runners = modelChoices(settings, ids).find((m) => m.ref === model)?.agents ?? [];
+      if (!runners.length || (intent.named && !runners.includes(intent.named)))
+        throw Error("执行器不可用或不支持默认模型");
+      runner = intent.named ?? agentForModel(model, ids, complexCode(prompt), runners);
+    }
+    const dir = join(
+      this.opts.home,
+      independent === true ? "weixin-task-" + randomBytes(12).toString("hex") : "weixin-workspace",
+    );
     mkdirSync(dir, { recursive: independent !== true, mode: 0o700 });
     const info = lstatSync(dir);
     if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
       throw new Error("微信任务目录必须是私有目录");
     const text = prompt.trim();
     const checklist = taskChecklist(text);
-    const { taskId, turn } = await herd.startTask(
+    const args = [
       runner,
       dir,
       text,
       checklist ? composeTaskPrompt(text, checklist) : text,
-      pi.ref,
-    );
+      model,
+    ] as const;
+    const { taskId, turn } = route
+      ? await herd.startTask(...args, undefined, undefined, "owner", (id, cwd) => {
+          const binding = this.weixinBinding(route.session);
+          if (binding !== route[verifiedRoute] || herd !== this.herd || cwd !== dir)
+            throw Error("任务目录或宿主已变化");
+          if (
+            !this.weixinExecutors(route.session).executors.some(
+              (c) => c.revision === route.revision && c.profile === runner && c.model === model,
+            )
+          )
+            throw Error("执行器配置在启动前已变化");
+          dispatchRecord(this.opts.home, binding, route.requestId).reserve(id, basename(dir));
+          herd.store.audit("weixin.executor.selected", {
+            taskId: id,
+            profile: runner,
+            model,
+            reason: intent.named
+              ? "owner-named"
+              : route.confirmed
+                ? "owner-confirmed"
+                : "planner-selected",
+            cost: "unknown",
+          });
+        })
+      : await herd.startTask(...args);
     // The native task board owns the result. Do not hold the bridge while waiting for approval.
     turn.catch(() => {});
     return taskId;
@@ -2182,6 +2514,7 @@ export class Host implements HostApi {
   async stopTask(taskId: string): Promise<void> {
     const herd = this.herd;
     if (herd === undefined) throw new Error("Lulu is not running");
+    this.weixinReclaim(taskId);
     await herd.stopTask(taskId);
   }
 
@@ -2218,7 +2551,8 @@ export class Host implements HostApi {
         ...(taskTitle === undefined ? {} : { taskTitle }),
       };
     });
-    return { tasks, items };
+    const weixinAccess = this.weixinRead?.get(herd)?.view();
+    return { tasks, items, ...(weixinAccess ? { weixinAccess } : {}) };
   }
 
   transcript(taskId: string): TranscriptView {

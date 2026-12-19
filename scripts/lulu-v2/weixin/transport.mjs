@@ -44,8 +44,8 @@ export const transport = {
 		if (
 			!response ||
 			Object.getPrototypeOf(response) !== Object.prototype ||
-			response.ret !== undefined ||
-			response.errcode !== undefined
+			(response.ret !== undefined && response.ret !== 0) ||
+			(response.errcode !== undefined && response.errcode !== 0)
 		)
 			return response;
 		const id = response.message_id;
@@ -63,9 +63,9 @@ export const transport = {
 	upload: uploadFileAttachmentToWeixin,
 };
 
-export async function login(dir) {
+export async function login(dir, showQr) {
 	const file = join(dir, "微信扫一扫-噜噜.png");
-	const clean = () => rmSync(file, { force: true });
+	const clean = () => { if (!showQr) rmSync(file, { force: true }); };
 	process.once("exit", clean);
 	const deadline = setTimeout(() => {
 		console.log("扫码超时，请重新运行。");
@@ -74,11 +74,14 @@ export async function login(dir) {
 	try {
 		const { qrcodeUrl, sessionKey } = await startWeixinLoginWithQr({});
 		if (!qrcodeUrl) throw Error();
-		await qr.toFile(file, qrcodeUrl, { width: 420, margin: 4 });
-		console.log(
-			"请用微信扫描预览中的二维码。如提示替换其他绑定，请先取消。配对码仅在本机输入。",
-		);
-		execFileSync("open", ["-a", "Preview", file]);
+		if (showQr) showQr(await qr.toDataURL(qrcodeUrl, { width: 420, margin: 4 }));
+		else {
+			await qr.toFile(file, qrcodeUrl, { width: 420, margin: 4 });
+			console.log(
+				"请用微信扫描预览中的二维码。如提示替换其他绑定，请先取消。配对码仅在本机输入。",
+			);
+			execFileSync("open", ["-a", "Preview", file]);
+		}
 		const auth = await waitForWeixinLogin({ sessionKey, timeoutMs: 140000 });
 		if (!auth.connected || !auth.botToken || !auth.userId || !auth.accountId)
 			throw Error();

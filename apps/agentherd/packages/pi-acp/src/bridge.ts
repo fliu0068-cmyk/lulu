@@ -3,10 +3,18 @@
 // `session/request_permission`. Pi's own dialogs from other extensions are cancelled: AgentHerd
 // has no UI for them.
 
-import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type AgentApp,
@@ -103,6 +111,7 @@ interface Session {
   id: string;
   cwd: string;
   pi: PiRpc;
+  unchanged?: () => boolean;
   turn: Turn | null;
   /**
    * Messages sent with Pi's `steer`, oldest first. Only this bridge steers Pi, so they are Pi's
@@ -130,7 +139,17 @@ export function piArgsFor(
       ? ["--session-dir", dir, "--session-id", sessionId]
       : ["--no-session"];
   const args = ["--mode", "rpc", ...session, "-e", GATE_PATH];
-  if ((env[MCP_ENV] ?? "") !== "") args.push("-e", MCP_PATH);
+  if (env.AGENTHERD_PI_TEXT_ONLY === "1") {
+    if (piArgs.length) throw Error("Custom arguments disallowed for text relay");
+    args.push(
+      "--no-tools",
+      "--no-mcp",
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+    );
+  } else if ((env[MCP_ENV] ?? "") !== "") args.push("-e", MCP_PATH);
   const model = modelFromEnv(env);
   if (model !== undefined) {
     const path = typeof model[LOGIN_FIELD] === "string" ? LOGIN_PATH : MODEL_PATH;
@@ -139,9 +158,18 @@ export function piArgsFor(
   return [...args, ...piArgs];
 }
 
-export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Promise<void> } {
+export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Promise<boolean> } {
   const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const sessions = new Map<string, Session>();
+  // Session publication waits for get_state. Shutdown must also own children
+  // that have already spawned but have not returned startup evidence yet.
+  const children = new Set<PiRpc>();
+  let cleanShutdown = true;
+  const isolated = (opts.env?.AGENTHERD_PI_TEXT_ONLY ?? process.env.AGENTHERD_PI_TEXT_ONLY) === "1";
+  let retired = false,
+    lateActivity = false;
+  let loaded = false,
+    sent = false;
 
   function update(s: Session, update: SessionNotification["update"]): void {
     const turn = s.turn;
@@ -159,7 +187,7 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
     const cancel = () => s.pi.send({ type: "extension_ui_response", id, cancelled: true });
     const question =
       request.method === "select" ? decodeQuestion(String(request.title ?? "")) : undefined;
-    if (question === undefined || s.turn === null) {
+    if (isolated || retired || question === undefined || s.turn === null) {
       if (DIALOGS.has(String(request.method))) cancel();
       return;
     }
@@ -174,7 +202,9 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
         ],
       });
       const chosen = answer.outcome.outcome === "selected" ? answer.outcome.optionId : undefined;
-      if (chosen === "allow-once") s.pi.send({ type: "extension_ui_response", id, value: ALLOW });
+      if (retired) cancel();
+      else if (chosen === "allow-once")
+        s.pi.send({ type: "extension_ui_response", id, value: ALLOW });
       else if (chosen === "reject-once") {
         s.pi.send({ type: "extension_ui_response", id, value: DENY });
       } else cancel();
@@ -184,6 +214,25 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
   }
 
   function onRecord(s: Session, r: PiRecord): void {
+    // PiRpc already consumed matched RPC responses. Any unsolicited event
+    // outside the isolated turn or after retirement breaks the idle proof.
+    if (retired || (isolated && !sent)) {
+      lateActivity = true;
+      if (r.type === "extension_ui_request") void ask(s, r);
+      return;
+    }
+    if (
+      isolated &&
+      (r.type === "tool_execution_start" ||
+        r.type === "tool_execution_update" ||
+        r.type === "tool_execution_end" ||
+        r.type === "extension_ui_request")
+    ) {
+      lateActivity = true;
+      if (s.turn) s.turn.error = "Unexpected tool activity in text-only session";
+      if (r.type === "extension_ui_request") void ask(s, r);
+      return;
+    }
     switch (r.type) {
       case "queue_update": {
         // What left Pi's steering queue went to the model, oldest first.
@@ -244,6 +293,7 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
         const turn = s.turn;
         if (turn === null) return;
         s.turn = null;
+        if (isolated) retired = true;
         // Pi does not go on to queued messages after it settled; they come back undelivered and
         // leave its queue, so the next prompt is the only time the model sees them.
         void dropSteers(s);
@@ -300,6 +350,68 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
   }
 
   const baseEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...opts.env });
+  // Both processes must identify the same idle session and the same on-disk revision.
+  function checkSavedSession(
+    state: Awaited<ReturnType<PiRpc["request"]>>,
+    id: string,
+    env: NodeJS.ProcessEnv,
+  ) {
+    const saved = state.data as
+      | {
+          sessionId?: string;
+          messageCount?: number;
+          isStreaming?: boolean;
+          isCompacting?: boolean;
+          pendingMessageCount?: number;
+          sessionFile?: string;
+          model?: { provider?: string; id?: string };
+        }
+      | undefined;
+    if (
+      !state.success ||
+      saved?.sessionId !== id ||
+      saved.isStreaming !== false ||
+      saved.isCompacting !== false ||
+      saved.pendingMessageCount !== 0 ||
+      typeof saved.sessionFile !== "string" ||
+      !isAbsolute(saved.sessionFile) ||
+      !Number.isSafeInteger(saved.messageCount) ||
+      (saved.messageCount ?? 0) < 1
+    )
+      throw Error("Original isolated Pi session unavailable");
+    const model = modelFromEnv(env);
+    if (model && (saved.model?.provider !== PI_PROVIDER || saved.model.id !== model.id))
+      throw Error("Original model unavailable");
+    const file = saved.sessionFile;
+    const root = realpathSync(env[SESSION_DIR_ENV] ?? "");
+    const fingerprint = () => {
+      const path = realpathSync(file);
+      const child = relative(root, path);
+      const st = lstatSync(file, { bigint: true });
+      if (
+        !st.isFile() ||
+        st.nlink !== 1n ||
+        !child ||
+        child === ".." ||
+        child.startsWith(".." + sep) ||
+        isAbsolute(child)
+      )
+        throw Error("Unexpected session file");
+      return createHash("sha256")
+        .update(
+          JSON.stringify([
+            path,
+            String(st.dev),
+            String(st.ino),
+            String(st.ctimeNs),
+            String(st.size),
+          ]),
+        )
+        .digest("hex");
+    };
+    return fingerprint;
+  }
+
   const savesSessions = (): boolean => (baseEnv()[SESSION_DIR_ENV] ?? "") !== "";
 
   /**
@@ -323,14 +435,22 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
     };
     const stderr: string[] = [];
     const env = baseEnv();
+    if (isolated) {
+      delete env[MCP_ENV];
+      env.AGENTHERD_PI_TEXT_ONLY = "1";
+    }
     const mcp = await discoverMcpTools(mcpServers, log);
+    if (retired) throw Error("Pi bridge retired during startup");
     let mcpDir: string | undefined;
-    if (mcp.tools.length > 0) {
+    if (isolated || mcp.tools.length > 0) {
       mcpDir = mkdtempSync(join(tmpdir(), "pi-acp-mcp-"));
       if (process.platform !== "win32") chmodSync(mcpDir, 0o700);
-      const mcpFile = join(mcpDir, "mcp.json");
-      writeFileSync(mcpFile, JSON.stringify(mcp), { mode: 0o600 });
-      env[MCP_ENV] = mcpFile;
+      if (isolated) env.AGENTHERD_PI_RELAY_GATE = join(mcpDir, "ready");
+      else {
+        const mcpFile = join(mcpDir, "mcp.json");
+        writeFileSync(mcpFile, JSON.stringify(mcp), { mode: 0o600 });
+        env[MCP_ENV] = mcpFile;
+      }
     }
     let cleaned = false;
     const cleanup = () => {
@@ -345,24 +465,45 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
         cwd,
         env,
         stderr: (chunk) => {
+          if (isolated) return;
           stderr.push(chunk);
           if (stderr.length > 20) stderr.shift();
           for (const line of chunk.split("\n")) if (line !== "") log(`[pi] ${line}`);
         },
       });
+      children.add(s.pi);
       s.pi.onRecord((r) => onRecord(s, r));
       void s.pi.exited.then((e) => {
+        if (!s.pi.orderlyExit) cleanShutdown = false;
+        children.delete(s.pi);
+        if (sessions.get(s.id) === s) sessions.delete(s.id);
         cleanup();
-        sessions.delete(s.id);
         const turn = s.turn;
         s.turn = null;
         for (const steer of s.steers.splice(0)) steer.done(false);
         turn?.done(new Error(`Pi exited (code ${e.code}, signal ${e.signal})\n${stderr.join("")}`));
       });
       const state = await s.pi.request({ type: "get_state" });
-      if (!state.success) {
+      if (retired || !s.pi.running || !state.success) {
         await s.pi.close();
         throw new Error(`Pi did not start: ${state.error ?? "no answer"}\n${stderr.join("")}`);
+      }
+      if (isolated) {
+        if (
+          lateActivity ||
+          !s.pi.outputVerified ||
+          !load ||
+          readFileSync(env.AGENTHERD_PI_RELAY_GATE ?? "", "utf8") !== "text-v2"
+        )
+          throw Error("Missing text relay gate");
+        const fingerprint = checkSavedSession(state, id, env);
+        const loadedFile = fingerprint();
+        if (env.AGENTHERD_PI_HANDOFF && loadedFile !== env.AGENTHERD_PI_HANDOFF)
+          throw Error("Pi session changed during handoff");
+        s.unchanged = () => fingerprint() === loadedFile;
+        // The gate is immutable. Discard the startup marker before a turn can be revoked.
+        cleanup();
+        return s;
       }
       if (
         load &&
@@ -375,63 +516,140 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
       void s.pi.request({ type: "set_steering_mode", mode: "all" });
       return s;
     } catch (error) {
+      await s.pi?.close();
       cleanup();
       throw error;
     }
   }
 
+  async function runPrompt(
+    params: { sessionId: string; prompt: readonly ContentBlock[] },
+    client: AgentContext,
+    textOnly: boolean,
+  ): Promise<{ stopReason: StopReason }> {
+    const s = sessions.get(params.sessionId);
+    if (s === undefined) throw new Error(`unknown session ${params.sessionId}`);
+    if (retired || s.turn !== null) throw new Error("a turn is already running");
+    const { text, images } = promptOf(params.prompt);
+    if (textOnly !== isolated) throw Error("Wrong session authority");
+    if (isolated) {
+      if (
+        sent ||
+        lateActivity ||
+        !s.pi.outputVerified ||
+        !s.unchanged?.() ||
+        params.prompt.length !== 1 ||
+        params.prompt[0]?.type !== "text" ||
+        typeof params.prompt[0].text !== "string" ||
+        !text.trim() ||
+        text.length > 800 ||
+        text.includes("\0") ||
+        /^[!／！/]/u.test(text.trim())
+      )
+        throw Error("Text-only relay unavailable");
+      sent = true;
+    }
+    const result = new Promise<{ stopReason: StopReason } | Error>((resolve) => {
+      s.turn = { client, done: resolve };
+    });
+    const accepted = await s.pi.request({
+      type: "prompt",
+      message: text,
+      ...(images.length === 0 ? {} : { images }),
+    });
+    if (
+      !accepted.success ||
+      (accepted.data as { disposition?: string })?.disposition === "handled"
+    ) {
+      s.turn = null;
+      if (isolated) fail(new Error("Pi did not accept the text relay"));
+      if (!accepted.success) fail(new Error(accepted.error ?? "Pi refused the prompt"));
+      return { stopReason: "end_turn" };
+    }
+    const outcome = await result;
+    if (outcome instanceof Error) fail(outcome);
+    if (isolated && outcome.stopReason === "end_turn") {
+      await s.pi.retire();
+      if (lateActivity) throw Error("Unexpected activity during isolated Pi shutdown");
+    }
+    return outcome;
+  }
   const app = agent({ name: BRIDGE_NAME })
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: {
         loadSession: savesSessions(),
-        promptCapabilities: { image: true },
-        _meta: STEER_CAPABILITY,
+        promptCapabilities: { image: !isolated },
+        _meta: isolated
+          ? { agentherd: { textRelay: 4 } }
+          : { agentherd: { ...STEER_CAPABILITY.agentherd, releaseText: 1 } },
       },
       agentInfo: { name: BRIDGE_NAME, version: "0.0.0" },
       authMethods: [],
     }))
     .onRequest(methods.agent.session.new, async ({ params }) => {
+      if (retired || isolated) fail(new Error("Relay requires an existing session"));
       const s = await startPi(params.cwd, undefined, false, params.mcpServers).catch(fail);
       sessions.set(s.id, s);
       return { sessionId: s.id };
     })
     .onRequest(methods.agent.session.load, async ({ params }) => {
-      if (!savesSessions()) fail(new Error("this Pi bridge does not save sessions"));
+      if (retired || !savesSessions()) fail(new Error("this Pi bridge does not save sessions"));
+      if (isolated) {
+        if (
+          loaded ||
+          params.mcpServers.length ||
+          !/^pi-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(params.sessionId)
+        )
+          fail(new Error("Invalid text relay session"));
+        loaded = true;
+      }
       await sessions.get(params.sessionId)?.pi.close();
       const s = await startPi(params.cwd, params.sessionId, true, params.mcpServers).catch(fail);
       sessions.set(s.id, s);
       return {};
     })
-    .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+    .onRequest(methods.agent.session.prompt, async ({ params, client }) =>
+      runPrompt(params, client, false),
+    )
+    .onRequest("_agentherd/releaseText", steerParams, async ({ params }) => {
       const s = sessions.get(params.sessionId);
-      if (s === undefined) throw new Error(`unknown session ${params.sessionId}`);
-      if (s.turn !== null) throw new Error("a turn is already running");
-      const { text, images } = promptOf(params.prompt);
-      const result = new Promise<{ stopReason: StopReason } | Error>((resolve) => {
-        s.turn = { client, done: resolve };
-      });
-      const accepted = await s.pi.request({
-        type: "prompt",
-        message: text,
-        ...(images.length === 0 ? {} : { images }),
-      });
       if (
-        !accepted.success ||
-        (accepted.data as { disposition?: string })?.disposition === "handled"
-      ) {
-        s.turn = null;
-        if (!accepted.success) fail(new Error(accepted.error ?? "Pi refused the prompt"));
-        return { stopReason: "end_turn" };
+        retired ||
+        isolated ||
+        !savesSessions() ||
+        !s ||
+        params.prompt.length ||
+        s.turn ||
+        s.steers.length ||
+        s.queued ||
+        !s.pi.running
+      )
+        throw Error("Pi session is busy");
+      // Retire the session before yielding. The old bridge cannot accept another prompt.
+      retired = true;
+      try {
+        await s.sending;
+        const state = await s.pi.request({ type: "get_state" });
+        const fingerprint = checkSavedSession(state, s.id, baseEnv());
+        const before = fingerprint();
+        if (s.turn || s.steers.length || s.queued || !s.pi.running)
+          throw Error("Pi session changed");
+        await s.pi.retire();
+        if (lateActivity || fingerprint() !== before) throw Error("Pi exit was not clean");
+        return { fingerprint: before };
+      } finally {
+        await s.pi.close();
       }
-      const outcome = await result;
-      if (outcome instanceof Error) fail(outcome);
-      return outcome;
     })
+    .onRequest("_agentherd/text", steerParams, async ({ params, client }) =>
+      runPrompt(params, client, true),
+    )
     .onRequest(STEER_METHOD, steerParams, async ({ params }) => {
       const s = sessions.get(params.sessionId);
       if (s === undefined) throw new Error(`unknown session ${params.sessionId}`);
       const { text, images } = promptOf(params.prompt);
+      if (retired || isolated) return { delivered: false };
       const response: SteerResponse = { delivered: await steer(s, text, images) };
       return response;
     })
@@ -446,7 +664,9 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
 
   return Object.assign(app, {
     async closeAll() {
-      await Promise.all([...sessions.values()].map((s) => s.pi.close()));
+      retired = true;
+      await Promise.all([...children].map((pi) => pi.close()));
+      return cleanShutdown;
     },
   });
 }

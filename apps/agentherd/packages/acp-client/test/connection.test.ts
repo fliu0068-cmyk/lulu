@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -331,32 +331,40 @@ function alive(pid: number): boolean {
 }
 
 describe("startAgent with an agent that ignores SIGTERM", () => {
-  it("kills it with SIGKILL after a failed initialize", async () => {
-    const pidFile = join(mkdtempSync(join(tmpdir(), "stubborn-")), "pid");
-    // Answers initialize with an error, then ignores SIGTERM.
-    const script = [
-      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-      'process.on("SIGTERM", () => {});',
-      'process.stdin.once("data", (d) => {',
-      '  const id = JSON.parse(String(d).split("\\n")[0]).id;',
-      '  const error = { code: -32603, message: "boom" };',
-      '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error }) + "\\n");',
-      "});",
-      "setInterval(() => {}, 1000);",
-    ].join("\n");
-    const profile: AgentProfile = {
-      id: "stubborn",
-      name: "Stubborn",
-      command: [process.execPath, "-e", script],
-      env: {},
-      exporter: null,
-    };
-    await expect(startAgent(profile, { cwd: tmpdir() })).rejects.toThrow(/boom/);
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    expect(alive(pid)).toBe(true);
-    await new Promise((r) => setTimeout(r, CLOSE_GRACE_MS + 500));
-    expect(alive(pid)).toBe(false);
-  }, 10_000);
+  it.each(["stubborn", "pi"])(
+    "kills %s with SIGKILL after a failed initialize",
+    async (id) => {
+      const pidFile = join(mkdtempSync(join(tmpdir(), "stubborn-")), "pid");
+      // Answers initialize with an error, then ignores SIGTERM.
+      const script = [
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        'process.on("SIGTERM", () => {});',
+        'process.stdin.once("data", (d) => {',
+        '  const id = JSON.parse(String(d).split("\\n")[0]).id;',
+        '  const error = { code: -32603, message: "boom" };',
+        '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error }) + "\\n");',
+        "});",
+        "setInterval(() => {}, 1000);",
+      ].join("\n");
+      const profile: AgentProfile = {
+        id,
+        name: "Stubborn",
+        command: [process.execPath, "-e", script],
+        env: {},
+        exporter: null,
+      };
+      await expect(startAgent(profile, { cwd: tmpdir() })).rejects.toThrow(/boom/);
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      if (id === "pi") {
+        expect(alive(pid)).toBe(false);
+        return;
+      }
+      expect(alive(pid)).toBe(true);
+      await new Promise((r) => setTimeout(r, CLOSE_GRACE_MS + 500));
+      expect(alive(pid)).toBe(false);
+    },
+    10_000,
+  );
 
   it("kills it when the abort signal fires", async () => {
     const profile: AgentProfile = {
@@ -553,3 +561,56 @@ describe("prepareSession (ADR 0112)", () => {
     );
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "passes literal Pi arguments and the first ACP request only after registration",
+  async () => {
+    const marker = join(dir, "unexpected-shell");
+    const value = "spaces ' \n $(touch " + marker + ")";
+    const profile = wireProfile(
+      'if(method === "session/new") reply(id, {sessionId:process.argv[1]});',
+      "pi",
+    );
+    const acp = await startAgent(
+      { ...profile, command: [...profile.command, value] },
+      {
+        cwd: dir,
+        onPiGroup: async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+        },
+      },
+    );
+    open.push(acp);
+    expect(await acp.newSession(dir, [])).toBe(value);
+    expect(existsSync(marker)).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["reject", "abort"])(
+  "never executes a gated command on registration %s",
+  async (mode) => {
+    const marker = join(dir, "blocked-" + mode);
+    const abort = new AbortController();
+    const profile = {
+      ...wireProfile("", "pi"),
+      command: [
+        process.execPath,
+        "-e",
+        'require("node:fs").writeFileSync(process.argv[1],"started")',
+        marker,
+      ],
+    };
+    await expect(
+      startAgent(profile, {
+        cwd: dir,
+        signal: abort.signal,
+        onPiGroup: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          if (mode === "abort") abort.abort();
+          else throw Error("registration failed");
+        },
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(marker)).toBe(false);
+  },
+);

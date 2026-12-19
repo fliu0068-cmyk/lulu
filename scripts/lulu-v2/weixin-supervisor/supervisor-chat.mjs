@@ -26,6 +26,17 @@ const terms = {
 };
 const tools = [
 	tool(
+		"executor_options",
+		"委派前查询当前兼容的执行器和模型。价格未知不能视作免费。",
+	),
+	tool("pending_work", "仅本人询问中断、漏单或未核实回执时查询，不重放。"),
+	tool(
+		"desktop_tasks",
+		"仅本人要求查看电脑任务时列出最少识别信息，或按本人给出的识别码申请只读查看。不能接管写入。",
+		{ code: str },
+		[],
+	),
+	tool(
 		"describe_capabilities",
 		"仅查询噜噜当前实际可用的功能和限制。询问我能做什么、能否操作应用时优先使用。只读取本轮工具清单，不操作电脑，不代表已经执行。",
 	),
@@ -175,8 +186,10 @@ const tools = [
 	}),
 	tool(
 		"prepare_tasks",
-		"需要后台执行时委派一项或多项独立工作。已有专用工具能直接完成的事情不必委派。每项写完整执行要求，保留原话里的限制和交付标准。",
+		"需要后台执行时委派一项或多项独立工作。已有专用工具能直接完成的事情不必委派。每项写完整执行要求，保留原话里的限制和交付标准。任务端口在线时先查 executor_options，按本人指定、能力和费用选择 profile 和 model，不得替换明确指定的执行器。",
 		{
+			profile: str,
+			model: str,
 			tasks: {
 				type: "array",
 				items: { type: "string" },
@@ -184,6 +197,7 @@ const tools = [
 				maxItems: 4,
 			},
 		},
+		["tasks"],
 	),
 	tool(
 		"revise_task",

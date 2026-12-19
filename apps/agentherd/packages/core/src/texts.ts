@@ -161,6 +161,7 @@ export interface CoreTexts {
   unknownAgent(agent: string, known: string): string;
   notDirectory(path: string): string;
   taskEnded: string;
+  relaySettling: string;
   noReply: string;
   // Board "last report" column.
   starting: string;
@@ -400,6 +401,7 @@ const zh: CoreTexts = {
     `这条没送到：任务还没读到就结束了（${why}）。\n「${text}」\n要接着做，回复这条消息，任务会重新打开。`,
   unknownAgent: (a, known) => `没有叫"${a}"的 Agent。可用的有：${known}。`,
   notDirectory: (p) => `不是一个目录：${p}`,
+  relaySettling: "正在收回微信转接，未发送新消息。请先核对本轮结果。",
   taskEnded: "这个任务已经结束，没法转接。",
   noReply: "（没有回复）",
   starting: "启动中",
@@ -629,6 +631,8 @@ const en: CoreTexts = {
     `Not delivered: the task ended before it read this (${why}).\n"${text}"\nTo go on, reply to this message and the task opens again.`,
   unknownAgent: (a, known) => `Unknown agent "${a}". Known: ${known}.`,
   notDirectory: (p) => `Not a directory: ${p}`,
+  relaySettling:
+    "The Weixin turn is settling. No new message was sent. Check the task before continuing.",
   taskEnded: "That task has ended; there is nothing to relay to.",
   noReply: "(no reply)",
   starting: "Starting",

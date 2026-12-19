@@ -128,3 +128,12 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0122](0122-lulu-owner-memory.md) | Allow bounded owner memory across the Lulu preview | Accepted |
 | [0123](0123-lulu-assistant.md) | Local reminders, utility controls and preview packaging | Accepted |
 | [0124](0124-lulu-work-context.md) | Scope work memory and last-method references to one binding | Accepted |
+| [0125](0125-lulu-preview-settings.md) | Single Lulu portrait and separate Weixin approval guidance | Accepted |
+| [0126](0126-weixin-text-relay.md) | Invite one desktop task for a Weixin report or text turn | Accepted |
+| [0127](0127-weixin-running-handoff.md) | Retire an active Pi at a turn boundary | Accepted |
+| [0128](0128-weixin-executor-selection.md) | Bind Weixin dispatch to a configured executor and model | Accepted |
+| [0129](0129-weixin-style-revisions.md) | Compare Weixin reply style revisions at write time | Accepted |
+| [0130](0130-weixin-offline-style.md) | Buffer one explicit owner style edit per Weixin binding | Accepted |
+| [0131](0131-pi-process-ownership.md) | Verify the Pi bridge group before transferring a session | Accepted |
+| [0132](0132-pi-transfer-recovery.md) | Recover a local Pi writer after a host crash | Accepted |
+| [0133](0133-pi-launch-gate.md) | Gate Pi execution and rescan abandoned transfers | Accepted |

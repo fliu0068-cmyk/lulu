@@ -3,7 +3,7 @@
 // The question travels as an RPC `extension_ui_request` (`select`) whose title carries the
 // call as JSON after GATE_PREFIX. Anything but "allow" blocks the call.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
 export const GATE_PREFIX = "agentherd-gate:";
@@ -98,8 +98,11 @@ export function runsWithoutAsking(
 }
 
 export default function gate(pi: GateApi): void {
-  const trusted = trustedMcpTools(process.env);
+  const isolated = process.env.AGENTHERD_PI_TEXT_ONLY === "1";
+  const trusted = isolated ? undefined : trustedMcpTools(process.env);
   pi.on("tool_call", async (event, ctx) => {
+    // Closed over at process startup. No mutable policy can promote this connection.
+    if (isolated) return { block: true, reason: "This Weixin relay turn is text only." };
     if (runsWithoutAsking(event.toolName, event.input, ctx.cwd, trusted)) return undefined;
     if (!ctx.hasUI) return { block: true, reason: "AgentHerd could not ask the owner." };
     const answer = await ctx.ui.select(
@@ -113,4 +116,6 @@ export default function gate(pi: GateApi): void {
     if (answer === ALLOW) return undefined;
     return { block: true, reason: "The owner did not allow this in AgentHerd." };
   });
+  const ready = process.env.AGENTHERD_PI_RELAY_GATE;
+  if (isolated && ready) writeFileSync(ready, "text-v2", { mode: 0o600, flag: "wx" });
 }

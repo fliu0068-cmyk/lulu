@@ -300,8 +300,7 @@ the shortcut opens the main window
 ### Desktop pet edge grip
 
 After an outward push and release at either side of a display, the pet slides into
-the edge grip over 300 ms. Claude uses its own grip art. Every other figure shows
-its idle frame tilted 14 degrees with its face past the edge. Both hands meet the same edge. A pointer already on
+the edge grip over 300 ms. Lulu shows its portrait tilted 14 degrees with its face past the edge. A pointer already on
 the figure must leave and enter again to reveal the full figure. Leaving starts
 a 600 ms return timer. Entering cancels it. Both poses share a window anchor,
 and blank margins pass clicks through in both poses. The grip accepts clicks on
@@ -387,3 +386,11 @@ it from generic chat. Removing feedback clears the draft and active entries.
 Completed tasks with a numbered coverage warning count as attention in
 today's desktop brief. The task keeps its native stage. The opt-in bubble
 uses a quiet-aware review notice instead of celebrating that result.
+
+### Lulu preview settings (ADR 0125)
+
+First run goes from owner name to channel setup. Both setup and settings distinguish
+desktop and Feishu delivery from the separate Weixin listener. Only the two host
+approval modes are editable here. Explain that switching modes cannot grant a whole
+Weixin task or change a direct executor's permissions. Render Lulu for every saved
+figure ID, including the folded view, conversation avatar and edge grip.

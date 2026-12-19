@@ -424,7 +424,9 @@ export function controls(home, chat, enabled, options) {
 		quietUntil = 0;
 	};
 	if (valid) {
-		answer.valid = valid;
+		// The task port keeps its live host check. Local replies may use a
+		// separate owner/epoch/desktop authorization check even if AH is down.
+		answer.valid = options.deliveryValid ?? valid;
 		answer.attempted = (file) => {
 			files.attempted(file);
 			paper.attempted(file);

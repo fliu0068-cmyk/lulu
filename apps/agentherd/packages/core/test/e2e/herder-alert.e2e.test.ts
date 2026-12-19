@@ -17,7 +17,7 @@ afterEach(async () => {
   herds = [];
 });
 
-function herdOn(store: Store, channel = new FakeChannel("owner")) {
+function herdOn(store: Store, channel = new FakeChannel("owner"), closeStaleTasks = true) {
   const got: { host?: HerderHost } = {};
   const herd = new Herd({
     home: "/tmp/agentherd-alert",
@@ -27,7 +27,7 @@ function herdOn(store: Store, channel = new FakeChannel("owner")) {
     mode: "assist",
     profiles: [],
     store,
-    closeStaleTasks: false,
+    closeStaleTasks,
     herder: (host) => {
       got.host = host;
       return {
@@ -73,6 +73,29 @@ describe("E2E-HERDER-ALERT-CLOSES (ADR 0037)", () => {
     await host().closeAlerts?.("stale");
     expect(card.history.length).toBe(before);
     expect(store.ownerCards().map((c) => (c.view as TextView).text)).toEqual([T.herderHeldDone]);
+  });
+
+  it("a one-off runner leaves the host retry card and queued messages untouched", async () => {
+    const store = Store.open(":memory:");
+    const host = herdOn(store);
+    await host.herd.start();
+    await host.host().alert(T.herderHeld("Connection error."), true);
+    const card = only(alertCards(host.channel));
+    const stamp = new Date().toISOString();
+    const row = { id: "host-retry", view: card.view, attempts: 1, nextAt: stamp, createdAt: stamp };
+    store.addOutbox(row);
+    store.addOutbox({ ...row, id: "host-notice", view: { kind: "text", text: "host recovery" } });
+    const before = store.outbox();
+    const oneOff = herdOn(store, host.channel, false);
+    await oneOff.herd.start();
+    await oneOff.host().closeAlerts?.("done");
+    expect(store.outbox()).toEqual(before);
+    expect(card.history).toHaveLength(1);
+    expect(host.channel.messages).toHaveLength(1);
+    await oneOff.host().alert(T.herderHeld("local issue"), true);
+    await oneOff.host().closeAlerts?.("done");
+    expect(card.history).toHaveLength(1);
+    expect(alertCards(host.channel)[1]?.view).toMatchObject({ text: T.herderHeldDone });
   });
 
   it("a restart closes the card the last run left, and drops one it never sent", async () => {

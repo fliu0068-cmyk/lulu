@@ -1,6 +1,7 @@
 // Explicit live test. Uses synthetic data, no Weixin API, one model setup
 // probe and the existing desktop-host.mjs budget of ten model requests.
 import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 import {
 	existsSync,
@@ -20,7 +21,7 @@ import {
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
 import { supervisor } from "./supervisor.mjs";
-import { openState, poll } from "./bridge.mjs";
+import { openState, poll, startupGuard } from "./bridge.mjs";
 import { checkOffline } from "./offline-check.mjs";
 import { Store } from "../../../apps/agentherd/packages/core/src/store.ts";
 import { controls } from "./controls.mjs";
@@ -67,9 +68,14 @@ async function wait(label, fn, ms = 45000) {
 	throw Error("Timed out: " + label);
 }
 
+const reviseTask = process.argv.includes("--revise-task");
 const offline = process.argv.includes("--offline");
 let deniedId;
 const recovery = process.argv.includes("--recovery");
+assert(
+	!reviseTask ||
+		(!offline && !recovery && !process.argv.includes("--continue")),
+);
 assert(!offline || !(recovery || process.argv.includes("--continue")));
 let lostApproval;
 async function interruptApproval(send, action, target) {
@@ -145,14 +151,16 @@ async function exercise(host, send, allow) {
 	const target = join(workspace, filename);
 	assert.ok(!existsSync(target));
 	const draft = await send(
-		`/电脑任务 在当前工作目录直接使用 write 工具新建 ${filename}，内容仅为 hello。仅请求一次写入批准，不运行命令，不使用其他工具，拒绝立即结束，不要重试。`,
+		reviseTask
+			? "请在电脑微信工作目录新建 hello.txt，内容只写 hello。请仅用 write 工具写一次，不运行命令，不用其他工具。"
+			: `/电脑任务 在当前工作目录直接使用 write 工具新建 ${filename}，内容仅为 hello。仅请求一次写入批准，不运行命令，不使用其他工具，拒绝立即结束，不要重试。`,
 	);
 	const confirm = draft.match(/\/确认执行 [A-Za-z0-9]+/)?.[0];
 	assert.ok(confirm, "missing execution proposal");
 	const before = (await host.tasks()).tasks.length;
 	send.delivered(draft);
 	await sleep(5);
-	const submitted = await send("确认执行", Date.now());
+	const submitted = await send("好的", Date.now());
 	assert.match(submitted, /已提交电脑任务/);
 
 	console.log("Approval attached:", submitted.includes("/拒绝 "));
@@ -209,7 +217,7 @@ async function exercise(host, send, allow) {
 			})
 		: recovery && allow
 			? await interruptApproval(send, action, target)
-			: await send(allow ? "同意这一步" : "拒绝这一步", Date.now());
+			: await send(allow ? "可以" : "不同意", Date.now());
 	assert.match(result, allow ? /已提交同意/ : /已提交拒绝/);
 	console.log("Final state attached:", /已完成|失败|受阻/.test(result));
 	await wait(
@@ -244,7 +252,9 @@ async function continueTask(host, send) {
 	);
 	assert.match(draft, /续做草稿.*#1/);
 	const confirmation = draft.match(/\/确认执行 \d{6}/u)[0];
-	const submitted = await send(confirmation);
+	send.delivered(draft);
+	await sleep(10);
+	const submitted = await send("好的", Date.now());
 	assert.match(submitted, /原任务 #1/);
 	assert.match(await send(confirmation), /无效/);
 	await wait("same Pi session", async () => {
@@ -267,6 +277,41 @@ async function continueTask(host, send) {
 	);
 }
 
+async function reviseFile(host, send) {
+	const [{ id }] = (await host.tasks()).tasks;
+	const target = join(workspace, "hello2.txt");
+	const draft = await send(
+		"继续第1号任务，把内容改为 hello again，保留原件，另存为 hello2.txt。只用 write 工具直接写入一次，不用其他工具，不运行命令。",
+	);
+	assert.match(draft, /续做草稿.*原任务 #1/);
+	send.delivered(draft);
+	await sleep(20);
+	const result = await send("好的", Date.now());
+	assert.match(result, /已把补充要求交给原任务 #1/);
+	const item = await wait("new file approval", async () =>
+		(await host.tasks()).items.find((i) => i.sessionId === id),
+	);
+	assert.ok(!existsSync(target));
+	assert.match(item.title + " " + item.body, /hello2\.txt/);
+	const card = result.includes("/拒绝 ") ? result : await send("待审批");
+	assert.match(card, /hello2\.txt/);
+	assert.match(card, /直接回复/);
+	console.log("Follow-up approval attached:", card === result);
+	send.delivered(card);
+	await sleep(20);
+	assert.match(await send("可以", Date.now()), /已提交同意/);
+	await wait("revised file", async () =>
+		(await host.tasks()).tasks.some((t) => t.id === id && t.stage === "done"),
+	);
+	assert.equal((await host.tasks()).tasks.length, 1);
+	assert.equal(readFileSync(target, "utf8").trim(), "hello again");
+	assert.equal(
+		readFileSync(join(workspace, "hello.txt"), "utf8").trim(),
+		"hello",
+	);
+	console.log("Revised file written on the original task, original preserved");
+}
+
 let child, client, exited, exitCode, state;
 try {
 	setupModel(home);
@@ -277,18 +322,97 @@ try {
 	const listener = () =>
 		controls(
 			home,
-			process.argv.includes("--continue")
+			reviseTask || process.argv.includes("--continue")
 				? supervisor(home)
 				: () => assert.fail("unexpected chat"),
 			true,
 			{
 				store: state,
+				valid: async () => {
+					const status = await client.host.status();
+					return (
+						status.home === home &&
+						["observe", "assist"].includes(status.mode) &&
+						status.channel.connected
+					);
+				},
 				updateMs: 5000,
 			},
 		);
 	const send = listener();
 	await exercise(client.host, send, !offline);
-	if (recovery || process.argv.includes("--continue")) {
+	if (!offline && !recovery) {
+		assert.match(await send("第1号任务完成后通知我"), /已关注任务/);
+		const notices = [];
+		for (let pass = 0; pass < 2; pass++) {
+			await poll(
+				state,
+				{
+					getUpdates: async () => ({ msgs: [] }),
+					sendMessage: async ({ body }) => {
+						notices.push(body.msg.item_list[0].text_item.text);
+						return { ret: 0 };
+					},
+				},
+				send,
+				() => {},
+			);
+		}
+		assert.equal(notices.length, 1);
+		assert.match(notices[0], /任务 #1 已结束/);
+		assert.doesNotMatch(notices[0], /hello/);
+		console.log("Opt-in terminal status checked through simulated Weixin poll");
+		await checkDelivery(send);
+	}
+	async function checkDelivery(send, filename = "hello.txt") {
+		let uploads = 0;
+		const steps =
+			filename === "hello.txt"
+				? ["把刚才的文件发给我", "第一个", "可以"]
+				: ["把" + filename + "发到我的微信上", "可以"];
+		for (const [index, text] of steps.entries()) {
+			await sleep(20);
+			const message = {
+				message_id: "file-" + filename + index,
+				from_user_id: "fixture",
+				message_type: 1,
+				create_time_ms: Date.now(),
+				item_list: [{ type: 1, text_item: { text } }],
+			};
+			let received;
+			await poll(
+				state,
+				{
+					getUpdates: async () => ({ msgs: [message, message] }),
+					upload: async ({ filePath, toUserId }) => {
+						assert.equal(toUserId, "fixture");
+						const data = readFileSync(filePath);
+						assert.deepEqual(data, readFileSync(join(workspace, filename)));
+						uploads++;
+						return {
+							downloadEncryptedQueryParam: "mock",
+							aeskey: "mock",
+							fileSize: data.length,
+						};
+					},
+					sendMessage: async ({ body }) => {
+						received = body.msg.item_list[0];
+						return { ret: 0 };
+					},
+				},
+				send,
+				() => {},
+			);
+			if (index < steps.length - 1)
+				assert.ok(received.text_item.text.includes(filename));
+			else assert.equal(received.file_item.file_name, filename);
+		}
+		assert.equal(uploads, 1);
+		console.log(
+			"Natural file selection and byte-identical simulated upload verified",
+		);
+	}
+	if (reviseTask || recovery || process.argv.includes("--continue")) {
 		const original = (await client.host.tasks()).tasks[0].id;
 		state.close();
 		state = undefined;
@@ -299,8 +423,16 @@ try {
 		state = openState(temp);
 		assert.deepEqual(state.taskIds(home), [original]);
 		assert.equal((await client.host.tasks()).tasks[0].id, original);
-		if (recovery) await lostApproval(listener());
-		else await continueTask(client.host, listener());
+		if (recovery) {
+			const resumed = startupGuard(listener(), Date.now());
+			await lostApproval(resumed);
+			assert.match(await resumed("刚才那个任务怎么样了"), /hello\.txt/);
+			await checkDelivery(resumed);
+		} else if (reviseTask) {
+			const resumed = listener();
+			await reviseFile(client.host, resumed);
+			await checkDelivery(resumed, "hello2.txt");
+		} else await continueTask(client.host, listener());
 	} else if (!offline) await exercise(client.host, send, false);
 	if (offline) {
 		await shutdown();
@@ -320,14 +452,17 @@ try {
 		}
 	}
 } finally {
-	state?.close();
-	await shutdown();
-	const counter = join(temp, "calls");
-	console.log(
-		"Provider calls including setup:",
-		1 + (existsSync(counter) ? statSync(counter).size : 0),
-	);
-	rmSync(temp, { recursive: true, force: true });
+	try {
+		state?.close();
+		await shutdown();
+	} finally {
+		const counter = join(temp, "calls");
+		console.log(
+			"Provider calls including setup:",
+			1 + (existsSync(counter) ? statSync(counter).size : 0),
+		);
+		rmSync(temp, { recursive: true, force: true });
+	}
 }
 assert.equal(exitCode, 0, "Electron did not exit normally");
 
@@ -335,9 +470,33 @@ async function launch() {
 	child = spawn(electron, [join(import.meta.dirname, "desktop-live.cjs")], {
 		cwd: desktop,
 		env,
-		stdio: "inherit",
+		stdio: ["ignore", "pipe", "pipe"],
 	});
-	exited = new Promise((resolve) => child.once("close", resolve));
+	// Electron can exit 0 despite a failed Host. Observe both streams until close.
+	const hostCodes = [],
+		nativeErrors = [];
+	for (const [name, stream] of [
+		["stdout", child.stdout],
+		["stderr", child.stderr],
+	]) {
+		stream.pipe(process[name], { end: false });
+		createInterface({ input: stream }).on("line", (input) => {
+			const hostExit = input.match(
+				/^\[desktop\] host exited with code (-?\d+)$/,
+			);
+			if (hostExit) hostCodes.push(Number(hostExit[1]));
+			if (
+				/mutex lock failed|libc\+\+abi: terminating/.test(input) &&
+				!nativeErrors.includes(name)
+			)
+				nativeErrors.push(name);
+		});
+	}
+	exited = new Promise((resolve) =>
+		child.once("close", (code, signal) =>
+			resolve({ code, signal, hostCodes, nativeErrors }),
+		),
+	);
 	await wait(
 		"pet ready",
 		() => {
@@ -356,9 +515,23 @@ async function shutdown() {
 	if (child) {
 		writeFileSync(join(temp, "quit"), "ok");
 		const timer = setTimeout(() => child.kill("SIGTERM"), 15000);
-		exitCode = await exited;
+		const result = await exited;
+		exitCode = result.code;
 		clearTimeout(timer);
+		child = undefined;
+		assert.equal(result.signal, null, "Electron killed by signal");
+		assert.deepEqual(
+			result.hostCodes,
+			[0],
+			"expected exactly one clean Host shutdown",
+		);
+		for (const name of ["herd.sock", "mcp.sock"])
+			assert.equal(existsSync(join(home, "run", name)), false, name);
+		console.log(
+			"Host exited once, both sockets removed. Native error streams:",
+			result.nativeErrors,
+		);
+		assert.deepEqual(result.nativeErrors, [], "native shutdown error");
 	}
-	child = undefined;
 	client = undefined;
 }

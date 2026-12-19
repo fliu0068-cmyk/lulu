@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { DEFAULT_PET, PET_FIGURES } from "@agentherd/host/api";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import { DEFAULT_PET } from "@agentherd/host/api";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -13,31 +13,17 @@ import {
 } from "../src/renderer/src/pet/lulu-clips";
 import { MOODS } from "../src/renderer/src/pet/pet-state";
 
-const SHEETS = PET_FIGURES.filter((f) => f !== "lulu");
 const DIR = join(import.meta.dirname, "../src/renderer/src/pet/figures");
 const NOTICE = readFileSync(join(DIR, "NOTICE.md"), "utf8");
-const SOURCES = readFileSync(join(DIR, "../figures.ts"), "utf8");
-
-describe("the pet's figures (ADR 0070, ADR 0092)", () => {
-  it("has exactly one atlas for each sprite-sheet figure", () => {
-    const files = readdirSync(DIR).filter((f) => f.endsWith(".webp"));
-    expect(files.sort()).toEqual(SHEETS.map((f) => `${f}.webp`).sort());
-    for (const f of files) expect(statSync(join(DIR, f)).size).toBeGreaterThan(20_000);
-  });
-
-  it("writes down where every figure comes from", () => {
-    for (const figure of SHEETS) {
-      expect(existsSync(join(DIR, `${figure}.webp`))).toBe(true);
-      // NOTICE.md has a row for the file with a link to its source folder or page.
-      const row = NOTICE.split("\n").find((line) => line.includes(`\`${figure}.webp\``));
-      expect(row, figure).toMatch(/https:\/\/(github\.com\/[^)]+|petdex\.dev)\/pets\//);
-      // figures.ts gives it a maker, terms and a link.
-      expect(SOURCES, figure).toMatch(new RegExp(`\\n  ${figure}: (awesome|llmPet|petdex)\\(`));
-    }
-  });
-});
-
 describe("Lulu uses standalone animations", () => {
+  it("ships only Lulu artwork, including the edge grip", () => {
+    expect(
+      readdirSync(DIR, { recursive: true }).filter(
+        (f) => /\.(webp|png|gif|jpg)$/i.test(f) && !f.startsWith("lulu" + sep),
+      ),
+    ).toEqual([]);
+    expect(existsSync(join(DIR, "../../components/FigurePicker.tsx"))).toBe(false);
+  });
   it("selects the working default from the host and a static fallback from the same set", () => {
     expect(DEFAULT_PET).toMatchObject({ on: true, figure: "lulu" });
     expect(NOTICE).toContain("lulu.png");

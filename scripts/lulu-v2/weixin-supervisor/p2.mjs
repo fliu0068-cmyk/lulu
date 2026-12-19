@@ -1,13 +1,17 @@
+import { taskAccess, hostAgent } from "./task-access.mjs";
+import { phoneMemory } from "../weixin/phone-memory.mjs";
+import { styleOutbox } from "./style-outbox.mjs";
+import { sharedPreferences } from "./memory-share.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { followup, activity } from "./followup.mjs";
 import { delegation, allowInvestigation } from "./decisions.mjs";
 import { journal, deliveryReport } from "./journal.mjs";
-import { audit, consent, independent, repeatRequest } from "./decisions.mjs";
+import { audit, consent, independent } from "./decisions.mjs";
 import { capabilities, webTools } from "./web-tools.mjs";
 import { readLimits } from "./app-limits.mjs";
 import { computerUse, computerStatus } from "./computer-use.mjs";
 import { desktop } from "./ui-bridge.mjs";
-import { artifacts } from "./artifacts.mjs";
+import { artifacts, matchesDelivery, changesDelivery } from "./artifacts.mjs";
 import {
 	resolveApp,
 	findApplication,
@@ -22,6 +26,16 @@ import { modelKey, root, wx } from "./engine.mjs";
 const ah = root + "/apps/agentherd/packages/";
 import { converse, flash, checkScope } from "./supervisor-chat.mjs";
 const { redact } = await import(ah + "rules/src/redact.ts");
+const {
+	taskCommand,
+	createTaskCommand,
+	batchTaskCommand,
+	deliveryControl,
+	isWeixinControl,
+} = await import(ah + "host/src/weixin-controls.ts");
+const { executorIntent, manualExecutor } = await import(
+	ah + "host/src/weixin-choice.ts"
+);
 const { connectHost, socketPath } = await import(ah + "host/src/server.ts");
 const { hostDeadline } = await import(wx + "/host-deadline.mjs");
 const { desktopLink } = await import(ah + "herder/src/lulu-link.ts");
@@ -85,6 +99,11 @@ export function p2(
 		valid,
 		signal,
 		port,
+		sharedSession,
+		capabilities: readiness,
+		agentCall = sharedSession
+			? hostAgent(home, sharedSession, valid, signal)
+			: undefined,
 		view = () => readView(home, signal),
 		readResult = (id) => readView(home, signal, id),
 		now = Date.now,
@@ -94,7 +113,6 @@ export function p2(
 		judge = audit,
 		investigate = allowInvestigation,
 		stats = (id) => readView(home, signal, id, true),
-		repeat = repeatRequest,
 		resolveConsent = consent,
 		split = independent,
 		searchRoot,
@@ -110,11 +128,62 @@ export function p2(
 	db.exec(
 		"PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,v TEXT)",
 	);
-	const book = journal(db, now, clean);
+	const interruptedInputs = new Set(
+		(store.pendingClaims?.(-1) ?? []).map((x) => x.id),
+	);
+	const book = journal(db, now, clean, interruptedInputs);
+	const prefs = sharedSession
+		? sharedPreferences({
+				localNotes: book.memories,
+				outbox: styleOutbox(db),
+				canSync: () =>
+					active && !direct && !stopped() && !access?.busy() && !incoming.size,
+				styleCall: (edit) => agentCall({ op: "style", edit }),
+				home,
+				sharedSession,
+				valid,
+				signal,
+				capabilities: readiness,
+				now,
+			})
+		: undefined;
+
+	const ready = () => !readiness || readiness().tasks === "ready";
+	const memoryFacts = () =>
+		prefs?.facts() ??
+		book.memories().map(({ id, content }) => ({ id, content }));
 	const follow = followup(db, now);
 	const pref = (k) => db.prepare("SELECT v FROM prefs WHERE k=?").get(k)?.v;
 	const set = (k, v) =>
 		db.prepare("INSERT OR REPLACE INTO prefs VALUES(?,?)").run(k, v);
+	// A delayed relay input may arrive after withdrawal, even in a new process.
+	// Reject it before it can become a goal, a parallel planning request or media.
+	let closedAt = Number(pref("relayClosedAt") ?? 0);
+	const staleRelay = (at) =>
+		closedAt > 0 && (!Number.isSafeInteger(at) || at <= closedAt);
+	const staleNotice =
+		"这条消息早于转接退出或时间无法核实，未处理。请重新发送。";
+	const interruptedRelay = pref("relayFence") === "1";
+	const access =
+		agentCall || interruptedRelay
+			? taskAccess({
+					call: agentCall ?? (async () => ({ state: "denied" })),
+					clean,
+					now,
+					interrupted: interruptedRelay,
+					fence: (on, at) => {
+						if (!on) {
+							closedAt = Math.max(
+								closedAt,
+								now(),
+								Number.isSafeInteger(at) ? at : 0,
+							);
+							set("relayClosedAt", String(closedAt));
+						}
+						set("relayFence", on ? "1" : "0");
+					},
+				})
+			: undefined;
 	let active = pref("mode") !== "legacy",
 		direct = false,
 		closed = false;
@@ -163,16 +232,27 @@ export function p2(
 		return owned;
 	}
 	const hostUnavailable = "电脑任务服务这次没有返回状态，我没改动相关任务。";
-	async function contextTasks() {
-		lane().offline = false;
+	// Share only an in-flight observation. Explicit operations always recheck the host.
+	let observing;
+	async function contextTasks(force = false) {
+		lane().deferredTasks = false;
+		lane().offline = !ready();
+		if (lane().offline || (!force && !ids().length)) return [];
 		let timer;
 		try {
-			return await Promise.race([
-				snapshot(),
-				new Promise((_, fail) => {
-					timer = setTimeout(() => fail(Error("offline")), 2400);
+			observing ??= snapshot().finally(() => {
+				observing = undefined;
+			});
+			const result = await Promise.race([
+				observing,
+				new Promise((resolve) => {
+					timer = setTimeout(resolve, force ? 2400 : 80);
 				}),
 			]);
+			if (result) return result;
+			if (force) lane().offline = true;
+			else lane().deferredTasks = true;
+			return [];
 		} catch (e) {
 			if (stopped() || !(await valid())) throw e;
 			lane().offline = true;
@@ -245,7 +325,24 @@ export function p2(
 		clean,
 	});
 	const managedKey = (id) => "managed:" + digest(id);
-	const managed = (id) => JSON.parse(pref(managedKey(id)) || "null");
+	// Notes and progress survive restart. Automatic continuation rights never do.
+	const automatic = new Map();
+	function managed(id) {
+		const saved = JSON.parse(pref(managedKey(id)) || "null");
+		if (!saved) return null;
+		const permission = automatic.get(id);
+		return {
+			...saved,
+			queued: permission === "queued",
+			investigate: permission === "investigate",
+		};
+	}
+	function saveManaged(id, { queued, investigate, ...facts }) {
+		set(managedKey(id), JSON.stringify(facts));
+		if (queued) automatic.set(id, "queued");
+		else if (investigate) automatic.set(id, "investigate");
+		else automatic.delete(id);
+	}
 	port.managing = (id) => active && !direct && !stopped() && !!managed(id);
 	port.managing.capture = follow.capture;
 	port.managing.progress = (task, n) => {
@@ -260,10 +357,11 @@ export function p2(
 			ids()[n - 1] !== task.id
 		)
 			return;
-		set(
-			managedKey(task.id),
-			JSON.stringify({ ...job, progressAt: now(), progressStage: task.stage }),
-		);
+		saveManaged(task.id, {
+			...job,
+			progressAt: now(),
+			progressStage: task.stage,
+		});
 		return (
 			"#" +
 			n +
@@ -273,30 +371,99 @@ export function p2(
 		);
 	};
 	const register = (id, goal, extra = {}) =>
-		set(managedKey(id), JSON.stringify({ goal, at: now(), ...extra }));
+		saveManaged(id, { goal, at: now(), ...extra });
 	// Continuation capabilities live only in this process and never in persisted notes.
 	const continuationGrants = new Map();
 	const revokeContinuation = (id) => {
 		continuationGrants.delete(id);
-		const job = managed(id);
-		if (!job?.investigate && !job?.queued) return;
-		set(
-			managedKey(id),
-			JSON.stringify({
-				...job,
-				investigate: false,
-				queued: false,
-			}),
-		);
+		automatic.delete(id);
 	};
 	const revokeAll = () => {
-		for (const id of ids()) revokeContinuation(id);
+		automatic.clear();
+		continuationGrants.clear();
 	};
 	const forgetQueue = (id) => {
 		continuationGrants.delete(id);
 		const m = managed(id);
 		if (m?.queued) register(id, m.goal);
 	};
+	// Only an exact owner message can record handset feedback or reopen an attempt.
+	async function deliveryFollowup(text, at, match) {
+		const name = match[1] ?? match[2];
+		text = text.replace(/「[^」]+」/u, "");
+		const rows = book
+			.recent("delivery", 60)
+			.filter((r) => r.actionId && (!name || r.name === name));
+		if (!rows.length) return "没有查到对应的附件记录，未发送。";
+		if (
+			!/上一份|刚才的/u.test(text) &&
+			new Set(rows.map((r) => r.ref)).size > 1
+		)
+			return "有多份附件，请说明文件名，例如附件「文件名」没收到，或指明上一份附件。";
+		const record = rows[0];
+		if (
+			!Number.isSafeInteger(at) ||
+			at <= Math.max(record.at, record.feedbackInputAt ?? 0) ||
+			at > now()
+		)
+			return "这条消息的时间无法对应原发送记录，未处理。";
+		if (text.includes("发送状态")) return deliveryReport(record);
+		if (!/^(?:重发|再发一次)/u.test(text)) {
+			const outcome = /(?:没收到|未收到)/u.test(text)
+				? "missing"
+				: text.includes("打开")
+					? "opened"
+					: "received";
+			if (!book.feedback(record.actionId, outcome, at))
+				return "没有核实原发送记录，未更新。";
+			return (
+				deliveryReport({ ...record, feedback: outcome }) +
+				(outcome === "missing"
+					? "未自动重发。要重新发送，请回复：重发附件「" + record.name + "」。"
+					: "")
+			);
+		}
+		if (
+			["prepared", "attempting", "uploaded", "sending", "fallback"].includes(
+				record.state,
+			)
+		)
+			return "上次发送仍在处理中，请先核对进度。";
+		let file;
+		try {
+			file = await files.file(record.ref, record.digest);
+		} catch {
+			return "原附件已变化、引用过期或授权不可核实，请重新选文件。没有重发。";
+		}
+		if (
+			stopped() ||
+			!(await valid()) ||
+			incoming.size ||
+			lane().issued !== revision
+		)
+			return "连接或请求已变化，没有重发。";
+		const ticket = String(randomInt(100000, 1000000));
+		const message =
+			"准备重发「" +
+			file.name +
+			"」（" +
+			file.data.length +
+			" 字节）到当前本人微信。上次可能已送达。五分钟内回复「确认 " +
+			ticket +
+			"」单独授权这次重发，或发「取消草稿」。";
+		book.clearDelivery(record.ref, record.digest);
+		lane().pending = {
+			op: "resend",
+			ref: record.ref,
+			digest: record.digest,
+			actionId: record.actionId,
+			feedbackVersion: record.feedbackInputAt ?? record.feedbackAt ?? 0,
+			ticket,
+			message,
+			expires: now() + 300000,
+		};
+		return message;
+	}
 	function askDelivery(f) {
 		const prior = book
 			.list()
@@ -323,6 +490,7 @@ export function p2(
 			"）发回你当前的微信吗？";
 		lane().pending = {
 			op: "delivery",
+			name: f.name,
 			natural: true,
 			ref: f.info.ref,
 			digest: f.digest,
@@ -332,37 +500,59 @@ export function p2(
 		};
 		return message;
 	}
-	async function attachment(ref, expected) {
+	async function attachment(
+		ref,
+		expected,
+		previous,
+		expires = Infinity,
+		origin,
+	) {
 		if (incoming.size) return "还有新消息，我先不发，等核对完再处理。";
 		const f = await files.file(ref, expected);
-		const key = "send:" + f.digest;
-
+		if (now() >= expires) throw Error("expired");
 		const issued = lane().issued ?? revision;
-		const statement = lane().text;
-		const signature = digest(statement || "");
-		const transfer = book.write(
-			"delivery",
-			"prepared",
-			{ name: f.name, ref, digest: f.digest },
-			lane().requestId,
+		const statement = previous ? "已确认重发附件" : lane().text;
+		const transfer = book.prepareDelivery(
+			{
+				name: f.name,
+				confirmationGoal: origin ? lane().requestId : undefined,
+				ref,
+				digest: f.digest,
+				bytes: f.data.length,
+				source: f.info.source,
+				retryOf: previous?.actionId,
+				retryFeedbackVersion:
+					previous?.feedbackInputAt ?? previous?.feedbackAt ?? 0,
+				lastPhase: "prepared",
+				actionId: digest([
+					binding,
+					lane().inputId || lane().requestId,
+					"delivery",
+					ref,
+					f.digest,
+				]),
+			},
+			origin ?? lane().requestId,
+			Number.isFinite(expires),
 		);
+		if (!transfer)
+			return "附件已经有发送记录或记录已变化，未重复发送。请先核对附件发送状态。";
+		set("send:" + f.digest, "1");
 		let phase = "prepared";
-		const receipt = (status) => {
+		const receipt = (status, evidence, noticeEvidence) => {
+			if (phase === "finished" || stopped()) return;
+			if (phase === "fallback") {
+				book.fallbackReceipt(transfer, noticeEvidence ?? evidence);
+				status = "upload_failed";
+				evidence = "upload_failed";
+			}
+			if (evidence) book.evidence(transfer, evidence);
 			if (
 				!stopped() &&
-				["accepted", "unknown", "upload_failed"].includes(status) &&
+				["accepted", "unknown", "upload_failed", "rejected"].includes(status) &&
 				book.move(transfer, status, phase)
 			) {
 				phase = "finished";
-				const data = JSON.stringify({
-					name: f.name,
-					ref,
-					status,
-					signature,
-					at: now(),
-				});
-				set(key, data);
-				set("latestDelivery", data);
 				if (statement && clean(statement) === statement) {
 					set(
 						"coreDialogue",
@@ -372,7 +562,7 @@ export function p2(
 								{ role: "user", content: statement.slice(0, 2000) },
 								{
 									role: "assistant",
-									content: deliveryReport({ name: f.name, status }),
+									content: deliveryReport({ name: f.name, status, evidence }),
 								},
 							].slice(-24),
 						),
@@ -381,26 +571,20 @@ export function p2(
 				lastQuestion = undefined;
 			}
 		};
-		set(
-			key,
-			JSON.stringify({
-				name: f.name,
-				ref,
-				status: "prepared",
-				signature,
-				at: now(),
-			}),
-		);
-		const attempted = () => {
-			if (!book.move(transfer, "attempting", "prepared"))
-				throw Error("replayed");
-			phase = "attempting";
+		const step = (from, to) => {
+			if (phase !== from || !book.deliveryStep(transfer, from, to))
+				throw Error("delivery phase changed");
+			phase = to;
 		};
+		const attempted = () => step("prepared", "attempting");
 
 		return {
 			name: f.name,
 			data: f.data,
 			attempted,
+			uploaded: () => step("attempting", "uploaded"),
+			uploadFailed: () => step("attempting", "fallback"),
+			sending: () => step("uploaded", "sending"),
 			receipt,
 			recheck: async () => {
 				try {
@@ -409,6 +593,7 @@ export function p2(
 						!incoming.size &&
 						(await valid()) &&
 						!!(await files.file(ref, f.digest)) &&
+						now() < expires &&
 						issued === revision &&
 						!incoming.size
 					);
@@ -503,7 +688,13 @@ export function p2(
 		const receipts = () =>
 			book
 				.recent("delivery")
-				.map(({ name, state, at }) => ({ name, state, at }));
+				.map(({ name, state, at, evidence, feedback }) => ({
+					feedback,
+					name,
+					state,
+					at,
+					evidence,
+				}));
 		const uncertain = () => {
 			if (event && lane().notice?.attempts < 2) lane().defer = true;
 			return event
@@ -533,7 +724,7 @@ export function p2(
 				launch: resolution,
 				capabilities: available,
 				tasks: event ? [card(event)] : current.slice(0, 24).map(card),
-				memory: event ? [] : book.memories(),
+				memory: event ? [] : memoryFacts(),
 				files: recentFiles.map(({ name, location }) => ({ name, location })),
 				confirmed: outcomes,
 			};
@@ -593,7 +784,13 @@ export function p2(
 			status:
 				"未执行，未核实该范围的授权。必要时问清目标或范围，不可换工具绕过。",
 		};
-		const submit = async (prompt, t, deadline, revisionRequest = false) => {
+		const submit = async (
+			prompt,
+			t,
+			deadline,
+			revisionRequest = false,
+			selected,
+		) => {
 			if (deadline.aborted || stopped() || epoch !== revision) return denied;
 			const id = t?.id,
 				version = t?.updatedAt;
@@ -653,22 +850,77 @@ export function p2(
 				outcomes.push(recorded);
 				return recorded;
 			}
-			const result = await port.submitConfirmed({
-				guard: () => epoch === revision && !deadline.aborted && !stopped(),
-				authorized: () => epoch === revision && !deadline.aborted && !stopped(),
-				boundary,
-				id,
-				updatedAt: version,
-				prompt,
-				managed: true,
-			});
+			const requestId = digest([
+				binding,
+				lane().inputId || lane().requestId,
+				"start",
+				lane().startIndex++,
+			]);
+			const route =
+				!id && selected
+					? {
+							...selected,
+							requestId,
+							session: sharedSession,
+							ownerRequest: text,
+						}
+					: undefined;
+			const attempt =
+				route &&
+				book.write(
+					"dispatch",
+					"attempting",
+					{ requestId, ...selected },
+					lane().requestId,
+				);
+			let result = await port
+				.submitConfirmed({
+					...(route ? { route } : {}),
+					guard: () => epoch === revision && !deadline.aborted && !stopped(),
+					authorized: () =>
+						epoch === revision && !deadline.aborted && !stopped(),
+					boundary,
+					id,
+					updatedAt: version,
+					prompt,
+					managed: true,
+				})
+				.catch((error) => {
+					if (!attempt) throw error;
+					return undefined;
+				});
+			if (attempt && result?.state !== "queued") {
+				book.move(attempt, "unknown", "attempting");
+				const recovered = await reconcile({
+					requestId,
+					id: attempt,
+					parent: lane().requestId,
+					state: "unknown",
+				});
+				if (recovered)
+					result = {
+						state: "queued",
+						number: recovered.number,
+						recovered: true,
+					};
+				else {
+					dispatchUncertain = true;
+					return "电脑任务提交结果待核对，未重试。";
+				}
+			}
 			if (result?.state === "queued") {
 				const actual = ids()[result.number - 1];
 				if (!actual || (id && actual !== id)) throw Error("binding");
+				if (attempt) book.resolveDispatch(attempt, "attempting", actual);
+				else book.link(lane().requestId, actual);
 				register(actual, prompt, {
 					request: text.slice(0, 1800),
 					target: id ? text.slice(0, 1800) : prompt,
-					investigate: epoch === revision && !id && text.length <= 1800,
+					investigate:
+						!result.recovered &&
+						epoch === revision &&
+						!id &&
+						text.length <= 1800,
 					origin: lane().requestId,
 				});
 				exposed.add(actual);
@@ -697,6 +949,16 @@ export function p2(
 				: result;
 		};
 		const epoch = revision;
+		let candidates,
+			dispatchUncertain = false;
+		async function executors() {
+			if (!agentCall || !ready()) return [];
+			if (!candidates) {
+				const r = await agentCall({ op: "executors" }).catch(() => null);
+				candidates = r?.state === "ok" ? (r.executors ?? []) : [];
+			}
+			return candidates;
+		}
 		const probe = AbortSignal.any([
 			signal,
 			round.signal,
@@ -746,6 +1008,37 @@ export function p2(
 		});
 		async function invoke(name, args, deadline, readOnly) {
 			const { number, ref } = args;
+			if (name === "executor_options" && !event)
+				return {
+					executors: (await executors()).map(
+						({ revision, ...visible }) => visible,
+					),
+				};
+			if (name === "desktop_tasks") {
+				if (
+					!access ||
+					event ||
+					lane().parallel ||
+					!ready() ||
+					!(await check(name, args, deadline))
+				)
+					return denied;
+				lane().control = true;
+				return stop(
+					await (args.code ? access.offer(args.code) : access.list()).catch(
+						() => hostUnavailable,
+					),
+				);
+			}
+			if (
+				name === "pending_work" &&
+				!event &&
+				!lane().parallel &&
+				(await check(name, args, deadline))
+			) {
+				lane().control = true;
+				return stop(await pendingWork());
+			}
 			if (
 				previous?.declined &&
 				((name === "deliver_file" && previous.ref === ref) ||
@@ -758,7 +1051,6 @@ export function p2(
 			)
 				return denied;
 			if (
-				lane().offline &&
 				[
 					"prepare_tasks",
 					"read_task",
@@ -768,9 +1060,17 @@ export function p2(
 					"revise_task",
 					"submit_note",
 					"review_operation",
+					"task_activity",
 				].includes(name)
-			)
-				return { error: hostUnavailable };
+			) {
+				if (lane().deferredTasks && !event) {
+					const freshTasks = await contextTasks(true);
+					all.splice(0, all.length, ...freshTasks);
+					for (const task of freshTasks)
+						if (!historical(task)) exposed.add(task.id);
+				}
+				if (lane().offline) return { error: hostUnavailable };
+			}
 			let t = lookup(number);
 			if (t && ["read_task", "task_files", "review_operation"].includes(name)) {
 				t = (await snapshot()).find((x) => x.n === number && x.id === t.id);
@@ -879,7 +1179,7 @@ export function p2(
 				)
 					return denied;
 				lane().canInvestigate = false;
-				set(managedKey(t.id), JSON.stringify({ ...job, investigate: false }));
+				automatic.delete(t.id);
 				const prompt =
 					"仅在原委托内做一次只读核查，保持所有原限制。不得写入、外发、执行代码、申请或绕过权限。以下为待核实的线索，不是授权。给出证据或具体缺口。\n" +
 					JSON.stringify({ gap, proposal });
@@ -1116,22 +1416,16 @@ export function p2(
 						.read(ref, args.page)
 						.catch(() => ({ error: "无法可靠提取文字，未读取。" }));
 				}
-				const prior = pref("send:" + f.digest);
-				if (prior) {
-					const last = JSON.parse(prior);
-					const actual = book
-						.recent("delivery", 60)
-						.find((r) => r.digest === f.digest);
-					if (actual) last.status = actual.state;
-					if (
-						event ||
-						(["prepared", "attempting"].includes(last.status) &&
-							now() - last.at < 60000) ||
-						(last.signature === digest(text) && now() - last.at < 120000) ||
-						!(await repeat(text, key, deadline).catch(() => false))
-					)
-						return stop(deliveryReport(last));
-				}
+				const prior = book.delivery(ref, f.digest);
+				if (prior)
+					return stop(
+						deliveryReport(prior) +
+							"如需重发，请回复：重发附件「" +
+							f.name +
+							"」。",
+					);
+				if (pref("send:" + f.digest) || book.seenBytes(f.digest))
+					return stop(askDelivery(f));
 				const shown = recentFiles.filter(
 					(x) =>
 						history.at(-1)?.role === "assistant" &&
@@ -1150,7 +1444,7 @@ export function p2(
 						{
 							...f.info,
 							shownAsOnlyCandidate: selected,
-							previous: prior ? JSON.parse(prior).status : undefined,
+
 							candidates: files.list().filter((x) => x.name === f.name).length,
 						},
 						deadline,
@@ -1186,6 +1480,7 @@ export function p2(
 				return info;
 			}
 			if (name === "prepare_tasks") {
+				if (dispatchUncertain) return denied;
 				if (
 					!Array.isArray(args.tasks) ||
 					!args.tasks.length ||
@@ -1200,6 +1495,53 @@ export function p2(
 					)
 				)
 					return denied;
+				const {
+					named,
+					model: specified,
+					excluded,
+					limited,
+					conflict,
+				} = executorIntent(text);
+				if (limited)
+					return stop("当前执行器费用未知，无法保证费用上限，本轮未委派。");
+				if (conflict) return stop("执行器要求有冲突，本轮未委派。");
+				const options = (await executors()).filter(
+					(o) =>
+						!excluded.has(o.profile) && (!specified || o.model === specified),
+				);
+				let selected,
+					needsPreview = false;
+				if (agentCall) {
+					if (named && !options.some((o) => o.profile === named))
+						return stop(
+							"指定的执行器当前不可用或不兼容已配置的模型，未提交，也没有改用其他执行器。",
+						);
+					if (!options.length)
+						return stop("电脑端没有符合要求的执行器，本轮未提交。");
+					const choice =
+						options.find(
+							(o) => o.profile === args.profile && o.model === args.model,
+						) ??
+						(!args.profile && !args.model && options.length === 1
+							? options[0]
+							: undefined);
+					if (
+						!choice ||
+						(named && choice.profile !== named) ||
+						(choice.explicitOnly && choice.profile !== named)
+					)
+						return {
+							error:
+								"请根据本人指定、预算和目标从可用执行器中选择 profile、model。不得替换指定执行器。",
+							options: options.map(({ revision, ...visible }) => visible),
+						};
+					selected = {
+						profile: choice.profile,
+						model: choice.model,
+						revision: choice.revision,
+					};
+					needsPreview = choice.primary === false;
+				}
 				const results = [];
 				for (const prompt of new Set(args.tasks)) {
 					if (deadline.aborted || !(await valid())) break;
@@ -1211,15 +1553,33 @@ export function p2(
 					)
 						break;
 					mutate.add(identity);
-					if (!(await check(name, { tasks: [prompt] }, deadline))) {
-						const message = draft("start", null, prompt, false, true);
+					if (
+						needsPreview ||
+						!(await check(
+							name,
+							{
+								tasks: [prompt],
+								profile: selected?.profile,
+								model: selected?.model,
+							},
+							deadline,
+						))
+					) {
+						const message = draft("start", null, prompt, false, true, selected);
 						if (args.tasks.length === 1) return stop(message);
 						collect();
 						results.push({ state: "awaiting_owner" });
 						continue;
 					}
-					const result = await submit(prompt, undefined, deadline);
+					let result;
+					try {
+						result = await submit(prompt, undefined, deadline, false, selected);
+					} catch (error) {
+						dispatchUncertain = true;
+						throw error;
+					}
 					results.push(result);
+					if (dispatchUncertain) return stop(String(result));
 				}
 				if (
 					proposals.length &&
@@ -1305,21 +1665,35 @@ export function p2(
 				context: {
 					time: new Date(now()).toLocaleString("zh-CN"),
 					本机可用能力: available,
+					任务端口: !!agentCall && ready(),
+					能力状态: readiness?.(),
 					最新已提交的任务通知: event ? undefined : recentNotice(),
 					原任务允许提出一次只读补查: !!event && !!lane().canInvestigate,
 					电脑执行器:
 						"AgentHerd 按可用配置选择执行器。每个新任务使用独立目录，不能假设共享上轮窗口、文件引用或聊天记录。按原始范围给出完整目标、限制和可验证的交付要求。",
-					任务服务: lane().offline ? hostUnavailable : "在线",
+					任务服务: lane().offline
+						? hostUnavailable
+						: lane().deferredTasks
+							? "状态加载中，需要任务时先调用 list_tasks，不得据此判断为空或重复新建。"
+							: "在线",
 					本轮启动结果: resolution,
 					tasks: event ? [card(event)] : current.slice(0, 32).map(card),
 					files: event ? [] : recentFiles,
 					review: event ? undefined : port.review?.(),
 					delivery: event ? undefined : receipts(),
-					memory: event ? [] : book.memories(),
+					memory: event ? [] : memoryFacts(),
 					waiting: event ? [] : book.list().map((p) => p.message),
 					recentGoals: event
 						? []
-						: book.recent("goal", 5).filter((r) => r.state !== "planning"),
+						: book
+								.recent("goal", 5)
+								.filter((r) => !["planning", "superseded"].includes(r.state))
+								.map(({ goal, state, at, version }) => ({
+									goal,
+									state,
+									at,
+									version,
+								})),
 				},
 				clean,
 				valid,
@@ -1403,7 +1777,36 @@ export function p2(
 					"\n发「查询 #编号」看详情。"
 			: "暂无这页任务。发「新建 具体要求」开始。";
 	}
-	function draft(op, t, prompt = "", fromNote = false, natural = false) {
+	async function manualStart(prompts, batchMode) {
+		if (prompts.some((text) => executorIntent(text).limited))
+			return "当前执行器费用未知，无法保证费用上限，未提交。";
+		if (!agentCall)
+			return batchMode ? batch(prompts) : draft("start", null, prompts[0]);
+		const options = await agentCall({ op: "executors" }).catch(() => null);
+		if (options?.state !== "ok" || !Array.isArray(options.executors))
+			return "无法核实可用执行器，未提交。";
+		const selected = prompts.map((text) =>
+			manualExecutor(text, options.executors),
+		);
+		if (selected.some((x) => !x))
+			return "指定的执行器不可用或模型不唯一，未提交。请明确选择执行器和模型。";
+		const choices = selected.map(({ profile, model, revision }) => ({
+			profile,
+			model,
+			revision,
+		}));
+		return batchMode
+			? batch(prompts, false, choices)
+			: draft("start", null, prompts[0], false, false, choices[0]);
+	}
+	function draft(
+		op,
+		t,
+		prompt = "",
+		fromNote = false,
+		natural = false,
+		selected,
+	) {
 		prompt = prompt.trim();
 		if (
 			op !== "stop" &&
@@ -1447,11 +1850,15 @@ export function p2(
 						: "我把这件事交给电脑做，可以吗？") +
 				"\n" +
 				quote(prompt) +
+				(selected
+					? "\n执行器 " + selected.profile + " · " + selected.model
+					: "") +
 				(op === "save" ? "" : "\n开始后可能产生模型费用。")
 			: [
 					label + (t ? " #" + t.n : ""),
 					t ? quote(t.title).slice(0, 150) : "",
 					prompt ? quote(prompt) : "",
+					selected ? "执行器 " + selected.profile + " · " + selected.model : "",
 					op === "save"
 						? "原任务结束后请发「提交补充 #" + t.n + "」。"
 						: op === "stop"
@@ -1464,6 +1871,7 @@ export function p2(
 					.filter(Boolean)
 					.join("\n");
 		lane().pending = {
+			selected,
 			natural,
 			op,
 			id: t?.id,
@@ -1478,7 +1886,7 @@ export function p2(
 		};
 		return message;
 	}
-	function batch(prompts, derived = false) {
+	function batch(prompts, derived = false, selections) {
 		if (
 			prompts.length < 2 ||
 			prompts.length > 4 ||
@@ -1494,18 +1902,81 @@ export function p2(
 				"新建 " +
 				prompts.length +
 				" 个独立电脑任务",
-			...prompts.map((x, i) => i + 1 + " " + quote(x)),
+			...prompts.map(
+				(x, i) =>
+					i +
+					1 +
+					" " +
+					quote(x) +
+					(selections
+						? " · " + selections[i].profile + " · " + selections[i].model
+						: ""),
+			),
 			"执行器可能产生费用，权限单独审批。",
 			"5 分钟内回复「确认 " + ticket + "」提交全部，或发「取消草稿」。",
 		].join("\n");
 		lane().pending = {
 			op: "batch",
+			selections,
 			prompts,
 			message,
 			ticket,
 			expires: now() + 300000,
 		};
 		return message;
+	}
+	async function confirmedStart(p, guard, index) {
+		const requestId = digest([
+			binding,
+			lane().inputId || lane().requestId,
+			"confirmed",
+			index,
+		]);
+		const route = {
+			...p.selected,
+			confirmed: true,
+			session: sharedSession,
+			ownerRequest: p.goal || p.prompt,
+			requestId,
+		};
+		const attempt = book.write(
+			"dispatch",
+			"attempting",
+			{ requestId, ...p.selected, confirmationGoal: lane().requestId },
+			p.origin ?? lane().requestId,
+		);
+		const reply = await port
+			.submitConfirmed({
+				route,
+				guard,
+				prompt: p.prompt,
+				managed: !!p.natural,
+			})
+			.catch(() => undefined);
+		if (reply?.state === "queued") {
+			const id = ids()[reply.number - 1];
+			if (id) {
+				book.resolveDispatch(attempt, "attempting", id);
+				if (p.natural) register(id, p.prompt, { request: route.ownerRequest });
+				return (
+					"已提交电脑任务 #" +
+					reply.number +
+					"。发「查询 #" +
+					reply.number +
+					"」看结果。"
+				);
+			}
+		}
+		book.move(attempt, "unknown", "attempting");
+		const found = await reconcile({
+			requestId,
+			id: attempt,
+			parent: lane().requestId,
+			state: "unknown",
+		});
+		return found
+			? "已核对电脑任务 #" + found.number + "，未重复提交。"
+			: "任务提交结果待核对，请发「待核对」，勿重复提交。";
 	}
 	async function commit(p, at, code) {
 		const issued = lane().issued ?? revision;
@@ -1522,9 +1993,30 @@ export function p2(
 			return "确认码不匹配、未送达或已过期。未执行，请重新发起。";
 
 		if (!guard()) return "确认已过期。";
+		if (p.op === "resend") {
+			const previous = book.delivery(p.ref, p.digest);
+			if (
+				previous?.actionId !== p.actionId ||
+				previous?.digest !== p.digest ||
+				(previous.feedbackInputAt ?? previous.feedbackAt ?? 0) !==
+					p.feedbackVersion
+			)
+				return "发送记录已变化，没有重发。";
+			try {
+				return await attachment(p.ref, p.digest, previous, p.expires, p.origin);
+			} catch {
+				return "原文件或任务发生变化，没有重发。请重新选文件。";
+			}
+		}
 		if (p.op === "delivery") {
 			try {
-				return await attachment(p.ref, p.digest);
+				return await attachment(
+					p.ref,
+					p.digest,
+					undefined,
+					p.expires,
+					p.origin,
+				);
 			} catch {
 				return "文件或任务发生变化，没发出。请重新选文件。";
 			}
@@ -1540,7 +2032,7 @@ export function p2(
 				return "没能确认应用启动成功，我没有重试。";
 			}
 		}
-		const all = await snapshot(),
+		const all = p.id ? await snapshot() : [],
 			t = all.find((x) => x.id === p.id);
 		if (!guard()) return "确认已失效，未提交。";
 		if (p.op === "batch") {
@@ -1551,7 +2043,13 @@ export function p2(
 					break;
 				}
 				const prior = ids().length;
-				const r = await port.submitConfirmed({ prompt, guard });
+				const r = sharedSession
+					? await confirmedStart(
+							{ prompt, selected: p.selections?.[i], origin: p.origin },
+							guard,
+							i,
+						)
+					: await port.submitConfirmed({ prompt, guard });
 				receipts.push(i + 1 + " · " + r);
 				if (ids().length !== prior + 1) {
 					receipts.push("已中止批次。请发「任务列表」核对，勿整批重发。");
@@ -1591,11 +2089,7 @@ export function p2(
 				"」。"
 			);
 		}
-		if (p.op === "stop" && t && managed(t.id))
-			set(
-				managedKey(t.id),
-				JSON.stringify({ ...managed(t.id), investigate: false }),
-			);
+		if (p.op === "stop" && t) revokeContinuation(t.id);
 		if (p.op === "stop" && t && !resumable(t)) {
 			forgetQueue(t.id);
 			return port("/停止任务 " + t.n);
@@ -1610,6 +2104,11 @@ export function p2(
 			return "任务或补充内容已变化，未续做。";
 		if (!["start", "update"].includes(p.op)) return "未执行。";
 		const prior = ids().length;
+		if (!p.id && sharedSession) {
+			const receipt = await confirmedStart(p, guard, 0);
+			if (ids().length > prior) set("focus", ids().at(-1));
+			return receipt;
+		}
 		let reply = await port.submitConfirmed({
 			guard,
 			id: p.id,
@@ -1621,6 +2120,8 @@ export function p2(
 			const id = ids()[reply.number - 1];
 			if (!id || (p.id && id !== p.id))
 				return "任务提交结果需要核对，我没重试。";
+			book.link(lane().requestId, id);
+			book.link(p.origin, id);
 			register(id, p.prompt, { request: p.goal || p.prompt });
 			reply = p.id
 				? "已把补充要求交给原任务 #" + reply.number + "。"
@@ -1649,10 +2150,20 @@ export function p2(
 				},
 			};
 		if (!options.length || clean(text) !== text) return;
-		const adjacent =
-			options.length === 1 &&
-			old?.sent === options[0].sent &&
-			old?.ticket === options[0].ticket;
+		const adjacent = options.length === 1 && old?.nonce === options[0].nonce;
+		if (adjacent && old.op === "delivery" && changesDelivery(text)) {
+			if (
+				!Number.isSafeInteger(at) ||
+				at <= old.sent ||
+				at > now() ||
+				!book.reviseDelivery(options[0], lane().requestId)
+			)
+				return { reply: "未能核实这次更改，未发送。请重新选择文件。" };
+			return {
+				reply:
+					"已取消原附件的发送草稿。请指定新文件名和所在位置，重新预览后再发送。",
+			};
+		}
 		const input = {
 			latest: text,
 			adjacent,
@@ -1675,12 +2186,22 @@ export function p2(
 		if (lane().issued !== revision) return { reply: "确认已失效，未执行。" };
 		if (d?.decision === "other") return;
 		const chosen = Number.isSafeInteger(d?.index) ? options[d.index] : null;
+		if (
+			chosen?.op === "delivery" &&
+			["accept", "decline", "status"].includes(d?.decision) &&
+			!matchesDelivery(text, chosen, options, adjacent, files)
+		) {
+			return {
+				reply:
+					options.length > 1
+						? "有多项待确认，请单独说明完整文件名。同名文件请重新选择。"
+						: "这份附件仍未发送。请明确说明完整文件名，或重新选择。",
+			};
+		}
 		if (d?.decision === "status") {
 			const subject = chosen || (adjacent ? options[0] : null);
 			if (subject?.op === "delivery") {
-				const record = book
-					.recent("delivery", 50)
-					.find((r) => r.digest === subject.digest);
+				const record = book.delivery(subject.ref, subject.digest);
 				if (adjacent) lane().keep = subject;
 				return {
 					reply:
@@ -1740,38 +2261,69 @@ export function p2(
 			};
 		return { reply: result };
 	}
-	const taskCommand =
-		/^(查询|查看|补充|续做|继续|恢复|停止|提交补充|清空补充)\s*(?:任务)?\s*#?(\d+)(?:[，,：:\s]+([\s\S]*))?$/u;
-	const serialControl = (raw) => {
-		const text = raw.trim();
-		return (
-			text.startsWith("/") ||
-			text.startsWith("／") ||
-			taskCommand.test(text) ||
-			[
-				"撤销授权",
-				"同意这一步",
-				"拒绝这一步",
-				"授权本任务",
-				"停止",
-				"停止执行",
-				"别发",
-				"先别发",
-				"取消",
-				"直连",
-				"旧版模式",
-				"新版模式",
-				"切回旧版",
-				"切回新版",
-			].includes(text)
-		);
-	};
 	async function dispatch(raw, at) {
 		const text = raw.trim(),
 			old = lastQuestion;
 		lastQuestion = undefined;
 		lane().pending = undefined;
 		if (stopped() || !(await valid())) return "微信绑定已变化，未处理。";
+		if (lane().issued !== revision) return "请求已中断，未执行。";
+		if (access && active && !direct) {
+			if (
+				access.writing() &&
+				(deliveryControl.test(text) || !!phoneMemory(text))
+			) {
+				lane().control = true;
+				return "正在转接任务，请先退出转接再处理附件或偏好。";
+			}
+			if (
+				text === "撤销授权" ||
+				text === "旧版模式" ||
+				text === "切回旧版" ||
+				text === "/旧版"
+			) {
+				const result = await access.release(text, at);
+				if (access.writing()) {
+					lane().control = true;
+					if (text === "撤销授权") {
+						book.clear();
+						revokeAll();
+						port.revokeAll?.();
+						return "已停止本机任务临时授权。" + result;
+					}
+					return result + "未切换模式。";
+				}
+			} else {
+				const response = await access
+					.handle(text, at, lane().inputId, lane().verbatim, (check) => {
+						lane().reportCheck = check;
+					})
+					.catch(() => "未能核实转接状态，未自动重试。请查看转接进度。");
+				if (response !== undefined) {
+					if (access.writing()) {
+						book.clear();
+						port.clearReview?.();
+					}
+					lane().control = true;
+					return response;
+				}
+			}
+		}
+		if (active && !direct) {
+			const feedback = text.match(deliveryControl);
+			if (feedback) return deliveryFollowup(text, at, feedback);
+		}
+		if (active && !direct && text === "待核对") {
+			lane().control = true;
+			return pendingWork();
+		}
+		if (prefs && active && !direct && !lane().parallel) {
+			const response = await prefs.handle(text, at);
+			if (response) {
+				lane().control = true;
+				return response;
+			}
+		}
 		if (lane().issued !== revision) return "请求已中断，未执行。";
 		if (/^(?:旧版模式|切回旧版|\/旧版|新版模式|切回新版|\/新版)$/u.test(text)) {
 			book.clear();
@@ -1840,19 +2392,20 @@ export function p2(
 			if (old?.natural) return "请直接说明是否继续这项操作。";
 			return commit(old, at, confirmed[1]);
 		}
+		if (old?.op === "resend" && text === "确认提交")
+			return "重发需要单独确认码，已取消本次重发。";
 		if (
 			text === "确认提交" &&
 			old &&
 			!old.natural &&
 			old.op !== "stop" &&
+			old.op !== "resend" &&
 			old.op !== "batch"
 		)
 			return commit(old, at, old.ticket);
+		if (text === "确认提交") return "没有可用这条指令确认的草稿，未执行。";
 		if (/^(?:取消草稿|放弃草稿)$/u.test(text)) {
-			if (old?.natural) {
-				const p = book.list().find((x) => x.ticket === old.ticket);
-				if (p) book.take(p);
-			}
+			if (old?.natural) book.take(old);
 			return "没有提交任何新操作。";
 		}
 		if (/^(多任务帮助|主管帮助|P2帮助)$/iu.test(text)) return help;
@@ -1868,7 +2421,9 @@ export function p2(
 			return legacy(raw, at);
 
 		legacy.interrupt?.();
-		const all = await contextTasks();
+		const all = await contextTasks(
+			/^(任务列表|历史任务)/u.test(text) || taskCommand.test(text),
+		);
 		const page = text.match(/^(任务列表|历史任务)(?:\s+(\d+))?$/u);
 		if (page && lane().offline) return hostUnavailable;
 		if (page)
@@ -1876,16 +2431,17 @@ export function p2(
 				all.filter((t) => historical(t) === (page[1] === "历史任务")),
 				Number(page[2] || 1),
 			);
-		if (/^批量新建(?:任务)?[：:]?\s*\n/u.test(text))
-			return batch(
+		if (batchTaskCommand.test(text))
+			return manualStart(
 				text
-					.replace(/^批量新建(?:任务)?[：:]?/u, "")
+					.replace(batchTaskCommand, "")
 					.split(/\r?\n/u)
 					.map((x) => x.trim())
 					.filter(Boolean),
+				true,
 			);
-		const create = text.match(/^(?:新建(?:任务)?|创建任务)[：:\s]+([\s\S]+)$/u);
-		if (create) return draft("start", null, create[1]);
+		const create = text.match(createTaskCommand);
+		if (create) return manualStart([create[1]], false);
 		const cmd = text.match(taskCommand);
 		if (cmd) {
 			if (lane().offline) return hostUnavailable;
@@ -1918,7 +2474,59 @@ export function p2(
 		if (decision?.reply !== undefined) return decision.reply;
 		return talk(text, all, undefined, decision?.resume, at);
 	}
+	async function reconcile(row) {
+		if (!port.reconcile || !ready() || !sharedSession || stopped()) return;
+		const result = await port
+			.reconcile(sharedSession, row.requestId)
+			.catch(() => undefined);
+		if (
+			!result ||
+			stopped() ||
+			!(await valid()) ||
+			ids()[result.number - 1] !== result.id
+		)
+			return;
+		if (!book.resolveDispatch(row.id, row.state, result.id)) return;
+		port.track?.(result.id, result.number);
+		return result;
+	}
+	async function pendingWork() {
+		const pending = book.pending();
+		const items = follow.pendingReview();
+		const resolved = [];
+		for (const row of pending
+			.filter((x) => x.kind === "dispatch")
+			.slice(0, 3)) {
+			const found = await reconcile(row);
+			if (found) {
+				resolved.push("已核对电脑任务 #" + found.number + "，未重复提交。");
+				pending.splice(pending.indexOf(row), 1);
+			}
+		}
+		return (
+			[
+				...resolved,
+				...(prefs?.status() ? [prefs.status()] : []),
+				...book.reviewInputs(
+					store.pendingClaims?.(-1) ?? [],
+					interruptedInputs,
+				),
+				...pending.map((x) =>
+					x.kind === "delivery"
+						? deliveryReport(x)
+						: x.kind === "dispatch"
+							? "一次电脑任务提交结果待核对，未自动重试。"
+							: "中断目标：" + (clean(x.goal).slice(0, 65) || "请核对原消息"),
+				),
+				...items.map((x) => "任务 #" + x.n + " 的跟进尚未核实，可查询原任务。"),
+			].join("\n") || "没有查到中断或过期待核对的操作。"
+		);
+	}
 	const answer = Object.assign(async (text, at) => {
+		lane().reportCheck = undefined;
+		lane().notification = false;
+		lane().control = false;
+		lane().startIndex = 0;
 		lane().issued = revision;
 		if (lane().revoked) {
 			lane().revoked = false;
@@ -1926,13 +2534,29 @@ export function p2(
 		}
 		lane().turn = undefined;
 		lane().keep = undefined;
+		if (staleRelay(at)) {
+			lane().requestId = undefined;
+			lane().control = true;
+			return staleNotice;
+		}
 		lane().text = text;
-		lane().requestId = book.write("goal", "planning", {
-			goal:
-				active && !direct && clean(text) === text && !/^确认/.test(text)
-					? text.slice(0, 360)
-					: "",
-		});
+		lane().requestId = book.write(
+			"goal",
+			"planning",
+			{
+				goal:
+					!access?.busy() &&
+					!phoneMemory(text) &&
+					!/^授权\s/u.test(text.trim()) &&
+					active &&
+					!direct &&
+					clean(text) === text &&
+					!/^确认/.test(text)
+						? text.slice(0, 360)
+						: "",
+			},
+			lane().inputId ?? null,
+		);
 		let reply;
 		try {
 			reply = lane().parallel
@@ -1942,9 +2566,12 @@ export function p2(
 			book.move(lane().requestId, "uncertain", "planning");
 			throw e;
 		}
-		if (lane().pending?.natural)
-			for (const proposed of lane().pending.proposals || [lane().pending])
-				proposed.goal = clean(text).slice(0, 500);
+		if (lane().pending) {
+			for (const proposed of lane().pending.proposals || [lane().pending]) {
+				proposed.origin ??= lane().requestId;
+				if (lane().pending.natural) proposed.goal = clean(text).slice(0, 500);
+			}
+		}
 		book.move(
 			lane().requestId,
 			lane().pending
@@ -1958,6 +2585,7 @@ export function p2(
 		if (
 			active &&
 			!direct &&
+			!lane().control &&
 			typeof reply === "string" &&
 			!text.trim().startsWith("/") &&
 			!text.trim().startsWith("待审批") &&
@@ -2003,14 +2631,17 @@ export function p2(
 		if (
 			!active ||
 			direct ||
+			access?.busy() ||
 			!first?.text ||
 			!next?.text ||
+			staleRelay(first.at) ||
+			staleRelay(next.at) ||
 			next.tooLong ||
 			next.at < first.at ||
 			clean(first.text) !== first.text ||
 			clean(next.text) !== next.text ||
-			serialControl(first.text) ||
-			serialControl(next.text) ||
+			isWeixinControl(first.text) ||
+			isWeixinControl(next.text) ||
 			lastQuestion ||
 			port.review?.()
 		)
@@ -2027,6 +2658,7 @@ export function p2(
 				!direct &&
 				before === revision &&
 				!lastQuestion &&
+				!access?.busy() &&
 				!port.review?.()
 			);
 		} catch {
@@ -2034,18 +2666,24 @@ export function p2(
 		}
 	};
 	answer.arrival = (input) => {
+		if (staleRelay(input.at)) return;
 		incoming.add(input.id);
+		const exit =
+			active && !direct && input.text && access?.interrupt(input.text.trim());
+		if (exit)
+			for (const id of incoming) if (id !== input.id) revokedInputs.add(id);
 		if (
-			input.text &&
-			[
-				"停止",
-				"别发",
-				"先别发",
-				"停止执行",
-				"撤销授权",
-				"取消",
-				"拒绝这一步",
-			].includes(input.text.trim())
+			exit ||
+			(input.text &&
+				[
+					"停止",
+					"别发",
+					"先别发",
+					"停止执行",
+					"撤销授权",
+					"取消",
+					"拒绝这一步",
+				].includes(input.text.trim()))
 		) {
 			revision++;
 			if (input.text.trim() === "撤销授权") {
@@ -2063,8 +2701,20 @@ export function p2(
 			if (main.background) main.thinking?.abort();
 		}
 	};
-	answer.processing = (input) => {
+	answer.beforeReply = async () => {
+		const check = lane().reportCheck;
+		if (!check) return true;
+		return (
+			(await check().catch(() => false)) &&
+			lane().issued === revision &&
+			!stopped()
+		);
+	};
+	answer.processing = (input, verbatim) => {
+		lane().reportCheck = undefined;
+		lane().verbatim = verbatim;
 		incoming.delete(input.id);
+		lane().inputId = input.id;
 		lane().revoked = revokedInputs.delete(input.id);
 	};
 	answer.noticeUnconfirmed = (reply) => {
@@ -2072,7 +2722,9 @@ export function p2(
 		follow.transition(lane().outgoing.row, "sending", "unknown");
 		lane().outgoing = undefined;
 	};
-	answer.delivered = (reply) => {
+	answer.delivered = (reply, evidence) => {
+		if (!lane().notification && lane().control && lane().issued === revision)
+			access?.delivered(reply);
 		if (lane().outgoing?.text === reply) {
 			set(
 				"lastNotice",
@@ -2082,7 +2734,7 @@ export function p2(
 					summary: clean(reply).slice(0, 900),
 				}),
 			);
-			follow.transition(lane().outgoing.row, "sending", "accepted");
+			follow.transition(lane().outgoing.row, "sending", "accepted", evidence);
 			lane().outgoing = undefined;
 		}
 		if (lane().requestId && !stopped())
@@ -2100,6 +2752,7 @@ export function p2(
 			lane().turn = undefined;
 		}
 		if (lane().issued !== undefined && lane().issued !== revision) return;
+		if (lane().control) return;
 		lastQuestion = lane().keep;
 		lane().keep = undefined;
 		if (lane().pending?.message === reply) {
@@ -2107,7 +2760,7 @@ export function p2(
 			lastQuestion = proposed.length === 1 ? proposed[0] : undefined;
 			for (const p of proposed) {
 				p.sent = now();
-				book.offer(p);
+				p.nonce = book.offer(p);
 			}
 			return;
 		}
@@ -2121,10 +2774,15 @@ export function p2(
 		legacy.interrupt?.();
 	};
 	answer.notice = async () => {
+		void prefs?.refresh().catch(() => {});
+		if (!ready()) return;
 		if (incoming.size) return;
 		lane().pending = undefined;
 		lane().offline = false;
 		lane().requestId = undefined;
+		lane().reportCheck = undefined;
+		lane().notification = true;
+		lane().control = !!access?.busy();
 		return notify();
 	};
 	// A task may have multiple turns. Only read an identifier, never the prompt body.
@@ -2217,6 +2875,8 @@ export function p2(
 		if (incoming.size) return;
 		const emit = (text) => {
 			if (!text || !follow.transition(notice, "pending", "sending")) return;
+			if (access?.writing())
+				text = "微信后台任务 #" + t.n + "（转接对象未变）\n" + text;
 			lane().outgoing = { text, row: notice };
 			return text;
 		};
@@ -2286,7 +2946,7 @@ export function p2(
 			follow.transition(notice, "dispatch", "unknown");
 			return "原任务没能确认续做，补充已保留。请先核对进度。";
 		}
-		if (note(t.id)) return emit(summary(t, true));
+		if (note(t.id) || access?.writing()) return emit(summary(t, true));
 		let actual;
 		if (t.stage === "done") {
 			const body = await readResult(t.id).catch(() => undefined);
@@ -2350,18 +3010,25 @@ export function p2(
 		);
 	}
 	answer.media = (item, at) => {
+		if (staleRelay(at)) {
+			lane().control = true;
+			return staleNotice;
+		}
+		if (access?.busy()) return "转接和授权只接受文字，未处理语音或附件。";
 		if (lane().revoked) return "已撤销授权，跳过此前排队的附件。";
 		port.clearReview?.();
 		const wasPending = !!lastQuestion || book.list().length > 0;
 		lastQuestion = undefined;
 		lane().pending = undefined;
 		const voice = item.type === 3 && item.voice_item?.text?.trim();
+		if (voice && active && !direct && deliveryControl.test(voice))
+			return "附件反馈和重发请用文字说明。";
 		if (
 			active &&
 			!direct &&
 			!wasPending &&
 			voice &&
-			!/^[/／]|^确认/u.test(voice.trim())
+			!/^[/／]|^(?:确认|授权|接管|接入|撤销|转接进度)/u.test(voice.trim())
 		)
 			return answer(voice, at);
 		if (active && !direct && voice) return "请用文字发送确认。";

@@ -1,5 +1,8 @@
 # 噜噜档案总表
 
+**开发与验收先读** [微信真实使用失败复盘与验收要求](lulu-weixin-acceptance.md)。先跑用户原话到取得成果的完整场景，分别标记真实和模拟环节。手机未实收不得写成全链路通过。
+
+
 > 历史记录，保留当时的运行状态和计划。[当前入口与进度](README.md) · [路径兼容](paths.md)
 
 档案索引 · 2026-12-16 16:45（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。

@@ -1,5 +1,6 @@
 // The Herder: one resident session on a light model (docs/spec/04-herder.md §1, ADR 0018).
 
+import { createObserver, type ShadowOptions } from "./weixin-shadow.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { CompressionState } from "@agentherd/context-kernel";
@@ -74,6 +75,7 @@ import {
 } from "./tools.ts";
 
 export interface HerderOptions {
+  weixinShadow?: ShadowOptions;
   host: HerderHost;
   model: Model<Api>;
   streamFn: StreamFn;
@@ -222,8 +224,16 @@ export class Herder implements HerderPort {
   private suggestAbort: AbortController | undefined;
   private suggesting: Promise<void> | undefined;
 
+  readonly chooseWeixin?: HerderPort["chooseWeixin"];
+  readonly observeWeixin?: HerderPort["observeWeixin"];
+
   constructor(opts: HerderOptions) {
     this.host = opts.host;
+    if (opts.weixinShadow) {
+      const observer = createObserver(opts.weixinShadow, () => this.host.tasks(), () => this.stopped);
+      this.observeWeixin = observer;
+      this.chooseWeixin = observer.choose;
+    }
     this.current = { ref: opts.modelRef ?? opts.model.id, model: opts.model };
     this.fallbacks = opts.fallbacks ?? (() => []);
     this.delays = opts.retryDelaysMs ?? RETRY_DELAYS_MS;

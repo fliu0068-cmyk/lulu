@@ -90,6 +90,22 @@ installed agent.
 
 ### Pi
 
+If ACP initialization fails after spawning a Pi bridge, the client waits
+for its exit before returning the error. An unverified exit blocks automatic
+fallback and further phone writes even when no connection object reached
+the runner. A spawn failure without a child retains its original error.
+
+Before retrying a failed first turn on another model, recheck that no
+text or tool call arrived while selecting the replacement. For a running
+Pi connection, persist the shutdown ticket before detaching. Only a
+verified exit and successful clearance of that same ticket for the
+original session permit the switch. An uncertain exit blocks automatic
+continuation and phone writes.
+If a connected Pi fails during initial or backup session preparation,
+revoke its MCP token and record shutdown before closing it. An unverified
+exit prevents fallback. Before a native session ID exists, removing the
+ticket also requires the matching open Pi task to still lack a session.
+
 Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd's bridge
 (`packages/pi-acp`, ADR 0022, [ADR 0060](../adr/0060-pi-tools-through-the-mcp-gateway.md)) starts
 `pi --mode rpc --no-session -e extension/gate.ts` (plus `-e extension/mcp.ts` when stdio
@@ -299,8 +315,56 @@ Agent processes are children of the core. If the core stops, its agent sessions 
   directly to that notice to continue the task on the saved account.
 - The tasks stay on the board and `session_prompt` continues them
   ([ADR 0039](../adr/0039-tasks-kept-and-continued.md)).
-- `agentherd run` beside a running host neither ends nor asks about anything: the open tasks
-  may be that host's.
+- A one-off `agentherd run` follows only tasks it starts. Its board cannot
+  write back a stale copy of a host task. Its relay stays in memory, so
+  starting or ending the one-off run leaves the host relay in place.
+  The one-off runner registers a per-run identifier before launching an
+  agent. Host startup excludes reserved tasks from board restoration,
+  interruption claims and outside-action reconciliation. At shutdown
+  the runner releases only its own records with a persisted end time.
+  Each task snapshot write checks the reservation in the same SQL statement.
+  A one-off writer must still own it, and a host writer requires its absence.
+  A rejected Pi write leaves the host recovery marker unchanged.
+  Session registration and transitions check the same reservation before
+  notifying listeners. Exit callbacks may mark outside actions uncertain
+  only while their runner owns the task.
+  A crash can leave a reservation in place. A reservation alone proves
+  neither process liveness nor exit and grants no execution authority.
+  A stop appends interrupted task IDs without replacing the host queue.
+  A host claims at most five restored IDs per start. IDs beyond this
+  limit and new entries from another runner remain queued. Claims
+  authorize a notice only. They never authorize automatic continuation.
+  A full board of 50 recent tasks does not hide old interruptions. Load
+  up to five additional queued records for the next notice. A missing
+  record cannot displace a valid task or redirect its prompt.
+  Any remaining slots may cover older unqueued desktop Pi tasks. Save the
+  host marker with the open task in one transaction. Require matching task
+  ID, session ID and start time, and exclude one-off reservations. This
+  identifies the source of the snapshot only. Recovery still blocks phone
+  writes pending desktop reconciliation and never launches the old agent.
+
+When reopening a closed native desktop Pi task without an earlier shutdown
+ticket, verify its saved version, end time and session ownership before
+launch. Persist a ticket so an isolated phone load cannot begin during
+desktop initialization. Clear this ticket only after the open session is
+saved under the same task and the ticket still matches. Prior shutdown
+tickets remain subject to desktop owner reconciliation. Before dispatch,
+capture the existing shutdown, pending submission and remote turn records.
+The owner's successful return may clear only that same set of records.
+Recheck the records and task ownership inside the completion transaction.
+A late report cannot acknowledge a newer shutdown or submission.
+
+If registration or bookkeeping fails after a reopened connection has been
+assigned to the task, retire the connection and revoke its MCP token before
+reporting failure. Stop candidate selection. An unverified Pi exit retains
+the shutdown marker until desktop reconciliation.
+
+#### Interrupted notice delivery
+
+Claim and stage recovery notices atomically before contacting a channel.
+A failed or interrupted Herder question leaves only a plain notice for
+delivery. An earlier message may have arrived despite a missing receipt.
+A one-off runner cannot promote a host's pending question. See ADR 0040.
 
 ## 2. Rule export
 
@@ -387,3 +451,79 @@ tool for development, because Claude Code and Codex cannot run on the developmen
 ### Local task concurrency
 
 The local Host queues turns on overlapping physical folders, including parent and child paths and directory links. Independent folders can run while a turn waits for approval. Two isolated Git copies can run together and synchronize through the existing conflict handling. See [ADR 0120](../adr/0120-local-folder-queue.md).
+
+### Weixin text turn in the local preview
+
+ADR 0126 permits one isolated turn on a finished Pi task. The agent must
+load its original session. Reject a pending message, compaction, another
+writer, missing history or an unverified model. The bridge disables tools,
+MCP, automatic extension discovery, skills, templates and context files.
+Only the isolated text operation may prompt. A successful turn records
+the redacted prompt and reply under the same task version check. Hold
+automatic continuations until the desktop owner completes a turn.
+A native Pi desktop reopen and a phone transfer must first claim the same
+task in shared storage. A second host cannot use desktop recovery to consume
+a shutdown ticket while that claim exists. Release only the matching claim
+after the operation settles. Desktop Pi holds its claim through the live
+session. A restart skips occupied open tasks and outside actions. Recheck
+the claim after reading the board and reject stale board writes.
+
+Under [ADR 0132](../adr/0132-pi-transfer-recovery.md), persist the launch
+gap and record the private group before ACP initialization. On local POSIX
+restart or desktop retry, verify the task and original session and confirm
+absence of the previous host and private group with signal zero. A settled
+host has explicitly relinquished its claim but any surviving group still
+blocks recovery. Keep legacy unregistered launches and uncertain probes blocked.
+Under [ADR 0133](../adr/0133-pi-launch-gate.md), a gate-aware client
+waits on a dedicated pipe before executing Pi. A confirmed gate can be
+recovered after host loss even when group registration never completed.
+The shared POSIX host rescans claims every ten seconds until shutdown.
+Only the host that recovered the claim restores that task. An interruption
+summary uses the outbox without replacing an interactive question.
+Do not use a timeout to infer exit. Preserve pending submissions and require
+desktop review of a recovered session before another phone turn. Mark
+unfinished outside actions for that task as unsure in the same transaction,
+including when the group exits after the startup sweep.
+Before spawning an isolated bridge for a closed session, persist a
+shutdown ticket against the validated task snapshot. This protects the
+session while ACP initialization is pending. Live transfers keep their original
+retirement ticket. A successful reservation consumes the ticket atomically.
+If the load ends without submission, clear its own ticket only when no
+child was launched or exit was verified. A crash or uncertain exit keeps further
+phone loads blocked.
+Check the closed task inside both the reservation and reply transactions.
+Require the same end timestamp, version, model, directory and unique Pi
+session, no open approval, no failure and no one-off reservation. A new
+shutdown marker prevents reply commit. Keep an unresolved reservation
+if the task changes after submission.
+Recheck cancellation after the grant callback, including before retiring
+desktop Pi. Revalidate after the reservation commits and before sending
+text. Revocation at that point leaves the reservation in place and sends
+nothing. After submission a revoked turn has an unknown outcome.
+
+The host claims each binding and request ID pair with a single SQLite
+insert. The pending value identifies this attempt without storing message
+text or the grant token. Dispatch requires the same claim. A completion
+may replace only its own pending value. Rotate the phone grant version
+only after the successful outcome is recorded. A conflicting outcome
+leaves the local grant unusable for further writes.
+
+A running Pi may enter a waiting handoff (ADR 0127). The desktop keeps
+its current turn. A new prompt or steer retires that invitation. Require
+a successful turn, drained queues, no background work or approval, and
+the same launch configuration. The first fresh text triggers retirement
+of the old Pi. The isolated bridge checks the previous process's file
+fingerprint. The task and native session IDs stay the same.
+
+### Weixin structured starts
+
+Expose installed, locally configured managed model pairs with unknown cost,
+private workspace scope and conditional resume support (ADR 0128). Respect
+explicit executor and model constraints in both the owner request and task.
+Decline ambiguous manual choices. A non-default model needs a current preview
+and confirmation. Record the selected pair and reason without launch details.
+Failure cannot authorize a new provider or replacement task.
+
+For a late Pi recovery, include uncertain outside actions in the notice.
+If reading or marking that evidence fails, retry the notice transaction
+on the next scan. Never retry the action itself.

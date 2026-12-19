@@ -1,8 +1,7 @@
 // The first run: one question per screen, over the whole window, with Back and Continue.
-// Order: 欢迎 → 怎么叫你 → 选主管形象 → 绑定飞书 → 添加模型服务 → 给主管选模型 → 完成 (ADR 0091).
+// Order: 欢迎 → 怎么叫你 → 绑定飞书 → 添加模型服务 → 给主管选模型 → 完成 (ADR 0091).
 // Every step after 欢迎 can wait.
 
-import type { PetFigure } from "@agentherd/host/api";
 import { ArrowRight, Loader2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -19,7 +18,6 @@ import {
   BODY,
   DoneBody,
   FeishuBody,
-  FigureBody,
   HerderBody,
   NameBody,
   ServiceListBody,
@@ -27,7 +25,7 @@ import {
 } from "./FirstRunSteps";
 import "./first-run.css";
 
-type Step = "welcome" | "name" | "figure" | "feishu" | "service" | "herder" | "done";
+type Step = "welcome" | "name" | "feishu" | "service" | "herder" | "done";
 /** The parts of the service step: the saved list, the grid of services, then one form. */
 type ServicePart = "list" | "pick" | "form";
 
@@ -40,9 +38,9 @@ const WIDE = "w-full max-w-[880px]";
 const FILL = "h-[max(300px,calc(100vh-296px))]";
 const UP_TO = "max-h-[max(200px,calc(100vh-296px))]";
 
-const ORDER: readonly Step[] = ["welcome", "name", "figure", "feishu", "service", "herder", "done"];
+const ORDER: readonly Step[] = ["welcome", "name", "feishu", "service", "herder", "done"];
 /** The steps that get a dot; 欢迎 does not. */
-const DOTTED: readonly Step[] = ["name", "figure", "feishu", "service", "herder", "done"];
+const DOTTED: readonly Step[] = ["name", "feishu", "service", "herder", "done"];
 
 /** Runs a state change as a view transition where the browser has them (fade and blur). */
 function transition(change: () => void) {
@@ -85,7 +83,6 @@ export function FirstRun() {
   const flow = useFeishuSetup();
   const draft = useServiceDraft();
   const herder = useHerderChoice();
-  const figure = useApp((s) => s.status?.pet?.figure ?? "lulu");
   // What the Herder calls the owner: saved on 继续, kept until AgentHerd runs (ADR 0091).
   const [name, setName] = useState("");
   const savedName = useRef("");
@@ -104,10 +101,6 @@ export function FirstRun() {
       savedName.current = next;
     }
     forward();
-  };
-  const pickFigure = async (next: PetFigure) => {
-    const status = await call((h) => h.updateSettings({ pet: { figure: next } }));
-    if (status !== undefined) useApp.setState({ status });
   };
   // Dev previews (`?open=first-run-pick` / `first-run-form`, fake bridge only) start at the
   // service step.
@@ -175,17 +168,12 @@ export function FirstRun() {
       body = <NameBody name={name} setName={setName} />;
       onPrimary = () => void saveName();
       break;
-    case "figure":
-      title = "选噜噜形象";
-      hint = "噜噜会以这个样子待在桌面一角，有事会动、会说话。以后在「设置」里也能换。";
-      body = <FigureBody figure={figure} pick={(f) => void pickFigure(f)} />;
-      break;
     case "feishu":
-      title = "消息和审批";
-      hint = "可以直接在桌宠里对话。需要在飞书里接收进度和审批时再扫码。";
+      title = "消息与审批";
+      hint = "用微信控制电脑需要本机模式。切换到飞书后，消息和审批会发到飞书。";
       body = <FeishuBody flow={flow} />;
       ready = flow.bound || (flow.channel?.local === true && !flow.running && !flow.busy);
-      if (flow.channel?.local) primary = "仅在这台电脑使用";
+      if (flow.channel?.local) primary = "继续使用本机桌宠";
       reason = ready ? undefined : "请完成绑定或取消扫码";
       break;
     case "service":

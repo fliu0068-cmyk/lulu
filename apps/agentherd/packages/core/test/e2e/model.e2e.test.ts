@@ -1,7 +1,7 @@
 // E2E for ADR 0025: a task started with a model gets that model's env, and the board and the
 // report show the model. A real mock agent speaks ACP; a wrapper records its env.
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -241,6 +241,21 @@ await import(${JSON.stringify(pathToFileURL(BIN).href)});
     expect(notes.some((n) => n.includes("running again with Mock · svc/good"))).toBe(true);
     const report = channel.ofKind("report").map((m) => m.view as ReportView)[0];
     expect(report?.subtitle).toContain("Mock · svc/good");
+  });
+
+  it("does not replace the explicitly routed worker after a Weixin startup failure", async () => {
+    const workspace = join(dir, "weixin-task-" + "a".repeat(24));
+    mkdirSync(workspace);
+    let asked = false;
+    const { herd, store } = await start(async () => {
+      asked = true;
+      return { profileId: "mock", model: "svc/good" };
+    });
+    await expect(
+      herd.startTask("dead", workspace, "owner", "prompt", "svc/good"),
+    ).rejects.toThrow();
+    expect(asked).toBe(false);
+    expect(store.auditRows("task.model-switched")).toHaveLength(0);
   });
 
   it("moves the same model to another agent when the first agent does not start (ADR 0031)", async () => {

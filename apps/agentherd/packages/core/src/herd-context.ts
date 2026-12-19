@@ -41,6 +41,7 @@ import type { CoreTexts } from "./texts.ts";
 import type { ToolCatalog } from "./tool-catalog.ts";
 import type { WaitWatch } from "./waiting.ts";
 import type { Watchdog } from "./watchdog.ts";
+import { weixinDir } from "./weixin-dir.ts";
 import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 
 export interface HerdOptions {
@@ -59,7 +60,7 @@ export interface HerdOptions {
   clock?: Clock;
   /**
    * On start, end tasks an earlier run left running and tell the owner (docs/spec/03-agents.md
-   * "Restarts"). Default true; false for a one-off run that may share herd.db with a host.
+   * "Restarts"). Default true. A one-off run sets false to follow only its own tasks and keep its relay local.
    */
   closeStaleTasks?: boolean;
   /**
@@ -186,6 +187,8 @@ export interface AgentModels {
   list(): { ref: string; agents: string[] }[];
   /** The env and extra arguments that make the agent use the model. Throws when it cannot. */
   launchFor(profileId: string, ref: string): ModelLaunch;
+  /** Compare a running launch without issuing a credential or probing the provider. */
+  previewLaunch?(profileId: string, ref: string): ModelLaunch;
   /** Whether the model answers now (a short test call, may be cached). */
   check?(ref: string): Promise<{ ok: true } | { ok: false; message: string }>;
   /**
@@ -217,6 +220,11 @@ export interface Following {
   endedWhy?: string;
   /** When the task ended, once it has. */
   endedAt?: string;
+  /** Pi was closed without a durable shutdown reservation. Never publish a clean end. */
+  piShutdownUnrecorded?: boolean;
+  /** Local writer identity and the last durable Pi board snapshot. */
+  piTransfer?: string;
+  piSnapshot?: { version: string; ended: string | null; session: string | null };
   /**
    * The agent was restarted on a new session for an old task (ADR 0039); the next prompt carries
    * the earlier conversation.
@@ -326,6 +334,7 @@ export interface RunResult {
 
 /** What the parts of the Herd share. The Herd owns it; the parts only read the fields. */
 export interface HerdContext {
+  readonly runnerId: string;
   readonly opts: HerdOptions;
   readonly store: Store;
   readonly registry: Registry;
@@ -399,16 +408,33 @@ export function allTasks(ctx: HerdContext): Task[] {
 /** Saves a task to herd.db so it outlives a restart (ADR 0039). A failure is audited. */
 export function saveTask(ctx: HerdContext, f: Following): void {
   try {
-    ctx.store.saveTask({
-      task: f.task,
-      cwd: f.cwd,
-      profileId: f.profile.id,
-      failed: f.failed,
-      ...(f.endedAt === undefined ? {} : { endedAt: f.endedAt }),
-      ...(f.endedWhy === undefined ? {} : { endedWhy: f.endedWhy }),
-      ...(f.agentSessionId === undefined ? {} : { agentSessionId: f.agentSessionId }),
-      ...(f.workspace === undefined ? {} : { workspace: f.workspace }),
-    });
+    const source =
+      ctx.opts.closeStaleTasks === false
+        ? { oneOff: ctx.runnerId }
+        : weixinDir(ctx.opts.home, f.cwd)
+          ? undefined
+          : "host";
+    ctx.store.saveTask(
+      {
+        task: f.task,
+        cwd: f.cwd,
+        profileId: f.profile.id,
+        failed: f.failed,
+        ...(f.endedAt === undefined ? {} : { endedAt: f.endedAt }),
+        ...(f.endedWhy === undefined ? {} : { endedWhy: f.endedWhy }),
+        ...(f.agentSessionId === undefined ? {} : { agentSessionId: f.agentSessionId }),
+        ...(f.workspace === undefined ? {} : { workspace: f.workspace }),
+      },
+      source,
+      f.piTransfer,
+      f.piSnapshot,
+    );
+    if (source === "host" && f.profile.id === "pi")
+      f.piSnapshot = {
+        version: f.task.updatedAt,
+        ended: f.endedAt ?? null,
+        session: f.agentSessionId ?? null,
+      };
   } catch (error) {
     ctx.store.audit("task.save-error", { taskId: f.task.id, message: (error as Error).message });
   }

@@ -154,6 +154,17 @@ export class ActionStore {
     return Number(r.changes);
   }
 
+  /** Host restart cannot infer that another runner's outside action stopped. */
+  unsureHostStarted(at: string, ownerPrefix: string): number {
+    const result = this.db
+      .prepare(`UPDATE actions SET state = 'unsure', ended_at = ?
+      WHERE state = 'started' AND NOT EXISTS
+        (SELECT 1 FROM state WHERE key = ? || actions.task_id)
+      AND NOT EXISTS (SELECT 1 FROM state WHERE key = 'pi.transfer:' || actions.task_id)`)
+      .run(at, ownerPrefix);
+    return Number(result.changes);
+  }
+
   /** A task's steps, oldest first. */
   forTask(taskId: string): OutsideAction[] {
     return (

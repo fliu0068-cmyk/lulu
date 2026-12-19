@@ -84,10 +84,10 @@ def preflight(target):
         subprocess.run(['node', '--check', file], check=True, timeout=10)
     if target == 'test':
         subprocess.run(['node', '--input-type=module', '-e',
-                        'await import("./p2.mjs"); await import("../weixin/transport.mjs"); '
+                        'await import("./runtime.mjs"); await import("./p2.mjs"); await import("../weixin/transport.mjs"); '
                         'await import("../weixin/controls.mjs"); await import("../weixin/preview.mjs")'],
                        cwd=LAB, check=True, timeout=20)
-        subprocess.run(['node', '--test', 'channel.test.mjs'], cwd=LAB,
+        subprocess.run(['node', '--test', 'channel.test.mjs', 'runtime.test.mjs'], cwd=LAB,
                        check=True, timeout=60)
 
 

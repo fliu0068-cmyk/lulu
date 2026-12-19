@@ -238,6 +238,13 @@ function argumentsOf(name: string, args: unknown, index: number): unknown {
 export class McpGateway {
   private readonly tasks = new Map<string, string>();
   private readonly tokens = new Map<string, string>();
+  // A tool call may still be awaiting a decision after its ACP turn ended.
+  // Count it across token rotation until the entire call has settled.
+  private readonly calls = new Map<string, number>();
+  hasPendingCall(taskId: string) {
+    return this.calls.has(taskId);
+  }
+
   private readonly readiness = new Map<string, () => boolean>();
   private readonly onReport: (taskId: string, report: HerdReport) => void;
   private readonly opts: GatewayOptions;
@@ -277,11 +284,17 @@ export class McpGateway {
     const taskId = this.tasks.get(token);
     if (taskId === undefined) throw new UnknownTokenError();
     const ready = this.readiness.get(token);
+    if (msg.method !== "tools/call") return this.answer(taskId, msg);
+    this.calls.set(taskId, (this.calls.get(taskId) ?? 0) + 1);
     return this.answer(
       taskId,
       msg,
-      ready === undefined ? undefined : () => this.tasks.has(token) && ready(),
-    );
+      () => this.tasks.get(token) === taskId && (ready === undefined || ready()),
+    ).finally(() => {
+      const remaining = (this.calls.get(taskId) ?? 1) - 1;
+      if (remaining) this.calls.set(taskId, remaining);
+      else this.calls.delete(taskId);
+    });
   }
 
   private async answer(

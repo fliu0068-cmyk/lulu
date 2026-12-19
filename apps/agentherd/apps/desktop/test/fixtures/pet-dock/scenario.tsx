@@ -9,7 +9,7 @@ window.addEventListener("error", (event) => {
 });
 
 const noop = () => {};
-/** Claude has its own grip picture; Miku stands for the figures that lean their resting frame. */
+/** A persisted legacy choice must also render Lulu on both edges. */
 let figure = "claude";
 let report: Parameters<PetBridge["resize"]> | undefined;
 let pose: (value: PetPose) => void = noop;
@@ -74,6 +74,7 @@ async function checkPassThrough(side: "left" | "right") {
   const box = root?.querySelector<HTMLElement>(`[data-grip="${side}"] .pet-figure`);
   const img = box?.querySelector("img");
   if (!root || !box || !img) throw new Error(`${figure} ${side}: no grip picture`);
+  if (!img.src.includes("lulu")) throw new Error("Expected Lulu portrait");
   const controls = root.querySelectorAll(CONTROLS).length;
   await until(
     () => img.complete && img.naturalWidth > 0 && (report?.[3]?.length ?? 0) > controls,
@@ -101,11 +102,10 @@ async function checkPassThrough(side: "left" | "right") {
 
 async function clickDocked(side: "left" | "right", selector: string, tab: string) {
   pose({ side, pose: "grip", animate: false });
-  const art = figure === "claude" ? "pose" : "frame";
   await until(
     () =>
       document.querySelector(`[data-grip="${side}"] ${selector}`) &&
-      document.querySelector(`[data-grip="${side}"] .pet-figure[data-art="${art}"]`) &&
+      document.querySelector(`[data-grip="${side}"] .pet-figure[data-art="frame"]`) &&
       report?.[3],
     `show ${figure} ${side} ${selector}`,
   );
@@ -133,7 +133,7 @@ async function clickDocked(side: "left" | "right", selector: string, tab: string
 Object.assign(window, {
   runDockScenario: async () => {
     const checked = [];
-    for (const name of ["claude", "miku"]) {
+    for (const name of ["claude", "lulu"]) {
       figure = name;
       for (const side of ["left", "right"] as const) {
         for (const [selector, tab] of [

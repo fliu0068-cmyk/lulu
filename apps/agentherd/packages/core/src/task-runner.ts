@@ -1,4 +1,7 @@
 import { checklistGaps } from "./checklist.ts";
+import { weixinDir } from "./weixin-dir.ts";
+import { eligibleTextTask, isolatedText, type TextResult } from "./weixin-text.ts";
+import { fenceFailedPiInit, requiresDesktopOwner } from "./weixin-text-state.ts";
 // Task lifecycle: start an agent, run prompts one turn at a time, end the task.
 
 import { randomUUID } from "node:crypto";
@@ -29,7 +32,7 @@ import { ACK_WORDS_MAX, tooLong } from "./owner-text.ts";
 import { onPermission } from "./permission.ts";
 import type { Relay } from "./relay.ts";
 import { REPLY_HINT_CHARS, replyHint } from "./report.ts";
-import type { TranscriptEntry } from "./store.ts";
+import type { StoredTask, TranscriptEntry } from "./store.ts";
 import { askSummary, flushReply, notice, sendReport, setReport } from "./task-report.ts";
 import { projectName, taskTitle } from "./tasks.ts";
 import type { CoreTexts } from "./texts.ts";
@@ -91,7 +94,191 @@ export class TaskRunner {
     { pending: Promise<unknown>; task?: Following }
   >();
   private readonly startingTasks = new Map<Following, Promise<unknown>>();
+  private readonly textTurns = new Map<
+    string,
+    { abort: AbortController; pending: Promise<TextResult> }
+  >();
   private stopping = false;
+
+  // A steer can join a turn without replacing its Promise. Retire the epoch on
+  // every new input, approval request, cancellation and connection change.
+  private readonly textEpochs = new WeakMap<
+    Following,
+    { epoch: string; connection: AgentConnection; controller: AbortController }
+  >();
+
+  private ambiguousPi(f: Following): boolean {
+    return (
+      f.profile.id === "pi" &&
+      !!f.agentSessionId?.toLowerCase().startsWith("pi-") &&
+      !this.ctx.store.ownsTextSession(f.task.id, f.agentSessionId)
+    );
+  }
+
+  private invalidateText(f: Following) {
+    const ticket = this.textEpochs.get(f);
+    this.textEpochs.delete(f);
+    ticket?.controller.abort();
+  }
+
+  desktopRelay(id: string) {
+    const f = this.ctx.following.get(id);
+    if (f) this.invalidateText(f);
+    const active = this.textTurns.get(id);
+    active?.abort.abort();
+    return !active;
+  }
+
+  textHandoff(id: string) {
+    const f = this.ctx.following.get(id);
+    if (
+      !f?.connection ||
+      this.stopping ||
+      this.textTurns.has(id) ||
+      this.ending.has(f) ||
+      this.startingTasks.has(f) ||
+      this.steering.has(f) ||
+      this.relay.stored()?.taskId === id ||
+      !eligibleTextTask(this.ctx, f, true) ||
+      (!f.busy && (!f.finished || f.reporting || this.turns.has(f)))
+    )
+      return;
+    const base = this.ctx.opts.profiles.find((p) => p.id === "pi");
+    if (!base || !this.ctx.opts.agentModels || !f.task.model) return;
+    try {
+      const models = this.ctx.opts.agentModels;
+      const launch = withModel(
+        base,
+        models.previewLaunch
+          ? models.previewLaunch("pi", f.task.model)
+          : models.launchFor("pi", f.task.model),
+      );
+      if (
+        JSON.stringify([launch.command, launch.env]) !==
+        JSON.stringify([f.connection.profile.command, f.connection.profile.env])
+      )
+        return;
+    } catch {
+      return;
+    }
+    let ticket = this.textEpochs.get(f);
+    if (ticket?.connection !== f.connection) {
+      this.invalidateText(f);
+      ticket = { epoch: randomUUID(), connection: f.connection, controller: new AbortController() };
+      this.textEpochs.set(f, ticket);
+    }
+    return { epoch: ticket.epoch, waiting: f.busy, signal: ticket.controller.signal };
+  }
+
+  canRelayText(id: string): boolean {
+    const f = this.ctx.following.get(id);
+    if (f && !f.ended) return this.textHandoff(id)?.waiting === false;
+    return (
+      !!f &&
+      this.relay.stored()?.taskId !== id &&
+      !this.stopping &&
+      !this.textTurns.has(id) &&
+      !this.ending.has(f) &&
+      !this.turns.has(f) &&
+      !this.steering.has(f) &&
+      !this.startingTasks.has(f) &&
+      eligibleTextTask(this.ctx, f)
+    );
+  }
+
+  async relayText(
+    id: string,
+    text: string,
+    valid: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<TextResult> {
+    const f = this.ctx.following.get(id);
+    if (
+      !f ||
+      !this.canRelayText(id) ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.length > 800 ||
+      text.includes("\0") ||
+      /^[!／！/]/u.test(text.trim())
+    )
+      return "denied";
+    const abort = new AbortController();
+    const ticket = this.textEpochs.get(f);
+    const live = !f.ended;
+    let transfer: string | undefined;
+    const pending = Promise.resolve()
+      .then(async (): Promise<TextResult> => {
+        transfer =
+          f.piTransfer ??
+          this.ctx.store.claimPiTransfer(
+            id,
+            live && process.platform !== "win32" ? f.connection?.pid : undefined,
+          );
+        if (!transfer) return "denied";
+        f.piTransfer = transfer;
+        let handoff: { releaseId: string; proof: string } | undefined;
+        if (live) {
+          const conn = f.connection;
+          const sid = f.agentSessionId;
+          const active = () => !this.stopping && !signal?.aborted && !abort.signal.aborted;
+          const allowed = () =>
+            active() && valid() === true && active() && this.relay.stored()?.taskId !== id;
+          if (
+            !ticket ||
+            !conn?.releaseText ||
+            !sid ||
+            !allowed() ||
+            ticket !== this.textEpochs.get(f) ||
+            !eligibleTextTask(this.ctx, f, true) ||
+            f.busy ||
+            f.reporting ||
+            !f.finished
+          )
+            return "denied";
+          // A crash during retirement must not turn an unverified exit into a
+          // resumable closed task. Only this transfer can consume the marker
+          // after the isolated bridge verifies the original session.
+          const releaseId = this.ctx.store.beginPiShutdown(id);
+          if (!releaseId) return "denied";
+          f.idleTimer?.cancel();
+          this.ctx.mcp.revoke(id);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const proof = await Promise.race([
+              conn.releaseText(sid),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(Error("Pi retirement timeout")), 8000);
+                timer.unref();
+              }),
+            ]);
+            if (proof) handoff = { releaseId, proof };
+          } catch {
+            this.ctx.store.audit("weixin.text.release-failed", { taskId: id });
+          } finally {
+            clearTimeout(timer);
+            await this.closeOpenTask(f, "Desktop session retired for isolated text");
+          }
+          if (!handoff || !conn.piExitVerified) {
+            if (handoff) this.ctx.store.audit("weixin.text.exit-unverified", { taskId: id });
+            return "denied";
+          }
+          this.ctx.store.audit("weixin.text.released", { taskId: id });
+          if (!allowed() || f.agentSessionId !== sid) return "denied";
+        }
+        return isolatedText(this.ctx, f, text, valid, abort, transfer, signal, handoff);
+      })
+      .finally(() => {
+        this.textTurns.delete(id);
+        if (transfer && f.ended) {
+          delete f.piTransfer;
+          this.ctx.store.releasePiTransfer(id, transfer);
+        }
+      })
+      .catch((): TextResult => "unknown");
+    this.textTurns.set(id, { abort, pending });
+    return pending;
+  }
   // Insertion order gives earlier waiters priority without blocking unrelated folders.
   private readonly folders = new Map<Following, string>();
 
@@ -141,6 +328,7 @@ export class TaskRunner {
     images: OwnerImage[] = [],
     allowed: readonly OutboundStep[] = [],
     from: PromptFrom = "owner",
+    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const abort = new AbortController();
@@ -154,6 +342,7 @@ export class TaskRunner {
       allowed,
       from,
       abort,
+      beforeStart,
     ).finally(() => {
       if (launch.task !== undefined) this.startingTasks.delete(launch.task);
       this.starting.delete(abort);
@@ -173,6 +362,7 @@ export class TaskRunner {
     allowed: readonly OutboundStep[],
     from: PromptFrom,
     abort: AbortController,
+    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     const { signal } = abort;
     signal.throwIfAborted();
@@ -226,6 +416,19 @@ export class TaskRunner {
       busy: false,
       starting: true,
     };
+    // Publish the generated ID to the caller before registration or any agent turn.
+    try {
+      beforeStart?.(sessionId, workspace.cwd);
+      if (ctx.opts.closeStaleTasks === false) ctx.store.reserveOneOff(sessionId, ctx.runnerId);
+      else if (profile.id === "pi" && !weixinDir(ctx.opts.home, f.cwd)) {
+        const claim = ctx.store.claimPiTransfer(sessionId);
+        if (!claim) throw Error("Pi session transfer in progress");
+        f.piTransfer = claim;
+      }
+    } catch (error) {
+      await ctx.workspaces.remove(workspace);
+      throw error;
+    }
     ctx.following.set(sessionId, f);
     // Pull requests the owner names in the request are followed for this task (ADR 0051).
     ctx
@@ -244,7 +447,11 @@ export class TaskRunner {
     }
 
     try {
-      const connection = await startAgent(profile, { cwd: f.cwd, signal });
+      const connection = await startAgent(profile, {
+        cwd: f.cwd,
+        signal,
+        ...(f.piTransfer ? ctx.store.piLaunch(sessionId, f.piTransfer) : {}),
+      });
       if (f.ended || signal.aborted) {
         await connection.close();
         signal.throwIfAborted();
@@ -268,13 +475,12 @@ export class TaskRunner {
       if (f.ended) throw new Error(f.endedWhy ?? "task ended during startup");
       f.modeConfirmed = true;
     } catch (error) {
-      const message = (error as Error).message;
-      ctx.mcp.revoke(sessionId);
-      await f.connection?.close().catch(() => {});
-      delete f.connection;
+      const message = error instanceof Error ? error.message : "agent preparation failed";
+      const uncertain = fenceFailedPiInit(ctx.store, f, error);
+      const retired = await this.retireFailedLaunch(f);
       signal.throwIfAborted();
       if (f.ended) throw error;
-      if (await this.switchModel(f, message, signal)) {
+      if (!uncertain && retired && (await this.switchModel(f, message, signal))) {
         this.started(f, model);
         return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from) };
       }
@@ -288,6 +494,36 @@ export class TaskRunner {
     this.listen(f, f.connection, f.agentSessionId);
     this.started(f, model);
     return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from) };
+  }
+
+  /** A failed preparation can leave a Pi child even before newSession returns. */
+  private async retireFailedLaunch(f: Following): Promise<boolean> {
+    const { store, mcp } = this.ctx;
+    const id = f.task.id;
+    const connection = f.connection;
+    mcp.revoke(id);
+    if (!connection) return true;
+    const pi = connection.profile.id === "pi";
+    const session = f.agentSessionId;
+    let ticket: string | undefined;
+    if (pi) {
+      try {
+        ticket = store.beginPiShutdown(id);
+      } catch {
+        f.piShutdownUnrecorded = true;
+      }
+    }
+    delete f.connection;
+    delete f.modeConfirmed;
+    try {
+      await connection.close();
+      if (!pi) return true;
+      return (
+        !!ticket && !!connection.piExitVerified && store.confirmPiShutdown(id, session, ticket)
+      );
+    } catch {
+      return false;
+    }
   }
 
   private firstPrompt(
@@ -433,7 +669,13 @@ export class TaskRunner {
   async cleanupWorkspaces(): Promise<void> {
     for (const f of [...this.ctx.following.values()]) {
       const root = f.workspace?.root;
-      if (!f.ended || f.reopening !== undefined || root === undefined || !existsSync(root)) {
+      if (
+        !f.ended ||
+        f.reopening !== undefined ||
+        root === undefined ||
+        !existsSync(root) ||
+        !this.ctx.store.matchesPiTransfer(f.task.id)
+      ) {
         continue;
       }
       await this.closeWorkspace(f);
@@ -455,6 +697,7 @@ export class TaskRunner {
   renameTask(taskId: string, name: string): void {
     const f = this.ctx.following.get(taskId);
     if (f === undefined) throw new Error(`unknown task ${taskId}`);
+    this.invalidateText(f);
     f.task.title = taskTitle(name);
     f.task.updatedAt = this.ctx.clock.now().toISOString();
     this.ctx.board.changed();
@@ -477,6 +720,30 @@ export class TaskRunner {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const f = this.ctx.following.get(taskId);
     if (f === undefined) return Promise.reject(new Error(`unknown task ${taskId}`));
+    this.invalidateText(f);
+    const remote = this.textTurns.get(taskId);
+    if (remote) {
+      if (from === "owner") remote.abort.abort();
+      return Promise.reject(new Error("isolated text turn still settling"));
+    }
+    if (
+      !first &&
+      from !== "owner" &&
+      (f.piShutdownUnrecorded || requiresDesktopOwner(this.ctx.store, taskId))
+    )
+      return Promise.reject(new Error("desktop owner must resume the task after a remote turn"));
+    if (
+      !first &&
+      f.ended &&
+      from === "owner" &&
+      f.profile.id === "pi" &&
+      this.ctx.opts.closeStaleTasks !== false &&
+      !weixinDir(this.ctx.opts.home, f.cwd)
+    ) {
+      this.ctx.store.recoverPiTransfers(taskId);
+    }
+    if (!first && f.ended && this.ambiguousPi(f))
+      return Promise.reject(new Error("Pi session ownership is ambiguous"));
     if (first && f.ended)
       return Promise.reject(new Error(f.endedWhy ?? "task ended during startup"));
     if (!first && f.profile.id === ZCODE_PROFILE && from !== "owner" && !ownerAuthorized) {
@@ -602,15 +869,63 @@ export class TaskRunner {
   }
 
   /**
-   * Loads saved tasks as ended tasks, so they show and can be continued (ADR 0039). With
-   * `closeStale`, tasks and sessions an earlier run left open are ended now.
-   * @returns ids of tasks that were still working when AgentHerd went away without stopping.
+   * Restores the host board (ADR 0039) and ends sessions left open by a prior run.
    */
-  restore(limit = TASKS_RESTORED, closeStale = true): string[] {
+  restore(interrupted: readonly string[], noticeLimit: number, limit = TASKS_RESTORED): void {
     const { ctx } = this;
-    const crashed: string[] = [];
+    ctx.store.recoverPiTransfers();
+    const recent = ctx.store.hostTasks(limit);
+    // An interruption can outlive the board window. Load only the extra
+    // records needed for the next notice, without displacing recent tasks.
+    const savedById = new Map(recent.map((row) => [row.task.id, row]));
+    let remaining = noticeLimit;
+    for (const id of new Set(interrupted)) {
+      if (remaining <= 0) break;
+      const row = savedById.get(id) ?? ctx.store.hostTasks(1, id)[0];
+      if (!row) continue;
+      savedById.set(id, row);
+      remaining--;
+    }
+    // Queued interruptions take priority. Fill spare notice slots from
+    // desktop Pi snapshots that a hard crash left outside the board.
+    for (const row of ctx.store.oldHostPi([...savedById.keys()], remaining))
+      savedById.set(row.task.id, row);
+    this.restoreRows([...savedById.values()].reverse());
+  }
+
+  /** A late scan must never run the full startup sweep on a live board. */
+  restoreRecoveredPi(id: string): boolean {
+    const { ctx } = this;
+    ctx.store.retryPiRelease(id);
+    const saved = ctx.store.hostTasks(1, id)[0];
+    if (!saved || saved.profileId !== "pi" || !ctx.store.matchesPiTransfer(id)) return false;
+    const current = ctx.following.get(id);
+    if (
+      current &&
+      (!current.ended ||
+        current.busy ||
+        current.reopening ||
+        current.piTransfer ||
+        this.ending.has(current) ||
+        this.textTurns.has(id) ||
+        current.task.startedAt !== saved.task.startedAt)
+    )
+      return false;
+    if (current) ctx.following.delete(id);
+    try {
+      this.restoreRows([saved], true);
+      return ctx.following.has(id);
+    } catch (error) {
+      if (current) ctx.following.set(id, current);
+      else ctx.following.delete(id);
+      throw error;
+    }
+  }
+
+  private restoreRows(rows: StoredTask[], late = false): void {
+    const { ctx } = this;
     const now = ctx.clock.now().toISOString();
-    for (const saved of ctx.store.tasks(limit).reverse()) {
+    for (const saved of rows) {
       if (ctx.following.has(saved.task.id)) continue;
       // A saved task stays recognizable when its agent is gone (ZCode, ADR 0112): the
       // placeholder keeps the account choice, so recovery never substitutes another agent.
@@ -624,6 +939,15 @@ export class TaskRunner {
       };
       const f: Following = {
         task: saved.task,
+        ...(saved.profileId === "pi"
+          ? {
+              piSnapshot: {
+                version: saved.task.updatedAt,
+                ended: saved.endedAt ?? null,
+                session: saved.agentSessionId ?? null,
+              },
+            }
+          : {}),
         profile,
         cwd: saved.cwd,
         alarm: false,
@@ -640,23 +964,45 @@ export class TaskRunner {
         ...(saved.agentSessionId === undefined ? {} : { agentSessionId: saved.agentSessionId }),
         ...(saved.workspace === undefined ? {} : { workspace: saved.workspace }),
       };
+      if (saved.endedAt === undefined && saved.profileId === "pi") {
+        const claim = ctx.store.claimPiTransfer(saved.task.id, undefined, saved);
+        if (!claim) continue;
+        f.piTransfer = claim;
+      }
       ctx.following.set(saved.task.id, f);
-      if (saved.endedAt !== undefined || !closeStale) continue;
-      // AgentHerd stopped without ending the task (a crash or a kill): end it now.
-      const session = ctx.store.getSession(f.task.id);
-      if (session !== undefined && session.state !== "ended") {
-        ctx.store.upsertSession({ ...session, state: "ended", updatedAt: now });
+      if (saved.endedAt !== undefined) continue;
+      try {
+        // A missing end timestamp can also mean the shutdown marker could
+        // not be saved. Any desktop Pi stage requires owner reconciliation.
+        if (
+          saved.profileId === "pi" &&
+          saved.agentSessionId &&
+          !weixinDir(ctx.opts.home, saved.cwd)
+        )
+          ctx.store.beginPiShutdown(f.task.id);
+        // AgentHerd stopped without ending the task (a crash or a kill): end it now.
+        const session = ctx.store.getSession(f.task.id);
+        if (session !== undefined && session.state !== "ended") {
+          ctx.store.upsertSession({ ...session, state: "ended", updatedAt: now });
+        }
+        if (unfinished(f)) {
+          // Persist the recovery notice before saving this task as ended.
+          ctx.store.queueInterrupted([f.task.id]);
+          f.task.stage = "failed";
+          f.task.lastReport = ctx.texts.agentherdStopped;
+        }
+        // Ended by AgentHerd going away, not by the work: nothing to learn (ADR 0054).
+        saveTask(ctx, f);
+        if (late && ctx.store.task(f.task.id)?.endedAt !== f.endedAt)
+          throw Error("Pi recovery board write unconfirmed");
+        ctx.store.audit("task.ended", { taskId: f.task.id, why: f.endedWhy });
+      } finally {
+        if (f.piTransfer) {
+          ctx.store.releasePiTransfer(saved.task.id, f.piTransfer);
+          delete f.piTransfer;
+        }
       }
-      if (unfinished(f)) {
-        crashed.push(f.task.id);
-        f.task.stage = "failed";
-        f.task.lastReport = ctx.texts.agentherdStopped;
-      }
-      // Ended by AgentHerd going away, not by the work: nothing to learn (ADR 0054).
-      ctx.store.audit("task.ended", { taskId: f.task.id, why: f.endedWhy });
-      saveTask(ctx, f);
     }
-    return crashed;
   }
 
   /**
@@ -674,6 +1020,7 @@ export class TaskRunner {
     add(profiles.find((p) => p.id === f.profile.id));
     if (
       this.ctx.opts.requireOriginalSession ||
+      requiresDesktopOwner(this.ctx.store, f.task.id) ||
       f.profile.mode !== undefined ||
       f.profile.id === ZCODE_PROFILE
     ) {
@@ -719,7 +1066,37 @@ export class TaskRunner {
       }
     }
     signal.throwIfAborted();
-    await this.reopen(f, signal);
+    if (f.piShutdownUnrecorded) {
+      // Only the owner can reach this path. Restore the durable guard
+      // before launching Pi, including when the original load fails.
+      try {
+        this.ctx.store.beginPiShutdown(f.task.id);
+      } catch {
+        throw Error("Pi shutdown could not be recorded");
+      }
+      delete f.piShutdownUnrecorded;
+    }
+    if (
+      f.profile.id !== "pi" ||
+      !f.agentSessionId?.toLowerCase().startsWith("pi-") ||
+      this.ctx.opts.closeStaleTasks === false ||
+      weixinDir(this.ctx.opts.home, f.cwd)
+    ) {
+      await this.reopen(f, signal);
+      return;
+    }
+    const id = f.task.id;
+    const transfer = this.ctx.store.claimPiTransfer(id);
+    if (!transfer) throw Error("Pi session transfer in progress");
+    f.piTransfer = transfer;
+    try {
+      await this.reopen(f, signal, transfer);
+    } finally {
+      if (f.ended) {
+        delete f.piTransfer;
+        this.ctx.store.releasePiTransfer(id, transfer);
+      }
+    }
   }
 
   /**
@@ -727,10 +1104,20 @@ export class TaskRunner {
    * opens its saved session when it can; otherwise the next prompt carries the earlier
    * conversation. Throws, after telling the owner, when no agent starts.
    */
-  private async reopen(f: Following, signal: AbortSignal): Promise<void> {
+  private async reopen(f: Following, signal: AbortSignal, transfer?: string): Promise<void> {
     const { ctx } = this;
     const taskId = f.task.id;
     const errors: string[] = [];
+    // An existing retirement marker belongs to an earlier handoff. Only a
+    // successful desktop owner turn may reconcile that marker.
+    const opening =
+      f.profile.id === "pi" &&
+      f.agentSessionId?.toLowerCase().startsWith("pi-") &&
+      f.endedAt &&
+      ctx.opts.closeStaleTasks !== false &&
+      !weixinDir(ctx.opts.home, f.cwd)
+        ? ctx.store.beginDesktopReopen(taskId, f.agentSessionId, f.task.updatedAt, f.endedAt)
+        : undefined;
     if (f.workspace !== undefined) {
       // A fresh copy of the project as it is now, in the same folder as before (ADR 0043).
       try {
@@ -758,7 +1145,11 @@ export class TaskRunner {
           profile = withModel(base, ctx.opts.agentModels.launchFor(base.id, model));
         }
         signal.throwIfAborted();
-        connection = await startAgent(profile, { cwd: f.cwd, signal });
+        connection = await startAgent(profile, {
+          cwd: f.cwd,
+          signal,
+          ...(transfer && profile.id === "pi" ? ctx.store.piLaunch(taskId, transfer) : {}),
+        });
         signal.throwIfAborted();
         const versionError = bridgeVersionError(profile, connection.agentVersion);
         if (versionError !== undefined) throw new Error(versionError);
@@ -769,9 +1160,12 @@ export class TaskRunner {
           f.agentSessionId !== undefined &&
           base.id === f.profile.id
         ) {
+          if (this.ambiguousPi(f)) throw Error("Pi session ownership is ambiguous");
           let loadedOk = false;
           try {
-            await connection.loadSession(f.agentSessionId, f.cwd, mcpServers(ctx, f, connection));
+            const servers = mcpServers(ctx, f, connection);
+            if (opening) ctx.store.checkDesktopReopen(opening);
+            await connection.loadSession(f.agentSessionId, f.cwd, servers);
             loadedOk = true;
             // Neither a model nor a mode rejection can replace a successfully loaded session.
             if (own && model !== undefined) await connection.setModel(f.agentSessionId, model);
@@ -791,7 +1185,7 @@ export class TaskRunner {
         }
         const loaded = sessionId !== undefined;
         if (sessionId === undefined) {
-          if (ctx.opts.requireOriginalSession)
+          if (opening || ctx.opts.requireOriginalSession || requiresDesktopOwner(ctx.store, taskId))
             throw new Error("原会话不可恢复，未创建新会话。请先核实项目状态。");
           sessionId = await connection.newSession(f.cwd, mcpServers(ctx, f, connection));
           if (own && model !== undefined) await connection.setModel(sessionId, model);
@@ -800,6 +1194,7 @@ export class TaskRunner {
           }
         }
         signal.throwIfAborted();
+        if (opening) ctx.store.checkDesktopReopen(opening);
         // Cut off in the middle of its work by AgentHerd going away, not ended by it (ADR 0062).
         const cutOff = f.endedWhy === ctx.texts.agentherdStopped && !f.finished;
         f.connection = connection;
@@ -830,14 +1225,27 @@ export class TaskRunner {
         });
         ctx.store.addTranscript(taskId, "note", ctx.texts.taskReopened(f.task.agent, loaded));
         ctx.board.changed();
+        if (opening && !opening.recovery)
+          ctx.store.finishDesktopReopen(taskId, sessionId, opening.ticket);
         return;
       } catch (error) {
-        if (connection !== f.connection) {
-          ctx.mcp.revoke(taskId);
-          await connection?.close().catch(() => {});
+        errors.push(
+          `${base.name}: ${error instanceof Error ? error.message : "session startup failed"}`,
+        );
+        if (connection && connection === f.connection) {
+          // Registration or bookkeeping failed after publishing a loaded
+          // session. Retire it before reporting failure. Never try another
+          // agent while this session's shutdown may still be uncertain.
+          await this.closeOpenTask(f, ctx.texts.agentCouldNotStart);
+          break;
         }
+        ctx.mcp.revoke(taskId);
+        await connection?.close().catch(() => {});
+        const uncertain = fenceFailedPiInit(ctx.store, f, error);
         signal.throwIfAborted();
-        errors.push(`${base.name}: ${(error as Error).message}`);
+        // A stale failure report would overwrite the replacement owner's task.
+        if (opening) ctx.store.checkDesktopReopen(opening);
+        if (uncertain) break;
       }
     }
     signal.throwIfAborted();
@@ -866,8 +1274,15 @@ export class TaskRunner {
 
   /** Cancels the current turn of a task, if one is running. */
   async cancelTurn(taskId: string): Promise<void> {
+    const remote = this.textTurns.get(taskId);
+    if (remote) {
+      remote.abort.abort();
+      await remote.pending;
+      return;
+    }
     const f = this.ctx.following.get(taskId);
     if (f === undefined || f.ended) throw new Error(`task ${taskId} is not open`);
+    this.invalidateText(f);
     if (f.busy && f.connection !== undefined && f.agentSessionId !== undefined) {
       await f.connection.cancel(f.agentSessionId);
     }
@@ -885,13 +1300,37 @@ export class TaskRunner {
 
   /** Closes the agent of a task. The task stays on the board. */
   async endTask(taskId: string, why: string): Promise<void> {
+    const remote = this.textTurns.get(taskId);
+    if (remote) {
+      remote.abort.abort();
+      await remote.pending;
+    }
     const { ctx } = this;
     const f = ctx.following.get(taskId);
     if (f === undefined || f.ended) return;
+    await this.closeOpenTask(f, why);
+  }
+
+  private async closeOpenTask(f: Following, why: string) {
+    const { ctx } = this;
+    const taskId = f.task.id;
+    this.invalidateText(f);
     const connection = f.connection;
+    const session = f.agentSessionId;
+    let shutdown: string | undefined;
+    if (connection?.releaseText && session && !weixinDir(ctx.opts.home, f.cwd)) {
+      try {
+        shutdown = ctx.store.beginPiShutdown(taskId);
+      } catch {
+        // Preserve the crash signal on disk, but continue revoking access
+        // and closing the child even when the database is unavailable.
+        f.piShutdownUnrecorded = true;
+      }
+    }
     f.ended = true;
     f.endedWhy = why;
-    f.endedAt = ctx.clock.now().toISOString();
+    if (f.piShutdownUnrecorded) delete f.endedAt;
+    else f.endedAt = ctx.clock.now().toISOString();
     f.idleTimer?.cancel();
     ctx.watchdog.untrack(taskId);
     this.stopBackground(f);
@@ -912,8 +1351,15 @@ export class TaskRunner {
     this.ending.set(f, ending);
     try {
       await ending;
+      if (shutdown && session && connection?.piExitVerified)
+        ctx.store.confirmPiShutdown(taskId, session, shutdown);
     } finally {
       this.ending.delete(f);
+      const transfer = f.piTransfer;
+      if (transfer && !this.textTurns.has(taskId) && !f.reopening) {
+        delete f.piTransfer;
+        ctx.store.releasePiTransfer(taskId, transfer);
+      }
     }
   }
 
@@ -930,6 +1376,7 @@ export class TaskRunner {
     await Promise.all([closed, ctx.inbox.expireSession(taskId, why)]);
     await this.closeWorkspace(f);
     ctx.registry.set(taskId, "ended");
+    if (f.piShutdownUnrecorded) ctx.store.audit("weixin.text.shutdown-unrecorded", { taskId });
     ctx.store.audit("task.ended", { taskId, why });
     this.queueLesson(f, why);
     if (this.relay.stored()?.taskId === taskId) {
@@ -1028,6 +1475,13 @@ export class TaskRunner {
     f.offs = [
       connection.on("permission", (request) => {
         if (request.sessionId !== agentSessionId) return;
+        this.invalidateText(f);
+        const remote = this.textTurns.get(sessionId);
+        if (remote) {
+          remote.abort.abort();
+          request.respond({ kind: "cancelled" });
+          return;
+        }
         ctx.watchdog.event(sessionId);
         void onPermission(ctx, sessionId, f.profile, f.cwd, request).catch((error: Error) => {
           // Never leave the agent without an answer it can act on: cancel, never allow.
@@ -1085,7 +1539,11 @@ export class TaskRunner {
         ctx.store.audit("session.exited", { sessionId, code: e.code, signal: e.signal });
         // A command still running when its agent is gone may or may not have happened (ADR 0115).
         try {
-          ctx.store.actions.unsureStarted(ctx.clock.now().toISOString(), sessionId);
+          ctx.store.markExitedActions(
+            sessionId,
+            ctx.clock.now().toISOString(),
+            ctx.opts.closeStaleTasks === false ? ctx.runnerId : undefined,
+          );
         } catch (error) {
           ctx.store.audit("actions.error", {
             taskId: sessionId,
@@ -1146,8 +1604,13 @@ export class TaskRunner {
     }
   }
 
+  releaseOneOff(): void {
+    if (this.ctx.opts.closeStaleTasks === false) this.ctx.store.releaseOneOff(this.ctx.runnerId);
+  }
+
   stopDispatch(): void {
     this.stopping = true;
+    for (const remote of this.textTurns.values()) remote.abort.abort();
     for (const abort of this.reopening.keys()) abort.abort(new Error("Lulu is stopping"));
     for (const abort of this.starting.keys()) abort.abort(new Error("Lulu is stopping"));
   }
@@ -1156,6 +1619,7 @@ export class TaskRunner {
     await Promise.allSettled([
       ...[...this.starting.values()].map((launch) => launch.pending),
       ...this.reopening.values(),
+      ...[...this.textTurns.values()].map((remote) => remote.pending),
     ]);
   }
 
@@ -1232,6 +1696,8 @@ export class TaskRunner {
    */
   private async switchModel(f: Following, why: string, signal?: AbortSignal): Promise<boolean> {
     const { ctx } = this;
+    // A Weixin choice is tied to its workspace, model and owner request.
+    if (weixinDir(ctx.opts.home, f.cwd)) return false;
     const models = ctx.opts.agentModels;
     const failed = f.task.model;
     if (models?.next === undefined || failed === undefined || f.endedWhy !== undefined)
@@ -1257,18 +1723,43 @@ export class TaskRunner {
     } catch {
       return false;
     }
-    if (this.stopping || f.ended) return false;
+    if (this.stopping || f.ended || f.turn.text.trim() || f.turn.toolCalls > 0) return false;
+    const old = f.connection;
+    const session = f.agentSessionId;
+    let ticket: string | undefined;
+    if (old?.profile.id === "pi") {
+      // A model failure does not prove that Pi and its children have stopped.
+      if (!session || requiresDesktopOwner(ctx.store, f.task.id)) return false;
+      try {
+        ticket = ctx.store.beginPiShutdown(f.task.id);
+      } catch {
+        // Keep the live connection attached for the normal endTask cleanup.
+        return false;
+      }
+      if (!ticket) return false;
+    }
     for (const off of f.offs) off();
     f.offs = [];
-    const old = f.connection;
     delete f.connection;
     delete f.modeConfirmed;
     ctx.mcp.revoke(f.task.id);
-    await old?.close();
-    if (this.stopping || f.ended) return false;
+    try {
+      await old?.close();
+      if (
+        ticket &&
+        (!session ||
+          !old?.piExitVerified ||
+          !ctx.store.confirmPiShutdown(f.task.id, session, ticket))
+      )
+        return false;
+    } catch {
+      return false;
+    }
+    if (this.stopping || f.ended || requiresDesktopOwner(ctx.store, f.task.id)) return false;
     try {
       const connection = await startAgent(profile, {
         cwd: f.cwd,
+        ...(f.piTransfer && profile.id === "pi" ? ctx.store.piLaunch(f.task.id, f.piTransfer) : {}),
         ...(signal === undefined ? {} : { signal }),
       });
       if (this.stopping || f.ended) {
@@ -1291,9 +1782,8 @@ export class TaskRunner {
       if (this.stopping || f.ended) return false;
       f.modeConfirmed = true;
     } catch (error) {
-      ctx.mcp.revoke(f.task.id);
-      await f.connection?.close().catch(() => {});
-      delete f.connection;
+      fenceFailedPiInit(ctx.store, f, error);
+      await this.retireFailedLaunch(f);
       ctx.store.audit("task.model-switch-failed", {
         taskId: f.task.id,
         to: ref,
@@ -1418,6 +1908,10 @@ export class TaskRunner {
     if (f.ended || f.connection !== connection || f.agentSessionId !== sessionId) {
       return new Error(f.endedWhy ?? "task session is not open");
     }
+    if (f.piTransfer && !this.ctx.store.matchesPiTransfer(f.task.id, f.piTransfer)) {
+      this.endLater(f.task.id, "Pi transfer ownership changed");
+      return new Error("Pi transfer ownership changed");
+    }
     const expected = f.profile.mode;
     if (expected === undefined) return;
     const actual = connection.sessionMode(sessionId);
@@ -1487,6 +1981,10 @@ export class TaskRunner {
     try {
       const blocked = this.sendError(f, connection, agentSessionId);
       if (blocked !== undefined) throw blocked;
+      const returnGuard =
+        !wake && from === "owner" && f.profile.id === "pi"
+          ? ctx.store.desktopReturnGuard(sessionId)
+          : undefined;
       const { stopReason } = await connection.prompt(
         agentSessionId,
         prompt,
@@ -1542,6 +2040,26 @@ export class TaskRunner {
       await this.tellConflicts(f, conflicts);
       // Pull requests the agent opened or wrote on are looked at (ADR 0047).
       ctx.github()?.turnEnded(sessionId, delivered);
+      // A normal ACP stop can still be followed by a failed report or a
+      // background check. Keep recovery fenced until the owner report is saved.
+      if (
+        !wake &&
+        from === "owner" &&
+        stopReason === "end_turn" &&
+        f.finished &&
+        f.task.stage === "done" &&
+        (returnGuard !== undefined || requiresDesktopOwner(ctx.store, sessionId))
+      ) {
+        const lost = this.sendError(f, connection, agentSessionId);
+        if (lost) throw lost;
+        ctx.store.finishDesktopReturn(
+          sessionId,
+          agentSessionId,
+          f.task.updatedAt,
+          f.task.lastReport,
+          returnGuard,
+        );
+      }
       return { sessionId, stopReason };
     } catch (error) {
       // Ending a task closes its agent, which fails the running turn; report why it ended, not
@@ -1558,7 +2076,11 @@ export class TaskRunner {
       this.stopBackground(f);
       // Losing a reply does not prove that the worker never made a change.
       // Startup failures before dispatch still use the normal selection logic.
-      if (!ctx.opts.requireOriginalSession && (await this.switchModel(f, message))) {
+      if (
+        !ctx.opts.requireOriginalSession &&
+        !requiresDesktopOwner(ctx.store, sessionId) &&
+        (await this.switchModel(f, message))
+      ) {
         // The new agent never saw what the broken turn read; it gets those as its next prompts.
         const read = (f.steered ?? []).splice(0).map((q) => ({ ...q, late: true }));
         f.queue.unshift(...read);

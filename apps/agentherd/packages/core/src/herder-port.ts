@@ -422,7 +422,60 @@ export interface WeixinResult {
   action?: "session_start" | "session_list" | "decisions_list" | "continue_preview";
 }
 
+export interface ShadowTurn {
+  owner: string;
+  binding: string;
+  messageId: string;
+  sequence: number;
+  text: string;
+  reference?: string;
+  replyTo?: string;
+}
+export interface ShadowReport {
+  card?: {
+    nonce: string;
+    task: string;
+    title: string;
+    version: string;
+    operation: string;
+    label: string;
+    artifact: string;
+    recipient: string;
+    scope: string;
+    digest: string;
+    expires: number;
+    choices: ["confirm", "edit", "cancel"];
+  };
+  mode: "read-only";
+  status: "observed" | "duplicate" | "escalate" | "dropped";
+  proposals: { op: string; id?: string; title?: string }[];
+  confirmationMatched: boolean;
+  /** Diagnostic only. A follow-up needs a new host-issued offer. */
+  confirmationReview?: {
+    outcome: "matched" | "declined" | "reconfirm" | "invalid" | "unrelated";
+    method: "none" | "literal" | "semantic";
+    prompt?: string;
+  };
+}
+
 export interface HerderPort {
+  /** Internal authenticated replay UI only. Never expose as a model tool. */
+  chooseWeixin?(event: {
+    owner: string;
+    binding: string;
+    authenticated: boolean;
+    delivered: boolean;
+    source: "owner-ui";
+    card: NonNullable<ShadowReport["card"]>;
+    choice: "confirm" | "edit" | "cancel";
+  }): {
+    mode: "read-only";
+    status: "confirmed" | "edit" | "cancel" | "invalid";
+    confirmationMatched: boolean;
+    operation?: string;
+    task?: string;
+  };
+  observeWeixin?(turn: ShadowTurn): Promise<ShadowReport>;
   weixinTurn?(input: WeixinTurn): Promise<WeixinResult>;
   /** `text` may be empty when the owner sent only images. */
   ownerMessage(text: string, images?: OwnerImage[], handedBack?: boolean): void;

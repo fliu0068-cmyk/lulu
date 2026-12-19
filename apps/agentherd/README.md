@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/hero.webp" alt="AgentHerd: tell the pet, agents do the work on your computer" width="100%">
+**Lulu · Local preview**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -28,7 +28,7 @@ Click the pet in the corner of your screen to tell the Herder what you want. The
 
 ### The Herder on your desktop
 
-- **Click her to talk.** 大肥鱼, Claude 娘, Clawd or one of 14 anime figures sits in a corner of your screen. A click opens the conversation with the Herder, with task cards and approvals right there. Drop a file on her to hand it over.
+- **Click her to talk.** Lulu sits in a corner of your screen. A click opens the conversation with the Herder, with task cards and approvals right there. Drop a file on her to hand it over.
 - **See what she is doing.** She reads a book while she thinks and hops when a reply arrives; a small dot above her for each running task shows which one waits for you.
 - **Out of sight, still in the loop.** System notifications, an icon in the menu bar for status, and quiet hours at night.
 - **Shortcuts.** ⇧⌘Space talks to her from any app; ⇧⌘Y twice allows the oldest approval.
@@ -79,7 +79,7 @@ pnpm --filter @agentherd/desktop fetch-agents   # from source: download Pi and C
 pnpm --filter @agentherd/desktop start
 ```
 
-The first run walks you through it: what the Herder should call you, its figure, a QR scan for Feishu, a model service and key (those already set up in Claude Code, Codex, CC Switch and similar apps are found for you, one tap to add; or a ChatGPT, Claude, Copilot or other plan), and the Herder's model. Then click the pet and tell the Herder what you want.
+The first run walks you through it: what the Herder should call you, a QR scan for Feishu, a model service and key (those already set up in Claude Code, Codex, CC Switch and similar apps are found for you, one tap to add; or a ChatGPT, Claude, Copilot or other plan), and the Herder's model. Then click the pet and tell the Herder what you want.
 
 <details>
 <summary>Windows, packaging, development and the command line</summary>
@@ -108,4 +108,4 @@ Run one task with `run --profile pi /tmp/demo "Create out.txt containing hello"`
 
 AgentHerd is under the [MIT License](LICENSE).
 
-<sub>The Herder's loop is a fork of [Pi](https://github.com/earendil-works/pi)'s agent loop (MIT, [`packages/herder-loop`](packages/herder-loop/UPSTREAM.md)). Its context management uses [acp-kernel](https://github.com/ranxianglei/acp-kernel) from [billion-context](https://github.com/ranxianglei/billion-context) (MIT plus an attribution term), copied into [`packages/context-kernel`](packages/context-kernel/UPSTREAM.md). See [References](docs/references.md). The desktop pet's figures come from community Codex pets: 大肥鱼 and Claude 娘 drawn by ZipZipPipe from [llm-pet](https://github.com/savanna0425/llm-pet), Clawd plus twelve anime figures from [awesome-codex-pet](https://github.com/legeling/awesome-codex-pet), and two pixel figures from [Petdex](https://petdex.dev). They are not under the MIT License and may not be used commercially; the characters belong to their original works. Every figure's maker, terms and link are in the [notice](apps/desktop/src/renderer/src/pet/figures/NOTICE.md).</sub>
+<sub>The Herder's loop is a fork of [Pi](https://github.com/earendil-works/pi)'s agent loop (MIT, [`packages/herder-loop`](packages/herder-loop/UPSTREAM.md)). Its context management uses [acp-kernel](https://github.com/ranxianglei/acp-kernel) from [billion-context](https://github.com/ranxianglei/billion-context) (MIT plus an attribution term), copied into [`packages/context-kernel`](packages/context-kernel/UPSTREAM.md). See [References](docs/references.md). This local preview uses only Lulu. See the [artwork notice](apps/desktop/src/renderer/src/pet/figures/NOTICE.md) before distribution.</sub>

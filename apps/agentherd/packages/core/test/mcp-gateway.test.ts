@@ -519,3 +519,40 @@ describe("parseReport", () => {
     expect(typeof parseReport("nope")).toBe("string");
   });
 });
+
+it("revoking the desktop token during approval suppresses dispatch even without a mode guard", async () => {
+  const calls: string[] = [];
+  let release!: (answer: boolean) => void;
+  const approval = new Promise<boolean>((resolve) => {
+    release = resolve;
+  });
+  let requested!: () => void;
+  const seen = new Promise<void>((resolve) => {
+    requested = resolve;
+  });
+  const g = new McpGateway(() => {}, {
+    apps: () => ({
+      list: async () => [],
+      describe: async () => new Map(),
+      call: async (name) => {
+        calls.push(name);
+        return {};
+      },
+    }),
+    approve: async () => {
+      requested();
+      return approval;
+    },
+  });
+  const token = g.register("desktop");
+  const first = g.handle(token, call(1, "tools/call", { name: "FIXTURE_ACTION", arguments: {} }));
+  await seen;
+  expect(g.hasPendingCall("desktop")).toBe(true);
+  expect(g.hasPendingCall("other")).toBe(false);
+  g.register("desktop");
+  expect(g.hasPendingCall("desktop")).toBe(true);
+  release(true);
+  expect((await first)?.result).toMatchObject({ isError: true });
+  expect(calls).toEqual([]);
+  expect(g.hasPendingCall("desktop")).toBe(false);
+});

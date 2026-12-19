@@ -61,6 +61,8 @@ export type {
   HerderHost,
   HerderPlugins,
   HerderPort,
+  ShadowTurn,
+  ShadowReport,
   HerderPromptRecord,
   HerderRequestRecord,
   HerderSuggestion,

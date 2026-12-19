@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+<link rel="stylesheet" href="style.css"><title>噜噜 · 开始使用</title>
+</head><body>
+<nav aria-label="首次设置"><span>认识噜噜</span><span>连接模型</span><span>连接微信</span><span>开始体验</span></nav>
+<main>
+<section class="hero">
+<img src="greet.webp" alt="噜噜正在打招呼">
+<h1>你好，我是噜噜</h1>
+<p>在 Mac 上交代工作，随时用微信跟进。</p>
+<button id="begin">开始设置 <span aria-hidden="true">→</span></button>
+</section>
+<section hidden>
+<h1>连接 DeepSeek Flash</h1>
+<p>让噜噜听懂你的话，帮你处理任务。</p>
+<div class="box">
+<label for="key">DeepSeek API Key</label><button class="link" id="help">获取密钥 ↗</button>
+<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="在这里粘贴 API Key" maxlength="512">
+<p id="modelInfo">测试会向 DeepSeek 发送一条请求，可能产生费用。密钥只保存在本机，请勿发到聊天里。</p>
+</div>
+<div class="actions"><button class="back">返回</button><button id="test">测试并保存</button></div>
+</section>
+<section hidden>
+<h1>把噜噜带到微信里</h1>
+<p>请用本人微信扫码。绑定后还需确认启动，电脑任务和文件外发仍需各自授权。</p>
+<div class="pair"><div id="code"><span>个人微信</span></div>
+<div><h3 id="pairTitle">准备好手机了吗？</h3><p id="pairInfo">打开微信「扫一扫」。如提示替换其他绑定，请取消。配对码仅在本机输入。</p>
+<button id="scan">显示二维码</button></div></div>
+<div class="actions"><button class="back">返回</button><button id="skip" class="subtle">只用桌面</button><button id="paired" hidden>继续 →</button></div>
+</section>
+<section hidden>
+<h1 id="finishTitle">来试试第一件小事</h1>
+<p id="summary"></p>
+<div class="box"><b>试着说</b><p class="sample">周一有 500 件库存，周二发出 120 件，周三收到 80 件。帮我按天列出结余。</p>
+<small>可以接着问“哪天少于 400 件？” 答案是周二，剩 380 件。</small></div>
+<p id="scope"></p>
+<div class="actions"><button class="back">返回</button><button id="start">打开桌宠</button></div>
+</section>
+</main>
+<footer role="status" aria-live="polite" id="notice"></footer>
+<script src="view.js"></script></body></html>

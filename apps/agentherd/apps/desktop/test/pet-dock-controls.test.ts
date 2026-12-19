@@ -7,7 +7,7 @@ import { build } from "vite";
 import { expect, it } from "vitest";
 import { removeFixtureDir, runSearchFixture, SearchFixtureStillRunning } from "./search-fixture.js";
 
-it("opens Tasks and Cards from the visible controls on either dock edge, for every grip art", async () => {
+it("opens Tasks and Cards from the visible controls on either dock edge, with current and legacy settings", async () => {
   const fixture = join(import.meta.dirname, "fixtures/pet-dock");
   const out = mkdtempSync(join(tmpdir(), "herd-pet-controls-"));
   let safeToRemove = true;

@@ -1,7 +1,7 @@
 import { hostDeadline } from "./host-deadline.mjs";
 import { previewName } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
 // A standalone development profile. Never switch the old pet's launcher or import its data.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -11,11 +11,12 @@ import {
 	connectHost,
 	socketPath,
 } from "../../../apps/agentherd/packages/host/src/server.ts";
-import { setupModel } from "../model-setup.mjs";
+import { promisify } from "node:util";
+const run = promisify(execFile);
 export function previewHome(account) {
 	return join(homedir(), previewName(account));
 }
-export async function desktopReady(
+export async function desktopStatus(
 	home,
 	{ connect = connectHost, timeoutMs = 5000, signal } = {},
 ) {
@@ -23,19 +24,18 @@ export async function desktopReady(
 	try {
 		await rpc.open(connect, socketPath(home));
 		const s = await rpc.call("status");
-		return (
-			s.home === home &&
-			s.channel.local === true &&
-			s.channel.bound === true &&
-			s.channel.connected &&
-			["observe", "assist"].includes(s.mode) &&
-			s.profiles.includes("pi")
-		);
-	} catch {
-		return false;
+		if (s.home !== home || s.channel?.local !== true || !s.channel.bound ||
+			!["observe", "assist"].includes(s.mode)) return "configuration";
+		if (!s.channel.connected) return "disconnected";
+		return s.profiles?.includes("pi") ? "ready" : "no-pi";
+	} catch (error) {
+		return ["ENOENT", "ECONNREFUSED"].includes(error?.code) ? "absent" : "unreachable";
 	} finally {
 		rpc.close();
 	}
+}
+export async function desktopReady(home, options) {
+	return (await desktopStatus(home, options)) === "ready";
 }
 export function previewBinary(build, arch = process.arch) {
 	if (build !== "independent" && build !== "packaged" && build !== "candidate") return;
@@ -50,11 +50,11 @@ export function previewBinary(build, arch = process.arch) {
 		"噜噜预览",
 	);
 }
-export async function startPreview(home, signal) {
+export async function startPreview(home, signal, { authorized = async () => true } = {}) {
 	const build = process.env.LULU_PREVIEW_BUILD;
-	if (await desktopReady(home, { signal })) {
-		return;
-	}
+	const status = await desktopStatus(home, { signal });
+	if (status === "ready") return;
+	if (status !== "absent" || !(await authorized())) throw Error("请检查已有桌面连接");
 	signal.throwIfAborted();
 	const desktop = join(
 		import.meta.dirname,
@@ -65,10 +65,10 @@ export async function startPreview(home, signal) {
 	if (binary && !existsSync(binary))
 		throw Error("找不到本机预览应用，请先打包");
 	if (packaged)
-		execFileSync(
+		await run(
 			"/usr/bin/codesign",
 			["--verify", "--deep", "--strict", join(binary, "../../..")],
-			{ stdio: "ignore", timeout: 20000 },
+			{ signal, timeout: 20000 },
 		);
 	if (!packaged && !existsSync(join(desktop, "out/main/index.js")))
 		throw Error("请先构建开发版桌宠");
@@ -83,7 +83,10 @@ export async function startPreview(home, signal) {
 		!existsSync(join(home, "config.json")) &&
 		!existsSync(join(home, "secrets.json"))
 	)
-		setupModel(home);
+		await run(process.execPath, [join(import.meta.dirname, "../model-setup.mjs"), home],
+			{ signal, timeout: 260000 });
+	if (!(await authorized())) throw Error("绑定已变化");
+	signal.throwIfAborted();
 	const env = {
 		AGENTHERD_HOME: home,
 		NO_PROXY: "localhost,127.0.0.1,api.deepseek.com",

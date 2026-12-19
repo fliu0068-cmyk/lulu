@@ -89,6 +89,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | E2E-PET-CARDS | A task's report card is kept in herd.db with its task and shown by the pet as Feishu shows it, herd-ui blocks in a report drawn as components; the owner stops a working task from the pet and its report says it was stopped, not failed; an unknown task is refused (ADR 0072); the pet's 任务 page lists running tasks (waiting ones first) and those ended in the last day, its 卡片 page the cards that wait and then recent ones (ADR 0078) | M2 | `packages/host/test/pet.test.ts`, `packages/core/test/store.test.ts`, `apps/desktop/test/pet-state.test.ts` |
 | E2E-PET-CHAT | The pet draws the Herder's replies as Markdown, folds long ones, offers 打开 only for files the Herder puts in a herd-ui `file` item, not for paths in its words (an article in the docs folder opens on the 文档 page, other documents open in their app, anything else is only shown in Finder; a file that is gone or that no app opens says so on its item instead of doing nothing), shows task events as quiet rows; a reply never shows a context ref tag (ADR 0073, ADR 0108) | M2 | `apps/desktop/test/pet-state.test.ts`, `apps/desktop/test/open-file.test.ts`, `apps/desktop/test/herd-ui-state.test.ts`, `apps/desktop/test/docs.test.ts`, `packages/herder/test/context.test.ts`, `packages/host/test/pet.test.ts` |
 | E2E-PET-NOTIFY | What is new in the pet (a card that waits, a task's report) becomes one system notification, once, with sound only for approvals, questions and failed or stalled tasks; quiet hours (also across midnight) and snoozes keep it silent and keep the panel closed; the menu bar says how many tasks run, what waits and until when it is quiet, and opens the pet on a page (ADR 0079) | M2 | `apps/desktop/test/pet-notify.test.ts`, `packages/host/test/host.test.ts` |
+| E2E-LULU-SETTINGS | Skip the figure picker during setup. Open Settings, check both host approval choices and separate read-only Weixin guidance. Verify a legacy figure renders Lulu at both edges. A multi-root search in the Weixin workspace still requires review in both modes. | M5 | |
 | E2E-PET-DRAG | On macOS and Windows the whole pet (figure, dot or open panel) stays within the work area of the display under the pointer while dragged and on release: it slides along an edge, moves inward at once on reversal and can cross to another display; pushing on past the left or right edge by a third of the figure and dropping tucks it there (ADR 0080). Every unfolded figure slides into an edge grip in 300 ms (Claude with its own art, the others with their idle frame tilted). Leaving and entering reveals the full figure. Leaving for 600 ms returns to the grip, and entering sooner cancels the timer. The panel shows the full figure. Restart restores the grip directly. Transparent margins pass clicks through in both poses; on macOS only while gripping an edge. Task dots and the pending badge stay visible and accept clicks while docked. Crossing displays keeps the pet on the display under the pointer. A folded pet shows its usual strip | M2 | `apps/desktop/test/pet-edge.test.ts`, `apps/desktop/test/pet-grip.test.ts`, `apps/desktop/test/pet-dock-controls.test.ts` |
 | E2E-WINDOWS-ICON | The Windows installer stamps `AgentHerd.exe` with an ICO made from the app icon (16–256 px) and the name AgentHerd, so the taskbar, Task Manager and Start menu show AgentHerd rather than Electron; the Start menu shortcut carries the app's AppUserModelID and the setup program uses the same icon | M2 | `apps/desktop/test/windows-icon.test.ts`, `scripts/windows-candidate-smoke.ps1` |
 | E2E-PET-TALK | The talk shortcut opens the conversation from another pet page and focuses the input; pressing again closes only the panel without taking focus, and reopening restores the draft and focus; opening the conversation from the menu or a notification does not close it | M2 | `apps/desktop/test/pet-talk.test.ts` |
@@ -116,7 +117,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | E2E-MEMORY-EXAMPLES | An entry comes with a turn only when the turn is close (cosine ≥ 0.65) to one of its example requests or to the entry itself; shared words alone bring nothing, and without the vector model a turn brings only the profile card and the rules. What a turn brought comes with the turns of the next 10 minutes. The review, the lesson job and the experience job write 2–3 example requests with each entry but the profile and leave out general know-how; older entries get theirs from the memory model, 10 at a time, and an entry given none is not asked again (ADR 0117). | M2 | `packages/herder/test/memory.test.ts`, `packages/herder/test/memory-jobs.test.ts`, `packages/core/test/memory-store.test.ts` |
 | E2E-HERDER-FOLLOWS | A timer whose words say 「没有就不用说」 and whose reply only says nothing fits is held back by a separate SEND/QUIET check; a timer without such words is not checked; reading a GitHub issue brings its open, closed and merged pull requests (ADR 0102) | M2 | `packages/herder/test/herder.test.ts`, `packages/herder/test/lookup.test.ts` |
 | E2E-HERDER-SOURCES | The Herder's prompt asks it to look facts up before answering and to end such an answer with a 「出处：」 line of the pages it read, 「出处：没查，凭我知道的」 for advice it did not look up, and no 出处 for small talk; a source whose link no tool, task or owner message showed is taken out before the reply is sent, a page passed to a tool that answered counts, and when none is left the line says the answer came from memory ([ADR 0116](../adr/0116-the-herders-answers-name-their-sources.md)) | M2 | `packages/herder/test/herder.test.ts`, `packages/herder/test/sources.test.ts` |
-| E2E-HERDER-ALERT-CLOSES | A 「重试」 card is sent only for the owner's own waiting words and only once; when what it held runs it becomes 「刚才没连上模型，后来已经接着处理了。」 without a button; on start, and on a tap with nothing waiting, an old one becomes 「这条提醒已经过时，关掉了。」 and an unsent one is dropped (ADR 0037) | M2 | `packages/core/test/e2e/herder-alert.e2e.test.ts`, `packages/herder/test/herder.test.ts` |
+| E2E-HERDER-ALERT-CLOSES | A 「重试」 card is sent only for the owner's own waiting words and only once; when what it held runs it becomes 「刚才没连上模型，后来已经接着处理了。」 without a button; a one-off runner leaves host cards and queued messages untouched. On host start, and on a tap with nothing waiting, an old one becomes 「这条提醒已经过时，关掉了。」 and an unsent one is dropped (ADR 0037) | M2 | `packages/core/test/e2e/herder-alert.e2e.test.ts`, `packages/herder/test/herder.test.ts` |
 | E2E-HERD-UI-CHOICES | The Herder's reply with a herd-ui block is drawn as components in the pet and in Feishu; a pressed choice reaches the Herder as the owner's answer and the card shows it; an unreadable block is rewritten once, then sent as words only (ADR 0074) | M2 | `packages/core/test/e2e/herd-ui-choices.e2e.test.ts`, `packages/host/test/pet.test.ts`, `packages/herder/test/herd-ui.test.ts`, `packages/channel-feishu/test/herd-ui-card.test.ts`, `packages/channel-feishu/test/herd-ui-fallback.test.ts` |
 | E2E-HERD-UI-IMAGE | A picture the Herder shows as a Markdown image (or a herd-ui `image` item) is drawn in the text in the pet, copyable from a right-click menu (read only by main, only real pictures) and uploaded into the Feishu card, named by its path when it cannot be shown; a task result with a repaired block is said, not dropped (ADR 0075) | M2 | `packages/protocol/test/herd-ui.test.ts`, `packages/channel-feishu/test/herd-ui-image.test.ts`, `apps/desktop/test/open-file.test.ts`, `apps/desktop/test/markdown.test.ts`, `packages/herder/test/herd-ui.test.ts` |
 | E2E-WESTOCK-QUOTE | Asking for market or ticker quotes is answered by `tool_call` on read-only `WESTOCK_QUOTE` when 腾讯自选股 is enabled (Smartbox lookup + GBK `qt.gtimg.cn` decode, no task started, for the Herder and a task alike), and pinned SHA-256 `westock` CLI install/removal + task `PATH` injection are verified (ADR 0076, 0110) | M2 | `packages/host/test/westock.test.ts`, `packages/herder/test/tools.test.ts` |
@@ -268,3 +269,374 @@ analysis. Test removal, changed rubrics, repeated misses and stale binding.
 
 Verify a late checklist warning changes the brief and yields a single
 non-celebratory notification after the busy period.
+
+### One invited desktop task and a second private task
+
+In assist mode, seed two completed tasks in a temporary Host. Verify empty
+discovery, invite A and check B remains hidden. Refuse a write with a
+report ticket. Confirm a text invitation and send a multiline message
+through the socket to a synthetic Pi. Check the original session ID, exact
+text and untouched B. Reclaim during dispatch and before report delivery.
+Restart without a host connection and block ambiguous messages until exit.
+
+Run scripts/lulu-v2/weixin-supervisor/host-4b.test.mjs and supervisor.test.mjs
+from the Lulu repository together with packages/host/test/weixin-read.test.ts,
+packages/core/test/e2e/weixin-text.e2e.test.ts and packages/pi-acp/test/bridge.test.ts.
+These fixtures do not establish compatibility with a live provider or phone.
+
+### Handoff while the desktop turn is running
+
+Hold the synthetic desktop Pi on a fixture file. Invite and confirm while
+it runs. Verify early text is discarded. Release the fixture, inspect,
+acknowledge readiness, send a new message and verify desktop exit precedes
+the isolated load. Check both IDs and the exact transcript tail. Repeat
+with a desktop steer, native relay, late permission dialog, dirty exit,
+changed file, missing receipt and an unrelated task notification. Use the
+same five test files as the preceding scenario. See ADR 0127.
+
+### Weixin model choice and attachment retry
+
+With synthetic credentials and no default Pi model, list compatible pairs.
+Require a preview, rotate the credential and reject stale approval. Reject
+a conflicting task, excluded executor and recognized price ceiling. Verify
+no provider probe or implicit switch on startup failure. Run
+packages/host/test/weixin-dispatch.test.ts and packages/core/test/e2e/model.e2e.test.ts.
+
+Use the local bridge fixtures in scripts/lulu-v2/weixin-supervisor
+(supervisor.test.mjs and delivery-4b.test.mjs). Interrupt each delivery
+phase. Report a missing file after acceptance and verify no second upload.
+Confirm one retry and inspect its parent, evidence and owner feedback.
+Repeat with a changed file, expired code, replay and generic confirmation.
+
+Use weixin-supervisor/runtime.test.mjs and host-4b.test.mjs to check a
+shared style against a stale phone preference. Delete it on desktop while a
+refresh is in flight. A newer comparison must win without rewriting either
+store, transferring unrelated notes or replaying offline commands.
+
+While task A is connected, send a resume or queued note command for B,
+a batch creation command, an attachment retry and a memory edit. Check
+both the phone dispatcher and direct Host calls. Verify no prompt or
+reservation and then pass ordinary multiline text unchanged. See
+weixin-supervisor/task-access.test.mjs and packages/host/test/weixin-read.test.ts.
+
+Drop the reply after a confirmed start. Reconcile the request twice and
+verify one task, both goal links, one observation and no replay. Repeat
+after reopening the journal. Exercise duplicate attachments with permissive
+model decisions, identical bytes under a second name, a stale confirmation
+after feedback and more than sixty intervening attempts. See supervisor.test.mjs
+and delivery-4b.test.mjs in weixin-supervisor.
+
+Reopen P2 with a queued note and legacy permission flags. Finish the
+original fixture task, verify the note is visible and count zero automatic
+submissions. Repeat with an investigation request after restart. Run the
+restart cases in scripts/lulu-v2/weixin-supervisor/supervisor.test.mjs.
+
+In the supervisor and delivery-4b tests, stage two pending files, misclassify
+a reply as explicit consent, then cancel a retry for another file. Verify
+that neither unrelated file is sent or forgotten. Replace one preview,
+reopen the journal and check the previous goal ID, new version, and absence
+of persisted consent. Repeat with colliding display codes and distinct
+internal nonces.
+
+Use task-access.test.mjs and supervisor.test.mjs to cancel while discovery
+or grant is pending and to cancel a queued code in the same inbound batch.
+Expect no accessible grant and revoke a late token. Drop the initial
+text grant receipt while the desktop is idle, running or settling. Verify
+one grant, no forwarded old text, and two matching progress checks before
+display. Reclaim between checks and confirm no ready notice or prompt.
+
+In packages/host/test/weixin-style.test.ts, start with no shared style,
+write one and delete it. A delayed write based on the first empty state
+must conflict. Change the binding during transaction verification and
+check that no row or revision survives. Protect manual profile entries.
+In weixin-supervisor/host-4b.test.mjs and runtime.test.mjs, use a temporary
+Host socket, race a deletion, replace the session and check that the
+client never falls back to an unconditional mutation or exposes revisions.
+
+Use weixin-supervisor/style-outbox.test.mjs and host-4b.test.mjs. Verify a
+bound style edit survives reopening its local database, applies once over
+a temporary socket after reconnect and never reaches the model as pending
+text. Exercise a missing baseline, invalid binding, pending deletion,
+desktop deletion, stale input, paused synchronization and lost responses.
+Count writes across restart and verify that uncertain attempts are read back
+without replay.
+
+In core/test/e2e/weixin-text.e2e.test.ts, lose an isolated reply, attempt
+a new phone grant, and return through the desktop. Verify a failed commit
+retains the reservation after reopening the database. Exercise a missing
+desktop exit and an abnormal release. In pi-acp/test/bridge.test.ts inject
+a tool start, update, end or dialog during load and verify zero prompts.
+In weixin-supervisor/task-access.test.mjs and supervisor.test.mjs fail the
+first revocation, verify local isolation, then explicitly retry or exit.
+
+After a synthetic isolated reply, exit with code 7 or emit a late tool
+event on stdin EOF. In both cases verify the original report, an empty
+transcript, a blocked second request and exactly one prompt in
+`packages/core/test/e2e/weixin-text.e2e.test.ts`.
+
+In the same fixture change the session file between desktop exit and
+isolated load. Verify that a second invitation and automatic continuation
+remain blocked. Reopen the database between release and reservation.
+Reject a missing release ID, a different ID and a match on another task.
+
+In `packages/core/test/e2e/weixin-text.e2e.test.ts`, insert a second
+persistent task outside the restored set with a case variant of the same
+Pi session ID. Verify no phone, owner or automatic resume starts Pi. Insert
+an alias between reservation and commit and check that both transcripts
+stay empty, the old report survives and the reservation remains in place.
+
+In `packages/core/test/e2e/weixin-text.e2e.test.ts`, lose a phone reply,
+return as the desktop owner and fail writes of the finished report.
+Expect the original session to receive only those two prompts. Verify
+the next automatic prompt and phone grant stay blocked. Try stale,
+closed, mismatched-session and mismatched-report recovery records.
+
+In `weixin-supervisor/supervisor.test.mjs`, withhold a relay message
+until after withdrawal and restart. Check that stale text and voice do
+not reach normal planning or parallel classification. Open a fresh grant
+and deliver a delayed exit command. Only a fresh exit may revoke it.
+
+In `weixin-supervisor/delivery-4b.test.mjs`, restart after eight days
+with an interrupted dispatch referencing three goal versions and a
+separate confirmation. Reconcile once and check both task links without
+transferring them to earlier versions. Age out the resolved chain on the
+next cleanup cycle. Repeat interruption during attachment send and
+verify the confirmation survives without another send or a live offer.
+
+In `weixin-supervisor/style-outbox.test.mjs`, invalidate the binding
+between applying a queued edit and receiving the response. Reopen the
+database, check that no style is visible, then verify the result on
+a valid read with exactly one write across the restart.
+
+On POSIX, use disposable Node children in `packages/pi-acp/test/unit.test.ts`.
+One exits zero on SIGTERM and one ignores it. Request retirement and close
+concurrently. Verify neither qualifies for handoff and the latter exits by
+SIGKILL after the grace period.
+
+Inject malformed JSON before a valid isolated load response and verify
+zero prompts. Truncate a desktop permission event at EOF and check no
+isolated process starts. After an isolated reply, inject a truncated tool
+event, invalid JSON or a missing type. Preserve the reservation and old
+report in each case in `core/test/e2e/weixin-text.e2e.test.ts`.
+
+Use a disposable child inheriting stdout after its parent exits zero.
+Expect a drain timeout in `pi-acp/test/unit.test.ts`. Check partial UTF-8
+characters spanning chunks and invalid byte sequences. In bridge tests,
+inject queue, retry, message, compaction and unknown events outside the
+isolated prompt and verify no usable grant or retirement proof.
+
+In `pi-acp/test/bridge.test.ts`, close a desktop bridge with a disposable
+Pi ignoring SIGTERM. Repeat while the initial state request is pending.
+Check that the child PID is gone on return, startup fails and no prompt
+reaches the pending session.
+
+In the isolated bridge tests, use an MCP descriptor with a serialization
+probe, change the folder, attempt a prompt before loading and then target
+a different session. Verify that no descriptor was serialized, model and
+mode changes were refused and one message to the original session succeeds.
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, leave a short-lived helper
+with no inherited pipes in the desktop or isolated process group. Verify
+zero phone prompts on desktop refusal and one uncommitted prompt on
+isolated refusal. Exercise ordinary desktop shutdown with Pi exit codes
+zero and seven. Reopen the release record and reject stale tickets and
+a different session.
+
+In `core/test/e2e/restart.e2e.test.ts`, open two handles on a temporary
+database. Keep an active host task and relay, then update a closed task's
+report after starting a one-off runner. Run a mock task through a local
+relay, try to continue the host task and close the mock task. Verify the
+host rows and relay remain unchanged and the local task was saved.
+
+In `core/test/e2e/restart.e2e.test.ts`, interrupt a mock CLI task
+between host construction and startup using two SQLite connections.
+Fail the first queue write. Verify child cleanup, a merged queue and a
+later notice for the CLI task. With eight interrupted tasks, verify five
+are claimed first and three remain eligible on the next start.
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, fail shutdown reservation writes.
+Verify that the mock Pi exits, its MCP token stops working and no end
+timestamp is published. Retry as the owner during the fault and after
+recovery. Check the session ID and prompt count. Restore a working Pi
+with and without a previous release ticket and reject automatic resume.
+
+In `core/test/e2e/restart.e2e.test.ts`, start with 50 newer tasks, six
+old interrupted tasks, an unrelated old record and a missing queue ID.
+Keep all recent tasks. Verify the first five interruptions are offered
+once, the sixth appears on the next restart, unrelated history stays
+outside the board and no agent starts automatically.
+
+In `core/test/e2e/restart.e2e.test.ts`, fail the second outbox insert in
+a mixed ZCode restart batch and verify the first insert rolls back with
+the claim. Fail a question send and separately restart before its receipt.
+Verify one plain notice, no buttons on recovery and no automatic prompt.
+A late error from the original process cannot enqueue the notice twice.
+
+### Confirmed report with a local write failure
+
+In `core/test/e2e/notify.e2e.test.ts`, fail deletion after the fake channel accepts a report.
+Restore writes and advance the retry clock. Check that the row clears without a second
+channel call. In `core/test/outbox.test.ts`, also fail the reply link across restart and
+check the reply target before and after repair. Fail both writes in a running process
+and verify the in-memory receipt keeps replies attached to the same task.
+
+### Withdrawal during outbox recovery
+
+In `core/test/outbox.test.ts`, hold the first send open. Withdraw another row, deliver
+a third through another sender and postpone the fourth. On release, only the postponed
+message may go out at its new deadline. A late rejection after withdrawal must leave
+the queue empty.
+
+### Host restart during a one-off run
+
+In `core/test/e2e/restart.e2e.test.ts`, use two connections to a temporary database.
+Restart the host with a running CLI task already queued for interruption. Verify its
+session, task and outside action remain unchanged and no prompt appears. After CLI
+shutdown, a subsequent host can ask once. An unrelated runner cannot release the
+reservation, and an unfinished task stays protected.
+
+### Older Pi tasks after a hard stop
+
+In `core/test/e2e/restart.e2e.test.ts`, place six open desktop Pi snapshots behind
+50 recent records. Two starts recover five and then one without opening an agent.
+Check the shutdown marker and skip unmarked, replaced and CLI sessions. Fail the
+marker write during a session change and verify that the original snapshot survives.
+
+### Concurrent changes during Pi text handoff
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, mutate the saved task in the last grant
+check after isolated load. Reopening, a new end timestamp, a new version, a directory
+or model change, a failure, a one-off reservation or an open approval must prevent
+submission. Start retirement before reply commit and verify that neither transcript
+entry is saved and the unresolved reservation prevents another attempt.
+
+### Synchronous revocation during Pi handoff
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, abort inside a grant callback that returns
+true. Before retirement desktop Pi must stay open. After load there must be no
+reservation. After reservation there must be no prompt. After submission there
+must be no transcript commit. Keep the reservation in the last two cases.
+
+### Competing phone request claims
+
+Use two temporary SQLite connections in `core/test/store.test.ts` to verify
+single-writer request settlement. In `host/test/weixin-read.test.ts`, race a
+second claim before enqueue and replace a claim before dispatch. Neither case
+may prompt the agent. A late result after reclaim cannot overwrite a terminal
+outcome, expose a report or rotate the grant when settlement fails.
+
+### Delayed task writes after CLI shutdown
+
+In `core/test/e2e/restart.e2e.test.ts`, flush the old CLI board after a second
+connection writes a new host report. Verify that the report survives. Repeat with
+a replacement Pi session and check the matching host recovery marker. While the
+reservation exists, neither a host nor another CLI runner can replace the task.
+
+### Late session exit after CLI shutdown
+
+Use two registries in `core/test/e2e/restart.e2e.test.ts`. The host cannot register
+a reserved CLI session. After release and host registration, a late CLI exit must
+leave the host session working, emit no transition and leave its outside action
+in progress. Check that the current owner can still mark an action uncertain.
+
+### Failure after loading a desktop Pi session
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, fail registry admission or the reopen
+transcript write. Verify exit, no prompt, revoked MCP access and an explicit retry
+with a new token. Combine registration failure with a nonzero Pi exit and check
+that phone writes and automatic continuation remain blocked.
+
+### Interrupted isolated session load
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, withdraw the grant after loading a
+closed task but before reserving a prompt. Compare successful and nonzero exit.
+Verify no prompt, no clearance of a replacement ticket, and no second load or
+reservation through a second SQLite connection after the first closes mid-load.
+
+### Pi model fallback after an uncertain exit
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, fail a first turn before output.
+Compare a clean exit with a nonzero exit and a clean exit whose shutdown
+ticket was replaced. Only the first case may send a second prompt. Check
+the replacement ticket survives and no switch is recorded in the other cases.
+
+### Pi preparation failure before a prompt
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, make the initial Pi child exit
+during session creation. Check that no backup prompt is sent. Repeat with
+a failing backup child after a clean first retirement, verify both tokens
+are revoked and block automatic continuation. Reject pre-session ticket
+clearance for an ended task, an assigned session or a different ticket.
+
+### Pi failure during ACP initialization
+
+In `acp-client/test/connection.test.ts`, reject initialization from a test bridge
+that ignores termination. Check that the Pi child is gone when startup rejects.
+In `core/test/e2e/weixin-text.e2e.test.ts`, exit before initialization on first
+launch, desktop reopen and isolated handoff. Verify the task remains fenced,
+no backup dispatch occurs and no MCP token or phone prompt is issued.
+
+### Isolated bridge startup window
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, pause the test bridge before
+initialization. Verify another load is blocked and abort preserves the guard.
+A failed ticket write or revoked grant before launch must leave no process
+startup trace. A missing executable must not leave a spurious reservation.
+
+### Desktop Pi reopen during phone access
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, pause desktop ACP initialization
+and try to claim the closed task for a phone load. Verify rejection and a
+retained guard after interruption. Reject an outdated desktop task before
+launch and replace the guard during registration to verify no prompt runs.
+
+### Desktop return cannot clear a newer handoff
+
+In `core/test/e2e/weixin-text.e2e.test.ts`, start a shutdown during a desktop
+turn that began with no marker. Also replace the pending submission or add
+a shutdown ticket during desktop reconciliation. Check that the newer record
+survives, no desktop return is recorded and phone access stays blocked.
+
+### Competing Pi loads across hosts
+
+Pause phone or desktop initialization in the Weixin text suite. Ask another
+desktop host to reopen the task and verify rejection before spawn with the
+original ticket intact. In the store suite use two database connections to
+check independent tasks, mismatched tokens and a delayed release after reclaim.
+
+### Pi host crash and unresolved submission
+
+In `core/test/pi-transfer.test.ts`, use a temporary database and two test
+processes. Kill the test host while the registered private group remains.
+Verify no reclaim until the group exits. Check that a late finalizer cannot
+release a new claim. Simulate denied probes, a missing group registration,
+a group write failure, foreign ownership and reused PIDs. Inject an audit
+failure during late recovery. Check that the claim, shutdown marker and
+outside action roll back together. Retry and verify that only the recovered
+task's unfinished action becomes unsure.
+
+In the restart suite acquire a task during board selection. Confirm only the
+unrelated interrupted task receives recovery treatment. In the Weixin text
+suite check that an old board cannot replace a newer report, a replaced
+writer cannot commit a late reply, and only an explicit desktop turn can
+resolve an orphaned submission. Verify the original phone prompt never runs
+again.
+
+### Pi launch gate and late recovery
+
+Kill the isolated test host before it records the group. The waiting
+launcher exits without creating the target marker. Verify recovery of
+the gated record and refusal of the legacy starting record. Exercise
+registration rejection, cancellation, literal arguments and the first
+ACP request in the connection suite.
+
+Advance a fake clock with two hosts and an occupied Pi. Check open and
+closed tasks. Simulate a late group exit, an action write failure, a board
+write failure, a failed release and an outbox rollback. Verify one notice,
+no replacement question, no replay and a retained unresolved submission.
+Stopped hosts and one-off runners must not sweep the shared database.
+
+When a late interruption notice cannot read or mark the owner's uncertain
+actions, roll back the notice and keep the interrupted task queued. On the
+next scan verify one complete warning, no replay and an unchanged pending
+phone submission.

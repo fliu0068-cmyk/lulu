@@ -473,3 +473,13 @@ the connection is off.
   without hints, is refused for the Herder with a tool error rather than an approval card.
 - `connection_open` asks the owner per connection (`asked`, no state change kept), does nothing on
   不用, answers `已经开着了` when open, and has no way to close one.
+
+### Desktop token lifetime during handoff (ADR 0127)
+
+Count unfinished MCP tool calls by task, including the time spent waiting
+for approval. A pending call blocks an isolated text handoff. Recheck token
+ownership after approval even for profiles without a permission mode.
+Revoke the desktop token before retiring Pi and remove inherited MCP
+credentials from the isolated launch. The next explicit desktop resume
+gets a fresh token. Verify this with mcp-gateway.test.ts and
+e2e/weixin-text.e2e.test.ts under packages/core/test.

@@ -2,7 +2,7 @@
 // AgentHerd keeps its files. How the Herder talks is on the 主管 page; the owner's apps and
 // platforms are on the 应用连接 page.
 
-import type { PetFigure, PetSettings, SettingsPatch } from "@agentherd/host/api";
+import type { PetSettings, SettingsPatch } from "@agentherd/host/api";
 import {
   Bell,
   BellOff,
@@ -17,7 +17,6 @@ import {
   Maximize2,
   Moon,
   MoonStar,
-  Palette,
   PanelRightClose,
   PawPrint,
   Pin,
@@ -32,7 +31,6 @@ import { isQuiet, quietLine, snoozeUntil } from "../../../shared/pet-notify";
 import { type ShortcutState, shortcutLabel, shortcutOf } from "../../../shared/pet-shortcuts";
 import { THEMES, type Theme } from "../../../shared/theme";
 import { FeishuSection } from "../components/FeishuSection";
-import { FigurePicker } from "../components/FigurePicker";
 import {
   Button,
   Group,
@@ -50,14 +48,14 @@ import { call, type Mode, useApp } from "../store";
 const MODES: { mode: Mode; title: string; hint: string; icon: typeof Eye }[] = [
   {
     mode: "observe",
-    title: "只观察",
-    hint: "收到的权限请求需你批准，执行器内置操作可能不会请求权限",
+    title: "逐项确认",
+    hint: "通常由你决定是否放行，明确禁止的操作仍会被拦截。",
     icon: Eye,
   },
   {
     mode: "assist",
-    title: "协助",
-    hint: "本机上的操作自动放行；推送、开 PR、发消息、大量删除等你批准",
+    title: "自动协助",
+    hint: "普通本机操作可自动执行。推送代码、发消息等敏感操作仍可能需要确认。",
     icon: Hand,
   },
 ];
@@ -81,7 +79,10 @@ export function SettingsPage() {
     <div className="flex flex-col gap-7">
       <FeishuSection />
 
-      <Section title="审批方式">
+      <Section
+        title="本机任务审批"
+        hint="选择电脑收到权限请求后如何处理。执行器内置的操作可能不会发起请求。"
+      >
         <Group>
           {MODES.map(({ mode, title, hint, icon: Icon }) => {
             const active = status.mode === mode;
@@ -112,6 +113,23 @@ export function SettingsPage() {
           {!MODES.some((m) => m.mode === status.mode) && (
             <div className="px-4 py-2.5 text-ink-muted text-sm">当前模式：{status.mode}</div>
           )}
+        </Group>
+      </Section>
+
+      <Section title="微信任务审批" hint="上面的选择不能给微信任务整单授权。">
+        <Group>
+          <div className="px-4 py-3 text-sm">
+            <p className="font-medium text-ink">普通微信任务</p>
+            <p className="mt-1 text-ink-muted">
+              微信工作目录有独立规则。未被任务授权覆盖的操作可能会生成审批卡片，切换到「自动协助」也一样。
+            </p>
+          </div>
+          <div className="px-4 py-3 text-sm">
+            <p className="font-medium text-ink">微信直连 · 实验通道</p>
+            <p className="mt-1 text-ink-muted">
+              启用直连后，在微信里按提示确认本次任务。只读执行和原件回传的权限不同，具体范围以微信提示为准。
+            </p>
+          </div>
         </Group>
       </Section>
 
@@ -157,22 +175,6 @@ export function SettingsPage() {
               />
             }
           />
-          <Row
-            icon={
-              <IconTile>
-                <Palette size={15} strokeWidth={1.75} />
-              </IconTile>
-            }
-            title="形象"
-            description="点一个换上；下面写着它是谁画的、从哪来"
-          />
-          <div className="px-4 pt-1 pb-4">
-            <FigurePicker
-              figure={status.pet?.figure ?? "lulu"}
-              disabled={busy || status.pet === undefined}
-              pick={(figure: PetFigure) => void update({ pet: { figure } })}
-            />
-          </div>
           {status.pet?.roam !== undefined && (
             <Row
               icon={

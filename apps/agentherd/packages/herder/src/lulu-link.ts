@@ -52,7 +52,7 @@ export function readSharedLink(userHome: string, home: string) {
       readFileSync(join(dir, "desktop.link"), "utf8") !== link
     )
       return;
-    return { owner: owner as string, bot: bot as string, session };
+    return { owner: owner as string, bot: bot as string, link: link as string, session };
   } catch {
     return;
   }

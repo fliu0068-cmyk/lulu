@@ -28,8 +28,7 @@ const stream = ndJsonStream(
 );
 const connection = bridge.connect(stream);
 const stop = async () => {
-  await bridge.closeAll();
-  process.exit(0);
+  process.exit((await bridge.closeAll()) ? 0 : 1);
 };
 process.on("SIGTERM", () => void stop());
 await connection.closed;

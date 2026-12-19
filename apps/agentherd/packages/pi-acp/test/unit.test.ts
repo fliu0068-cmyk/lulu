@@ -18,6 +18,7 @@ import {
   toolCallOf,
   trustedMcpTools,
 } from "../src/index.ts";
+import { PiRpc } from "../src/rpc.ts";
 
 describe("gate", () => {
   it("runs read tools inside the folder without asking", () => {
@@ -67,6 +68,22 @@ describe("gate", () => {
 });
 
 describe("piArgsFor", () => {
+  it("restricts the entire text relay process and refuses extra arguments", () => {
+    const env = { AGENTHERD_PI_TEXT_ONLY: "1", [MCP_ENV]: "foreign" };
+    const args = piArgsFor([], env, "pi-session");
+    expect(args).not.toContain(MCP_PATH);
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--no-tools",
+        "--no-mcp",
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+        "--no-prompt-templates",
+      ]),
+    );
+    expect(() => piArgsFor(["-e", "extra"], env, "pi-session")).toThrow();
+  });
   it("keeps sessions only when AgentHerd gives a folder for them (ADR 0039)", () => {
     expect(piArgsFor([], {}, "pi-1").slice(0, 3)).toEqual(["--mode", "rpc", "--no-session"]);
     expect(piArgsFor([], { [SESSION_DIR_ENV]: "/h/pi-sessions" }, "pi-1").slice(0, 6)).toEqual([
@@ -183,4 +200,64 @@ describe("piCommand", () => {
     expect(piCommand(bin, "/node")).toHaveLength(1);
     expect(piCommand(join(dir, "missing"), "/node")).toEqual([join(dir, "missing")]);
   });
+});
+
+it.skipIf(process.platform === "win32")(
+  "never certifies forced retirement even if a SIGTERM handler exits successfully",
+  async () => {
+    const run = async (handler: string) => {
+      const pi = new PiRpc({
+        command: [
+          process.execPath,
+          "-e",
+          `process.on("SIGTERM", () => { ${handler} }); process.stdin.resume(); setTimeout(() => process.exit(9), 7000);`,
+        ],
+        args: [],
+        cwd: tmpdir(),
+        env: {},
+      });
+      const retiring = pi.retire();
+      await Promise.all([expect(retiring).rejects.toThrow("not clean"), pi.close()]);
+      return pi.exited;
+    };
+    const [polite, stuck] = await Promise.all([run("process.exit(0)"), run("")]);
+    expect(polite).toEqual({ code: 0, signal: null });
+    expect(stuck.signal).toBe("SIGKILL");
+  },
+  10000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "refuses a clean exit when a descendant keeps the channel open",
+  async () => {
+    const pi = new PiRpc({
+      command: [
+        process.execPath,
+        "-e",
+        `
+      process.stdin.resume();
+      process.stdin.once("end", () => {
+        const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], {stdio:["ignore", "inherit", "ignore"]});
+        child.unref();
+      });
+    `,
+      ],
+      args: [],
+      cwd: tmpdir(),
+      env: {},
+    });
+    await expect(pi.retire()).rejects.toThrow("drain timed out");
+    expect(await pi.exited).toEqual({ code: 0, signal: null });
+  },
+);
+
+it("distinguishes split UTF-8 characters from invalid bytes and incomplete records", () => {
+  const s = new LineSplitter();
+  const bytes = Buffer.from('{"type":"消息"}\n');
+  s.push(bytes.subarray(0, 10), () => {});
+  expect(s.complete).toBe(false);
+  s.push(bytes.subarray(10), () => {});
+  expect(s.complete).toBe(true);
+  s.push(Buffer.from([0xff, 10]), () => {});
+  expect(s.complete).toBe(false);
 });

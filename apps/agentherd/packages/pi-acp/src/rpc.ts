@@ -2,8 +2,9 @@
 // stdout. Records are split on LF only; Node's readline would also split on U+2028/U+2029,
 // which are valid inside JSON strings.
 
+import { isUtf8 } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
-import { commandLine, killTree } from "@agentherd/acp-client";
+import { CLOSE_GRACE_MS as BRIDGE_GRACE_MS, commandLine, killTree } from "@agentherd/acp-client";
 
 export type PiRecord = { type: string } & Record<string, unknown>;
 
@@ -30,18 +31,26 @@ export interface PiRpcOptions {
   stderr?: (chunk: string) => void;
 }
 
-/** Wait this long after closing stdin before sending SIGTERM. */
-const CLOSE_GRACE_MS = 3000;
+// Leave time for the bridge to reap Pi before its ACP client forces exit.
+// A concurrent close during handoff must also fit inside this deadline.
+const CLOSE_GRACE_MS = BRIDGE_GRACE_MS / 2;
+const TERM_GRACE_MS = BRIDGE_GRACE_MS / 4;
 
 /** Splits a byte stream into LF-terminated records. */
 export class LineSplitter {
   private chunks: Buffer[] = [];
+  private invalidEncoding = false;
+  get complete(): boolean {
+    return !this.invalidEncoding && this.chunks.length === 0;
+  }
   push(chunk: Buffer, onLine: (line: string) => void): void {
     let start = 0;
     for (let i = 0; i < chunk.length; i++) {
       if (chunk[i] !== 0x0a) continue;
       this.chunks.push(chunk.subarray(start, i));
-      let line = Buffer.concat(this.chunks).toString("utf8");
+      const bytes = Buffer.concat(this.chunks);
+      if (!isUtf8(bytes)) this.invalidEncoding = true;
+      let line = bytes.toString("utf8");
       this.chunks = [];
       if (line.endsWith("\r")) line = line.slice(0, -1);
       if (line !== "") onLine(line);
@@ -57,7 +66,15 @@ export class PiRpc {
   private readonly listeners = new Set<(r: PiRecord) => void>();
   private nextId = 1;
   private exitInfo: PiExit | undefined;
+  private readonly splitter = new LineSplitter();
+  private malformed = false;
+  get outputVerified(): boolean {
+    return !this.malformed && this.splitter.complete;
+  }
+  private closing = false;
+  private forced = false;
   readonly exited: Promise<PiExit>;
+  private readonly drained: Promise<void>;
 
   constructor(opts: PiRpcOptions) {
     const [command, ...rest] = opts.command;
@@ -70,8 +87,11 @@ export class PiRpc {
       windowsHide: true,
       ...(line.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
-    const splitter = new LineSplitter();
-    this.child.stdout?.on("data", (chunk: Buffer) => splitter.push(chunk, (l) => this.onLine(l)));
+    // Process exit can precede the final stdout records.
+    this.drained = new Promise((resolve) => this.child.once("close", () => resolve()));
+    this.child.stdout?.on("data", (chunk: Buffer) =>
+      this.splitter.push(chunk, (l) => this.onLine(l)),
+    );
     this.child.stderr?.setEncoding("utf8");
     this.child.stderr?.on("data", (chunk: string) => opts.stderr?.(chunk));
     this.child.stdin?.on("error", () => {});
@@ -95,6 +115,12 @@ export class PiRpc {
         finish(null, null);
       });
     });
+  }
+
+  get orderlyExit(): boolean {
+    return (
+      this.closing && !this.forced && this.exitInfo?.code === 0 && this.exitInfo.signal === null
+    );
   }
 
   get running(): boolean {
@@ -130,16 +156,57 @@ export class PiRpc {
     });
   }
 
-  /** Closes stdin (Pi's orderly shutdown), then stops the process tree if Pi does not exit. */
+  /** Give Pi a chance to exit on EOF. Concurrent shutdown paths share one deadline. */
   async close(): Promise<void> {
     if (!this.running) return;
+    if (this.closing) {
+      await this.exited;
+      return;
+    }
+    this.closing = true;
     this.child.stdin?.end();
+    let hardStop: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
-      if (this.running) killTree(this.child, "SIGTERM");
+      if (!this.running) return;
+      // A signal handler may return exit code zero. That is not a clean handoff.
+      this.forced = true;
+      killTree(this.child, "SIGTERM");
+      hardStop = setTimeout(() => {
+        if (this.running) killTree(this.child, "SIGKILL");
+      }, TERM_GRACE_MS);
+      hardStop.unref();
     }, CLOSE_GRACE_MS);
     timer.unref();
     await this.exited;
     clearTimeout(timer);
+    clearTimeout(hardStop);
+  }
+
+  async retire(): Promise<void> {
+    if (!this.running || this.closing) throw Error("Pi already closing or exited");
+    await this.close();
+    const exit = await this.exited;
+    if (this.forced || exit.code !== 0 || exit.signal) throw Error("Pi exit was not clean");
+    // A descendant may inherit a pipe and outlive Pi. It cannot prove
+    // retirement, even when the direct child's exit code was zero.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.drained,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            this.child.stdout?.destroy();
+            this.child.stderr?.destroy();
+            reject(Error("Pi output drain timed out"));
+          }, 1500);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!this.outputVerified || !this.child.stdout?.readableEnded)
+      throw Error("Pi output was interrupted");
   }
 
   private onLine(line: string): void {
@@ -147,9 +214,18 @@ export class PiRpc {
     try {
       record = JSON.parse(line) as PiRecord;
     } catch {
+      this.malformed = true;
       return;
     }
-    if (typeof record !== "object" || record === null || typeof record.type !== "string") return;
+    if (
+      typeof record !== "object" ||
+      record === null ||
+      typeof record.type !== "string" ||
+      !record.type.trim()
+    ) {
+      this.malformed = true;
+      return;
+    }
     if (record.type === "response" && typeof record.id === "string") {
       const settle = this.pending.get(record.id);
       if (settle !== undefined) {

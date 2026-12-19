@@ -28,27 +28,27 @@ export function FeishuSection() {
               <MessageSquare size={15} strokeWidth={1.75} />
             </IconTile>
           }
-          title={bound ? "已绑定飞书" : channel.local ? "仅在这台电脑使用" : "未绑定飞书"}
+          title={bound ? "已绑定飞书" : channel.local ? "本机桌宠" : "未绑定飞书"}
           description={
             bound
               ? channel.appId !== undefined
                 ? `应用 ${channel.appId}`
                 : "飞书机器人已就绪"
               : channel.local
-                ? "在桌宠里收发消息和审批。需要同步到飞书时再扫码。"
+                ? "在桌宠里查看进度、回复消息和处理审批。用微信控制电脑时，请保留本机模式。"
                 : "扫码后任务进度和审批请求会发到飞书"
           }
           trailing={
-            <Button variant={bound ? "secondary" : "primary"} onClick={() => setBinding(true)}>
+            <Button variant="secondary" onClick={() => setBinding(true)}>
               <QrCode size={13} />
-              {bound ? "重新绑定" : "扫码绑定"}
+              {bound ? "重新绑定" : channel.local ? "切换到飞书" : "绑定飞书"}
             </Button>
           }
         />
         {bound && (
           <Row
-            title="仅在这台电脑使用"
-            description="切换后消息和审批只在桌宠里显示。再次使用飞书需重新扫码。"
+            title="本机桌宠"
+            description="切回本机后，消息和审批将不再发到飞书。再次使用飞书需重新扫码。"
             trailing={
               <Button variant="secondary" onClick={switchLocal}>
                 切换到本机
@@ -95,7 +95,11 @@ export function FeishuSection() {
       {binding && (
         <Modal
           title={bound ? "重新绑定飞书" : "绑定飞书"}
-          description="用飞书扫码，噜噜会建一个新的机器人并换用它。"
+          description={
+            channel.local
+              ? "用飞书扫码后，噜噜会创建机器人并切换到飞书。切回本机前，微信无法启动电脑任务。"
+              : "用飞书扫码，噜噜会创建并使用新的机器人。"
+          }
           onClose={() => setBinding(false)}
         >
           <FeishuSetup autoStart />

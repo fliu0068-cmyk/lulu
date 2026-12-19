@@ -21,6 +21,13 @@ export function openState(dir) {
  CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,at INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,at INTEGER);
  COMMIT;`);
+		if (
+			!db
+				.prepare("PRAGMA table_info(receipts)")
+				.all()
+				.some((x) => x.name === "evidence")
+		)
+			db.exec("ALTER TABLE receipts ADD COLUMN evidence TEXT");
 		return {
 			close: () => db.close(),
 			get() {
@@ -79,8 +86,19 @@ export function openState(dir) {
 			seen(id) {
 				return !!db.prepare("SELECT 1 FROM seen WHERE id=?").get(id);
 			},
-			receipt(id, status) {
-				db.prepare("UPDATE receipts SET state=? WHERE id=?").run(status, id);
+			pendingClaims(limit = 10) {
+				return db
+					.prepare(
+						"SELECT id,at,state,evidence FROM receipts WHERE state IN ('claimed','handled','unknown') ORDER BY at DESC,rowid DESC LIMIT ?",
+					)
+					.all(limit);
+			},
+			receipt(id, status, evidence = null) {
+				db.prepare("UPDATE receipts SET state=?,evidence=? WHERE id=?").run(
+					status,
+					evidence,
+					id,
+				);
 			},
 			claim(id, at) {
 				db.exec("BEGIN IMMEDIATE");
@@ -89,11 +107,9 @@ export function openState(dir) {
 						db.prepare("INSERT OR IGNORE INTO seen VALUES(?,?)").run(id, at)
 							.changes === 1;
 					if (ok)
-						db.prepare("INSERT OR REPLACE INTO receipts VALUES(?,?,?)").run(
-							id,
-							at,
-							"claimed",
-						);
+						db.prepare(
+							"INSERT OR REPLACE INTO receipts(id,at,state) VALUES(?,?,?)",
+						).run(id, at, "claimed");
 					db.exec("COMMIT");
 					return ok;
 				} catch (e) {
@@ -103,8 +119,12 @@ export function openState(dir) {
 			},
 			advance(cursor, now) {
 				db.prepare("UPDATE binding SET cursor=?").run(cursor);
-				db.prepare("DELETE FROM receipts WHERE at < ?").run(now - 86400000);
-				db.prepare("DELETE FROM seen WHERE at < ?").run(now - 86400000);
+				db.prepare(
+					"DELETE FROM receipts WHERE at < ? AND state NOT IN ('claimed','handled','unknown')",
+				).run(now - 86400000);
+				db.prepare(
+					"DELETE FROM seen WHERE at < ? AND id NOT IN (SELECT id FROM receipts)",
+				).run(now - 86400000);
 			},
 		};
 	} catch (e) {
@@ -181,55 +201,95 @@ export function startupGuard(answer, since) {
 	return guarded;
 }
 
+function evidenceOf(result) {
+	if (result?.error || result?.errmsg) return "unknown";
+	const codes = [result?.ret, result?.errcode].filter((x) => x !== undefined);
+	if (!codes.length || codes.some((x) => x !== 0)) return "unknown";
+	if (result.hasServerId === true) return "server_id";
+	return result.acceptedOnly === true ? "empty" : "code_only";
+}
+
 function expired(result) {
 	return result?.ret === -14 || result?.errcode === -14;
 }
 
 // The recipient and transport configuration always come from the live binding.
-export async function dispatchReply(state, api, answer, reply, {
-	account: expected, input, received, contextToken, signal, log = console.log,
-}) {
+export async function dispatchReply(
+	state,
+	api,
+	answer,
+	reply,
+	{
+		account: expected,
+		input,
+		received,
+		contextToken,
+		signal,
+		log = console.log,
+	},
+) {
 	const account = state.get();
 	const currentBinding = () => {
 		const live = state.get();
-		return !signal?.aborted && live && expected && live.owner === expected.owner &&
-			live.bot === expected.bot && live.since === expected.since;
+		return (
+			!signal?.aborted &&
+			live &&
+			expected &&
+			live.owner === expected.owner &&
+			live.bot === expected.bot &&
+			live.since === expected.since
+		);
 	};
 	if (!account || !currentBinding()) return "stop";
 	const opts = { baseUrl: account.baseUrl, token: account.token };
+	let evidence = "unknown",
+		sendingAttachment = false,
+		accepted = false;
 	try {
 		let outgoing;
 		if (typeof reply === "string")
-			outgoing = { type: 1, text_item: { text: reply } };
+			outgoing = {
+				type: 1,
+				text_item: {
+					text:
+						answer.beforeReply && !(await answer.beforeReply(reply))
+							? "授权或任务状态已变化，未发送报告。"
+							: reply,
+				},
+			};
 		else {
 			if (!Buffer.isBuffer(reply.data) || !(await answer.valid?.())) return;
 			if (reply.recheck && !(await reply.recheck())) throw Error("changed");
 			if (!currentBinding()) return "stop";
 			answer.attempted?.(reply);
 			try {
-				outgoing = await attachmentItem(
-					reply,
-					account.owner,
-					opts,
-					api.upload,
-				);
+				outgoing = await attachmentItem(reply, account.owner, opts, api.upload);
 			} catch {
 				// No attachment message has been dispatched yet. Do not retry the upload.
+				reply.uploadFailed?.();
 				log("附件上传未完成，改为提示本人手动取回。");
 				outgoing = {
 					type: 1,
 					text_item: {
 						text: reply.lookupResult
 							? reply.lookupResult + "\n附件上传未完成，未重试。"
-							: "附件上传未完成，未自动重试。可说「再发一次」核对并重发，或说「查看工作文件」选择回传。",
+							: "附件上传未完成，未自动重试。可说「" +
+								(reply.uploadFailed ? "重发上一份附件" : "再发一次") +
+								"」核对并重发，或说「查看工作文件」选择回传。",
 					},
 				};
 			}
-			if (signal?.aborted || !(await answer.valid())) return;
+			if (outgoing.type === 4) reply.uploaded?.();
+			if (!currentBinding()) return "stop";
+			if (!(await answer.valid())) throw Error("changed");
 			if (reply.recheck && outgoing.type === 4 && !(await reply.recheck()))
 				throw Error("changed");
 		}
 		if (!currentBinding()) return "stop";
+		if (outgoing.type === 4) {
+			reply.sending?.();
+			sendingAttachment = true;
+		}
 		const result = await api.sendMessage({
 			...opts,
 			body: {
@@ -252,29 +312,56 @@ export async function dispatchReply(state, api, answer, reply, {
 		log(
 			`回执字段 ${fields.join(",") || "无"}，接收时间差 ${input ? received - input.at : 0} ms。`,
 		);
-		const codes = [result?.ret, result?.errcode].filter(
-			(code) => code !== undefined,
-		);
-		if (!codes.length || codes.some((code) => code !== 0)) throw Error();
-		if (input) state.receipt?.(input.id, "accepted");
-		if (typeof reply === "string") answer.delivered?.(reply);
-		else reply.receipt?.(outgoing.type === 4 ? "accepted" : "upload_failed");
+		if (!currentBinding()) return "stop";
+		if (
+			sendingAttachment &&
+			[result?.ret, result?.errcode].some(
+				(code) => Number.isSafeInteger(code) && code !== 0,
+			)
+		) {
+			evidence = "rejected";
+			throw Error("rejected");
+		}
+		evidence = evidenceOf(result);
+		if (evidence === "unknown" || evidence === "empty")
+			throw Error("unconfirmed");
+		if (input) state.receipt?.(input.id, "accepted", evidence);
+		accepted = true;
+		if (typeof reply === "string")
+			answer.delivered?.(outgoing.text_item.text, evidence);
+		else if (outgoing.type === 4) reply.receipt?.("accepted", evidence);
+		else reply.receipt?.("upload_failed", "upload_failed", evidence);
 		log(
 			result.hasServerId
 				? "微信接口返回消息编号，手机送达未知。"
-				: result.acceptedOnly
-					? "微信接口返回空对象，已受理，手机送达未知。"
-					: "已回复一条本人私聊。",
+				: "微信接口只返回成功码，手机送达未知。",
 		);
 	} catch (error) {
+		// Local callback failures cannot invalidate a persisted transport receipt.
+		if (accepted) {
+			log("微信接口已受理，本机回执处理异常，未重发。");
+			return;
+		}
 		// The SDK throws on nonzero sendMessage ret. Never log its raw error.
 		if (
 			error instanceof Error &&
 			/^sendMessage ret=-14(?:\s|$)/u.test(error.message)
 		)
 			return "expired";
-		if (input) state.receipt?.(input.id, "unknown");
-		reply?.receipt?.("unknown");
+		if (!currentBinding()) return "stop";
+		if (
+			sendingAttachment &&
+			(evidence === "rejected" ||
+				(error instanceof Error &&
+					/^sendMessage ret=-?[1-9]\d*(?:\s|$)/u.test(error.message)))
+		) {
+			if (input) state.receipt?.(input.id, "rejected", "rejected");
+			reply.receipt?.("rejected", "rejected");
+			log("微信接口拒绝附件消息，未重发。");
+			return;
+		}
+		if (input) state.receipt?.(input.id, "unknown", evidence);
+		reply?.receipt?.("unknown", evidence);
 		log("回复结果未确认，不自动重发。");
 	}
 }
@@ -286,12 +373,22 @@ export async function poll(state, api, answer, log = console.log, signal) {
 	const account = state.get();
 	if (!account) throw Error("unbound");
 	const opts = { baseUrl: account.baseUrl, token: account.token };
+	const sameBinding = () => {
+		const live = state.get();
+		return (
+			live &&
+			live.owner === account.owner &&
+			live.bot === account.bot &&
+			live.since === account.since
+		);
+	};
 	const r = await api.getUpdates({
 		...opts,
 		get_updates_buf: account.cursor,
 		timeoutMs: 25000,
 		abortSignal: signal,
 	});
+	if (!sameBinding()) return "stop";
 	if (expired(r)) return "expired";
 	if (r.ret || r.errcode) throw Error("poll");
 	for (const m of r.msgs ?? []) {
@@ -305,7 +402,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 			!!answer.reject,
 		);
 		if (!input || !state.claim(input.id, input.at)) continue;
-		answer.processing?.(input);
+		answer.processing?.(input, m.item_list?.[0]?.text_item?.text);
 		if (m.context_token)
 			replyContexts.set(state, {
 				owner: account.owner,
@@ -325,14 +422,21 @@ export async function poll(state, api, answer, log = console.log, signal) {
 			log("消息处理异常，未重试。");
 			reply = answer.failure?.();
 		}
+		if (!sameBinding()) return "stop";
 		state.receipt?.(input.id, reply ? "handled" : "silent");
 		if (!reply) continue;
 		if (signal?.aborted) return "stop";
 		const status = await dispatchReply(state, api, answer, reply, {
-			account, input, received, contextToken: m.context_token, signal, log,
+			account,
+			input,
+			received,
+			contextToken: m.context_token,
+			signal,
+			log,
 		});
 		if (status) return status;
 	}
+	if (!sameBinding()) return "stop";
 	if (r.get_updates_buf) state.advance(r.get_updates_buf, Date.now());
 	// Keep notices out of the middle of a request/response or approval batch.
 	if (answer.notice && !r.msgs?.length && !signal?.aborted) {
@@ -358,16 +462,19 @@ export async function poll(state, api, answer, log = console.log, signal) {
 						ctx?.bot === account.bot
 							? ctx.token
 							: undefined;
+					let evidence;
+					const validNow = async () => {
+						if (!(await answer.valid?.())) return false;
+						const live = state.get();
+						return (
+							!signal?.aborted &&
+							live?.owner === account.owner &&
+							live?.since === account.since &&
+							live?.bot === account.bot
+						);
+					};
 					const send = async (item) => {
-						const binding = state.get();
-						if (
-							signal?.aborted ||
-							binding?.owner !== account.owner ||
-							binding?.since !== account.since ||
-							binding?.bot !== account.bot ||
-							!(await answer.valid?.())
-						)
-							return "stop";
+						if (!(await validNow())) return "stop";
 						const result = await api.sendMessage({
 							...opts,
 							body: {
@@ -383,14 +490,14 @@ export async function poll(state, api, answer, log = console.log, signal) {
 							},
 						});
 						if (expired(result)) return "expired";
-						const codes = [result?.ret, result?.errcode].filter(
-							(x) => x !== undefined,
-						);
-						if (!codes.length || codes.some((x) => x !== 0)) throw Error();
+						if (!(await validNow())) return "stop";
+						evidence = evidenceOf(result);
+						if (evidence === "unknown" || evidence === "empty")
+							throw Error("unconfirmed");
 					};
 					let failure = "";
 					for (const file of notice.files ?? []) {
-						if (signal?.aborted || !(await answer.valid?.())) return "stop";
+						if (!(await validNow())) return "stop";
 						try {
 							const item = await attachmentItem(
 								file,
@@ -411,7 +518,7 @@ export async function poll(state, api, answer, log = console.log, signal) {
 						text_item: { text: text + failure },
 					});
 					if (stop) return stop;
-					answer.delivered?.(text + failure);
+					answer.delivered?.(text + failure, evidence);
 					acknowledged = !failure;
 					log("任务通知已提交，手机送达未知。");
 				} catch (error) {

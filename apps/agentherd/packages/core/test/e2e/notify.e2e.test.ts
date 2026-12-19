@@ -162,6 +162,22 @@ describe("E2E-NOTIFY", () => {
     expect(reports(channel)).toHaveLength(1);
   });
 
+  it("a confirmed report survives a local delete failure without another channel send", async () => {
+    const { herd, channel, clock, store } = await setup(profile(SLOW));
+    const remove = store.deleteOutbox.bind(store);
+    store.deleteOutbox = () => {
+      throw new Error("delete unavailable");
+    };
+    await herd.run("mock", dir, "Look around");
+    expect(reports(channel)).toHaveLength(1);
+    expect(store.auditRows("send.receipt.error")).toHaveLength(1);
+    store.deleteOutbox = remove;
+    await clock.advance(2000);
+    expect(store.outbox()).toEqual([]);
+    expect(channel.repeats).toEqual([]);
+    expect(reports(channel)).toHaveLength(1);
+  });
+
   it("a report the channel did not take is sent again later", async () => {
     const { herd, channel, clock, store } = await setup(profile(SLOW));
     const send = channel.send.bind(channel);

@@ -455,12 +455,18 @@ export class MemoryStore {
    * deleted. Throws {@link MemoryFullError} when a resident kind would pass its cap.
    * @returns the batch id (for undo) and the id each op wrote.
    */
-  write(ops: readonly MemoryOp[], meta: WriteMeta): { batchId: string; ids: string[] } {
+  write(
+    ops: readonly MemoryOp[],
+    meta: WriteMeta,
+    verify?: () => void,
+  ): { batchId: string; ids: string[] } {
     const batchId = randomUUID();
     const ids: string[] = [];
     const at = this.now().toISOString();
     this.db.exec("BEGIN");
     try {
+      // Check an optimistic writer against the same SQLite snapshot as its edits.
+      verify?.();
       for (const op of ops) ids.push(this.apply(op, meta, batchId, at));
       for (const kind of RESIDENT_KINDS) {
         const used = this.used(kind);

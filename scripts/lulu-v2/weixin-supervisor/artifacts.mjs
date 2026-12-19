@@ -8,12 +8,53 @@ import { wx } from "./engine.mjs";
 const { discover, readMatch } = await import(wx + "/local-search.mjs");
 const { receive, extract: extractMedia } = await import(wx + "/media.mjs");
 const max = 8 * 1024 * 1024;
+const fileExtension =
+	/\.(pdf|docx?|pptx?|xlsx?|md|txt|csv|rtf|png|jpe?g|webp|json)(?![a-z0-9])/iu;
 const safeName = (n) =>
 	typeof n === "string" &&
 	n.length <= 160 &&
-	/^[^./\\\p{C}][^/\\\p{C}]*\.(pdf|docx?|pptx?|xlsx?|md|txt|csv|rtf|png|jpe?g|webp|json)$/iu.test(
-		n,
+	/^[^./\\\p{C}][^/\\\p{C}]*$/u.test(n) &&
+	fileExtension.exec(extname(n))?.[0] === extname(n);
+
+export function changesDelivery(text) {
+	const command = text.replace(/^(?:请|麻烦)/u, "");
+	return (
+		/^(?:把)?(?:附件|文件)(?:改发|改成|换成|换一份)|^换个文件/u.test(command) ||
+		(/^(?:改发|改成|换成|换一份)/u.test(command) && fileExtension.test(command))
 	);
+}
+
+// The classifier can interpret consent, but a conflicting filename vetoes it.
+export function matchesDelivery(text, chosen, options, adjacent, files) {
+	const tokens = text.split(/[\s「」“”，。！、：]+/u);
+	const named = options.filter((o) => {
+		if (o.op !== "delivery" || !o.name) return false;
+		if (tokens.includes(o.name)) return true;
+		const index = text.indexOf(o.name);
+		if (index < 0) return false;
+		const boundary = /[a-z0-9_.-]/iu;
+		return (
+			!boundary.test(text[index - 1] ?? "") &&
+			!boundary.test(text[index + o.name.length] ?? "")
+		);
+	});
+	if (named.length)
+		return (
+			named.length === 1 &&
+			named[0].nonce === chosen.nonce &&
+			!fileExtension.test(text.replaceAll(chosen.name, ""))
+		);
+	if (fileExtension.test(text)) return false;
+	if (adjacent) return true;
+	if (options.length !== 1 || !chosen.name) return false;
+	const stem = (name) => name.slice(0, -extname(name).length);
+	const target = stem(chosen.name);
+	return (
+		target.length >= 2 &&
+		tokens.includes(target) &&
+		files.list().filter((f) => stem(f.name) === target).length === 1
+	);
+}
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 async function extract(data, name) {
 	const ext = extname(name).toLowerCase();

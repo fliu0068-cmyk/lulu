@@ -3,6 +3,8 @@
 // every action of the agent goes through its own tools and asks permission through ACP.
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -39,6 +41,10 @@ const EXIT_GRACE_MS = 1000;
 export const MODE_CONFIRM_TIMEOUT_MS = 30_000;
 
 export interface StartOptions {
+  /** Confirm this client will block execution on a dedicated pipe. */
+  onPiGate?: () => void;
+  /** The private group must be durable before the bridge can execute. */
+  onPiGroup?: (pid: number) => void | Promise<void>;
   cwd: string;
   env?: Record<string, string>;
   /** Kills the agent (SIGKILL) when aborted, e.g. a check that gave up waiting. */
@@ -80,6 +86,17 @@ export class AgentSpawnError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "AgentSpawnError";
+  }
+}
+
+/** Initialization failed after spawning Pi and clean retirement was not verified. */
+export class PiRetirementError extends Error {
+  readonly code?: number;
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : "Pi initialization failed");
+    this.name = "PiRetirementError";
+    if (error instanceof Error && "code" in error && typeof error.code === "number")
+      this.code = error.code;
   }
 }
 
@@ -158,6 +175,11 @@ export interface AgentConnection {
   ): Promise<{ stopReason: StopReason }>;
   /** Whether the agent takes a message during a running turn (ADR 0063, `STEER_METHOD`). */
   readonly steers: boolean;
+  /** Private ACP extension; unknown bridges cannot silently downgrade it to a normal prompt. */
+  releaseText?(sessionId: string): Promise<string>;
+  /** Recorded once at bridge exit. Never probe a PID recovered from storage. */
+  readonly piExitVerified?: boolean;
+  relayText?(sessionId: string, text: string): Promise<{ stopReason: StopReason }>;
   /**
    * Gives the session's running turn one more message; the agent's model sees it at its next
    * step. Images go only to an agent that accepts them.
@@ -325,6 +347,15 @@ export async function startAgent(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
+  const isolated = env.AGENTHERD_PI_TEXT_ONLY === "1";
+  const launchCwd = options.cwd;
+  let relaySession: string | undefined;
+  if (isolated) {
+    // Do not pass inherited desktop tool credentials to either child process.
+    delete env.AGENTHERD_MCP_TOKEN;
+    delete env.AGENTHERD_MCP_SOCKET;
+    delete env.AGENTHERD_PI_MCP;
+  }
   const sanitize = (text: string) => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal escape codes before redaction.
     return redact(text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, ""), env);
@@ -333,21 +364,57 @@ export async function startAgent(
     new AgentSpawnError(
       sanitize(`spawn error: ${error instanceof Error ? error.message : String(error)}`),
     );
+  // A relay owns a private bridge + Pi process group so a revoked grant cannot leave Pi running.
+  const isolatedGroup = isolated && process.platform !== "win32";
+  const privateGroup = isolatedGroup || (profile.id === "pi" && process.platform !== "win32");
+  const gated = privateGroup && profile.id === "pi" && options.onPiGroup !== undefined;
+  // fd 3 is separate from ACP stdin. EOF before registration leaves no bridge.
+  // The shell is replaced in place so the recorded group leader stays the same.
+  const gateScript =
+    'IFS= read -r permit <&3 && [ "$permit" = go ] || exit 125; exec 3<&-; exec "$@"';
+  let closing = false;
+  let forced = false;
+  let piExitVerified = false;
   let child: ChildProcess;
   try {
-    child = spawn(line.command, line.args, {
-      cwd: options.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      ...(line.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-    });
+    if (gated) {
+      options.onPiGate?.();
+      if (!line.command || line.command.startsWith("-")) throw Error("invalid Pi command");
+      if (line.command.includes("/"))
+        accessSync(resolve(options.cwd, line.command), constants.X_OK);
+      for (const key of Object.keys(env))
+        if (key === "ENV" || key === "BASH_ENV" || key.startsWith("BASH_FUNC_")) delete env[key];
+    }
+    child = spawn(
+      gated ? "/bin/sh" : line.command,
+      gated ? ["-p", "-c", gateScript, "pi-launch", line.command, ...line.args] : line.args,
+      {
+        cwd: options.cwd,
+        ...(privateGroup ? { detached: true } : {}),
+        env,
+        stdio: gated ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        ...(line.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
+    );
   } catch (error) {
     throw spawnError(error);
   }
+  const gate = gated ? child.stdio[3] : undefined;
+  gate?.on("error", () => {});
   child.stdin?.on("error", () => {});
   const abort = () => {
-    if (child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    forced = true;
+    if (isolatedGroup && child.pid && child.pid > 1) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+        return;
+      } catch {
+        /* fall back to terminating the direct child */
+      }
+    }
+    killTree(child, "SIGKILL");
   };
   options.signal?.addEventListener("abort", abort, { once: true });
   const ring = new StderrRing(sanitize);
@@ -373,6 +440,18 @@ export async function startAgent(
   const exited = new Promise<ExitEvent>((resolve) => {
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       options.signal?.removeEventListener("abort", abort);
+      if (profile.id === "pi" && closing && !forced && code === 0 && signal === null) {
+        // Windows retains the direct bridge exit check. On POSIX, also
+        // require the private group we created to have disappeared.
+        if (!privateGroup) piExitVerified = process.platform === "win32";
+        else if (child.pid && child.pid > 1) {
+          try {
+            process.kill(-child.pid, 0);
+          } catch (error) {
+            piExitVerified = (error as NodeJS.ErrnoException).code === "ESRCH";
+          }
+        }
+      }
       for (const request of open.values()) request.cancel();
       // A pending prepareSession learns of the exit through the exited promise, which reports
       // the exit and its stderr instead of a bare "not confirmed".
@@ -427,6 +506,11 @@ export async function startAgent(
           },
           cancel: () => settle({ kind: "cancelled" }),
         };
+        if (isolated) {
+          request.cancel();
+          abort();
+          return;
+        }
         open.set(requestId, request);
         emitter.emit("permission", request);
       });
@@ -467,6 +551,7 @@ export async function startAgent(
   // exit and its stderr instead of the bare "connection closed".
   const whileAlive = <T>(p: Promise<T>): Promise<T> =>
     Promise.race([p, failOnExit]).catch(async (error: unknown) => {
+      if (isolated) throw Error("Isolated Pi request refused or interrupted");
       // Keep ACP's authentication-required code even if the process subsequently exits.
       if (error instanceof Error && "code" in error && error.code === -32000) {
         throw requestError(error);
@@ -494,15 +579,32 @@ export async function startAgent(
       killTree(child, "SIGTERM");
     }
     const force = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
+      abort();
     }, CLOSE_GRACE_MS);
     force.unref();
     void exited.then(() => clearTimeout(force));
   };
   try {
+    if (gated && child.pid) {
+      if (!(gate instanceof Writable) || !options.onPiGroup)
+        throw Error("Pi launch gate unavailable");
+      await options.onPiGroup(child.pid);
+      options.signal?.throwIfAborted();
+      gate.end("go\n");
+    }
     init = await whileAlive(initialize());
   } catch (error) {
+    gate?.destroy();
+    // The isolated request wrapper hides bridge errors. Preserve the distinct
+    // no-child outcome without exposing a command, path or stderr.
+    if (isolated && launchError) throw new AgentSpawnError("Isolated Pi could not start");
+    const launchedPi = profile.id === "pi" && child.pid !== undefined;
+    if (launchedPi) closing = true;
     terminate();
+    if (launchedPi) {
+      await exited;
+      if (!piExitVerified) throw new PiRetirementError(error);
+    }
     throw error;
   }
 
@@ -524,15 +626,33 @@ export async function startAgent(
       ...(m.description ? { description: m.description } : {}),
     })),
     pid: child.pid,
+    get piExitVerified() {
+      return piExitVerified;
+    },
     acceptsImages: init.agentCapabilities?.promptCapabilities?.image === true,
     loadsSessions: init.agentCapabilities?.loadSession === true,
     async loadSession(sessionId, cwd, mcpServers = []) {
+      // Guard before serialization, so even a rejected load cannot expose MCP credentials.
+      if (
+        isolated &&
+        (cwd !== launchCwd ||
+          !Array.isArray(mcpServers) ||
+          mcpServers.length !== 0 ||
+          relaySession !== undefined)
+      )
+        throw Error("Invalid isolated session load");
       const res: { configOptions?: unknown } | null | undefined = await whileAlive(
-        agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers }),
+        agent.request(methods.agent.session.load, {
+          sessionId,
+          cwd,
+          mcpServers: isolated ? [] : mcpServers,
+        }),
       );
+      if (isolated) relaySession = sessionId;
       models.set(sessionId, modelChoices(res?.configOptions));
     },
     async newSession(cwd, mcpServers = []) {
+      if (isolated) throw Error("A text relay cannot start a session");
       const res: NewSessionResponse = await whileAlive(
         agent.request(methods.agent.session.new, { cwd, mcpServers }),
       );
@@ -540,15 +660,57 @@ export async function startAgent(
       return res.sessionId;
     },
     async prompt(sessionId, text, images = []) {
+      if (isolated) throw Error("A text relay cannot use a normal prompt");
       const prompt = blocks(text, images);
       const res = await whileAlive(
         agent.request(methods.agent.session.prompt, { sessionId, prompt }),
       );
       return { stopReason: res.stopReason };
     },
-    steers: takesSteering(init.agentCapabilities),
+    steers: !isolated && takesSteering(init.agentCapabilities),
+    ...(!isolated &&
+    profile.id === "pi" &&
+    init.agentInfo?.name === "pi-acp (AgentHerd)" &&
+    init.agentCapabilities?.loadSession === true &&
+    (init.agentCapabilities?._meta as { agentherd?: { releaseText?: number } } | undefined)
+      ?.agentherd?.releaseText === 1
+      ? {
+          releaseText: async (sessionId: string) => {
+            const result = await whileAlive(
+              agent.request<{ fingerprint: string }>("_agentherd/releaseText", {
+                sessionId,
+                prompt: [],
+              }),
+            );
+            if (
+              typeof result?.fingerprint !== "string" ||
+              !/^[a-f0-9]{64}$/u.test(result.fingerprint)
+            )
+              throw Error("Missing Pi exit proof");
+            return result.fingerprint;
+          },
+        }
+      : {}),
+    ...(isolated &&
+    profile.id === "pi" &&
+    init.agentInfo?.name === "pi-acp (AgentHerd)" &&
+    init.agentCapabilities?.loadSession === true &&
+    (init.agentCapabilities?._meta as { agentherd?: { textRelay?: number } } | undefined)?.agentherd
+      ?.textRelay === 4
+      ? {
+          relayText: async (sessionId: string, text: string) => {
+            if (!relaySession || sessionId !== relaySession) throw Error("Wrong isolated session");
+            return whileAlive(
+              agent.request<{ stopReason: StopReason }>("_agentherd/text", {
+                sessionId,
+                prompt: blocks(text, []),
+              }),
+            );
+          },
+        }
+      : {}),
     async steer(sessionId, text, images = []) {
-      if (!takesSteering(init.agentCapabilities)) return false;
+      if (isolated || !takesSteering(init.agentCapabilities)) return false;
       const params: SteerParams = { sessionId, prompt: blocks(text, images) };
       try {
         const res = await whileAlive(agent.request<SteerResponse>(STEER_METHOD, params));
@@ -559,6 +721,7 @@ export async function startAgent(
       }
     },
     async setModel(sessionId, model) {
+      if (isolated) throw Error("A text relay cannot switch models");
       const value = modelValue(models.get(sessionId) ?? [], model);
       const res = await whileAlive(
         agent.request(methods.agent.session.setConfigOption, {
@@ -572,6 +735,7 @@ export async function startAgent(
       }
     },
     async prepareSession(sessionId, mode, timeoutMs = MODE_CONFIRM_TIMEOUT_MS) {
+      if (isolated) throw Error("A text relay cannot switch modes");
       // The session confirms by reporting its mode after this request; listen before sending,
       // because the agent may answer the notification before the RPC response. One shared
       // timeout covers the whole window from sending `session/set_mode` to confirmation.
@@ -647,6 +811,7 @@ export async function startAgent(
     on: (event, listener) => emitter.on(event, listener),
     stderr: () => ring.snapshot(),
     async close() {
+      closing = true;
       connection.close();
       terminate();
       await exited;

@@ -16,7 +16,9 @@ continued; tasks that were running are not restarted on their own.
 - herd.db schema 6 has a `tasks` table: title, project, folder, agent profile, model, stage, last
   report, times, why it ended, and the agent's own session id. The Herd saves every task on each
   board change and when it ends.
-- On start the Herd loads the 50 newest tasks as ended tasks. A task saved without an end time
+- On start the Herd loads the 50 newest tasks as ended tasks. Since 2026-12-19,
+  it also loads older interrupted tasks needed for the next notice (ADR 0040).
+  A task saved without an end time
   (AgentHerd went away while it ran) is ended then, marked failed unless it was done, and gets
   its memory case.
 - A prompt to an ended task starts it again: the same folder and model, its own agent first, then

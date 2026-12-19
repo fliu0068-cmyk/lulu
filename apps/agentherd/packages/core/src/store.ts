@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { StatementSync } from "node:sqlite";
@@ -22,6 +23,14 @@ import {
   MemoryStore,
 } from "./memory-store.ts";
 import { ACTIONS_TABLE_SQL, ActionStore } from "./outside-actions.ts";
+import {
+  absent,
+  newTransfer,
+  type PiTransfer,
+  recoverable,
+  transferKey,
+  validPid,
+} from "./pi-transfer.ts";
 import {
   type AuditRow,
   type DecisionRow,
@@ -57,6 +66,7 @@ import {
   TRANSCRIPT_TABLE_SQL,
 } from "./store-schema.ts";
 import type { Task } from "./tasks.ts";
+import { pendingTextKey, releaseKey, remoteTurnKey } from "./weixin-text-state.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
 export type { AuditRow, DecisionRow, SessionRow, StoredItem } from "./store-rows.ts";
@@ -79,6 +89,20 @@ export const TRANSCRIPT_MAX_CHARS = 20_000;
 
 export interface StoreOptions {
   secrets?: Record<string, string>;
+}
+
+/** Persisted interruption IDs shared by the host and one-off runners (ADR 0040). */
+export const INTERRUPTED_STATE = "tasks.interrupted";
+const OPEN_HOST_PI = "open-host-pi:";
+const ONE_OFF = "one-off:";
+const RESUME_NOTICE = "tasks.resume-notice";
+
+interface TextSnapshot {
+  transfer?: string;
+  updatedAt: string;
+  endedAt: string;
+  cwd: string;
+  model: string;
 }
 
 export class Store {
@@ -138,7 +162,8 @@ export class Store {
     this.mailbox = new MailboxStore(this.db);
     this.actions = new ActionStore(this.db, this.secrets);
     this.stmtUpsertSession = this.db.prepare(
-      "INSERT OR REPLACE INTO sessions(id, profile_id, cwd, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      `INSERT OR REPLACE INTO sessions(id, profile_id, cwd, state, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT value_json FROM state WHERE key = ?) IS ?`,
     );
     this.stmtGetSession = this.db.prepare(
       "SELECT id, profile_id, cwd, state, created_at, updated_at FROM sessions WHERE id = ?",
@@ -189,15 +214,27 @@ export class Store {
     }
   }
 
-  upsertSession(row: SessionRow): void {
-    this.stmtUpsertSession.run(
+  upsertSession(row: SessionRow, owner?: string): boolean {
+    const result = this.stmtUpsertSession.run(
       row.id,
       row.profileId,
       row.cwd,
       row.state,
       row.createdAt,
       row.updatedAt,
+      ONE_OFF + row.id,
+      owner === undefined ? null : JSON.stringify(owner),
     );
+    return result.changes === 1;
+  }
+
+  /** An exit callback may outlive the runner that registered it. */
+  markExitedActions(id: string, at: string, owner?: string): number {
+    let changed = 0;
+    this.transaction(() => {
+      if (this.getState(ONE_OFF + id) === owner) changed = this.actions.unsureStarted(at, id);
+    }, true);
+    return changed;
   }
 
   getSession(id: string): SessionRow | undefined {
@@ -503,15 +540,444 @@ export class Store {
     return rows.map(toHerderTurn);
   }
 
+  /** Restored tasks are a bounded window. Check the entire history for Pi aliases. */
+  ownsTextSession(id: string, session: string): boolean {
+    const rows = this.db
+      .prepare(
+        "SELECT id, profile_id, agent_session_id FROM tasks WHERE agent_session_id = ? COLLATE NOCASE LIMIT 2",
+      )
+      .all(session);
+    return (
+      rows.length === 1 &&
+      rows[0]?.id === id &&
+      rows[0].profile_id === "pi" &&
+      rows[0].agent_session_id === session
+    );
+  }
+
+  /** A board refresh may persist endedAt while the bridge is still closing. */
+  beginPiShutdown(id: string): string | undefined {
+    let ticket: string | undefined;
+    this.transaction(() => {
+      if (this.getState(releaseKey(id)) !== undefined) return;
+      ticket = randomUUID();
+      this.setState(releaseKey(id), ticket);
+    });
+    return ticket;
+  }
+
+  confirmPiShutdown(id: string, session: string | undefined, ticket: string): boolean {
+    let confirmed = false;
+    this.transaction(() => {
+      if (this.getState(releaseKey(id)) !== ticket) return;
+      if (session === undefined) {
+        // Startup may fail before the first native session ID is issued.
+        const row = this.task(id);
+        if (
+          !row ||
+          row.profileId !== "pi" ||
+          row.agentSessionId !== undefined ||
+          row.endedAt !== undefined
+        )
+          return;
+      } else if (!this.ownsTextSession(id, session)) return;
+      this.deleteState(releaseKey(id));
+      confirmed = true;
+    });
+    return confirmed;
+  }
+
+  isOneOff(id: string): boolean {
+    return this.getState(ONE_OFF + id) !== undefined;
+  }
+
+  private matchesTextSnapshot(id: string, session: string, snapshot: TextSnapshot): boolean {
+    const row = this.task(id);
+    return (
+      !!row &&
+      !row.failed &&
+      !!row.endedAt &&
+      row.endedAt === snapshot.endedAt &&
+      row.task.stage === "done" &&
+      row.task.updatedAt === snapshot.updatedAt &&
+      row.cwd === snapshot.cwd &&
+      row.task.model === snapshot.model &&
+      this.matchesPiTransfer(id, snapshot.transfer) &&
+      !this.isOneOff(id) &&
+      !this.db
+        .prepare("SELECT 1 FROM items WHERE session_id = ? AND state = 'open' LIMIT 1")
+        .get(id) &&
+      this.ownsTextSession(id, session)
+    );
+  }
+
+  matchesPiTransfer(id: string, token?: string): boolean {
+    const claim = this.getState<PiTransfer>(transferKey(id));
+    return token === undefined
+      ? claim === undefined
+      : claim?.task === id &&
+          claim.token === token &&
+          claim.host === process.pid &&
+          claim.settled === false;
+  }
+
+  /** A shutdown ticket alone cannot distinguish recovery from a live transfer. */
+  claimPiTransfer(id: string, group?: number, restoring?: StoredTask): string | undefined {
+    let token: string | undefined;
+    this.transaction(() => {
+      const key = transferKey(id);
+      const row = this.task(id);
+      if (this.getState(key) !== undefined || this.isOneOff(id)) return;
+      if (
+        restoring &&
+        (!row ||
+          row.profileId !== "pi" ||
+          row.endedAt !== undefined ||
+          row.task.startedAt !== restoring.task.startedAt ||
+          row.task.updatedAt !== restoring.task.updatedAt ||
+          row.agentSessionId !== restoring.agentSessionId)
+      )
+        return;
+      const record = newTransfer(id, row?.agentSessionId, row?.task.startedAt, group);
+      this.setState(key, record);
+      token = record.token;
+    }, true);
+    return token;
+  }
+
+  private readonly unrecordedGroups = new Map<string, number>();
+
+  /** Persist the launch gap before spawn. Only this launch can register its private group. */
+  piLaunch(id: string, token: string): { onPiGate: () => void; onPiGroup: (pid: number) => void } {
+    const change = (group: number | "starting" | "gated") => {
+      this.transaction(() => {
+        const key = transferKey(id);
+        const record = this.getState<PiTransfer>(key);
+        if (
+          !record ||
+          record.token !== token ||
+          record.host !== process.pid ||
+          record.settled ||
+          (group === "starting"
+            ? record.group !== null && (!validPid(record.group) || !absent(-record.group))
+            : group === "gated"
+              ? record.group !== "starting"
+              : (record.group !== "gated" && record.group !== "starting") || !validPid(group))
+        )
+          throw Error("Pi transfer ownership changed");
+        this.setState(key, { ...record, group });
+      }, true);
+    };
+    // A client without the gate callback must never leave recoverable pre-spawn evidence.
+    if (process.platform !== "win32") change("starting");
+    return {
+      onPiGate: () => change("gated"),
+      onPiGroup: (pid) => {
+        this.unrecordedGroups.set(token, pid);
+        change(pid);
+        this.unrecordedGroups.delete(token);
+      },
+    };
+  }
+
+  // A failed COMMIT can leave a live host holding a claim it already relinquished.
+  // Retry only this exact local token, never a replacement writer.
+  private readonly pendingPiReleases = new Map<string, string>();
+
+  releasePiTransfer(id: string, claim: string): void {
+    try {
+      this.transaction(() => {
+        const key = transferKey(id);
+        const record = this.getState<PiTransfer>(key);
+        if (!record || record.token !== claim || record.host !== process.pid) return;
+        const group = this.unrecordedGroups.get(claim) ?? record.group;
+        if (validPid(group) && !absent(-group)) {
+          this.setState(key, { ...record, group, settled: true });
+          return;
+        }
+        this.deleteState(key);
+      }, true);
+    } catch (error) {
+      this.pendingPiReleases.set(id, claim);
+      throw error;
+    }
+    this.unrecordedGroups.delete(claim);
+    if (this.pendingPiReleases.get(id) === claim) this.pendingPiReleases.delete(id);
+  }
+
+  retryPiRelease(id: string): void {
+    const token = this.pendingPiReleases.get(id);
+    if (token) this.releasePiTransfer(id, token);
+  }
+
+  piTransferIds(): string[] {
+    return this.db
+      .prepare("SELECT key FROM state WHERE key GLOB 'pi.transfer:*'")
+      .all()
+      .map((row) => String(row.key).slice(transferKey("").length));
+  }
+
+  /** Return only claims actually recovered by this host. */
+  recoverPiTransfers(only?: string): string[] {
+    const recovered: string[] = [];
+    for (const id of only === undefined ? this.piTransferIds() : [only]) {
+      const key = transferKey(id);
+      this.retryPiRelease(id);
+      const candidate = this.getState<PiTransfer>(key);
+      if (!candidate || (!candidate.settled && candidate.host === process.pid)) continue;
+      // Avoid taking the writer lock on each poll of a live foreign group.
+      const snapshot = this.task(id);
+      if (
+        snapshot?.profileId !== "pi" ||
+        !recoverable(candidate, id, snapshot.agentSessionId ?? null, snapshot.task.startedAt)
+      )
+        continue;
+      this.transaction(() => {
+        const record = this.getState<PiTransfer>(key);
+        const row = this.task(id);
+        if (
+          !record ||
+          record.token !== candidate.token ||
+          !row ||
+          row.profileId !== "pi" ||
+          this.isOneOff(id) ||
+          (row.agentSessionId !== undefined && !this.ownsTextSession(id, row.agentSessionId)) ||
+          !recoverable(record, id, row.agentSessionId ?? null, row.task.startedAt)
+        )
+          return;
+        if (row.agentSessionId && this.getState(releaseKey(id)) === undefined)
+          this.setState(releaseKey(id), randomUUID());
+        // A group may disappear after the startup-wide action sweep.
+        const unsure = this.actions.unsureStarted(new Date().toISOString(), id);
+        this.deleteState(key);
+        this.audit("pi.transfer.recovered", { taskId: id, unsure });
+        recovered.push(id);
+      }, true);
+    }
+    return recovered;
+  }
+
+  /** A previous shutdown ticket requires the same snapshot checks as a fresh load. */
+  beginDesktopReopen(id: string, session: string, version: string, endedAt: string) {
+    const snapshot = { id, session, version, endedAt };
+    let prior: unknown;
+    const fresh = randomUUID();
+    this.transaction(() => {
+      prior = this.getState(releaseKey(id));
+      if (
+        !this.matchesDesktopReopen(snapshot) ||
+        (prior !== undefined && (typeof prior !== "string" || !prior))
+      )
+        throw Error("desktop session changed before reopen");
+      if (prior === undefined) this.setState(releaseKey(id), fresh);
+    }, true);
+    return {
+      ...snapshot,
+      ticket: typeof prior === "string" ? prior : fresh,
+      recovery: prior !== undefined,
+    };
+  }
+
+  private matchesDesktopReopen(snapshot: {
+    id: string;
+    session: string;
+    version: string;
+    endedAt: string;
+  }): boolean {
+    const { id, session, version, endedAt } = snapshot;
+    const row = this.task(id);
+    return (
+      row?.endedAt === endedAt &&
+      row.task.updatedAt === version &&
+      !this.isOneOff(id) &&
+      this.ownsTextSession(id, session)
+    );
+  }
+
+  checkDesktopReopen(snapshot: ReturnType<Store["beginDesktopReopen"]>): void {
+    this.transaction(() => {
+      if (
+        !this.matchesDesktopReopen(snapshot) ||
+        this.getState(releaseKey(snapshot.id)) !== snapshot.ticket
+      )
+        throw Error("desktop session changed before registration");
+    }, true);
+  }
+
+  finishDesktopReopen(id: string, session: string, ticket: string): void {
+    this.transaction(() => {
+      const row = this.task(id);
+      if (
+        !row ||
+        row.endedAt !== undefined ||
+        this.isOneOff(id) ||
+        !this.ownsTextSession(id, session) ||
+        this.getState(releaseKey(id)) !== ticket
+      )
+        throw Error("desktop session registration not confirmed");
+      this.deleteState(releaseKey(id));
+    }, true);
+  }
+
+  /** Fence a closed session before the isolated bridge opens its history. */
+  beginTextLoad(id: string, session: string, snapshot: TextSnapshot): string | undefined {
+    let ticket: string | undefined;
+    this.transaction(() => {
+      if (
+        this.getState(releaseKey(id)) !== undefined ||
+        this.getState(pendingTextKey(id)) !== undefined ||
+        !this.matchesTextSnapshot(id, session, snapshot)
+      )
+        return;
+      ticket = randomUUID();
+      this.setState(releaseKey(id), ticket);
+    }, true);
+    return ticket;
+  }
+
+  /** Reserve before sending. An interrupted attempt never stores the prompt. */
+  reserveTextTurn(id: string, session: string, snapshot: TextSnapshot, releaseId?: string): string {
+    const reservation = randomUUID();
+    this.transaction(() => {
+      if (
+        this.getState(pendingTextKey(id)) !== undefined ||
+        this.getState(releaseKey(id)) !== releaseId ||
+        !this.matchesTextSnapshot(id, session, snapshot)
+      )
+        throw Error("text handoff not settled");
+      if (releaseId !== undefined) this.deleteState(releaseKey(id));
+      this.setState(remoteTurnKey(id), true);
+      this.setState(pendingTextKey(id), reservation);
+      this.audit("weixin.text.attempt", { taskId: id });
+    });
+    return reservation;
+  }
+
+  /** Capture only the markers this owner turn is allowed to reconcile. */
+  desktopReturnGuard(id: string): string | undefined {
+    const rows = this.db
+      .prepare("SELECT key, value_json, updated_at FROM state WHERE key IN (?, ?, ?) ORDER BY key")
+      .all(pendingTextKey(id), remoteTurnKey(id), releaseKey(id));
+    return rows.length ? JSON.stringify(rows) : undefined;
+  }
+
+  finishDesktopReturn(
+    id: string,
+    session: string,
+    version: string,
+    report: string,
+    guard: string | undefined,
+  ): void {
+    this.transaction(() => {
+      const row = this.task(id);
+      if (
+        !guard ||
+        this.desktopReturnGuard(id) !== guard ||
+        this.isOneOff(id) ||
+        !row ||
+        row.failed ||
+        row.endedAt !== undefined ||
+        row.task.stage !== "done" ||
+        row.task.updatedAt !== version ||
+        row.task.lastReport !== redact(report, this.secrets) ||
+        !this.ownsTextSession(id, session)
+      )
+        throw Error("desktop return not confirmed");
+      this.deleteState(pendingTextKey(id));
+      this.deleteState(remoteTurnKey(id));
+      this.deleteState(releaseKey(id));
+      this.audit("weixin.text.desktop-return", { taskId: id });
+    });
+  }
+
+  /** Commit both sides of the remote exchange only after a verified end of turn. */
+  saveTextReply(
+    id: string,
+    session: string,
+    snapshot: TextSnapshot,
+    text: string,
+    reply: string,
+    stamp: string,
+    reservation: string,
+  ): string {
+    const report = redact(reply, this.secrets);
+    this.transaction(() => {
+      if (!reservation || this.getState(pendingTextKey(id)) !== reservation)
+        throw Error("stale text turn");
+      if (
+        this.getState(releaseKey(id)) !== undefined ||
+        !this.matchesTextSnapshot(id, session, snapshot)
+      )
+        throw Error("task changed");
+      this.deleteState(pendingTextKey(id));
+      const result = this.db
+        .prepare(
+          "UPDATE tasks SET last_report=?, updated_at=? WHERE id=? AND updated_at=? AND stage='done' AND ended_at IS NOT NULL",
+        )
+        .run(report, stamp, id, snapshot.updatedAt);
+      if (result.changes !== 1) throw Error("task changed");
+      this.addTranscript(id, "prompt", text);
+      this.addTranscript(id, "agent", reply);
+      this.audit("weixin.text.done", { taskId: id });
+    });
+    return report;
+  }
+
   /** Saves a task as it is now (secrets redacted). */
-  saveTask(t: StoredTask): void {
+  saveTask(
+    t: StoredTask,
+    source?: "host" | { oneOff: string },
+    token?: string,
+    snapshot?: { version: string; ended: string | null; session: string | null },
+  ): void {
+    const owner = typeof source === "object" ? source.oneOff : undefined;
+    if (t.profileId !== "pi") {
+      this.writeTask(t, owner);
+      return;
+    }
+    this.transaction(() => {
+      if (source === "host") {
+        const key = transferKey(t.task.id);
+        const claim = this.getState<PiTransfer>(key);
+        if (claim !== undefined || token !== undefined) {
+          if (!token || claim?.token !== token || claim.host !== process.pid || claim.settled)
+            throw Error("Pi task writer changed");
+          if (claim.session !== (t.agentSessionId ?? null) || claim.started !== t.task.startedAt)
+            this.setState(key, {
+              ...claim,
+              session: t.agentSessionId ?? null,
+              started: t.task.startedAt,
+            });
+        }
+        if (snapshot) {
+          const prior = this.task(t.task.id);
+          if (
+            !prior ||
+            prior.task.updatedAt !== snapshot.version ||
+            (prior.endedAt ?? null) !== snapshot.ended ||
+            (prior.agentSessionId ?? null) !== snapshot.session
+          )
+            throw Error("Pi board snapshot changed");
+        }
+      }
+      this.writeTask(t, owner);
+      const key = OPEN_HOST_PI + t.task.id;
+      if (source === "host" && t.endedAt === undefined && t.agentSessionId)
+        this.setState(key, [t.agentSessionId, t.task.startedAt]);
+      else this.deleteState(key);
+    }, true);
+  }
+
+  /** Check the reservation in the write itself, including delayed board refreshes. */
+  private writeTask(t: StoredTask, owner?: string): void {
     const r = (v: string) => redact(v, this.secrets);
-    this.db
+    const result = this.db
       .prepare(
         `INSERT OR REPLACE INTO tasks(id, title, project, cwd, profile_id, agent, model, stage, last_report,
           started_at, updated_at, ended_at, ended_why, failed, agent_session_id, automatic_decisions_json,
           workspace_json, allowed_steps_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE (SELECT value_json FROM state WHERE key = ?) IS ?`,
       )
       .run(
         t.task.id,
@@ -532,7 +998,10 @@ export class Store {
         r(JSON.stringify(t.task.automaticDecisions)),
         t.workspace === undefined ? null : JSON.stringify(t.workspace),
         t.task.allowedSteps === undefined ? null : JSON.stringify(t.task.allowedSteps),
+        ONE_OFF + t.task.id,
+        owner === undefined ? null : JSON.stringify(owner),
       );
+    if (result.changes !== 1) throw Error("task runner ownership changed");
   }
 
   /** Remembers that a message the owner can reply to is about a task (ADR 0043). */
@@ -559,11 +1028,29 @@ export class Store {
       );
   }
 
+  /** A late failure must not recreate a withdrawn row or overwrite a newer retry. */
+  updatePendingOutbox(row: OutboxRow, retry?: { error: string; nextAt: string }): boolean {
+    const condition = `WHERE id = ? AND attempts = ? AND next_at = ?
+      AND NOT EXISTS (SELECT 1 FROM state WHERE key = 'outbox.receipt:' || outbox.id)`;
+    const expected = [row.id, row.attempts, row.nextAt] as const;
+    const result =
+      retry === undefined
+        ? this.db.prepare(`DELETE FROM outbox ${condition}`).run(...expected)
+        : this.db
+            .prepare(
+              `UPDATE outbox SET attempts = attempts + 1, next_at = ?, error = ? ${condition}`,
+            )
+            .run(retry.nextAt, retry.error, ...expected);
+    return result.changes > 0;
+  }
+
   /** Messages the channel has not taken yet, oldest first. */
-  outbox(): OutboxRow[] {
+  outbox(ids?: ReadonlySet<string>): OutboxRow[] {
+    if (ids?.size === 0) return [];
+    const where = ids ? " WHERE id IN (SELECT value FROM json_each(?))" : "";
     return this.db
-      .prepare("SELECT * FROM outbox ORDER BY created_at, rowid")
-      .all()
+      .prepare(`SELECT * FROM outbox${where} ORDER BY created_at, rowid`)
+      .all(...(ids ? [JSON.stringify([...ids])] : []))
       .map((r) => ({
         id: String(r.id),
         view: JSON.parse(String(r.view_json)) as View,
@@ -596,6 +1083,16 @@ export class Store {
     this.db.prepare("DELETE FROM pr_watches WHERE key = ?").run(prKey(watch));
   }
 
+  /** A confirmed send must never lose its reply link between two independent commits. */
+  confirmOutbox(row: OutboxRow, ref: MessageRef | null): void {
+    this.transaction(() => {
+      if (row.taskId !== undefined && typeof ref?.id === "string")
+        this.linkMessage(ref.id, row.taskId);
+      this.deleteOutbox(row.id);
+      this.deleteState(`outbox.receipt:${row.id}`);
+    }, true);
+  }
+
   /** The channel took the message, or it was given up. */
   deleteOutbox(id: string): void {
     this.db.prepare("DELETE FROM outbox WHERE id = ?").run(id);
@@ -603,10 +1100,62 @@ export class Store {
 
   /** The task a message is about, if AgentHerd sent it for one. */
   taskOfMessage(messageId: string): string | undefined {
+    // A persisted receipt may still be waiting for the normal reply link to be repaired.
     const row = this.db
-      .prepare("SELECT task_id FROM message_tasks WHERE message_id = ?")
-      .get(messageId);
+      .prepare(`SELECT task_id FROM outbox o JOIN state s ON s.key = 'outbox.receipt:' || o.id
+        WHERE o.task_id IS NOT NULL AND json_extract(s.value_json, '$.id') = ?
+        UNION ALL SELECT task_id FROM message_tasks WHERE message_id = ? LIMIT 1`)
+      .get(messageId, messageId);
     return row === undefined ? undefined : String(row.task_id);
+  }
+
+  /** Register before launching a one-off task. Only its runner can release the record. */
+  reserveOneOff(id: string, owner: string): void {
+    this.transaction(() => {
+      if (this.task(id) || this.getState(ONE_OFF + id) !== undefined)
+        throw Error("task already registered");
+      this.setState(ONE_OFF + id, owner);
+    }, true);
+  }
+
+  /** A missing end record never proves that the runner has finished. */
+  releaseOneOff(owner: string): void {
+    this.db
+      .prepare(`DELETE FROM state WHERE key GLOB ? AND value_json = ?
+      AND EXISTS (SELECT 1 FROM tasks WHERE id = substr(state.key, ?) AND ended_at IS NOT NULL)`)
+      .run(ONE_OFF + "*", JSON.stringify(owner), ONE_OFF.length + 1);
+  }
+
+  /** Apply the exclusion before the board limit and on explicit interruption lookups. */
+  hostTasks(limit: number, id?: string): StoredTask[] {
+    const filter = id === undefined ? "" : "id = ? AND";
+    return this.db
+      .prepare(`SELECT * FROM tasks WHERE ${filter}
+      NOT EXISTS (SELECT 1 FROM state WHERE key = ? || tasks.id)
+      AND (ended_at IS NOT NULL OR NOT EXISTS
+        (SELECT 1 FROM state WHERE key = 'pi.transfer:' || tasks.id))
+      ORDER BY updated_at DESC LIMIT ?`)
+      .all(...(id === undefined ? [] : [id]), ONE_OFF, limit)
+      .map(toStoredTask);
+  }
+
+  /** Only a matching desktop snapshot can extend the normal restoration window. */
+  oldHostPi(exclude: readonly string[], limit: number): StoredTask[] {
+    if (limit <= 0) return [];
+    return this.db
+      .prepare(`SELECT t.* FROM tasks t JOIN state s ON s.key = ? || t.id
+      WHERE t.profile_id = 'pi' AND t.ended_at IS NULL
+        AND s.value_json = json_array(t.agent_session_id, t.started_at)
+        AND NOT EXISTS (SELECT 1 FROM state WHERE key = ? || t.id)
+        AND NOT EXISTS (SELECT 1 FROM state WHERE key = 'pi.transfer:' || t.id)
+        AND t.id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY t.updated_at ASC, t.id ASC LIMIT ?`)
+      .all(OPEN_HOST_PI, ONE_OFF, JSON.stringify(exclude), limit)
+      .map(toStoredTask);
+  }
+
+  recoverHostActions(at: string): number {
+    return this.actions.unsureHostStarted(at, ONE_OFF);
   }
 
   /** The `limit` most recently updated tasks, newest first. */
@@ -623,9 +1172,82 @@ export class Store {
     return row === undefined ? undefined : toStoredTask(row);
   }
 
+  /** Serialize the read and write across connections sharing this database. */
+  queueInterrupted(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    this.transaction(() => {
+      const prior = this.getState<string[]>(INTERRUPTED_STATE) ?? [];
+      this.setState(INTERRUPTED_STATE, [...new Set([...prior, ...ids])]);
+    }, true);
+  }
+
+  /** Claim only the IDs in this host's startup snapshot that fit one notice. */
+  takeInterrupted(
+    available: readonly string[],
+    limit: number,
+    stage: (ids: string[]) => void,
+  ): void {
+    const eligible = new Set(available);
+    const taken = new Set<string>();
+    this.transaction(() => {
+      const prior = this.getState<string[]>(INTERRUPTED_STATE) ?? [];
+      for (const id of prior) {
+        if (taken.size >= limit) break;
+        if (eligible.has(id) && this.matchesPiTransfer(id) && !this.isOneOff(id)) taken.add(id);
+      }
+      if (taken.size) {
+        stage([...taken]);
+        this.setState(
+          INTERRUPTED_STATE,
+          prior.filter((id) => !taken.has(id)),
+        );
+      }
+    }, true);
+  }
+
+  /** Called inside takeInterrupted. Never persist interactive buttons or approval. */
+  holdResumeNotice(row: OutboxRow): void {
+    if (row.view.kind !== "text" || this.getState(RESUME_NOTICE) !== undefined)
+      throw Error("Cannot stage resume notice");
+    this.setState(RESUME_NOTICE, row);
+  }
+
+  /** An interrupted question becomes a plain notice on the next host start. */
+  settleResumeNotice(id?: string, delivered = false): OutboxRow | undefined {
+    let pending: OutboxRow | undefined;
+    this.transaction(() => {
+      const row = this.getState<OutboxRow>(RESUME_NOTICE);
+      if (!row || (id !== undefined && row.id !== id)) return;
+      if (!delivered) {
+        this.addOutbox(row);
+        pending = row;
+      }
+      this.deleteState(RESUME_NOTICE);
+    }, true);
+    return pending;
+  }
+
   getState<T>(key: string): T | undefined {
     const row = this.stmtGetState.get(key);
     return row === undefined ? undefined : (JSON.parse(row.value_json as string) as T);
+  }
+
+  /** Only the first writer can claim this request, even across host connections. */
+  claimRequest(key: string, claim: string): boolean {
+    const result = this.db
+      .prepare(
+        "INSERT INTO state(key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING",
+      )
+      .run(key, JSON.stringify(claim), new Date().toISOString());
+    return result.changes === 1;
+  }
+
+  /** A late completion cannot replace another writer's claim or a terminal result. */
+  settleRequest(key: string, claim: string, outcome: "done" | "denied" | "unknown"): boolean {
+    const result = this.db
+      .prepare("UPDATE state SET value_json = ?, updated_at = ? WHERE key = ? AND value_json = ?")
+      .run(JSON.stringify(outcome), new Date().toISOString(), key, JSON.stringify(claim));
+    return result.changes === 1;
   }
 
   setState(key: string, value: unknown, at?: Date): void {
@@ -801,8 +1423,8 @@ export class Store {
     }
   }
 
-  private transaction(run: () => void): void {
-    this.db.exec("BEGIN");
+  private transaction(run: () => void, immediate = false): void {
+    this.db.exec(immediate ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       run();
       this.db.exec("COMMIT");

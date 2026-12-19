@@ -21,9 +21,22 @@ means the owner may not notice. The owner (2026-11-07): "我觉得让主管问�
   「其他」.
 - The answer goes to the Herder like any answer. Its prompt says: on yes, session_prompt each
   chosen task that AgentHerd restarted and it should carry on; on no, leave them ended.
-- Asked once: the state is cleared at start. Without a Herder nothing is asked.
+- Updated 2026-12-19 for shared databases. Merge interruption IDs under a
+  SQLite write lock. Claim up to five restored IDs per startup before
+  asking. Keep overflow and concurrent additions for a later start.
+  Without a Herder the owner gets a notice instead of a question.
 
 ## Consequences
 
 - Nothing restarts without the owner saying so.
 - Restarting AgentHerd while a task runs leads to one question on the next start.
+
+## Recovery notice durability (2026-12-19)
+
+Claim interruption IDs and stage their notices in one transaction.
+The Herder's question has process-local buttons. Keep a plain-text
+fallback until the channel accepts the question and the owner command
+handler registers it. A failed send or interrupted startup moves the
+fallback to the outbox. A lost acknowledgement can leave both the original
+question and a plain notice visible. Never reconstruct buttons, grant
+permission or dispatch a task from that notice.

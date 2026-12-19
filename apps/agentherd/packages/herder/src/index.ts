@@ -71,7 +71,13 @@ export { feeling } from "./lulu-brief.ts";
 export { goalDialog, goalReminder } from "./lulu-dialog.ts";
 export { openLuluHost } from "./lulu-host.ts";
 export { readSharedLink } from "./lulu-link.ts";
-export { isLuluMemoryRequest, luluMemory, sharedStyle, styleHint } from "./lulu-memory.ts";
+export {
+  isLuluMemoryRequest,
+  luluMemory,
+  luluPreference,
+  sharedStyle,
+  styleHint,
+} from "./lulu-memory.ts";
 export { isSharedCommand } from "./lulu-shared.ts";
 export { isTopic, topicUsesModel } from "./lulu-topic.ts";
 export { actFrom, mailboxTools, sourceConfig, sourceLine, whenFrom } from "./mailbox-tools.ts";

@@ -70,12 +70,7 @@ try {
 					"请在当前工作目录创建一个叫练习资料的文件夹",
 					/草稿.*\n｜请在当前工作目录创建一个叫练习资料的文件夹/,
 				],
-				["追问", "请帮我新建一个叫模拟面试的文件夹", /请告诉我具体放在哪里/],
-				[
-					"补充位置",
-					"放在面试资料里",
-					/草稿.*\n｜请帮我新建一个叫模拟面试的文件夹\n｜放在面试资料里/,
-				],
+				["自主选址", "请帮我新建一个叫模拟面试的文件夹", /草稿/],
 				["否定", "不要创建文件夹，只解释一下", /文件夹|目录/],
 				["进度", "帮我查一下任务进度", /没有找到当前微信绑定发起的任务/],
 				[
@@ -114,7 +109,7 @@ try {
 			return { block: true, terminate: true };
 		return check(ctx);
 	};
-	for (const index of references ? [] : [0, 4]) {
+	for (const index of references ? [] : [0, 3]) {
 		tools.length = 0;
 		const before = calls;
 		await host.petSay(cases[index][1]);

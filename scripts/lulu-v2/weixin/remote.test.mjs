@@ -1086,3 +1086,36 @@ for (const pause of ["valid", "status"]) {
 		await ask.close?.();
 	});
 }
+
+test("structured routing never falls back to legacy start; read-only recovery indexes once", async (t) => {
+	const { home, options, host, calls, store } = fixture(t);
+	const route = {
+		session: "s",
+		profile: "pi",
+		model: "demo",
+		requestId: "id",
+		ownerRequest: "demo",
+	};
+	const port = remote(home, {
+		...options,
+		valid: async () => true,
+		watch: { startedTask() {} },
+	});
+	let sends = 0;
+	host.weixinDispatch = async (prompt, r) => {
+		sends++;
+		assert.deepEqual(r, route);
+		throw Error("lost");
+	};
+	host.weixinLookup = async (s, id) =>
+		s === "s" && id === "id" ? "wx1" : undefined;
+	assert.match(
+		await port.submitConfirmed({ route, prompt: "demo", managed: true }),
+		/未确认/,
+	);
+	for (let i = 0; i < 2; i++)
+		assert.deepEqual(await port.reconcile("s", "id"), { id: "wx1", number: 1 });
+	assert.deepEqual(store.taskIds(home), ["wx1"]);
+	assert.equal(sends, 1);
+	assert.deepEqual(calls, []);
+});

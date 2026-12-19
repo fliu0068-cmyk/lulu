@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,6 +32,54 @@ function makeItem(over: Partial<Item> = {}): Item {
     ...over,
   };
 }
+
+it("only the current Pi transfer can release its task across connections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-transfer-"));
+  const path = join(dir, "shared.db");
+  const first = Store.open(path);
+  const second = Store.open(path);
+  try {
+    const token = first.claimPiTransfer("a");
+    expect(token).toBeTruthy();
+    expect(second.claimPiTransfer("a")).toBeUndefined();
+    const other = second.claimPiTransfer("b");
+    expect(other).toBeTruthy();
+    second.releasePiTransfer("a", other!);
+    expect(second.claimPiTransfer("a")).toBeUndefined();
+    first.releasePiTransfer("a", token!);
+    const next = second.claimPiTransfer("a");
+    expect(next).toBeTruthy();
+    first.releasePiTransfer("a", token!);
+    expect(first.claimPiTransfer("a")).toBeUndefined();
+    second.releasePiTransfer("a", next!);
+    second.releasePiTransfer("b", other!);
+  } finally {
+    first.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("only the winning connection can settle a shared request once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "request-claim-"));
+  const path = join(dir, "shared.db");
+  const first = Store.open(path);
+  const second = Store.open(path);
+  try {
+    const key = "weixin-relay:fixture";
+    expect(first.claimRequest(key, "pending:a")).toBe(true);
+    expect(second.claimRequest(key, "pending:b")).toBe(false);
+    expect(second.settleRequest(key, "pending:b", "unknown")).toBe(false);
+    expect(first.settleRequest(key, "pending:a", "done")).toBe(true);
+    expect(second.settleRequest(key, "pending:a", "denied")).toBe(false);
+    expect(second.claimRequest(key, "pending:c")).toBe(false);
+    expect(second.getState(key)).toBe("done");
+  } finally {
+    first.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("Store (in-memory)", () => {
   it("round-trips sessions", () => {

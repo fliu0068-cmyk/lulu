@@ -7,9 +7,15 @@ export const wx = join(root, "scripts/lulu-v2/weixin");
 export const dsh =
 	"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
 export function modelKey() {
-	const local = parseEnv(readFileSync(join(root, ".env"), "utf8"));
+	if (process.env.DEEPSEEK_API_KEY?.trim()) return process.env.DEEPSEEK_API_KEY.trim();
+	let local;
+	try {
+		local = parseEnv(readFileSync(join(root, ".env"), "utf8"));
+	} catch (error) {
+		if (error?.code !== "ENOENT") throw error;
+		local = {};
+	}
 	const key =
-		process.env.DEEPSEEK_API_KEY ||
 		local.DEEPSEEK_API_KEY ||
 		(local.ANTHROPIC_BASE_URL === "https://api.deepseek.com/anthropic" &&
 			local.ANTHROPIC_API_KEY);

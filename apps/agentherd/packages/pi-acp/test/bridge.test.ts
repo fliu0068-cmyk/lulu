@@ -21,7 +21,7 @@ import {
   type StdioMcpServer,
   startAgent,
 } from "@agentherd/acp-client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_DIR_ENV } from "../src/index.ts";
 
 const BIN = fileURLToPath(new URL("../bin/pi-acp.ts", import.meta.url));
@@ -48,7 +48,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0)) await fn();
 });
 
-async function start(plan: Plan, extraEnv: Record<string, string> = {}) {
+async function start(plan: Plan, extraEnv: Record<string, string> = {}, signal?: AbortSignal) {
   const cwd = mkdtempSync(join(tmpdir(), "pi-acp-"));
   const conn = await startAgent(
     {
@@ -58,7 +58,7 @@ async function start(plan: Plan, extraEnv: Record<string, string> = {}) {
       env: { FAKE_PI: JSON.stringify({ calls: [], reply: "done", ...plan }), ...extraEnv },
       exporter: null,
     },
-    { cwd },
+    { cwd, ...(signal ? { signal } : {}) },
   );
   cleanups.push(() => conn.close());
   cleanups.push(() =>
@@ -504,5 +504,237 @@ describe("pi-acp steering (ADR 0063)", () => {
     const log = commands();
     expect(log.indexOf("clear_queue")).toBeGreaterThan(log.indexOf("steer"));
     expect(log.indexOf("abort")).toBeGreaterThan(log.indexOf("clear_queue"));
+  });
+});
+
+describe("isolated text relay", () => {
+  async function resume(plan: Plan = {}, extraEnv: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "pi-acp-relay-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const sid = "pi-" + randomUUID();
+    writeFileSync(join(dir, sid + ".json"), JSON.stringify({ turn: 0 }));
+    const env = { [SESSION_DIR_ENV]: dir, AGENTHERD_PI_TEXT_ONLY: "1", ...extraEnv };
+    const controller = new AbortController();
+    const bridge = await start(plan, env, controller.signal);
+    return { ...bridge, sid, controller, marker: join(dir, sid + ".json") };
+  }
+  it.each([
+    "extension_ui_request",
+    "tool_execution_start",
+    "tool_execution_update",
+    "tool_execution_end",
+    "queue_update",
+    "turn_start",
+    "auto_compaction_start",
+    "message_update",
+  ])("rejects %s during isolated load before the owner prompt", async (event) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-load-events-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const log = join(dir, "events");
+    const { conn, sid, cwd, updates, asked } = await resume(
+      { log },
+      event === "extension_ui_request" ? { FAKE_LATE_DIALOG: "1" } : { FAKE_LOAD_TOOL: event },
+    );
+    await expect(conn.loadSession(sid, cwd)).rejects.toThrow();
+    await expect(conn.relayText?.(sid, "should not send")).rejects.toThrow();
+    expect(readFileSync(log, "utf8")).not.toContain("prompt");
+    expect(asked).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+  it("strips inherited desktop gateway credentials before launching a text process", async () => {
+    const { conn, cwd, sid } = await resume(
+      {},
+      {
+        FAKE_CHECK_ISOLATION: "1",
+        AGENTHERD_MCP_TOKEN: "fixture",
+        AGENTHERD_MCP_SOCKET: "fixture",
+        AGENTHERD_PI_MCP: "fixture",
+      },
+    );
+    await conn.loadSession(sid, cwd);
+    expect(await conn.relayText?.(sid, "isolated")).toEqual({ stopReason: "end_turn" });
+  });
+  it("pins text routing and refuses desktop configuration before RPC serialization", async () => {
+    const { conn, cwd, sid } = await resume();
+    let serialized = false;
+    const server = {
+      ...gatewayServer("unused", "unused"),
+      toJSON() {
+        serialized = true;
+        return {};
+      },
+    };
+    await expect(conn.loadSession(sid, cwd, [server])).rejects.toThrow("Invalid isolated");
+    expect(serialized).toBe(false);
+    await expect(conn.loadSession(sid, tmpdir())).rejects.toThrow("Invalid isolated");
+    await expect(conn.relayText?.(sid, "early")).rejects.toThrow("Wrong isolated");
+    await conn.loadSession(sid, cwd);
+    await expect(conn.setModel(sid, "other")).rejects.toThrow("switch models");
+    await expect(conn.prepareSession(sid, "other")).rejects.toThrow("switch modes");
+    await expect(conn.relayText?.("pi-" + randomUUID(), "wrong")).rejects.toThrow("Wrong isolated");
+    expect(await conn.relayText?.(sid, "original")).toEqual({ stopReason: "end_turn" });
+  });
+
+  it("cannot downgrade, steer, reload, run slash commands, or replay", async () => {
+    const { conn, sid, cwd, updates } = await resume({ reply: "original session" });
+    expect(conn.relayText).toBeDefined();
+    expect(conn.steers).toBe(false);
+    await expect(conn.newSession(cwd)).rejects.toThrow();
+    await conn.loadSession(sid, cwd);
+    await expect(conn.loadSession(sid, cwd)).rejects.toThrow();
+    await expect(conn.prompt(sid, "ordinary")).rejects.toThrow();
+    expect(await conn.steer(sid, "extra")).toBe(false);
+    for (const msg of [" /compact", "!command", "", "\u0000", "a".repeat(801)])
+      await expect(conn.relayText?.(sid, msg)).rejects.toThrow();
+    expect(await conn.relayText?.(sid, "hello")).toEqual({ stopReason: "end_turn" });
+    expect(text(updates)).toBe("original session");
+    await expect(conn.relayText?.(sid, "again")).rejects.toThrow();
+  });
+  it("rejects session mismatch, MCP, missing and malformed IDs before a prompt", async () => {
+    const { conn, sid, cwd } = await resume({}, { FAKE_RELAY_SESSION: "other" });
+    await expect(conn.loadSession(sid, cwd)).rejects.toThrow();
+    const fresh = await resume();
+    await expect(fresh.conn.loadSession("../bad", fresh.cwd)).rejects.toThrow();
+    await expect(
+      fresh.conn.loadSession(fresh.sid, fresh.cwd, [gatewayServer("unused", "unused")]),
+    ).rejects.toThrow();
+    await expect(fresh.conn.loadSession("pi-" + randomUUID(), fresh.cwd)).rejects.toThrow();
+    const normal = await start({});
+    expect(normal.conn.relayText).toBeUndefined();
+  });
+  it("rejects queued work, unexpected model and changed session files", async () => {
+    for (const extra of [
+      { FAKE_PENDING: "1" },
+      { FAKE_RELAY_FILE: FAKE },
+      {
+        FAKE_MODEL: "changed",
+        AGENTHERD_PI_MODEL: JSON.stringify({ id: "original", api: "demo", baseUrl: "fixture" }),
+      },
+    ]) {
+      const k = await resume({}, extra);
+      await expect(k.conn.loadSession(k.sid, k.cwd)).rejects.toThrow();
+    }
+    const k = await resume();
+    await k.conn.loadSession(k.sid, k.cwd);
+    writeFileSync(k.marker, "changed");
+    await expect(k.conn.relayText?.(k.sid, "message")).rejects.toThrow();
+  });
+  it("rejects simultaneous turns and revokes only its isolated process group", async () => {
+    const { conn, sid, cwd, controller, updates } = await resume({
+      before: "started",
+      steer: "hold",
+    });
+    const sibling = await resume({ reply: "sibling" });
+    await conn.loadSession(sid, cwd);
+    const first = conn.relayText?.(sid, "in flight");
+    await expect.poll(() => text(updates)).toBe("started");
+    await expect(conn.relayText?.(sid, "racing")).rejects.toThrow();
+    const stopped = expect(first).rejects.toThrow();
+    controller.abort();
+    await stopped;
+    await sibling.conn.loadSession(sibling.sid, sibling.cwd);
+    await sibling.conn.relayText?.(sibling.sid, "continue");
+    expect(text(sibling.updates)).toBe("sibling");
+  });
+  it("blocks even trusted reads and never sends a permission request or tool payload", async () => {
+    const { conn, sid, cwd, asked, updates } = await resume({
+      calls: ["read", "bash", "herd_report"].map((toolName) => ({
+        toolName,
+        input: { path: "private.txt" },
+      })),
+      reply: "{results}",
+    });
+    await conn.loadSession(sid, cwd);
+    await expect(conn.relayText?.(sid, "probe")).rejects.toThrow();
+    expect(asked).toEqual([]);
+    expect(updates.every((e) => e.type === "message")).toBe(true);
+    expect(text(updates).match(/blocked:/g)).toHaveLength(3);
+    expect(JSON.stringify(updates)).not.toContain("private.txt");
+  });
+});
+
+describe("retiring a desktop Pi for a text handoff", () => {
+  it.skipIf(process.platform === "win32")(
+    "reaps a stubborn Pi before the ACP client kills the bridge",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "pi-reap-"));
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      const log = join(dir, "events");
+      const { conn, cwd } = await start({ log }, { FAKE_STUBBORN: "1" });
+      await conn.newSession(cwd);
+      const pid = Number(readFileSync(log, "utf8").match(/^pid (\d+)$/m)?.[1]);
+      expect(pid).toBeGreaterThan(1);
+      await conn.close();
+      expect(readFileSync(log, "utf8")).toContain("term");
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    },
+    8000,
+  );
+
+  async function desktop(extra: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "pi-retire-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const { conn, cwd } = await start({}, { [SESSION_DIR_ENV]: dir, ...extra });
+    const sid = await conn.newSession(cwd);
+    expect(conn.releaseText).toBeDefined();
+    await conn.prompt(sid, "owner");
+    return { conn, cwd, sid, dir };
+  }
+  it.skipIf(process.platform === "win32")(
+    "reaps Pi while get_state is still pending",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "pi-pending-"));
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      const log = join(dir, "events");
+      const { conn, cwd } = await start({ log }, { FAKE_STUBBORN: "1", FAKE_HOLD_STATE: "1" });
+      const request = conn.newSession(cwd).then(
+        () => "opened",
+        () => "closed",
+      );
+      await vi.waitFor(
+        () => expect(existsSync(log) && readFileSync(log, "utf8")).toContain("get_state"),
+        { timeout: 4000 },
+      );
+      const pid = Number(readFileSync(log, "utf8").match(/^pid (\d+)$/m)?.[1]);
+      expect(pid).toBeGreaterThan(1);
+      await conn.close();
+      expect(await request).toBe("closed");
+      expect(readFileSync(log, "utf8")).not.toContain("prompt");
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    },
+    10000,
+  );
+
+  it("seals the old connection and rejects a changed backing file at isolated load", async () => {
+    const { conn, cwd, sid, dir } = await desktop();
+    const proof = await conn.releaseText?.(sid);
+    expect(proof).toMatch(/^[a-f0-9]{64}$/u);
+    await expect(conn.releaseText?.(sid)).rejects.toThrow();
+    await expect(conn.prompt(sid, "late")).rejects.toThrow();
+    await expect(conn.newSession(cwd)).rejects.toThrow();
+    await expect(conn.loadSession(sid, cwd)).rejects.toThrow();
+    writeFileSync(join(dir, sid + ".json"), JSON.stringify({ turn: 47 }));
+    const next = await start(
+      {},
+      { [SESSION_DIR_ENV]: dir, AGENTHERD_PI_TEXT_ONLY: "1", AGENTHERD_PI_HANDOFF: proof ?? "" },
+    );
+    expect(next.conn.releaseText).toBeUndefined();
+    await expect(next.conn.loadSession(sid, cwd)).rejects.toThrow();
+    expect(next.updates).toEqual([]);
+  });
+  it("rejects a late permission dialog during retirement", async () => {
+    const { conn, sid } = await desktop({ FAKE_LATE_DIALOG: "1" });
+    await expect(conn.releaseText?.(sid)).rejects.toThrow();
+  });
+  it.each(["agent_settled", "auto_retry_start", "unknown_event"])(
+    "rejects a late %s during retirement",
+    async (event) => {
+      const { conn, sid } = await desktop({ FAKE_LOAD_TOOL: event });
+      await expect(conn.releaseText?.(sid)).rejects.toThrow();
+    },
+  );
+  it("never issues an exit proof while Pi has pending messages", async () => {
+    const { conn, sid } = await desktop({ FAKE_PENDING: "1" });
+    await expect(conn.releaseText?.(sid)).rejects.toThrow();
   });
 });

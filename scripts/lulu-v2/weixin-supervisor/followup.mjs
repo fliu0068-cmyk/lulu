@@ -6,27 +6,47 @@ export function followup(db, now) {
  phase TEXT NOT NULL, created INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL,
  PRIMARY KEY(task,version));
  UPDATE followup SET phase='unknown' WHERE phase IN ('dispatch','sending');`);
-	db.prepare("DELETE FROM followup WHERE created<?").run(now() - 7 * 86400000);
+	if (
+		!db
+			.prepare("PRAGMA table_info(followup)")
+			.all()
+			.some((x) => x.name === "evidence")
+	)
+		db.exec("ALTER TABLE followup ADD COLUMN evidence TEXT");
+	db.prepare(
+		"DELETE FROM followup WHERE created<? AND phase NOT IN ('unknown','expired','pending')",
+	).run(now() - 7 * 86400000);
 	const capture = ({ completed, version, n }) => {
 		if (!completed || !version || !Number.isSafeInteger(n)) return false;
 		db.prepare(
-			"INSERT OR IGNORE INTO followup VALUES(?,?,?,'pending',?,?,0)",
+			"INSERT OR IGNORE INTO followup(task,version,n,phase,created,due,attempts) VALUES(?,?,?,'pending',?,?,0)",
 		).run(completed, version, n, now(), now());
 		return true;
 	};
-	function transition(r, from, to) {
+	function transition(r, from, to, evidence = null) {
 		return (
 			db
 				.prepare(
-					"UPDATE followup SET phase=? WHERE task=? AND version=? AND phase=?",
+					"UPDATE followup SET phase=?,evidence=? WHERE task=? AND version=? AND phase=?",
 				)
-				.run(to, r.completed, r.version, from).changes === 1
+				.run(to, evidence, r.completed, r.version, from).changes === 1
 		);
 	}
-	function next() {
+	function expire() {
 		db.prepare(
 			"UPDATE followup SET phase='expired' WHERE phase='pending' AND created<?",
 		).run(now() - 21600000);
+	}
+	function pendingReview(limit = 10) {
+		expire();
+		return db
+			.prepare(
+				"SELECT task,version,n,phase,evidence FROM followup WHERE phase IN ('unknown','expired') OR evidence='empty' ORDER BY created DESC,rowid DESC LIMIT ?",
+			)
+			.all(limit);
+	}
+	function next() {
+		expire();
 		const row = db
 			.prepare(
 				"SELECT task AS completed,version,n,attempts,created FROM followup WHERE phase='pending' AND due<=? ORDER BY due,rowid LIMIT 1",
@@ -47,7 +67,7 @@ export function followup(db, now) {
 			.prepare("SELECT phase FROM followup WHERE task=? AND version=?")
 			.get(task, version)?.phase;
 	}
-	return { capture, next, transition, status };
+	return { capture, next, transition, status, pendingReview };
 }
 export function activity(entries) {
 	const current = entries.slice(

@@ -15,6 +15,7 @@ export {
   type ExitEvent,
   MODE_CONFIRM_TIMEOUT_MS,
   type PermissionRequest,
+  PiRetirementError,
   type PromptImage,
   type SessionUpdateEvent,
   STDERR_LINES,

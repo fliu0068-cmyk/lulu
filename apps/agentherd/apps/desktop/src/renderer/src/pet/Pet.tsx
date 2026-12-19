@@ -9,7 +9,6 @@
 import {
   PET_DROP_MAX,
   type PetCard,
-  type PetFigure,
   type PetSettings,
   type PetView,
   type TasksView,
@@ -25,13 +24,12 @@ import {
   useRef,
   useState,
 } from "react";
+import portrait from "../../../../../../../../desktop/renderer/lulu.png";
 import type { PetFileOpened, PetPose, PetRegion, PetRoom } from "../../../shared/bridge";
 import { isQuiet, quietLine } from "../../../shared/pet-notify";
 import type { PetArm } from "../../../shared/pet-shortcuts";
 import { devOpen } from "../dev-bridge";
 import { contextualCue, utilityFor } from "./assistant";
-import { figureOf } from "./figures";
-import gripArt from "./figures/poses/claude-edge.webp";
 import { gripHits } from "./grip-hits";
 import { LuluAssistant, useAssistant } from "./LuluAssistant";
 import { LuluFigure } from "./LuluFigure";
@@ -82,7 +80,6 @@ import {
   type Grip,
   luluMood,
   type Mood,
-  moodOf,
   newestScroll,
   newLine,
   type PendingSay,
@@ -96,22 +93,7 @@ import {
   taskDots,
   taskGroups,
 } from "./pet-state";
-import {
-  ANIMATIONS,
-  ATLAS,
-  CELL,
-  type Clip,
-  clipOf,
-  FIDGET_MS,
-  type Fidget,
-  fidgetDelay,
-  frameAt,
-  HELLO_MS,
-  JUMP_MS,
-  nextFidget,
-  thinkingOf,
-  walkOf,
-} from "./sprite";
+import { CELL, type Clip, clipOf, HELLO_MS, JUMP_MS, thinkingOf, walkOf } from "./sprite";
 import { VoicePanel } from "./VoicePanel";
 
 const SCALE = 0.58;
@@ -128,10 +110,8 @@ const GRIP_TILT = -14;
 const ROOT_PAD = 8;
 /** The folded pet: the head of the current frame in a circle. */
 const DOT = 46;
-const DOT_SCALE = 0.5;
 /** The Herder's face at the top of the conversation: the head of the resting frame. */
 const AVATAR = 30;
-const AVATAR_SCALE = 0.36;
 const COLLAPSED_KEY = "agentherd.pet.collapsed";
 /** The size the owner gave the conversation (ADR 0070). */
 const CHAT_KEY = "agentherd.pet.chat";
@@ -200,8 +180,6 @@ export function Pet() {
   });
   const [pose, setPose] = useState<PetPose>();
   useEffect(() => bridge.pet?.onPose?.(setPose), []);
-  const [figure, setFigure] = useState<PetFigure>("lulu");
-  const lulu = figure === "lulu";
   /** Quiet hours and snoozes (ADR 0079); undefined from an older host. */
   const [settings, setSettings] = useState<PetSettings>();
   const settingsRef = useRef(settings);
@@ -241,7 +219,6 @@ export function Pet() {
   /** Playful reaction from double-click, head-patting, or rapid pokes. */
   const [play, setPlay] = useState<PlayReaction>();
   /** A small idle move now and then. */
-  const [fidget, setFidget] = useState<Fidget>();
   const [idleOptions, setIdleOptions] = useState(readIdle);
   const [tools, setTools] = useState(false);
   const [library, setLibrary] = useState(false);
@@ -258,7 +235,6 @@ export function Pet() {
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
-  const lastFidget = useRef<Fidget | undefined>(undefined);
   const lastWasRoam = useRef(false);
   const lastWave = useRef(0);
   const playId = useRef(0);
@@ -283,14 +259,11 @@ export function Pet() {
   const lastId = useRef<number | undefined>(undefined);
   const lastTurn = useRef<number | undefined>(undefined);
   const edgeGrip = !collapsed && !open && pose?.pose === "grip" ? pose : undefined;
-  /** Claude has a picture drawn for the edge grip; the others lean their resting frame. */
-  const ownGrip = figure === "claude";
   const folded = useRef(collapsed);
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; lastX: number; moved: boolean } | undefined>(
     undefined,
   );
-  const figureEl = useRef<HTMLButtonElement>(null);
   const inputEl = useRef<HTMLInputElement>(null);
   const listEl = useRef<HTMLDivElement>(null);
   const panelEl = useRef<HTMLDivElement>(null);
@@ -310,7 +283,7 @@ export function Pet() {
     now,
     online,
   };
-  const mood: Mood = lulu ? luluMood(moodInput, thinking) : moodOf(moodInput);
+  const mood: Mood = luluMood(moodInput, thinking);
 
   useEffect(() => {
     const h = bridge.host;
@@ -361,7 +334,6 @@ export function Pet() {
       .then((v) => apply(v, true))
       .catch(() => undefined);
     const onStatus = (s: { pet?: PetSettings }) => {
-      setFigure(s.pet?.figure ?? "lulu");
       setSettings(s.pet);
     };
     h.status()
@@ -448,7 +420,7 @@ export function Pet() {
   }, []);
 
   const [calmUntil, setCalmUntil] = useState(0);
-  const companionCalm = lulu && now < calmUntil;
+  const companionCalm = now < calmUntil;
   const triggerPlay = useCallback((kind: PlayKind, line?: string, gesture?: string) => {
     const next = reactionFor(kind, ++playId.current, Math.random());
     if (gesture) next.gesture = gesture;
@@ -460,7 +432,6 @@ export function Pet() {
     setLastActive(Date.now());
     setStroll(undefined);
     setRoamWalk(undefined);
-    setFidget(undefined);
     setPlay(next);
     playTimer.current = setTimeout(() => {
       setPlay((cur) => (cur?.id === next.id ? undefined : cur));
@@ -503,16 +474,15 @@ export function Pet() {
 
   // Now and then a calm pet waves, jumps, reads or takes a short stroll along its area.
   const calm = mood === "resting" && !thinking && !collapsed && play === undefined;
-  const idleReady = !companionCalm && calm && stroll === undefined && !still && (!lulu || !open);
+  const idleReady = !companionCalm && calm && stroll === undefined && !still && !open;
   useEffect(() => {
     if (!idleReady) {
-      setFidget(undefined);
       setActivity(undefined);
       return;
     }
     let timer: ReturnType<typeof setTimeout>;
     const wait = () => {
-      timer = setTimeout(playIdle, lulu ? idleDelay(idleOptions.pace) : fidgetDelay(Math.random()));
+      timer = setTimeout(playIdle, idleDelay(idleOptions.pace));
     };
     const playIdle = () => {
       if (
@@ -530,42 +500,32 @@ export function Pet() {
         return;
       }
       lastWasRoam.current = false;
-      if (lulu) {
-        const next = chooseClip(
-          "activities",
-          priorActivity.current,
-          Math.random(),
-          idleOptions.muted,
-        );
-        if (!next) {
-          const random = Math.random();
-          setLuluRest((history) => nextRest(history, random));
-          wait();
-          return;
-        }
-        priorActivity.current = next;
-        setActivity(next);
-        timer = setTimeout(() => {
-          if (next) {
-            const random = Math.random();
-            setLuluRest((history) => nextRest(history, random));
-          }
-          setActivity(undefined);
-          wait();
-        }, next?.hold ?? 2000);
+      const next = chooseClip(
+        "activities",
+        priorActivity.current,
+        Math.random(),
+        idleOptions.muted,
+      );
+      if (!next) {
+        const random = Math.random();
+        setLuluRest((history) => nextRest(history, random));
+        wait();
         return;
       }
-      const f = nextFidget(lastFidget.current, Math.random());
-      lastFidget.current = f;
-      setFidget(f);
+      priorActivity.current = next;
+      setActivity(next);
       timer = setTimeout(() => {
-        setFidget(undefined);
+        if (next) {
+          const random = Math.random();
+          setLuluRest((history) => nextRest(history, random));
+        }
+        setActivity(undefined);
         wait();
-      }, FIDGET_MS[f]);
+      }, next?.hold ?? 2000);
     };
     wait();
     return () => clearTimeout(timer);
-  }, [idleReady, still, lulu, idleOptions]);
+  }, [idleReady, still, idleOptions]);
 
   // Drives one autonomous stroll step by step through main so bounds stay clamped to the screen.
   useEffect(() => {
@@ -618,7 +578,6 @@ export function Pet() {
     };
   }, [stroll, calm, roamAllowed, waveOnce]);
 
-  // Plays the clip's frames on the figure. Writes the style directly: no React render per frame.
   const clip: Clip = clipOf({
     mood,
     walk,
@@ -627,22 +586,7 @@ export function Pet() {
     jump,
     thinking,
     roam: roamWalk,
-    fidget,
   });
-  useEffect(() => {
-    if (collapsed || lulu) return;
-    const animation = ANIMATIONS[clip];
-    const start = performance.now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const show = () => {
-      const { column, next } = frameAt(animation, still ? 0 : performance.now() - start);
-      const el = figureEl.current;
-      if (el !== null) el.style.backgroundPosition = `${-column * W}px ${-animation.row * H}px`;
-      if (!still && Number.isFinite(next)) timer = setTimeout(show, Math.max(16, next));
-    };
-    show();
-    return () => clearTimeout(timer);
-  }, [clip, collapsed, lulu, still]);
 
   // Back to the pet with the conversation open: the cursor goes straight into the input.
   useEffect(() => {
@@ -654,11 +598,11 @@ export function Pet() {
 
   // The conversation opens at its newest message, from its first line, and follows new ones.
   const shown = open && !collapsed;
-  const browsing = lulu && shown && (library || tools);
+  const browsing = shown && (library || tools);
   const assistant = useAssistant(
     tasks,
     tools && shown,
-    lulu && online && view.connected,
+    online && view.connected,
     companionCalm ||
       !settings ||
       isQuiet(settings, new Date(now)) ||
@@ -672,11 +616,11 @@ export function Pet() {
     (s, joy) => triggerPlay(joy ? "happy" : "pat", s),
   );
   useEffect(() => {
-    if (!shown || !lulu) {
+    if (!shown) {
       setLibrary(false);
       setTools(false);
     }
-  }, [shown, lulu]);
+  }, [shown]);
   const gesture = play
     ? byLabel(
         play.gesture ??
@@ -812,7 +756,7 @@ export function Pet() {
       // Head-patting: rubbing horizontally across the head triggers a happy jump and hearts.
       if (collapsed || edgeGrip !== undefined || mood === "waiting") return;
       const rect = e.currentTarget.getBoundingClientRect();
-      const band = headPatBand(H, CELL.height, figureOf(figure).head);
+      const band = headPatBand(H, CELL.height, { centerY: 64, zoom: 0.7 });
       const res = stepHeadPat(
         patState.current,
         e.clientX - rect.left,
@@ -960,7 +904,7 @@ export function Pet() {
     setNote("已发送，正在等回复…");
     inputEl.current?.focus();
     try {
-      const tool = lulu && !sending.length ? utilityFor(text) : undefined;
+      const tool = !sending.length ? utilityFor(text) : undefined;
       const next = tool
         ? {
             ...view,
@@ -988,7 +932,7 @@ export function Pet() {
             line: { id, at, kind: "say", text: next.goalReply },
           },
         ];
-        if (lulu && "companionCue" in next && next.companionCue) {
+        if ("companionCue" in next && next.companionCue) {
           const cue = contextualCue(
             next.companionCue,
             !!next.pending.length ||
@@ -1075,21 +1019,6 @@ export function Pet() {
     if (e.key === "Escape") close();
   };
 
-  const figureInfo = figureOf(figure);
-  const atlas = figureInfo.atlas;
-  const dotScale = DOT_SCALE * (figureInfo.head?.zoom ?? 1);
-  const dotX = figureInfo.head === undefined ? -25 : (DOT - 4) / 2 - (CELL.width / 2) * dotScale;
-  const dotY =
-    figureInfo.head === undefined ? -6 : (DOT - 4) / 2 - figureInfo.head.centerY * dotScale;
-  const avatarScale = AVATAR_SCALE * (figureInfo.head?.zoom ?? 1);
-  const avatarX =
-    figureInfo.head === undefined
-      ? -CELL.width * AVATAR_SCALE * 0.27
-      : AVATAR / 2 - (CELL.width / 2) * avatarScale;
-  const avatarY =
-    figureInfo.head === undefined
-      ? -CELL.height * AVATAR_SCALE * 0.06
-      : AVATAR / 2 - figureInfo.head.centerY * avatarScale;
   const offline = !online || !view.connected;
   const suggestion = suggestionFor(view, draft, drops.length, offline);
   const badge = badgeOf(view.pending.length, unread);
@@ -1098,7 +1027,6 @@ export function Pet() {
     reportSize,
     open,
     collapsed,
-    figure,
     pose,
     size.width,
     size.list,
@@ -1181,13 +1109,9 @@ export function Pet() {
           style={{
             width: DOT,
             height: DOT,
-            backgroundImage: `url(${atlas})`,
-            backgroundSize: lulu
-              ? "154% auto"
-              : `${CELL.width * dotScale * ATLAS.columns}px ${CELL.height * dotScale * ATLAS.rows}px`,
-            backgroundPosition: lulu
-              ? "50% 9%"
-              : `${dotX}px ${-(ANIMATIONS[mood].row * CELL.height * dotScale) + dotY}px`,
+            backgroundImage: `url(${portrait})`,
+            backgroundSize: "154% auto",
+            backgroundPosition: "50% 9%",
           }}
         >
           {badge > 0 && <span className="pet-badge">{badge}</span>}
@@ -1327,7 +1251,7 @@ export function Pet() {
         </div>
       )}
       <div className="pet-input-row">
-        {lulu && tab === "chat" && (
+        {tab === "chat" && (
           <VoicePanel
             blocked={
               offline || !!draft || !!drops.length || !!view.pending.length || thinking || !!arm
@@ -1441,11 +1365,9 @@ export function Pet() {
               style={{
                 width: AVATAR,
                 height: AVATAR,
-                backgroundImage: `url(${atlas})`,
-                backgroundSize: lulu
-                  ? "154% auto"
-                  : `${CELL.width * avatarScale * ATLAS.columns}px ${CELL.height * avatarScale * ATLAS.rows}px`,
-                backgroundPosition: lulu ? "50% 9%" : `${avatarX}px ${avatarY}px`,
+                backgroundImage: `url(${portrait})`,
+                backgroundSize: "154% auto",
+                backgroundPosition: "50% 9%",
               }}
             />
             <span className="pet-who">
@@ -1455,19 +1377,17 @@ export function Pet() {
                 {statusOf(!offline, working)}
               </small>
             </span>
-            {lulu && (
-              <button
-                type="button"
-                className="lulu-library"
-                aria-pressed={library}
-                onClick={() => {
-                  setTools(false);
-                  setLibrary((v) => !v);
-                }}
-              >
-                {library ? "返回" : "动作图鉴"}
-              </button>
-            )}
+            <button
+              type="button"
+              className="lulu-library"
+              aria-pressed={library}
+              onClick={() => {
+                setTools(false);
+                setLibrary((v) => !v);
+              }}
+            >
+              {library ? "返回" : "动作图鉴"}
+            </button>
             <button
               type="button"
               className="pet-icon"
@@ -1491,20 +1411,18 @@ export function Pet() {
             {tabButton("chat", "对话", chatUnread, "blue")}
             {tabButton("tasks", "任务", taskPage.running.length, "blue")}
             {tabButton("cards", "卡片", cardPage.waiting.length, "amber")}
-            {lulu && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tools}
-                className={tools ? "pet-tab on" : "pet-tab"}
-                onClick={() => {
-                  setLibrary(false);
-                  setTools(!tools);
-                }}
-              >
-                助手
-              </button>
-            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tools}
+              className={tools ? "pet-tab on" : "pet-tab"}
+              onClick={() => {
+                setLibrary(false);
+                setTools(!tools);
+              }}
+            >
+              助手
+            </button>
           </div>
           {browsing && tools && (
             <LuluAssistant
@@ -1595,7 +1513,6 @@ export function Pet() {
           type="button"
           aria-label="桌宠：点一下打开或关上对话"
           title="点一下打开对话 · 双击或摸头互动"
-          ref={figureEl}
           className={`pet-figure mood-${mood}`}
           onPointerDown={onPointerDown}
           onPointerEnter={onFigureEnter}
@@ -1607,29 +1524,19 @@ export function Pet() {
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") setOpen((x) => !x);
           }}
-          data-art={edgeGrip ? (ownGrip ? "pose" : "frame") : undefined}
-          data-tilt={edgeGrip && !ownGrip ? GRIP_TILT : undefined}
-          style={
-            edgeGrip
-              ? ownGrip
-                ? undefined
-                : {
-                    width: W,
-                    height: H,
-                    left:
-                      (Math.round(W * GRIP_SHIFT) + ROOT_PAD) * (edgeGrip.side === "left" ? -1 : 1),
-                  }
-              : {
-                  width: W,
-                  height: H,
-                  backgroundImage: lulu ? undefined : `url(${atlas})`,
-                  backgroundSize: lulu ? undefined : `${W * ATLAS.columns}px ${H * ATLAS.rows}px`,
-                }
-          }
+          data-art={edgeGrip ? "frame" : undefined}
+          data-tilt={edgeGrip ? GRIP_TILT : undefined}
+          style={{
+            width: W,
+            height: H,
+            left: edgeGrip
+              ? (Math.round(W * GRIP_SHIFT) + ROOT_PAD) * (edgeGrip.side === "left" ? -1 : 1)
+              : undefined,
+          }}
         >
-          {lulu && !edgeGrip && (
+          {!edgeGrip && (
             <LuluFigure
-              portrait={atlas}
+              portrait={portrait}
               mood={mood}
               rest={luluRest.current}
               activity={
@@ -1640,26 +1547,17 @@ export function Pet() {
               walking={walk !== undefined || roamWalk !== undefined}
             />
           )}
-          {edgeGrip &&
-            (ownGrip ? (
-              <img src={gripArt} onLoad={reportSize} alt="" draggable={false} />
-            ) : (
-              <span className="pet-grip-frame" style={{ rotate: `${GRIP_TILT}deg` }}>
-                <img
-                  src={atlas}
-                  data-sw={lulu ? undefined : CELL.width}
-                  data-sh={lulu ? undefined : CELL.height}
-                  style={
-                    lulu
-                      ? { width: W, height: H }
-                      : { width: W * ATLAS.columns, height: H * ATLAS.rows }
-                  }
-                  onLoad={reportSize}
-                  alt=""
-                  draggable={false}
-                />
-              </span>
-            ))}
+          {edgeGrip && (
+            <span className="pet-grip-frame" style={{ rotate: `${GRIP_TILT}deg` }}>
+              <img
+                src={portrait}
+                style={{ width: W, height: H }}
+                onLoad={reportSize}
+                alt=""
+                draggable={false}
+              />
+            </span>
+          )}
         </button>
         {badge > 0 && (
           <button

@@ -1,3 +1,4 @@
+import { runtime } from "./runtime.mjs";
 import { interpret } from "./dialogue.mjs";
 // Separate entry point. Reuse the existing owner-only transport and its exclusive lock.
 import { wx, root } from "./engine.mjs";
@@ -17,7 +18,7 @@ const { openState, listen, startupGuard, poll, inbound } = await import(
 	wx + "/bridge.mjs"
 );
 const { transport } = await import(wx + "/transport.mjs");
-const { previewHome, desktopReady, startPreview } = await import(
+const { previewHome, desktopReady, desktopStatus, startPreview } = await import(
 	wx + "/preview.mjs"
 );
 const { controls, linkDesktop } = await import(wx + "/controls.mjs");
@@ -41,29 +42,9 @@ async function main() {
 		const saved = store.get(),
 			home = previewHome(saved);
 		if (!linkDesktop(dir, home, saved, false)) throw Error("binding");
-		await startPreview(home, signal);
+		const legacy = process.env.LULU_P2_DISABLED === "1";
+		if (legacy) await startPreview(home, signal);
 		sharedSession = attachShared(dir, home, saved);
-		const valid = async () =>
-			!signal.aborted &&
-			readSharedLink(homedir(), home)?.session === sharedSession &&
-			(await desktopReady(home, { signal }));
-		const base = controls(
-			home,
-			supervisor(home, { sharedSession, signal }),
-			true,
-			{
-				valid,
-				store,
-				signal,
-				conversational: true,
-				updateMs: 5000,
-				onTaskPort: (port) => {
-					taskPort = port;
-				},
-				lookupLog: console.log,
-			},
-		);
-		mkdirSync(lab, { recursive: true, mode: 0o700 });
 		const binding = async () => {
 			if (
 				signal.aborted ||
@@ -78,6 +59,39 @@ async function main() {
 				linkDesktop(dir, home, live, false)
 			);
 		};
+		const valid = async () => {
+			if (!(await binding())) return false;
+			const available = legacy
+				? await desktopReady(home, { signal })
+				: ["ready", "no-pi"].includes(await desktopStatus(home, { signal, timeoutMs: 1500 }));
+			return available && (await binding());
+		};
+		const monitor = runtime({
+			probe: () => desktopStatus(home, { signal, timeoutMs: 1500 }),
+			launch: () => process.env.LULU_TRIAL_DESKTOP === "1"
+				? Promise.resolve()
+				: startPreview(home, signal, { authorized: binding }),
+			valid: binding,
+			signal,
+		});
+		const base = controls(
+			home,
+			supervisor(home, { sharedSession, signal }),
+			true,
+			{
+				valid,
+				deliveryValid: legacy ? undefined : binding,
+				store,
+				signal,
+				conversational: true,
+				updateMs: 5000,
+				onTaskPort: (port) => {
+					taskPort = port;
+				},
+				lookupLog: console.log,
+			},
+		);
+		mkdirSync(lab, { recursive: true, mode: 0o700 });
 		const checkpoint = join(
 			lab,
 			"last-" + home.split("/").pop() + "-" + saved.since + ".json",
@@ -116,12 +130,11 @@ async function main() {
 			// Pin this installation to its verified, authorized release at startup.
 			process.env.LULU_COMPUTER_RELEASE ??= "plus";
 			const { computerStatus } = await import("./computer-use.mjs");
-			const status = await computerStatus();
-			console.log(
-				"Desktop helper",
-				status.release ?? "unknown",
-				status.trusted ? "trusted" : "unavailable",
-			);
+			if (process.env.LULU_COMPUTER_DISABLED !== "1")
+				void computerStatus(signal).then(
+					(status) => console.log("Desktop helper", status.release, status.trusted ? "trusted" : "unavailable"),
+					() => console.warn("桌面操作组件暂不可用"),
+				);
 			const { p2 } = await import("./p2.mjs");
 			answer = p2(answer, {
 				lab,
@@ -130,6 +143,8 @@ async function main() {
 				store,
 				signal,
 				port: taskPort,
+				sharedSession,
+				capabilities: monitor.capabilities,
 				valid: binding,
 			});
 			console.log(
@@ -143,6 +158,7 @@ async function main() {
 				const r = await transport.getUpdates(o);
 				if (first && !r.ret && !r.errcode) {
 					first = false;
+					if (process.env.LULU_TRIAL_DESKTOP === "1") process.send?.({ type: "online" });
 					console.log(
 						process.env.LULU_P2_DISABLED === "1"
 							? "微信轮询已连通，Lulu 直连实验版 " + version
@@ -162,6 +178,7 @@ async function main() {
 			expired: () => stop.abort(),
 		});
 		const guarded = startupGuard(answer, Date.now());
+		if (!legacy) void monitor.refresh();
 		if (process.env.LULU_P2_DISABLED === "1")
 			await listen(store, api, guarded, signal);
 		else {

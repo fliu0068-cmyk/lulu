@@ -7,6 +7,14 @@ import { Store } from "../src/store.ts";
 
 const text = (t: string): View => ({ kind: "text", text: t });
 
+function sendGate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 function failing(channel: FakeChannel) {
   const send = channel.send.bind(channel);
   const state = { offline: true, tries: 0 };
@@ -19,6 +27,84 @@ function failing(channel: FakeChannel) {
 }
 
 describe("Outbox", () => {
+  it("a local retry skips host rows even when they arrive after startup", async () => {
+    const channel = new FakeChannel("owner");
+    const state = failing(channel);
+    const store = Store.open(":memory:");
+    const clock = new FakeClock();
+    const local = new Outbox(channel, store, clock, undefined, "local");
+    local.start();
+    await local.send(text("local"));
+    const foreign = new Outbox(channel, store, clock).prepare(text("host"));
+    store.addOutbox(foreign);
+    expect(local.pending()).toBe(1);
+    state.offline = false;
+    await local.attempt(foreign);
+    await clock.advance(2000);
+    expect(channel.messages.map((m) => m.view)).toEqual([text("local")]);
+    expect(local.pending()).toBe(0);
+    expect(local.drop(() => true)).toBe(0);
+    expect(store.outbox()).toEqual([foreign]);
+    local.stop();
+  });
+
+  it("rechecks queued messages after waiting for an earlier delivery", async () => {
+    const store = Store.open(":memory:");
+    const clock = new FakeClock();
+    const channel = new FakeChannel("owner");
+    const box = new Outbox(channel, store, clock);
+    const other = new Outbox(channel, store, clock);
+    const first = box.prepare(text("first"));
+    const revoked = box.prepare(text("revoked"));
+    const delivered = box.prepare(text("already sent"));
+    const deferred = box.prepare(text("later"));
+    for (const row of [first, revoked, delivered, deferred]) store.addOutbox(row);
+    const gate = sendGate();
+    const send = channel.send.bind(channel);
+    channel.send = async (view, opts) => {
+      if (opts?.key === first.id) await gate.promise;
+      return send(view, opts);
+    };
+    box.start();
+    expect(box.drop((view) => view.kind === "text" && view.text === "revoked")).toBe(1);
+    await other.attempt(delivered);
+    store.addOutbox({
+      ...deferred,
+      attempts: 1,
+      nextAt: new Date(clock.now().getTime() + 5000).toISOString(),
+    });
+    gate.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    await clock.advance(100);
+    expect(channel.messages.map((m) => m.view)).toEqual([delivered.view, first.view]);
+    expect(channel.repeats).toEqual([]);
+    await clock.advance(4900);
+    expect(channel.messages.map((m) => m.view)).toEqual([
+      delivered.view,
+      first.view,
+      deferred.view,
+    ]);
+    box.stop();
+  });
+
+  it("a late rejection cannot put a withdrawn message back in the queue", async () => {
+    const store = Store.open(":memory:");
+    const clock = new FakeClock();
+    const channel = new FakeChannel("owner");
+    const box = new Outbox(channel, store, clock);
+    const other = new Outbox(channel, store, clock);
+    const gate = sendGate();
+    channel.send = async () => {
+      await gate.promise;
+      throw new Error("timeout");
+    };
+    const pending = box.send(text("cancelled"));
+    expect(other.drop(() => true)).toBe(1);
+    gate.release();
+    await pending;
+    expect(store.outbox()).toEqual([]);
+  });
+
   it("waits 2 s, then twice as long each time, at most a minute", () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8].map(retryDelay)).toEqual([
       2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000,
@@ -34,6 +120,63 @@ describe("Outbox", () => {
     expect(ref).toBeDefined();
     expect(store.outbox()).toEqual([]);
     expect(store.taskOfMessage(ref?.id as string)).toBe("task-1");
+  });
+
+  it("repairs a failed reply link after restart without contacting the channel again", async () => {
+    const store = Store.open(":memory:");
+    const clock = new FakeClock();
+    const channel = new FakeChannel("owner");
+    const observed: string[] = [];
+    const sent = () => {
+      observed.push("sent");
+    };
+    const before = new Outbox(channel, store, clock, sent);
+    before.start();
+    const link = store.linkMessage.bind(store);
+    store.linkMessage = () => {
+      throw new Error("link failed");
+    };
+    const ref = await before.send(text("report"), "task-1");
+    expect(ref).toBeDefined();
+    expect(store.auditRows("send.error")).toHaveLength(0);
+    expect(store.auditRows("send.receipt.error")).toHaveLength(1);
+    expect(store.taskOfMessage(ref?.id as string)).toBe("task-1");
+    expect(before.drop(() => true)).toBe(0);
+    before.stop();
+    store.linkMessage = link;
+    const after = new Outbox(channel, store, clock, sent);
+    after.start();
+    await clock.advance(2000);
+    expect(store.taskOfMessage(ref?.id as string)).toBe("task-1");
+    expect(channel.repeats).toEqual([]);
+    expect(channel.messages).toHaveLength(1);
+    expect(observed).toEqual(["sent"]);
+    expect(store.outbox()).toEqual([]);
+    after.stop();
+  });
+
+  it("keeps the confirmed reply target in memory through a failed fallback write", async () => {
+    const store = Store.open(":memory:");
+    const clock = new FakeClock();
+    const channel = new FakeChannel("owner");
+    const box = new Outbox(channel, store, clock);
+    box.start();
+    const confirm = store.confirmOutbox.bind(store);
+    const save = store.setState.bind(store);
+    store.confirmOutbox = store.setState = () => {
+      throw new Error("read only");
+    };
+    const ref = await box.send(text("report"), "task-2");
+    if (!ref) throw new Error("missing channel reference");
+    expect(box.taskOfReply(ref)).toBe("task-2");
+    await clock.advance(2000);
+    store.confirmOutbox = confirm;
+    store.setState = save;
+    await clock.advance(4000);
+    expect(store.taskOfMessage(ref.id)).toBe("task-2");
+    expect(channel.repeats).toEqual([]);
+    expect(store.outbox()).toEqual([]);
+    box.stop();
   });
 
   it("retries with growing delays and keeps the order", async () => {

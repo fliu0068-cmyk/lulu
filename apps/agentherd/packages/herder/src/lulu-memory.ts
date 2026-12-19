@@ -20,6 +20,12 @@ function durable(line: string) {
     );
   return match?.[1] ? canonical(match[1]) : undefined;
 }
+// A historical phone note can be compared locally without sharing the note.
+export function recordedReplyStyle(text: string) {
+  const line = text.trim().replace(/[。！!]$/u, "");
+  return stylePattern.exec(line)?.[1] ?? durable(line);
+}
+
 // Keep only a normalized signal in RAM. A suggestion never edits the owner's profile.
 const signals = new WeakMap<MemoryStore, { style: string; at: number }>();
 export function styleHint(memory: MemoryStore, text: string, now = Date.now()) {
@@ -48,7 +54,12 @@ export function sharedStyle(memory: MemoryStore) {
   return row?.sourceRef === styleRef ? stylePattern.exec(row.abstract)?.[1] : undefined;
 }
 
-export function luluPreference(memory: MemoryStore, text: string, phone = false) {
+export function luluPreference(
+  memory: MemoryStore,
+  text: string,
+  phone = false,
+  verifyStyle?: () => void,
+) {
   if (
     /(?:吗|么|呢|好吗|可以吗)[。！!]?$/u.test(text.trim()) &&
     !text.trim().startsWith("我的回答方式")
@@ -92,11 +103,12 @@ export function luluPreference(memory: MemoryStore, text: string, phone = false)
   signals.delete(memory);
   const meta = { actor: "owner", source: "owner_edit", sourceRef: styleRef } as const;
   if (forget) {
-    if (old) memory.write([{ op: "remove", id: old.id }], meta);
+    if (old) memory.write([{ op: "remove", id: old.id }], meta, verifyStyle);
     return "已清空两端的回答偏好。";
   }
   const abstract = "回答方式：" + match;
-  if (old?.abstract !== abstract) memory.write([{ op: "add", kind: "profile", abstract }], meta);
+  if (old?.abstract !== abstract)
+    memory.write([{ op: "add", kind: "profile", abstract }], meta, verifyStyle);
   return "已记住，电脑和微信都会按这个方式回答：" + match + "。";
 }
 
@@ -116,7 +128,7 @@ const splitStyle = (line: string) => line.split(/[，,](?=以后)/u);
 
 export function isLuluMemoryRequest(text: string) {
   const line = normalize(text);
-  if (overview.test(line)) return true;
+  if (overview.test(line) || line === "核对回答方式") return true;
   if (/[？?]$/u.test(text.trim())) return ask.test(line) || line === "我的回答方式是什么";
   const [first, second, ...extra] = splitStyle(line);
   if (!first || extra.length) return false;
@@ -134,6 +146,15 @@ export function isLuluMemoryRequest(text: string) {
 export function luluMemory(memory: MemoryStore, text: string, phone = false) {
   const line = normalize(text);
   if (!isLuluMemoryRequest(text)) return phone ? undefined : luluPreference(memory, text);
+  if (line === "核对回答方式") {
+    const row = memory
+      .list({ kinds: ["profile"] })
+      .find((r) => profileField(r.abstract) === "回答方式");
+    if (!row) return "跨端回答方式未设置。";
+    const style = sharedStyle(memory);
+    if (!style) return "电脑端有独立设置，未共享内容。";
+    return "跨端回答方式：" + style + "，更新于 " + row.updatedAt;
+  }
   const [first, second] = splitStyle(line);
   const found = project.exec(first ?? "");
   const update = progress.exec(line);

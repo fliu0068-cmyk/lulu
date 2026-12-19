@@ -50,3 +50,104 @@ action. This audit log is local and can be exported. It is never uploaded.
 
 AgentHerd does not defend against an attacker who already runs code as the user. It does
 not replace the agent's own sandbox.
+
+### Desktop task invitation for Weixin
+
+Discovery starts empty. The desktop may invite one task for a report or
+for text and replies. Check the binding, directory identity, profile and
+native session at each use. Check the Pi session against all persisted
+tasks, including those outside the restore window. Reject case aliases
+and ambiguous desktop resumes. Repeat the ownership check inside both
+the prompt reservation and reply transactions. Pin the launch configuration for text. A
+three-minute invitation requires an explicit phone confirmation. The
+fifteen-minute grant conveys no desktop approval or file delivery rights.
+Check the report again immediately before dispatch. Reclaim cancels the
+local attempt and leaves any external effect subject to reconciliation.
+Persist the request reservation independently of the grant. See ADR 0126.
+
+### Desktop process retirement
+
+Pin a waiting invitation to a specific live connection and input generation.
+Invalidate it on desktop intervention, including a steer that the existing
+turn absorbs. Revoke MCP access before retirement. Refuse handoff if the
+old Pi cannot prove a clean exit, has pending work, produces late tool or
+permission activity, or the backing file changes. Keep a task-specific release
+ID through isolated load. Only the matching transfer may atomically
+exchange it for a pending prompt after verifying the session fingerprint.
+An interrupted transfer requires a successful desktop owner turn.
+Keep the restriction through reporting. Before clearing it, verify the
+connection remains active and check the persisted task in the same
+transaction as the cleanup. Require exclusive session ownership, a done
+stage and the expected version and redacted report. Require both desktop
+and isolated Pi to exit cleanly and drain their output. Any late tool
+event during isolated shutdown leaves the write unconfirmed, even if
+the model already produced a reply. See ADR 0127.
+
+Queued Weixin continuations and background investigation permissions are
+process-local. Persist the note, goal and progress separately. Ignore
+historical permission flags on read. Verified dispatch recovery may
+restore observation without granting a fresh investigation.
+
+A phone prompt reserves the task in durable state before it can reach Pi.
+Only a matching reservation can commit the reply and remove that pending
+marker in one transaction. A missing reply, interrupted release or restored
+desktop Pi with no recorded exit blocks another text grant and automated
+resume. The owner may resume the original session from the desktop. Clear
+these restrictions on a successful owner turn. An isolated bridge that
+observes a tool event or permission dialog during load rejects the prompt.
+
+After an unconfirmed revoke, keep only the data required to retry revocation
+in memory. Block forwarding and mode changes until verified withdrawal or
+explicit local exit. A local exit cannot confirm remote revocation.
+
+Persist the later of the exit message time and local withdrawal time
+before clearing the phone restart guard. Reject older and equal timestamps
+before interruption, parallel classification, journaling and media routing.
+This cutoff carries no session ID, text or authority.
+
+Journal cleanup retains goal revisions and confirmation records referenced
+by unresolved or recent dispatches and deliveries. These links preserve
+evidence only. Startup clears proposals even if the referenced goals
+survive cleanup. Resolved chains expire with the last retained reference.
+
+Recheck the owner binding after a background style write and before
+accepting its receipt. If it changed, retain the attempted state and
+withhold the preference until a valid read confirms the outcome.
+
+Pi retirement requires an orderly exit after stdin EOF. Once the bridge
+has requested forced termination, reject the handoff even if a signal
+handler returns zero. Concurrent shutdowns share the same deadline.
+
+Require complete, valid UTF-8 JSONL records with a nonempty event type
+during isolated load, before prompting and after draining either Pi.
+A malformed record invalidates handoff for this process even if subsequent
+records are valid. Never include untrusted output in the failure message.
+
+Matched RPC responses are handled separately. Unsolicited Pi events
+before the isolated prompt or during retirement invalidate the idle
+check. If the process exits and its pipes stay open for another 1.5
+seconds, close the bridge's pipe handles and refuse the transfer. This
+does not establish that detached descendants have exited.
+
+Track each Pi child from spawn through exit, including startup before
+the session appears in the bridge map. Begin shutdown by refusing new
+work and close every tracked child. Reserve half the ACP grace period
+for orderly stdin closure and a quarter for SIGTERM before escalation.
+
+The ACP client pins an isolated Pi to its launch directory and the
+successfully loaded session. Reject desktop MCP descriptors before
+serialization and reject model and mode changes on this connection.
+Keep the independent checks in the bridge.
+
+On POSIX, an orderly desktop or isolated Pi bridge exit must also leave
+its private process group empty. Probe only at exit with signal zero.
+A surviving member or ambiguous probe blocks transfer or reply commit.
+An ordinary desktop shutdown reserves the release slot before publishing
+an end timestamp. See ADR 0131 for platform and detached-child limits.
+
+If the desktop Pi shutdown reservation cannot be written, revoke MCP
+and close the child anyway. Keep the end timestamp absent and refuse
+phone or automatic continuation. Before an explicit owner resume, require
+a durable reservation again. On restart, protect desktop Pi sessions
+without an end timestamp regardless of their saved stage. Preserve any
+existing release ticket.

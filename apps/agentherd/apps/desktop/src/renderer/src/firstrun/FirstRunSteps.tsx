@@ -1,6 +1,6 @@
 // The bodies of the first-run steps. `FirstRun.tsx` owns the order, the titles and the buttons.
 
-import { type ModelTest, type PetFigure, PROFILE_VALUE_MAX } from "@agentherd/host/api";
+import { type ModelTest, PROFILE_VALUE_MAX } from "@agentherd/host/api";
 import {
   Boxes,
   Check,
@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { type FeishuFlow, FeishuQr, Mark } from "../components/FeishuSetup";
-import { FigurePicker } from "../components/FigurePicker";
 import { Badge, Button, Group, IconTile, Row } from "../components/ui";
 import { applyModels, call, type ModelRef, useApp } from "../store";
 
@@ -64,10 +63,10 @@ export function FeishuBody({ flow }: { flow: FeishuFlow }) {
             </IconTile>
           }
           title="本机桌宠"
-          description="无需飞书账号。使用在线模型时，对话仍会发送给模型服务。"
+          description="在桌宠里对话和处理审批。使用在线模型时，对话仍会发送给模型服务。"
           trailing={
             <Button variant="secondary" onClick={start}>
-              连接飞书
+              切换到飞书
             </Button>
           }
         />
@@ -287,7 +286,7 @@ export function DoneBody() {
         title={channel?.local ? "本机桌宠" : "飞书"}
         description={
           channel?.local
-            ? "仅在这台电脑使用"
+            ? "通过桌宠接收消息和审批"
             : channel?.bound === true
               ? `已绑定${channel.appId !== undefined ? ` · ${channel.appId}` : ""}`
               : "还没绑定，之后在「设置」里绑定"
@@ -330,21 +329,6 @@ export function NameBody({ name, setName }: { name: string; setName: (name: stri
         onChange={(e) => setName(e.target.value)}
       />
       <p className="text-ink-dim text-sm">不填也行，噜噜会直接跟你说话</p>
-    </div>
-  );
-}
-
-/** The figures of the desktop pet, each showing its first frame (ADR 0070, ADR 0092). */
-export function FigureBody({
-  figure,
-  pick,
-}: {
-  figure: PetFigure;
-  pick: (figure: PetFigure) => void;
-}) {
-  return (
-    <div className="w-full max-w-[560px]">
-      <FigurePicker figure={figure} pick={pick} scale={0.4} />
     </div>
   );
 }

@@ -14,16 +14,19 @@ export const RELAY_IDLE_MINUTES = 30;
 
 export class Relay {
   private timer: Timer | undefined;
+  private local: RelayState | undefined;
 
   private readonly ctx: HerdContext;
 
-  constructor(ctx: HerdContext) {
+  private readonly takeControl: (id: string) => boolean;
+  constructor(ctx: HerdContext, takeControl: (id: string) => boolean) {
+    this.takeControl = takeControl;
     this.ctx = ctx;
   }
 
   /** The active relay, if its task is still open. */
   current(): RelayState | undefined {
-    const relay = this.ctx.store.getState<RelayState>(RELAY_KEY);
+    const relay = this.stored();
     if (relay === undefined) return undefined;
     const f = this.ctx.following.get(relay.taskId);
     return f === undefined || f.ended ? undefined : relay;
@@ -31,12 +34,14 @@ export class Relay {
 
   /** The stored relay, even if its task has ended. */
   stored(): RelayState | undefined {
+    if (this.ctx.opts.closeStaleTasks === false) return this.local;
     return this.ctx.store.getState<RelayState>(RELAY_KEY);
   }
 
   /** Drops a relay left over from an earlier run. */
   reset(): void {
-    this.ctx.store.deleteState(RELAY_KEY);
+    if (this.ctx.opts.closeStaleTasks === false) this.local = undefined;
+    else this.ctx.store.deleteState(RELAY_KEY);
   }
 
   async start(taskId: string): Promise<void> {
@@ -49,8 +54,17 @@ export class Relay {
     const current = this.current();
     if (current?.taskId === taskId) return;
     if (current !== undefined) await this.end("another relay started");
+    // The other relay may have closed while the previous channel notification was sent.
+    if (f.ended || !this.takeControl(taskId)) {
+      await send(ctx, {
+        kind: "text",
+        text: f.ended ? ctx.texts.taskEnded : ctx.texts.relaySettling,
+      });
+      return;
+    }
     const state: RelayState = { taskId, startedAt: ctx.clock.now().toISOString() };
-    ctx.store.setState(RELAY_KEY, state);
+    if (ctx.opts.closeStaleTasks === false) this.local = state;
+    else ctx.store.setState(RELAY_KEY, state);
     ctx.store.audit("relay.started", { taskId });
     this.touch();
     await send(ctx, { kind: "relay", taskId, taskLabel: f.task.title, active: true });
@@ -60,7 +74,7 @@ export class Relay {
     const { ctx } = this;
     const relay = this.stored();
     if (relay === undefined) return;
-    ctx.store.deleteState(RELAY_KEY);
+    this.reset();
     this.timer?.cancel();
     this.timer = undefined;
     ctx.store.audit("relay.ended", { taskId: relay.taskId, why });

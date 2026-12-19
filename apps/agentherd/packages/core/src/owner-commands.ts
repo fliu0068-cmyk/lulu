@@ -101,7 +101,7 @@ export class OwnerCommands {
         .join("\n");
       // A reply to a task's message goes to that task (ADR 0043).
       const replyTask =
-        inbound.replyTo === undefined ? undefined : ctx.store.taskOfMessage(inbound.replyTo.id);
+        inbound.replyTo === undefined ? undefined : ctx.outbox.taskOfReply(inbound.replyTo);
       await this.onOwnerMessage(text, this.saveImages(inbound.images ?? []), replyTask);
     } catch (error) {
       ctx.store.audit("inbound.error", { message: (error as Error).message });

@@ -341,6 +341,10 @@ board (`task-ack`, see Notices).
 
 ### Delivery
 
+Only a host recovers the shared outbox and closes earlier retry cards. A one-off runner
+(`closeStaleTasks: false`) counts, sends, retries and drops only rows it created, and
+closes only retry cards it sent. Its unsent rows remain available for host recovery.
+
 Messages for the owner (texts, reports, alarms, relay views) go through an outbox in herd.db
 (table `outbox`): stored first, deleted once the channel took them. A failed send is retried
 after 2 s, doubling up to 60 s; after 24 h it is dropped and audited (`send.dropped`). What a
@@ -348,6 +352,16 @@ crash or stop left unsent goes out right after the next start. Each try carries 
 a key, and 飞书 sends a key it has seen within an hour only once, so a message that arrived just
 before a crash or a lost answer is not sent twice ([ADR 0115](../adr/0115-outside-actions-are-recorded.md)). The board, approval cards and
 Herder questions are sent on their own paths.
+
+Before dispatching a queued message, recheck its row and retry time. A withdrawn or
+already delivered row is skipped. A late failure can only reschedule the same pending
+attempt. Withdrawal cannot recall a send already handed to the channel.
+
+On channel acceptance, the reply link and outbox deletion commit together. If this fails,
+the sender records the receipt in state and retries only the local transaction. Replies can
+use that receipt while the link is pending. If state is also unwritable, this protection
+lasts only for the running process. After a crash without a durable receipt, deduplication
+still depends on the channel and its key retention window.
 
 ### Outside actions
 
@@ -865,3 +879,58 @@ separate from confirmed feedback. No extra generation, tools or grants.
 
 Read the final report summary from the live session after asynchronous
 agent events, using the same reply and summary for coverage and follow-up.
+
+### Optional Weixin replay on the resident Herder
+
+An isolated test host may supply weixinShadow for one trusted owner and binding.
+Only then does Herder expose observeWeixin on its internal port. It uses a separate
+queue, scoped task summaries and up to twelve previous turns. Synthetic data only.
+The caller authenticates the owner and supplies visibility and confirmation snapshots.
+Flash receives no tools. Its proposals never enter the normal turn or approval pipeline.
+A confirmation match is a diagnostic, never permission. Check the host snapshot before
+and after inference, consume the offer once and reject stale or malformed evidence.
+The replay host provides a dedicated SQLite connection and a stable owner and binding.
+Reopen the same file and continue increasing the sequence across restarts. Never reuse
+the live task database. Message and offer keys are claimed together before inference.
+A failed request consumes the claim. No automatic retry or task execution follows.
+The last unique focus and up to eight pending constraints survive restarts with the same
+task inventory. When task identity, title, stage or version changes, clear conversation
+context but retain the idempotency keys. Model-facing task aliases are turn-local.
+Only redaction-checked synthetic dialogue belongs in this test store. The host owns
+its lifetime and deletion. No automatic retention limit applies to idempotency keys.
+No channel subscription, RPC, durable inbox, or live execution is enabled by this path.
+
+For a bound confirmation the model can label an answer as accept, reject or unclear.
+The host supplies the operation and task. A rejection declines the pending request and
+cannot confirm it. A match also requires a standalone reply, consistent operation,
+fresh delivery, matching owner, binding, scope and version. Ordinary task controls
+stay on the proposal path. No diagnostic can authorize an action.
+The isolated context retains first mentions and the last 32 groups of task proposals
+in conversational order. Query, pause and multi-target references use this history.
+It reflects model proposals, not verified task events. A change in inventory clears it.
+
+In read-only replay, direct confirmation of the proposed outcome is distinct from
+the sentiment of the verb. For nonliteral acceptances, a second Flash request sees
+only the task title, requested operation and reply. It receives neither the previous
+decision nor conversation history. Require agreement on one immediate, unchanged
+operation and check the host snapshot again after the request. Both calls use the
+same model and can share errors. This signal must never authorize an actual action.
+Conflicting or missing evidence may return a diagnostic reconfirmation prompt.
+It is never sent. A new attempt needs a new host-issued question. The old one stays
+consumed. The replay host must still provide identity, scope and delivery evidence.
+
+A second model's agreement is insufficient. The full reply must also match a
+closed, operation-specific grammar with no open argument slots. Unrecognized
+modifiers, names, quantities or additional clauses require a new confirmation.
+
+### One-use task cards in isolated replay
+
+A valid, unresolved offer can return a new card when the host supplies an artifact
+label, recipient, scope and digest. Show the exact task, operation, version and
+object before asking the owner. The trusted UI can submit confirm, edit or cancel
+via the internal chooseWeixin method. This is not an RPC or model tool. Never trust
+identity or delivery flags copied from an inbound message.
+The host rechecks its snapshot and visible task, verifies the complete card, and
+consumes the nonce in SQLite. A later message, expiry or changed details invalidate
+the choice. Edit and cancel consume the card without a match. Editing requires a
+new host offer. All results are diagnostic and cannot dispatch or grant permissions.
