@@ -14,7 +14,7 @@ function fillModels() {
   $("key").value="";
   $("baseUrl").hidden=!!models.length;
   $("baseUrl").value="";
-  $("key").placeholder=models.length?"粘贴密钥，仅保存在本机":"本机无鉴权服务可留空";
+  $("key").placeholder=models.length?"粘贴 API Key":"本机无鉴权服务可留空";
 }
 $("provider").onchange=fillModels;
 $("baseUrl").oninput=()=>{ $("key").value=""; };
@@ -42,33 +42,35 @@ function show(n) {
   step = n;
   document.querySelectorAll("section").forEach((s,i)=>{s.hidden=i!==n;});
   document.querySelectorAll("nav span").forEach((s,i)=>{
+    s.classList.toggle("done",i<n);
     if(i===n) s.setAttribute("aria-current","step");
     else s.removeAttribute("aria-current");
   });
   note("");
   if(n === 1) {
-    $("test").textContent = configured ? "继续 →" : "测试并保存";
+    $("test").textContent = configured ? "继续" : "测试并保存";
     $("choices").hidden=configured;
     $("key").value="";
     if(configured) $("modelInfo").textContent="已配置 "+chosen+"。可在桌宠设置中更换当前档案的模型。";
   }
   if(n===2) {
-    $("code").textContent = blocked ? "已有连接" : paired ? "已保存绑定" : "个人微信";
+    $("code").querySelector("img")?.remove();
+    $("codeLabel").textContent = blocked ? "已有连接" : paired ? "已保存绑定" : "个人微信";
     $("scan").hidden = !blocked && paired;
     $("scan").textContent=blocked?"使用已有绑定":"显示二维码";
     $("paired").hidden = blocked || !paired;
-    $("pairTitle").textContent = blocked ? "保留原有微信连接" : paired ? "已在本机档案中绑定" : "准备好手机了吗？";
+    $("pairTitle").textContent = blocked ? "保留原有微信连接" : paired ? "已绑定个人微信" : "用微信扫一扫";
     $("pairInfo").textContent = blocked ? "先退出原微信监听，再使用已有绑定。不会复制登录密钥或导入旧任务。也可以只用桌面。" :
-      paired ? "已找到本机档案，启动后才能确认微信是否在线。若微信登录已失效，复用档案无法续期。" :
-      "打开微信「扫一扫」。如提示替换其他绑定，请取消。配对码仅在本机输入。";
+      paired ? "启动后会检查微信连接。若微信登录已失效，复用档案无法续期。" :
+      "打开二维码后，用手机微信扫描。如提示替换其他绑定，请取消。配对码仅在本机输入。";
   }
   if(n===3) {
     $("summary").textContent = chosen+(phone?" · 已选择微信档案，启动后检查连接":" · 仅使用桌面");
     $("permissions").hidden=!phone;
-    $("example").textContent = phone ? "在微信发「任务列表」，看看当前有哪些任务。" : "帮我整理一下今天的工作计划。";
-    $("followup").textContent = phone ? "再从微信发一个问题，展开桌宠接着聊。" : "也可以发一个 GitHub PR 链接，问问是否已经合并。";
+    $("example").textContent = phone ? "任务列表" : "帮我整理一下今天的工作计划。";
+    $("followup").textContent = phone ? "在微信里发出这句话，就能查看任务进度。" : "也可以发一个 GitHub PR 链接，问问是否已经合并。";
     $("start").textContent = phone ? "关联并启动微信与桌宠" : "打开桌宠";
-    $("scope").textContent = phone ? "微信与桌宠共用对话、任务和审批。首次发来消息后，桌面对话和任务通知也会发到本人微信。引用审批消息回复「同意」或「拒绝」。" :
+    $("scope").textContent = phone ? "首次收到微信消息后，桌面对话和任务通知也会发到本人微信。请引用审批消息回复「同意」或「拒绝」。" :
       "将切换到独立桌面档案。原微信档案和任务会保留。";
   }
 }
@@ -134,7 +136,8 @@ $("start").onclick=async()=>{
 api.observe(({type,data})=>{
   if(type==="qr"&&scanning&&typeof data==="string"&&data.startsWith("data:image/png;base64,")) {
     const img=document.createElement("img"); img.alt="请用本人微信扫码"; img.src=data;
-    $("code").replaceChildren(img);note("等待微信确认…");
+    $("code").querySelector("img")?.remove();
+    $("code").append(img);note("等待微信确认…");
   }
 });
 show(0);

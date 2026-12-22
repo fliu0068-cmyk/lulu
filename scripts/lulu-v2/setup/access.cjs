@@ -7,7 +7,7 @@ function openAccess({root,filesHome},parent) {
   if(panel){panel.show();panel.focus();return;}
   panel=new BrowserWindow({
     title:"噜噜 · 离开 Mac 前",width:660,height:640,resizable:false,fullscreenable:false,
-    parent,modal:!!parent,titleBarStyle:"hiddenInset",vibrancy:"under-window",backgroundColor:"#00000000",
+    parent,modal:!!parent,titleBarStyle:"hiddenInset",backgroundColor:"#181818",
     webPreferences:{preload:join(__dirname,"access-preload.cjs"),sandbox:true,contextIsolation:true,nodeIntegration:false}
   });
   panel.webContents.setWindowOpenHandler(()=>({action:"deny"}));
