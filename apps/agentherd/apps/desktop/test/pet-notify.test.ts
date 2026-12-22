@@ -159,7 +159,7 @@ describe("the menu bar (ADR 0079)", () => {
     const now = at("23:00");
     const pet = {
       on: true,
-      figure: "deepseek" as const,
+      figure: "lulu" as const,
       notify: true,
       sound: true,
       quietHours: "22:00-08:00",

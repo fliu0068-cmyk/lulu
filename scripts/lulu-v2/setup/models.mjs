@@ -101,7 +101,3 @@ export async function complete(picked,messages,tools,signal,maxTokens=2400) {
   const u=reply.usage;
   return {message,usage:u && {prompt_tokens:u.input+u.cacheRead,prompt_cache_hit_tokens:u.cacheRead,completion_tokens:u.output}};
 }
-
-export async function configuredCompletion(messages,tools,signal,maxTokens) {
-  return complete(current(process.env.LULU_MODEL_HOME),messages,tools,signal,maxTokens);
-}

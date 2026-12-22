@@ -452,21 +452,7 @@ tool for development, because Claude Code and Codex cannot run on the developmen
 
 The local Host queues turns on overlapping physical folders, including parent and child paths and directory links. Independent folders can run while a turn waits for approval. Two isolated Git copies can run together and synchronize through the existing conflict handling. See [ADR 0120](../adr/0120-local-folder-queue.md).
 
-### Weixin text turn in the local preview
-
-ADR 0126 permits one isolated turn on a finished Pi task. The agent must
-load its original session. Reject a pending message, compaction, another
-writer, missing history or an unverified model. The bridge disables tools,
-MCP, automatic extension discovery, skills, templates and context files.
-Only the isolated text operation may prompt. A successful turn records
-the redacted prompt and reply under the same task version check. Hold
-automatic continuations until the desktop owner completes a turn.
-A native Pi desktop reopen and a phone transfer must first claim the same
-task in shared storage. A second host cannot use desktop recovery to consume
-a shutdown ticket while that claim exists. Release only the matching claim
-after the operation settles. Desktop Pi holds its claim through the live
-session. A restart skips occupied open tasks and outside actions. Recheck
-the claim after reading the board and reject stale board writes.
+### Pi ownership and recovery
 
 Under [ADR 0132](../adr/0132-pi-transfer-recovery.md), persist the launch
 gap and record the private group before ACP initialization. On local POSIX
@@ -481,49 +467,9 @@ The shared POSIX host rescans claims every ten seconds until shutdown.
 Only the host that recovered the claim restores that task. An interruption
 summary uses the outbox without replacing an interactive question.
 Do not use a timeout to infer exit. Preserve pending submissions and require
-desktop review of a recovered session before another phone turn. Mark
+desktop review of a recovered session before continuing. Mark
 unfinished outside actions for that task as unsure in the same transaction,
 including when the group exits after the startup sweep.
-Before spawning an isolated bridge for a closed session, persist a
-shutdown ticket against the validated task snapshot. This protects the
-session while ACP initialization is pending. Live transfers keep their original
-retirement ticket. A successful reservation consumes the ticket atomically.
-If the load ends without submission, clear its own ticket only when no
-child was launched or exit was verified. A crash or uncertain exit keeps further
-phone loads blocked.
-Check the closed task inside both the reservation and reply transactions.
-Require the same end timestamp, version, model, directory and unique Pi
-session, no open approval, no failure and no one-off reservation. A new
-shutdown marker prevents reply commit. Keep an unresolved reservation
-if the task changes after submission.
-Recheck cancellation after the grant callback, including before retiring
-desktop Pi. Revalidate after the reservation commits and before sending
-text. Revocation at that point leaves the reservation in place and sends
-nothing. After submission a revoked turn has an unknown outcome.
-
-The host claims each binding and request ID pair with a single SQLite
-insert. The pending value identifies this attempt without storing message
-text or the grant token. Dispatch requires the same claim. A completion
-may replace only its own pending value. Rotate the phone grant version
-only after the successful outcome is recorded. A conflicting outcome
-leaves the local grant unusable for further writes.
-
-A running Pi may enter a waiting handoff (ADR 0127). The desktop keeps
-its current turn. A new prompt or steer retires that invitation. Require
-a successful turn, drained queues, no background work or approval, and
-the same launch configuration. The first fresh text triggers retirement
-of the old Pi. The isolated bridge checks the previous process's file
-fingerprint. The task and native session IDs stay the same.
-
-### Weixin structured starts
-
-Expose installed, locally configured managed model pairs with unknown cost,
-private workspace scope and conditional resume support (ADR 0128). Respect
-explicit executor and model constraints in both the owner request and task.
-Decline ambiguous manual choices. A non-default model needs a current preview
-and confirmation. Record the selected pair and reason without launch details.
-Failure cannot authorize a new provider or replacement task.
-
 For a late Pi recovery, include uncertain outside actions in the notice.
 If reading or marking that evidence fails, retry the notice transaction
 on the next scan. Never retry the action itself.

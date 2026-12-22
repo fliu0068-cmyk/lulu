@@ -1,13 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {mkdtempSync,rmSync,realpathSync,mkdirSync,writeFileSync,utimesSync,truncateSync} from "node:fs";
+import {mkdtempSync,rmSync,realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {DatabaseSync} from "node:sqlite";
 import {selection,current,verifySelection,complete,catalog} from "./models.mjs";
 import {trial} from "./profile.mjs";
-import {artifacts} from "../weixin-supervisor/artifacts.mjs";
 const fixture=t=>{
   const home=realpathSync(mkdtempSync(join(tmpdir(),"lulu-model-")));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
@@ -56,33 +54,4 @@ test("custom endpoint receives setup test and Weixin tool calls using the select
     assert.equal(r.auth,"Bearer fixture-only");
   }
   assert.equal(requests.at(-1).body.messages.at(-1).role,"tool");
-});
-test("daily search finds yesterday's presentation, keeps oversized decks metadata-only and blocks traversal", async t=>{
-  const root=fixture(t),db=new DatabaseSync(":memory:");
-  t.after(()=>db.close());
-  const files=artifacts({db,home:root,lab:root,binding:"fixture",root,now:Date.now,valid:async()=>true,clean:x=>x});
-  mkdirSync(join(root,"Documents"));
-  const file=join(root,"Documents","高斯论文汇报.pptx");
-  writeFileSync(file,"fixture");
-  const date=new Date(Date.now()-86400000);
-  utimesSync(file,date,date);
-  const query={scope:"documents",terms:"高斯",extension:"pptx",date:date.toLocaleDateString("sv-SE")};
-  const found=(await files.search(query)).hits[0];
-  assert.equal(found.name,"高斯论文汇报.pptx");
-  assert.equal((await files.file(found.ref)).data.toString(),"fixture");
-  truncateSync(file,9*1024*1024);
-  await assert.rejects(files.file(found.ref));
-  const large=(await files.search(query)).hits[0];
-  assert.equal(large.ref,undefined);
-  assert.match(large.limitation,/8 MiB/);
-  await assert.rejects(files.search({...query,folder:"../Downloads"},"找白底证件照"));
-});
-test("macOS losing a fast helper's exit notification never repeats the action",async()=>{
-  const {launchOnce}=await import("../weixin/native.mjs");
-  let count=0;
-  const run=async()=>{count++;throw Object.assign(Error(),{code:1,stderr:"kevent() failed: No such process"});};
-  await launchOnce(run,"fixture","id");
-  assert.equal(count,1);
-  await assert.rejects(launchOnce(run,"fixture","id",AbortSignal.abort()));
-  await assert.rejects(launchOnce(async()=>{throw Error("missing helper")},"fixture","id"));
 });

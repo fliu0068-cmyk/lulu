@@ -18,7 +18,7 @@ function setup() {
   };
   function child() {
     return fork(join(runtime,"scripts/lulu-v2/setup/worker.mjs"), [], {
-      cwd: runtime, env: {...env,LULU_PRIOR_DB:prior,LULU_USE_PRIOR:reuse?"1":"0",LULU_FILES_HOME:homedir(),LULU_HELPERS:join(process.resourcesPath,"Helpers")}, execPath: join(runtime,"node"), execArgv: [],
+      cwd: runtime, env: {...env,LULU_PRIOR_DB:prior,LULU_USE_PRIOR:reuse?"1":"0"}, execPath: join(runtime,"node"), execArgv: [],
       stdio: ["ignore","ignore","ignore","ipc"]
     });
   }

@@ -197,7 +197,7 @@ export class Herd {
       mailbox: () => this.mailbox,
       waits: () => this.waits,
     };
-    this.relays = new Relay(this.ctx, (id) => this.runner.desktopRelay(id));
+    this.relays = new Relay(this.ctx);
     this.runner = new TaskRunner(this.ctx, this.relays, this);
     this.owner = new OwnerCommands(this.ctx, this.relays, this);
     this.registry.onChange((row) => {
@@ -398,6 +398,7 @@ export class Herd {
       noticeLevels: () => noticeLevels(this.store),
       setNoticeLevel: (kind, level) => setNoticeLevel(this.store, kind, level),
       audit: (type, data) => this.store.audit(type, data),
+      ...(this.opts.toolProgress ? { toolProgress: this.opts.toolProgress } : {}),
       recordRequest: (request) => this.store.addHerderRequest(request),
       recordTurn: (role, text, taskId) => {
         this.store.addHerderTurn(role, text, taskId);
@@ -708,19 +709,8 @@ export class Herd {
     images?: OwnerImage[],
     allowed?: readonly OutboundStep[],
     from: PromptFrom = "owner",
-    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
-    return this.runner.startTask(
-      profileId,
-      cwd,
-      ownerText,
-      prompt,
-      model,
-      images,
-      allowed,
-      from,
-      beforeStart,
-    );
+    return this.runner.startTask(profileId, cwd, ownerText, prompt, model, images, allowed, from);
   }
 
   /**
@@ -734,26 +724,6 @@ export class Herd {
     from: PromptFrom = "owner",
   ): Promise<RunResult> {
     return this.runner.promptTask(taskId, text, images, from);
-  }
-
-  textHandoff(id: string) {
-    return this.runner.textHandoff(id);
-  }
-
-  canRelayText(id: string): boolean {
-    return this.runner.canRelayText(id);
-  }
-
-  relayText(id: string, text: string, valid: () => boolean, signal?: AbortSignal) {
-    return this.runner.relayText(id, text, valid, signal);
-  }
-
-  /** Acknowledge only after the original session opens and accepts the prompt.
-   * Waiting for the turn to finish here would block delivery of its approval card. */
-  queueOwnerFollowUp(taskId: string, text: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.runner.promptTask(taskId, text, [], "owner", false, false, resolve).catch(reject);
-    });
   }
 
   /** Cancels the current turn of a task, then sends the text as the next prompt. */

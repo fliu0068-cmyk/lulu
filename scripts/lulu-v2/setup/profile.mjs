@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, lstatSync, copyFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, lstatSync, copyFileSync, chmodSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { current } from "./models.mjs";
 import { previewName, desktopLink } from "../../../apps/agentherd/packages/herder/src/lulu-link.ts";
-import { linkDesktop } from "../weixin/controls.mjs";
+
 import { openState } from "../weixin/bridge.mjs";
 
 function privateDir(path) {
@@ -98,7 +98,9 @@ export function trial(root, priorDb) {
         const home = target(saved);
         ensureHome(home);
         privateDir(dir);
-        if (!linkDesktop(dir, home, saved, true)) throw Error("link");
+        const marker = join(dir, "desktop.link");
+        writeFileSync(marker, expected, { mode: 0o600 });
+        if (readFileSync(marker, "utf8") !== expected) throw Error("link");
         return home;
       });
     },

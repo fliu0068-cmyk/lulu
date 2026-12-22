@@ -15,12 +15,7 @@ export async function probe(key,home) {
       return ["EACCES","EPERM"].includes(e.code)?"denied":"error";
     }
   }
-  if(!["computer","web","ui"].includes(key)) throw Error("unknown permission");
-  const result=key==="computer"
-    ? await (await import("../weixin-supervisor/computer-use.mjs")).computerStatus(undefined,true)
-    : await (await import("../weixin-supervisor/ui-bridge.mjs")).bridge({probe:"yes"},AbortSignal.timeout(15000),key==="web");
-  if(result.unavailable || result.installed===false) return "error";
-  return result.trusted===true?"ready":"denied";
+  throw Error("unknown permission");
 }
 if(process.send) process.once("message",async key=>{
   let result="error";

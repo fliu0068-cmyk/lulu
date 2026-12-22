@@ -1,3 +1,5 @@
+> 历史档案。旧命令和安装步骤已停用。请查看[当前架构](lulu-architecture.md)和[使用指南](README.md)。
+
 # Lulu 1.0 Beta · macOS 源码预览
 
 本页仅记录历史源码的构建方法。[当前安装指南](lulu-install.md)

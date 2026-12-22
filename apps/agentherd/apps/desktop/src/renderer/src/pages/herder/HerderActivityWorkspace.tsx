@@ -11,6 +11,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, History, Maximize2, Search } 
 import { useEffect, useMemo, useState } from "react";
 import { hhmm } from "../../components/labels";
 import { Badge, EmptyState, Group } from "../../components/ui";
+import { useApp } from "../../store";
 import type { HerderModalState } from "./types";
 
 const TRIGGERS: Record<HerderActivityTurn["trigger"], string> = {
@@ -131,6 +132,7 @@ export function HerderActivityWorkspace({
   onJumpRound: (seq: number) => void;
   onOpenModal: (modal: HerderModalState) => void;
 }) {
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | undefined>();
@@ -226,7 +228,7 @@ export function HerderActivityWorkspace({
           <EmptyState
             icon={<History size={18} />}
             title="还没有记录"
-            text="在飞书或桌宠里跟噜噜说句话，它的每一步都会记在这里。"
+            text={`在${weixin ? "微信" : "飞书"}或桌宠里跟噜噜说句话，它的每一步都会记在这里。`}
           />
         </Group>
       </div>

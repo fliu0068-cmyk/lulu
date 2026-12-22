@@ -13,6 +13,35 @@ export function FeishuSection() {
   const channel = useApp((s) => s.status?.channel);
   const [binding, setBinding] = useState(false);
   if (channel === undefined) return null;
+  if (channel.weixin) {
+    return (
+      <Section title="消息与审批">
+        <Group>
+          <Row
+            icon={
+              <IconTile tone="blue">
+                <MessageSquare size={15} />
+              </IconTile>
+            }
+            title="个人微信与桌宠共用会话"
+            description="每次启动后，先在微信发送「任务列表」。之后，桌宠中输入的内容、噜噜的回复、任务报告和审批请求也可能发到本人微信。旧微信记录不会导入。"
+          />
+          <Row
+            title="微信连接状态"
+            description="右键点击程序坞中的噜噜查看连接状态。若绑定失效，选择「重新设置噜噜…」。"
+          />
+          <Row
+            title="引用审批"
+            description="长按对应的审批消息，引用并回复「同意」或「拒绝」。无法引用时，发送「待审批」，按提示在五分钟内用一次性编号回复。也可以在桌宠里处理。"
+          />
+          <Row
+            title="共享会话的任务权限"
+            description="微信和桌面发起的任务共用审批规则。自动协助不会整单放行。执行器内置的操作可能不会发起权限请求。"
+          />
+        </Group>
+      </Section>
+    );
+  }
   const bound = channel.bound && !channel.local;
   const switchLocal = async () => {
     const status = await call((h) => h.setupLocal());
@@ -35,7 +64,7 @@ export function FeishuSection() {
                 ? `应用 ${channel.appId}`
                 : "飞书机器人已就绪"
               : channel.local
-                ? "在桌宠里查看进度、回复消息和处理审批。用微信控制电脑时，请保留本机模式。"
+                ? "在桌宠里查看进度、回复消息和处理审批。"
                 : "扫码后任务进度和审批请求会发到飞书"
           }
           trailing={

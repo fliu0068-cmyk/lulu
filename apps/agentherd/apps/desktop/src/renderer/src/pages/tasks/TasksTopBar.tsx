@@ -2,6 +2,7 @@
 
 import { AlertTriangle } from "lucide-react";
 import { Dot } from "../../components/ui";
+import { useApp } from "../../store";
 import type { TaskFilter } from "../../tasks";
 
 export function TasksTopBar({
@@ -23,6 +24,7 @@ export function TasksTopBar({
   onJumpStuck: () => void;
   onGoAgents: () => void;
 }) {
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const hasLive = ownerCount > 0 || activeCount > 0 || stuckCount > 0;
   return (
     <header className="app-drag flex h-[50px] shrink-0 items-center justify-between gap-3 border-line border-b bg-canvas px-5">
@@ -76,7 +78,7 @@ export function TasksTopBar({
       </div>
 
       <span className="hidden truncate text-ink-muted text-xs md:inline">
-        在飞书或桌宠里让噜噜开任务，这里实时看进度与直接审批
+        在{weixin ? "微信" : "飞书"}或桌宠里让噜噜开任务，这里实时看进度与直接审批
       </span>
     </header>
   );

@@ -122,18 +122,20 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0116](0116-the-herders-answers-name-their-sources.md) | An answer with facts is looked up first and ends with a 「出处：」 line of the pages read (or the tool or task, or 「没查，凭我知道的」 for advice not looked up; none for small talk); before it is sent, code takes out each source whose link no owner message, tool result, page passed to a tool or task report showed, and says the answer came from memory when none is left | Accepted |
 | [0117](0117-memory-comes-back-by-example-requests.md) | Every memory entry but the profile carries 2–3 example requests in the owner's words; a turn brings an entry only when it is close (cosine ≥ 0.65) to one of them or to the entry, with no keyword match, and keeps what it brought for 10 minutes; older entries get examples from the memory model; general know-how nobody here taught is not kept | Accepted |
 | [0118](0118-the-profile-card-keeps-three-fields.md) | The owner's profile card keeps three fields, 称呼, 身份 and 回答方式; entries of 在做, 作息, 喜好 and 在意 are deleted when the database is opened, and the Herder and reviews no longer write them | Accepted |
-| [0119](0119-weixin-turn.md) | Local Weixin preview uses a scoped turn on the resident Herder | Accepted |
+| [0119](0119-weixin-turn.md) | Local Weixin preview uses a scoped turn on the resident Herder | Superseded by 0135 |
 | [0120](0120-local-folder-queue.md) | Queue overlapping local task folders | Accepted |
 | [0121](0121-local-pdf-lookup.md) | Look up text in a dropped PDF locally | Accepted |
 | [0122](0122-lulu-owner-memory.md) | Allow bounded owner memory across the Lulu preview | Accepted |
 | [0123](0123-lulu-assistant.md) | Local reminders, utility controls and preview packaging | Accepted |
-| [0124](0124-lulu-work-context.md) | Scope work memory and last-method references to one binding | Accepted |
+| [0124](0124-lulu-work-context.md) | Scope work memory and last-method references to one binding | Superseded by 0135 |
 | [0125](0125-lulu-preview-settings.md) | Single Lulu portrait and separate Weixin approval guidance | Accepted |
-| [0126](0126-weixin-text-relay.md) | Invite one desktop task for a Weixin report or text turn | Accepted |
-| [0127](0127-weixin-running-handoff.md) | Retire an active Pi at a turn boundary | Accepted |
-| [0128](0128-weixin-executor-selection.md) | Bind Weixin dispatch to a configured executor and model | Accepted |
-| [0129](0129-weixin-style-revisions.md) | Compare Weixin reply style revisions at write time | Accepted |
-| [0130](0130-weixin-offline-style.md) | Buffer one explicit owner style edit per Weixin binding | Accepted |
+| [0126](0126-weixin-text-relay.md) | Invite one desktop task for a Weixin report or text turn | Superseded by 0135 |
+| [0127](0127-weixin-running-handoff.md) | Retire an active Pi at a turn boundary | Superseded by 0135 |
+| [0128](0128-weixin-executor-selection.md) | Bind Weixin dispatch to a configured executor and model | Superseded by 0135 |
+| [0129](0129-weixin-style-revisions.md) | Compare Weixin reply style revisions at write time | Superseded by 0135 |
+| [0130](0130-weixin-offline-style.md) | Buffer one explicit owner style edit per Weixin binding | Superseded by 0135 |
 | [0131](0131-pi-process-ownership.md) | Verify the Pi bridge group before transferring a session | Accepted |
 | [0132](0132-pi-transfer-recovery.md) | Recover a local Pi writer after a host crash | Accepted |
 | [0133](0133-pi-launch-gate.md) | Gate Pi execution and rescan abandoned transfers | Accepted |
+| [0134](0134-lulu-native-weixin.md) | Share the desktop Herd with personal Weixin in Lulu | Accepted |
+| [0135](0135-retire-phone-runtime.md) | Retire standalone Lulu phone execution and packaging | Accepted |

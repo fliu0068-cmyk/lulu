@@ -7,6 +7,7 @@
 // into a dot, which counts what came meanwhile.
 
 import {
+  type HostStatus,
   PET_DROP_MAX,
   type PetCard,
   type PetSettings,
@@ -182,6 +183,7 @@ export function Pet() {
   useEffect(() => bridge.pet?.onPose?.(setPose), []);
   /** Quiet hours and snoozes (ADR 0079); undefined from an older host. */
   const [settings, setSettings] = useState<PetSettings>();
+  const [weixin, setWeixin] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -333,8 +335,9 @@ export function Pet() {
     h.pet()
       .then((v) => apply(v, true))
       .catch(() => undefined);
-    const onStatus = (s: { pet?: PetSettings }) => {
+    const onStatus = (s: HostStatus) => {
       setSettings(s.pet);
+      setWeixin(s.channel.weixin === true);
     };
     h.status()
       .then(onStatus)
@@ -1290,19 +1293,6 @@ export function Pet() {
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
         />
-        {view.sharedAvailable && !draft && !offline && !drops.length && (
-          <button
-            type="button"
-            className="pet-suggest"
-            title="填入 /共享 查看两端共享记忆的用法，按回车发送"
-            onClick={() => {
-              setDraft("/共享");
-              inputEl.current?.focus();
-            }}
-          >
-            共享记忆
-          </button>
-        )}
         {suggestion !== undefined && (
           <button
             type="button"
@@ -1370,11 +1360,18 @@ export function Pet() {
                 backgroundPosition: "50% 9%",
               }}
             />
-            <span className="pet-who">
+            <span
+              className="pet-who"
+              title={
+                weixin
+                  ? "桌宠对话和任务消息可能发到本人微信。右键点击程序坞中的噜噜查看微信连接状态。"
+                  : undefined
+              }
+            >
               <b>噜噜</b>
               <small>
                 <i className={offline ? "pet-online off" : "pet-online"} />
-                {statusOf(!offline, working)}
+                {statusOf(!offline, working, weixin)}
               </small>
             </span>
             <button
@@ -1426,6 +1423,7 @@ export function Pet() {
           </div>
           {browsing && tools && (
             <LuluAssistant
+              weixin={weixin}
               height={size.list}
               state={assistant}
               calm={companionCalm}

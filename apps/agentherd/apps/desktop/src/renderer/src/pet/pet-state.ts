@@ -311,8 +311,9 @@ export function eventOf(text: string): { task?: string; text: string } {
 }
 
 /** The line under 「主管」 at the top of the conversation. */
-export function statusOf(connected: boolean, working: number): string {
+export function statusOf(connected: boolean, working: number, weixin = false): string {
   if (!connected) return "正在连接本机服务";
+  if (weixin) return working > 0 ? `微信共享 · ${working} 个任务` : "与微信共享对话";
   return working > 0 ? `已连接 · ${working} 个任务在跑` : "已连接";
 }
 

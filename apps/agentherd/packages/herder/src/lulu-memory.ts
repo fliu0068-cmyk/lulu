@@ -20,12 +20,6 @@ function durable(line: string) {
     );
   return match?.[1] ? canonical(match[1]) : undefined;
 }
-// A historical phone note can be compared locally without sharing the note.
-export function recordedReplyStyle(text: string) {
-  const line = text.trim().replace(/[。！!]$/u, "");
-  return stylePattern.exec(line)?.[1] ?? durable(line);
-}
-
 // Keep only a normalized signal in RAM. A suggestion never edits the owner's profile.
 const signals = new WeakMap<MemoryStore, { style: string; at: number }>();
 export function styleHint(memory: MemoryStore, text: string, now = Date.now()) {
@@ -54,12 +48,7 @@ export function sharedStyle(memory: MemoryStore) {
   return row?.sourceRef === styleRef ? stylePattern.exec(row.abstract)?.[1] : undefined;
 }
 
-export function luluPreference(
-  memory: MemoryStore,
-  text: string,
-  phone = false,
-  verifyStyle?: () => void,
-) {
+export function luluPreference(memory: MemoryStore, text: string) {
   if (
     /(?:吗|么|呢|好吗|可以吗)[。！!]?$/u.test(text.trim()) &&
     !text.trim().startsWith("我的回答方式")
@@ -71,28 +60,26 @@ export function luluPreference(
   if (!forget && !match) {
     if (line === "我的回答方式是什么" || line === "查看回答方式")
       return sharedStyle(memory) ?? "暂时没有跨端回答偏好。";
-    if (!phone) {
-      const identity = /^(?:以后叫我|记住我的称呼是)([\p{Script=Han}a-zA-Z]{1,10})$/u.exec(line);
-      const role = /^记住我的身份是([\p{Script=Han}a-zA-Z]{1,16})$/u.exec(line);
-      const clear = /^忘掉我的(称呼|身份)$/u.exec(line);
-      if (identity || role || clear) {
-        const field = clear?.[1] ?? (identity ? "称呼" : "身份");
-        const value = identity?.[1] ?? role?.[1];
-        const old = memory
-          .list({ kinds: ["profile"] })
-          .find((r) => profileField(r.abstract) === field);
-        if (value) {
-          const abstract = field + "：" + value;
-          if (memory.redact(abstract) !== abstract) return "这条信息没有保存。";
-          if (old?.abstract !== abstract)
-            memory.write([{ op: "add", kind: "profile", abstract }], {
-              actor: "owner",
-              source: "owner_edit",
-            });
-        } else if (old)
-          memory.write([{ op: "remove", id: old.id }], { actor: "owner", source: "owner_edit" });
-        return value ? "已更新电脑画像中的" + field + "。" : "已清空电脑画像中的" + field + "。";
-      }
+    const identity = /^(?:以后叫我|记住我的称呼是)([\p{Script=Han}a-zA-Z]{1,10})$/u.exec(line);
+    const role = /^记住我的身份是([\p{Script=Han}a-zA-Z]{1,16})$/u.exec(line);
+    const clear = /^忘掉我的(称呼|身份)$/u.exec(line);
+    if (identity || role || clear) {
+      const field = clear?.[1] ?? (identity ? "称呼" : "身份");
+      const value = identity?.[1] ?? role?.[1];
+      const old = memory
+        .list({ kinds: ["profile"] })
+        .find((r) => profileField(r.abstract) === field);
+      if (value) {
+        const abstract = field + "：" + value;
+        if (memory.redact(abstract) !== abstract) return "这条信息没有保存。";
+        if (old?.abstract !== abstract)
+          memory.write([{ op: "add", kind: "profile", abstract }], {
+            actor: "owner",
+            source: "owner_edit",
+          });
+      } else if (old)
+        memory.write([{ op: "remove", id: old.id }], { actor: "owner", source: "owner_edit" });
+      return value ? "已更新电脑画像中的" + field + "。" : "已清空电脑画像中的" + field + "。";
     }
     return undefined;
   }
@@ -103,12 +90,11 @@ export function luluPreference(
   signals.delete(memory);
   const meta = { actor: "owner", source: "owner_edit", sourceRef: styleRef } as const;
   if (forget) {
-    if (old) memory.write([{ op: "remove", id: old.id }], meta, verifyStyle);
+    if (old) memory.write([{ op: "remove", id: old.id }], meta);
     return "已清空两端的回答偏好。";
   }
   const abstract = "回答方式：" + match;
-  if (old?.abstract !== abstract)
-    memory.write([{ op: "add", kind: "profile", abstract }], meta, verifyStyle);
+  if (old?.abstract !== abstract) memory.write([{ op: "add", kind: "profile", abstract }], meta);
   return "已记住，电脑和微信都会按这个方式回答：" + match + "。";
 }
 
@@ -143,9 +129,9 @@ export function isLuluMemoryRequest(text: string) {
   );
 }
 
-export function luluMemory(memory: MemoryStore, text: string, phone = false) {
+export function luluMemory(memory: MemoryStore, text: string) {
   const line = normalize(text);
-  if (!isLuluMemoryRequest(text)) return phone ? undefined : luluPreference(memory, text);
+  if (!isLuluMemoryRequest(text)) return luluPreference(memory, text);
   if (line === "核对回答方式") {
     const row = memory
       .list({ kinds: ["profile"] })
@@ -159,7 +145,7 @@ export function luluMemory(memory: MemoryStore, text: string, phone = false) {
   const found = project.exec(first ?? "");
   const update = progress.exec(line);
   if (!overview.test(line) && !found && !update && !ask.test(line) && !clear.test(line))
-    return luluPreference(memory, line, phone);
+    return luluPreference(memory, line);
   const old = memory.list({ kinds: ["project"] }).find((r) => r.sourceRef === projectRef);
   const meta = { actor: "owner", source: "owner_edit", sourceRef: projectRef } as const;
   const saved = old?.source === "owner_edit" ? storedProject.exec(old.abstract) : null;
@@ -168,7 +154,6 @@ export function luluMemory(memory: MemoryStore, text: string, phone = false) {
       "跨端近况（本人陈述）",
       "当前项目：" + (saved?.[0] ?? "未设置"),
       "回答方式：" + (sharedStyle(memory) ?? "未设置"),
-      "单独共享的笔记可用 /共享列表 查看。",
     ].join("\n");
   if (old && !saved && !clear.test(line)) return "项目记录格式已变化，请在电脑记忆页核对。";
   if (ask.test(line)) return old ? "你最近在做" + old.abstract + "。" : "还没有记录跨端项目近况。";
@@ -187,5 +172,5 @@ export function luluMemory(memory: MemoryStore, text: string, phone = false) {
       meta,
     );
   }
-  return "两端已记住：" + abstract + "。" + (second ? luluPreference(memory, second, phone) : "");
+  return "两端已记住：" + abstract + "。" + (second ? luluPreference(memory, second) : "");
 }

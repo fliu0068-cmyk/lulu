@@ -326,71 +326,11 @@ a reaction.
 
 Lulu preview: standalone owner requests for a name or explicit role edit the desktop card. A fixed vocabulary of reply styles may be shared. Preserve manual styles.
 
-### Lulu owner memory (ADR 0122)
+### Lulu settings and voice
 
-The bound phone can set or clear a fixed reply style and a current project
-category and phase. A follow-up phase update requires a current project.
-Only the tagged style is included in ordinary phone prompts. The desktop pet
-handles the same statements locally before goal routing. Unknown phrases
-follow normal conversation rules. The owner card keeps its three fields.
-
-### Shared work context (ADR 0124)
-
-In the bound preview the assistant tab prepares drafts. Work memory commands
-list, inspect, replace and clear a named context. Supported work statements
-use the configured text model and must yield literal evidence. Explicit style
-feedback and native profile review keep their separate paths. A named topic
-can hold material within the 3,000-character command limit. A follow-up uses
-bounded history, never arbitrary desktop or phone history. Named personal
-methods can be taught in a sentence. Reuse requires supplied material.
-Drama workflow quotes must occur in that material and generated suggestions
-are labelled separately. Generated analysis can be wrong.
-
-Lulu file previews use numbered text pages. Explicit analysis and workflow
-commands forward only the selected page when numbered. Merging text requires
-confirmation and rechecks the content before creating a new file.
-Voice replay and context reset stay local. Task counts and daily usage are
-excluded from subsequent voice prompts. These turns count toward the session limit.
-
-Bound Lulu channels share one parser for explicit inline skill and workflow
-requests. A named file yields a draft. Reading it requires a separate file
-command on the bound phone. Inline material stays data.
-
-Weixin receipts distinguish missing reports from unverified executor claims.
-Failed or stuck tasks suggest checking prior effects before a confirmed
-same-session follow-up. The five-row list prioritizes pending decisions,
-stuck and failed tasks within the binding. No unsolicited sends or retries.
-
-The desktop decision shortcut reads the current mode, pending count and
-up to five redacted decision summaries. It does not change rules, authorize
-actions or forward the summaries to the mobile channel.
-
-A named file request may specify a Word filename. The draft names the
-source, optional text page, method and destination. Only the bound Weixin
-file command invokes analysis. Show the returned text for approval before
-writing it as plain text in a Word document. Conversion checks the text
-round trip before exclusive creation. Returning a file is a separate action.
-
-With task bubbles enabled, a delayed owner decision or stuck stage gets one
-additional reminder after fifteen minutes. Queued or working tasks without
-updates qualify after one hour. Use the existing quiet and cooldown gates.
-Only show counts and suggested actions. The assistant also shows the top
-unresolved category without requiring bubbles.
-
-A correction for a named method creates a local proposal. Only confirmation
-of its current version adds a shared experience. Keep three per name and
-show the displaced rule before confirmation. Use only confirmed same-name
-feedback for skill, workflow and individual joint review prompts. Exclude
-it from generic chat. Removing feedback clears the draft and active entries.
-
-Completed tasks with a numbered coverage warning count as attention in
-today's desktop brief. The task keeps its native stage. The opt-in bubble
-uses a quiet-aware review notice instead of celebrating that result.
-
-### Lulu preview settings (ADR 0125)
-
-First run goes from owner name to channel setup. Both setup and settings distinguish
-desktop and Feishu delivery from the separate Weixin listener. Only the two host
-approval modes are editable here. Explain that switching modes cannot grant a whole
-Weixin task or change a direct executor's permissions. Render Lulu for every saved
-figure ID, including the folded view, conversation avatar and edge grip.
+Desktop-only, paired Weixin and Feishu profiles describe their own delivery
+surface. A shared profile warns that desktop prompts can reach the paired
+phone. Show the same Lulu figure for every saved figure ID. Voice replay
+and context reset stay local. Budget queries and task counts are excluded
+from subsequent voice prompts. The desktop decision shortcut reads the
+current mode and redacted decisions without changing rules or permissions.

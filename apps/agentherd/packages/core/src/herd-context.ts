@@ -41,7 +41,6 @@ import type { CoreTexts } from "./texts.ts";
 import type { ToolCatalog } from "./tool-catalog.ts";
 import type { WaitWatch } from "./waiting.ts";
 import type { Watchdog } from "./watchdog.ts";
-import { weixinDir } from "./weixin-dir.ts";
 import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 
 export interface HerdOptions {
@@ -146,6 +145,7 @@ export interface HerdOptions {
   toolNotes?: () => string[];
   /** Called after a line of the Herder's conversation is kept in `herder_turns` (the desktop pet). */
   herderTurnAdded?: () => void;
+  toolProgress?: (event: import("./herder-port.ts").ToolProgress) => void;
   /** Where the Herder's guess at the owner's next message goes (the desktop pet, ADR 0084). */
   suggestion?: HerderSuggestion;
   /** Plugins the owner let the Herder use (ADR 0094). */
@@ -187,8 +187,6 @@ export interface AgentModels {
   list(): { ref: string; agents: string[] }[];
   /** The env and extra arguments that make the agent use the model. Throws when it cannot. */
   launchFor(profileId: string, ref: string): ModelLaunch;
-  /** Compare a running launch without issuing a credential or probing the provider. */
-  previewLaunch?(profileId: string, ref: string): ModelLaunch;
   /** Whether the model answers now (a short test call, may be cached). */
   check?(ref: string): Promise<{ ok: true } | { ok: false; message: string }>;
   /**
@@ -408,12 +406,7 @@ export function allTasks(ctx: HerdContext): Task[] {
 /** Saves a task to herd.db so it outlives a restart (ADR 0039). A failure is audited. */
 export function saveTask(ctx: HerdContext, f: Following): void {
   try {
-    const source =
-      ctx.opts.closeStaleTasks === false
-        ? { oneOff: ctx.runnerId }
-        : weixinDir(ctx.opts.home, f.cwd)
-          ? undefined
-          : "host";
+    const source = ctx.opts.closeStaleTasks === false ? { oneOff: ctx.runnerId } : "host";
     ctx.store.saveTask(
       {
         task: f.task,

@@ -88,6 +88,7 @@ export class OwnerCommands {
       if (
         (inbound.images ?? []).length === 0 &&
         (inbound.files ?? []).length === 0 &&
+        !(source === "channel" && ctx.opts.channel.id === "weixin") &&
         (await ctx.inbox.handleText(inbound.text, source))
       ) {
         return;
@@ -102,6 +103,16 @@ export class OwnerCommands {
       // A reply to a task's message goes to that task (ADR 0043).
       const replyTask =
         inbound.replyTo === undefined ? undefined : ctx.outbox.taskOfReply(inbound.replyTo);
+      // A quote of a closed task must never steer a different, active relay.
+      if (
+        source === "channel" &&
+        ctx.opts.channel.id === "weixin" &&
+        inbound.replyTo &&
+        (replyTask ? !ctx.following.has(replyTask) : this.relay.current() !== undefined)
+      ) {
+        await say(ctx, "引用没有对应的活动任务，请指定要继续的任务。");
+        return;
+      }
       await this.onOwnerMessage(text, this.saveImages(inbound.images ?? []), replyTask);
     } catch (error) {
       ctx.store.audit("inbound.error", { message: (error as Error).message });

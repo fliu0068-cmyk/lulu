@@ -12,15 +12,11 @@ For Apple Silicon Macs. macOS 14 or newer recommended. Apple has not notarized t
 
 ## Try asking
 
-> Can you find yesterday’s Gaussian splatting presentation in Documents?
+> Check whether https://github.com/facebook/react/pull/1 was merged and show the source.
 
-> Look for a white-background ID photo in Downloads. Just show me the candidates.
+> Create hello.html in a fresh folder without modifying existing projects.
 
-> Send the résumé PDF we just found to my Weixin.
-
-> Make the last paragraph of yesterday’s presentation notes more conversational. Keep the original.
-
-Weixin file searches cover Desktop, Documents and Downloads. Photo matching uses local thumbnails. Check the candidates yourself before sharing. The attachment limit is 8 MiB.
+Weixin and the pet share one Herder, task list and approval queue. After first contact, desktop prompts and reports may also reach your phone. Quote an approval and reply 同意 or 拒绝. Send 待审批 for a one-use fallback code. Legacy phone-only desktop automation and file-return commands have been retired.
 
 ## Get started
 

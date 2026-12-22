@@ -1,5 +1,9 @@
 # 09. Agent tools and apps
 
+In the paired Lulu preview, apply the same shared review policy to MCP app
+calls and ACP permission requests. Show redacted app arguments on the owner's
+approval. An explicit deny still blocks the call. See [ADR 0134](../adr/0134-lulu-native-weixin.md).
+
 Applied ADRs: [0019](../adr/0019-relay-verbatim-board-and-reports.md),
 [0029](../adr/0029-only-mass-deletes-ask-the-owner.md),
 [0056](../adr/0056-leaving-the-mac-asks-and-questions-close.md),
@@ -474,12 +478,8 @@ the connection is off.
 - `connection_open` asks the owner per connection (`asked`, no state change kept), does nothing on
   不用, answers `已经开着了` when open, and has no way to close one.
 
-### Desktop token lifetime during handoff (ADR 0127)
+### Desktop token lifetime
 
-Count unfinished MCP tool calls by task, including the time spent waiting
-for approval. A pending call blocks an isolated text handoff. Recheck token
-ownership after approval even for profiles without a permission mode.
-Revoke the desktop token before retiring Pi and remove inherited MCP
-credentials from the isolated launch. The next explicit desktop resume
-gets a fresh token. Verify this with mcp-gateway.test.ts and
-e2e/weixin-text.e2e.test.ts under packages/core/test.
+Recheck task ownership after approval and revoke the task token at shutdown.
+A phone reply resolves a pending item in the shared Host. It never starts a
+second Pi connection or inherits a desktop token. See ADR 0135.

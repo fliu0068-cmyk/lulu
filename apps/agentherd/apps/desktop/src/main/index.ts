@@ -2,7 +2,7 @@
 // (docs/spec/02-architecture.md §2). The host runs in a utility process, or is already running
 // (`agentherd start`); main talks to it only over the local API socket.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type {
@@ -18,7 +18,6 @@ import { connectHost, type HostClient, socketPath } from "@agentherd/host/server
 import {
   app,
   BrowserWindow,
-  dialog,
   ipcMain,
   Menu,
   nativeTheme,
@@ -40,25 +39,6 @@ import { Shortcuts } from "./shortcuts.ts";
 // A Lulu profile owns both the host sockets and Chromium's singleton lock.
 function defaultHome() {
   if (process.env.AGENTHERD_HOME) return process.env.AGENTHERD_HOME;
-  if (app.isPackaged && app.getName() === "噜噜预览") {
-    try {
-      const dir = join(homedir(), "Library", "Application Support", "MiniHarness-Lulu-Weixin");
-      const marker = JSON.parse(readFileSync(join(dir, "shared.link"), "utf8"));
-      if (
-        typeof marker.profile === "string" &&
-        /^\.lulu-wx-[a-f0-9]{24}$/.test(marker.profile) &&
-        typeof marker.link === "string" &&
-        /^[a-f0-9]{64}$/.test(marker.link) &&
-        marker.link === readFileSync(join(dir, "desktop.link"), "utf8") &&
-        existsSync(join(homedir(), marker.profile, "herd.db"))
-      )
-        return join(homedir(), marker.profile);
-    } catch {
-      /* No active preview binding. */
-    }
-    dialog.showErrorBox("噜噜预览", "请先用「启用打包桌宠和微信」启动本人绑定的预览。");
-    process.exit(1);
-  }
   return join(homedir(), ".lulu-v2");
 }
 const home = resolve(defaultHome());

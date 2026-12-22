@@ -68,21 +68,8 @@ describe("gate", () => {
 });
 
 describe("piArgsFor", () => {
-  it("restricts the entire text relay process and refuses extra arguments", () => {
-    const env = { AGENTHERD_PI_TEXT_ONLY: "1", [MCP_ENV]: "foreign" };
-    const args = piArgsFor([], env, "pi-session");
-    expect(args).not.toContain(MCP_PATH);
-    expect(args).toEqual(
-      expect.arrayContaining([
-        "--no-tools",
-        "--no-mcp",
-        "--no-extensions",
-        "--no-skills",
-        "--no-context-files",
-        "--no-prompt-templates",
-      ]),
-    );
-    expect(() => piArgsFor(["-e", "extra"], env, "pi-session")).toThrow();
+  it("does not upgrade retired text-only launches to full Pi access", () => {
+    expect(() => piArgsFor([], { AGENTHERD_PI_TEXT_ONLY: "1" }, "pi-session")).toThrow("retired");
   });
   it("keeps sessions only when AgentHerd gives a folder for them (ADR 0039)", () => {
     expect(piArgsFor([], {}, "pi-1").slice(0, 3)).toEqual(["--mode", "rpc", "--no-session"]);

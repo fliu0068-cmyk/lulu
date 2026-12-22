@@ -47,6 +47,7 @@ function saveSplit(pct: number): void {
 
 export function TasksPage() {
   const view = useApp((s) => s.tasks);
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const pet = useApp((s) => s.pet);
   const noAgent = useApp((s) => s.status?.profiles.length === 0);
   const setPage = useApp((s) => s.setPage);
@@ -197,7 +198,11 @@ export function TasksPage() {
           <EmptyState
             icon={<ListTodo size={20} strokeWidth={1.75} />}
             title="还没有任务"
-            text="在飞书或桌宠里跟噜噜说要做什么，它会替你开任务，进度和对话会实时显示在这里。"
+            text={
+              weixin
+                ? "在微信或桌宠里告诉噜噜要做什么。任务开始后，可以在这里查看进度、对话和待审批的操作。"
+                : "在飞书或桌宠里跟噜噜说要做什么，它会替你开任务，进度和对话会实时显示在这里。"
+            }
           />
         </div>
       </div>

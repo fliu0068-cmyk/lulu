@@ -30,6 +30,7 @@ function copyText(text: string, label: string): void {
 
 function ApprovalCard({ item, pet }: { item: ItemSummary; pet: PetView | undefined }) {
   const [busyAction, setBusyAction] = useState<string | undefined>();
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const risk = RISK_LABEL[item.risk];
   const live = itemActionsFromPet(pet, item.id);
   const commandText = item.body === "" ? item.title : item.body;
@@ -81,9 +82,13 @@ function ApprovalCard({ item, pet }: { item: ItemSummary; pet: PetView | undefin
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <span className="text-[11px] text-ink-muted">
-          {live !== undefined
-            ? "在这里点按钮与在飞书或桌宠卡片上操作完全同步"
-            : "请在飞书或桌宠卡片里批准或拒绝"}
+          {weixin
+            ? live
+              ? "可在这里处理，也可按微信审批消息中的提示回复。"
+              : "请在桌宠里核对当前审批状态。"
+            : live !== undefined
+              ? "在这里点按钮与在飞书或桌宠卡片上操作完全同步"
+              : "请在飞书或桌宠卡片里批准或拒绝"}
         </span>
         {live !== undefined && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -149,8 +154,6 @@ export function TaskDetailPane({
   items: readonly ItemSummary[];
   pet: PetView | undefined;
 }) {
-  const access = useApp((s) => s.tasks?.weixinAccess);
-  const [reclaiming, setReclaiming] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
@@ -174,41 +177,6 @@ export function TaskDetailPane({
   const autoDecisions = task.automaticDecisions ?? [];
   const hasMeta = allowedSteps.length > 0 || autoDecisions.length > 0;
 
-  const invite = async (scope: "read" | "text") => {
-    setReclaiming(true);
-    try {
-      const opened = await call((h) => h.weixinOpen(task.id, scope));
-      if (opened !== undefined)
-        useApp
-          .getState()
-          .toast(
-            opened
-              ? "请在 3 分钟内用本人微信发送「" +
-                  (scope === "text" ? "接管 " : "接入 ") +
-                  task.id.slice(0, 8) +
-                  "」并确认。"
-              : "无法开放，请检查本人微信连接、已有授权和原会话状态。",
-            "info",
-          );
-    } finally {
-      setReclaiming(false);
-    }
-  };
-  const reclaim = async () => {
-    setReclaiming(true);
-    try {
-      const revoked = await call((h) => h.weixinReclaim(task.id));
-      if (revoked !== undefined)
-        useApp
-          .getState()
-          .toast(
-            revoked ? "已收回微信授权。在途消息请核对会话记录。" : "该微信授权已失效。",
-            "info",
-          );
-    } finally {
-      setReclaiming(false);
-    }
-  };
   const stop = async () => {
     setStopping(true);
     const ok = await call((h) => h.stopTask(task.id).then(() => true));
@@ -265,34 +233,6 @@ export function TaskDetailPane({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {!access && (
-              <>
-                <Button size="sm" disabled={reclaiming} onClick={() => void invite("read")}>
-                  微信申请只读
-                </Button>
-                {(task.stage === "done" || task.stage === "working") && (
-                  <Button
-                    size="sm"
-                    disabled={reclaiming}
-                    onClick={() => void invite("text")}
-                    title="当前轮次结束后才能切换，首条文字将关闭桌面连接并隔离恢复 Pi 原会话，可能产生费用"
-                  >
-                    微信申请文字接管
-                  </Button>
-                )}
-              </>
-            )}
-            {access?.id === task.id && (
-              <>
-                <Badge tone="amber">
-                  {access.invited ? "待微信确认 · " : access.waiting ? "等待本轮结束 · " : ""}
-                  {access.scope === "text" ? "微信仅文字" : "微信只读"}
-                </Badge>
-                <Button size="sm" disabled={reclaiming} onClick={() => void reclaim()}>
-                  收回微信授权
-                </Button>
-              </>
-            )}
             {canStopTask(task) &&
               (confirmStop ? (
                 <>

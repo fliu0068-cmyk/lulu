@@ -175,11 +175,8 @@ export interface AgentConnection {
   ): Promise<{ stopReason: StopReason }>;
   /** Whether the agent takes a message during a running turn (ADR 0063, `STEER_METHOD`). */
   readonly steers: boolean;
-  /** Private ACP extension; unknown bridges cannot silently downgrade it to a normal prompt. */
-  releaseText?(sessionId: string): Promise<string>;
   /** Recorded once at bridge exit. Never probe a PID recovered from storage. */
   readonly piExitVerified?: boolean;
-  relayText?(sessionId: string, text: string): Promise<{ stopReason: StopReason }>;
   /**
    * Gives the session's running turn one more message; the agent's model sees it at its next
    * step. Images go only to an agent that accepts them.
@@ -347,15 +344,8 @@ export async function startAgent(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
-  const isolated = env.AGENTHERD_PI_TEXT_ONLY === "1";
-  const launchCwd = options.cwd;
-  let relaySession: string | undefined;
-  if (isolated) {
-    // Do not pass inherited desktop tool credentials to either child process.
-    delete env.AGENTHERD_MCP_TOKEN;
-    delete env.AGENTHERD_MCP_SOCKET;
-    delete env.AGENTHERD_PI_MCP;
-  }
+  if (env.AGENTHERD_PI_TEXT_ONLY === "1")
+    throw new AgentSpawnError("The legacy Pi relay has been retired");
   const sanitize = (text: string) => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal escape codes before redaction.
     return redact(text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, ""), env);
@@ -364,9 +354,7 @@ export async function startAgent(
     new AgentSpawnError(
       sanitize(`spawn error: ${error instanceof Error ? error.message : String(error)}`),
     );
-  // A relay owns a private bridge + Pi process group so a revoked grant cannot leave Pi running.
-  const isolatedGroup = isolated && process.platform !== "win32";
-  const privateGroup = isolatedGroup || (profile.id === "pi" && process.platform !== "win32");
+  const privateGroup = profile.id === "pi" && process.platform !== "win32";
   const gated = privateGroup && profile.id === "pi" && options.onPiGroup !== undefined;
   // fd 3 is separate from ACP stdin. EOF before registration leaves no bridge.
   // The shell is replaced in place so the recorded group leader stays the same.
@@ -406,14 +394,6 @@ export async function startAgent(
   const abort = () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     forced = true;
-    if (isolatedGroup && child.pid && child.pid > 1) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-        return;
-      } catch {
-        /* fall back to terminating the direct child */
-      }
-    }
     killTree(child, "SIGKILL");
   };
   options.signal?.addEventListener("abort", abort, { once: true });
@@ -506,11 +486,6 @@ export async function startAgent(
           },
           cancel: () => settle({ kind: "cancelled" }),
         };
-        if (isolated) {
-          request.cancel();
-          abort();
-          return;
-        }
         open.set(requestId, request);
         emitter.emit("permission", request);
       });
@@ -551,7 +526,6 @@ export async function startAgent(
   // exit and its stderr instead of the bare "connection closed".
   const whileAlive = <T>(p: Promise<T>): Promise<T> =>
     Promise.race([p, failOnExit]).catch(async (error: unknown) => {
-      if (isolated) throw Error("Isolated Pi request refused or interrupted");
       // Keep ACP's authentication-required code even if the process subsequently exits.
       if (error instanceof Error && "code" in error && error.code === -32000) {
         throw requestError(error);
@@ -595,9 +569,6 @@ export async function startAgent(
     init = await whileAlive(initialize());
   } catch (error) {
     gate?.destroy();
-    // The isolated request wrapper hides bridge errors. Preserve the distinct
-    // no-child outcome without exposing a command, path or stderr.
-    if (isolated && launchError) throw new AgentSpawnError("Isolated Pi could not start");
     const launchedPi = profile.id === "pi" && child.pid !== undefined;
     if (launchedPi) closing = true;
     terminate();
@@ -632,27 +603,16 @@ export async function startAgent(
     acceptsImages: init.agentCapabilities?.promptCapabilities?.image === true,
     loadsSessions: init.agentCapabilities?.loadSession === true,
     async loadSession(sessionId, cwd, mcpServers = []) {
-      // Guard before serialization, so even a rejected load cannot expose MCP credentials.
-      if (
-        isolated &&
-        (cwd !== launchCwd ||
-          !Array.isArray(mcpServers) ||
-          mcpServers.length !== 0 ||
-          relaySession !== undefined)
-      )
-        throw Error("Invalid isolated session load");
       const res: { configOptions?: unknown } | null | undefined = await whileAlive(
         agent.request(methods.agent.session.load, {
           sessionId,
           cwd,
-          mcpServers: isolated ? [] : mcpServers,
+          mcpServers,
         }),
       );
-      if (isolated) relaySession = sessionId;
       models.set(sessionId, modelChoices(res?.configOptions));
     },
     async newSession(cwd, mcpServers = []) {
-      if (isolated) throw Error("A text relay cannot start a session");
       const res: NewSessionResponse = await whileAlive(
         agent.request(methods.agent.session.new, { cwd, mcpServers }),
       );
@@ -660,57 +620,15 @@ export async function startAgent(
       return res.sessionId;
     },
     async prompt(sessionId, text, images = []) {
-      if (isolated) throw Error("A text relay cannot use a normal prompt");
       const prompt = blocks(text, images);
       const res = await whileAlive(
         agent.request(methods.agent.session.prompt, { sessionId, prompt }),
       );
       return { stopReason: res.stopReason };
     },
-    steers: !isolated && takesSteering(init.agentCapabilities),
-    ...(!isolated &&
-    profile.id === "pi" &&
-    init.agentInfo?.name === "pi-acp (AgentHerd)" &&
-    init.agentCapabilities?.loadSession === true &&
-    (init.agentCapabilities?._meta as { agentherd?: { releaseText?: number } } | undefined)
-      ?.agentherd?.releaseText === 1
-      ? {
-          releaseText: async (sessionId: string) => {
-            const result = await whileAlive(
-              agent.request<{ fingerprint: string }>("_agentherd/releaseText", {
-                sessionId,
-                prompt: [],
-              }),
-            );
-            if (
-              typeof result?.fingerprint !== "string" ||
-              !/^[a-f0-9]{64}$/u.test(result.fingerprint)
-            )
-              throw Error("Missing Pi exit proof");
-            return result.fingerprint;
-          },
-        }
-      : {}),
-    ...(isolated &&
-    profile.id === "pi" &&
-    init.agentInfo?.name === "pi-acp (AgentHerd)" &&
-    init.agentCapabilities?.loadSession === true &&
-    (init.agentCapabilities?._meta as { agentherd?: { textRelay?: number } } | undefined)?.agentherd
-      ?.textRelay === 4
-      ? {
-          relayText: async (sessionId: string, text: string) => {
-            if (!relaySession || sessionId !== relaySession) throw Error("Wrong isolated session");
-            return whileAlive(
-              agent.request<{ stopReason: StopReason }>("_agentherd/text", {
-                sessionId,
-                prompt: blocks(text, []),
-              }),
-            );
-          },
-        }
-      : {}),
+    steers: takesSteering(init.agentCapabilities),
     async steer(sessionId, text, images = []) {
-      if (isolated || !takesSteering(init.agentCapabilities)) return false;
+      if (!takesSteering(init.agentCapabilities)) return false;
       const params: SteerParams = { sessionId, prompt: blocks(text, images) };
       try {
         const res = await whileAlive(agent.request<SteerResponse>(STEER_METHOD, params));
@@ -721,7 +639,6 @@ export async function startAgent(
       }
     },
     async setModel(sessionId, model) {
-      if (isolated) throw Error("A text relay cannot switch models");
       const value = modelValue(models.get(sessionId) ?? [], model);
       const res = await whileAlive(
         agent.request(methods.agent.session.setConfigOption, {
@@ -735,7 +652,6 @@ export async function startAgent(
       }
     },
     async prepareSession(sessionId, mode, timeoutMs = MODE_CONFIRM_TIMEOUT_MS) {
-      if (isolated) throw Error("A text relay cannot switch modes");
       // The session confirms by reporting its mode after this request; listen before sending,
       // because the agent may answer the notification before the RPC response. One shared
       // timeout covers the whole window from sending `session/set_mode` to confirmation.

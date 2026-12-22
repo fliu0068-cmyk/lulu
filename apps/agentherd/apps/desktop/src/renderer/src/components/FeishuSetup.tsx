@@ -31,8 +31,9 @@ export function useFeishuSetup() {
     phase === "verifying";
   /** Bound, and no new binding is under way. */
   const bound =
-    phase === "connected" ||
-    (!running && phase !== "failed" && channel?.bound === true && !channel.local);
+    !channel?.weixin &&
+    (phase === "connected" ||
+      (!running && phase !== "failed" && channel?.bound === true && !channel.local));
   return { setup, channel, phase, busy, running, bound, start, cancel };
 }
 

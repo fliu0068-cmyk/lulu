@@ -59,15 +59,17 @@ function show(n) {
     $("paired").hidden = blocked || !paired;
     $("pairTitle").textContent = blocked ? "保留原有微信连接" : paired ? "已在本机档案中绑定" : "准备好手机了吗？";
     $("pairInfo").textContent = blocked ? "先退出原微信监听，再使用已有绑定。不会复制登录密钥或导入旧任务。也可以只用桌面。" :
-      paired ? "尚未启动监听。下一步可确认关联这份本机档案，或选择只用桌面。" :
+      paired ? "已找到本机档案，启动后才能确认微信是否在线。若微信登录已失效，复用档案无法续期。" :
       "打开微信「扫一扫」。如提示替换其他绑定，请取消。配对码仅在本机输入。";
   }
   if(n===3) {
-    $("summary").textContent = chosen+(phone?" · 个人微信已绑定，等待启动":" · 仅使用桌面");
+    $("summary").textContent = chosen+(phone?" · 已选择微信档案，启动后检查连接":" · 仅使用桌面");
     $("permissions").hidden=!phone;
+    $("example").textContent = phone ? "在微信发「任务列表」，看看当前有哪些任务。" : "帮我整理一下今天的工作计划。";
+    $("followup").textContent = phone ? "再从微信发一个问题，展开桌宠接着聊。" : "也可以发一个 GitHub PR 链接，问问是否已经合并。";
     $("start").textContent = phone ? "关联并启动微信与桌宠" : "打开桌宠";
-    $("scope").textContent = phone ? "设置完成后向导会关闭，噜噜在后台收发微信。右键点击程序坞中的噜噜可查看状态。" :
-      "无需微信。桌宠启动后，点击噜噜开始对话。";
+    $("scope").textContent = phone ? "微信与桌宠共用对话、任务和审批。首次发来消息后，桌面对话和任务通知也会发到本人微信。引用审批消息回复「同意」或「拒绝」。" :
+      "将切换到独立桌面档案。原微信档案和任务会保留。";
   }
 }
 $("begin").onclick = async ()=>{

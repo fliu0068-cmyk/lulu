@@ -79,59 +79,49 @@ export function SettingsPage() {
     <div className="flex flex-col gap-7">
       <FeishuSection />
 
-      <Section
-        title="本机任务审批"
-        hint="选择电脑收到权限请求后如何处理。执行器内置的操作可能不会发起请求。"
-      >
-        <Group>
-          {MODES.map(({ mode, title, hint, icon: Icon }) => {
-            const active = status.mode === mode;
-            return (
-              <label key={mode} className="block cursor-pointer hover:bg-hover">
-                <input
-                  type="radio"
-                  name="mode"
-                  className="peer sr-only"
-                  checked={active}
-                  disabled={busy}
-                  onChange={() => void update({ mode })}
-                />
-                <Row
-                  className="peer-focus-visible:bg-hover"
-                  icon={
-                    <IconTile tone={active ? "blue" : "gray"}>
-                      <Icon size={15} strokeWidth={1.75} />
-                    </IconTile>
-                  }
-                  title={title}
-                  description={hint}
-                  trailing={active ? <Check size={16} className="text-accent-text" /> : undefined}
-                />
-              </label>
-            );
-          })}
-          {!MODES.some((m) => m.mode === status.mode) && (
-            <div className="px-4 py-2.5 text-ink-muted text-sm">当前模式：{status.mode}</div>
-          )}
-        </Group>
-      </Section>
+      {!status.channel.weixin && (
+        <>
+          <Section
+            title="本机任务审批"
+            hint="选择电脑收到权限请求后如何处理。执行器内置的操作可能不会发起请求。"
+          >
+            <Group>
+              {MODES.map(({ mode, title, hint, icon: Icon }) => {
+                const active = status.mode === mode;
+                return (
+                  <label key={mode} className="block cursor-pointer hover:bg-hover">
+                    <input
+                      type="radio"
+                      name="mode"
+                      className="peer sr-only"
+                      checked={active}
+                      disabled={busy}
+                      onChange={() => void update({ mode })}
+                    />
+                    <Row
+                      className="peer-focus-visible:bg-hover"
+                      icon={
+                        <IconTile tone={active ? "blue" : "gray"}>
+                          <Icon size={15} strokeWidth={1.75} />
+                        </IconTile>
+                      }
+                      title={title}
+                      description={hint}
+                      trailing={
+                        active ? <Check size={16} className="text-accent-text" /> : undefined
+                      }
+                    />
+                  </label>
+                );
+              })}
+              {!MODES.some((m) => m.mode === status.mode) && (
+                <div className="px-4 py-2.5 text-ink-muted text-sm">当前模式：{status.mode}</div>
+              )}
+            </Group>
+          </Section>
 
-      <Section title="微信任务审批" hint="上面的选择不能给微信任务整单授权。">
-        <Group>
-          <div className="px-4 py-3 text-sm">
-            <p className="font-medium text-ink">普通微信任务</p>
-            <p className="mt-1 text-ink-muted">
-              微信工作目录有独立规则。未被任务授权覆盖的操作可能会生成审批卡片，切换到「自动协助」也一样。
-            </p>
-          </div>
-          <div className="px-4 py-3 text-sm">
-            <p className="font-medium text-ink">微信直连 · 实验通道</p>
-            <p className="mt-1 text-ink-muted">
-              启用直连后，在微信里按提示确认本次任务。只读执行和原件回传的权限不同，具体范围以微信提示为准。
-            </p>
-          </div>
-        </Group>
-      </Section>
+        </>
+      )}
 
       <Section title="外观">
         <Group>
@@ -254,7 +244,11 @@ export function SettingsPage() {
               </IconTile>
             }
             title="重新运行引导"
-            description="选择消息渠道、添加模型服务、给噜噜选模型"
+            description={
+              status.channel.weixin
+                ? "查看微信使用说明、添加模型服务、给噜噜选模型"
+                : "选择消息渠道、添加模型服务、给噜噜选模型"
+            }
             trailing={<Button onClick={openFirstRun}>打开引导</Button>}
           />
           <Row

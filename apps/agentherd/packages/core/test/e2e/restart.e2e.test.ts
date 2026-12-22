@@ -10,11 +10,11 @@ import type { AgentProfile, RelayView, Stage, TextView } from "@agentherd/protoc
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeClock } from "../../src/clock.ts";
 import { Herd, INTERRUPTED_STATE, RELAY_KEY } from "../../src/herd.ts";
+import { pendingTextKey, releaseKey } from "../../src/pi-recovery.ts";
 import { type PiTransfer, transferKey } from "../../src/pi-transfer.ts";
 import { Registry } from "../../src/registry.ts";
 import { Store } from "../../src/store.ts";
 import { CORE_TEXTS } from "../../src/texts.ts";
-import { pendingTextKey, releaseKey } from "../../src/weixin-text-state.ts";
 
 const T = CORE_TEXTS["zh-CN"];
 const BIN = fileURLToPath(new URL("../../../mock-agent/bin/mock-agent.ts", import.meta.url));

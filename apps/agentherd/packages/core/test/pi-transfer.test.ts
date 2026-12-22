@@ -4,9 +4,9 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { pendingTextKey, releaseKey } from "../src/pi-recovery.ts";
 import { absent, type PiTransfer, transferKey } from "../src/pi-transfer.ts";
 import { Store } from "../src/store.ts";
-import { pendingTextKey, releaseKey } from "../src/weixin-text-state.ts";
 
 const id = "fixture";
 const key = transferKey(id);

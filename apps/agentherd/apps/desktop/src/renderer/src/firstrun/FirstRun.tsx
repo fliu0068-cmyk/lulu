@@ -170,9 +170,14 @@ export function FirstRun() {
       break;
     case "feishu":
       title = "消息与审批";
-      hint = "用微信控制电脑需要本机模式。切换到飞书后，消息和审批会发到飞书。";
+      hint = flow.channel?.weixin
+        ? "微信和桌宠共用新对话。桌宠中输入的内容、回复、任务报告和审批请求也可能发到本人微信。"
+        : "切换到飞书后，消息和审批会发到飞书。";
       body = <FeishuBody flow={flow} />;
-      ready = flow.bound || (flow.channel?.local === true && !flow.running && !flow.busy);
+      ready =
+        flow.channel?.weixin === true ||
+        flow.bound ||
+        (flow.channel?.local === true && !flow.running && !flow.busy);
       if (flow.channel?.local) primary = "继续使用本机桌宠";
       reason = ready ? undefined : "请完成绑定或取消扫码";
       break;
@@ -222,7 +227,9 @@ export function FirstRun() {
     case "done":
       title = herderRef ? "准备好了" : "还需选择对话模型";
       hint = herderRef
-        ? "从桌宠开始对话。以后也可以到设置里调整。"
+        ? flow.channel?.weixin
+          ? "在微信发送「任务列表」，然后打开桌宠继续对话。"
+          : "从桌宠开始对话。以后也可以到设置里调整。"
         : "请在「模型」添加服务，再去「噜噜」选择模型，就能开始对话。";
       body = <DoneBody />;
       primary = "进入噜噜";

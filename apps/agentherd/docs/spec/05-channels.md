@@ -1,12 +1,44 @@
 # 05. Channels
 
 Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](../adr/0019-relay-verbatim-board-and-reports.md),
-[0115](../adr/0115-outside-actions-are-recorded.md).
+[0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
 know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
 the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
 plain push service (Bark/ntfy).
+
+## Personal Weixin in Lulu
+
+The paired desktop starts a single Weixin channel inside the host. The same PetFeed
+and Herd handle both surfaces. The local profile and owner identity stay on disk.
+The channel accepts fresh direct messages from the bound owner. It forwards text,
+voice transcripts and supported images and files up to 8 MiB each. After the first
+inbound message, replies can echo new desktop questions to the phone. Do not
+hold earlier desktop inputs for later forwarding. Offer still-open approvals
+from before first contact once, excluding requests already attempted or closed.
+The desktop registers and retires approvals without waiting for a phone receipt.
+Recheck each queued approval before sending it and when its receipt arrives.
+Startup skips the old backlog. No previous Weixin conversation is imported.
+
+The Dock reports a connection only after an actual successful poll in this
+launch. A client timeout triggers backoff. A stale heartbeat loses its online
+status after 65 seconds. A rejected binding stops polling and remains visible
+until restart. A successful poll alone cannot confirm a failed outbound write.
+Distinguish local link mismatch from a server-expired login. Hide restart as a
+remedy for either terminal state. Opening setup once preserves the old startup
+selection until the user completes the wizard. Reusing a profile cannot renew
+a revoked login. The desktop remains usable.
+
+Each pending operation has its own message. Quote the full message and reply
+`同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
+Reject ambiguous, stale, partial, voice and batch answers. For clients without a
+usable quote, `待审批` gives a separate one-use code for each live request. Reply
+with the decision and that code within five minutes. A new code replaces the old one.
+The desktop can decide the same item. The channel does not edit or pin messages.
+
+Tool progress uses SDK items 11 and 12 with the same run and call IDs. Send the
+tool name and outcome only. A failed progress write cannot authorize or rerun a tool.
 
 ## 1. Channel interface
 
@@ -188,84 +220,3 @@ goes to the host log. A Markdown image on the web becomes a link.
 A new channel is a package `channel-<id>` that implements the interface, plus a setup page
 in the desktop app. It must pass the shared channel contract tests (send, update, owner
 check, duplicate action, reply mapping).
-
-## Lulu local Weixin preview (ADR 0119)
-
-The bound owner sends text to the existing Herder via weixinTurn on the local observe host. Each reply belongs to one socket request. The listener checks ownership before dispatch. Only the next fresh message after an acknowledged proposal may use the explicit short confirmation. A quick decision requires one unchanged eligible item. Otherwise require the ticket or desktop review. Uncertain deliveries do not enable a quick reply.
-
-The listener keeps at most one location question in memory for two minutes. Only the next inbound owner turn can complete it. A local command also consumes this opportunity. Concatenate the two original messages with a newline for the visible draft and keep the normal confirmation requirement. Never substitute model-supplied task text. Receipt diagnostics include status field names and arrival time difference only. This difference includes delivery latency.
-
-The optional local preview flag --wait-for-task waits up to five seconds after a successful task start or decision. Subscribe before reading, then verify the bound task and current state before attaching one result or eligible card to the same reply. Never forward event payloads or repeat a mutation on timeout. Command cards retain the original command. Incomplete or visually ambiguous text requires desktop approval. The preview stays in observe mode.
-
-The owner can ask about the previous task or continue a numbered one. Resolve references against the current binding's persisted index. For ambiguous references list up to five recent choices. A selection lasts one message and two minutes and only selects a task. Continuing always requires a separate draft confirmation, with the original owner text and selected task number. Verify membership and task revision again at confirmation. Never fall back to starting another task.
-
-## Lulu preview shared notes (ADR 0119)
-
-The preview pet and bound owner private chat support /共享, /共享列表, /查共享, /改共享 and /撤回共享. Show the source of the latest revision. List labels only. Local storage is plaintext. Withdrawal hides the active entry but retains revisions and prior messages.
-
-### Weixin preview disconnection
-
-A binding-expired response (-14) during polling or sending ends the listener before the next message in the batch. The local Host remains available. A lost reply receipt does not undo a decision or trigger a resend. Temporary polling errors retry with backoff from the saved cursor. Never include remote error details in listener logs.
-
-### Waiting for a desktop turn (ADR 0127)
-
-The bound owner may accept a text invitation during an active Pi turn.
-Tell the owner that the desktop still controls the session. Discard early
-input without queueing it. A progress query obtains a fresh version once
-the turn settles. Require a transport receipt for that ready message and
-for each later report before forwarding new text. A background task
-notification cannot acknowledge a relay or change its target.
-
-### Weixin attachment evidence
-
-Track preparation, upload attempt, upload completion and message submission
-separately. A fallback text receipt applies only to the upload failure notice.
-Distinguish explicit rejection, empty response, success code and server ID.
-Owner feedback is a separate observation. A missing attachment report never
-sends another copy. A retry needs an unambiguous original, fresh authorization,
-an unchanged file reference and digest, and a new linked attempt.
-
-The owner can request a read-only comparison with 核对回答方式. Resolve the
-shared reply style and its update time through the existing bound memory
-command. Compare only exact durable style notes locally and preserve their
-timestamps. Never send the historical notes to the desktop for comparison.
-With sharing enabled, exclude these historical styles from planner input
-even after deletion or disconnect. Leave disagreements for the owner.
-
-During a text handoff, both phone and Host reject recognized control
-commands before reserving a prompt. Task creation, instructions for a
-different task, memory edits and attachment feedback must stay out of the
-active session. Use the same parser when selecting independent phone turns.
-
-A confirmed dispatch retains its original goal and a separate link to the
-confirmation input. On a verified lookup, resolve the attempt and task
-links together. Restore observation only. A reference and content digest
-identify a delivery within a binding. A prior attempt blocks ordinary
-delivery even when a planner requests another copy. A distinct file with
-identical bytes requires its own preview. Ignore out-of-order feedback.
-
-Use the delivered proposal's internal nonce to recognize the next reply
-and to cancel a draft. A retry preview can invalidate only the matching
-file reference and digest. An explicit file replacement immediately after
-one attachment preview consumes that proposal and records a goal revision
-in the same transaction. The new target still needs its own preview.
-
-During Weixin handoff application, cancellation at the reader invalidates a
-queued confirmation and any outstanding discovery. Revoke a grant that
-arrives after cancellation. If the initial text grant notice lacks a
-receipt, the phone must stay locked. An explicit progress query may show
-the notice again after checking the same grant version and state before
-transmission. If the desktop turn has settled, use the rotated ready
-version. Only a receipt and subsequent fresh text permit a prompt.
-
-P2 standalone reply style edits use weixinStyle with the bound session
-and a revision from the Host (ADR 0129). Clearing a style is a versioned
-edit. Show a conflict if another device changed the field. Keep private
-profile text, old values, revisions and row identifiers out of the model.
-Only a validated active shared style can enter the phone style cache.
-
-For standalone shared reply styles, the bound P2 supervisor may stage one
-versioned offline edit (ADR 0130). Expose pending, uncertain and conflicting
-states through 待核对. The comparison command 核对回答方式 remains read-only.
-A conflict requires an explicit new decision. Suspend automatic sync during
-a handoff, in legacy or direct mode, or while inbound work is waiting.

@@ -14,18 +14,20 @@ mkdir -p "$stage"
 app="$stage/噜噜.app"
 ditto "$candidate" "$app"
 res="$app/Contents/Resources"
+# A stale preview host would silently boot without the native Weixin transport.
+grep -q LULU_NATIVE_WEIXIN "$res/host/packages/host/src/run.ts" || {
+  echo "请先用当前源码重新构建桌面 Host。" >&2
+  exit 1
+}
+for retired in "$res/trial" "$res/Helpers" "$res/host/packages/host/src/weixin-dispatch.ts" "$res/host/packages/core/src/weixin-text.ts" "$res/host/packages/herder/src/weixin-shadow.ts"; do
+  if [[ -e "$retired" ]]; then echo "候选包还包含旧版运行时，请从源码重新构建。" >&2; exit 1; fi
+done
 runtime="$res/trial"
 mkdir -p "$runtime/scripts/lulu-v2" "$runtime/apps" "$res/app/setup"
 ln -s ../../host "$runtime/apps/agentherd"
-for part in weixin weixin-supervisor setup; do
-  target="$runtime/scripts/lulu-v2/$part"
-  mkdir -p "$target"
-  for file in scripts/lulu-v2/"$part"/*.mjs; do
-    case "$file" in *.test.mjs|*live.mjs|*offline-check.mjs) continue;; esac
-    cp "$file" "$target/"
-  done
-done
-cp scripts/lulu-v2/model-setup.mjs "$runtime/scripts/lulu-v2/"
+mkdir -p "$runtime/scripts/lulu-v2/"{weixin,setup}
+cp scripts/lulu-v2/weixin/{native-channel,bridge,media,transport}.mjs "$runtime/scripts/lulu-v2/weixin/"
+cp scripts/lulu-v2/setup/{access,models,profile,worker}.mjs "$runtime/scripts/lulu-v2/setup/"
 ditto scripts/lulu-v2/weixin/node_modules "$runtime/scripts/lulu-v2/weixin/node_modules"
 mkdir -p "$res/host/packages/cli"
 ln -s ../../packages/host "$res/host/node_modules/@agentherd/host"
@@ -40,33 +42,23 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$res/icon.icns" "$temp/lulu.iconset"
 cp "$desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" "$res/app/setup/greet.webp"
-node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.2"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
+node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.3"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
 mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜"
 for field in CFBundleExecutable CFBundleName CFBundleDisplayName; do
   plutil -replace "$field" -string 噜噜 "$app/Contents/Info.plist"
 done
-plutil -replace CFBundleShortVersionString -string 1.0.2 "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string 1.0.3 "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string 1.0.3 "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string local.lulu.trial "$app/Contents/Info.plist"
 lipo "$(node -p 'process.execPath')" -thin arm64 -output "$res/trial/node" 2>/dev/null || cp "$(node -p 'process.execPath')" "$res/trial/node"
-helpers="$res/Helpers"
-mkdir -p "$helpers" "$temp/native"
-for kind in computer ui web; do
-  HOME="$temp/native" /bin/zsh -f "scripts/lulu-v2/weixin-supervisor/build-$kind.command"
-done
-ditto "$temp/native/Applications" "$helpers"
-for name in portrait recognize pdf; do
-  swiftc -target arm64-apple-macosx14.0 "scripts/lulu-v2/weixin/$name.swift" -o "$helpers/$name"
-  codesign --force --sign - "$helpers/$name"
-done
 chmod +x "$runtime/node"
 codesign --force --sign - "$runtime/node"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
-for tool in "$helpers"/*; do codesign --verify --strict "$tool"; done
 mkdir "$temp/clean"
 (
  cd "$runtime"
- HOME="$temp/clean" ./node --input-type=module -e 'await import("./scripts/lulu-v2/setup/profile.mjs"); await import("./scripts/lulu-v2/weixin/transport.mjs"); await import("./scripts/lulu-v2/weixin-supervisor/p2.mjs");'
+ HOME="$temp/clean" ./node --input-type=module -e 'await import("./scripts/lulu-v2/setup/profile.mjs"); await import("./scripts/lulu-v2/weixin/transport.mjs"); await import("./scripts/lulu-v2/weixin/native-channel.mjs");'
  HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" ./node apps/agentherd/packages/cli/bin/agentherd.ts model providers > "$temp/models"
  grep -q deepseek-flash "$temp/models"
 )

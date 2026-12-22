@@ -1,4 +1,3 @@
-import { localWeixinStep } from "./weixin-step.ts";
 // Approval pipeline (docs/spec/04-herder.md §3, ADR 0056): mass deletes and forwarded ZCode
 // WebFetch calls go to the owner. Other steps that leave the Mac ask unless the owner allowed
 // them for the task. A connection action asks or runs as the owner chose for it (ADR 0114).
@@ -28,7 +27,7 @@ import {
 } from "@agentherd/rules";
 
 export interface PipelineContext {
-  weixinWorkspace?: boolean;
+  sharedWeixin?: boolean;
   mode: Mode;
   rules: readonly Rule[];
   home: string;
@@ -217,6 +216,13 @@ function decideUnsafe(
     }
   }
   const hit = matchRules(ctx.rules, item, ctx.home);
+  if (ctx.sharedWeixin && hit?.action === "deny") {
+    return {
+      decision: { ...escalate(item, "high", "owner deny"), action: "deny" },
+      apply: true,
+      ruleId: hit.rule.id,
+    };
+  }
   const deniedByRule = hit?.action === "deny" && ctx.mode !== "observe";
   if (
     !deniedByRule &&
@@ -299,14 +305,7 @@ function decideUnsafe(
     }
   }
   // A remote task must never inherit assist's catch-all allow, even after switching modes.
-  if (ctx.weixinWorkspace) {
-    if (hit?.action === "deny")
-      return {
-        decision: { ...escalate(item, "high", "owner deny"), action: "deny" },
-        apply: true,
-        ruleId: hit.rule.id,
-      };
-    if (!hit && localWeixinStep(item, ctx.home)) return allowBy(item, "weixin-local-step");
+  if (ctx.sharedWeixin) {
     return { decision: escalate(item, "medium", "weixin: review required"), apply: false };
   }
   if (lets !== undefined && hit?.action !== "deny") {

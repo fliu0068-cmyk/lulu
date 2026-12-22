@@ -23,6 +23,7 @@ import {
   MemoryStore,
 } from "./memory-store.ts";
 import { ACTIONS_TABLE_SQL, ActionStore } from "./outside-actions.ts";
+import { pendingTextKey, releaseKey, remoteTurnKey } from "./pi-recovery.ts";
 import {
   absent,
   newTransfer,
@@ -66,7 +67,6 @@ import {
   TRANSCRIPT_TABLE_SQL,
 } from "./store-schema.ts";
 import type { Task } from "./tasks.ts";
-import { pendingTextKey, releaseKey, remoteTurnKey } from "./weixin-text-state.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
 export type { AuditRow, DecisionRow, SessionRow, StoredItem } from "./store-rows.ts";
@@ -96,14 +96,6 @@ export const INTERRUPTED_STATE = "tasks.interrupted";
 const OPEN_HOST_PI = "open-host-pi:";
 const ONE_OFF = "one-off:";
 const RESUME_NOTICE = "tasks.resume-notice";
-
-interface TextSnapshot {
-  transfer?: string;
-  updatedAt: string;
-  endedAt: string;
-  cwd: string;
-  model: string;
-}
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -591,26 +583,6 @@ export class Store {
     return this.getState(ONE_OFF + id) !== undefined;
   }
 
-  private matchesTextSnapshot(id: string, session: string, snapshot: TextSnapshot): boolean {
-    const row = this.task(id);
-    return (
-      !!row &&
-      !row.failed &&
-      !!row.endedAt &&
-      row.endedAt === snapshot.endedAt &&
-      row.task.stage === "done" &&
-      row.task.updatedAt === snapshot.updatedAt &&
-      row.cwd === snapshot.cwd &&
-      row.task.model === snapshot.model &&
-      this.matchesPiTransfer(id, snapshot.transfer) &&
-      !this.isOneOff(id) &&
-      !this.db
-        .prepare("SELECT 1 FROM items WHERE session_id = ? AND state = 'open' LIMIT 1")
-        .get(id) &&
-      this.ownsTextSession(id, session)
-    );
-  }
-
   matchesPiTransfer(id: string, token?: string): boolean {
     const claim = this.getState<PiTransfer>(transferKey(id));
     return token === undefined
@@ -819,40 +791,6 @@ export class Store {
     }, true);
   }
 
-  /** Fence a closed session before the isolated bridge opens its history. */
-  beginTextLoad(id: string, session: string, snapshot: TextSnapshot): string | undefined {
-    let ticket: string | undefined;
-    this.transaction(() => {
-      if (
-        this.getState(releaseKey(id)) !== undefined ||
-        this.getState(pendingTextKey(id)) !== undefined ||
-        !this.matchesTextSnapshot(id, session, snapshot)
-      )
-        return;
-      ticket = randomUUID();
-      this.setState(releaseKey(id), ticket);
-    }, true);
-    return ticket;
-  }
-
-  /** Reserve before sending. An interrupted attempt never stores the prompt. */
-  reserveTextTurn(id: string, session: string, snapshot: TextSnapshot, releaseId?: string): string {
-    const reservation = randomUUID();
-    this.transaction(() => {
-      if (
-        this.getState(pendingTextKey(id)) !== undefined ||
-        this.getState(releaseKey(id)) !== releaseId ||
-        !this.matchesTextSnapshot(id, session, snapshot)
-      )
-        throw Error("text handoff not settled");
-      if (releaseId !== undefined) this.deleteState(releaseKey(id));
-      this.setState(remoteTurnKey(id), true);
-      this.setState(pendingTextKey(id), reservation);
-      this.audit("weixin.text.attempt", { taskId: id });
-    });
-    return reservation;
-  }
-
   /** Capture only the markers this owner turn is allowed to reconcile. */
   desktopReturnGuard(id: string): string | undefined {
     const rows = this.db
@@ -888,39 +826,6 @@ export class Store {
       this.deleteState(releaseKey(id));
       this.audit("weixin.text.desktop-return", { taskId: id });
     });
-  }
-
-  /** Commit both sides of the remote exchange only after a verified end of turn. */
-  saveTextReply(
-    id: string,
-    session: string,
-    snapshot: TextSnapshot,
-    text: string,
-    reply: string,
-    stamp: string,
-    reservation: string,
-  ): string {
-    const report = redact(reply, this.secrets);
-    this.transaction(() => {
-      if (!reservation || this.getState(pendingTextKey(id)) !== reservation)
-        throw Error("stale text turn");
-      if (
-        this.getState(releaseKey(id)) !== undefined ||
-        !this.matchesTextSnapshot(id, session, snapshot)
-      )
-        throw Error("task changed");
-      this.deleteState(pendingTextKey(id));
-      const result = this.db
-        .prepare(
-          "UPDATE tasks SET last_report=?, updated_at=? WHERE id=? AND updated_at=? AND stage='done' AND ended_at IS NOT NULL",
-        )
-        .run(report, stamp, id, snapshot.updatedAt);
-      if (result.changes !== 1) throw Error("task changed");
-      this.addTranscript(id, "prompt", text);
-      this.addTranscript(id, "agent", reply);
-      this.audit("weixin.text.done", { taskId: id });
-    });
-    return report;
   }
 
   /** Saves a task as it is now (secrets redacted). */
@@ -1230,24 +1135,6 @@ export class Store {
   getState<T>(key: string): T | undefined {
     const row = this.stmtGetState.get(key);
     return row === undefined ? undefined : (JSON.parse(row.value_json as string) as T);
-  }
-
-  /** Only the first writer can claim this request, even across host connections. */
-  claimRequest(key: string, claim: string): boolean {
-    const result = this.db
-      .prepare(
-        "INSERT INTO state(key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING",
-      )
-      .run(key, JSON.stringify(claim), new Date().toISOString());
-    return result.changes === 1;
-  }
-
-  /** A late completion cannot replace another writer's claim or a terminal result. */
-  settleRequest(key: string, claim: string, outcome: "done" | "denied" | "unknown"): boolean {
-    const result = this.db
-      .prepare("UPDATE state SET value_json = ?, updated_at = ? WHERE key = ? AND value_json = ?")
-      .run(JSON.stringify(outcome), new Date().toISOString(), key, JSON.stringify(claim));
-    return result.changes === 1;
   }
 
   setState(key: string, value: unknown, at?: Date): void {
