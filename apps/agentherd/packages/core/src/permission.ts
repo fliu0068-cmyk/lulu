@@ -1,4 +1,3 @@
-import { weixinDir } from "./weixin-dir.ts";
 // Permission requests from an agent: rules decide, or the owner gets an inbox item.
 
 import { randomUUID } from "node:crypto";
@@ -68,7 +67,6 @@ export async function onPermission(
   const result = decide(item, {
     mode: ctx.mode(),
     // The shared Herder can delegate into any project in a paired profile.
-    weixinWorkspace: weixinDir(opts.home, cwd),
     sharedWeixin: opts.channel.id === "weixin",
     rules: store.listRules(),
     home: opts.userHome,

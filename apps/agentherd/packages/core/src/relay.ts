@@ -18,9 +18,7 @@ export class Relay {
 
   private readonly ctx: HerdContext;
 
-  private readonly takeControl: (id: string) => boolean;
-  constructor(ctx: HerdContext, takeControl: (id: string) => boolean) {
-    this.takeControl = takeControl;
+  constructor(ctx: HerdContext) {
     this.ctx = ctx;
   }
 
@@ -55,10 +53,10 @@ export class Relay {
     if (current?.taskId === taskId) return;
     if (current !== undefined) await this.end("another relay started");
     // The other relay may have closed while the previous channel notification was sent.
-    if (f.ended || !this.takeControl(taskId)) {
+    if (f.ended) {
       await send(ctx, {
         kind: "text",
-        text: f.ended ? ctx.texts.taskEnded : ctx.texts.relaySettling,
+        text: ctx.texts.taskEnded,
       });
       return;
     }

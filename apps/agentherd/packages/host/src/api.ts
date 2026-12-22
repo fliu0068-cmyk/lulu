@@ -21,8 +21,6 @@ import type {
   ScheduleWhen,
   Task,
   TranscriptEntry,
-  WeixinResult,
-  WeixinTurn,
 } from "@agentherd/core";
 import type {
   AskView,
@@ -196,13 +194,6 @@ export function taskBrief(
 }
 
 export interface TasksView {
-  weixinAccess?: {
-    waiting?: boolean;
-    invited?: boolean;
-    id: string;
-    scope: "read" | "text";
-    expires: number;
-  };
   tasks: Task[];
   /** Open items, waiting for the owner in the channel. */
   items: ItemSummary[];
@@ -776,7 +767,6 @@ export interface PetView {
   goalReply?: string;
   /** A transient response to explicit owner feedback, never in pet history. */
   companionCue?: "rest" | "comfort" | "joy" | "stuck";
-  sharedAvailable?: boolean;
   /** The chat channel is up, so the owner can talk and press buttons. */
   connected: boolean;
   /** The latest line AgentHerd sent; never the owner's own. */
@@ -1404,25 +1394,6 @@ export interface HostApi {
   petSay(text: string, paths?: string[]): Promise<PetView>;
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
-  /** Desktop invitation precedes a separate owner confirmation. */
-  weixinOpen(taskId: string, scope: "read" | "text"): boolean;
-  weixinReclaim(taskId: string): boolean;
-  weixinAgent(input: WeixinReadRequest): WeixinReadResult;
-  weixinShared(session: string, text: string): string;
-  weixinStyle(session: string, edit?: WeixinStyleEdit): WeixinStyleResult;
-  weixinTurn(input: WeixinTurn): Promise<WeixinResult>;
-  weixinExecutors(session: string): {
-    state: string;
-    executors: WeixinExecutor[];
-  };
-  weixinDispatch(prompt: string, route: WeixinRoute): Promise<string>;
-  weixinLookup(session: string, requestId: string): string | undefined;
-  weixinStart(prompt: string, independent?: boolean): Promise<string>;
-  weixinContinue(
-    id: string,
-    updatedAt: string,
-    prompt: string,
-  ): Promise<"queued" | "changed" | "unavailable">;
   /** The owner pressed a button on a card in the pet's bubble. */
   petPress(target: string, action: string): Promise<PetView>;
   /** The owner stopped a task (the pet's task card): its agent stops, the task stays (ADR 0072). */
@@ -1566,17 +1537,6 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "logoutDanjuan",
   "pet",
   "goalReminder",
-  "weixinOpen",
-  "weixinReclaim",
-  "weixinAgent",
-  "weixinShared",
-  "weixinStyle",
-  "weixinTurn",
-  "weixinExecutors",
-  "weixinDispatch",
-  "weixinLookup",
-  "weixinStart",
-  "weixinContinue",
   "voiceReply",
   "petSay",
   "petPress",
@@ -1659,58 +1619,3 @@ export interface EventMessage {
   type: "event";
   event: HostEvent;
 }
-
-export type WeixinStyleValue = "简短" | "详细" | "分点" | "先说结论" | null;
-export interface WeixinStyleEdit {
-  revision: string;
-  value: WeixinStyleValue;
-}
-export type WeixinStyleResult =
-  | { state: "private" | "denied" }
-  | { state: "current" | "applied" | "conflict"; revision: string; value: WeixinStyleValue };
-export interface WeixinExecutor {
-  profile: string;
-  model: string;
-  cost: "unknown";
-  primary: boolean;
-  credentials: "configured";
-  resume: "check-original" | "unverified";
-  workspace: "private";
-  revision: string;
-}
-
-export interface WeixinRoute {
-  revision?: string;
-  confirmed?: boolean;
-  session: string;
-  requestId: string;
-  profile?: string;
-  model?: string;
-  ownerRequest: string;
-}
-
-export interface WeixinReadRequest {
-  session: string;
-  op: "discover" | "grant" | "inspect" | "revoke" | "send";
-  scope?: "read" | "text";
-  requestId?: string;
-  text?: string;
-  id?: string;
-  version?: string;
-  token?: string;
-}
-
-export type WeixinReadResult =
-  | { state: "denied" }
-  | { state: "ok"; tasks?: { id: string; stage: string; version: string }[] }
-  | { state: "busy" | "duplicate" | "unknown" | "queued" | "unavailable" }
-  | { state: "text"; token: string; version: string; waiting?: boolean }
-  | {
-      state: "text";
-      stage: string;
-      version: string;
-      report: string;
-      outcome: "waiting" | "ready" | "pending" | "done" | "denied" | "unknown";
-    }
-  | { state: "readonly"; token: string }
-  | { state: "readonly"; stage: string; report: string };

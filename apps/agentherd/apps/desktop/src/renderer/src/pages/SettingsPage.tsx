@@ -120,22 +120,6 @@ export function SettingsPage() {
             </Group>
           </Section>
 
-          <Section title="微信任务审批" hint="上面的选择不能给微信任务整单授权。">
-            <Group>
-              <div className="px-4 py-3 text-sm">
-                <p className="font-medium text-ink">普通微信任务</p>
-                <p className="mt-1 text-ink-muted">
-                  微信工作目录有独立规则。未被任务授权覆盖的操作可能会生成审批卡片，切换到「自动协助」也一样。
-                </p>
-              </div>
-              <div className="px-4 py-3 text-sm">
-                <p className="font-medium text-ink">微信直连 · 实验通道</p>
-                <p className="mt-1 text-ink-muted">
-                  启用直连后，在微信里按提示确认本次任务。只读执行和原件回传的权限不同，具体范围以微信提示为准。
-                </p>
-              </div>
-            </Group>
-          </Section>
         </>
       )}
 

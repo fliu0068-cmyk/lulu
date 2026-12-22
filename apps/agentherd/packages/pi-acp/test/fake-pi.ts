@@ -6,7 +6,6 @@
 // "{steers}" becomes the messages the turn read with `steer`. With `log`, every command's type
 // is appended to that file, one per line.
 
-import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,24 +31,11 @@ interface TurnPlan {
 
 interface Plan extends TurnPlan {
   startFail?: boolean;
-  waitForFile?: string;
-  exitOnRelease?: number;
-  lateToolOnExit?: boolean;
-  corruptLoad?: boolean;
-  exitOutput?: string;
-  lingeringChild?: "desktop" | "isolated";
   turns?: TurnPlan[];
   log?: string;
 }
 
 const plan = JSON.parse(process.env.FAKE_PI ?? '{"calls":[],"reply":"ok"}') as Plan;
-if (
-  process.env.FAKE_CHECK_ISOLATION === "1" &&
-  (process.env.AGENTHERD_MCP_TOKEN ||
-    process.env.AGENTHERD_MCP_SOCKET ||
-    process.env.AGENTHERD_PI_MCP)
-)
-  process.exit(8);
 if (plan.startFail === true) {
   process.stderr.write("fake pi: no model configured\n");
   process.exit(1);
@@ -147,10 +133,6 @@ async function run(turn: TurnPlan): Promise<void> {
   aborted = false;
   steered = [];
   const abortP = new Promise<"aborted">((r) => (abortRun = () => r("aborted")));
-  if (plan.waitForFile && process.env.AGENTHERD_PI_TEXT_ONLY !== "1") {
-    while (!aborted && !existsSync(plan.waitForFile))
-      await new Promise((resolve) => setTimeout(resolve, 10));
-  }
   const results: string[] = [];
   if (turn.before !== undefined) {
     write({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -246,21 +228,7 @@ process.stdin.on("data", (chunk: Buffer) =>
     switch (r.type) {
       case "get_state":
         if (process.env.FAKE_HOLD_STATE === "1") break;
-        if (plan.corruptLoad) process.stdout.write('{"type":\n');
-        if (turnIndex && process.env.FAKE_LOAD_TOOL)
-          write({ type: process.env.FAKE_LOAD_TOOL, toolCallId: "unexpected", toolName: "read" });
-        if (turnIndex && process.env.FAKE_LATE_DIALOG === "1")
-          write({ type: "extension_ui_request", id: "late", method: "confirm", title: "late" });
         respond({
-          sessionId: process.env.FAKE_RELAY_SESSION ?? sessionId,
-          isStreaming: false,
-          isCompacting: false,
-          pendingMessageCount: Number(process.env.FAKE_PENDING ?? 0),
-          sessionFile: process.env.FAKE_RELAY_FILE ?? markerFile,
-          model: {
-            provider: flagValues("--provider")[0],
-            id: process.env.FAKE_MODEL ?? flagValues("--model")[0],
-          },
           messageCount: markerFile !== undefined && existsSync(markerFile) ? 1 : 0,
         });
         break;
@@ -303,19 +271,3 @@ process.stdin.on("data", (chunk: Buffer) =>
     }
   }),
 );
-process.stdin.on("end", () => {
-  if (plan.waitForFile)
-    log(process.env.AGENTHERD_PI_TEXT_ONLY === "1" ? "isolated-exit" : "desktop-exit");
-  if (
-    plan.lingeringChild === (process.env.AGENTHERD_PI_TEXT_ONLY === "1" ? "isolated" : "desktop")
-  ) {
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1800)"], {
-      stdio: "ignore",
-      env: {},
-    });
-    child.unref();
-  }
-  if (plan.exitOutput) process.stdout.write(plan.exitOutput);
-  if (plan.lateToolOnExit) write({ type: "tool_execution_start" });
-  process.exitCode = plan.exitOnRelease ?? 0;
-});

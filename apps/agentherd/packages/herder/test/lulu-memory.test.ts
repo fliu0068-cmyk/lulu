@@ -18,7 +18,7 @@ it("keeps a single corrected preference and respects manual fields", () => {
     actor: "owner",
     source: "owner_edit",
   });
-  luluPreference(m, "以后回答简短", true);
+  luluPreference(m, "以后回答简短");
   expect(sharedStyle(m)).toBeUndefined();
   expect(m.list().map((r) => r.abstract)).toContain("回答方式：自定义");
   store.close();
@@ -35,11 +35,9 @@ it("does not publish questions, quotes, negative statements or private project d
     "以后不要回答详细",
     "我最近在做客户甲的项目",
     "我最近在做短剧项目，地址是公园",
-    "以后叫我小松",
-    "记住我的身份是编剧",
   ]) {
     expect(isLuluMemoryRequest(text)).toBe(false);
-    expect(luluMemory(store.memory, text, true)).toBeUndefined();
+    expect(luluMemory(store.memory, text)).toBeUndefined();
   }
   expect(store.memory.list()).toHaveLength(0);
   store.close();
@@ -67,16 +65,16 @@ it("only suggests repeated feedback and accepts explicit corrections", () => {
       "以后不要分条",
       "我更喜欢简短的回答，但今天详细一些",
     ]) {
-      expect(luluMemory(m, line, true)).toBeUndefined();
+      expect(luluMemory(m, line)).toBeUndefined();
     }
     expect(sharedStyle(m)).toBeUndefined();
-    luluMemory(m, "我更喜欢简短的回答", true);
+    luluMemory(m, "我更喜欢简短的回答");
     expect(sharedStyle(m)).toBe("简短");
     luluMemory(m, "从现在开始，回答都先给结论");
     expect(sharedStyle(m)).toBe("先说结论");
     expect(styleHint(m, "详细点", 0)).toBeUndefined();
     expect(styleHint(m, "详细点", 86400001)).toBeUndefined();
-    luluMemory(m, "忘掉回答方式", true);
+    luluMemory(m, "忘掉回答方式");
     expect(sharedStyle(m)).toBeUndefined();
   } finally {
     db.close();
@@ -89,23 +87,23 @@ it("summarizes only shared fields and keeps the phase on a repeated category", (
     const m = store.memory;
     luluMemory(m, "以后叫我小林");
     luluMemory(m, "我最近在做短剧项目，以后回答分点");
-    luluMemory(m, "项目进入拍摄阶段", true);
+    luluMemory(m, "项目进入拍摄阶段");
     luluMemory(m, "我最近在做短剧项目");
     expect(isLuluMemoryRequest("两端记住了什么？")).toBe(true);
-    const summary = luluMemory(m, "两端记住了什么？", true);
+    const summary = luluMemory(m, "两端记住了什么？");
     expect(summary).toContain("短剧项目，拍摄");
     expect(summary).toContain("分点");
     expect(summary).not.toContain("小林");
-    luluMemory(m, "我现在在做软件项目", true);
+    luluMemory(m, "我现在在做软件项目");
     expect(luluMemory(m, "查看跨端记忆")).not.toContain("拍摄");
     luluMemory(m, "忘掉当前项目");
-    expect(luluMemory(m, "/跨端记忆", true)).not.toContain("软件");
+    expect(luluMemory(m, "/跨端记忆")).not.toContain("软件");
   } finally {
     store.close();
   }
 });
 
-it("does not echo a noncanonical current project into a phone query", () => {
+it("does not echo a noncanonical current project into a project summary", () => {
   const store = Store.open(":memory:");
   try {
     const m = store.memory;
@@ -115,7 +113,7 @@ it("does not echo a noncanonical current project into a phone query", () => {
       sourceRef: "lulu:current-project",
     });
     for (const line of ["我最近在忙什么", "两端记住了什么", "项目进入剪辑阶段"])
-      expect(luluMemory(m, line, true)).not.toContain("私人备注");
+      expect(luluMemory(m, line)).not.toContain("私人备注");
   } finally {
     store.close();
   }

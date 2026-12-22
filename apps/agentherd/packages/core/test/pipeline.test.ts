@@ -687,22 +687,30 @@ describe("connection actions the owner chose (ADR 0114)", () => {
   });
 });
 
-describe("Weixin folder preview policy comparison (no execution)", () => {
-  it.each([
-    "mkdir practice",
-    "mkdir ../outside",
-    "mkdir practice && mkdir another",
-    "mkdir -p existing",
-    "mkdir linked/child",
-  ])("does not infer an authorized single directory from %s", (command) => {
-    const request = item({ command }, { profileId: "pi" });
-    const context = { home: HOME, rules: [] };
-    const observe = decide(request, { ...context, mode: "observe" });
-    const assist = decide(request, { ...context, mode: "assist" });
-    expect(observe.apply).toBe(false);
-    expect(observe.decision.action).toBe("escalate");
-    // This is a baseline comparison, not an authorization for Weixin.
-    expect(assist.apply).toBe(true);
-    expect(assist.decision.action).toBe("allow");
-  });
+describe("shared Weixin owner review", () => {
+  it.each(["observe", "assist", "auto"] as const)(
+    "gives no directory a local bypass in %s",
+    (mode) => {
+      for (const cwd of [
+        HOME + "/weixin-workspace",
+        HOME + "/weixin-task-" + "a".repeat(24),
+        HOME + "/tasks/1234",
+      ]) {
+        const request = item({ command: "ls -la ." }, { cwd, profileId: "pi" });
+        const ctx = { home: HOME, sharedWeixin: true, mode };
+        for (const rules of [[], [allowAll]]) {
+          expect(decide(request, { ...ctx, rules })).toMatchObject({
+            apply: false,
+            decision: { action: "escalate", reason: "weixin: review required" },
+          });
+        }
+        expect(decide(request, { ...ctx, rules: [{ ...allowAll, action: "deny" }] })).toMatchObject(
+          {
+            apply: true,
+            decision: { action: "deny" },
+          },
+        );
+      }
+    },
+  );
 });

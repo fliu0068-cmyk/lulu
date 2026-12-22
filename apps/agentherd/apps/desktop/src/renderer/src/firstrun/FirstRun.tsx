@@ -172,7 +172,7 @@ export function FirstRun() {
       title = "消息与审批";
       hint = flow.channel?.weixin
         ? "微信和桌宠共用新对话。桌宠中输入的内容、回复、任务报告和审批请求也可能发到本人微信。"
-        : "用微信控制电脑需要本机模式。切换到飞书后，消息和审批会发到飞书。";
+        : "切换到飞书后，消息和审批会发到飞书。";
       body = <FeishuBody flow={flow} />;
       ready =
         flow.channel?.weixin === true ||

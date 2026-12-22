@@ -188,6 +188,7 @@ Rules:
 - Every change and restore is logged, and the channel gets a short notice when keep-awake
   stops for battery.
 
-## Lulu preview shared notes (ADR 0119)
+## Lulu desktop and Weixin
 
-The preview Host owns a separate shared MemoryStore under the owner and bot profile. Only the listener accesses the login database. A local marker connects the current listener session to that profile. Rebinding and forgetting remove the marker.
+The desktop Host owns the only phone transport and routes it through the
+same Herder and PetFeed. Setup handles pairing. See [ADR 0135](../adr/0135-retire-phone-runtime.md).

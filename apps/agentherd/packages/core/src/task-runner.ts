@@ -1,7 +1,5 @@
 import { checklistGaps } from "./checklist.ts";
-import { weixinDir } from "./weixin-dir.ts";
-import { eligibleTextTask, isolatedText, type TextResult } from "./weixin-text.ts";
-import { fenceFailedPiInit, requiresDesktopOwner } from "./weixin-text-state.ts";
+import { fenceFailedPiInit, requiresDesktopOwner } from "./pi-recovery.ts";
 // Task lifecycle: start an agent, run prompts one turn at a time, end the task.
 
 import { randomUUID } from "node:crypto";
@@ -94,18 +92,7 @@ export class TaskRunner {
     { pending: Promise<unknown>; task?: Following }
   >();
   private readonly startingTasks = new Map<Following, Promise<unknown>>();
-  private readonly textTurns = new Map<
-    string,
-    { abort: AbortController; pending: Promise<TextResult> }
-  >();
   private stopping = false;
-
-  // A steer can join a turn without replacing its Promise. Retire the epoch on
-  // every new input, approval request, cancellation and connection change.
-  private readonly textEpochs = new WeakMap<
-    Following,
-    { epoch: string; connection: AgentConnection; controller: AbortController }
-  >();
 
   private ambiguousPi(f: Following): boolean {
     return (
@@ -115,170 +102,6 @@ export class TaskRunner {
     );
   }
 
-  private invalidateText(f: Following) {
-    const ticket = this.textEpochs.get(f);
-    this.textEpochs.delete(f);
-    ticket?.controller.abort();
-  }
-
-  desktopRelay(id: string) {
-    const f = this.ctx.following.get(id);
-    if (f) this.invalidateText(f);
-    const active = this.textTurns.get(id);
-    active?.abort.abort();
-    return !active;
-  }
-
-  textHandoff(id: string) {
-    const f = this.ctx.following.get(id);
-    if (
-      !f?.connection ||
-      this.stopping ||
-      this.textTurns.has(id) ||
-      this.ending.has(f) ||
-      this.startingTasks.has(f) ||
-      this.steering.has(f) ||
-      this.relay.stored()?.taskId === id ||
-      !eligibleTextTask(this.ctx, f, true) ||
-      (!f.busy && (!f.finished || f.reporting || this.turns.has(f)))
-    )
-      return;
-    const base = this.ctx.opts.profiles.find((p) => p.id === "pi");
-    if (!base || !this.ctx.opts.agentModels || !f.task.model) return;
-    try {
-      const models = this.ctx.opts.agentModels;
-      const launch = withModel(
-        base,
-        models.previewLaunch
-          ? models.previewLaunch("pi", f.task.model)
-          : models.launchFor("pi", f.task.model),
-      );
-      if (
-        JSON.stringify([launch.command, launch.env]) !==
-        JSON.stringify([f.connection.profile.command, f.connection.profile.env])
-      )
-        return;
-    } catch {
-      return;
-    }
-    let ticket = this.textEpochs.get(f);
-    if (ticket?.connection !== f.connection) {
-      this.invalidateText(f);
-      ticket = { epoch: randomUUID(), connection: f.connection, controller: new AbortController() };
-      this.textEpochs.set(f, ticket);
-    }
-    return { epoch: ticket.epoch, waiting: f.busy, signal: ticket.controller.signal };
-  }
-
-  canRelayText(id: string): boolean {
-    const f = this.ctx.following.get(id);
-    if (f && !f.ended) return this.textHandoff(id)?.waiting === false;
-    return (
-      !!f &&
-      this.relay.stored()?.taskId !== id &&
-      !this.stopping &&
-      !this.textTurns.has(id) &&
-      !this.ending.has(f) &&
-      !this.turns.has(f) &&
-      !this.steering.has(f) &&
-      !this.startingTasks.has(f) &&
-      eligibleTextTask(this.ctx, f)
-    );
-  }
-
-  async relayText(
-    id: string,
-    text: string,
-    valid: () => boolean,
-    signal?: AbortSignal,
-  ): Promise<TextResult> {
-    const f = this.ctx.following.get(id);
-    if (
-      !f ||
-      !this.canRelayText(id) ||
-      typeof text !== "string" ||
-      !text.trim() ||
-      text.length > 800 ||
-      text.includes("\0") ||
-      /^[!／！/]/u.test(text.trim())
-    )
-      return "denied";
-    const abort = new AbortController();
-    const ticket = this.textEpochs.get(f);
-    const live = !f.ended;
-    let transfer: string | undefined;
-    const pending = Promise.resolve()
-      .then(async (): Promise<TextResult> => {
-        transfer =
-          f.piTransfer ??
-          this.ctx.store.claimPiTransfer(
-            id,
-            live && process.platform !== "win32" ? f.connection?.pid : undefined,
-          );
-        if (!transfer) return "denied";
-        f.piTransfer = transfer;
-        let handoff: { releaseId: string; proof: string } | undefined;
-        if (live) {
-          const conn = f.connection;
-          const sid = f.agentSessionId;
-          const active = () => !this.stopping && !signal?.aborted && !abort.signal.aborted;
-          const allowed = () =>
-            active() && valid() === true && active() && this.relay.stored()?.taskId !== id;
-          if (
-            !ticket ||
-            !conn?.releaseText ||
-            !sid ||
-            !allowed() ||
-            ticket !== this.textEpochs.get(f) ||
-            !eligibleTextTask(this.ctx, f, true) ||
-            f.busy ||
-            f.reporting ||
-            !f.finished
-          )
-            return "denied";
-          // A crash during retirement must not turn an unverified exit into a
-          // resumable closed task. Only this transfer can consume the marker
-          // after the isolated bridge verifies the original session.
-          const releaseId = this.ctx.store.beginPiShutdown(id);
-          if (!releaseId) return "denied";
-          f.idleTimer?.cancel();
-          this.ctx.mcp.revoke(id);
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            const proof = await Promise.race([
-              conn.releaseText(sid),
-              new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(Error("Pi retirement timeout")), 8000);
-                timer.unref();
-              }),
-            ]);
-            if (proof) handoff = { releaseId, proof };
-          } catch {
-            this.ctx.store.audit("weixin.text.release-failed", { taskId: id });
-          } finally {
-            clearTimeout(timer);
-            await this.closeOpenTask(f, "Desktop session retired for isolated text");
-          }
-          if (!handoff || !conn.piExitVerified) {
-            if (handoff) this.ctx.store.audit("weixin.text.exit-unverified", { taskId: id });
-            return "denied";
-          }
-          this.ctx.store.audit("weixin.text.released", { taskId: id });
-          if (!allowed() || f.agentSessionId !== sid) return "denied";
-        }
-        return isolatedText(this.ctx, f, text, valid, abort, transfer, signal, handoff);
-      })
-      .finally(() => {
-        this.textTurns.delete(id);
-        if (transfer && f.ended) {
-          delete f.piTransfer;
-          this.ctx.store.releasePiTransfer(id, transfer);
-        }
-      })
-      .catch((): TextResult => "unknown");
-    this.textTurns.set(id, { abort, pending });
-    return pending;
-  }
   // Insertion order gives earlier waiters priority without blocking unrelated folders.
   private readonly folders = new Map<Following, string>();
 
@@ -328,7 +151,6 @@ export class TaskRunner {
     images: OwnerImage[] = [],
     allowed: readonly OutboundStep[] = [],
     from: PromptFrom = "owner",
-    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const abort = new AbortController();
@@ -342,7 +164,6 @@ export class TaskRunner {
       allowed,
       from,
       abort,
-      beforeStart,
     ).finally(() => {
       if (launch.task !== undefined) this.startingTasks.delete(launch.task);
       this.starting.delete(abort);
@@ -362,7 +183,6 @@ export class TaskRunner {
     allowed: readonly OutboundStep[],
     from: PromptFrom,
     abort: AbortController,
-    beforeStart?: (id: string, cwd: string) => void,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     const { signal } = abort;
     signal.throwIfAborted();
@@ -416,11 +236,9 @@ export class TaskRunner {
       busy: false,
       starting: true,
     };
-    // Publish the generated ID to the caller before registration or any agent turn.
     try {
-      beforeStart?.(sessionId, workspace.cwd);
       if (ctx.opts.closeStaleTasks === false) ctx.store.reserveOneOff(sessionId, ctx.runnerId);
-      else if (profile.id === "pi" && !weixinDir(ctx.opts.home, f.cwd)) {
+      else if (profile.id === "pi") {
         const claim = ctx.store.claimPiTransfer(sessionId);
         if (!claim) throw Error("Pi session transfer in progress");
         f.piTransfer = claim;
@@ -697,7 +515,6 @@ export class TaskRunner {
   renameTask(taskId: string, name: string): void {
     const f = this.ctx.following.get(taskId);
     if (f === undefined) throw new Error(`unknown task ${taskId}`);
-    this.invalidateText(f);
     f.task.title = taskTitle(name);
     f.task.updatedAt = this.ctx.clock.now().toISOString();
     this.ctx.board.changed();
@@ -715,17 +532,10 @@ export class TaskRunner {
     from: PromptFrom = "owner",
     first = false,
     ownerAuthorized = false,
-    queued?: () => void,
   ): Promise<RunResult> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const f = this.ctx.following.get(taskId);
     if (f === undefined) return Promise.reject(new Error(`unknown task ${taskId}`));
-    this.invalidateText(f);
-    const remote = this.textTurns.get(taskId);
-    if (remote) {
-      if (from === "owner") remote.abort.abort();
-      return Promise.reject(new Error("isolated text turn still settling"));
-    }
     if (
       !first &&
       from !== "owner" &&
@@ -737,8 +547,7 @@ export class TaskRunner {
       f.ended &&
       from === "owner" &&
       f.profile.id === "pi" &&
-      this.ctx.opts.closeStaleTasks !== false &&
-      !weixinDir(this.ctx.opts.home, f.cwd)
+      this.ctx.opts.closeStaleTasks !== false
     ) {
       this.ctx.store.recoverPiTransfers(taskId);
     }
@@ -786,7 +595,6 @@ export class TaskRunner {
         if (first) f.queue.unshift(entry);
         else if (steerable(f, from)) this.steer(f, entry);
         else this.enqueue(f, entry);
-        queued?.();
       });
     };
     return f.reopening === undefined ? queue() : f.reopening.then(queue);
@@ -907,7 +715,6 @@ export class TaskRunner {
         current.reopening ||
         current.piTransfer ||
         this.ending.has(current) ||
-        this.textTurns.has(id) ||
         current.task.startedAt !== saved.task.startedAt)
     )
       return false;
@@ -974,12 +781,7 @@ export class TaskRunner {
       try {
         // A missing end timestamp can also mean the shutdown marker could
         // not be saved. Any desktop Pi stage requires owner reconciliation.
-        if (
-          saved.profileId === "pi" &&
-          saved.agentSessionId &&
-          !weixinDir(ctx.opts.home, saved.cwd)
-        )
-          ctx.store.beginPiShutdown(f.task.id);
+        if (saved.profileId === "pi" && saved.agentSessionId) ctx.store.beginPiShutdown(f.task.id);
         // AgentHerd stopped without ending the task (a crash or a kill): end it now.
         const session = ctx.store.getSession(f.task.id);
         if (session !== undefined && session.state !== "ended") {
@@ -1079,8 +881,7 @@ export class TaskRunner {
     if (
       f.profile.id !== "pi" ||
       !f.agentSessionId?.toLowerCase().startsWith("pi-") ||
-      this.ctx.opts.closeStaleTasks === false ||
-      weixinDir(this.ctx.opts.home, f.cwd)
+      this.ctx.opts.closeStaleTasks === false
     ) {
       await this.reopen(f, signal);
       return;
@@ -1114,8 +915,7 @@ export class TaskRunner {
       f.profile.id === "pi" &&
       f.agentSessionId?.toLowerCase().startsWith("pi-") &&
       f.endedAt &&
-      ctx.opts.closeStaleTasks !== false &&
-      !weixinDir(ctx.opts.home, f.cwd)
+      ctx.opts.closeStaleTasks !== false
         ? ctx.store.beginDesktopReopen(taskId, f.agentSessionId, f.task.updatedAt, f.endedAt)
         : undefined;
     if (f.workspace !== undefined) {
@@ -1274,15 +1074,8 @@ export class TaskRunner {
 
   /** Cancels the current turn of a task, if one is running. */
   async cancelTurn(taskId: string): Promise<void> {
-    const remote = this.textTurns.get(taskId);
-    if (remote) {
-      remote.abort.abort();
-      await remote.pending;
-      return;
-    }
     const f = this.ctx.following.get(taskId);
     if (f === undefined || f.ended) throw new Error(`task ${taskId} is not open`);
-    this.invalidateText(f);
     if (f.busy && f.connection !== undefined && f.agentSessionId !== undefined) {
       await f.connection.cancel(f.agentSessionId);
     }
@@ -1300,11 +1093,6 @@ export class TaskRunner {
 
   /** Closes the agent of a task. The task stays on the board. */
   async endTask(taskId: string, why: string): Promise<void> {
-    const remote = this.textTurns.get(taskId);
-    if (remote) {
-      remote.abort.abort();
-      await remote.pending;
-    }
     const { ctx } = this;
     const f = ctx.following.get(taskId);
     if (f === undefined || f.ended) return;
@@ -1314,11 +1102,15 @@ export class TaskRunner {
   private async closeOpenTask(f: Following, why: string) {
     const { ctx } = this;
     const taskId = f.task.id;
-    this.invalidateText(f);
     const connection = f.connection;
     const session = f.agentSessionId;
     let shutdown: string | undefined;
-    if (connection?.releaseText && session && !weixinDir(ctx.opts.home, f.cwd)) {
+    if (
+      connection &&
+      f.profile.id === "pi" &&
+      connection.loadsSessions &&
+      session?.startsWith("pi-")
+    ) {
       try {
         shutdown = ctx.store.beginPiShutdown(taskId);
       } catch {
@@ -1356,7 +1148,7 @@ export class TaskRunner {
     } finally {
       this.ending.delete(f);
       const transfer = f.piTransfer;
-      if (transfer && !this.textTurns.has(taskId) && !f.reopening) {
+      if (transfer && !f.reopening) {
         delete f.piTransfer;
         ctx.store.releasePiTransfer(taskId, transfer);
       }
@@ -1475,13 +1267,6 @@ export class TaskRunner {
     f.offs = [
       connection.on("permission", (request) => {
         if (request.sessionId !== agentSessionId) return;
-        this.invalidateText(f);
-        const remote = this.textTurns.get(sessionId);
-        if (remote) {
-          remote.abort.abort();
-          request.respond({ kind: "cancelled" });
-          return;
-        }
         ctx.watchdog.event(sessionId);
         void onPermission(ctx, sessionId, f.profile, f.cwd, request).catch((error: Error) => {
           // Never leave the agent without an answer it can act on: cancel, never allow.
@@ -1615,7 +1400,6 @@ export class TaskRunner {
 
   stopDispatch(): void {
     this.stopping = true;
-    for (const remote of this.textTurns.values()) remote.abort.abort();
     for (const abort of this.reopening.keys()) abort.abort(new Error("Lulu is stopping"));
     for (const abort of this.starting.keys()) abort.abort(new Error("Lulu is stopping"));
   }
@@ -1624,7 +1408,6 @@ export class TaskRunner {
     await Promise.allSettled([
       ...[...this.starting.values()].map((launch) => launch.pending),
       ...this.reopening.values(),
-      ...[...this.textTurns.values()].map((remote) => remote.pending),
     ]);
   }
 
@@ -1701,8 +1484,6 @@ export class TaskRunner {
    */
   private async switchModel(f: Following, why: string, signal?: AbortSignal): Promise<boolean> {
     const { ctx } = this;
-    // A Weixin choice is tied to its workspace, model and owner request.
-    if (weixinDir(ctx.opts.home, f.cwd)) return false;
     const models = ctx.opts.agentModels;
     const failed = f.task.model;
     if (models?.next === undefined || failed === undefined || f.endedWhy !== undefined)

@@ -64,7 +64,7 @@ export function FeishuSection() {
                 ? `应用 ${channel.appId}`
                 : "飞书机器人已就绪"
               : channel.local
-                ? "在桌宠里查看进度、回复消息和处理审批。用微信控制电脑时，请保留本机模式。"
+                ? "在桌宠里查看进度、回复消息和处理审批。"
                 : "扫码后任务进度和审批请求会发到飞书"
           }
           trailing={

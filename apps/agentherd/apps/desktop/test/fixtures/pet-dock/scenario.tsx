@@ -179,10 +179,11 @@ Object.assign(window, {
         () => window.speechSynthesis.getVoices().some((v) => v.localService && /^zh/i.test(v.lang)),
         "local Chinese voice",
       );
-    button("新建话题")?.click();
+    if (button("新建话题")) throw Error("retired topic control");
+    button("安排15分钟")?.click();
     await until(
-      () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value === "/话题 ",
-      "topic draft",
+      () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value === "我只有15分钟，先做什么",
+      "time planning draft",
     );
     button("助手")?.click();
     await until(() => button("Codex"), "back to agents");

@@ -27,7 +27,7 @@ process.once("message", async ({action, value}) => {
       guardBinding();
       if (prior || !profile.configured() || profile.paired()) throw Error();
       const since = Date.now();
-      const auth = await login(profile.dir, data => send("qr",data));
+      const auth = await login(data => send("qr",data));
       guardBinding();
       send("done", profile.bind(auth, since));
     } else if (action === "activate") {

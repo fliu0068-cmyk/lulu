@@ -15,12 +15,12 @@ function openAccess({root,filesHome},parent) {
   ipcMain.handle("lulu:access",async(event,key)=>{
     if(!panel || event.sender!==panel.webContents || event.senderFrame!==event.sender.mainFrame || child) return "error";
     if(key==="close"){panel.close();return;}
-    if(!["Documents","Desktop","Downloads","computer","ui","web"].includes(key)) return "error";
+    if(!["Documents","Desktop","Downloads"].includes(key)) return "error";
     return new Promise(resolve=>{
       const proc=fork(join(runtime,"scripts/lulu-v2/setup/access.mjs"),[],{
         execPath:join(runtime,"node"),execArgv:[],cwd:runtime,
         env:{HOME:root,LANG:"zh_CN.UTF-8",PATH:runtime+":/usr/bin:/bin:/usr/sbin:/sbin",TMPDIR:app.getPath("temp"),
-          LULU_FILES_HOME:filesHome,LULU_HELPERS:join(process.resourcesPath,"Helpers")},
+          LULU_FILES_HOME:filesHome},
         stdio:["ignore","ignore","ignore","ipc"]
       });
       child=proc;

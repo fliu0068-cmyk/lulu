@@ -254,32 +254,3 @@ describe("historyText", () => {
     );
   });
 });
-
-it("publishes a stable task ID before starting, and refuses to launch if the reservation fails", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wx-reserve-"));
-  const { herd, store } = await boot(dir, FIRST);
-  let reserved = "";
-  const start = (fail: boolean) =>
-    herd.startTask(
-      "mock",
-      dir,
-      "sample",
-      "sample",
-      undefined,
-      undefined,
-      undefined,
-      "owner",
-      (id, cwd) => {
-        reserved = id;
-        expect(cwd).toBe(dir);
-        expect(store.task(id)).toBeUndefined();
-        if (fail) throw Error("lost binding");
-      },
-    );
-  await expect(start(true)).rejects.toThrow("lost binding");
-  expect(store.tasks()).toHaveLength(0);
-  const r = await start(false);
-  expect(r.taskId).toBe(reserved);
-  await r.turn;
-  expect(store.task(reserved)?.task.id).toBe(reserved);
-});

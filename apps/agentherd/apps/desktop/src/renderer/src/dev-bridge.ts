@@ -941,23 +941,6 @@ function installFakeBridge(): void {
     disconnectDingTalk: clearDingTalk,
     pet: () => delay(pet),
     goalReminder: async () => undefined,
-    weixinTurn: async () => {
-      throw new Error("预览模式不支持微信主管");
-    },
-    weixinOpen: async () => false,
-    weixinReclaim: async () => false,
-    weixinAgent: async () => ({ state: "denied" }),
-    weixinExecutors: async () => ({ state: "denied", executors: [] }),
-    weixinDispatch: async () => {
-      throw Error("预览模式不支持微信任务");
-    },
-    weixinLookup: async () => undefined,
-    weixinStyle: async () => ({ state: "denied" }),
-    weixinShared: async () => "此预览未连接共享记忆。",
-    weixinContinue: async () => "unavailable",
-    weixinStart: async () => {
-      throw new Error("预览模式不支持微信任务");
-    },
     voiceReply: async () => "预览模式未连接语音模型。",
     petSay: (text, paths = []) => {
       if (!pet.connected) return Promise.reject(new Error("噜噜还未连接，先在 App 里设置好"));

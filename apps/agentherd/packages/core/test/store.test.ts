@@ -60,27 +60,6 @@ it("only the current Pi transfer can release its task across connections", () =>
   }
 });
 
-it("only the winning connection can settle a shared request once", () => {
-  const dir = mkdtempSync(join(tmpdir(), "request-claim-"));
-  const path = join(dir, "shared.db");
-  const first = Store.open(path);
-  const second = Store.open(path);
-  try {
-    const key = "weixin-relay:fixture";
-    expect(first.claimRequest(key, "pending:a")).toBe(true);
-    expect(second.claimRequest(key, "pending:b")).toBe(false);
-    expect(second.settleRequest(key, "pending:b", "unknown")).toBe(false);
-    expect(first.settleRequest(key, "pending:a", "done")).toBe(true);
-    expect(second.settleRequest(key, "pending:a", "denied")).toBe(false);
-    expect(second.claimRequest(key, "pending:c")).toBe(false);
-    expect(second.getState(key)).toBe("done");
-  } finally {
-    first.close();
-    second.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 describe("Store (in-memory)", () => {
   it("round-trips sessions", () => {
     const store = Store.open(":memory:");

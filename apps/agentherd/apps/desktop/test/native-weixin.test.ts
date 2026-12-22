@@ -104,11 +104,12 @@ it("shows the shared task list without legacy Weixin session transfers", () => {
   expect(live).toContain("拒绝</button>");
 });
 
-it("keeps local and Feishu onboarding and existing local task controls", () => {
+it("keeps local and Feishu onboarding without legacy phone invitations", () => {
   channel = { bound: true, connected: true, local: true };
   expect(renderToStaticMarkup(createElement(SetupStep))).toContain("切换到飞书");
   expect(renderToStaticMarkup(createElement(SettingsPage))).toContain("本机任务审批");
-  expect(taskDetail()).toContain("微信申请只读");
+  expect(renderToStaticMarkup(createElement(SettingsPage))).not.toMatch(/微信直连|微信工作目录/);
+  expect(taskDetail()).not.toMatch(/微信申请|收回微信授权/);
   channel = { bound: true, connected: true, appId: "example" };
   expect(renderToStaticMarkup(createElement(SetupStep))).toContain("应用 example");
   expect(renderToStaticMarkup(createElement(SettingsPage))).toContain("已绑定飞书");

@@ -6,8 +6,7 @@ export const remoteTurnKey = (id: string) => "weixin.text." + id;
 export const releaseKey = (id: string) => "weixin.release." + id;
 export const pendingTextKey = (id: string) => "weixin.text.pending." + id;
 
-// A completed phone turn still requires an explicit desktop return. An
-// unverified retirement or prompt blocks new phone grants as well.
+// Preserve old on-disk markers. Interrupted Pi sessions require owner reconciliation.
 export function requiresDesktopOwner(store: Store, id: string) {
   return (
     store.getState(remoteTurnKey(id)) === true ||

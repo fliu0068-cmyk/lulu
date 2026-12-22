@@ -61,16 +61,12 @@ export type {
   HerderHost,
   HerderPlugins,
   HerderPort,
-  ShadowTurn,
-  ShadowReport,
   HerderPromptRecord,
   HerderRequestRecord,
   HerderSuggestion,
   HerderTurnRole,
   OwnerImage,
   VoiceRequest,
-  WeixinResult,
-  WeixinTurn,
 } from "./herder-port.ts";
 export {
   FEED_SOURCES,
@@ -88,7 +84,14 @@ export {
   type HerderUsageRow,
 } from "./herder-store.ts";
 export type { Answerable, InboxOptions, OwnerAnswer } from "./inbox.ts";
-export { BODY_MAX_LINES, DEFAULT_REMIND_MINUTES, Inbox, itemBody, itemView, parseBatchAnswer } from "./inbox.ts";
+export {
+  BODY_MAX_LINES,
+  DEFAULT_REMIND_MINUTES,
+  Inbox,
+  itemBody,
+  itemView,
+  parseBatchAnswer,
+} from "./inbox.ts";
 export type { IntakeItem, IntakeKind, IntakeSearch } from "./intake.ts";
 export { itemLine, searchArgs, searchItems } from "./intake.ts";
 export type { MailMessage } from "./mail-watch.ts";

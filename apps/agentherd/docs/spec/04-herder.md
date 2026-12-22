@@ -801,18 +801,6 @@ actions follow §1 in every mode, except that in `observe` it does not act on wa
 - Both steps can be skipped. Without a Herder model, the owner uses fixed commands and the
   board; without a Reviewer model, items that no rule decides go to the owner.
 
-## Local Weixin turn (ADR 0119)
-
-Run a private text turn on the resident queue with at most six history pairs and four model rounds. Return text or a preview/list action. Never start a session directly in this turn. Restore desktop messages, tools, session ID and hooks before processing another job.
-
-Use a channel-specific prompt and parameter subset on the same native tools. The private session_start proposal distinguishes file work, a location answer and other work. A file destination must be quoted from the current message. A missing or invented location prompts clarification. A location answer needs a pending question from the listener. A turn reaching the request limit returns no actionable proposal. When the serial drain finishes, recheck the queue for jobs enqueued during promise resolution.
-
-For existing Weixin work the only model action is continue_preview. It takes no arguments. Desktop session_prompt remains unavailable to this private turn. Progress requests use session_list. The task runner acknowledges queueing separately from completion so a pending approval can be answered.
-
-## Lulu preview shared notes (ADR 0119)
-
-Handle explicit shared-note commands locally before model dispatch. Exclude both inputs and results from model history and request budgets. Require the current version known to the writing channel before edits or withdrawal.
-
 ### Finding refusals and tool failures in folded history (ADR 0045)
 
 The event formatter marks a batch containing an owner refusal before the quoted events. Skips, timeouts and approvals do not set that marker. Each projected request can carry up to three folded refusal references and three folded error references from tool results marked isError. This ephemeral note includes no raw arguments or results. It grants no authority. Related follow-ups should read the evidence before acting.
@@ -827,20 +815,12 @@ For a literal query, drop one text PDF and send `/查PDF 关键词`. The local H
 
 An interview request with a monthly horizon and one hour per day asks for an exact date, budget and weekly rest preference. Confirmation atomically creates twelve 20-minute exercises and sets the disclosed shared budget and rest days. The rolling forecast and local reminder claims skip weekly and one-off rest days. Skipped days never earn progress. Disabling weekly rest leaves recorded work intact.
 
-### Lulu private usage (ADR 0123)
-
-Count returned Weixin assistant messages in the local daily totals with a
-weixin/ model prefix. Omit prompt, sequence and round. The pet optionally
-requests today's aggregate with pet(true). Missing provider cost is unknown.
-This excludes worker and background requests. The threshold is advisory.
-
-### Owner task routing (ADR 0124)
+### Owner task routing
 
 When the hard flag is absent, infer complex coding work from the copied owner
 request. Prefer compatible Claude Code for hard work, then a GPT model with
 Codex, then native tier order. Respect explicit agent and model decisions.
-Private phone tasks still use the configured default model and the preview
-approval path. Refuse unsupported explicit worker names before starting.
+Refuse unsupported explicit worker names before starting.
 
 Lulu can fit up to three distinct goal steps into a stated time window
 within the remaining daily plan. This read-only suggestion respects rest
@@ -851,86 +831,14 @@ Background review preserves owner edits, including indirect replacement of a
 profile field. Consolidation skips Lulu-tagged entries. The bound summary
 shows only validated category, phase and style. Repeating a category preserves its phase.
 
-For two to twelve consecutive numbered items, the standard task prompt
-and Weixin start include an item checklist by source line. Keep one
+For two to twelve consecutive numbered items, the standard task prompt includes an item checklist by source line. Keep one
 session and the original owner text. Do not infer additional grants.
 An automatic hard-task preference only considers pickable agents.
-
-Each interactive topic model attempt rechecks daily spend and binding.
-The phone supervisor charges a request per attempted model, including
-fallback, and none for a local refusal. Its chat context keeps at most
-six whole pairs and 6000 UTF-16 units, excluding local notices.
-
-Bound Lulu joint review runs two or three independent text skills in
-parallel. Explicit requests can select skills or use local topic cues.
-A final model call compares successful results. Limit interactive topic
-attempts to four per turn including fallback. Never invoke tools or save
-partial reviews as owner memory.
 
 At the end of a marked numbered task, compare item numbers in the reply
 and report summary with the expected sequence. Show unrecognized numbers
 on the board and pass the finding into normal lesson selection at task
 close. A numbering gap does not change the stage or grant any action.
 
-Named analyses check quote grounding, length and selected rubric terms
-after generation. Store only a deduplicated fixed hint per detected issue
-in bound experience. Attach hints only for applicable current requirements,
-separate from confirmed feedback. No extra generation, tools or grants.
-
 Read the final report summary from the live session after asynchronous
 agent events, using the same reply and summary for coverage and follow-up.
-
-### Optional Weixin replay on the resident Herder
-
-An isolated test host may supply weixinShadow for one trusted owner and binding.
-Only then does Herder expose observeWeixin on its internal port. It uses a separate
-queue, scoped task summaries and up to twelve previous turns. Synthetic data only.
-The caller authenticates the owner and supplies visibility and confirmation snapshots.
-Flash receives no tools. Its proposals never enter the normal turn or approval pipeline.
-A confirmation match is a diagnostic, never permission. Check the host snapshot before
-and after inference, consume the offer once and reject stale or malformed evidence.
-The replay host provides a dedicated SQLite connection and a stable owner and binding.
-Reopen the same file and continue increasing the sequence across restarts. Never reuse
-the live task database. Message and offer keys are claimed together before inference.
-A failed request consumes the claim. No automatic retry or task execution follows.
-The last unique focus and up to eight pending constraints survive restarts with the same
-task inventory. When task identity, title, stage or version changes, clear conversation
-context but retain the idempotency keys. Model-facing task aliases are turn-local.
-Only redaction-checked synthetic dialogue belongs in this test store. The host owns
-its lifetime and deletion. No automatic retention limit applies to idempotency keys.
-No channel subscription, RPC, durable inbox, or live execution is enabled by this path.
-
-For a bound confirmation the model can label an answer as accept, reject or unclear.
-The host supplies the operation and task. A rejection declines the pending request and
-cannot confirm it. A match also requires a standalone reply, consistent operation,
-fresh delivery, matching owner, binding, scope and version. Ordinary task controls
-stay on the proposal path. No diagnostic can authorize an action.
-The isolated context retains first mentions and the last 32 groups of task proposals
-in conversational order. Query, pause and multi-target references use this history.
-It reflects model proposals, not verified task events. A change in inventory clears it.
-
-In read-only replay, direct confirmation of the proposed outcome is distinct from
-the sentiment of the verb. For nonliteral acceptances, a second Flash request sees
-only the task title, requested operation and reply. It receives neither the previous
-decision nor conversation history. Require agreement on one immediate, unchanged
-operation and check the host snapshot again after the request. Both calls use the
-same model and can share errors. This signal must never authorize an actual action.
-Conflicting or missing evidence may return a diagnostic reconfirmation prompt.
-It is never sent. A new attempt needs a new host-issued question. The old one stays
-consumed. The replay host must still provide identity, scope and delivery evidence.
-
-A second model's agreement is insufficient. The full reply must also match a
-closed, operation-specific grammar with no open argument slots. Unrecognized
-modifiers, names, quantities or additional clauses require a new confirmation.
-
-### One-use task cards in isolated replay
-
-A valid, unresolved offer can return a new card when the host supplies an artifact
-label, recipient, scope and digest. Show the exact task, operation, version and
-object before asking the owner. The trusted UI can submit confirm, edit or cancel
-via the internal chooseWeixin method. This is not an RPC or model tool. Never trust
-identity or delivery flags copied from an inbound message.
-The host rechecks its snapshot and visible task, verifies the complete card, and
-consumes the nonce in SQLite. A later message, expiry or changed details invalidate
-the choice. Edit and cancel consume the card without a match. Editing requires a
-new host offer. All results are diagnostic and cannot dispatch or grant permissions.

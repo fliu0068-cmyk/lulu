@@ -69,8 +69,6 @@ export {
 } from "./lookup.ts";
 export { feeling } from "./lulu-brief.ts";
 export { goalDialog, goalReminder } from "./lulu-dialog.ts";
-export { openLuluHost } from "./lulu-host.ts";
-export { readSharedLink } from "./lulu-link.ts";
 export {
   isLuluMemoryRequest,
   luluMemory,
@@ -79,7 +77,7 @@ export {
   styleHint,
 } from "./lulu-memory.ts";
 export { isSharedCommand } from "./lulu-shared.ts";
-export { isTopic, topicUsesModel } from "./lulu-topic.ts";
+export { isTopic } from "./lulu-topic.ts";
 export { actFrom, mailboxTools, sourceConfig, sourceLine, whenFrom } from "./mailbox-tools.ts";
 export {
   HERDER_KINDS,

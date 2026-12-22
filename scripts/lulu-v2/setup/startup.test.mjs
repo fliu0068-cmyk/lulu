@@ -4,7 +4,6 @@ import {mkdtempSync,rmSync,mkdirSync,writeFileSync,statSync,readFileSync} from "
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import startupModule from "./startup.cjs";
-import {namedSearch} from "../weixin-supervisor/named-search.mjs";
 test("remember only validated local profiles, require setup on binding source changes",t=>{
   const base=mkdtempSync(join(tmpdir(),"lulu-start-"));
   t.after(()=>rmSync(base,{recursive:true,force:true}));
@@ -27,12 +26,6 @@ test("remember only validated local profiles, require setup on binding source ch
   assert.equal(state.read().reuse,true);
   state.clear();assert.equal(state.read(),undefined);
 });
-test("metadata-only search excludes ambiguous scopes, commands, negatives and sensitive targets",()=>{
-  for(const x of ["在文稿里找一下密码","帮我找一下青湖计划","在桌面找../秘密","不要在下载找简历","在文稿里找一下青湖计划然后发给我","在文稿找一下青湖的内容","在文稿里找一下青湖，删除它","能不能在桌面找周报","在文稿里找一下证件照","在下载里找一下所有文件"])
-    assert.equal(namedSearch(x),undefined,x);
-  assert.deepEqual(namedSearch("帮我在文稿里找一下青湖散步计划的终稿pdf").required,["青湖散步计划","终稿"]);
-});
-
 test("Dock health needs a current poll and retains the reason for a terminal stop", () => {
   const start = 100000;
   const label = (state, age = 0, session = "new") =>

@@ -10,8 +10,6 @@
   },
   "dependencies": {
     "@tencent-weixin/openclaw-weixin": "2.4.10",
-    "jszip": "^3.10.1",
-    "pptxgenjs": "^4.0.1",
     "qrcode": "1.5.4"
   }
 }
