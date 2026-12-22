@@ -111,7 +111,7 @@ function setup() {
     app.dock?.setIcon(join(__dirname,"lulu.png"));
     win = new BrowserWindow({
       title:"噜噜 · 开始使用",width:920,height:640,minWidth:760,minHeight:570,
-      vibrancy:"under-window",visualEffectState:"active",backgroundColor:"#00000000",titleBarStyle:"hiddenInset",show:false,
+      backgroundColor:"#181818",titleBarStyle:"hiddenInset",show:false,
       webPreferences:{preload:join(__dirname,"preload.cjs"),sandbox:true,contextIsolation:true,nodeIntegration:false}
     });
     win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
