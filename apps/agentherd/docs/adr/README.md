@@ -137,3 +137,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0131](0131-pi-process-ownership.md) | Verify the Pi bridge group before transferring a session | Accepted |
 | [0132](0132-pi-transfer-recovery.md) | Recover a local Pi writer after a host crash | Accepted |
 | [0133](0133-pi-launch-gate.md) | Gate Pi execution and rescan abandoned transfers | Accepted |
+| [0134](0134-lulu-native-weixin.md) | Share the desktop Herd with personal Weixin in Lulu | Accepted |

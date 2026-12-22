@@ -1,12 +1,44 @@
 # 05. Channels
 
 Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](../adr/0019-relay-verbatim-board-and-reports.md),
-[0115](../adr/0115-outside-actions-are-recorded.md).
+[0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
 know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
 the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
 plain push service (Bark/ntfy).
+
+## Personal Weixin in the Lulu preview
+
+The paired desktop starts a single Weixin channel inside the host. The same PetFeed
+and Herd handle both surfaces. The local profile and owner identity stay on disk.
+The channel accepts fresh direct messages from the bound owner. It forwards text,
+voice transcripts and supported images and files up to 8 MiB each. After the first
+inbound message, replies can echo new desktop questions to the phone. Do not
+hold earlier desktop inputs for later forwarding. Offer still-open approvals
+from before first contact once, excluding requests already attempted or closed.
+The desktop registers and retires approvals without waiting for a phone receipt.
+Recheck each queued approval before sending it and when its receipt arrives.
+Startup skips the old backlog. No previous Weixin conversation is imported.
+
+The Dock reports a connection only after an actual successful poll in this
+launch. A client timeout triggers backoff. A stale heartbeat loses its online
+status after 65 seconds. A rejected binding stops polling and remains visible
+until restart. A successful poll alone cannot confirm a failed outbound write.
+Distinguish local link mismatch from a server-expired login. Hide restart as a
+remedy for either terminal state. Opening setup once preserves the old startup
+selection until the user completes the wizard. Reusing a profile cannot renew
+a revoked login. The desktop remains usable.
+
+Each pending operation has its own message. Quote the full message and reply
+`同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
+Reject ambiguous, stale, partial, voice and batch answers. For clients without a
+usable quote, `待审批` gives a separate one-use code for each live request. Reply
+with the decision and that code within five minutes. A new code replaces the old one.
+The desktop can decide the same item. The channel does not edit or pin messages.
+
+Tool progress uses SDK items 11 and 12 with the same run and call IDs. Send the
+tool name and outcome only. A failed progress write cannot authorize or rerun a tool.
 
 ## 1. Channel interface
 

@@ -29,6 +29,7 @@ import {
 
 export interface PipelineContext {
   weixinWorkspace?: boolean;
+  sharedWeixin?: boolean;
   mode: Mode;
   rules: readonly Rule[];
   home: string;
@@ -217,6 +218,13 @@ function decideUnsafe(
     }
   }
   const hit = matchRules(ctx.rules, item, ctx.home);
+  if (ctx.sharedWeixin && hit?.action === "deny") {
+    return {
+      decision: { ...escalate(item, "high", "owner deny"), action: "deny" },
+      apply: true,
+      ruleId: hit.rule.id,
+    };
+  }
   const deniedByRule = hit?.action === "deny" && ctx.mode !== "observe";
   if (
     !deniedByRule &&
@@ -299,14 +307,15 @@ function decideUnsafe(
     }
   }
   // A remote task must never inherit assist's catch-all allow, even after switching modes.
-  if (ctx.weixinWorkspace) {
+  if (ctx.weixinWorkspace || ctx.sharedWeixin) {
     if (hit?.action === "deny")
       return {
         decision: { ...escalate(item, "high", "owner deny"), action: "deny" },
         apply: true,
         ruleId: hit.rule.id,
       };
-    if (!hit && localWeixinStep(item, ctx.home)) return allowBy(item, "weixin-local-step");
+    if (ctx.weixinWorkspace && !hit && localWeixinStep(item, ctx.home))
+      return allowBy(item, "weixin-local-step");
     return { decision: escalate(item, "medium", "weixin: review required"), apply: false };
   }
   if (lets !== undefined && hit?.action !== "deny") {

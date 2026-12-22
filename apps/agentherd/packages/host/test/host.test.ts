@@ -367,16 +367,16 @@ describe("Host", () => {
     await t.host.start();
     expect(t.host.pet().connected).toBe(true);
 
-    expect(t.host.updateSettings({ pet: { figure: "claude" } }).pet).toEqual({
+    expect(t.host.updateSettings({ pet: { figure: "lulu" } }).pet).toEqual({
       ...DEFAULT_PET,
-      figure: "claude",
+      figure: "lulu",
     });
     expect(t.host.updateSettings({ pet: { on: false } }).pet).toEqual({
       ...DEFAULT_PET,
       on: false,
-      figure: "claude",
+      figure: "lulu",
     });
-    expect(readConfig(t.home).pet).toMatchObject({ on: false, figure: "claude" });
+    expect(readConfig(t.home).pet).toMatchObject({ on: false, figure: "lulu" });
     // The Herder's working window (ADR 0097).
     expect(t.host.status().herderWindow).toBe(128_000);
     expect(t.host.updateSettings({ herderWindow: 256_000 }).herderWindow).toBe(256_000);
@@ -403,18 +403,12 @@ describe("Host", () => {
     );
     t.host.updateSettings({ mailboxDigestHour: 9 });
     expect(() => t.host.updateSettings({ pet: { figure: "cat" as never } })).toThrow(
-      /deepseek, claude, clawd, frieren/,
+      /one of lulu/,
     );
     expect(() => t.host.updateSettings({ pet: { figure: "toothless" as never } })).toThrow(
       /pet\.figure must be one of/,
     );
-    // Clawd and the anime figures of ADR 0092 are kept like the others.
-    expect(t.host.updateSettings({ pet: { figure: "clawd" } }).pet.figure).toBe("clawd");
-    expect(t.host.updateSettings({ pet: { figure: "frieren" } }).pet.figure).toBe("frieren");
-    expect(t.host.updateSettings({ pet: { figure: "tomori" } }).pet.figure).toBe("tomori");
-    expect(t.host.updateSettings({ pet: { figure: "sakiko" } }).pet.figure).toBe("sakiko");
-    expect(t.host.updateSettings({ pet: { figure: "mutsumi" } }).pet.figure).toBe("mutsumi");
-    t.host.updateSettings({ pet: { figure: "claude" } });
+    expect(() => t.host.updateSettings({ pet: { figure: "claude" as never } })).toThrow(/lulu/);
     // Notifications and quiet hours (ADR 0079).
     expect(
       t.host.updateSettings({

@@ -430,6 +430,33 @@ describe("Herder", () => {
     expect(rec.started).toEqual([]);
   });
 
+  it("distinguishes tool validation failures from a guard refusal and settles the run", async () => {
+    const { host, rec } = fakeHost();
+    const progress: string[] = [];
+    host.toolProgress = (event) => progress.push(event.status ?? event.phase);
+    const { herder, faux } = setup({}, { host });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("missing_tool", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("session_start", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage(
+        [
+          fauxToolCall("session_start", {
+            name: "Check",
+            project: "~/.agentherd",
+            profile: "mock",
+            ownerText: "check configuration",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Stopped"),
+    ]);
+    herder.ownerMessage("Check the configuration");
+    await herder.idle();
+    expect(rec.started).toEqual([]);
+    expect(progress).toEqual(["start", "failed", "start", "failed", "start", "blocked", "settle"]);
+  });
+
   it("the guard list blocks session_start in a protected directory and tells the owner", async () => {
     const { herder, rec, faux } = setup();
     faux.setResponses([

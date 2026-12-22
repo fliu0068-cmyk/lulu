@@ -23,6 +23,7 @@ export function MailboxTopBar({
   onAddSource: () => void;
   onDigestChanged: (hour: number) => void;
 }) {
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
@@ -134,8 +135,8 @@ export function MailboxTopBar({
                   </button>
                 </div>
                 <p className="mb-2.5 text-[11px] text-ink-muted leading-relaxed">
-                  归类为「待汇总」的信会在这里攒着（当前 {pendingDigest}{" "}
-                  封），到点合并成一条发到飞书。
+                  归类为「待汇总」的信会在这里攒着（当前 {pendingDigest} 封），到点合并成一条
+                  {weixin ? "发到共享会话" : "发到飞书"}。
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
                   {DIGEST_HOUR_CHOICES.map((h) => {

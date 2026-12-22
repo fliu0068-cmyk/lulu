@@ -340,6 +340,9 @@ interface HeldEcho {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** A paired transport may need a fresh owner message before holding desktop echoes. */
+type PetTransport = Channel & { canEcho?: () => boolean };
+
 export class PetFeed {
   private seq = 0;
   private lastLine: Entry | undefined;
@@ -348,7 +351,7 @@ export class PetFeed {
   private readonly open = new Map<string, View>();
   private sink: InboundSink | undefined;
   private ownerId: string | undefined;
-  private inner: Channel | undefined;
+  private inner: PetTransport | undefined;
   private held: HeldEcho | undefined;
   /** The echo quoted on a chat message, by message ref. */
   private readonly delivered = new WeakSet<MessageRef>();
@@ -360,7 +363,7 @@ export class PetFeed {
   }
 
   /** The channel the herd uses: the same as `inner`, and the pet sees what it sends. */
-  wrap(inner: Channel): Channel {
+  wrap(inner: PetTransport): Channel {
     this.inner = inner;
     return new PetChannel(inner, this);
   }
@@ -406,7 +409,12 @@ export class PetFeed {
     const t = [text.trim(), ...(dropped.lines ?? [])].filter((x) => x !== "").join("\n");
     if (t === "" && images.length === 0) throw new Error("说点什么再发送");
     const { sink, ownerId } = this.inbound();
-    if (this.opts.echo !== undefined && this.inner !== undefined && this.inner.id !== "local") {
+    if (
+      this.opts.echo !== undefined &&
+      this.inner !== undefined &&
+      this.inner.id !== "local" &&
+      (this.inner.canEcho?.() ?? true)
+    ) {
       // Not a message of its own: the owner wrote it, so the chat app should not ring for it.
       // Held, not sent, so the Herder does not wait on Feishu either.
       const pictures = images.length === 0 ? "" : ` 🖼️×${images.length}`;

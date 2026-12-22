@@ -128,6 +128,7 @@ export function itemBody(
 /** The pipeline's reasons are English keys; show them in the owner's language. */
 function reasonText(reason: string, texts: CoreTexts): string {
   if (reason.endsWith(TASK_COPY_PUSH)) return texts.taskCopyPush;
+  if (reason === "weixin: review required") return "微信共享任务需要本人确认";
   if (reason === "no rule matched") return texts.noRuleMatched;
   if (reason.startsWith("guard list: ")) return texts.guardHit(reason.slice(12));
   if (reason.startsWith("mass delete: ")) return texts.massDelete;
@@ -368,9 +369,10 @@ export class Inbox {
     card.ref = ref;
     for (const e of card.entries) store.updateItem(e.item.id, { messageRef: ref });
     store.audit("item.sent", { itemId: entry.item.id });
-    for (const e of card.entries) this.arm(e);
-    // Items that joined while the card was being sent.
-    if (card.entries.length > 1) await this.refresh(card);
+    for (const e of card.entries) if (!e.closing) this.arm(e);
+    // A session may end before the initial send supplies a reference. Its
+    // earlier refresh then had no destination, so close the visible card now.
+    if (card.entries.length > 1 || entry.final !== undefined) await this.refresh(card);
   }
 
   /** One reminder, then the timeout: not done (ADR 0056). */
@@ -511,9 +513,10 @@ export class Inbox {
     const [first] = card.entries as [Entry];
     const withDetail = (entry: Entry, body: string) =>
       entry.detail === undefined ? body : redact(`${entry.detail}\n${body}`, secrets);
+    const showArgs = (e: Entry) => e.channelApproval || this.opts.channel.id === "weixin";
     if (card.entries.length === 1) {
       const view = itemView(first.item, first.reason, secrets, texts);
-      if (first.channelApproval)
+      if (showArgs(first))
         view.body = itemBody(first.item, secrets, texts, BODY_MAX_LINES, true);
       view.body = withDetail(first, view.body);
       if (first.taskLabel !== undefined) view.taskLabel = first.taskLabel;
@@ -527,7 +530,7 @@ export class Inbox {
         title: redact(e.item.title, secrets),
         body: withDetail(
           e,
-          itemBody(e.item, secrets, texts, LINE_BODY_MAX_LINES, e.channelApproval),
+          itemBody(e.item, secrets, texts, LINE_BODY_MAX_LINES, showArgs(e)),
         ),
         risk: e.item.risk,
         reason: redact(reasonText(e.reason, texts), secrets),

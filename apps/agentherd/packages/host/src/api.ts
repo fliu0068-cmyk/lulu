@@ -52,6 +52,7 @@ export type {
 export const API_VERSION = 1;
 
 export interface ChannelStatus {
+  weixin?: boolean;
   local?: boolean;
   bound: boolean;
   appId?: string;
@@ -626,31 +627,8 @@ export interface SettingsPatch {
 export const HERDER_WINDOWS = [64_000, 128_000, 256_000, 0] as const;
 export const DEFAULT_HERDER_WINDOW = 128_000;
 
-/**
- * The figures that come with the app: two from llm-pet (ADR 0070), thirteen from awesome-codex-pet
- * (Clawd plus twelve anime figures, ADR 0092), and two from Petdex. Where each comes from is in the
- * desktop's pet/figures.ts.
- */
-export const PET_FIGURES = [
-  "lulu",
-  "deepseek",
-  "claude",
-  "clawd",
-  "frieren",
-  "bocchi",
-  "nijika",
-  "kita",
-  "ryo",
-  "emilia",
-  "reze",
-  "mikoto",
-  "miku",
-  "chiikawa",
-  "hachiware",
-  "tomori",
-  "sakiko",
-  "mutsumi",
-] as const;
+/** Lulu ships only its local artwork. Unknown legacy selections use the default. */
+export const PET_FIGURES = ["lulu"] as const;
 export type PetFigure = (typeof PET_FIGURES)[number];
 
 export interface PetSettings {

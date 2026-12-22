@@ -102,6 +102,7 @@ function decideOne(ctx: HerdContext, base: Item, call: AppCall): PipelineResult 
   const item = itemForCall(base, call);
   const policy = {
     mode: ctx.mode(),
+    sharedWeixin: ctx.opts.channel.id === "weixin",
     rules: ctx.store.listRules(),
     home: ctx.opts.userHome,
     ...turnPermits(ctx, base.sessionId),

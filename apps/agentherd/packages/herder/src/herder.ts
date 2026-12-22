@@ -258,11 +258,16 @@ export class Herder implements HerderPort {
       this.host.getState<CompressionState>(CONTEXT_STATE_KEY),
       this.host.herderFolds?.() ?? [],
     );
+    const blockedTools = new Set<string>();
     this.agent = new Agent({
       streamFn: opts.streamFn,
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
-      beforeToolCall: async ({ toolCall, args }) => this.check(toolCall.name, args),
+      beforeToolCall: async ({ toolCall, args }) => {
+        const result = await this.check(toolCall.name, args);
+        if (this.host.toolProgress && result?.block) blockedTools.add(toolCall.id);
+        return result;
+      },
       onPayload: (payload) => reanchorPayloadCache(payload, this.context.ephemeralTail),
       transformContext: async (messages) => {
         const view = await this.context.project(messages, { turnMemory: this.activeTurnMemory });
@@ -294,6 +299,28 @@ export class Herder implements HerderPort {
         messages: log,
       },
     });
+    if (this.host.toolProgress) {
+      this.agent.subscribe((event) => {
+        if (event.type === "agent_end") {
+          blockedTools.clear();
+          this.host.toolProgress?.({ scope: "herder", id: "", name: "", phase: "settle" });
+          return;
+        }
+        if (event.type !== "tool_execution_start" && event.type !== "tool_execution_end") return;
+        const tool = { scope: "herder", id: event.toolCallId, name: event.toolName };
+        if (event.type === "tool_execution_start") {
+          this.host.toolProgress?.({ ...tool, phase: "start" });
+        } else {
+          // Unknown tools and invalid arguments also fail before the execution timer starts.
+          const blocked = blockedTools.delete(event.toolCallId);
+          this.host.toolProgress?.({
+            ...tool,
+            phase: "end",
+            status: blocked ? "blocked" : event.isError ? "failed" : "completed",
+          });
+        }
+      });
+    }
     const messages = this.agent.state.messages;
     this.saved = messages.slice(leadingSystem(messages));
     // Folds kept in the state before ADR 0095, or straightened just now: into herder_folds at once.

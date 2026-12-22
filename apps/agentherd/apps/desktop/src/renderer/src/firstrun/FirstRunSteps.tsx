@@ -23,6 +23,20 @@ export const BODY = "w-full max-w-[440px]";
 
 export function FeishuBody({ flow }: { flow: FeishuFlow }) {
   const { setup, channel, phase, busy, running, bound, start, cancel } = flow;
+  if (channel?.weixin) {
+    return (
+      <Group className={BODY}>
+        <Row
+          title="个人微信已绑定"
+          description="右键点击程序坞中的噜噜查看连接状态。每次启动后，先在微信发送「任务列表」。"
+        />
+        <Row
+          title="处理审批"
+          description="引用对应的审批消息回复「同意」或「拒绝」。无法引用时，发送「待审批」获取一次性编号。"
+        />
+      </Group>
+    );
+  }
   if (bound) {
     return (
       <Group className={BODY}>
@@ -283,7 +297,7 @@ export function DoneBody() {
     <Group className={BODY}>
       <Row
         icon={row(channel?.bound === true)}
-        title={channel?.local ? "本机桌宠" : "飞书"}
+        title={channel?.weixin ? "个人微信与桌宠" : channel?.local ? "本机桌宠" : "飞书"}
         description={
           channel?.local
             ? "通过桌宠接收消息和审批"

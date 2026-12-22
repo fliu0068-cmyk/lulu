@@ -19,6 +19,7 @@ export function openState(dir) {
  CREATE TABLE IF NOT EXISTS remote_tasks(seq INTEGER PRIMARY KEY,home TEXT NOT NULL,id TEXT NOT NULL,UNIQUE(home,id));
  CREATE TABLE IF NOT EXISTS watches(home TEXT, n INTEGER, payload TEXT, PRIMARY KEY(home,n));
  CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,at INTEGER,state TEXT);
+ CREATE TABLE IF NOT EXISTS native_sends(id TEXT PRIMARY KEY,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,at INTEGER);
  COMMIT;`);
 		if (
@@ -43,7 +44,7 @@ export function openState(dir) {
 			bind(auth, since) {
 				detachShared(dir);
 				db.exec(
-					"DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks",
+					"DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks; DELETE FROM native_sends",
 				);
 				db.prepare(
 					"INSERT OR REPLACE INTO binding(id,auth,since) VALUES(1,?,?)",
@@ -52,7 +53,7 @@ export function openState(dir) {
 			clear() {
 				detachShared(dir);
 				db.exec(
-					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks;COMMIT;",
+					"BEGIN;DELETE FROM seen;DELETE FROM binding; DELETE FROM receipts; DELETE FROM watches; DELETE FROM remote_tasks; DELETE FROM native_sends;COMMIT;",
 				);
 			},
 			pendingWatches(home) {
@@ -116,6 +117,10 @@ export function openState(dir) {
 					db.exec("ROLLBACK");
 					throw e;
 				}
+			},
+			reserveNative(id, at) {
+				return db.prepare("INSERT OR IGNORE INTO native_sends VALUES(?,?)")
+					.run(id, at).changes === 1;
 			},
 			advance(cursor, now) {
 				db.prepare("UPDATE binding SET cursor=?").run(cursor);

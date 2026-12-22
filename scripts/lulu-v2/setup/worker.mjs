@@ -12,12 +12,8 @@ const send = (type, data) => process.send?.({type, data});
 function guardBinding() {
   if (!process.env.LULU_PRIOR_DB || existsSync(process.env.LULU_PRIOR_DB) !== !!prior) throw Error("prior binding");
 }
-let listening = false;
-process.on("disconnect", () => {
-  if (listening) process.kill(process.pid, "SIGTERM");
-  else process.exit(0);
-});
-process.once("message", async ({action, value, home}) => {
+process.on("disconnect", () => process.exit(0));
+process.once("message", async ({action, value}) => {
   try {
     if (action === "reuse" && prior) {
       guardBinding();
@@ -37,17 +33,6 @@ process.once("message", async ({action, value, home}) => {
     } else if (action === "activate") {
       if (value) guardBinding();
       send("done", profile.activate(value));
-    } else if (action === "listen") {
-      guardBinding();
-      if (!value || profile.paired() !== value) throw Error();
-      process.env.LULU_MODEL_HOME = profile.boundHome(value);
-      if(home!==process.env.LULU_MODEL_HOME) throw Error("profile mismatch");
-      if(prior) process.env.LULU_CHANNEL_DB=prior;
-      process.env.LULU_TRIAL_DESKTOP = "1";
-
-      listening = true;
-      await import("../weixin-supervisor/listener.mjs");
-      return;
     } else throw Error();
   } catch {
     send("failed");

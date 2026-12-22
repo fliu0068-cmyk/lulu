@@ -1,5 +1,5 @@
 // Looking things up without a task (ADR 0071): a web search, reading one public page, and the
-// facts of a GitHub repository. Read-only by construction: GET requests without cookies or keys,
+// facts of a GitHub repository. GET requests without cookies, with optional GitHub API auth,
 // only to public hosts, with small timeouts and size limits. A question that takes many steps,
 // files or commands still goes to a task.
 
@@ -93,8 +93,8 @@ export function isPrivateAddress(address: string): boolean {
   return false;
 }
 
-/** Throws unless `url` is http(s) on a public host. */
-export async function checkPublic(url: URL, resolve: Resolve): Promise<void> {
+/** A missing DNS answer can leave a separate API available. A forbidden link must still fail. */
+async function publicAddress(url: URL, resolve: Resolve): Promise<boolean> {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error(`only http and https links can be read, not ${url.protocol}`);
   }
@@ -105,9 +105,16 @@ export async function checkPublic(url: URL, resolve: Resolve): Promise<void> {
     throw new Error("only public sites can be read, not this computer or the local network");
   }
   const addresses = isIP(host) === 0 ? await resolve(host) : [host];
-  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
+  if (addresses.some(isPrivateAddress)) {
     throw new Error("only public sites can be read, not this computer or the local network");
   }
+  return addresses.length > 0;
+}
+
+/** Throws unless `url` is http(s) on a public host. */
+export async function checkPublic(url: URL, resolve: Resolve): Promise<void> {
+  if (!(await publicAddress(url, resolve)))
+    throw new Error("only public sites can be read, not this computer or the local network");
 }
 
 interface Got {
@@ -142,7 +149,7 @@ async function get(
   for (let hop = 0; ; hop++) {
     await checkPublic(url, opts.resolve);
     const auth: Record<string, string> =
-      opts.github !== undefined && url.hostname === "api.github.com"
+      opts.github !== undefined && url.origin === "https://api.github.com"
         ? { Authorization: `Bearer ${opts.github}` }
         : {};
     const res = await opts.fetch(url, {
@@ -399,6 +406,51 @@ export function githubIssueOf(url: URL): { repo: string; number: number } | unde
   }
   if (!/^\d+$/.test(n)) return undefined;
   return { repo: `${owner}/${repo}`, number: Number(n) };
+}
+
+/** Only a pull request's main page. File, diff and commit links keep their own content. */
+function githubPullOf(url: URL): { repo: string; number: number } | undefined {
+  if (url.origin !== "https://github.com" && url.origin !== "https://www.github.com") return;
+  const match = /^\/([a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url.pathname);
+  if (!match?.[1] || !Number.isSafeInteger(Number(match[2]))) return;
+  return { repo: match[1], number: Number(match[2]) };
+}
+
+/** A closed PR can be merged or abandoned. Require consistent API evidence for either. */
+async function pullStatus(
+  repo: string,
+  number: number,
+  opts: GetOptions,
+): Promise<string | undefined> {
+  const api = `https://api.github.com/repos/${repo}/pulls/${number}`;
+  const got = await get(api, opts, { Accept: "application/vnd.github+json" });
+  if (got.status !== 200 || got.url !== api) return;
+  const pr = JSON.parse(got.text) as {
+    number?: number;
+    html_url?: string;
+    state?: string;
+    merged?: boolean;
+    merged_at?: string | null;
+  };
+  if (
+    pr.number !== number ||
+    pr.html_url?.toLowerCase() !== `https://github.com/${repo}/pull/${number}`.toLowerCase()
+  )
+    return;
+  if (pr.merged === false && pr.merged_at === null) {
+    if (pr.state === "open") return "open";
+    if (pr.state === "closed") return "closed, not merged";
+  }
+  if (
+    pr.state === "closed" &&
+    pr.merged === true &&
+    typeof pr.merged_at === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(pr.merged_at) &&
+    Number.isFinite(Date.parse(pr.merged_at)) &&
+    // Date.parse silently normalizes impossible days and 24:00 into the following day.
+    new Date(pr.merged_at).toISOString().slice(0, 19) === pr.merged_at.slice(0, 19)
+  )
+    return `merged at ${pr.merged_at}`;
 }
 
 interface GithubIssue {
@@ -731,11 +783,36 @@ export class Lookup {
       throw new Error(`not a link: ${link}`);
     }
     const chars = Math.max(500, Math.min(READ_CHARS_MAX, Math.round(max)));
+    const pull = githubPullOf(url);
+    if (pull !== undefined) {
+      const pageAvailable = await publicAddress(url, async (host) => {
+        try {
+          return await this.resolve(host);
+        } catch {
+          return [];
+        }
+      });
+      const opts = await this.opts();
+      const [status, page] = await Promise.all([
+        pullStatus(pull.repo, pull.number, opts).catch(() => undefined),
+        pageAvailable ? this.page(url, chars).catch(() => undefined) : undefined,
+      ]);
+      const source = `https://github.com/${pull.repo}/pull/${pull.number}`;
+      const line = `GitHub API · PR #${pull.number}: ${status ?? "merge status unknown"}`;
+      const content = page?.includes(source)
+        ? page
+        : `${source}\n${page ?? "PR page unavailable."}`;
+      return `${line}\n${content}`;
+    }
     const repo = githubRepoOf(url);
     if (repo !== undefined) {
       const facts = await this.repo(repo).catch(() => undefined);
       if (facts !== undefined) return clip(facts, chars);
     }
+    return this.page(url, chars);
+  }
+
+  private async page(url: URL, chars: number): Promise<string> {
     const got = await get(url.toString(), await this.opts());
     if (got.status >= 400) throw new Error(`the site answered ${got.status}`);
     const type = got.type.toLowerCase();
@@ -888,7 +965,7 @@ export function lookupTools(opts: LookupOptions = {}): AgentTool[] {
     name: "web_read",
     label: "Read a page",
     description:
-      "Reads one public web page as text (GET, no login). A github.com repository link gives its facts: stars, forks, last push, license, latest release and the start of the README. Never reads this computer or the local network.",
+      "Reads a page as text using GET without cookies. GitHub reads use the configured GitHub account when available. A repository link gives stars, forks, last push, license, latest release and the start of the README. A GitHub pull request link includes its merge status from the GitHub API and the page text. Never reads this computer or the local network.",
     parameters: readSchema,
     execute: async (_id: string, args: { url: string; maxChars?: number }) =>
       ok(await lookup.read(args.url, args.maxChars ?? READ_CHARS)),

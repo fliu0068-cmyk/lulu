@@ -146,6 +146,7 @@ export interface HerdOptions {
   toolNotes?: () => string[];
   /** Called after a line of the Herder's conversation is kept in `herder_turns` (the desktop pet). */
   herderTurnAdded?: () => void;
+  toolProgress?: (event: import("./herder-port.ts").ToolProgress) => void;
   /** Where the Herder's guess at the owner's next message goes (the desktop pet, ADR 0084). */
   suggestion?: HerderSuggestion;
   /** Plugins the owner let the Herder use (ADR 0094). */

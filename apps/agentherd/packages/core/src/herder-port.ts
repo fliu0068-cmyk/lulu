@@ -123,7 +123,16 @@ export interface HerderPlugins {
   skill(name: string): string;
 }
 
+export interface ToolProgress {
+  scope: string;
+  id: string;
+  name: string;
+  phase: "start" | "end" | "settle";
+  status?: "completed" | "failed" | "blocked" | "unknown";
+}
+
 export interface HerderHost {
+  toolProgress?(event: ToolProgress): void;
   readonly locale: Locale;
   readonly texts: CoreTexts;
   readonly userHome: string;
@@ -413,7 +422,7 @@ export interface WeixinResult {
   askLocation?: boolean;
   usePrevious?: boolean;
   deliver?: boolean;
-  search?: {terms:string;date:string;extension:string};
+  search?: { terms: string; date: string; extension: string };
   goal?: string;
   /** On timeout requests may include reserved calls, not actual usage. */
   timedOut?: boolean;

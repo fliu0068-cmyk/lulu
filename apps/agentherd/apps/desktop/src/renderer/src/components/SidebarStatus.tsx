@@ -17,7 +17,7 @@ export function SidebarStatus() {
   const setPage = useApp((s) => s.setPage);
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const retry = channel !== undefined && canReconnect(channel);
+  const retry = channel !== undefined && !channel.weixin && canReconnect(channel);
   const showPopover = open && hostConnected && retry;
 
   useEffect(() => {
@@ -49,7 +49,11 @@ export function SidebarStatus() {
 
   // Connected is the normal state; the sidebar stays quiet about it.
   if (channel?.connected) return null;
-  const label = channel?.local ? "本机通道未连接" : "飞书未连接";
+  const label = channel?.weixin
+    ? "微信通道未连接"
+    : channel?.local
+      ? "本机通道未连接"
+      : "飞书未连接";
   const tone = retry ? "red" : channel?.bound ? "amber" : "gray";
   return (
     <div ref={root} className="relative mt-auto px-1.5 py-2.5">

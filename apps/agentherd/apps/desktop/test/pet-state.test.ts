@@ -545,6 +545,9 @@ describe("the conversation's new look (ADR 0073)", () => {
     expect(statusOf(false, 2)).toBe("正在连接本机服务");
     expect(statusOf(true, 0)).toBe("已连接");
     expect(statusOf(true, 2)).toBe("已连接 · 2 个任务在跑");
+    expect(statusOf(true, 0, true)).toBe("与微信共享对话");
+    expect(statusOf(true, 2, true)).toBe("微信共享 · 2 个任务");
+    expect(statusOf(false, 2, true)).toBe("正在连接本机服务");
     expect(modelName("deepseek/deepseek-flash")).toBe("deepseek-flash");
     expect(modelName(undefined)).toBeUndefined();
   });

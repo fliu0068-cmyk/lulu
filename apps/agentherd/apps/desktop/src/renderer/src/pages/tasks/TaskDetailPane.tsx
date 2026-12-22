@@ -30,6 +30,7 @@ function copyText(text: string, label: string): void {
 
 function ApprovalCard({ item, pet }: { item: ItemSummary; pet: PetView | undefined }) {
   const [busyAction, setBusyAction] = useState<string | undefined>();
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const risk = RISK_LABEL[item.risk];
   const live = itemActionsFromPet(pet, item.id);
   const commandText = item.body === "" ? item.title : item.body;
@@ -81,9 +82,13 @@ function ApprovalCard({ item, pet }: { item: ItemSummary; pet: PetView | undefin
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <span className="text-[11px] text-ink-muted">
-          {live !== undefined
-            ? "在这里点按钮与在飞书或桌宠卡片上操作完全同步"
-            : "请在飞书或桌宠卡片里批准或拒绝"}
+          {weixin
+            ? live
+              ? "可在这里处理，也可按微信审批消息中的提示回复。"
+              : "请在桌宠里核对当前审批状态。"
+            : live !== undefined
+              ? "在这里点按钮与在飞书或桌宠卡片上操作完全同步"
+              : "请在飞书或桌宠卡片里批准或拒绝"}
         </span>
         {live !== undefined && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -149,6 +154,7 @@ export function TaskDetailPane({
   items: readonly ItemSummary[];
   pet: PetView | undefined;
 }) {
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const access = useApp((s) => s.tasks?.weixinAccess);
   const [reclaiming, setReclaiming] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -265,7 +271,7 @@ export function TaskDetailPane({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {!access && (
+            {!weixin && !access && (
               <>
                 <Button size="sm" disabled={reclaiming} onClick={() => void invite("read")}>
                   微信申请只读
@@ -282,7 +288,7 @@ export function TaskDetailPane({
                 )}
               </>
             )}
-            {access?.id === task.id && (
+            {!weixin && access?.id === task.id && (
               <>
                 <Badge tone="amber">
                   {access.invited ? "待微信确认 · " : access.waiting ? "等待本轮结束 · " : ""}

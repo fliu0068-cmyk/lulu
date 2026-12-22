@@ -1503,6 +1503,11 @@ export class TaskRunner {
           u.toolCallId !== undefined
         ) {
           this.noteOutside(f, u.toolCallId, u.toolCall, u.status);
+          const tool = { scope: sessionId, id: u.toolCallId, name: u.toolCall?.kind ?? "tool" };
+          if (u.type === "tool_call") ctx.opts.toolProgress?.({ ...tool, phase: "start" });
+          if (u.status === "completed" || u.status === "failed" || u.status === "blocked") {
+            ctx.opts.toolProgress?.({ ...tool, phase: "end", status: u.status });
+          }
         }
         if (u.type === "tool_call" && u.toolCall !== undefined) {
           f.turn.toolCalls += 1;
@@ -1978,6 +1983,8 @@ export class TaskRunner {
     prompt = `${hint}\n\n${prompt}`;
     ctx.registry.set(sessionId, "working");
     ctx.watchdog.turnStarted(sessionId);
+    const settleTools = () =>
+      ctx.opts.toolProgress?.({ scope: sessionId, id: "", name: "", phase: "settle" });
     try {
       const blocked = this.sendError(f, connection, agentSessionId);
       if (blocked !== undefined) throw blocked;
@@ -1990,6 +1997,7 @@ export class TaskRunner {
         prompt,
         images.map((i) => ({ data: i.data, mimeType: i.mimeType })),
       );
+      settleTools();
       ctx.watchdog.turnEnded(sessionId);
       f.finished = stopReason === "end_turn";
       f.turnsEnded = (f.turnsEnded ?? 0) + 1;
@@ -2017,7 +2025,11 @@ export class TaskRunner {
               async (summary) => {
                 const blocked = this.sendError(f, connection, agentSessionId);
                 if (blocked !== undefined) throw blocked;
-                await connection.prompt(agentSessionId, summary);
+                try {
+                  await connection.prompt(agentSessionId, summary);
+                } finally {
+                  settleTools();
+                }
               },
               f,
             ),
@@ -2070,6 +2082,7 @@ export class TaskRunner {
         (ctx.opts.requireOriginalSession
           ? `执行结果未确认，未自动重试。请先核实项目状态。${detail}`
           : detail);
+      settleTools();
       ctx.watchdog.turnEnded(sessionId);
       flushReply(ctx, f);
       ctx.store.addTranscript(sessionId, "note", message);

@@ -20,6 +20,7 @@ export function MailboxSourceBanner({
   onEdit: () => void;
   onDeleted: () => void;
 }) {
+  const weixin = useApp((s) => s.status?.channel.weixin);
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -170,8 +171,8 @@ export function MailboxSourceBanner({
       {source.act === "trial" && !source.paused && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft px-3 py-2 text-warning-text text-xs">
           <span>
-            已试跑 <strong>{source.trials}</strong>{" "}
-            件：目前每件新活都会先发飞书问你。觉得噜噜判断靠谱，可以放开让它直接开工。
+            已试跑 <strong>{source.trials}</strong> 件。目前每件新活都会先
+            {weixin ? "在共享会话里" : "发飞书"}问你。觉得噜噜判断靠谱，可以放开让它直接开工。
           </span>
           <Button
             size="sm"

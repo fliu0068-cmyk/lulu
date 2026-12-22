@@ -1,5 +1,9 @@
 # 09. Agent tools and apps
 
+In the paired Lulu preview, apply the same shared review policy to MCP app
+calls and ACP permission requests. Show redacted app arguments on the owner's
+approval. An explicit deny still blocks the call. See [ADR 0134](../adr/0134-lulu-native-weixin.md).
+
 Applied ADRs: [0019](../adr/0019-relay-verbatim-board-and-reports.md),
 [0029](../adr/0029-only-mass-deletes-ask-the-owner.md),
 [0056](../adr/0056-leaving-the-mac-asks-and-questions-close.md),

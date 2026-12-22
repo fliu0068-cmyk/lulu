@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeActionChoice } from "../../src/action-choices.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { Herd } from "../../src/herd.ts";
-import type { HerderEvent } from "../../src/herder-port.ts";
+import type { HerderEvent, ToolProgress } from "../../src/herder-port.ts";
 import { Store } from "../../src/store.ts";
 import { Workspaces } from "../../src/workspace.ts";
 
@@ -44,6 +44,7 @@ async function setup(
     remindMinutes?: number;
     clock?: FakeClock;
     events?: HerderEvent[];
+    progress?: ToolProgress[];
     extraGuards?: ExtraGuard[];
   } = {},
 ) {
@@ -57,6 +58,7 @@ async function setup(
     mode: "assist",
     locale: "en",
     profiles: [profile(script)],
+    ...(opts.progress && { toolProgress: (event: ToolProgress) => opts.progress?.push(event) }),
     store,
     ...(opts.extraGuards === undefined ? {} : { extraGuards: opts.extraGuards }),
     ...(opts.clock === undefined ? {} : { clock: opts.clock }),
@@ -287,6 +289,49 @@ describe("E2E-TASK-PUBLISH (ADR 0111)", () => {
       remoteRefs: () => git("--git-dir", remote, "for-each-ref", "refs/heads"),
     };
   }
+
+  it.each([
+    ["pushed", "completed"],
+    ["failed", "failed"],
+    ["held", "blocked"],
+  ] as const)(
+    "reports the host publication outcome (%s) despite denying the raw push",
+    async (kind, status) => {
+      const { project, remoteRefs } = publishFixture();
+      const progress: ToolProgress[] = [];
+      const { channel, herd } = await setup(ONE_PERMISSION("deny", "git push origin task"), {
+        progress,
+      });
+      const publish = vi
+        .spyOn(Workspaces.prototype, "publish")
+        .mockResolvedValue(
+          kind === "pushed"
+            ? {
+                kind,
+                remote: "origin",
+                branch: "task",
+                commit: "mock",
+                files: ["a"],
+                baseline: "mock",
+              }
+            : kind === "failed"
+              ? { kind, message: "git" }
+              : { kind, reason: "unsupported-form" },
+        );
+      try {
+        const { turn } = await herd.startTask("mock", project, "fix it");
+        const card = await channel.waitFor(isOpenItem);
+        await channel.tap((card.view as ItemView).itemId, "allow");
+        expect((await turn).stopReason).toBe("end_turn");
+        expect(publish).toHaveBeenCalledOnce();
+        expect(progress.filter((e) => e.phase === "end").map((e) => e.status)).toEqual([status]);
+        expect(remoteRefs()).toBe("");
+      } finally {
+        publish.mockRestore();
+      }
+    },
+    20_000,
+  );
 
   it.each(["allow", "deny", "publish", "skip", "timeout"] as const)(
     "asks despite allowedSteps and refuses the raw push (%s)",

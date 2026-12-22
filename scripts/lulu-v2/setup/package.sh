@@ -14,6 +14,11 @@ mkdir -p "$stage"
 app="$stage/噜噜.app"
 ditto "$candidate" "$app"
 res="$app/Contents/Resources"
+# A stale preview host would silently boot without the native Weixin transport.
+grep -q LULU_NATIVE_WEIXIN "$res/host/packages/host/src/run.ts" || {
+  echo "请先用当前源码重新构建桌面 Host。" >&2
+  exit 1
+}
 runtime="$res/trial"
 mkdir -p "$runtime/scripts/lulu-v2" "$runtime/apps" "$res/app/setup"
 ln -s ../../host "$runtime/apps/agentherd"
@@ -40,12 +45,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$res/icon.icns" "$temp/lulu.iconset"
 cp "$desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" "$res/app/setup/greet.webp"
-node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.2"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
+node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.3-preview.1"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
 mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜"
 for field in CFBundleExecutable CFBundleName CFBundleDisplayName; do
   plutil -replace "$field" -string 噜噜 "$app/Contents/Info.plist"
 done
-plutil -replace CFBundleShortVersionString -string 1.0.2 "$app/Contents/Info.plist"
+plutil -replace CFBundleDisplayName -string 噜噜微信预览 "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string 1.0.3 "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string local.lulu.trial "$app/Contents/Info.plist"
 lipo "$(node -p 'process.execPath')" -thin arm64 -output "$res/trial/node" 2>/dev/null || cp "$(node -p 'process.execPath')" "$res/trial/node"
 helpers="$res/Helpers"
@@ -66,7 +72,7 @@ for tool in "$helpers"/*; do codesign --verify --strict "$tool"; done
 mkdir "$temp/clean"
 (
  cd "$runtime"
- HOME="$temp/clean" ./node --input-type=module -e 'await import("./scripts/lulu-v2/setup/profile.mjs"); await import("./scripts/lulu-v2/weixin/transport.mjs"); await import("./scripts/lulu-v2/weixin-supervisor/p2.mjs");'
+ HOME="$temp/clean" ./node --input-type=module -e 'await import("./scripts/lulu-v2/setup/profile.mjs"); await import("./scripts/lulu-v2/weixin/transport.mjs"); await import("./scripts/lulu-v2/weixin/native-channel.mjs");'
  HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" ./node apps/agentherd/packages/cli/bin/agentherd.ts model providers > "$temp/models"
  grep -q deepseek-flash "$temp/models"
 )

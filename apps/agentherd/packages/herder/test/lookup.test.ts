@@ -382,6 +382,149 @@ describe("web_read (ADR 0071)", () => {
   });
 });
 
+describe("GitHub pull request status in web_read", () => {
+  const source = "https://github.com/example/demo-repo/pull/42";
+  const api = "https://api.github.com/repos/example/demo-repo/pulls/42";
+  const page = { body: "<title>Fix startup</title><body>Review comment from the page.</body>" };
+  const record = { number: 42, html_url: source, state: "closed", merged: false, merged_at: null };
+  const mergedAt = "2026-12-15T10:20:30Z";
+  const answer = (fields: object) => ({
+    type: "application/json",
+    body: JSON.stringify({ ...record, ...fields }),
+  });
+
+  it.each([
+    ["open", { state: "open" }],
+    ["closed, not merged", {}],
+    [`merged at ${mergedAt}`, { merged: true, merged_at: mergedAt }],
+  ] as const)("reports %s from GitHub and retains the page and source", async (status, fields) => {
+    const { fetch, calls } = web({ [api]: answer(fields), [source]: page });
+    const lookup = new Lookup({ fetch, resolve: PUBLIC, githubToken: async () => "fixture" });
+    const text = await lookup.read(`${source}?foo=bar#discussion`, 8000);
+    expect(text.split("\n")[0]).toBe(`GitHub API · PR #42: ${status}`);
+    expect(text).toContain(source);
+    expect(text).toContain("Review comment from the page.");
+    expect(calls).toHaveLength(2);
+    expect(calls.find((c) => c.url === api)?.headers.Authorization).toBe("Bearer fixture");
+    expect(calls.find((c) => c.url.startsWith(source))?.headers.Authorization).toBeUndefined();
+  });
+
+  it("uses a verified status even when the HTML page is unavailable", async () => {
+    const { fetch } = web({
+      [api]: answer({ merged: true, merged_at: mergedAt }),
+      [source]: { status: 404 },
+    });
+    const tools = lookupTools({ fetch, resolve: PUBLIC });
+    const result = await tools[1].execute("pr", { url: source });
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: `GitHub API · PR #42: merged at ${mergedAt}\n${source}\nPR page unavailable.`,
+      },
+    ]);
+  });
+
+  it.each(["no address", "DNS error", "both offline"])(
+    "keeps the PR link and checks the API independently when the page cannot resolve (%s)",
+    async (failure) => {
+      const { fetch, calls } = web({
+        [api]: answer({ merged: true, merged_at: "2024-02-29T10:20:30.1Z" }),
+      });
+      const lookup = new Lookup({
+        fetch,
+        resolve: async (host) => {
+          if (host === "api.github.com" && failure !== "both offline") return PUBLIC();
+          if (failure === "no address") return [];
+          throw new Error("test DNS failure");
+        },
+      });
+      const text = await lookup.read(source, 8000);
+      const offline = failure === "both offline";
+      expect(text.split("\n")[0]).toBe(
+        offline
+          ? "GitHub API · PR #42: merge status unknown"
+          : "GitHub API · PR #42: merged at 2024-02-29T10:20:30.1Z",
+      );
+      expect(text).toContain(source);
+      expect(text).toContain("PR page unavailable.");
+      expect(calls.map((call) => call.url)).toEqual(offline ? [] : [api]);
+    },
+  );
+
+  it("reports unavailable or inconsistent evidence as unknown even if the page says merged", async () => {
+    for (const route of [
+      { status: 403, body: "private error" },
+      { status: 404 },
+      { status: 429 },
+      { status: 503 },
+      { body: "invalid JSON" },
+      answer({ merged: undefined, merged_at: undefined }),
+      answer({ merged: true }),
+      answer({ merged_at: mergedAt }),
+      answer({ state: "open", merged: true, merged_at: mergedAt }),
+      answer({ merged: true, merged_at: "bad date" }),
+      answer({ merged: true, merged_at: "2026-02-29T10:20:30Z" }),
+      answer({ merged: true, merged_at: "2026-04-31T10:20:30Z" }),
+      answer({ merged: true, merged_at: "2026-12-15T24:00:00Z" }),
+      answer({ number: 43 }),
+      answer({ html_url: source.replace("example", "other") }),
+    ]) {
+      const { fetch } = web({
+        [api]: route,
+        [source]: { body: "<body>Someone wrote merged</body>" },
+      });
+      const text = await new Lookup({ fetch, resolve: PUBLIC }).read(source, 8000);
+      expect(text.split("\n")[0]).toBe("GitHub API · PR #42: merge status unknown");
+      expect(text).toContain(source);
+      expect(text).toContain("Someone wrote merged");
+      expect(text).not.toContain("private error");
+    }
+  });
+
+  it("keeps the source when both reads fail and ignores redirected API evidence", async () => {
+    const other = "https://example.org/fake";
+    const { fetch, calls } = web({
+      [api]: { to: other },
+      [other]: answer({ merged: true, merged_at: mergedAt }),
+    });
+    const text = await new Lookup({
+      fetch,
+      resolve: PUBLIC,
+      githubToken: async () => "fixture",
+    }).read(source, 8000);
+    expect(text).toContain("merge status unknown");
+    expect(text).toContain(source);
+    expect(calls.find((c) => c.url === other)?.headers.Authorization).toBeUndefined();
+  });
+
+  it("does not route non-PR pages to the API or accept login and private network links", async () => {
+    const { fetch, calls } = web({ "https://": page });
+    const lookup = new Lookup({ fetch, resolve: PUBLIC });
+    for (const url of [
+      `${source}/files`,
+      source.replace("github.com", "example.org"),
+      `${source}.diff`,
+    ]) {
+      expect(await lookup.read(url, 8000)).toContain("Review comment from the page.");
+    }
+    await expect(lookup.read(source.replace("https://", "https://u:p@"), 8000)).rejects.toThrow(
+      /login/,
+    );
+    await expect(
+      new Lookup({ fetch, resolve: async () => ["127.0.0.1"] }).read(source, 8000),
+    ).rejects.toThrow(/public sites/);
+    expect(calls).toHaveLength(3);
+    expect(calls.some((c) => c.url.startsWith("https://api.github.com/"))).toBe(false);
+  });
+
+  it("directs the Herder to verify PR status without guessing or starting a task", () => {
+    const prompt = systemPrompt("zh-CN");
+    expect(prompt).toContain("use web_read directly on");
+    expect(prompt).toContain("Never infer a merge from page text");
+    expect(prompt).toContain("ask for the PR link");
+  });
+});
+
 describe("lookup tools (ADR 0071)", () => {
   it("are web_search and web_read, the ones a retry may repeat", async () => {
     const { fetch } = web({ "https://html.duckduckgo.com/": { body: DUCK } });

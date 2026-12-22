@@ -34,6 +34,11 @@ export async function onPermission(
   request: PermissionRequest,
 ): Promise<void> {
   const { opts, store, clock } = ctx;
+  // Some clients send request_permission before (or instead of) tool_call.
+  const tool = { scope: sessionId, id: request.toolCallId, name: request.toolCall.kind };
+  opts.toolProgress?.({ ...tool, phase: "start" });
+  const finish = (status: "blocked" | "completed" | "failed") =>
+    opts.toolProgress?.({ ...tool, phase: "end", status });
   const following = ctx.following.get(sessionId);
   const workspace = following?.workspace;
   const command = request.toolCall.command;
@@ -62,7 +67,9 @@ export async function onPermission(
   };
   const result = decide(item, {
     mode: ctx.mode(),
+    // The shared Herder can delegate into any project in a paired profile.
     weixinWorkspace: weixinDir(opts.home, cwd),
+    sharedWeixin: opts.channel.id === "weixin",
     rules: store.listRules(),
     home: opts.userHome,
     ...(opts.extraGuards === undefined ? {} : { extraGuards: opts.extraGuards }),
@@ -94,7 +101,7 @@ export async function onPermission(
   const now = () => clock.now().toISOString();
   if (webFetchUrl !== undefined && (webFetchUrl === null || copyPush) && !result.apply) {
     // A request cannot authorize both a fetch and a separate task-branch publication.
-    request.respond({ kind: "cancelled" });
+    if (request.respond({ kind: "cancelled" })) finish("blocked");
     store.updateItem(item.id, { state: "expired", decidedAt: now() });
     store.audit("permission.cancelled", {
       itemId: item.id,
@@ -109,6 +116,7 @@ export async function onPermission(
     const action = result.decision.action;
     const answered = (action === "allow" || action === "deny") && request.respond({ kind: action });
     if (answered) {
+      if (action === "deny") finish("blocked");
       store.insertDecision(result.decision, {
         ...(result.ruleId === undefined ? {} : { ruleId: result.ruleId }),
         createdAt: now(),
@@ -174,8 +182,12 @@ export async function onPermission(
   }
 
   ctx.registry.set(sessionId, "waiting-approval");
-  const respond = (answer: "allow" | "deny") => {
+  const respond = (
+    answer: "allow" | "deny",
+    status: "blocked" | "completed" | "failed" = "blocked",
+  ) => {
     const ok = request.respond({ kind: answer });
+    if (ok && answer === "deny") finish(status);
     if (ok) ctx.registry.set(sessionId, "working");
     return ok;
   };
@@ -224,7 +236,15 @@ export async function onPermission(
             respond("deny");
             return { answered: false };
           }
-          const answered = respond("deny");
+          // The host performed the publication. Deny the duplicate ACP push regardless of outcome.
+          const answered = respond(
+            "deny",
+            published.kind === "pushed"
+              ? "completed"
+              : published.kind === "failed"
+                ? "failed"
+                : "blocked",
+          );
           if (published.kind === "pushed") {
             saveTask(ctx, following);
             store.audit("publish.pushed", {

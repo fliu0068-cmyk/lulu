@@ -30,11 +30,33 @@ const hooks = registerHooks({
 const { startWeixinLoginWithQr, waitForWeixinLogin } = await import(
 	new URL("auth/login-qr.js", base)
 );
-const { getUpdates, sendMessage } = await import(new URL("api/api.js", base));
+const { getUpdates, sendMessage, apiPostFetch, buildBaseInfo, parseWeixinApiJson } =
+	await import(new URL("api/api.js", base));
 const { uploadFileAttachmentToWeixin } = await import(
 	new URL("cdn/upload.js", base)
 );
 hooks.deregister();
+// getUpdates in SDK 2.4.10 turns a client AbortError into a successful empty
+// result. Use the same SDK request and lossless parser one level below it so
+// only an actual response can refresh the Dock's connected indicator.
+export const nativeTransport = {
+	async getUpdates({ baseUrl, token, get_updates_buf, timeoutMs, abortSignal }) {
+		const raw = await apiPostFetch({
+			baseUrl,
+			token,
+			endpoint: "ilink/bot/getupdates",
+			body: JSON.stringify({
+				get_updates_buf: get_updates_buf ?? "",
+				base_info: buildBaseInfo(),
+			}),
+			timeoutMs,
+			abortSignal,
+			label: "getUpdates",
+		});
+		return parseWeixinApiJson(raw);
+	},
+	sendMessage,
+};
 export const transport = {
 	getUpdates,
 	async sendMessage(options) {

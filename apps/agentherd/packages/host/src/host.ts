@@ -256,6 +256,10 @@ export interface HostOptions {
   secrets: SecretStore;
   /** Builds the chat channel. The desktop app and the CLI pass the Feishu channel. */
   createChannel: (locale: Locale) => Channel;
+  /** The paired Lulu profile uses a real Channel in place of the local transport. */
+  createWeixin?: (overBudget: () => boolean) => Channel & {
+    progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
+  };
   env?: Record<string, string>;
   /** Also offer the mock profile with this script. */
   script?: string;
@@ -1199,13 +1203,16 @@ export class Host implements HostApi {
     }
     const locale = config.locale ?? DEFAULT_LOCALE;
     const herder = this.herderFactory();
+    const weixin =
+      config.channel.channelId === LOCAL ? this.opts.createWeixin?.(() => this.overBudget()) : undefined;
     const herd = new Herd({
       home: this.opts.home,
       userHome: this.opts.userHome ?? homedir(),
       channel: this.petFeed.wrap(
-        config.channel.channelId === LOCAL ? new LocalChannel() : this.opts.createChannel(locale),
+        weixin ?? (config.channel.channelId === LOCAL ? new LocalChannel() : this.opts.createChannel(locale)),
       ),
-      binding: config.channel,
+      binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
+      ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
       requireOriginalSession: config.channel.channelId === LOCAL,
       mode: config.mode ?? "assist",
@@ -1570,7 +1577,7 @@ export class Host implements HostApi {
       home: this.opts.home,
       channel: {
         bound: config.channel !== undefined,
-        ...(config.channel?.channelId === LOCAL ? { local: true } : {}),
+        ...(config.channel?.channelId === LOCAL ? (this.opts.createWeixin ? { weixin: true } : { local: true }) : {}),
         ...(config.channel?.data.appId === undefined ? {} : { appId: config.channel.data.appId }),
         connected: this.connected,
         ...(this.channelError === undefined ? {} : { error: this.channelError }),
@@ -2414,9 +2421,11 @@ export class Host implements HostApi {
         "待处理 " +
           this.herd.store.openItems().length +
           " 项。" +
-          (mode === "observe"
-            ? "观察模式由本人决定。微信仅支持部分 Pi 审批，其余请在电脑处理。"
-            : "微信任务入口仅支持观察模式。"),
+          (this.status().channel.weixin
+            ? "桌宠和本人微信共用审批。可在桌面处理，也可引用对应微信回复「同意」或「拒绝」。"
+            : mode === "observe"
+              ? "观察模式由本人决定。微信仅支持部分 Pi 审批，其余请在电脑处理。"
+              : "微信任务入口仅支持观察模式。"),
         "长期决策 " + decisions.length + " 条，以下最多显示 5 条。完整记录可在记忆页查看或忘掉。",
         ...decisions
           .slice(0, 5)
@@ -2460,7 +2469,10 @@ export class Host implements HostApi {
     }
     const pdf = await pdfLookup(text, paths);
     if (pdf !== undefined) return { ...this.pet(), goalReply: pdf };
-    if (isTopic(text))
+    const paired = this.opts.createWeixin && this.config().channel?.channelId === LOCAL;
+    if (paired && (isSharedCommand(text) || (/^[/／]/u.test(text.trimStart()) && isTopic(text))))
+      return { ...this.pet(), goalReply: "这条旧版指令在微信共享会话中不可用，未发送给模型。" };
+    if (!paired && isTopic(text))
       return {
         ...this.pet(),
         goalReply: paths.length ? "话题仅接收文字。" : await this.topicReply(text),

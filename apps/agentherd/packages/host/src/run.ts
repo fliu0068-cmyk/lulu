@@ -1,5 +1,7 @@
-// Runs one host with the real Feishu channel and secrets.json, serving the local API.
+// Start one desktop host with the selected native channel.
 
+import { existsSync } from "node:fs";
+import { parseBatchAnswer } from "@agentherd/core";
 import { FeishuChannel } from "@agentherd/channel-feishu";
 import { feishuSecrets, secretFile } from "./config.ts";
 import { Host } from "./host.ts";
@@ -27,7 +29,29 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
   // terminal would.
   process.env.PATH = searchPath(process.env);
   const mcpSocket = mcpSocketPath(opts.home);
+  // The signed trial layout keeps Tencent's ESM dependencies beside its adapter.
+  // No plugin path, credentials or arbitrary code are accepted from a profile.
+  const selection = process.env.LULU_NATIVE_WEIXIN;
+  delete process.env.LULU_NATIVE_WEIXIN;
+  let createWeixin;
+  if (selection) {
+    const { binding, prior, session, home } = JSON.parse(selection);
+    if (home !== opts.home || !/^[a-f0-9]{64}$/.test(binding))
+      throw Error("Invalid Weixin profile");
+    const entry = new URL(
+      "../../../../trial/scripts/lulu-v2/weixin/native-channel.mjs",
+      import.meta.url,
+    );
+    const source = new URL(
+      "../../../../../scripts/lulu-v2/weixin/native-channel.mjs",
+      import.meta.url,
+    );
+    const { createNativeChannel } = await import((existsSync(entry) ? entry : source).href);
+    createWeixin = (overBudget: () => boolean) =>
+      createNativeChannel({ home, binding, prior, session, overBudget, batchAnswer: parseBatchAnswer });
+  }
   const host = new Host({
+    ...(createWeixin ? { createWeixin } : {}),
     home: opts.home,
     mcpSocket,
     ...(process.env.AGENTHERD_AGENTS ? { agentsDir: process.env.AGENTHERD_AGENTS } : {}),
