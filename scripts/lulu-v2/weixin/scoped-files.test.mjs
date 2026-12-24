@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { binding, pairedFixture } from "./fixtures/paired.mjs";
@@ -695,5 +696,85 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     client?.close();
     await server?.close();
     await service.stop();
+  }
+});
+
+function referencePair(t) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "lulu-reference-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "Project");
+  const target = join(root, "docs", "title.md");
+  const folder = join(base, "Design drafts");
+  const reference = join(folder, "title.txt");
+  mkdirSync(join(root, "docs"), { recursive: true });
+  mkdirSync(folder);
+  const contents = "private fixture title 49";
+  writeFileSync(target, contents);
+  writeFileSync(reference, contents);
+  const request = (file = reference) =>
+    "授权项目「" + root + "」并核对文案「" + target + "」与参考稿「" + file + "」";
+  return { root, folder, target, reference, contents, request };
+}
+
+test("a reference is read once and never becomes a project permission after restart", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const first = await scopedFileFixture(t);
+  const { root, folder, target, reference, contents, request } = referencePair(t);
+  try {
+    await first.f.say(request());
+    await first.f.channel.queue;
+    const [offer] = first.feed.pending();
+    assert.ok(offer, "missing one-time comparison and project choice");
+    assert.deepEqual(offer.options.map((o) => o.action), ["grant-step", "grant-project", "deny"]);
+    assert.ok([root, target, reference].every((path) => offer.body.includes(path)));
+    assert.match(offer.body, /仅本次只读/u);
+    const quote = first.f.sent.findLast((m) => m.text?.includes(offer.body));
+    assert.ok(quote);
+    await first.f.say("同意", quote.id);
+    assert.equal(first.feed.pending().length, 1);
+    assert.deepEqual(await first.herd.projectPermissions(), []);
+    const approve = first.f.packet("始终允许这个项目", quote.id);
+    await first.f.channel.receive(approve);
+    await first.f.channel.receive(approve);
+    await outcome(first.f, /已授权项目/u);
+    assert.equal(first.f.sent.filter((m) => m.text?.includes("两份文案一致")).length, 1);
+    assert.ok(first.f.sent.every((m) => !m.text?.includes(contents)));
+    assert.deepEqual(first.feed.pending(), []);
+    assert.deepEqual((await first.herd.projectPermissions()).map((row) => row.root), [root]);
+    assert.equal(readFileSync(target, "utf8"), contents);
+    assert.equal(readFileSync(reference, "utf8"), contents);
+  } finally {
+    await first.herd.stop();
+  }
+  const db = new DatabaseSync(join(first.f.home, "herd.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT * FROM project_grants").all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].root, root);
+    assert.equal(rows[0].action, "edit-v1");
+    assert.ok(!JSON.stringify(rows).includes(folder));
+  } finally {
+    db.close();
+  }
+  await delay(10);
+  const planner = res ? prepareFileGrant : filePlanner(join(first.base, "LuluFiles"));
+  const { herd, feed, f } = await ownerFixture(t, planner, fixture(t), first.f.home);
+  try {
+    const edit = (file) => "修改文案「" + file + "」把「49」改为「50」";
+    await f.say(edit(target));
+    await outcome(f, /已修改 1 处/u);
+    assert.deepEqual(feed.pending(), []);
+    assert.equal(readFileSync(target, "utf8"), contents.replace("49", "50"));
+    await f.say(edit(reference));
+    const [pending] = feed.pending();
+    assert.deepEqual(pending.options.map((o) => o.action), ["grant-step", "deny"]);
+    await feed.press(pending.target, "deny");
+    assert.equal(readFileSync(reference, "utf8"), contents);
+    const [entry] = await herd.projectPermissions();
+    assert.equal(herd.revokeProjectPermission(entry.code), true);
+    assert.deepEqual(await herd.projectPermissions(), []);
+  } finally {
+    await herd.stop();
   }
 });
