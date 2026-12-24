@@ -395,3 +395,13 @@ result, distinguish the confirmed write from subsequent command effects.
 State when installation or testing never started. Report observed exits
 without exposing script output. If a helper disconnects, keep verified
 progress and describe the remaining uncertainty.
+
+## Compare a project document with a temporary draft
+
+A standalone paired message can name two existing documents while the
+owner confirms a project. Show the project, each file and the scope of
+each choice. A single step only compares. The project choice also saves
+the stated future project actions after a successful comparison. Leave
+the draft out of every saved action. Handle a later explicit comparison
+before model dispatch and ask once for both reads. A quote, voice input,
+an attachment or an event cannot request or approve these file operations.

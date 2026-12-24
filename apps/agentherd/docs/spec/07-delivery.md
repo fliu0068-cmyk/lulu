@@ -467,3 +467,23 @@ Restore a later database without its receipt and require a fresh decision.
 Stage a verified 22 backup, open it with the previous reader and repeat the
 upgrade. Verify the project file independently. A profile rehearsal does
 not establish a production upgrade or delivery to a phone.
+
+## E2E-LULU-PROJECT-REFERENCE
+
+Run the Core decision and project suites, the native scoped file suite,
+and the Weixin scoped file and project test journeys. Use the same
+journeys with the signed Mac application and its own helper.
+
+- Combine a project offer with a reference in a folder containing spaces.
+  Verify the full card, no read before approval, and no permission on
+  refusal or a single step. Deliver a duplicate answer from the other
+  surface. Expect one comparison and no edit or test.
+- Change the project root, the draft, its parent, or its type. Try
+  hidden inputs, links, invalid UTF-8 and a denial. Hold a read across
+  cancellation, expiry, a replacement offer, and loss of pairing.
+  No failed comparison may save a new project action.
+- Inspect the project table after confirmation and restart. Edit in the
+  project and run the named restricted check. Verify that the test is
+  denied access to the draft. Ask to compare again and require a new
+  one-use decision. Revoke and regrant before answering the old card.
+  Confirm both files and the recorded project permissions directly.

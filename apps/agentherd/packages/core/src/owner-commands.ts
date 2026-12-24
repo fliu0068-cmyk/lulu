@@ -146,9 +146,12 @@ export class OwnerCommands {
             : "未找到唯一有效的项目授权。请发「查看项目授权」核对编号。",
         );
       }
+      const comparison = /\s*并核对文案\s*「([^「」]+)」\s*与参考稿\s*「([^「」]+)」[。.]?$/u.exec(
+        text,
+      );
       const match =
         /^授权项目\s*「([^「」]+)」(?:\s*并允许受限测试\s*「([^「」]+)」(?:\s*只读\s*(「[^「」]+」(?:\s*、\s*「[^「」]+」){0,7}))?)?$/u.exec(
-          text,
+          comparison ? text.slice(0, comparison.index) : text,
         );
       const root = match?.[1];
       const names = match?.[2]
@@ -158,8 +161,13 @@ export class OwnerCommands {
           ]
         : undefined;
       if (!root) throw Error("Expected one project");
-      await grants.offer(await this.projects.offer(root, names));
+      const pair = comparison ? { target: comparison[1]!, reference: comparison[2]! } : undefined;
+      await grants.offer(await this.projects.offer(root, names, pair));
     } catch {
+      if (text.includes("并核对文案"))
+        return await grants.result(
+          "无法确认这两份文件的范围。请点名项目内的文案和项目外的参考稿，只支持普通 .md 或 .txt 文件。未保存许可。",
+        );
       await grants.result(
         "未能核实项目授权。请检查目录、配对和拒绝规则。项目不能与已有授权重叠。示例：授权项目「/项目目录」。",
       );
@@ -185,6 +193,25 @@ export class OwnerCommands {
       return;
     }
     const text = inbound.text.trim();
+    if (/^核对文案\s*「/u.test(text)) {
+      if (!pairedInput) return;
+      try {
+        const match = /^核对文案\s*「([^「」]+)」\s*与参考稿\s*「([^「」]+)」[。.]?$/u.exec(text);
+        if (!match || !this.projects) throw Error("Missing comparison scope");
+        await grants.offer(
+          await this.projects.compareOnce(
+            { target: match[1]!, reference: match[2]! },
+            inbound,
+            source,
+          ),
+        );
+      } catch {
+        await grants.result(
+          "未核对。请确认项目授权有效，项目文案和外部参考稿均为点名的普通 .md 或 .txt 文件。",
+        );
+      }
+      return;
+    }
     if (/^(?:授权项目|查看项目授权|撤销项目授权)/u.test(text)) {
       if (!pairedInput) return;
       if (
@@ -359,11 +386,18 @@ export class OwnerCommands {
       }
       if (inbound.kind === "action") {
         if (inbound.target.startsWith("grant:")) {
-          if (!pairedInput && inbound.action.startsWith("grant-")) return;
+          if (!pairedInput) return;
           // The phone reads messages in order. Consume the decision now and let
           // the next message revoke the grant while a file operation is running.
           const test = inbound.action === "grant-restricted" || inbound.action === "grant-machine";
-          if (test || inbound.action === "grant-step" || inbound.action === "grant-folders") {
+          const comparison =
+            inbound.action === "grant-project" && this.grants?.hasComparison(inbound.target);
+          if (
+            test ||
+            comparison ||
+            inbound.action === "grant-step" ||
+            inbound.action === "grant-folders"
+          ) {
             void this.grants?.answer(inbound, source).catch(() => {
               void say(ctx, "操作结果未确认，请核对原目录。").catch(() => {});
             });
@@ -398,7 +432,9 @@ export class OwnerCommands {
       if (
         (ctx.opts.channel.id === "weixin" &&
           /^(?:调整目录|调整缓存|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
-        /^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(inbound.text.trim())
+        /^(?:(?:修改文案|核对文案)\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(
+          inbound.text.trim(),
+        )
       )
         return inbound.text.trim().startsWith("调整缓存") && !pairedInput
           ? undefined
