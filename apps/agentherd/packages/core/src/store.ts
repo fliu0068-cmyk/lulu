@@ -32,6 +32,7 @@ import {
   transferKey,
   validPid,
 } from "./pi-transfer.ts";
+import { ProjectGrantStore } from "./project-grants.ts";
 import {
   type AuditRow,
   type DecisionRow,
@@ -58,6 +59,7 @@ import {
   OUTBOX_TABLE_SQL,
   OWNER_CARDS_TABLE_SQL,
   PR_WATCHES_TABLE_SQL,
+  PROJECT_GRANTS_SQL,
   SCHEDULES_TABLE_SQL,
   SCHEMA_SQL,
   STATE_TABLE_SQL,
@@ -108,6 +110,7 @@ export class Store {
   readonly mailbox: MailboxStore;
   /** Outside actions of tasks (ADR 0115). */
   readonly actions: ActionStore;
+  readonly projects: ProjectGrantStore;
 
   private readonly stmtUpsertSession: StatementSync;
   private readonly stmtGetSession: StatementSync;
@@ -153,6 +156,7 @@ export class Store {
     this.herder = new HerderStore(this.db);
     this.mailbox = new MailboxStore(this.db);
     this.actions = new ActionStore(this.db, this.secrets);
+    this.projects = new ProjectGrantStore(this.db);
     this.stmtUpsertSession = this.db.prepare(
       `INSERT OR REPLACE INTO sessions(id, profile_id, cwd, state, created_at, updated_at)
        SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT value_json FROM state WHERE key = ?) IS ?`,
@@ -1317,6 +1321,10 @@ export class Store {
         // The profile card keeps three fields; the four it dropped are deleted (ADR 0118).
         deleteDroppedProfileFields(this.db);
         this.db.prepare("UPDATE schema_version SET version = ?").run(22);
+      }
+      if (version < 23) {
+        this.db.exec(PROJECT_GRANTS_SQL);
+        this.db.prepare("UPDATE schema_version SET version = ?").run(23);
       }
     }
   }

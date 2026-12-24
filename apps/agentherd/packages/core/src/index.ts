@@ -244,6 +244,7 @@ export {
 } from "./owner-text.ts";
 export type { ActionChoice, PipelineContext, PipelineResult } from "./pipeline.ts";
 export { decide, LEAVES_MAC, OWNER_ASKS, OWNER_LETS, PR_TURN } from "./pipeline.ts";
+export type { ProjectPermission, ProjectRoot } from "./project-grants.ts";
 export type { SessionListener } from "./registry.ts";
 export { Registry } from "./registry.ts";
 export type { ReportBody, ReportBodyOptions, ReportFile, SummaryAnswer } from "./report.ts";

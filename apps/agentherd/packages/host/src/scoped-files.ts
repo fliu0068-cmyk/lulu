@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { GrantPlan, PrepareGrant, ScopeCheck } from "@agentherd/core";
+import type { GrantPlan, PrepareGrant, ProjectRoot, ScopeCheck } from "@agentherd/core";
 import { redact } from "@agentherd/rules";
 
 const run = promisify(execFile);
@@ -88,7 +88,11 @@ export function filePlanner(helper: string): PrepareGrant {
     if (input !== undefined) request.child.stdin?.on("error", () => {}).end(input);
     return (await request).stdout.trim();
   }
-  async function prepareEdit(text: string, check: ScopeCheck): Promise<GrantPlan> {
+  async function prepareEdit(
+    text: string,
+    check: ScopeCheck,
+    project?: ProjectRoot,
+  ): Promise<GrantPlan> {
     const match =
       /^修改文案\s*「([^「」]+)」\s*把\s*「([^「」]+)」\s*改为\s*「([^「」]+)」[。.]?$/u.exec(text);
     const file = root(match?.[1]),
@@ -97,6 +101,16 @@ export function filePlanner(helper: string): PrepareGrant {
     const old = match?.[2],
       replacement = match?.[3];
     const paths = [dir, file];
+    if (
+      project &&
+      (!file.startsWith(root(project.root) + "/") ||
+        !/^-?\d+:\d+:\d+:\d+$/.test(project.identity) ||
+        /(?:^|[/._ -])(?:passwords?|secrets?|credentials?|tokens?|private[-_ ]?key|api[-_ ]?key|id_rsa|passwd|instructions)(?:[/._ -]|$)/iu.test(
+          file,
+        ) ||
+        /(?:密码|密钥|口令|凭据|令牌)/u.test(file))
+    )
+      throw Error("Ineligible project file");
     if (
       !old?.trim() ||
       !replacement?.trim() ||
@@ -116,6 +130,7 @@ export function filePlanner(helper: string): PrepareGrant {
     if (!parent || !version || !/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info) || !check(paths))
       throw Error("Cannot verify edit target");
     return {
+      ...(project ? { project } : {}),
       title: "修改一处文案",
       detail:
         "仅处理下列已有的 UTF-8 文本文件（最多 1 MiB）。原文须恰好出现一次。文件有变化就停止。会在同目录临时复制并核对后替换。",
@@ -127,7 +142,9 @@ export function filePlanner(helper: string): PrepareGrant {
           return "授权已失效，未修改。";
         // Revoke before the next operation. Do not interrupt an in-flight swap.
         const state = await invoke(
-          ["edit", dir, name, parent, version],
+          project
+            ? ["project-edit", dir, name, parent, version, project.root, project.identity]
+            : ["edit", dir, name, parent, version],
           undefined,
           JSON.stringify([old, replacement]),
         );
@@ -289,7 +306,16 @@ export function filePlanner(helper: string): PrepareGrant {
     };
   }
   // A folder revision is bound to prepare() and cannot turn into an edit.
-  return (text, check) =>
-    text.startsWith("修改文案") ? prepareEdit(text, check) : prepare(text, check);
+  const planner: PrepareGrant = async (text, check, project) => {
+    if (text.startsWith("修改文案")) return prepareEdit(text, check, project);
+    if (project) throw Error("Only a literal edit can use a project permission");
+    return prepare(text, check);
+  };
+  planner.projectIdentity = async (path) => {
+    const value = await invoke(["project-id", root(path)]);
+    if (!/^-?\d+:\d+:\d+:\d+$/.test(value)) throw Error("Unverified project");
+    return value;
+  };
+  return planner;
 }
 export const prepareFileGrant = filePlanner(packaged);
