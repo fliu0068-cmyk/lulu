@@ -107,6 +107,8 @@ function requiredChecks(jobs, workflow, pr) {
     ...(pr ? ["Verify the PR refers to a pre-existing issue"] : []),
   ]) && completed("Lulu Mac and WeChat", [
     "Check Apple Silicon",
+    "Install pinned dependencies",
+    "Prepare the pinned Electron executable",
     "Typecheck the embedded app",
     "Test setup and simulated WeChat",
     "Run the embedded test suite",

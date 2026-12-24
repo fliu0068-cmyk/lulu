@@ -19,6 +19,8 @@ function jobs(workflow, event) {
     ...success("Lulu Mac and WeChat"),
     steps: [
       success("Check Apple Silicon"),
+      success("Install pinned dependencies"),
+      success("Prepare the pinned Electron executable"),
       success("Typecheck the embedded app"),
       success("Test setup and simulated WeChat"),
       success("Run the embedded test suite"),
@@ -117,8 +119,8 @@ test("a nominally green Mac job cannot omit its checks or skip the PR-only link 
     for (const change of [
       job => { job.steps = []; },
       job => { job.steps.at(-1).conclusion = "skipped"; },
-      job => { job.steps.splice(2, 1); },
-      job => { job.steps[3].conclusion = "cancelled"; },
+      job => { job.steps = job.steps.filter(step => step.name !== "Test setup and simulated WeChat"); },
+      job => { job.steps.find(step => step.name === "Typecheck the embedded app").conclusion = "cancelled"; },
     ]) {
       const f = fixture();
       change(f.runs[index].jobs[0]);
@@ -128,6 +130,16 @@ test("a nominally green Mac job cannot omit its checks or skip the PR-only link 
   const f = fixture();
   f.runs[3].jobs[1].steps[1].conclusion = "skipped";
   assert.deepEqual(blockers(f), ["PR_LULU"]);
+});
+
+test("a green job cannot skip dependencies or Electron setup on either commit", () => {
+  for (const [index, reason] of [[1, "MAIN_LULU"], [3, "PR_LULU"]]) {
+    for (const name of ["Install pinned dependencies", "Prepare the pinned Electron executable"]) {
+      const f = fixture();
+      f.runs[index].jobs[0].steps.find(step => step.name === name).conclusion = "skipped";
+      assert.deepEqual(blockers(f), [reason]);
+    }
+  }
 });
 
 test("policy and Mac jobs run independently but neither alone qualifies", () => {
