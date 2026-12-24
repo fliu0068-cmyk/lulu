@@ -840,6 +840,48 @@ async function grantCheck(o, w) {
   return entry;
 }
 
+for (const surface of ["weixin", "pet"]) {
+  test("a saved edit closes the missing-action question on " + surface, mac, async (t) => {
+    const w = projectCheck(t);
+    const o = await owner(t, w);
+    try {
+      const entry = await grantCheck(o, w);
+      const ask = await o.herd.owner.ask("具体改哪一句？", ["取消", "其他"], false, "action");
+      const unrelated = await o.herd.owner.ask("保留这条信息？", ["保留", "取消"]);
+      const watch = await o.herd.owner.ask("要关注吗？", ["关注", "不用"], false, "watch");
+      const pending = () => o.feed.pending().map((item) => item.target).sort();
+      const { card } = await o.offer(w.restricted);
+      const keep = [card.target, unrelated, watch];
+      const original = [...keep, ask].sort();
+      assert.deepEqual(pending(), original);
+      await o.f.say("查看项目授权");
+      await o.f.say(w.edit, "12345");
+      await o.herd.handle({ kind: "message", from: binding.ownerId, text: w.edit });
+      await o.f.channel.receive({ ...o.f.packet(w.edit), create_time_ms: entry.created });
+      assert.deepEqual(pending(), original);
+      assert.equal(readFileSync(w.file, "utf8"), "before");
+      if (surface === "weixin") {
+        o.f.later(Date.now() - o.f.packet("").create_time_ms);
+        const valid = o.f.packet(w.edit);
+        await o.f.channel.receive(valid);
+        await o.f.channel.receive(valid);
+        await o.result(/已修改 1 处[\s\S]*受限测试正常退出/u);
+      } else {
+        await o.feed.say(w.edit.replace("并运行已授权测试", ""));
+        await o.result(/已修改 1 处/u);
+      }
+      assert.equal(readFileSync(w.file, "utf8"), "after");
+      assert.equal(o.f.sent.filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+      assert.deepEqual(pending(), keep.sort(), "the edit left a live follow-up question");
+      await assert.rejects(o.feed.press(ask, "0"));
+      assert.deepEqual(pending(), keep.sort());
+      assert.deepEqual(o.herd.tasks(), []);
+    } finally {
+      await o.herd.stop();
+    }
+  });
+}
+
 test("a confirmed script cannot be silently replaced before approval or before the edit", mac, async (t) => {
   const w = projectCheck(t);
   const o = await owner(t, w);
