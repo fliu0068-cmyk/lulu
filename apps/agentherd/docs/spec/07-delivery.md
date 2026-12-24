@@ -282,6 +282,11 @@ to exercise a new page and a separate edit on the same task. Check that
 two existing namesake projects stay unchanged. Request the file by
 quoting the report. Decrypt and compare the simulated upload. Replay
 the quote and try a stale approval. Check that both have no effect.
+Without quote support, present two verified pages with identical names,
+titles and byte counts. Let the codes expire, reverse the list and
+request new codes. Match each version label to its original report.
+A label alone cannot select a file. Redeem the new codes and verify the
+exact bytes once each. A separately approved edit gets a different label.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.
 

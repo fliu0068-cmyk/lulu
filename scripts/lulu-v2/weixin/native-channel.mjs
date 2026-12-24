@@ -22,6 +22,13 @@ import {
 class InvalidBinding extends Error {}
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
+// The owner can match a fresh list to an earlier report even when the
+// order changes. This display label is never parsed as a pickup code.
+function pageLabel(page) {
+  const id = digest(JSON.stringify([page.taskId, page.version])).slice(0, 12).toUpperCase();
+  const mark = id.slice(0, 4) + "-" + id.slice(4, 8) + "-" + id.slice(8);
+  return page.name + " · " + page.size + " 字节 · 版本 " + mark;
+}
 const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
 // These are explicit requests for a file. A bare verb, a filename, a
 // negation or a request to send to someone else cannot select a version.
@@ -624,21 +631,10 @@ export class WeixinChannel {
       const lines = pages.map((page) => {
         const p = this.offerPage(page);
         const title = page.title.replace(/[\p{C}]/gu, " ").slice(0, 45);
-        return (
-          title +
-          " · " +
-          page.taskId.slice(0, 8) +
-          "\n" +
-          page.name +
-          " · " +
-          page.size +
-          " 字节　回复「取件 " +
-          p.code +
-          "」"
-        );
+        return [title, pageLabel(page), "回复「取件 " + p.code + "」"].join("\n");
       });
       return this.note(
-        "选择要发到本人微信的网页，编号 5 分钟内有效。\n\n" +
+        "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
           lines.join("\n\n"),
       );
     }
@@ -799,7 +795,7 @@ export class WeixinChannel {
           page = this.offerPage(file);
           text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
           text = [
-            file.name + " · " + file.size + " 字节",
+            pageLabel(file),
             "5 分钟内引用本条回复「发给我」，或回复「取件 " +
               page.code +
               "」，即可把原件发到本人微信。过期后发「取文件」。",
