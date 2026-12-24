@@ -753,3 +753,22 @@ test(
     }
   },
 );
+
+test("a script swallowing a denied operation cannot certify its own assertions", mac, async (t) => {
+  const w = workspace(t);
+  const outside = join(w.base, "private-marker");
+  writeFileSync(w.entry, [
+    'const fs = require("node:fs");',
+    'try { fs.writeFileSync(' + JSON.stringify(outside) + ', "unexpected"); process.exitCode = 17; }',
+    'catch (error) { if (!["EPERM", "EACCES"].includes(error.code)) throw error; }',
+    'console.log("SYNTHETIC_PRIVATE: all assertions passed");',
+  ].join("\n"));
+  const plan = await w.prepare(w.restricted, () => true);
+  const summary = await plan.execute("restricted", new AbortController().signal);
+  assert.equal(existsSync(outside), false);
+  assert.match(summary, /退出码 0/u);
+  assert.doesNotMatch(summary, /通过|SYNTHETIC_PRIVATE|private-marker/u);
+  assert.match(summary, /未核实.*断言/u);
+  assert.ok(summary.includes("原项目 with spaces") && summary.includes("math.test.cjs"));
+  assert.equal(summary.includes(w.base), false);
+});
