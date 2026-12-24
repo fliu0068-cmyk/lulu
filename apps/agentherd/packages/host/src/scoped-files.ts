@@ -129,8 +129,34 @@ export function filePlanner(helper: string): PrepareGrant {
     const [parent, version] = info.split("|");
     if (!parent || !version || !/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info) || !check(paths))
       throw Error("Cannot verify edit target");
+    const unchanged = (summary: string) => ({ changed: false, summary });
+    const edit = async (signal: AbortSignal) => {
+      if (signal.aborted || !check(paths) || signal.aborted)
+        return unchanged("授权已失效，未修改。");
+      // Revoke before the next operation. Do not interrupt an in-flight swap.
+      const state = await invoke(
+        project
+          ? ["project-edit", dir, name, parent, version, project.root, project.identity]
+          : ["edit", dir, name, parent, version],
+        undefined,
+        JSON.stringify([old, replacement]),
+      );
+      if (state === "edited") return { changed: true, summary: `已修改 1 处并核对结果。\n${file}` };
+      if (state === "busy") return unchanged("文件正在被其他操作使用，未修改。");
+      if (state === "no-match") return unchanged("找不到指定原文，未修改。");
+      if (state === "ambiguous") return unchanged("原文出现多次，未修改。请提供更长且唯一的原文。");
+      if (state === "invalid-text") return unchanged("无法确认为 UTF-8 纯文本，未修改。");
+      if (state === "limit") return unchanged("替换后超过 1 MiB，未修改。");
+      if (state === "staging") return unchanged("无法安全保存替换内容，未修改。");
+      if (Object.hasOwn(reasons, state)) return unchanged(`${reasons[state]}，未修改。`);
+      if (/^check:\.lulu-edit-[0-9A-F-]{36}$/.test(state))
+        return unchanged(
+          `无法核实修改结果，未自动重试。请检查原文件和同目录临时文件 ${state.slice(6)}。`,
+        );
+      throw Error("Unknown edit result");
+    };
     return {
-      ...(project ? { project } : {}),
+      ...(project ? { project, edit } : {}),
       title: "修改一处文案",
       detail:
         "仅处理下列已有的 UTF-8 文本文件（最多 1 MiB）。原文须恰好出现一次。文件有变化就停止。会在同目录临时复制并核对后替换。",
@@ -138,27 +164,8 @@ export function filePlanner(helper: string): PrepareGrant {
       roots: [{ path: file, use: "仅核对并修改这个文件", recursive: false, file: true }],
       modes: ["step"],
       async execute(mode, signal) {
-        if (mode !== "step" || signal.aborted || !check(paths) || signal.aborted)
-          return "授权已失效，未修改。";
-        // Revoke before the next operation. Do not interrupt an in-flight swap.
-        const state = await invoke(
-          project
-            ? ["project-edit", dir, name, parent, version, project.root, project.identity]
-            : ["edit", dir, name, parent, version],
-          undefined,
-          JSON.stringify([old, replacement]),
-        );
-        if (state === "edited") return `已修改 1 处并核对结果。\n${file}`;
-        if (state === "busy") return "文件正在被其他操作使用，未修改。";
-        if (state === "no-match") return "找不到指定原文，未修改。";
-        if (state === "ambiguous") return "原文出现多次，未修改。请提供更长且唯一的原文。";
-        if (state === "invalid-text") return "无法确认为 UTF-8 纯文本，未修改。";
-        if (state === "limit") return "替换后超过 1 MiB，未修改。";
-        if (state === "staging") return "无法安全保存替换内容，未修改。";
-        if (Object.hasOwn(reasons, state)) return `${reasons[state]}，未修改。`;
-        if (/^check:\.lulu-edit-[0-9A-F-]{36}$/.test(state))
-          return `无法核实修改结果，未自动重试。请检查原文件和同目录临时文件 ${state.slice(6)}。`;
-        throw Error("Unknown edit result");
+        if (mode !== "step") return "授权已失效，未修改。";
+        return (await edit(signal)).summary;
       },
     };
   }

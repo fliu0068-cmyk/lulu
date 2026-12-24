@@ -663,6 +663,34 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     assert.deepEqual(await api.projectPermissions(), []);
     assert.deepEqual(events, [null, null, null, null]);
     assert.equal(readFileSync(file, "utf8"), "Second title");
+
+    const script = join(project, "guide.test.cjs");
+    writeFileSync(script, 'require("node:assert/strict").equal(require("./gate.cjs"), 42);');
+    writeFileSync(join(project, "gate.cjs"), "module.exports = 42;");
+    const inspection = await api.petSay(
+      "授权项目「" + project + "」并允许受限测试「guide.test.cjs」只读「gate.cjs」",
+    );
+    const combined = inspection.pending.find((p) => p.options.some((o) => o.action === "grant-project"));
+    assert.ok(combined);
+    assert.match(combined.body, /guide\.test\.cjs.*gate\.cjs/su);
+    await api.petPress(combined.target, "grant-project");
+    const [decision] = await api.projectPermissions();
+    assert.deepEqual(decision.test, ["guide.test.cjs", "gate.cjs"]);
+    assert.equal(decision.testActive, true);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+    const offset = f.sent.length;
+    await api.petSay("修改文案「" + file + "」把「Second」改为「Third」并运行已授权测试");
+    await outcome(f, /已修改 1 处[\s\S]*受限测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    assert.equal(f.sent.slice(offset).filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+    writeFileSync(script, "process.exit(46);");
+    assert.equal((await api.projectPermissions())[0].testActive, false);
+    await api.petSay("修改文案「" + file + "」把「Third」改为「Fourth」并运行已授权测试");
+    await outcome(f, /已授权测试或权限已变化，未修改/u);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    await f.say("撤销项目授权 " + decision.code);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null, null, null]);
   } finally {
     client?.close();
     await server?.close();

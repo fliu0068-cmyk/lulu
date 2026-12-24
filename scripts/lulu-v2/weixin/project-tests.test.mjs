@@ -827,3 +827,240 @@ test("a remembered restricted check can follow one explicit edit after restart",
     await next.herd.stop();
   }
 });
+
+async function grantCheck(o, w) {
+  await o.f.say("任务列表");
+  await o.feed.say(w.grant);
+  const card = o.feed.pending()[0];
+  assert.ok(card);
+  await o.feed.press(card.target, "grant-project");
+  const [entry] = await o.herd.projectPermissions();
+  assert.deepEqual(entry.test, ["math.test.cjs", "math.cjs"]);
+  assert.equal(entry.testActive, true);
+  return entry;
+}
+
+test("a confirmed script cannot be silently replaced before approval or before the edit", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    await o.f.say("任务列表");
+    await o.feed.say(w.grant);
+    const card = o.feed.pending()[0];
+    writeFileSync(w.entry, "process.exit(33);");
+    await o.feed.press(card.target, "grant-project");
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+    await grantCheck(o, w);
+    writeFileSync(w.source, "module.exports = () => 40;");
+    const [stale] = await o.herd.projectPermissions();
+    assert.equal(stale.active, true);
+    assert.equal(stale.testActive, false);
+    await o.feed.say(w.edit);
+    await o.result(/已授权测试或权限已变化/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.deepEqual(o.feed.pending(), []);
+    await o.feed.say(w.edit.replace("并运行已授权测试", ""));
+    await o.result(/已修改 1 处/u);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码")), false);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("only a fresh owner instruction runs the fixed check, once, with no access to the document", mac, async (t) => {
+  const w = projectCheck(t);
+  const other = projectCheck(t);
+  writeFileSync(w.entry, [
+    'const fs = require("node:fs"), assert = require("node:assert/strict");',
+    'assert.throws(() => fs.readFileSync("guide.md"), e => ["EPERM", "EACCES"].includes(e.code));',
+    'assert.equal(require("./math.cjs")(21), 42);',
+    'process.exitCode = 37;',
+  ].join("\n"));
+  const o = await owner(t, w);
+  try {
+    const entry = await grantCheck(o, w);
+    await o.feed.say(other.edit);
+    await o.result(/没有匹配的有效项目授权/u);
+    assert.equal(readFileSync(other.file, "utf8"), "before");
+    await o.herd.handle({ kind: "message", from: binding.ownerId, text: w.edit });
+    await o.f.say(w.edit, "synthetic-quote");
+    await o.f.channel.receive({ ...o.f.packet(w.edit), from_user_id: "other" });
+    await o.f.channel.receive({ ...o.f.packet(w.edit), create_time_ms: entry.created });
+    await o.feed.say(w.edit.replace("before", "missing"));
+    await o.result(/找不到指定原文.*\n测试未启动/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码")), false);
+    o.f.later(Date.now() - o.f.packet("").create_time_ms);
+    const p = o.f.packet(w.edit);
+    await o.f.channel.receive(p);
+    await o.f.channel.receive(p);
+    await o.result(/已修改 1 处[\s\S]*受限测试未通过（退出码 37）/u);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(o.f.sent.filter((m) => m.text?.includes("退出码")).length, 1);
+    assert.deepEqual(o.feed.pending(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("a text-only record cannot launch a check, save another cache or promote the machine choice", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    await o.f.say("任务列表");
+    const plain = "授权项目「" + w.project + "」";
+    for (const bad of [
+      w.grant + "缓存「" + w.cache + "」", w.grant.replace("math.test.cjs", "../other.test.cjs"),
+      w.grant.replace("math.cjs", "secret.cjs"), w.grant.replace("math.test.cjs", "package.json"),
+      w.grant.replace("math.cjs", "MATH.test.cjs"), w.grant + "并安装依赖",
+    ]) {
+      await o.feed.say(bad);
+      assert.deepEqual(o.feed.pending(), []);
+    }
+    await o.feed.say(plain);
+    await o.feed.press(o.feed.pending()[0].target, "grant-project");
+    await o.feed.say(w.grant);
+    await o.feed.say(w.edit);
+    await o.result(/只允许修改文案/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal((await o.herd.projectPermissions())[0].test, undefined);
+    const request = await o.offer(w.restricted);
+    assert.deepEqual(request.card.options.map((o) => o.action), ["grant-restricted", "deny"]);
+    await o.feed.press(request.card.target, "deny");
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码")), false);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+for (const from of ["desktop", "phone"]) {
+  test("revocation from " + from + " between a real edit and dispatch prevents the check", mac, async (t) => {
+    const w = projectCheck(t);
+    let committed = false, launched = 0;
+    const resume = Promise.withResolvers();
+    const files = w.files;
+    const prepare = w.prepare;
+    w.files = Object.assign(async (...args) => {
+      const plan = await files(...args);
+      if (!plan.edit) return plan;
+      return { ...plan, edit: async (signal) => {
+        const changed = await plan.edit(signal);
+        committed = changed.changed;
+        await resume.promise;
+        return changed;
+      }};
+    }, { projectIdentity: files.projectIdentity });
+    w.prepare = async (...args) => {
+      const plan = await prepare(...args);
+      return { ...plan, execute: async (...input) => { launched++; return plan.execute(...input); } };
+    };
+    const o = await owner(t, w);
+    try {
+      const original = await grantCheck(o, w);
+      if (from === "desktop") {
+        await waitFor(() => Date.now() > original.created, "a fresh phone request");
+        o.f.later(Date.now() - o.f.packet("").create_time_ms);
+        await o.f.say(w.edit);
+      } else {
+        await o.feed.say(w.edit);
+      }
+      await waitFor(() => committed, "the exact edit to commit");
+      assert.equal(readFileSync(w.file, "utf8"), "after");
+      if (from === "desktop") assert.equal(o.herd.revokeProjectPermission(original.code), true);
+      else await o.f.say("撤销项目授权 " + original.code);
+      assert.deepEqual(await o.herd.projectPermissions(), []);
+      const fresh = await grantCheck(o, w);
+      assert.notEqual(fresh.code, original.code);
+      resume.resolve();
+      await o.result(/已修改 1 处[\s\S]*授权已失效，测试未启动/u);
+      assert.equal(launched, 0);
+      assert.equal(o.f.sent.filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+      assert.equal(o.herd.revokeProjectPermission(original.code), false);
+    } finally {
+      resume.resolve();
+      await o.herd.stop();
+    }
+  });
+}
+
+test("a running remembered check stops on revocation and cannot hide the committed edit", mac, async (t) => {
+  const w = projectCheck(t);
+  writeFileSync(w.entry, 'setTimeout(() => process.exit(17), 30000);');
+  let dispatched = false;
+  const prepare = w.prepare;
+  w.prepare = async (...args) => {
+    const plan = await prepare(...args);
+    return { ...plan, execute: (mode, signal) => {
+      const result = plan.execute(mode, signal);
+      dispatched = true;
+      return result;
+    }};
+  };
+  const o = await owner(t, w);
+  try {
+    const original = await grantCheck(o, w);
+    await o.feed.say(w.edit);
+    await waitFor(() => dispatched, "restricted dispatch");
+    await o.feed.say(w.edit);
+    await o.result(/未重复执行/u);
+    // Do not use a test-created file as a start marker. Restricted code
+    // cannot write one. Wait for the native supervisor and its Node child.
+    const children = (pid) => {
+      try {
+        return execFileSync("/usr/bin/pgrep", ["-P", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n").map(Number);
+      } catch { return []; }
+    };
+    const supervisor = () => children(process.pid).find((pid) => children(pid).length > 0);
+    await waitFor(() => !!supervisor(), "the supervised Node process");
+    await delay(150);
+    await o.f.say("撤销项目授权 " + original.code);
+    await o.result(/已修改 1 处[\s\S]*受限测试已启动，已撤销/u);
+    await waitFor(() => !supervisor(), "supervisor cleanup");
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码 17")), false);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("a change between the edit and launch cannot substitute a different test", mac, async (t) => {
+  const w = projectCheck(t);
+  const files = w.files;
+  w.files = Object.assign(async (...args) => {
+    const plan = await files(...args);
+    return { ...plan, edit: async (signal) => {
+      const result = await plan.edit(signal);
+      assert.equal(result.changed, true);
+      writeFileSync(w.entry, "process.exit(71);");
+      return result;
+    }};
+  }, { projectIdentity: files.projectIdentity });
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    await o.feed.say(w.edit);
+    await o.result(/已修改 1 处[\s\S]*受限测试未启动/u);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码")), false);
+    assert.equal((await o.herd.projectPermissions())[0].testActive, false);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("an unreadable edit target never starts a check or a replacement card", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    await o.feed.say(w.edit.replace("guide.md", "missing.md"));
+    await o.result(/无法核实项目或文案，未修改，测试未启动/u);
+    assert.deepEqual(o.feed.pending(), []);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal(o.f.sent.some((m) => m.text?.includes("退出码")), false);
+  } finally {
+    await o.herd.stop();
+  }
+});

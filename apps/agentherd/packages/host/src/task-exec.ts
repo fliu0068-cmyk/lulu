@@ -1,5 +1,6 @@
 // Two distinct one-request choices. An unavailable restricted run cannot
 // fall back to the account's authority, even when the owner allowed it before.
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { GrantPlan, PrepareGrant, ScopeCheck } from "@agentherd/core";
 import { redact } from "@agentherd/rules";
@@ -131,6 +132,17 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
       ],
       modes: limited ? ["restricted"] : ["machine"],
       task: limited ? "restricted" : "machine",
+      ...(limited && cache === project && ids[2] === key
+        ? {
+            restrictedInputs: {
+              identity: key,
+              names: spec.names.slice(),
+              fingerprint: createHash("sha256")
+                .update(JSON.stringify([spec.names, ids]))
+                .digest("hex"),
+            },
+          }
+        : {}),
       ...(limited
         ? {
             async revise(text: string) {
