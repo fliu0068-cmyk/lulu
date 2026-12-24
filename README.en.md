@@ -33,7 +33,7 @@ on your phone.
 1. Open the DMG, drag 噜噜 to Applications, launch it and select 开始设置.
 2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.
 3. Scan with your own Weixin account or choose 只用桌面 for desktop only.
-4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. Follow the macOS prompts. You can repeat the checks from Lulu’s Dock menu.
+4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. In 1.0.4, “可用” confirms listing only. Repeat checks from the Dock menu. The [development preview](docs/lulu-install.md#离开-mac-前检查权限) adds an optional temporary write check.
 
 Setup closes automatically. Keep Lulu running and your Mac awake and online for Weixin. Right-click Lulu in the Dock to check the connection. Your model provider may receive task text and relevant file excerpts. Never send API keys in chat.
 

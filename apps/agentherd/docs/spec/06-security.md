@@ -136,3 +136,12 @@ descriptor. Deny ordinary file reads and writes, other executables and
 network access to the test and its descendants. A separate high-risk
 machine choice can access account files and the network. Never infer
 this choice, retry automatically or carry it to a new request.
+
+## Mac folder checks
+
+Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and
+optional. Accept only the panel's current main frame. The renderer selects
+a standard folder and either listing or temporary creation. Never accept
+a supplied path. Check all listings without writing. Report unavailable,
+unverified and cleanup outcomes separately. A check grants no authority
+to a task. Revalidate actual operations independently.

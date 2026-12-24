@@ -2,17 +2,35 @@
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
-<link rel="stylesheet" href="style.css"><title>噜噜 · 检查文件访问权限</title>
+<link rel="stylesheet" href="style.css"><title>噜噜 · 检查 Mac 权限</title>
 </head><body class="access">
 <main><section>
-<h1>检查文件访问权限</h1>
-<p>可以逐项检查，也可以只选择需要的文件夹。</p>
-<div class="box">
-<b>文件与文件夹</b><small>只检查目录能否打开，不读取文件内容</small>
-<button data-key="Documents">文稿<span>待检查</span></button>
-<button data-key="Desktop">桌面<span>待检查</span></button>
-<button data-key="Downloads">下载<span>待检查</span></button>
+<h1>检查文件夹权限</h1>
+<p>只看任务进度时，保持连接即可。可跳过以下检查，之后从程序坞重新打开。</p>
+<table aria-label="文件夹访问检查">
+  <thead><tr><th scope="col">文件夹</th><th scope="col">列目录</th><th scope="col">临时试写</th></tr></thead>
+  <tbody>
+    <tr>
+      <th scope="row"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>文稿</th>
+      <td><button data-key="Documents" aria-label="文稿，列目录" aria-describedby="Documents"><span id="Documents">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+      <td><button data-key="Documents:write" aria-label="文稿，临时试写" aria-describedby="Documents-write"><span id="Documents-write">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+    </tr>
+    <tr>
+      <th scope="row"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>桌面</th>
+      <td><button data-key="Desktop" aria-label="桌面，列目录" aria-describedby="Desktop"><span id="Desktop">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+      <td><button data-key="Desktop:write" aria-label="桌面，临时试写" aria-describedby="Desktop-write"><span id="Desktop-write">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+    </tr>
+    <tr>
+      <th scope="row"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>下载</th>
+      <td><button data-key="Downloads" aria-label="下载，列目录" aria-describedby="Downloads"><span id="Downloads">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+      <td><button data-key="Downloads:write" aria-label="下载，临时试写" aria-describedby="Downloads-write"><span id="Downloads-write">未检查</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M4 13l1 4a8 8 0 0 0 14-1"/></svg></button></td>
+    </tr>
+  </tbody>
+</table>
+<div class="probe-help">
+  <p><b>列目录</b>只检查能否列出文件，不读取文件内容，也不保存文件名。</p>
+  <p><b>临时试写</b>只在点选的文件夹新建并清理一个临时文件。编辑已有文件仍需单独核验。</p>
 </div>
-<p id="hint" role="status">在「系统设置 → 隐私与安全性」中修改后，请回来复查。<br>远程使用时请保持 Mac 唤醒、联网。</p>
-<div class="actions"><button id="close" class="back">完成</button><button id="all">逐项检查</button></div>
+<p id="hint" role="status">点击表格中的按钮逐项检查，按需处理 macOS 提示。检查结果不会自动批准任务。</p>
+<div class="actions"><button id="settings" class="back">系统设置…</button><button id="all" class="subtle">检查全部（只读）</button><button id="close">完成</button></div>
 </section></main><script src="access.js"></script></body></html>

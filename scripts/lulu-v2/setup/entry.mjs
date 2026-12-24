@@ -73,7 +73,7 @@ else if (!selected) {
     app.dock?.setMenu(
       Menu.buildFromTemplate([
         { label, enabled: false },
-        { label: "检查远程权限…", click: () => access.openAccess(state) },
+        { label: "检查 Mac 权限…", click: () => access.openAccess(state) },
         ...(selected.binding &&
         label !== "微信已连接" &&
         startupModule.canReconnect(heartbeat, session)
