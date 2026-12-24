@@ -119,7 +119,6 @@ export function SettingsPage() {
               )}
             </Group>
           </Section>
-
         </>
       )}
 

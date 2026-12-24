@@ -302,22 +302,20 @@ describe("E2E-TASK-PUBLISH (ADR 0111)", () => {
       const { channel, herd } = await setup(ONE_PERMISSION("deny", "git push origin task"), {
         progress,
       });
-      const publish = vi
-        .spyOn(Workspaces.prototype, "publish")
-        .mockResolvedValue(
-          kind === "pushed"
-            ? {
-                kind,
-                remote: "origin",
-                branch: "task",
-                commit: "mock",
-                files: ["a"],
-                baseline: "mock",
-              }
-            : kind === "failed"
-              ? { kind, message: "git" }
-              : { kind, reason: "unsupported-form" },
-        );
+      const publish = vi.spyOn(Workspaces.prototype, "publish").mockResolvedValue(
+        kind === "pushed"
+          ? {
+              kind,
+              remote: "origin",
+              branch: "task",
+              commit: "mock",
+              files: ["a"],
+              baseline: "mock",
+            }
+          : kind === "failed"
+            ? { kind, message: "git" }
+            : { kind, reason: "unsupported-form" },
+      );
       try {
         const { turn } = await herd.startTask("mock", project, "fix it");
         const card = await channel.waitFor(isOpenItem);
