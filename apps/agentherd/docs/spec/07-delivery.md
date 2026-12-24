@@ -266,3 +266,12 @@ quoting the report. Decrypt and compare the simulated upload. Replay
 the quote and try a stale approval. Check that both have no effect.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.
+
+## E2E-LULU-FILE-SCOPE
+
+Run `scripts/lulu-v2/weixin/scoped-files.test.mjs` from the outer repository.
+Use an isolated profile and the simulated Weixin transport. Verify that the
+card offers only its explicit choices. Try a generic approval, an unquoted
+choice, a voice reply and a wider permission. None may decide the card.
+Change the scope and try the original quote and code. Only the new quote
+can select the revised scope, and a replay cannot submit a second decision.
