@@ -278,6 +278,9 @@ can select the revised scope, and a replay cannot submit a second decision.
 
 Use the paired Host and temporary files for the following cases. Decline
 an archive, revoke a second request and approve a third with a fresh code.
+Send a standalone revocation with two pending requests. Both must remain.
+Revoke one by reference, then revoke the other without a reference. Replay
+the same packet after a new offer and check that it stays pending.
 Change the source list from both surfaces. Only files from the final list
 may move. A one-step choice can create its exact month directory without
 moving any file. For an edit, reject an earlier request, approve a new one

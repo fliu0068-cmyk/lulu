@@ -40,7 +40,7 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     ),
     modes.includes("folders") ? "按目录只允许这一次归档。本步只做上面一项。" : "只允许上面这一步。",
     "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
-    "发送「撤销授权 " + id.slice(6, 14) + "」可停止后续操作，已完成的改动保留。",
+    "发「撤销授权」停止后续操作。多份时发「撤销授权 " + id.slice(6, 14) + "」。已完成的改动保留。",
   ];
   if (plan.revise)
     lines.push(
@@ -145,8 +145,18 @@ export class RequestGrants {
     );
     return matches.length === 1 ? matches[0] : undefined;
   }
+  async revokeOnly(): Promise<"many" | "none" | "revoked"> {
+    if (!this.live()) return "none";
+    // Resolve and consume synchronously. Never choose the newest card or a different grant
+    // when an explicit reference is stale, partial or malformed.
+    const ids = [...this.pending.keys(), ...this.running.keys()];
+    if (ids.length > 1) return "many";
+    return ids[0] && (await this.revokeId(ids[0])) ? "revoked" : "none";
+  }
   async revoke(code: string): Promise<boolean> {
-    const id = this.identify(code);
+    return this.revokeId(this.identify(code));
+  }
+  private async revokeId(id: string | undefined): Promise<boolean> {
     if (!id) return false;
     const offer = this.pending.get(id);
     if (offer) {
@@ -202,9 +212,9 @@ export class RequestGrants {
         o,
         "已选择「" +
           labels[mode] +
-          "」。发送「撤销授权 " +
+          "」。发「撤销授权」停止后续操作。多份时发「撤销授权 " +
           input.target.slice(6, 14) +
-          "」可停止后续操作。",
+          "」。",
       );
       if (!this.live() || controller.signal.aborted) return;
       if (this.clock.now().getTime() >= o.deadline)

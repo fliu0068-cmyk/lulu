@@ -42,8 +42,10 @@ A scoped file card accepts only an option shown on that card (`仅允许本步`,
 or a fresh one-use code identifies one version of the request for at most
 five minutes. A revised card retires the earlier quote and code. Only a
 standalone typed message can propose, revise or revoke a file request.
-Use `撤销授权` followed by the eight-character reference on the card to
-stop later operations, including when the conversation budget is spent.
+Send `撤销授权` to stop the only pending or running file request, even
+when the conversation budget is spent. With several requests, stop none
+and ask for the eight-character reference after `撤销授权`. A wrong or
+partial reference never falls back to the only request.
 This reference cannot approve work. It differs from the one-use reply
 code issued by `待审批`. Completed changes remain in place.
 

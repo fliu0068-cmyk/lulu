@@ -110,6 +110,51 @@ async function ownerFixture(t, prepareGrant, f = fixture(t)) {
   return { f, feed, herd };
 }
 
+test("a standalone revoke needs a reference only when multiple grants exist", async (t) => {
+  let runs = 0;
+  const { f, feed, herd } = await ownerFixture(t, async () => ({
+    title: "整理报告",
+    step: "统计数量",
+    detail: "仅归档当前目录",
+    roots: [{ path: "/demo", use: "移出", recursive: false }],
+    modes: ["step"],
+    async execute() {
+      runs++;
+      return "完成";
+    },
+  }));
+  try {
+    const words = "按月归档「/demo」到「/target」";
+    await f.say(words);
+    await f.say(words);
+    await f.channel.queue;
+    const [first, second] = feed.pending();
+    assert.ok(first && second);
+    await f.say("撤销授权");
+    await f.channel.queue;
+    assert.match(f.sent.at(-1).text, /多.*编号/u);
+    assert.equal(feed.pending().length, 2);
+    await feed.say("撤销授权 " + first.target.slice(6, 14));
+    assert.deepEqual(feed.pending().map((c) => c.target), [second.target]);
+    const quote = f.sent.find((m) => m.text?.includes(second.body));
+    await f.say("撤销授权", quote.id);
+    await f.say("撤销授权 123");
+    await f.say("同意");
+    assert.equal(feed.pending().length, 1);
+    const packet = f.packet("撤销授权");
+    await f.channel.receive(packet);
+    assert.deepEqual(feed.pending(), []);
+    await f.say(words);
+    await f.channel.receive(packet);
+    assert.equal(feed.pending().length, 1);
+    await feed.say("撤销授权");
+    assert.deepEqual(feed.pending(), []);
+    assert.equal(runs, 0);
+  } finally {
+    await herd.stop();
+  }
+});
+
 test("the next phone message can revoke a running operation even at the daily budget", {
   timeout: 15000,
 }, async (t) => {
@@ -153,7 +198,7 @@ test("the next phone message can revoke a running operation even at the daily bu
     await f.channel.receive({ ...f.packet(revoke), from_user_id: "stranger" });
     await f.say(revoke.slice(0, -1));
     assert.equal(signal.aborted, false);
-    await f.say(revoke);
+    await f.say("撤销授权");
     assert.equal(signal.aborted, true);
     await f.say("按目录允许", quote.id);
     await f.say(revoke);

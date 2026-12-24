@@ -95,6 +95,13 @@ export class OwnerCommands {
       return;
     }
     const text = inbound.text.trim();
+    if (text === "撤销授权") {
+      const result = await grants.revokeOnly();
+      if (result === "many")
+        await say(ctx, "有多份授权，未撤销。请发送「撤销授权 编号」，编号见对应卡片。");
+      if (result === "none") await say(ctx, "当前没有可撤销的文件授权。");
+      return;
+    }
     if (text.startsWith("撤销授权")) {
       const code = /^撤销授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
       if (!code || !(await grants.revoke(code)))
