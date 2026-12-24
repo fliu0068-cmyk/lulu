@@ -268,7 +268,7 @@ test(
       await f.say("同意", quote.id);
       assert.equal(feed.pending().length, 1);
       await feed.press(card.target, "grant-restricted");
-      await result(/受限测试通过（退出码 0）/u);
+      await result(/受限测试正常退出（退出码 0）/u);
       assert.equal(requests, 1);
       assert.equal(readFileSync(secret, "utf8"), "unchanged");
       assert.equal(readFileSync(hidden, "utf8"), "private");
@@ -383,7 +383,11 @@ test(
       await f.channel.receive(reply);
       await f.channel.receive(reply);
       await f.say("本次整机全权", quote.id);
-      await result(/安装通过（退出码 0）。\n项目测试通过（退出码 0）/u);
+      await result(/安装正常退出（退出码 0）。\n项目测试正常退出（退出码 0）/u);
+      const final = f.sent.filter((m) => m.text?.includes("项目测试正常退出"));
+      assert.equal(final.length, 1);
+      assert.match(final[0].text, /项目「原项目 with spaces」[\s\S]*未核实脚本中的断言[\s\S]*依赖目录/u);
+      assert.ok(!final[0].text.includes(w.base));
       assert.deepEqual(gets, [["GET", "/math.tgz"]]);
       assert.match(readFileSync(installed, "utf8"), /exports = 42/);
       assert.equal(readFileSync(tested, "utf8"), "once");
@@ -619,14 +623,14 @@ test("a changed cache replaces the offer, including its pending code and quote",
     // Only the new directory can work now.
     renameSync(w.cache, join(w.base, "retired"));
     await f.say("仅运行受限测试", fresh.id);
-    await result(/受限测试通过（退出码 0）/u);
+    await result(/受限测试正常退出（退出码 0）/u);
     const next = await offer(w.restricted.replace(w.cache, selected));
     writeFileSync(w.source, "module.exports = () => 100;");
     await feed.say("调整缓存 " + next.card.target.slice(6, 14) + " 「" + selected + "」");
     await result(/新目录无法核实/u);
     assert.equal(feed.pending().length, 0);
     await f.say("仅运行受限测试", next.quote.id);
-    assert.equal(f.sent.filter((m) => /受限测试通过（退出码 0）/u.test(m.text)).length, 1);
+    assert.equal(f.sent.filter((m) => /受限测试正常退出（退出码 0）/u.test(m.text)).length, 1);
   } finally {
     await herd.stop();
   }
@@ -656,7 +660,7 @@ test("the restricted request cannot use the concurrent install's connection", ma
     const local = await second.prepare(second.restricted, () => true);
     assert.match(
       await local.execute("restricted", AbortSignal.timeout(3000)),
-      /受限测试通过（退出码 0）/u,
+      /受限测试正常退出（退出码 0）/u,
     );
     assert.deepEqual(fixture.gets, [["GET", "/math.tgz"]]);
   } finally {
@@ -689,7 +693,7 @@ test(
       assert.notEqual(fresh.card.target, card.target);
       assert.equal(existsSync(join(w.project, "started")), false);
       await second.feed.press(fresh.card.target, "grant-machine");
-      await second.result(/项目测试通过（退出码 0）/u);
+      await second.result(/项目测试正常退出（退出码 0）/u);
       assert.equal(readFileSync(join(w.project, "started"), "utf8"), "once");
     } finally {
       await second.herd.stop();

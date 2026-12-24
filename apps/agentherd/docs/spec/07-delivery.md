@@ -323,3 +323,8 @@ paired transport. No production chat or user workspace is needed.
   Preserve an unrelated process. Confirm no follow-up step runs on failure.
 - Run `packages/host/test/task-exec.test.ts` and
   `packages/core/test/request-grants.test.ts` for dispatch and decision races.
+- Let a restricted script catch a denied out-of-scope write, print a
+  synthetic success claim and exit zero. Check the target is absent.
+  The reply must report the exit, omit project output and make no
+  assertion of success. Distinguish installation failure, a skipped test,
+  a nonzero test exit and loss of the final result.
