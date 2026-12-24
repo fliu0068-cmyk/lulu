@@ -208,3 +208,20 @@ body.access { grid-template-rows: 1fr; padding: 34px 0 20px }
 @media (prefers-reduced-motion: reduce) {
   .hero img { content: url("lulu.png") }
 }
+
+.access .ax-probe {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 17px 0;
+  padding: 15px 0;
+  border-block: 1px solid #343436;
+  -webkit-app-region: no-drag;
+}
+.ax-probe div { flex: 1 }
+.ax-probe h2 { font-size: 15px; margin: 0 0 5px; font-weight: 550 }
+.access .ax-probe p { margin: 0; font-size: 13px; line-height: 1.6 }
+.ax-probe button { padding: 7px 12px; font-size: 13px }
+#title-status { display: inline-block; padding: 2px 7px; border-radius: 5px; margin-left: 5px; font: 12px -apple-system, sans-serif }
+#title-status:not([data-status]), #title-status[data-status=""] { color: #b8b8bf; background: #303034 }
+#title-status[data-status=trusted] { color: #8be6b7; background: #1b3028 }

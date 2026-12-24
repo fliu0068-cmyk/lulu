@@ -39,3 +39,100 @@ test("a private title request must never enter the general owner conversation", 
   assert.equal(f.sent.filter((message) => message.text?.includes("合成标题")).length, 1);
   assert.equal(f.channel.messages.size, 0);
 });
+
+const { titleQuery } = await import(runtime(host, "packages/host/src/visible-titles.ts"));
+const snapshot = {
+  state: "ok", app: "com.bot.pc.doubao", field: "conversation-title", visible: true,
+  rows: [{ title: "合成课表" }, { title: "合成读书会" }],
+};
+async function ready(t, read) {
+  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
+  await f.init();
+  f.channel.titleQuery = titleQuery(read);
+  return f;
+}
+test("only a fresh standalone message from the paired owner may query titles", async (t) => {
+  let reads = 0;
+  const f = await ready(t, async () => { reads++; return snapshot; });
+  const voice = f.packet(query);
+  voice.item_list = [{ type: 3, voice_item: { text: query } }];
+  const stale = f.packet(query);
+  stale.create_time_ms -= 500;
+  for (const m of [
+    { ...f.packet(query), from_user_id: "other" },
+    { ...f.packet(query), group_id: "chat" }, voice, stale,
+    { ...f.packet(query), context_token: "" },
+    { ...f.packet(query), context_token: {} },
+    f.packet(query, "1234"), f.packet("列出豆包会话名并打开第一条"),
+    f.packet("豆包会话名和最后一条消息"), f.packet("继续"),
+    f.packet("截一张图"), f.packet("把它们发给别人"),
+  ]) await f.channel.receive(m);
+  assert.equal(reads, 0);
+  assert.deepEqual(f.received, []);
+  assert.doesNotMatch(JSON.stringify(f.sent), /合成课表|合成读书会/u);
+  f.sent.length = 0;
+  const packet = f.packet(query);
+  await f.channel.receive(packet);
+  await f.channel.receive(packet);
+  await f.channel.queue;
+  assert.equal(reads, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].text, "豆包当前可见的会话\n1. 合成课表\n2. 合成读书会");
+  assert.equal(f.channel.messages.size, 0);
+  await f.say("帮我复述", f.sent[0].id);
+  assert.deepEqual(f.received, []);
+  assert.doesNotMatch(f.sent.at(-1).text, /合成课表/u);
+  await f.say("帮我查天气");
+  assert.equal(f.received.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.received), /合成课表|列出豆包/u);
+});
+
+test("unknown send receipts are never retried, persisted or attached to a task", async (t) => {
+  const f = await ready(t, async () => snapshot);
+  let attempts = 0;
+  const events = [];
+  f.channel.traceProgress = (entry) => events.push(entry);
+  f.channel.api.sendMessage = async () => { attempts++; throw Error("timeout"); };
+  const packet = f.packet(query);
+  await f.channel.receive(packet);
+  await f.channel.receive(packet);
+  await f.channel.queue;
+  assert.equal(attempts, 1);
+  assert.equal(f.channel.messages.size, 0);
+  assert.deepEqual([events, f.received], [[], []]);
+  const { readFileSync, readdirSync } = await import("node:fs");
+  for (const path of readdirSync(f.home, { recursive: true, withFileTypes: true })) {
+    if (path.isFile()) assert.doesNotMatch(readFileSync(join(path.parentPath, path.name), "utf8"), /合成课表|合成读书会|列出豆包/u);
+  }
+});
+test("mixed rows and a failed read end on the same surface", async (t) => {
+  let reads = 0;
+  const f = await ready(t, async () => {
+    if (reads++) throw Error("synthetic private exception");
+    return { ...snapshot, rows: [{ title: "合成课表", body: "合成正文" }] };
+  });
+  await f.say(query);
+  await f.say("那你再读一下最后一条消息");
+  await f.say(query);
+  assert.equal(reads, 2);
+  assert.deepEqual(f.received, []);
+  assert.equal(f.sent.length, 3);
+  assert.doesNotMatch(JSON.stringify(f.sent), /合成课表|合成正文|private exception/u);
+  assert.match(f.sent.at(-1).text, /无法核实/u);
+});
+
+for (const change of ["unbind", "new context"]) {
+  test("discard a pending private result after " + change, async (t) => {
+    const reading = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const f = await ready(t, () => { started.resolve(); return reading.promise; });
+    const pending = f.say(query);
+    await started.promise;
+    if (change === "unbind") f.invalid();
+    else await f.say("这是一条普通新消息");
+    reading.resolve(snapshot);
+    await pending;
+    await f.channel.queue;
+    assert.doesNotMatch(JSON.stringify([f.sent, f.received]), /合成课表|合成读书会/u);
+  });
+}

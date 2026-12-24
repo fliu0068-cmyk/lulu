@@ -44,11 +44,16 @@ async function run() {
       join(source, "../../../apps/agentherd/apps/desktop/native/LuluFiles.swift"),
       "-o", join(trial, "LuluFiles"),
     ]);
+    execFileSync("/usr/bin/xcrun", ["swiftc", "-parse-as-library",
+      join(source, "../../../apps/agentherd/apps/desktop/native/LuluTitles.swift"),
+      "-o", join(trial, "LuluTitles"),
+    ]);
   }
   const { openAccess } = require(join(setup, "access.cjs"));
   let settings = 0;
   shell.openExternal = async (uri) => {
-    assert.equal(uri, "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
+    assert.equal(uri, "x-apple.systempreferences:com.apple.preference.security?Privacy_" +
+      ["Accessibility", "FilesAndFolders"][settings]);
     settings++;
   };
   const parent = new BrowserWindow({ show: false });
@@ -107,9 +112,17 @@ async function run() {
     await modal.click('[data-key="Desktop:write"]');
     assert.deepEqual(await modal.values(), ["listed", "denied", "listed", "writable", "listed", ""]);
     assert.equal(await modal.js("document.body.innerText.includes('private-name')"), false);
+    assert.equal(await modal.js("document.querySelector('#title-status').textContent"), "未检查");
+    assert.equal(await modal.js("window.access('titles --read')"), "error");
+    await modal.click("#titles");
+    assert.match(await modal.js("document.querySelector('#title-status').textContent"), /^(已授权|未获允许)$/u);
     await modal.shot("access-results");
-    await modal.click("#settings");
+    await modal.click("#title-settings");
     assert.equal(settings, 1);
+    assert.equal(await modal.js("document.querySelector('#title-status').textContent"), "未检查");
+    assert.deepEqual(await modal.values(), ["listed", "denied", "listed", "writable", "listed", ""]);
+    await modal.click("#settings");
+    assert.equal(settings, 2);
     assert.deepEqual(await modal.values(), Array(6).fill(""));
     await modal.close();
     const dock = await open(false);
@@ -120,7 +133,7 @@ async function run() {
     assert.deepEqual(fs.readdirSync(docs), ["private-name.md"]);
     assert.deepEqual(fs.readdirSync(desktop), []);
     await dock.close();
-    console.log("access panel: setup modal, read-only batch, denied write, successful write, settings reset and Dock reopen passed");
+    console.log("access panel: setup modal, read-only batch, denied write, successful write, separate accessibility check, settings reset and Dock reopen passed");
   } finally {
     fs.chmodSync(docs, 0o700);
     parent.destroy();

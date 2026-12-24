@@ -765,6 +765,8 @@ export interface PetView {
   usageToday?: Omit<HerderUsageDay, "hitRate">;
   /** Local response to petSay only, never forwarded to the conversation model. */
   goalReply?: string;
+  /** Transient response to the calling pet only. Never merge it into history. */
+  privateReply?: string;
   /** A transient response to explicit owner feedback, never in pet history. */
   companionCue?: "rest" | "comfort" | "joy" | "stuck";
   /** The chat channel is up, so the owner can talk and press buttons. */

@@ -12,7 +12,7 @@ const candidate = process.env.LULU_TEST_CANDIDATE;
 const res = candidate && realpathSync(join(candidate, "Contents/Resources"));
 const trial = res && join(res, "trial");
 const ui = res ? join(res, "app/setup") : import.meta.dirname;
-const { probe } = await import(trial ? join(trial, "scripts/lulu-v2/setup/access.mjs") : "./access.mjs");
+const { probe, checkTitles } = await import(trial ? join(trial, "scripts/lulu-v2/setup/access.mjs") : "./access.mjs");
 const mac = { skip: process.platform !== "darwin" };
 let build;
 after(() => { if (build) rmSync(build, { recursive: true, force: true }); });
@@ -72,7 +72,7 @@ test("listing and creation never accept one another's result or non-status outpu
 async function panel(respond) {
   const html = await readFile(join(ui, "access.html"), "utf8");
   const keys = [...html.matchAll(/data-key="([^"]+)"/g)].map((m) => m[1]);
-  const controls = { all: {}, settings: {}, close: {}, hint: {} };
+  const controls = { titles: {}, "title-settings": {}, "title-status": { dataset: {} }, all: {}, settings: {}, close: {}, hint: {} };
   const buttons = keys.map((key) => {
     const label = { textContent: "未检查" };
     return { dataset: { key }, label, querySelector: () => label };
@@ -160,4 +160,33 @@ test("a folder that can only be listed must never appear writable", {
   assert.equal(await probe("Documents:write", home, helper), "denied");
   assert.deepEqual(await readdir(docs), ["kept.md"]);
   assert.equal(await readFile(existing, "utf8"), "unchanged");
+});
+
+test("accessibility status stays separate from files and never claims a successful read", async () => {
+  const answers = ["trusted", "opened", "denied", "private text", "listed"];
+  const { calls, controls, buttons } = await panel(() => answers.shift());
+  const status = controls["title-status"];
+  await controls.titles.onclick();
+  assert.equal(status.textContent, "已授权");
+  assert.match(controls.hint.textContent, /查询时核验/u);
+  await controls["title-settings"].onclick();
+  assert.equal(status.textContent, "未检查");
+  await controls.titles.onclick();
+  assert.equal(status.textContent, "未获允许");
+  for (let i = 0; i < 2; i++) {
+    await controls.titles.onclick();
+    assert.equal(status.textContent, "无法验证");
+  }
+  assert.ok(buttons.every((cell) => cell.label.textContent === "未检查"));
+  assert.deepEqual(calls, ["titles", "title-settings", "titles", "titles", "titles"]);
+});
+test("the accessibility probe accepts only a single check status from the helper", mac, async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "probe-ax-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "probe");
+  for (const response of ["trusted", "denied", "listed", "trusted\\nprivate", "trusted "]) {
+    await writeFile(path, "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = check ] || exit 2\nprintf '" + response + "\\n'\n", { mode: 0o700 });
+    assert.equal(await checkTitles(path), ["trusted", "denied"].includes(response) ? response : "error");
+  }
+  assert.equal(await checkTitles("probe"), "error");
 });

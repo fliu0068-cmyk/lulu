@@ -317,3 +317,15 @@ Exercise both the setup sheet and independent window. Check that opening,
 closing and the combined read-only action make no writes. Check each status
 and accessibility label. Mock the settings link. A return from settings
 must show no successful capabilities until checked again.
+## Lulu private title request
+
+Use synthetic fields exclusively. Run the Host visible-title and desktop
+pet-talk suites and both outer visible-title suites. Submit a direct
+query twice with one paired packet ID and expect a single private answer.
+Check a lock, missing trust, changed context, foreign sender, voice,
+quoted input, unsupported layout, mixed preview, empty list and lost
+receipt. Check the next view, channel, logs and store for private text.
+Blur the pet while a reply is pending, return to chat and verify no
+answer resurfaces. Exercise the separate status check in the Mac panel.
+The signed app must reject fixture commands. Do not perform a live title
+read in automated acceptance. Record live compatibility separately.

@@ -144,3 +144,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0138](0138-lulu-owner-request.md) | End a paired owner request before answering a refusal | Accepted |
 | [0139](0139-lulu-scoped-files.md) | Bind one file operation to one owner decision | Local implementation |
 | [0142](0142-lulu-folder-checks.md) | Separate Mac folder listing from temporary writes | Local implementation |
+| [0143](0143-lulu-private-titles.md) | Keep visible conversation titles on the requesting surface | Local implementation |

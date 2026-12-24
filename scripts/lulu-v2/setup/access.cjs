@@ -10,7 +10,7 @@ let panel, checking = false;
 function openAccess({ filesHome }, parent) {
   if (panel) { panel.show(); panel.focus(); return; }
   const current = new BrowserWindow({
-    title: "噜噜 · 检查 Mac 权限", width: 660, height: 640,
+    title: "噜噜 · 检查 Mac 权限", width: 660, height: 722,
     show: false, resizable: false, fullscreenable: false, parent, modal: !!parent,
     titleBarStyle: "hiddenInset", backgroundColor: "#181818",
     webPreferences: {
@@ -29,13 +29,18 @@ function openAccess({ filesHome }, parent) {
     if (checking) return "error";
     checking = true;
     try {
+      if (key === "title-settings") {
+        await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+        return "opened";
+      }
       if (key === "settings") {
         await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
         return "opened";
       }
       // The renderer may select a capability, never a path, program or argument.
-      const { probe } = await import(pathToFileURL(join(runtime, "scripts/lulu-v2/setup/access.mjs")).href);
+      const { probe, checkTitles } = await import(pathToFileURL(join(runtime, "scripts/lulu-v2/setup/access.mjs")).href);
       if (panel !== current) return "error";
+      if (key === "titles") return await checkTitles(join(runtime, "LuluTitles"));
       return await probe(key, filesHome, join(runtime, "LuluFiles"));
     } catch {
       return "error";
