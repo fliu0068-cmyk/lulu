@@ -1267,6 +1267,28 @@ describe("paired task continuity", () => {
     expect(rec.started).toEqual([]);
     await herder.stop();
   });
+  it("retains the quoted page when the sole missing detail is the action", async () => {
+    const { herder, rec, provider } = paired([portfolio, page]);
+    const action = "把标题改成蓝色，别动正文";
+    provider.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("follow_up", { action: "clarify", needsAction: true, question: "改哪里？" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(QUIET),
+      tool("session_prompt", { task: "a", text: action }),
+      fauxAssistantMessage("已交给报名页。"),
+    ]);
+    herder.ownerMessage("改一下", [], false, undefined, "weixin", page.id);
+    await herder.idle();
+    expect(rec.asked).toHaveLength(1);
+    expect(rec.prompted).toEqual([]);
+    herder.ownerMessage(action, [], false, "ask-1", "weixin");
+    await herder.idle();
+    expect(rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n改一下\n" + action }]);
+    expect(rec.started).toEqual([]);
+    await herder.stop();
+  });
   it("can continue the explicitly named page after a newer PR alert", async () => {
     const { herder, rec, provider } = paired([pr, page]);
     const text = "刚才那个网页，标题改蓝";

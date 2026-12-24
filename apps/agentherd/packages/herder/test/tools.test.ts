@@ -1510,7 +1510,7 @@ describe("paired follow-up safeguards", () => {
     };
     const byName = new Map(herderTools(host, () => turn).map((t) => [t.name, t]));
     const call = (name: string, args: unknown) => byName.get(name)!.execute("call", args as never);
-    return { call, turn, rec, watched };
+    return { call, turn, rec, watched, host };
   }
   it("rejects a guessed target, stale version and an invented task", async () => {
     const a = setupFollow("标题改成蓝色");
@@ -1523,6 +1523,53 @@ describe("paired follow-up safeguards", () => {
     await expect(b.call("session_prompt", { task: "a", text: b.turn.ownerText })).rejects.toThrow();
     expect([...a.rec.prompted, ...b.rec.prompted]).toHaveLength(0);
   });
+  it("retains a new constraint even when the model submits only the old request", async () => {
+    const original = "把标题和正文改成蓝色";
+    const reply = "报名那个，别改正文";
+    for (const text of [original, reply, original + "\n" + reply]) {
+      const f = setupFollow(reply);
+      f.turn.follow!.original = original;
+      await f.call("session_prompt", { task: "a", text, targetWords: "报名" });
+      expect(f.rec.prompted).toEqual([
+        { taskId: "a", text: "[Owner's message]\n" + original + "\n" + reply },
+      ]);
+    }
+  });
+  it("does not send a generated option to a worker as part of the owner's request", async () => {
+    const f = setupFollow("报名网页 hello.html · task:a");
+    f.turn.follow!.original = "把标题改蓝";
+    await f.call("session_prompt", { task: "a", text: "把标题改蓝\n" + f.turn.typedText });
+    expect(f.rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n把标题改蓝" }]);
+  });
+  it.each(["报名那个，算了。", "报名那个，先别改了", "报名那个，取消吧"])(
+    "does not treat a cancelled choice as an edit: %s",
+    async (reply) => {
+      const f = setupFollow(reply);
+      f.turn.follow!.original = "修改标题";
+      await expect(
+        f.call("session_prompt", { task: "a", text: "修改标题", targetWords: "报名" }),
+      ).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+    },
+  );
+  it.each(["replaced", "dismissed"])(
+    "discards feedback if the reminder is %s mid-read",
+    async (change) => {
+      const pr = { id: "pr:acme/app#3", label: url, key: "old" };
+      const current = [pr];
+      const f = setupFollow("拟一份回复", current);
+      const pending = Promise.withResolvers<string>();
+      f.host.followUp!.read = () => pending.promise;
+      const attempt = f.call("follow_up", { action: "read", id: pr.id });
+      if (change === "replaced") current[0] = { ...pr, key: "new" };
+      else current.pop();
+      pending.resolve("obsolete review");
+      await expect(attempt).rejects.toThrow(/changed|expired/);
+      await expect(f.call("follow_up", { action: "read", id: pr.id })).rejects.toThrow();
+      expect(f.turn.follow!.drafting).toBe(true);
+      expect(f.rec.started).toEqual([]);
+    },
+  );
   it("keeps the first request on clarification and dispatches it only once", async () => {
     const f = setupFollow("报名那个");
     f.turn.follow!.original = "标题改成蓝色，其他不动";
