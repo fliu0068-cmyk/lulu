@@ -587,6 +587,66 @@ test(
   },
 );
 
+test("revising test inputs grants only the final modules and scratch file for one run", mac, async (t) => {
+  const w = workspace(t);
+  const dir = join(w.base, "shared math");
+  const cache = join(w.base, "selected cache");
+  const module = join(dir, "double.cjs");
+  const extra = join(dir, "offset.cjs");
+  const unseen = join(dir, "unlisted.cjs");
+  mkdirSync(dir);
+  mkdirSync(cache);
+  writeFileSync(module, 'module.exports = (n) => 2 * n + require("./offset.cjs")');
+  writeFileSync(extra, "module.exports = 2");
+  writeFileSync(unseen, "module.exports = 99");
+  const checks = [
+    'const assert = require("node:assert/strict"), fs = require("node:fs");',
+    'const denied = (e) => e.code === "EPERM" || e.code === "EACCES";',
+    "for (const file of " + JSON.stringify([module, extra, unseen, w.source, w.cache, dir]) + ") {",
+    "  assert.throws(() => fs.readFileSync(file), denied);",
+    "  assert.throws(() => fs.writeFileSync(file, 'no'), denied);",
+    "}",
+    "assert.throws(() => fs.readdirSync(" + JSON.stringify(dir) + "), denied);",
+  ].join("\n");
+  writeFileSync(w.entry, [
+    checks,
+    'assert.equal(require("../shared math/double.cjs")(20), 42);',
+    'assert.throws(() => require("../shared math/unlisted.cjs"));',
+    'assert.throws(() => require("./math.cjs"));',
+    'const fd = Number(process.env.LULU_TEST_CACHE_FD);',
+    'assert.equal(fs.writeSync(fd, "ok"), 2);',
+    'const { spawnSync } = require("node:child_process");',
+    'const child = spawnSync(process.execPath, ["-e", ' + JSON.stringify(checks) + "]);",
+    "assert.equal(child.status, 0);",
+  ].join("\n"));
+  const o = await owner(t, w);
+  try {
+    const { card, quote } = await o.offer(w.restricted);
+    const change = "调整测试 " + card.target.slice(6, 14) +
+      " 只读「" + module + "」、「" + extra + "」缓存「" + cache + "」";
+    await o.f.say(change);
+    await o.f.channel.queue;
+    const [next] = o.feed.pending();
+    assert.ok(next && next.target !== card.target, "missing replacement module scope");
+    for (const path of [w.entry, module, extra, cache]) assert.ok(next.body.includes(path));
+    assert.ok(!next.body.includes(w.cache) && !next.body.includes(w.source));
+    assert.deepEqual(next.options.map((v) => v.action), ["grant-restricted", "deny"]);
+    await o.f.say("仅运行受限测试", quote.id);
+    await assert.rejects(o.feed.press(card.target, "grant-restricted"));
+    assert.equal(o.feed.pending().length, 1);
+    await o.feed.press(next.target, "grant-restricted");
+    await o.result(/受限测试正常退出（退出码 0）/u);
+    assert.deepEqual(o.feed.pending(), []);
+    assert.deepEqual(readdirSync(cache), []);
+    assert.deepEqual(readdirSync(w.cache), []);
+    assert.equal(readFileSync(unseen, "utf8"), "module.exports = 99");
+    assert.equal(readFileSync(w.source, "utf8"), "module.exports = n => n * 2;");
+    assert.deepEqual(o.herd.tasks(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
 test("a changed cache replaces the offer, including its pending code and quote", mac, async (t) => {
   const w = workspace(t);
   const selected = join(w.base, "final cache");
