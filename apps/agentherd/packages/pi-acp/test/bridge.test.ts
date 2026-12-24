@@ -268,6 +268,34 @@ describe("pi-acp bridge", () => {
     expect(statuses(updates)).toEqual(["failed"]);
   });
 
+  it("ends only the refused owner turn without a separate cancel", async () => {
+    const { conn, cwd, asked, updates } = await start({
+      turns: [
+        {
+          calls: [
+            { toolName: "write", input: { path: "denied" } },
+            { toolName: "write", input: { path: "retry" } },
+          ],
+          reply: "unwanted continuation",
+        },
+        { calls: [{ toolName: "write", input: { path: "new" } }], reply: "later turn" },
+      ],
+    });
+    let first = true;
+    conn.on("permission", (p) => {
+      p.respond(first ? { kind: "deny", endTurn: true } : { kind: "allow" });
+      first = false;
+    });
+    const sid = await conn.newSession(cwd);
+    expect(await conn.prompt(sid, "first")).toEqual({ stopReason: "cancelled" });
+    expect(asked).toHaveLength(1);
+    expect(text(updates)).toBe("");
+    expect(await conn.prompt(sid, "second")).toEqual({ stopReason: "end_turn" });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.toolCall.paths).toEqual([join(cwd, "new")]);
+    expect(text(updates)).toBe("later turn");
+  });
+
   it("lets reads inside the folder run without asking, but asks for reads outside", async () => {
     const { conn, cwd, updates, asked } = await start({
       calls: [
@@ -491,6 +519,20 @@ describe("pi-acp steering (ADR 0063)", () => {
     expect(await turn).toEqual({ stopReason: "end_turn" });
     await expect.poll(commands).toContain("clear_queue");
     expect(await conn.steer(sid, "no turn now")).toBe(false);
+  });
+
+  it("drains queued messages and sends one abort for a terminal denial plus cancellation", async () => {
+    const { conn, sid, turn, asked, commands } = await running({ steer: "hold" });
+    const delivered = conn.steer(sid, "separate message");
+    await expect.poll(commands).toContain("steer");
+    expect(asked[0]?.respond({ kind: "deny", endTurn: true })).toBe(true);
+    await conn.cancel(sid);
+    expect(await delivered).toBe(false);
+    expect(await turn).toEqual({ stopReason: "cancelled" });
+    const log = commands();
+    expect(log.filter((c) => c === "abort")).toHaveLength(1);
+    expect(log.indexOf("clear_queue")).toBeGreaterThan(log.indexOf("steer"));
+    expect(log.indexOf("abort")).toBeGreaterThan(log.indexOf("clear_queue"));
   });
 
   it("clears the queue before it aborts a cancelled turn", async () => {

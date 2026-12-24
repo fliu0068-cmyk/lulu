@@ -51,7 +51,14 @@ test("signed Mac package matches its sources and has no shared Host files", {
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
   }
-  for (const sub of ["packages/pi-acp/extension/gate.ts", "packages/host/src/weixin-pages.ts"]) {
+  for (const sub of [
+    "packages/pi-acp/extension/gate.ts",
+    "packages/acp-client/src/connection.ts",
+    "packages/acp-client/src/mapping.ts",
+    "packages/pi-acp/src/bridge.ts",
+    "packages/core/src/permission.ts",
+    "packages/host/src/weixin-pages.ts",
+  ]) {
     assert.equal(readFileSync(join(host, sub), "utf8"), read("apps/agentherd/" + sub));
   }
 });

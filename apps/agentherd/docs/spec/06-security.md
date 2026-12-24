@@ -70,3 +70,13 @@ to one paired owner and one task turn. Close it on refusal, expiry,
 cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
+
+## Terminal refusal in a paired owner turn
+
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
