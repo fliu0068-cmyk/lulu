@@ -1983,6 +1983,64 @@ async function pairedChanges(t, noIds = false) {
   };
   return { ...f, follow, herd, notify, feed };
 }
+async function offlinePage(t, noIds = false) {
+  const f = await pairedChanges(t, noIds);
+  const uploads = mockUpload(f);
+  const original = {
+    name: "hello.html", title: "报名页", taskId: "page", version: "approved-one",
+    size: 3, read: () => Buffer.from("one"),
+  };
+  const pages = [original];
+  f.channel.pages = () => pages;
+  const turn = f.follow.begin("page");
+  await f.follow.publish(
+    { id: "task:page", taskId: "page", turn, change: "done", summary: "报名页 · 已完成" },
+    { kind: "report", taskId: "page", title: "报名页", result: "done", body: "仅供桌面的完整内容" },
+  );
+  await f.channel.queue;
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.follow.pending().length, 1);
+  const reconnect = async () => {
+    await f.say("任务列表");
+    await f.channel.recovery;
+    await f.channel.queue;
+    const updates = f.sent.filter((m) => m.text?.includes("报名页 · 已完成"));
+    assert.equal(updates.length, 1);
+    assert.doesNotMatch(updates[0].text, /仅供桌面的完整内容/);
+    assert.equal(uploads.length, 0);
+    return updates[0];
+  };
+  return { ...f, pages, uploads, reconnect };
+}
+
+for (const noIds of [false, true]) {
+  test("recovered page offers only its approved bytes by " + (noIds ? "code" : "quote"), async (t) => {
+    const f = await offlinePage(t, noIds);
+    f.later(3600000);
+    const update = await f.reconnect();
+    assert.match(update.text, /hello\.html · 3 字节 · 版本 [A-F0-9]{4}(?:-[A-F0-9]{4}){2}/);
+    const code = /取件 ([A-F0-9]{8})/.exec(update.text)?.[1];
+    assert.ok(code);
+    assert.equal(f.follow.current()[0].status, "accepted");
+    if (noIds) await f.say("取件 " + code);
+    else await f.say("直接给我文件", update.id);
+    await f.say("取件 " + code);
+    await f.channel.queue;
+    assert.deepEqual(f.uploads, [Buffer.from("one")]);
+    assert.equal(f.sent.filter((m) => m.item.file_item).length, 1);
+  });
+}
+
+test("recovered page cannot offer a newer write under the old task report", async (t) => {
+  const f = await offlinePage(t);
+  f.pages[0] = { ...f.pages[0], version: "approved-two", read: () => Buffer.from("two") };
+  const update = await f.reconnect();
+  assert.doesNotMatch(update.text, /取件 [A-F0-9]{8}|版本 [A-F0-9]{4}/);
+  assert.match(update.text, /取文件/);
+  await f.say("直接给我文件", update.id);
+  assert.equal(f.uploads.length, 0);
+});
+
 test("managed update survives local delivery and catches up only once on owner contact", async (t) => {
   const f = await pairedChanges(t);
   await f.notify();
