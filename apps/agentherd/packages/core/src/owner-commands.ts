@@ -179,7 +179,7 @@ export class OwnerCommands {
       const result = await grants.revokeOnly();
       if (result === "many")
         await say(ctx, "有多份授权，未撤销。请发送「撤销授权 编号」，编号见对应卡片。");
-      if (result === "none") await say(ctx, "当前没有可撤销的文件授权。");
+      if (result === "none") await say(ctx, "当前没有可撤销的单次授权。");
       return;
     }
     if (text.startsWith("撤销授权")) {
@@ -188,9 +188,12 @@ export class OwnerCommands {
         await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
       return;
     }
-    if (text.startsWith("调整目录")) {
-      const m = /^调整目录\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
-      if (!m || !(await grants.revise(m[1] ?? "", m[2] ?? "")))
+    if (/^调整(?:目录|缓存)/u.test(text)) {
+      const m = /^调整(目录|缓存)\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
+      if (
+        !m ||
+        !(await grants.revise(m[2] ?? "", m[3] ?? "", m[1] === "缓存" ? "cache" : "folders"))
+      )
         await say(ctx, "找不到唯一有效的授权卡。未更改目录。");
       return;
     }
@@ -218,6 +221,70 @@ export class OwnerCommands {
     }
   }
 
+  private async projectTest(inbound: Extract<Inbound, { kind: "message" }>) {
+    const { ctx, grants } = this;
+    const { opts } = ctx;
+    const text = inbound.text.trim();
+    if (
+      !grants ||
+      !opts.prepareTest ||
+      !opts.bindingCurrent?.() ||
+      inbound.replyTo ||
+      inbound.images?.length ||
+      inbound.files?.length ||
+      redact(text, opts.secrets) !== text
+    ) {
+      await say(ctx, "请在有效配对下单独发送文字测试指令，未运行命令。");
+      return;
+    }
+    try {
+      const plan = await opts.prepareTest(text, (paths) => {
+        const root = paths[0];
+        if (
+          !root ||
+          !opts.bindingCurrent?.() ||
+          opts.extraGuards?.length ||
+          ctx.store.listRules().some((rule) => rule.action === "deny")
+        )
+          return false;
+        const home = resolve(opts.userHome);
+        const profile = resolve(opts.home);
+        if (
+          paths.some(
+            (path) =>
+              path === home ||
+              home.startsWith(path + "/") ||
+              path === profile ||
+              path.startsWith(profile + "/") ||
+              profile.startsWith(path + "/") ||
+              redact(path, opts.secrets) !== path,
+          )
+        )
+          return false;
+        const commands = text.startsWith("运行受限测试")
+          ? ["node"]
+          : text.startsWith("安装依赖并测试")
+            ? ["npm install", "npm test"]
+            : ["npm test"];
+        return commands.every(
+          (command) =>
+            !guardCheck(
+              { kind: "execute", title: "Project test", paths, command },
+              { cwd: root, home },
+              opts.extraGuards,
+            ).hit,
+        );
+      });
+      if (!plan.task) throw Error("Missing test scope");
+      await grants.offer(plan);
+    } catch {
+      await say(
+        ctx,
+        "未启动测试。请检查原目录、文件、配对、拒绝规则和本机运行环境。受限测试仅支持项目顶层的 .test.cjs 和点名的同目录 .cjs 模块。未切换权限。",
+      );
+    }
+  }
+
   /** Owner input from the channel or desktop. Errors are recorded rather than thrown back. */
   async handle(inbound: Inbound, source: OwnerInputSource, pairedInput = false): Promise<void> {
     const { ctx } = this;
@@ -232,9 +299,11 @@ export class OwnerCommands {
           if (inbound.action === "grant-project" && !pairedInput) return;
           // The phone reads messages in order. Consume the decision now and let
           // the next message revoke the grant while a file operation is running.
-          if (inbound.action === "grant-step" || inbound.action === "grant-folders") {
+          const test = inbound.action === "grant-restricted" || inbound.action === "grant-machine";
+          if ((test || inbound.action === "grant-revise") && !pairedInput) return;
+          if (test || inbound.action === "grant-step" || inbound.action === "grant-folders") {
             void this.grants?.answer(inbound, source).catch(() => {
-              void say(ctx, "文件操作结果未确认，请核对原件。").catch(() => {});
+              void say(ctx, "操作结果未确认，请核对原目录。").catch(() => {});
             });
             return;
           }
@@ -260,12 +329,18 @@ export class OwnerCommands {
         await ctx.inbox.handle(inbound, source);
         return;
       }
+      if (/^(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「/u.test(inbound.text.trim())) {
+        if (pairedInput) await this.projectTest(inbound);
+        return;
+      }
       if (
         (ctx.opts.channel.id === "weixin" &&
-          /^(?:调整目录|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
+          /^(?:调整目录|调整缓存|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
         /^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(inbound.text.trim())
       )
-        return await this.scopedMessage(inbound, source, pairedInput);
+        return inbound.text.trim().startsWith("调整缓存") && !pairedInput
+          ? undefined
+          : await this.scopedMessage(inbound, source, pairedInput);
       // "都批" or "批 1、3" answers the open approval card (ADR 0056).
       if (
         (inbound.images ?? []).length === 0 &&

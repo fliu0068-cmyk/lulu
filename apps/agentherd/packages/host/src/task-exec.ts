@@ -1,0 +1,176 @@
+// Two distinct one-request choices. An unavailable restricted run cannot
+// fall back to the account's authority, even when the owner allowed it before.
+import { basename, dirname, join } from "node:path";
+import type { GrantPlan, PrepareGrant, ScopeCheck } from "@agentherd/core";
+import { redact } from "@agentherd/rules";
+import {
+  inspectTest,
+  packagedRuntime,
+  runTestStep,
+  type TestExit,
+  type TestRuntime,
+  type TestSpec,
+} from "./macos-exec.ts";
+
+function location(path: string | undefined): string {
+  if (
+    !path?.startsWith("/") ||
+    path.length > 700 ||
+    /[\p{C}\p{Zl}\p{Zp}「」]/u.test(path) ||
+    path
+      .slice(1)
+      .split("/")
+      .some((name) => !name || name.startsWith(".") || name !== name.trim()) ||
+    /^\/(?:System|Applications|Library|usr|bin|sbin|etc|dev|cores)(?:\/|$)/iu.test(path)
+  )
+    throw Error("Expected a dedicated absolute path");
+  return path;
+}
+
+function parse(text: string): TestSpec {
+  if (redact(text) !== text) throw Error("Sensitive task");
+  const full = /^(安装依赖并测试|整机运行测试)\s*「([^「」]+)」[。.]?$/u.exec(text);
+  if (full)
+    return {
+      action: full[1] === "安装依赖并测试" ? "install" : "test",
+      project: location(full[2]),
+      names: ["package.json"],
+    };
+  const match =
+    /^运行受限测试\s*「([^「」]+)」(?:\s*只读\s*(「[^「」]+」(?:\s*、\s*「[^「」]+」){0,7}))?(?:\s*缓存\s*「([^「」]+)」)?[。.]?$/u.exec(
+      text,
+    );
+  const file = location(match?.[1]);
+  const project = location(dirname(file));
+  const files = [
+    file,
+    ...Array.from((match?.[2] ?? "").matchAll(/「([^「」]+)」/gu), (m) => location(m[1])),
+  ];
+  if (
+    !file.endsWith(".test.cjs") ||
+    files.some(
+      (path) =>
+        dirname(path) !== project ||
+        !path.endsWith(".cjs") ||
+        /(?:^|[._ -])(?:secret|credential|password|token|key)s?(?:[._ -]|$)/iu.test(basename(path)),
+    ) ||
+    new Set(files).size !== files.length
+  )
+    throw Error("Expected named CommonJS files in the project root");
+  return {
+    action: "restricted",
+    project,
+    names: files.map((path) => basename(path)),
+    cache: location(match?.[3] ?? project),
+  };
+}
+
+function result(label: string, exit: TestExit) {
+  if (exit.stop) {
+    const why = {
+      expired: "已超时",
+      shutdown: "服务已停止",
+      policy: "权限已变化",
+      revoked: "已撤销",
+    }[exit.stop];
+    return label + (exit.started ? "已启动，" : "未确认启动，") + why + "。";
+  }
+  if (!exit.started && exit.code === null) return label + "启动情况未确认，不自动重试。";
+  if (!exit.started) return label + "未启动，不能确认项目身份、运行环境或限制条件。";
+  if (exit.code === null) return label + "已启动，退出结果未确认。";
+  return label + (exit.code === 0 ? "通过" : "未通过") + "（退出码 " + exit.code + "）。";
+}
+
+const running = new Set<string>();
+export function testPlanner(runtime: TestRuntime): PrepareGrant {
+  async function prepare(
+    spec: TestSpec,
+    check: ScopeCheck,
+    original?: string[],
+  ): Promise<GrantPlan> {
+    const { project, action, cache } = spec;
+    const limited = action === "restricted";
+    const files = spec.names.map((name) => join(project, name));
+    const paths = [project, ...files, ...(cache ? [cache] : [])];
+    if (!check(paths)) throw Error("Denied test");
+    const ids = await inspectTest(runtime, spec);
+    // Changing a cache invalidates the previous decision. It cannot also
+    // replace the selected project, runtime, entry or source files.
+    if (original && ids.some((id, i) => i !== 2 && id !== original[i]))
+      throw Error("Changed project");
+    const key = ids[0];
+    if (!key || !check(paths)) throw Error("Unverified project");
+    const install = action === "install";
+    return {
+      title: limited ? "在原项目运行受限测试？" : "仅本次允许整机运行项目脚本？",
+      detail: limited
+        ? "只运行点名的 .test.cjs。可列出项目顶层名称，只读点名文件和 Node 所需的系统运行库。仅允许 Node 子进程，不能联网。临时缓存最多 8 MiB，关闭后不保留。"
+        : "高风险。脚本按你的普通账户运行，能读取和改动项目外的文件、使用本机缓存、联网并发送数据。请只对可信项目选择。撤销不能收回已发送的数据，脱离进程组的程序可能继续运行。这项授权不包含另行发布项目。",
+      step: limited
+        ? "使用 Node 运行 " + spec.names[0] + "，不安装依赖。"
+        : install
+          ? "npm install --ignore-scripts --no-save --no-audit --no-fund --fetch-retries=0，成功后 npm test。可能下载依赖并改变依赖目录。"
+          : "npm test（包括项目定义的前后脚本），不先安装依赖。",
+      roots: [
+        {
+          path: project,
+          use: limited ? "原工作目录，仅列顶层名称" : "启动目录，整机权限不限于此目录",
+          recursive: !limited,
+        },
+        ...(limited
+          ? files.map((path, i) => ({
+              path,
+              use: i ? "只读模块" : "只读测试入口",
+              file: true,
+              recursive: false,
+            }))
+          : []),
+        ...(cache ? [{ path: cache, use: "仅新建本次临时缓存", recursive: false }] : []),
+      ],
+      modes: limited ? ["restricted"] : ["machine"],
+      task: limited ? "restricted" : "machine",
+      ...(limited
+        ? {
+            async revise(text: string) {
+              const value = /^「([^「」]+)」$/u.exec(text)?.[1];
+              return prepare({ ...spec, cache: location(value) }, check, ids);
+            },
+          }
+        : {}),
+      async execute(mode, signal) {
+        const allowed = () => check(paths);
+        if (mode !== (limited ? "restricted" : "machine") || signal.aborted || !allowed())
+          return "授权已失效，未运行项目命令。";
+        if (running.has(key)) return "此项目已有测试在运行，未重复启动。";
+        running.add(key);
+        const report: string[] = [];
+        try {
+          if (install) {
+            const step = await runTestStep(runtime, spec, ids, signal, allowed);
+            report.push(result("安装", step));
+            if (!step.started || step.code !== 0 || step.stop || signal.aborted || !allowed())
+              return [...report, "测试未启动。已发生的改动保留，不自动重试。"].join("\n");
+          }
+          const test = await runTestStep(
+            runtime,
+            { ...spec, action: limited ? "restricted" : "test" },
+            ids,
+            signal,
+            allowed,
+          );
+          report.push(result(limited ? "受限测试" : "项目测试", test));
+          if (!limited) report.push("已发生的改动保留，不自动重试。");
+          return report.join("\n");
+        } catch {
+          return [...report, "运行结果未确认，已停止后续步骤，未自动重试。"].join("\n");
+        } finally {
+          running.delete(key);
+        }
+      },
+    };
+  }
+  return async (text, check) => prepare(parse(text), check);
+}
+
+export const prepareProjectTest: PrepareGrant = (text, check) =>
+  testPlanner(packagedRuntime())(text, check);

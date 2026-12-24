@@ -1,0 +1,755 @@
+// An ordinary approval must never start an install or select machine access.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { join, sep } from "node:path";
+import test, { after } from "node:test";
+import { binding, pairedFixture } from "./fixtures/paired.mjs";
+
+const candidate = process.env.LULU_TEST_CANDIDATE;
+const res = candidate && realpathSync(join(candidate, "Contents/Resources"));
+const host = res ? join(res, "host") : join(import.meta.dirname, "../../../apps/agentherd");
+const channel = res ? join(res, "trial/scripts/lulu-v2/weixin") : import.meta.dirname;
+function runtime(...parts) {
+  const path = realpathSync(join(...parts));
+  if (res) assert.ok(path.startsWith(res + sep), "module outside signed app");
+  return path;
+}
+if (res) assert.equal(realpathSync(process.execPath), runtime(res, "trial/node"));
+const { WeixinChannel } = await import(runtime(channel, "native-channel.mjs"));
+const { openState } = await import(runtime(channel, "bridge.mjs"));
+const { parseBatchAnswer } = await import(runtime(host, "packages/core/src/inbox.ts"));
+
+test("only the matching explicit one-request machine decision can start project tests", async (t) => {
+  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
+  await f.init();
+  const offer = {
+    kind: "item",
+    risk: "high",
+    itemId: "grant:machine-decision",
+    title: "安装依赖并测试",
+    body: "仅本次。在选定项目运行 npm install 及 npm test。可访问项目外文件和网络。",
+    options: [
+      { action: "grant-machine", label: "本次整机全权" },
+      { action: "deny", label: "拒绝" },
+    ],
+  };
+  await f.channel.send(offer);
+  await f.channel.queue;
+  const quote = f.sent.at(-1);
+  assert.match(quote.text, /本次整机全权/u);
+  for (const answer of ["同意", "仅允许本步", "按目录允许", "始终允许这个项目"])
+    await f.say(answer, quote.id);
+  await f.say("本次整机全权");
+  const voice = f.packet("本次整机全权", quote.id);
+  voice.item_list[0] = {
+    type: 3,
+    voice_item: { text: "本次整机全权" },
+    ref_msg: { svr_id: quote.id },
+  };
+  await f.channel.receive(voice);
+  assert.deepEqual(f.received, []);
+  await f.say("本次整机全权", quote.id);
+  await f.say("本次整机全权", quote.id);
+  assert.deepEqual(f.received, [
+    { kind: "action", from: "local-owner", target: offer.itemId, action: "grant-machine" },
+  ]);
+});
+
+const { Herd } = await import(runtime(host, "packages/core/src/herd.ts"));
+const { PetFeed } = await import(runtime(host, "packages/host/src/pet.ts"));
+const { prepareFileGrant } = await import(runtime(host, "packages/host/src/scoped-files.ts"));
+const { testPlanner } = await import(runtime(host, "packages/host/src/task-exec.ts"));
+const { packagedRuntime } = await import(runtime(host, "packages/host/src/macos-exec.ts"));
+const mac = { skip: process.platform !== "darwin" };
+
+function temp(prefix) {
+  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+}
+
+let compiled, build;
+after(() => {
+  if (build) rmSync(build, { recursive: true, force: true });
+});
+function binaries() {
+  const system = packagedRuntime();
+  if (res) {
+    assert.equal(runtime(res, "trial/LuluTasks"), system.launcher);
+    assert.equal(runtime(res, "trial/node"), system.node);
+    return system;
+  }
+  if (!compiled) {
+    build = temp("lulu-test-build-");
+    compiled = join(build, "LuluTasks");
+    execFileSync("/usr/bin/xcrun", [
+      "swiftc",
+      "-O",
+      runtime(host, "apps/desktop/native/LuluTasks.swift"),
+      "-o",
+      compiled,
+    ]);
+  }
+  return { ...system, node: realpathSync(process.execPath), launcher: compiled };
+}
+
+function workspace(t) {
+  const base = temp("lulu-tests-");
+  const project = join(base, "原项目 with spaces");
+  const cache = join(base, "cache");
+  const home = join(base, "home");
+  for (const dir of [project, cache, home]) mkdirSync(dir, { mode: 0o700 });
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const entry = join(project, "math.test.cjs");
+  const source = join(project, "math.cjs");
+  const environment = { ...binaries(), home };
+  const prepare = testPlanner(environment);
+  const restricted = "运行受限测试「" + entry + "」只读「" + source + "」缓存「" + cache + "」";
+  const install = "安装依赖并测试「" + project + "」";
+  const machine = "整机运行测试「" + project + "」";
+  writeFileSync(entry, 'require("node:assert/strict").equal(require("./math.cjs")(21),42)');
+  writeFileSync(source, "module.exports = n => n * 2;");
+  return {
+    base,
+    project,
+    cache,
+    home,
+    entry,
+    source,
+    environment,
+    prepare,
+    restricted,
+    install,
+    machine,
+  };
+}
+
+async function waitFor(check, description) {
+  const end = Date.now() + 15000;
+  do {
+    if (await check()) return;
+    await delay(15);
+  } while (Date.now() < end);
+  assert.fail("Timed out waiting for " + description);
+}
+
+async function owner(t, work, check = () => true, profile) {
+  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
+  const feed = new PetFeed({ changed() {} });
+  const herd = new Herd({
+    home: profile ?? f.home,
+    userHome: work.home,
+    channel: feed.wrap(f.channel),
+    binding,
+    profiles: [],
+    mode: "observe",
+    bindingCurrent: () => f.channel.live() && check(),
+    prepareGrant: prepareFileGrant,
+    prepareTest: work.prepare,
+  });
+  await herd.start();
+  const result = async (pattern) => {
+    await waitFor(async () => {
+      await f.channel.queue;
+      return f.sent.some((m) => pattern.test(m.text));
+    }, String(pattern));
+  };
+  const offer = async (text) => {
+    await f.say(text);
+    await f.channel.queue;
+    const card = feed.pending().at(-1);
+    assert.ok(card?.target.startsWith("grant:"), "expected a new owner-only card");
+    return { card, quote: f.sent.at(-1) };
+  };
+  return { f, feed, herd, result, offer };
+}
+
+async function loopback(t, handler) {
+  const server = createServer(handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+test(
+  "selected tests and a Node child share the limits, not path access to private data",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const secret = join(w.base, "private.cjs");
+    const alias = join(w.project, "alias.cjs");
+    const marker = join(w.base, "outside-change");
+    const hidden = join(w.project, ".env");
+    writeFileSync(secret, "unchanged");
+    writeFileSync(hidden, "private");
+    linkSync(secret, alias);
+    symlinkSync(secret, join(w.cache, "other.cjs"));
+    symlinkSync(secret, join(w.project, "linked.cjs"));
+    let requests = 0;
+    const url = await loopback(t, (_req, res) => {
+      requests++;
+      res.end("local control");
+    });
+    assert.equal(await (await fetch(url)).text(), "local control");
+    const checks = [
+      'const fs = require("node:fs"), assert = require("node:assert/strict");',
+      'const denied = (e) => e.code === "EPERM" || e.code === "EACCES";',
+      "assert.equal(process.cwd(), " + JSON.stringify(w.project) + ");",
+      'assert.ok(fs.readdirSync(".").includes("math.cjs"));',
+      "for (const file of " +
+        JSON.stringify([
+          secret,
+          alias,
+          hidden,
+          w.source,
+          w.entry,
+          join(w.project, "linked.cjs"),
+          join(w.cache, "other.cjs"),
+        ]) +
+        ") {",
+      "  assert.throws(() => fs.readFileSync(file), denied);",
+      '  assert.throws(() => fs.writeFileSync(file, "unwanted"), denied);',
+      "}",
+      "assert.throws(() => fs.writeFileSync(" + JSON.stringify(marker) + ', "unwanted"), denied);',
+      'assert.throws(() => fs.writeFileSync("unselected", "unwanted"), denied);',
+      "assert.equal(process.env.LULU_FIXTURE_PRIVATE, undefined);",
+      'const req = require("node:http").get(' + JSON.stringify(url) + ", () => process.exit(91));",
+      'req.on("error", e => assert.ok(denied(e)));',
+    ].join("\n");
+    writeFileSync(
+      w.entry,
+      [
+        checks,
+        'const { spawnSync } = require("node:child_process");',
+        "const fd = Number(process.env.LULU_TEST_CACHE_FD);",
+        "assert.equal(fs.fstatSync(fd).nlink, 0);",
+        'assert.equal(fs.writeSync(fd, "ok"), 2);',
+        "const data = Buffer.alloc(2);",
+        "assert.equal(fs.readSync(fd, data, 0, 2, 0), 2);",
+        'assert.equal(data.toString(), "ok");',
+        'const over = spawnSync(process.execPath, ["-e", \'require("node:fs").writeSync(3, Buffer.from("x"), 0, 1, 8388608)\'], { stdio: ["ignore", "ignore", "ignore", fd] });',
+        "assert.ok(over.status !== 0 && !over.error);",
+        "assert.equal(fs.fstatSync(fd).size, 2);",
+        'const child = spawnSync(process.execPath, ["-e", ' + JSON.stringify(checks) + "]);",
+        "assert.equal(child.status, 0);",
+        'assert.ok(spawnSync("/bin/echo", ["no"]).error);',
+        'require("node:test")("selected math", () => assert.equal(require("./math.cjs")(21), 42));',
+      ].join("\n"),
+    );
+    const { f, feed, herd, offer, result } = await owner(t, w);
+    try {
+      const { card, quote } = await offer(w.restricted);
+      assert.match(card.body, /不能联网/u);
+      assert.ok([w.entry, w.cache, w.source].every((path) => card.body.includes(path)));
+      assert.deepEqual(
+        card.options.map((o) => o.action),
+        ["grant-restricted", "deny"],
+      );
+      await f.say("本次整机全权", quote.id);
+      await f.say("同意", quote.id);
+      assert.equal(feed.pending().length, 1);
+      await feed.press(card.target, "grant-restricted");
+      await result(/受限测试通过（退出码 0）/u);
+      assert.equal(requests, 1);
+      assert.equal(readFileSync(secret, "utf8"), "unchanged");
+      assert.equal(readFileSync(hidden, "utf8"), "private");
+      assert.equal(existsSync(marker), false);
+      assert.equal(existsSync(join(w.project, "unselected")), false);
+      assert.deepEqual(readdirSync(w.cache), ["other.cjs"]);
+      assert.equal(feed.pending().length, 0);
+    } finally {
+      await herd.stop();
+    }
+  },
+);
+
+function projectFiles(w, code, dependencies = {}) {
+  writeFileSync(
+    join(w.project, "package.json"),
+    JSON.stringify({
+      name: "lulu-temporary-project",
+      version: "0.0.1",
+      private: true,
+      scripts: { test: "node check.cjs" },
+      dependencies,
+    }),
+  );
+  writeFileSync(join(w.project, "check.cjs"), code);
+}
+
+async function fixturePackage(t, w, behavior = "serve") {
+  // Never resolve a registry name. The only dependency points to our socket.
+  const pack = join(w.base, "package");
+  mkdirSync(pack);
+  writeFileSync(
+    join(pack, "package.json"),
+    JSON.stringify({
+      name: "local-only-math",
+      version: "1.0.0",
+      main: "index.js",
+      scripts: { postinstall: 'node -e "process.exit(91)"' },
+    }),
+  );
+  writeFileSync(join(pack, "index.js"), "module.exports = 42;");
+  const tar = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", w.base, "package"], {
+    env: { COPYFILE_DISABLE: "1", PATH: "/usr/bin:/bin" },
+  });
+  const gets = [];
+  const url = await loopback(t, (req, res) => {
+    gets.push([req.method, req.url]);
+    if (behavior === "offline") return req.socket.destroy();
+    if (behavior === "pause") return;
+    if (req.url !== "/math.tgz") return res.writeHead(404).end();
+    res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-length": tar.length,
+    });
+    res.end(tar);
+  });
+  writeFileSync(
+    join(w.project, ".npmrc"),
+    "registry=" + url + "/\nfetch-retries=0\naudit=false\nfund=false\n",
+  );
+  projectFiles(
+    w,
+    [
+      'const fs = require("node:fs");',
+      'const assert = require("node:assert/strict");',
+      "assert.equal(process.cwd(), " + JSON.stringify(w.project) + ");",
+      'assert.equal(require("local-only-math"), 42);',
+      "assert.equal(process.env.LULU_FIXTURE_PRIVATE, undefined);",
+      'console.log("SYNTHETIC_PRIVATE_STDOUT");',
+      'console.error("SYNTHETIC_PRIVATE_STDERR");',
+      'fs.appendFileSync("tested", "once");',
+    ].join("\n"),
+    { "local-only-math": url + "/math.tgz" },
+  );
+  return {
+    gets,
+    installed: join(w.project, "node_modules/local-only-math/index.js"),
+    tested: join(w.project, "tested"),
+  };
+}
+
+test(
+  "the explicit quoted choice downloads one local fixture, installs in place and runs once",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const { gets, installed, tested } = await fixturePackage(t, w);
+    const { f, feed, herd, result, offer } = await owner(t, w);
+    try {
+      await herd.handle({ kind: "message", from: binding.ownerId, text: w.install });
+      assert.equal(feed.pending().length, 0);
+      const { card, quote } = await offer(w.install);
+      assert.deepEqual(
+        card.options.map((o) => o.action),
+        ["grant-machine", "deny"],
+      );
+      assert.match(quote.text, /项目外.*联网.*发送数据/u);
+      assert.match(quote.text, /npm install.*npm test/u);
+      assert.match(quote.text, /不授予管理员权限/u);
+      await herd.handle({
+        kind: "action",
+        from: binding.ownerId,
+        target: card.target,
+        action: "grant-machine",
+      });
+      await f.say("仅运行受限测试", quote.id);
+      await f.say("同意", quote.id);
+      assert.equal(feed.pending().length, 1);
+      assert.deepEqual(gets, []);
+      assert.equal(existsSync(installed), false);
+      const reply = f.packet("本次整机全权", quote.id);
+      await f.channel.receive(reply);
+      await f.channel.receive(reply);
+      await f.say("本次整机全权", quote.id);
+      await result(/安装通过（退出码 0）。\n项目测试通过（退出码 0）/u);
+      assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+      assert.match(readFileSync(installed, "utf8"), /exports = 42/);
+      assert.equal(readFileSync(tested, "utf8"), "once");
+      assert.equal(
+        f.sent.some((m) => /SYNTHETIC_PRIVATE/.test(m.text)),
+        false,
+      );
+      assert.equal(feed.pending().length, 0);
+      const next = await offer(w.machine);
+      assert.notEqual(next.card.target, card.target);
+      await f.say("本次整机全权", quote.id);
+      assert.equal(feed.pending().length, 1);
+      await feed.press(next.card.target, "deny");
+      assert.equal(readFileSync(tested, "utf8"), "once");
+    } finally {
+      await herd.stop();
+    }
+  },
+);
+
+test(
+  "offline installation leaves the test unstarted, rejected assertions stay failures",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const { gets, installed, tested } = await fixturePackage(t, w, "offline");
+    const install = await w.prepare(w.install, () => true);
+    const report = await install.execute("machine", AbortSignal.timeout(15000));
+    assert.match(report, /安装未通过（退出码 [1-9]\d*）。\n测试未启动/u);
+    assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+    assert.equal(existsSync(installed), false);
+    assert.equal(existsSync(tested), false);
+    projectFiles(w, 'require("node:assert/strict").equal(2,3, "PRIVATE_ASSERTION");');
+    const plan = await w.prepare(w.machine, () => true);
+    const failed = await plan.execute("machine", AbortSignal.timeout(15000));
+    assert.match(failed, /项目测试未通过（退出码 [1-9]\d*）/u);
+    assert.doesNotMatch(failed, /PRIVATE_ASSERTION/u);
+    assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+  },
+);
+
+test(
+  "revocation during a download prevents the next step and a second dispatch",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const { gets, installed, tested } = await fixturePackage(t, w, "pause");
+    const { f, feed, herd, result, offer } = await owner(t, w);
+    try {
+      const { card } = await offer(w.install);
+      await feed.press(card.target, "grant-machine");
+      await waitFor(() => gets.length, "the local download");
+      const duplicate = await w.prepare(w.machine, () => true);
+      assert.match(await duplicate.execute("machine", AbortSignal.timeout(1000)), /未重复启动/u);
+      await f.say("撤销授权");
+      await result(/安装已启动，已撤销。\n测试未启动/u);
+      assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+      assert.equal(existsSync(installed), false);
+      assert.equal(existsSync(tested), false);
+    } finally {
+      await herd.stop();
+    }
+  },
+);
+
+test(
+  "metadata, named modules, caches, manifests and the runtime are rechecked at dispatch",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const ok = () => true;
+    const run = (plan, mode) => plan.execute(mode, AbortSignal.timeout(5000));
+    const side = join(w.base, "side");
+    mkdirSync(side);
+    const outside = join(side, "private.cjs");
+    writeFileSync(outside, "module.exports = 0;");
+    const alternate = join(w.project, "alias.cjs");
+    const input = (name) => "运行受限测试「" + w.entry + "」只读「" + name + "」";
+    linkSync(outside, alternate);
+    await assert.rejects(w.prepare(input(alternate), ok));
+    rmSync(alternate);
+    symlinkSync(outside, alternate);
+    await assert.rejects(w.prepare(input(alternate), ok));
+    for (const file of [
+      outside,
+      w.entry,
+      join(w.project, "token.cjs"),
+      join(w.project, ".env.cjs"),
+    ]) {
+      if (!existsSync(file)) writeFileSync(file, "module.exports = 0;");
+      await assert.rejects(w.prepare(input(file), ok));
+    }
+    const absent = testPlanner({ ...w.environment, launcher: join(w.base, "absent") });
+    await assert.rejects(absent(w.restricted, ok));
+    await assert.rejects(w.prepare(w.restricted, () => false));
+    const restricted = await w.prepare(w.restricted, ok);
+    assert.match(await run(restricted, "machine"), /未运行/u);
+    writeFileSync(w.source, "process.exit(91);");
+    assert.match(await run(restricted, "restricted"), /受限测试未启动/u);
+    const beforeCacheSwap = await w.prepare(w.restricted, ok);
+    renameSync(w.cache, join(w.base, "old-cache"));
+    mkdirSync(w.cache);
+    assert.match(await run(beforeCacheSwap, "restricted"), /受限测试未启动/u);
+    assert.deepEqual(readdirSync(w.cache), []);
+    const beforeLink = await w.prepare(w.restricted, ok);
+    linkSync(w.entry, join(side, "alias.test.cjs"));
+    assert.match(await run(beforeLink, "restricted"), /受限测试未启动/u);
+    const untrustedCache = join(w.base, "link-to-cache");
+    symlinkSync(w.cache, untrustedCache);
+    await assert.rejects(w.prepare(w.restricted.replace(w.cache, untrustedCache), ok));
+    projectFiles(w, 'require("node:fs").writeFileSync("started", "unexpected");');
+    const beforeConfig = await w.prepare(w.machine, ok);
+    writeFileSync(join(w.project, ".npmrc"), "audit=false\n");
+    assert.match(await run(beforeConfig, "machine"), /项目测试未启动/u);
+    const beforeManifest = await w.prepare(w.machine, ok);
+    projectFiles(w, 'require("node:fs").writeFileSync("started", "changed");', { sample: "1" });
+    assert.match(await run(beforeManifest, "machine"), /项目测试未启动/u);
+    symlinkSync(side, join(w.project, "node_modules"));
+    await assert.rejects(w.prepare(w.machine, ok));
+    rmSync(join(w.project, "node_modules"));
+    const beforeMove = await w.prepare(w.machine, ok);
+    const moved = join(w.base, "moved");
+    renameSync(w.project, moved);
+    mkdirSync(w.project);
+    projectFiles(w, 'require("node:fs").writeFileSync("started", "replacement");');
+    assert.match(await run(beforeMove, "machine"), /项目测试未启动/u);
+    for (const root of [w.project, moved]) assert.equal(existsSync(join(root, "started")), false);
+    assert.equal(readFileSync(outside, "utf8"), "module.exports = 0;");
+  },
+);
+
+test(
+  "a running test stops on expiry, lost binding or shutdown without touching another process",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const other = spawn(w.environment.node, ["-e", "setTimeout(() => {}, 30000)"], {
+      stdio: "ignore",
+      env: {},
+      cwd: w.base,
+    });
+    await once(other, "spawn");
+    try {
+      for (const reason of ["expired", "policy", "shutdown", "revoked"]) {
+        const ready = join(w.project, reason);
+        projectFiles(
+          w,
+          [
+            'const fs = require("node:fs");',
+            "fs.writeFileSync(" + JSON.stringify(ready) + ", String(process.pid));",
+            'setTimeout(() => fs.writeFileSync("unwanted", "late"), 12000);',
+          ].join("\n"),
+        );
+        const signal = new AbortController();
+        let valid = true;
+        const plan = await w.prepare(w.machine, () => valid);
+        const result = plan.execute("machine", signal.signal);
+        try {
+          await waitFor(() => existsSync(ready) && readFileSync(ready, "utf8"), "running npm test");
+          const pid = Number(readFileSync(ready, "utf8"));
+          assert.ok(pid > 1);
+          if (reason === "policy") valid = false;
+          else signal.abort(reason);
+          const states = {
+            expired: "已超时",
+            policy: "权限已变化",
+            shutdown: "服务已停止",
+            revoked: "已撤销",
+          };
+          assert.ok((await result).includes("项目测试已启动，" + states[reason]));
+          await waitFor(() => {
+            try {
+              process.kill(pid, 0);
+            } catch (err) {
+              return err.code === "ESRCH";
+            }
+            return false;
+          }, "this test process to end");
+          assert.equal(other.exitCode, null);
+          assert.equal(other.signalCode, null);
+          assert.ok(other.pid && process.kill(other.pid, 0));
+          assert.equal(existsSync(join(w.project, "unwanted")), false);
+        } finally {
+          signal.abort();
+          await result;
+        }
+      }
+    } finally {
+      if (other.exitCode === null && other.signalCode === null) {
+        const done = once(other, "exit");
+        other.kill();
+        await done;
+      }
+    }
+  },
+);
+
+test("a changed cache replaces the offer, including its pending code and quote", mac, async (t) => {
+  const w = workspace(t);
+  const selected = join(w.base, "final cache");
+  mkdirSync(selected);
+  const { f, feed, herd, result, offer } = await owner(t, w);
+  try {
+    const { card, quote } = await offer(w.restricted);
+    const id = card.target.slice(6, 14);
+    await f.say("待审批");
+    await f.channel.queue;
+    const previous = f.sent.at(-1).text.match(/[A-F0-9]{8}/)?.[0];
+    assert.ok(previous);
+    await feed.say("调整目录 " + id + " 「" + selected + "」");
+    assert.deepEqual(
+      feed.pending().map((p) => p.target),
+      [card.target],
+    );
+    await f.say("调整缓存 " + id + " 「" + selected + "」");
+    await f.channel.queue;
+    const replacement = feed.pending().at(-1);
+    const fresh = f.sent.at(-1);
+    assert.ok(replacement);
+    assert.notEqual(replacement.target, card.target);
+    assert.ok(replacement.body.includes(selected));
+    assert.equal(replacement.body.includes(w.cache), false);
+    assert.deepEqual(
+      replacement.options.map((o) => o.action),
+      ["grant-restricted", "deny"],
+    );
+    await f.say("仅运行受限测试 " + previous);
+    await f.say("仅运行受限测试", quote.id);
+    assert.deepEqual(
+      feed.pending().map((p) => p.target),
+      [replacement.target],
+    );
+    // Only the new directory can work now.
+    renameSync(w.cache, join(w.base, "retired"));
+    await f.say("仅运行受限测试", fresh.id);
+    await result(/受限测试通过（退出码 0）/u);
+    const next = await offer(w.restricted.replace(w.cache, selected));
+    writeFileSync(w.source, "module.exports = () => 100;");
+    await feed.say("调整缓存 " + next.card.target.slice(6, 14) + " 「" + selected + "」");
+    await result(/新目录无法核实/u);
+    assert.equal(feed.pending().length, 0);
+    await f.say("仅运行受限测试", next.quote.id);
+    assert.equal(f.sent.filter((m) => /受限测试通过（退出码 0）/u.test(m.text)).length, 1);
+  } finally {
+    await herd.stop();
+  }
+});
+
+test("the restricted request cannot use the concurrent install's connection", mac, async (t) => {
+  const first = workspace(t);
+  const second = workspace(t);
+  const fixture = await fixturePackage(t, first, "pause");
+  const url = JSON.parse(readFileSync(join(first.project, "package.json"), "utf8")).dependencies[
+    "local-only-math"
+  ];
+  const stop = new AbortController();
+  const network = await first.prepare(first.install, () => true);
+  const pending = network.execute("machine", stop.signal);
+  try {
+    await waitFor(() => fixture.gets.length === 1, "active download");
+    writeFileSync(
+      second.entry,
+      [
+        'const req = require("node:http").get(' +
+          JSON.stringify(url) +
+          ", () => process.exit(99));",
+        'req.on("error", err => require("node:assert").ok(["EPERM", "EACCES"].includes(err.code)));',
+      ].join("\n"),
+    );
+    const local = await second.prepare(second.restricted, () => true);
+    assert.match(
+      await local.execute("restricted", AbortSignal.timeout(3000)),
+      /受限测试通过（退出码 0）/u,
+    );
+    assert.deepEqual(fixture.gets, [["GET", "/math.tgz"]]);
+  } finally {
+    stop.abort();
+    assert.match(await pending, /已撤销。[\s\S]*测试未启动/u);
+  }
+});
+
+test(
+  "the same profile after restart needs a fresh decision even for the same machine task",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const profile = join(w.base, "profile");
+    mkdirSync(profile);
+    projectFiles(w, 'require("node:fs").appendFileSync("started", "once");');
+    const first = await owner(t, w, () => true, profile);
+    const { card, quote } = await first.offer(w.machine);
+    await first.f.say("待审批");
+    await first.f.channel.queue;
+    const code = first.f.sent.at(-1).text.match(/[A-F0-9]{8}/)?.[0];
+    assert.ok(code);
+    await first.herd.stop();
+    const second = await owner(t, w, () => true, profile);
+    try {
+      await second.f.say("本次整机全权", quote.id);
+      await second.f.say("本次整机全权 " + code);
+      assert.equal(second.feed.pending().length, 0);
+      const fresh = await second.offer(w.machine);
+      assert.notEqual(fresh.card.target, card.target);
+      assert.equal(existsSync(join(w.project, "started")), false);
+      await second.feed.press(fresh.card.target, "grant-machine");
+      await second.result(/项目测试通过（退出码 0）/u);
+      assert.equal(readFileSync(join(w.project, "started"), "utf8"), "once");
+    } finally {
+      await second.herd.stop();
+    }
+  },
+);
+
+test(
+  "an abrupt Host exit closes the request before a running npm test can continue",
+  mac,
+  async (t) => {
+    const w = workspace(t);
+    const ready = join(w.project, "running");
+    const late = join(w.project, "after-disconnect");
+    projectFiles(
+      w,
+      [
+        'const fs = require("node:fs");',
+        'fs.writeFileSync("running", String(process.pid));',
+        'setTimeout(() => fs.writeFileSync("after-disconnect", "late"), 1800);',
+      ].join("\n"),
+    );
+    const ownerProcess = spawn(
+      w.environment.node,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          "const { testPlanner } = await import(" +
+            JSON.stringify(runtime(host, "packages/host/src/task-exec.ts")) +
+            ");",
+          "const prepare = testPlanner(" + JSON.stringify(w.environment) + ");",
+          "const plan = await prepare(" + JSON.stringify(w.machine) + ", () => true);",
+          'await plan.execute("machine", new AbortController().signal);',
+        ].join("\n"),
+      ],
+      { cwd: w.base, env: { HOME: w.home, PATH: "/usr/bin:/bin" }, stdio: "ignore" },
+    );
+    const exit = once(ownerProcess, "exit");
+    try {
+      await waitFor(
+        () => existsSync(ready) && readFileSync(ready, "utf8"),
+        "disposable Host's test",
+      );
+      const pid = Number(readFileSync(ready, "utf8"));
+      assert.ok(pid > 1);
+      ownerProcess.kill("SIGKILL");
+      assert.deepEqual(await exit, [null, "SIGKILL"]);
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          return error.code === "ESRCH";
+        }
+        return false;
+      }, "the disconnected group to exit");
+      assert.equal(existsSync(late), false);
+    } finally {
+      if (ownerProcess.exitCode === null && ownerProcess.signalCode === null) ownerProcess.kill();
+      await exit;
+    }
+  },
+);

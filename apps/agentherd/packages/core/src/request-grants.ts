@@ -11,6 +11,8 @@ const labels = {
   step: "仅允许本步",
   folders: "按目录允许",
   project: "始终允许这个项目",
+  restricted: "仅运行受限测试",
+  machine: "本次整机全权",
 };
 export type GrantMode = keyof typeof labels;
 export type ScopeCheck = (paths: string[]) => boolean;
@@ -24,6 +26,7 @@ export interface GrantPlan {
   detail: string;
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
+  task?: "restricted" | "machine";
   revise?: (text: string) => Promise<GrantPlan>;
   /** Only an exact edit prepared with the same verified directory may carry this ticket. */
   project?: ProjectRoot;
@@ -43,25 +46,44 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
   const project = modes.includes("project");
   if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
     throw Error("A project decision must stand alone");
+  if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
+    if (
+      !plan.task ||
+      modes.length !== 1 ||
+      modes[0] !== plan.task ||
+      (plan.task === "machine" && plan.revise)
+    )
+      throw Error("Test scopes require their own explicit decision");
+  }
   const lines = [
     plan.detail,
     "本步：" + plan.step,
     ...plan.roots.map(
       (r) => r.path + " · " + r.use + (r.file ? "" : r.recursive ? " · 含子目录" : " · 不含子目录"),
     ),
-    project
-      ? "长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。"
-      : modes.includes("folders")
-        ? "按目录只允许这一次归档。本步只做上面一项。"
-        : "只允许上面这一步。",
-    "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
+    ...(plan.task
+      ? [
+          "仅本次，5 分钟内决定，执行满 5 分钟停止调度并终止本次进程组。不会保存为项目许可。不授予管理员权限。审批和结果会同步到本人微信。",
+        ]
+      : [
+          project
+            ? "长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。"
+            : modes.includes("folders")
+              ? "按目录只允许这一次归档。本步只做上面一项。"
+              : "只允许上面这一步。",
+          "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
+        ]),
     project
       ? "确认前可发「撤销授权 " + id.slice(6, 14) + "」取消这张申请。"
       : "发「撤销授权」停止后续操作。多份时发「撤销授权 " +
         id.slice(6, 14) +
         "」。已完成的改动保留。",
   ];
-  if (plan.revise)
+  if (plan.revise && plan.task === "restricted")
+    lines.push(
+      "更换缓存后旧卡失效，核对新卡再决定。示例：\n调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+    );
+  else if (plan.revise)
     lines.push(
       "增减目录时请列全要保留的来源和目标。旧卡失效，核对新卡后再决定。示例：\n调整目录 " +
         id.slice(6, 14) +
@@ -84,7 +106,7 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     itemId: id,
     title: plan.title,
     body,
-    risk: project ? "high" : "medium",
+    risk: project || plan.task === "machine" ? "high" : "medium",
     options: [
       ...modes.map((mode) => ({ action: "grant-" + mode, label: labels[mode] })),
       { action: "deny", label: "拒绝" },
@@ -190,10 +212,19 @@ export class RequestGrants {
     );
     return true;
   }
-  async revise(code: string, text: string): Promise<boolean> {
+  async revise(
+    code: string,
+    text: string,
+    target: "cache" | "folders" = "folders",
+  ): Promise<boolean> {
     const id = this.identify(code);
     const offer = id ? this.pending.get(id) : undefined;
-    if (!offer?.plan.revise || !offer.ref) return false;
+    if (
+      !offer?.plan.revise ||
+      !offer.ref ||
+      (offer.plan.task === "restricted") !== (target === "cache")
+    )
+      return false;
     await this.answer({
       kind: "action",
       from: this.owner,
@@ -240,7 +271,7 @@ export class RequestGrants {
       if (!this.live() || controller.signal.aborted) return;
       if (this.clock.now().getTime() >= o.deadline)
         return await this.result("授权已过期，未执行。");
-      const timeout = this.clock.after(5 * 60_000, () => controller.abort());
+      const timeout = this.clock.after(5 * 60_000, () => controller.abort("expired"));
       try {
         summary =
           mode === "project"
@@ -266,6 +297,6 @@ export class RequestGrants {
   stop() {
     this.stopped = true;
     for (const o of this.pending.values()) this.remove(o);
-    for (const run of this.running.values()) run.abort();
+    for (const run of this.running.values()) run.abort("shutdown");
   }
 }
