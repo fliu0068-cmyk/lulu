@@ -662,7 +662,7 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     assert.ok(scoped);
     assert.deepEqual(scoped.options.map((o) => o.action), ["grant-restricted", "deny"]);
     await api.petPress(scoped.target, "grant-restricted");
-    await outcome(f, /受限测试通过（退出码 0）/u);
+    await outcome(f, /受限测试正常退出（退出码 0）/u);
     await f.say("整机运行测试「" + project + "」");
     await f.channel.queue;
     const machine = f.sent.findLast((m) => m.text?.includes("本次整机全权") && m.text.includes(project));
@@ -671,7 +671,7 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     await f.say("同意", machine.id);
     assert.equal(existsSync(started), false);
     await f.say("本次整机全权", machine.id);
-    await outcome(f, /项目测试通过（退出码 0）/u);
+    await outcome(f, /项目测试正常退出（退出码 0）/u);
     assert.equal(readFileSync(started, "utf8"), "once");
     const repeat = await api.petSay("整机运行测试「" + project + "」");
     const separate = repeat.pending.find((p) => p.options.some((o) => o.action === "grant-machine"));

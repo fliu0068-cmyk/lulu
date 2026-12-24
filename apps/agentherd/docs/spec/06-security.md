@@ -137,6 +137,9 @@ network access to the test and its descendants. A separate high-risk
 machine choice can access account files and the network. Never infer
 this choice, retry automatically or carry it to a new request.
 
+A project controls its output and can hide a denied operation. Keep raw
+output private. Report the project name, observed exits and unstarted
+steps. A zero exit does not verify that the assertions ran or passed.
 ## Mac folder checks
 
 Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and

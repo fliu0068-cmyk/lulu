@@ -78,7 +78,9 @@ function result(label: string, exit: TestExit) {
   if (!exit.started && exit.code === null) return label + "启动情况未确认，不自动重试。";
   if (!exit.started) return label + "未启动，不能确认项目身份、运行环境或限制条件。";
   if (exit.code === null) return label + "已启动，退出结果未确认。";
-  return label + (exit.code === 0 ? "通过" : "未通过") + "（退出码 " + exit.code + "）。";
+  // Exit zero is observable. A script can swallow a denied operation or
+  // skip every assertion, and we deliberately do not parse project output.
+  return label + (exit.code === 0 ? "正常退出" : "未通过") + "（退出码 " + exit.code + "）。";
 }
 
 const running = new Set<string>();
@@ -138,18 +140,37 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
           }
         : {}),
       async execute(mode, signal) {
-        const allowed = () => check(paths);
+        const allowed = () => {
+          try {
+            return check(paths);
+          } catch {
+            return false;
+          }
+        };
         if (mode !== (limited ? "restricted" : "machine") || signal.aborted || !allowed())
           return "授权已失效，未运行项目命令。";
         if (running.has(key)) return "此项目已有测试在运行，未重复启动。";
         running.add(key);
-        const report: string[] = [];
+        const report = [
+          "项目「" + basename(project) + "」" + (limited ? " · 「" + spec.names[0] + "」" : ""),
+        ];
+        let phase = install ? "安装" : limited ? "受限测试" : "项目测试";
+        const changes = install
+          ? "依赖目录或项目文件可能已改动，未逐项核对。保留已有改动，不自动重试。"
+          : "未核对文件改动，保留已有改动，不自动重试。";
         try {
           if (install) {
             const step = await runTestStep(runtime, spec, ids, signal, allowed);
             report.push(result("安装", step));
-            if (!step.started || step.code !== 0 || step.stop || signal.aborted || !allowed())
-              return [...report, "测试未启动。已发生的改动保留，不自动重试。"].join("\n");
+            if (!step.started || step.code !== 0 || step.stop)
+              return [
+                ...report,
+                "测试未启动。",
+                ...(step.started || step.code === null ? [changes] : []),
+              ].join("\n");
+            if (signal.aborted || !allowed())
+              return [...report, "测试未启动，后续授权已失效。", changes].join("\n");
+            phase = "项目测试";
           }
           const test = await runTestStep(
             runtime,
@@ -158,11 +179,16 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
             signal,
             allowed,
           );
-          report.push(result(limited ? "受限测试" : "项目测试", test));
-          if (!limited) report.push("已发生的改动保留，不自动重试。");
+          report.push(result(phase, test));
+          if (test.started && test.code === 0 && !test.stop)
+            report.push("未核实脚本中的断言。脚本可以自行忽略错误。");
+          if (!limited && (install || test.started || test.code === null)) report.push(changes);
           return report.join("\n");
         } catch {
-          return [...report, "运行结果未确认，已停止后续步骤，未自动重试。"].join("\n");
+          report.push(phase + "结果未确认，已停止后续步骤。");
+          if (phase === "安装") report.push("测试未启动。");
+          report.push(limited ? "不自动重试。" : changes);
+          return report.join("\n");
         } finally {
           running.delete(key);
         }

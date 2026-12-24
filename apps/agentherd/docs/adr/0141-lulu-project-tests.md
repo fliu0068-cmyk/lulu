@@ -62,3 +62,10 @@ A separate start marker is closed before running project code. Ignore
 project output. Report start, exit status, interruption or uncertainty.
 One install must finish successfully and the policy must still be current
 before starting a test. Never automatically retry an unknown result.
+
+The report names the project and the selected test entry, never the full
+parent path or captured output. Zero is a process exit status. A project
+can skip assertions, swallow blocked operations or print a false result.
+Never present that exit as independent verification of test assertions.
+Report uncertainty against the step that was running. A lost policy
+after installation prevents testing without erasing the observed exit.
