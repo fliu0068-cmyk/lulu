@@ -47,3 +47,35 @@ test("checks run sequentially on request, partial failure can be retried indepen
   assert.deepEqual(calls,[...keys,"Downloads"]);
   assert.match(controls.hint.textContent,/三个目录均可用/);
 });
+
+test("a folder that can only be listed must never appear writable", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const { chmod, readdir } = await import("node:fs/promises");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const home = await realpath(await mkdtemp(join(tmpdir(), "access-split-")));
+  const docs = join(home, "Documents");
+  await mkdir(docs);
+  t.after(async () => {
+    await chmod(docs, 0o700);
+    await rm(home, { recursive: true, force: true });
+  });
+  const helper = join(home, "LuluFiles");
+  execFileSync("/usr/bin/xcrun", ["swiftc",
+    fileURLToPath(new URL("../../../apps/agentherd/apps/desktop/native/LuluFiles.swift", import.meta.url)),
+    "-o", helper,
+  ]);
+  const existing = join(docs, "kept.md");
+  await writeFile(existing, "unchanged");
+  await chmod(docs, 0o500);
+  await assert.rejects(writeFile(join(docs, "blocked"), "x", { flag: "wx" }), { code: "EACCES" });
+  assert.equal(await probe("Documents", home, helper), "listed");
+  assert.equal(await probe("Documents:write", home, helper), "denied");
+  await chmod(docs, 0o700);
+  assert.equal(await probe("Documents:write", home, helper), "writable");
+  await chmod(docs, 0o500);
+  assert.equal(await probe("Documents:write", home, helper), "denied");
+  assert.deepEqual(await readdir(docs), ["kept.md"]);
+  assert.equal(await readFile(existing, "utf8"), "unchanged");
+});
