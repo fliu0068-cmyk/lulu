@@ -103,3 +103,12 @@ or text file up to 1 MiB. Reject hidden components, known agent instruction
 files, links, concurrent changes, ambiguous matches and oversized results.
 Pass replacement text through a pipe. Do not read the file body before
 approval or include unrelated content in the result.
+
+## Mac folder checks
+
+Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and
+optional. Accept only the panel's current main frame. The renderer selects
+a standard folder and either listing or temporary creation. Never accept
+a supplied path. Check all listings without writing. Report unavailable,
+unverified and cleanup outcomes separately. A check grants no authority
+to a task. Revalidate actual operations independently.

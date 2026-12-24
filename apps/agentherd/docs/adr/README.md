@@ -143,3 +143,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0137](0137-lulu-follow-up.md) | Track follow-ups separately from desktop delivery | Local implementation |
 | [0138](0138-lulu-owner-request.md) | End a paired owner request before answering a refusal | Accepted |
 | [0139](0139-lulu-scoped-files.md) | Bind one file operation to one owner decision | Local implementation |
+| [0142](0142-lulu-folder-checks.md) | Separate Mac folder listing from temporary writes | Local implementation |

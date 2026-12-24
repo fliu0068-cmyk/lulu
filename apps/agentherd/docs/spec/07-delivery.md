@@ -302,3 +302,18 @@ Ordinary approvals keep their actions. In
 budget and revoke a running request from the pet. Hold a socket or worker
 open during shutdown and reconnect. Neither a later operation nor a pending
 choice may then start.
+
+## E2E-LULU-FOLDER-CHECKS
+
+Run the outer repository's `scripts/lulu-v2/setup/access.test.mjs` with
+both source and signed candidates. Use temporary folders only. Confirm
+listing on a read-only folder and failure of exclusive creation there.
+Allow creation, retest, revoke write access and retest again. The original
+file must remain intact. Check symlinks, missing directories, unexpected
+helper responses and uncertain cleanup.
+
+Run `scripts/lulu-v2/setup/fixtures/access-panel.cjs` with Electron on a Mac.
+Exercise both the setup sheet and independent window. Check that opening,
+closing and the combined read-only action make no writes. Check each status
+and accessibility label. Mock the settings link. A return from settings
+must show no successful capabilities until checked again.
