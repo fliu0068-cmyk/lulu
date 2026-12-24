@@ -846,19 +846,25 @@ for (const surface of ["weixin", "pet"]) {
     const o = await owner(t, w);
     try {
       const entry = await grantCheck(o, w);
+      let cancelled = 0;
+      const timer = t.mock.method(o.herd.ctx.clock, "after", () => ({ cancel() { cancelled++; } }));
       const ask = await o.herd.owner.ask("具体改哪一句？", ["取消", "其他"], false, "action");
+      timer.mock.restore();
       const unrelated = await o.herd.owner.ask("保留这条信息？", ["保留", "取消"]);
+      const choice = await o.herd.owner.ask("哪一个页面？", ["甲", "乙"], false, "target");
       const watch = await o.herd.owner.ask("要关注吗？", ["关注", "不用"], false, "watch");
       const pending = () => o.feed.pending().map((item) => item.target).sort();
       const { card } = await o.offer(w.restricted);
-      const keep = [card.target, unrelated, watch];
+      const keep = [card.target, unrelated, watch, choice];
       const original = [...keep, ask].sort();
       assert.deepEqual(pending(), original);
+      assert.equal(cancelled, 0);
       await o.f.say("查看项目授权");
       await o.f.say(w.edit, "12345");
       await o.herd.handle({ kind: "message", from: binding.ownerId, text: w.edit });
       await o.f.channel.receive({ ...o.f.packet(w.edit), create_time_ms: entry.created });
       assert.deepEqual(pending(), original);
+      assert.equal(cancelled, 0);
       assert.equal(readFileSync(w.file, "utf8"), "before");
       if (surface === "weixin") {
         o.f.later(Date.now() - o.f.packet("").create_time_ms);
@@ -873,6 +879,7 @@ for (const surface of ["weixin", "pet"]) {
       assert.equal(readFileSync(w.file, "utf8"), "after");
       assert.equal(o.f.sent.filter((m) => m.text?.includes("已修改 1 处")).length, 1);
       assert.deepEqual(pending(), keep.sort(), "the edit left a live follow-up question");
+      assert.equal(cancelled, 1);
       await assert.rejects(o.feed.press(ask, "0"));
       assert.deepEqual(pending(), keep.sort());
       assert.deepEqual(o.herd.tasks(), []);
@@ -881,6 +888,67 @@ for (const surface of ["weixin", "pet"]) {
     }
   });
 }
+
+test("an accepted project edit cannot close a question asked during verification", mac, async (t) => {
+  const w = projectCheck(t);
+  const files = w.files;
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  w.files = Object.assign(async (...args) => {
+    if (args[2]) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return files(...args);
+  }, files);
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    const old = await o.herd.owner.ask("怎样改？", ["取消"], false, "action");
+    await o.feed.say(w.edit);
+    await entered.promise;
+    const newer = await o.herd.owner.ask("下一项改什么？", ["取消"], false, "action");
+    resume.resolve();
+    await o.result(/已修改 1 处[\s\S]*受限测试正常退出/u);
+    assert.deepEqual(o.feed.pending().map((p) => p.target), [newer]);
+    await assert.rejects(o.feed.press(old, "0"));
+  } finally {
+    resume.resolve();
+    await o.herd.stop();
+  }
+});
+
+test("failed verification keeps the follow-up question without disclosing the edit", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    const ask = await o.herd.owner.ask("具体改哪里？", ["取消"], false, "action");
+    await o.feed.say(w.edit.replace("把「before」改为「after」", "不是完整指令"));
+    await o.result(/无法核实项目或文案/u);
+    assert.deepEqual(o.feed.pending().map((p) => p.target), [ask]);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.ok(o.f.sent.every((m) => !m.text?.includes("不是完整指令")));
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("multiple unanswered follow-up questions cannot select one another", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    const ids = [];
+    for (const question of ["甲要改哪里？", "乙要改哪里？"])
+      ids.push(await o.herd.owner.ask(question, ["取消"], false, "action"));
+    await o.feed.say(w.edit);
+    await o.result(/已修改 1 处[\s\S]*受限测试正常退出/u);
+    assert.deepEqual(o.feed.pending().map((p) => p.target).sort(), ids.sort());
+  } finally {
+    await o.herd.stop();
+  }
+});
 
 test("a confirmed script cannot be silently replaced before approval or before the edit", mac, async (t) => {
   const w = projectCheck(t);

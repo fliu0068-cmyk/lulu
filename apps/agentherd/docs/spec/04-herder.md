@@ -883,6 +883,12 @@ can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
 marked `local-channel` records local acceptance only.
 
+Distinguish a watch offer, a question about the target and a question
+about the missing action. When the owner independently supplies a
+verified project edit, retire only the unique missing-action question
+that was open at intake. Cancel its timer without sending any part of
+the edit to the Herder. The project operation supplies its own result.
+
 Use `follow_up` for a PR mentioned in conversation. Offer a watch once
 and require an affirmative answer to the live offer or a direct request
 with the owner's exact link. A single lookup, a refusal and silence create

@@ -16,7 +16,7 @@ import { guardCheck, redact } from "@agentherd/rules";
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
-import type { OwnerImage, OwnerSurface } from "./herder-port.ts";
+import type { FollowQuestion, OwnerImage, OwnerSurface } from "./herder-port.ts";
 import { HERDER_RETRY_TARGET } from "./herder-port.ts";
 import { DEFAULT_TIMEOUT_MINUTES, type OwnerInputSource } from "./inbox.ts";
 import { MAILBOX_TARGET } from "./mailbox.ts";
@@ -46,7 +46,13 @@ export class OwnerCommands {
   /** Open questions from the Herder, by ask id. */
   private readonly asks = new Map<
     string,
-    { ref: MessageRef; view: AskView; timer: Timer; resume: boolean; follow: boolean }
+    {
+      ref: MessageRef;
+      view: AskView;
+      timer: Timer;
+      resume: boolean;
+      follow: FollowQuestion | undefined;
+    }
   >();
   /** Herder replies whose herd-ui choices can still be picked, by target (ADR 0074). */
   private readonly choices = new Map<string, OpenChoices>();
@@ -220,7 +226,10 @@ export class OwnerCommands {
     const combined = editing && /并运行已授权测试[。.]?$/u.test(text);
     try {
       if (editing && redact(text, opts.secrets) !== text) throw Error("Sensitive request");
-      const edit = editing && pairedInput && this.projects?.edit(text, inbound, source);
+      const edit =
+        editing &&
+        pairedInput &&
+        this.projects?.edit(text, inbound, source, this.pendingEditQuestion());
       if (edit) {
         // The other surface can revoke while the helper verifies metadata.
         void edit.then(
@@ -423,7 +432,12 @@ export class OwnerCommands {
   }
 
   /** Sends a question with buttons; the answer goes to the Herder. */
-  async ask(text: string, options: string[], resume = false, follow = false): Promise<string> {
+  async ask(
+    text: string,
+    options: string[],
+    resume = false,
+    follow?: FollowQuestion,
+  ): Promise<string> {
     const askId = `ask-${randomUUID()}`;
     const view: AskView = {
       kind: "ask",
@@ -484,11 +498,24 @@ export class OwnerCommands {
     ctx.herder()?.ownerAnswer(question, answer.label);
   }
 
-  /** Closes an open Herder question without a pick; the Herder hears why. */
+  // Capture the question at intake. A later question must survive even
+  // if the project or its files take time to verify.
+  private pendingEditQuestion() {
+    const waiting = [...this.asks.entries()].filter(([, q]) => q.follow === "action" && !q.resume);
+    const id = waiting.length === 1 ? waiting[0]?.[0] : undefined;
+    if (!id) return;
+    return () => {
+      // Retire the card and timer synchronously. No model turn, path or
+      // replacement text is needed to settle an explicit project action.
+      void this.closeAsk(id, this.ctx.texts.answeredInChat, { audit: "herder.ask.project-edit" });
+    };
+  }
+
+  /** Only a closure with a reason is reported to the Herder. */
   private async closeAsk(
     askId: string,
     final: string,
-    how: { why: string; audit: string },
+    how: { why?: string; audit: string },
   ): Promise<void> {
     const { ctx } = this;
     const ask = this.asks.get(askId);
@@ -501,7 +528,7 @@ export class OwnerCommands {
     } catch (error) {
       ctx.store.audit("send.error", { kind: "ask", message: (error as Error).message });
     }
-    ctx.herder()?.event({ kind: "ask-closed", title: ask.view.text, text: how.why });
+    if (how.why) ctx.herder()?.event({ kind: "ask-closed", title: ask.view.text, text: how.why });
   }
 
   /**

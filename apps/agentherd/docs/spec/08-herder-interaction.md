@@ -381,5 +381,8 @@ A paired owner may ask to perform an exact text edit and then run one
 previously selected restricted test. Handle this request before model
 dispatch. A PR event, a task reply or a general request to check a file
 cannot select this permission. Saving a choice performs neither action.
+A verified owner edit settles a single earlier question about the missing
+action. Take no option on the owner's behalf. An unrelated question or
+a new one that appeared during validation remains available.
 Return one result covering the edit and the observed script exit or
 reason for stopping. Do not claim the script inspected the document.

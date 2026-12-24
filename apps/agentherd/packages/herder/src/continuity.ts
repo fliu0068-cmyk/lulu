@@ -191,7 +191,11 @@ export async function followAction(host: HerderHost, t: TurnContext, args: Follo
   t.asked = true;
   const all = [...options, "其他"];
   host.recordTurn("ask", question);
-  const id = await host.ask(question, all, true);
+  const id = await host.ask(
+    question,
+    all,
+    offer ? "watch" : args.needsAction ? "action" : "target",
+  );
   if (id)
     t.question = {
       id,
