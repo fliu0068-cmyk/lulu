@@ -563,7 +563,7 @@ export class Herd {
     // The pet wrapper marks its local injections; the channel adapters only pass the inbound.
     await this.opts.channel.start(
       this.opts.binding,
-      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source),
+      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source, true),
     );
     this.store.audit("herd.started", { mode: this.mode, channel: this.opts.channel.id });
     // A 「重试」 card from the last run waits on nothing: what it held is taken up again below.

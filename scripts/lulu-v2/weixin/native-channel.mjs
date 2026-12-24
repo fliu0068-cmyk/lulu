@@ -52,6 +52,7 @@ function quoteId(ref) {
 const grantWords = new Map([
   ["仅允许本步", "grant-step"],
   ["按目录允许", "grant-folders"],
+  ["始终允许这个项目", "grant-project"],
   ["拒绝", "deny"],
 ]);
 function grantHint(p, code) {
@@ -117,6 +118,12 @@ export class WeixinChannel {
   id = "weixin";
   capabilities = ["free-text", "files"];
   pending = new Map();
+  // Trusted metadata stays off the public message contract and cannot be
+  // reconstructed by a model, a relay or a quoted instruction.
+  sentAt = new WeakMap();
+  ownerSentAt(message) {
+    return this.sentAt.get(message);
+  }
   messages = new Map();
   pickups = new Map();
   tools = new Map();
@@ -300,13 +307,13 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const answer = /^(同意|拒绝|仅允许本步|按目录允许)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
-    if (/^(?:调整目录|按月份?归档|修改文案\s*「|撤销授权)/u.test(text) &&
+    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    if (/^(?:调整目录|按月份?归档|修改文案\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (
       !answer &&
-      !text.startsWith("撤销授权") &&
+      !/^(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)/u.test(text) &&
       !["待审批", "任务列表", "/status", "status", "/end", "/help"].includes(
         text,
       ) &&
@@ -419,6 +426,8 @@ export class WeixinChannel {
       if (linked.approval) return this.note(instructions);
       message.replyTo = linked.ref;
     }
+    if (item.type === Type.TEXT && !hasQuote && input.at >= this.started && input.at <= this.now())
+      this.sentAt.set(message, input.at);
     if (this.live()) await this.sink(message);
   }
   // Diagnostics are opt-in. Only the random wire pair ID, relative time and
