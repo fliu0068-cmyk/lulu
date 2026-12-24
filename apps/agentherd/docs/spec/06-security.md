@@ -98,7 +98,9 @@ change executes the plan.
 Desktop notifications for these requests show only a prompt to open the
 complete card. Do not display paths or replacement text, and do not attach
 actions to a shortened notification. A paired owner may revoke without
-spending conversational budget. Retire authority synchronously on shutdown
+spending conversational budget. Accept one final period or exclamation
+mark only on an explicit refusal or revocation. Keep the same target
+checks and require exact approval text. Retire authority synchronously on shutdown
 or reconnect before draining sockets, background jobs or other services.
 
 Archive only top-level PDF, DOCX, XLSX and PPTX names starting with a

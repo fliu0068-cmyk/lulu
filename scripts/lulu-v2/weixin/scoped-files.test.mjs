@@ -141,6 +141,9 @@ test("a standalone revoke needs a reference only when multiple grants exist", as
     await f.channel.queue;
     const [first, second] = feed.pending();
     assert.ok(first && second);
+    await f.say("撤销授权。");
+    await f.say("撤销授权 " + first.target.slice(6, 13) + "。");
+    assert.equal(feed.pending().length, 2);
     await f.say("撤销授权");
     await f.channel.queue;
     assert.match(f.sent.at(-1).text, /多.*编号/u);
@@ -151,6 +154,9 @@ test("a standalone revoke needs a reference only when multiple grants exist", as
     await f.say("撤销授权", quote.id);
     await f.say("撤销授权 123");
     await f.say("同意");
+    assert.equal(feed.pending().length, 1);
+    await f.say("撤销授权！！");
+    await f.say("撤销授权。", quote.id);
     assert.equal(feed.pending().length, 1);
     const packet = f.packet("撤销授权");
     await f.channel.receive(packet);
@@ -238,6 +244,60 @@ async function scopedFileFixture(t) {
   ]);
   return { ...(await ownerFixture(t, filePlanner(helper), f)), base };
 }
+
+test("a final stop mark retires pending edits and saved access on both surfaces", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const { f, feed, herd } = await scopedFileFixture(t);
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "lulu-stop-")));
+  try {
+    const file = join(project, "sample.md");
+    writeFileSync(file, "before");
+    const edit = "修改文案「" + file + "」把「before」改为「after」";
+    await f.say("开始");
+    for (const method of ["quote", "code", "single", "desktop"]) {
+      await feed.say(edit);
+      await f.channel.queue;
+      const card = feed.pending()[0];
+      const quote = f.sent.findLast((m) => m.text?.includes(card.body));
+      await f.say("仅允许本步。", quote.id);
+      assert.equal(feed.pending().length, 1);
+      if (method === "quote") await f.say("拒绝！", quote.id);
+      if (method === "code") {
+        await f.say("待审批");
+        await f.channel.queue;
+        const code = f.sent.at(-1).text.match(/拒绝 ([A-F0-9]{8})/u)[1];
+        await f.say("拒绝 " + code + ".");
+      }
+      if (method === "single") {
+        f.channel.overBudget = () => true;
+        await f.say("撤销授权。");
+        f.channel.overBudget = () => false;
+      }
+      if (method === "desktop") await feed.say("撤销授权 " + card.target.slice(6, 14) + "!");
+      assert.deepEqual(feed.pending(), [], method);
+      await f.say("仅允许本步", quote.id);
+      await assert.rejects(feed.press(card.target, "grant-step"));
+      assert.equal(readFileSync(file, "utf8"), "before");
+    }
+    for (const source of [f, feed]) {
+      await feed.say("授权项目「" + project + "」");
+      await feed.press(feed.pending()[0].target, "grant-project");
+      const [entry] = await herd.projectPermissions();
+      assert.ok(entry?.active);
+      await source.say("撤销项目授权 " + entry.code + "。稍等");
+      assert.equal((await herd.projectPermissions()).length, 1);
+      await source.say("撤销项目授权 " + entry.code + "。");
+      assert.deepEqual(await herd.projectPermissions(), []);
+    }
+    await feed.say(edit);
+    assert.equal(feed.pending().length, 1);
+    assert.equal(readFileSync(file, "utf8"), "before");
+  } finally {
+    await herd.stop();
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test("refusal and revocation leave a real archive intact, and only a fresh code can approve", {
   skip: process.platform !== "darwin",
