@@ -167,3 +167,12 @@ permissions. The file helper and launcher must agree on the directory.
 Check the command inputs before starting the full sequence and at launch.
 A changed root, incomplete edit or lost authorization stops later work.
 The machine choice has the same risks and limits as a standalone run.
+
+## One edit with a restricted check
+
+[ADR 0150](../adr/0150-lulu-one-time-check.md) combines one verified edit
+with a fixed project-local test. Require the same root identity, the
+selected script and modules, the project-local scratch file and a live
+launcher preflight before the full choice can write. Keep the script
+outside the document. Recheck the original inputs when launching. Never
+reuse this choice for another action, a machine command or a later task.

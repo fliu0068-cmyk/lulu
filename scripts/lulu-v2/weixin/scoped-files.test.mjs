@@ -71,8 +71,12 @@ test("scope cards accept only their own explicit typed option, quote or fresh co
   const quote = f.sent.at(-1);
   assert.match(quote.text, /按目录允许/);
   await f.say("同意", quote.id);
+  assert.match(f.sent.at(-1).text, /请引用原审批消息.*按目录允许/u);
+  assert.doesNotMatch(f.sent.at(-1).text, /请引用本条/u);
   await f.say("本次整机全权", quote.id);
   await f.say("按目录允许");
+  assert.match(f.sent.at(-1).text, /请引用.*选项.*待审批/u);
+  assert.doesNotMatch(f.sent.at(-1).text, /「同意」/u);
   const voice = f.packet("按目录允许", quote.id);
   voice.item_list[0] = {
     type: 3,
@@ -717,6 +721,27 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     assert.equal(readFileSync(file, "utf8"), "Fourth title");
     assert.equal(readFileSync(proof, "utf8"), "once");
     assert.equal(f.sent.slice(start).filter((m) => /已修改 1 处|项目测试正常退出/u.test(m.text)).length, 1);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null, null, null]);
+
+    // The named entry now exits 46. Verify that a fresh phone decision
+    // selects only that entry and cannot run the previous npm command.
+    const mark = f.sent.length;
+    const temporary = await api.petSay(
+      "修改文案「" + file + "」把「Fourth」改为「Fifth」，然后运行受限测试「" + script + "」",
+    );
+    const check = temporary.pending.find((p) => p.options.some((o) => o.action === "grant-checked"));
+    assert.deepEqual(check.options.map((o) => o.action), ["grant-step", "grant-checked", "deny"]);
+    await f.channel.queue;
+    const request = f.sent.slice(mark).find((m) => m.text?.includes(check.body));
+    assert.ok(request);
+    await f.say("本次整机全权", request.id);
+    assert.equal(readFileSync(file, "utf8"), "Fourth title");
+    await f.say("修改并运行受限测试", request.id);
+    await outcome(f, /已修改 1 处[\s\S]*受限测试未通过（退出码 46）/u);
+    assert.equal(readFileSync(file, "utf8"), "Fifth title");
+    assert.equal(readFileSync(proof, "utf8"), "once");
+    assert.equal(f.sent.slice(mark).filter((m) => /已修改 1 处|退出码/u.test(m.text)).length, 1);
     assert.deepEqual(await api.projectPermissions(), []);
     assert.deepEqual(events, [null, null, null, null, null, null]);
   } finally {
