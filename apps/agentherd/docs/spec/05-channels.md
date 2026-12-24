@@ -52,7 +52,9 @@ or a fresh one-use code identifies one version of the request for at most
 five minutes. A revised card retires the earlier quote and code. Only a
 standalone typed message can propose, revise or revoke a file request.
 Send `撤销授权` to stop the only pending or running file request, even
-when the conversation budget is spent. With several requests, stop none
+when the conversation budget is spent. The paired pet and Weixin accept
+one final period or exclamation mark on this standalone stop.
+With several requests, stop none
 and ask for the eight-character reference after `撤销授权`. A wrong or
 partial reference never falls back to the only request.
 This reference cannot approve work. It differs from the one-use reply
