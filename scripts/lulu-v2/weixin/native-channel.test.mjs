@@ -44,6 +44,33 @@ function fixture(t, noIds = false) {
   return pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, noIds);
 }
 
+test("a final stop mark closes only the addressed refusal, never an approval", async (t) => {
+  const f = fixture(t);
+  await f.init();
+  for (const target of ["one", "two"]) await f.channel.send(card(target));
+  await f.channel.queue;
+  const [one, two] = f.sent;
+  await f.say("待审批");
+  await f.channel.queue;
+  const code = f.sent.at(-1).text.match(/拒绝 ([A-F0-9]{8})/u)[1];
+  const partial = f.packet("拒绝。", one.id);
+  partial.item_list[0].ref_msg.partial_text = { startindex: 1 };
+  await f.channel.receive(partial);
+  const voice = f.packet("拒绝！");
+  voice.item_list = [{ type: 3, voice_item: { text: "拒绝！" }, ref_msg: { svr_id: one.id } }];
+  await f.channel.receive(voice);
+  await f.say("拒绝。");
+  await f.say("拒绝 " + code + "！", one.id);
+  await f.say("同意。", one.id);
+  await f.say("同意 " + code + "!");
+  assert.deepEqual(f.received, []);
+  await f.say("拒绝。", one.id);
+  await f.say("同意", one.id);
+  await f.say("拒绝 " + code + "!");
+  await f.say("同意", two.id);
+  assert.deepEqual(f.received.map((a) => [a.target, a.action]), [["one", "deny"], ["two", "deny"]]);
+});
+
 test("approval snapshots keep one copy of the operation, including line breaks and paths", async (t) => {
   const f = fixture(t);
   await f.init();
