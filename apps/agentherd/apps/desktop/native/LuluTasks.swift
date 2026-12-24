@@ -141,16 +141,35 @@ if restricted {
     ids.append(runtimeID(npm))
 }
 
-for name in request.names {
+// A one-run revision may name a module in another directory. Hold
+// that directory until launch. Never give its descriptor to Node.
+var parents: [(fd: Int32, path: String)] = []
+for (index, input) in request.names.enumerated() {
+    let external = input.hasPrefix("/")
+    let name: String, dir: Int32, path: String
+    if external {
+        guard restricted, index > 0 else { fail() }
+        let parent = (input as NSString).deletingLastPathComponent
+        name = (input as NSString).lastPathComponent
+        guard parent != request.project, parent + "/" + name == input else { fail() }
+        dir = folder(parent)
+        parents.append((dir, parent))
+        path = input
+    } else {
+        name = input
+        dir = base
+        path = request.project + "/" + name
+    }
     guard !name.isEmpty, !name.contains("/"), !name.utf8.contains(0), !name.hasPrefix("."),
           !restricted || name.hasSuffix(".cjs") else { fail() }
     let flags = restricted && !inspect ? O_RDONLY : O_EVTONLY
-    let fd = openat(base, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-    let id = identity(fd, request.project + "/" + name)
+    let fd = openat(dir, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    let id = identity(fd, path)
     guard !ids.contains(id) else { fail() }
     ids.append(id)
     opened.append(fd)
 }
+ids += parents.map { identity($0.fd, $0.path, directory: true) }
 if !restricted {
     for name in ["package-lock.json", "npm-shrinkwrap.json", ".npmrc"] {
         let fd = openat(base, name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -184,10 +203,15 @@ if restricted {
     guard setrlimit(RLIMIT_FSIZE, &limit) == 0 else { fail() }
     let fd = scratch(cache)
     guard setenv("LULU_TEST_CACHE_FD", String(fd), 1) == 0 else { fail() }
+    for (index, parent) in parents.enumerated() {
+        guard identity(parent.fd, parent.path, directory: true) == ids[4 + opened.count + index]
+        else { fail() }
+    }
     var inputs: [[String: Any]] = []
     for (index, file) in opened.enumerated() {
         let name = request.names[index]
-        guard identity(file, request.project + "/" + name) == ids[4 + index],
+        let path = name.hasPrefix("/") ? name : request.project + "/" + name
+        guard identity(file, path) == ids[4 + index],
               fcntl(file, F_SETFD, 0) == 0 else { fail() }
         inputs.append(["name": name, "fd": file])
     }
