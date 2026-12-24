@@ -36,6 +36,7 @@ async function check() {
     const visible = (id) => get(id).getClientRects().length > 0;
     return {
       scope: get("scope").innerText,
+      summary: get("summary").innerText,
       permissions: visible("permissions"),
       start: get("start").innerText,
       onScreen: visible("scope") && visible("start") &&
@@ -54,6 +55,7 @@ async function check() {
   assert.doesNotMatch(phone.scope, /回复「同意」/);
   assert.match(phone.scope, /本人微信/);
   assert.equal(phone.permissions, true);
+  assert.match(phone.summary, /已选择微信档案/);
   assert.match(phone.start, /微信/);
   assert.ok(phone.onScreen, "phone action must fit the default setup window");
   if (process.env.LULU_WELCOME_CAPTURE) {
@@ -76,7 +78,8 @@ async function check() {
     document.getElementById("skip").click();
   });
   const local = await summary();
-  assert.equal(local.permissions, false);
+  assert.match(local.summary, /仅使用桌面/);
+  assert.doesNotMatch(local.summary, /微信/);
   assert.match(local.scope, /独立桌面档案/);
   assert.doesNotMatch(local.scope, /待审批|完整选项/);
   assert.equal(local.start, "打开桌宠");
