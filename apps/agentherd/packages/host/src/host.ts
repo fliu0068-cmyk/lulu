@@ -1215,6 +1215,12 @@ export class Host implements HostApi {
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
       ...(weixin?.ownerSentAt ? { ownerSentAt: (m: object) => weixin.ownerSentAt?.(m) } : {}),
       ...(weixin?.live
+        ? {
+            projectPermissionsChanged: () =>
+              this.emit({ topic: "project-permissions", data: null }),
+          }
+        : {}),
+      ...(weixin?.live
         ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
         : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
@@ -1941,6 +1947,15 @@ export class Host implements HostApi {
       if (hint) return { ...this.pet(), goalReply: hint };
     }
     return this.pet();
+  }
+
+  async projectPermissions() {
+    if (!this.herd) throw Error("项目授权暂不可用");
+    return this.herd.projectPermissions();
+  }
+
+  revokeProjectPermission(code: string) {
+    return this.herd?.revokeProjectPermission(code) === true;
   }
 
   async petPress(target: string, action: string): Promise<PetView> {

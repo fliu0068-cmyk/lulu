@@ -599,3 +599,73 @@ test("a fresh Weixin edit survives a Host restart but never a replacement root o
     await herd.stop();
   }
 });
+
+test("the packaged Host socket and Weixin share one permission and publish a path-free change event", {
+  skip: !res || process.platform !== "darwin",
+}, async (t) => {
+  const { Host } = await import(runtime(host, "packages/host/src/host.ts"));
+  const { writeConfig } = await import(runtime(host, "packages/host/src/config.ts"));
+  const { connectHost, serveApi, socketPath } = await import(runtime(host, "packages/host/src/server.ts"));
+  const f = fixture(t);
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "lulu-ledger-")));
+  const project = join(base, "Guide");
+  const file = join(project, "title.md");
+  mkdirSync(project);
+  writeFileSync(file, "First title");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  f.channel.followUpScope = "b".repeat(64);
+  writeConfig(f.home, { channel: { channelId: "local", ownerId: binding.ownerId, data: {} } });
+  const service = new Host({
+    home: f.home, userHome: f.home, profiles: () => [], env: {},
+    secrets: { get: () => undefined, set() {}, delete() {} },
+    createChannel: () => { throw Error("Unexpected channel"); },
+    createWeixin: () => f.channel,
+  });
+  let client, server;
+  try {
+    await service.start();
+    const address = socketPath(f.home);
+    server = await serveApi(service, address);
+    client = await connectHost(address);
+    const events = [];
+    client.onEvent((e) => { if (e.topic === "project-permissions") events.push(e.data); });
+    const api = client.host;
+    assert.equal((await api.status()).channel.weixin, true);
+    assert.deepEqual(await api.projectPermissions(), []);
+    await f.say("任务列表");
+    const view = await api.petSay(`授权项目「${project}」`);
+    const offer = view.pending.find((p) => p.options.some((o) => o.action === "grant-project"));
+    assert.ok(offer);
+    assert.deepEqual(await api.projectPermissions(), []);
+    await api.petPress(offer.target, "grant-project");
+    const [entry] = await api.projectPermissions();
+    assert.equal(entry.root, project);
+    assert.equal(entry.source, "desktop");
+    assert.equal(entry.active, true);
+    assert.deepEqual(events, [null]);
+    await api.petSay(`修改文案「${file}」把「First」改为「Second」`);
+    await outcome(f, /已修改 1 处/u);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+    await f.say("撤销项目授权 " + entry.code);
+    await outcome(f, /已撤销项目授权/u);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null]);
+    assert.equal(await api.revokeProjectPermission(entry.code), false);
+    await f.say(`授权项目「${project}」`);
+    await f.channel.queue;
+    const quote = f.sent.findLast((m) => m.text?.includes("始终允许这个项目") && m.text.includes(project));
+    assert.ok(quote);
+    await f.say("始终允许这个项目", quote.id);
+    const [next] = await api.projectPermissions();
+    assert.equal(next.source, "weixin");
+    assert.notEqual(next.code, entry.code);
+    assert.equal(await api.revokeProjectPermission(next.code), true);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null]);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+  } finally {
+    client?.close();
+    await server?.close();
+    await service.stop();
+  }
+});

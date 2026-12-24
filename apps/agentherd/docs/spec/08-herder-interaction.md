@@ -340,6 +340,17 @@ a reaction.
 
 Lulu preview: standalone owner requests for a name or explicit role edit the desktop card. A fixed vocabulary of reply styles may be shared. Preserve manual styles.
 
+### Lulu project permissions
+
+In a paired profile, Settings → 项目授权 displays the full directory,
+active status, edit category, confirmation surface and date. Choosing a
+directory only prepares a confirmation. The owner may also decide on the
+same open card in the pet or Weixin. Show long paths in full. Hide stale
+status on disconnection and allow revoking an unavailable project.
+See [ADR 0140](../adr/0140-lulu-project-edits.md).
+
+![The paired settings panel with a sample project](../images/lulu-project-permissions.png)
+
 ### Lulu settings and voice
 
 Desktop-only, paired Weixin and Feishu profiles describe their own delivery

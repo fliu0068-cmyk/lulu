@@ -234,6 +234,7 @@ export class ProjectGrants {
           unlinkSync(receipt);
           throw error;
         }
+        this.ctx.opts.projectPermissionsChanged?.();
         return `已授权项目内的精确文案修改，含子目录。\n${root}\n发「撤销项目授权 ${row.id.slice(0, 8)}」可随时撤销。`;
       },
     };
@@ -269,7 +270,9 @@ export class ProjectGrants {
     this.offers.delete(row.root);
     // Remove the receipt first. Even a failed DB cleanup cannot reinstate the decision.
     unlinkSync(this.receipt(row));
-    return this.ctx.store.projects.remove(subject, row.id);
+    const removed = this.ctx.store.projects.remove(subject, row.id);
+    this.ctx.opts.projectPermissionsChanged?.();
+    return removed;
   }
 
   /** Capture the exact revision before the first await. A later grant cannot rescue this request. */

@@ -322,3 +322,12 @@ Weixin, modify a real file without a second card and revoke. The next
 request must again need confirmation. Repeat with the signed app's own
 Node, Host, adapter and helper. A simulated transport does not prove phone
 receipt.
+
+After building the desktop app, run
+`pnpm exec electron test/lulu-project-settings.cjs` from `apps/desktop`.
+Use its synthetic picker and Host with the real preload and renderer.
+Check cancellation, a separate full confirmation, removal of stale status
+when disconnected, updates from Weixin, a long path and revocation.
+The signed scenario in `scoped-files.test.mjs` also exercises the actual
+Host socket and a simulated Weixin transport in both directions. Verify
+the change event reveals no directory or decision code.
