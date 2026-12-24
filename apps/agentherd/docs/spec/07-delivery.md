@@ -291,3 +291,11 @@ edits and limits. Exercise a second inbound message while an operation is
 still running. Verify no subsequent move starts after cancellation.
 Run the paired scenario again with the signed app's Node, Host, Weixin
 adapter and bundled helper. The transport is still simulated.
+
+In `apps/desktop/test/pet-notify.test.ts`, verify that long folder scopes
+and text edits have no sensitive preview or direct notification buttons.
+Ordinary approvals keep their actions. In
+`packages/host/test/grant-lifecycle.test.ts`, exhaust the conversation
+budget and revoke a running request from the pet. Hold a socket or worker
+open during shutdown and reconnect. Neither a later operation nor a pending
+choice may then start.

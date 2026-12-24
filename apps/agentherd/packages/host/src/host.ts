@@ -1139,8 +1139,14 @@ export class Host implements HostApi {
     }
   }
 
-  async stop(): Promise<void> {
+  /** Called before waiting for sockets or workers. Never exposed over the local API. */
+  beginShutdown(): void {
     this.stopped = true;
+    this.herd?.stopFileGrants();
+  }
+
+  async stop(): Promise<void> {
+    this.beginShutdown();
     this.agentList.stop();
     this.socialList.stop();
     this.westockCli.stop();
@@ -1156,6 +1162,7 @@ export class Host implements HostApi {
 
   private async stopHerd(): Promise<void> {
     const herd = this.herd;
+    herd?.stopFileGrants();
     this.herd = undefined;
     this.connected = false;
     const worker = this.memoryWorker;
@@ -1826,6 +1833,18 @@ export class Host implements HostApi {
   }
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
+    if (
+      !paths.length &&
+      /^撤销授权(?:\s|$)/u.test(text.trim()) &&
+      this.herd &&
+      this.opts.createWeixin &&
+      this.config().channel?.channelId === LOCAL
+    ) {
+      // Let the owner stop work before any conversational lookup or budget check.
+      // The paired input handler still verifies sender, binding and exact reference.
+      await this.petFeed.say(text);
+      return this.pet();
+    }
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     if (isSharedCommand(text) || isTopic(text))
       return { ...this.pet(), goalReply: "这条旧版指令已停用，未发送给模型。" };

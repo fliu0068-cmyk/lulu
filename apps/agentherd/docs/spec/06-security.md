@@ -85,6 +85,12 @@ start the requested operations. An operation in progress can finish.
 Never persist authority across restarts. Neither a refusal nor a scope
 change executes the plan.
 
+Desktop notifications for these requests show only a prompt to open the
+complete card. Do not display paths or replacement text, and do not attach
+actions to a shortened notification. A paired owner may revoke without
+spending conversational budget. Retire authority synchronously on shutdown
+or reconnect before draining sockets, background jobs or other services.
+
 Archive only top-level PDF, DOCX, XLSX and PPTX names starting with a
 valid YYYY-MM month followed by a space, hyphen, underscore or extension.
 Inventory at most 10,000 entries and 200 matching names in total before
