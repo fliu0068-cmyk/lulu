@@ -883,6 +883,13 @@ can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
 marked `local-channel` records local acceptance only.
 
+A reply to a live follow-up question keeps the original request and the
+owner's free-form answer in order. An exact generated target option selects
+a task without contributing instructions. Keep the quote if the question
+asks only for the missing action. Require the same live candidate version
+and relay. Stop on cancellation or a conflicting target. The worker still
+needs the usual approval for its actions.
+
 Use `follow_up` for a PR mentioned in conversation. Offer a watch once
 and require an affirmative answer to the live offer or a direct request
 with the owner's exact link. A single lookup, a refusal and silence create

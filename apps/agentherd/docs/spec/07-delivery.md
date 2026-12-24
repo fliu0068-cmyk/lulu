@@ -245,6 +245,15 @@ plus the Core notification, follow-up, GitHub, Herder and Host suites.
    Check that unknown writes, ordinary chat and closed approvals stay quiet.
 5. Fail Host startup and reconnect. Only the active instance may claim
    delivery. Pause and remove the watch, restart and check it stays removed.
+6. Name one of two pages and narrow the edit in the same answer. Have
+   the model submit only the first request. Expect both owner messages
+   once and no generated button text. With a quoted page, ask only what
+   to edit and continue the same page. Cancel or change its version and
+   expect no dispatch.
+7. In `page-journey.test.mjs`, quote a review and request a chat draft.
+   Dismiss the reminder or invalidate the pairing during the read, then
+   make the pairing check throw. Only the stable control may supply the
+   review body to the model. Expect no worker, post or pending approval.
 
 Separately verify real model decisions and physical phone receipt during
 active use, after silence, before first contact after restart and following

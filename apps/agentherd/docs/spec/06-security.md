@@ -71,6 +71,11 @@ cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
 
+For a draft from a watched PR, check the live pairing before and after
+the read. Match the reminder version and relay again before returning
+feedback to the model. A failed check discards the feedback. Reading it
+ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
 ### Scoped file operations
 
 [ADR 0139](../adr/0139-lulu-scoped-files.md) limits one paired decision to
