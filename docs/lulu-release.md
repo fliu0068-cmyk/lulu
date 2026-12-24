@@ -14,11 +14,13 @@
 
 1. 先查重。在 Issue 写下场景、正反例和排除项。从仓库根目录运行 `node scripts/lulu-v2/release/preflight.mjs --issue 19`，将编号换成实际任务。检查通过表示该单存在且开放。是否符合本次范围仍需人工判断。
 2. 一个问题一个分支。尽早开草稿 PR，正文单独写一行 `Refs #19`。关联多项可写 `Refs #18, #20`。也支持 Closes、Fixes、Resolves。未做完用 Refs，验收后再决定关单。无关开放项不阻挡发版。
-3. 每次推送或修改 PR 正文，Lulu 工作流核对 Issue 是否早于 PR，并在 macOS 跑发布规则测试、内嵌应用类型检查和 Vitest、设置与模拟微信测试。原有 Python 工作流独立保留。两者都不代表手机已收到文件。
+3. 每次推送或修改 PR 正文，Lulu 工作流独立运行两项任务。Linux 运行发布规则测试，核对 Issue 是否早于 PR。macOS 15 先核实 Apple 芯片，再执行内嵌应用类型检查、设置与模拟微信测试、Vitest。原有 Python 工作流独立保留。任何一项都不能证明手机收件。
 4. 合并前核对最终 PR 提交与检查。请仓库所有者、成员或协作者中的另一人通过 GitHub 批准该提交。独立维护者也可以在看完差异后，亲自在 PR 评论区单独写 `/lulu-reviewed 完整的40位提交号 实际检查过的行为和风险`。该评论须由仓库所有者在合并前留下，助手不得代签。存在尚未解决的变更请求时不能用这条评论代替评审。
 5. 经授权合入后，对 main 的实际提交重新检查两套工作流。用最后一次运行及其所有任务判断，列出失败和重跑历史。PR 绿灯不能代替主线结果。
 
 GitHub 有时会在合并后返回空的 PR 关联列表。只有在同一提交、来源仓库、分支和运行时间能唯一对应这条 PR 时，预检才采信这次检查。存在冲突编号或多个可能来源时停止，保留原始运行链接供复核。
+
+预检要求 PR 和 main 各自有 Python 3.11、3.12 两项任务以及 `Lulu release evidence` 和 `Lulu Mac and WeChat`。逐项核对关键步骤，不能只看汇总状态。只有 PR 关联检查在 main 上可跳过。机器人批准不算人工评审。调整工作流任务或步骤名称时，同步核对预检与仓库的必需检查。
 
 ## 只读发布预检
 
@@ -42,7 +44,9 @@ GitHub 有时会在合并后返回空的 PR 关联列表。只有在同一提交
 node scripts/lulu-v2/release/preflight.mjs v1.0.5 ../candidate/record.json
 ```
 
-只有手机上实际确认才写 `verified`。未验证时用 `unverified`，在发布说明明确限制。以真机实收为验收条件的 Issue 继续开放。脚本核对记录和摘要，不能证明人填的内容真实，也不会批准一次发布。
+只有手机上实际确认才写 `verified`。未验证时用 `unverified`，在发布说明明确限制。以真机实收为验收条件的 Issue 继续开放。脚本不能证明人填的内容真实，也不会批准一次发布。
+
+只对自有的本地候选包运行此命令。前置检查和摘要一致后，脚本用系统工具校验 DMG 并只读挂载，检查严格签名、应用标识、两个 Info.plist 版本、应用包版本及随包的四个微信模块。它不会启动应用或运行包内程序。结束时卸载镜像，成功路径再次核对摘要和远端 main。签名完整性不能代替 Apple 公证，四个模块一致也无法证明整个构建可复现。安装、升级、回退和手机验证仍需单独留证。
 
 | 阻断原因 | 下一步 |
 | --- | --- |
@@ -50,7 +54,7 @@ node scripts/lulu-v2/release/preflight.mjs v1.0.5 ../candidate/record.json
 | NOT_MAIN、CHECKOUT、VERSION、MAIN_MOVED | 核对远端 main、工作树和打包脚本版本，重新构建 |
 | NO_MERGED_PR、ISSUE、REVIEW | 补齐合入、事前 Issue 和最终提交的审查证据。历史缺口如实记录 |
 | PR_CI、PR_LULU、MAIN_CI、MAIN_LULU | 核对该提交对应的两条工作流。缺失、跳过、失败、未完成或时间不符均不通过 |
-| EVIDENCE、SCOPE、PACKAGE、PHONE | 补充对应提交的记录、每项 Issue 结论、安装包摘要和实收状态 |
+| EVIDENCE、SCOPE、PACKAGE、PHONE | 补充对应提交的记录、每项 Issue 结论和实收状态。包校验失败时核对镜像、校验文件、版本、签名和随包模块，重新构建有问题的候选包 |
 
 用 `node scripts/lulu-v2/release/preflight.mjs v1.0.4` 复核历史反例。旧标签不能复用，发布后才开的 [#22](https://github.com/fliu0068-cmyk/lulu/pull/22) 也不能算作发布前审查。命令会返回非零状态。离线正反例可运行 `node --test scripts/lulu-v2/release/*.test.mjs`。
 

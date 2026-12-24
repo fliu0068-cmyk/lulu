@@ -5,6 +5,34 @@ import { blockers, issueNumbers, issuesReady, packageVersion } from "./policy.mj
 const sha = "a".repeat(40), head = "b".repeat(40), digest = "c".repeat(64);
 const day = n => new Date(Date.UTC(2026, 11, n)).toISOString();
 
+function jobs(workflow, event) {
+  const success = name => ({ name, conclusion: "success" });
+  if (workflow === "ci") return ["3.11", "3.12"].map(v => ({
+    ...success("test (py" + v + ")"),
+    steps: [
+      success("Unit tests (deterministic mock LLM)"),
+      success("Build sdist + wheel and check metadata"),
+      success("Install wheel in a clean venv and smoke the CLI"),
+    ],
+  }));
+  return [{
+    ...success("Lulu Mac and WeChat"),
+    steps: [
+      success("Check Apple Silicon"),
+      success("Typecheck the embedded app"),
+      success("Test setup and simulated WeChat"),
+      success("Run the embedded test suite"),
+    ],
+  }, {
+    ...success("Lulu release evidence"),
+    steps: [
+      success("Check release policy fixtures"),
+      { name: "Verify the PR refers to a pre-existing issue",
+        conclusion: event === "pull_request" ? "success" : "skipped" },
+    ],
+  }];
+}
+
 function fixture() {
   const pr = {
     number: 4, body: "Refs #3", created_at: day(2), merged_at: day(5),
@@ -17,14 +45,14 @@ function fixture() {
       head_sha: event === "push" ? sha : head,
       head_branch: event === "push" ? "main" : "feature", pull_requests: [{ number: 4 }],
       status: "completed", conclusion: "success", updated_at: day(event === "push" ? 6 : 3),
-      jobs: [{ name: i ? "Lulu Mac and WeChat" : "test (py3.12)", conclusion: "success" }],
+      jobs: jobs(name, event),
     })),
   );
   return {
     tag: "v1.0.5", packageTag: "v1.0.5", candidate: sha, main: sha, checkout: sha, dirty: false, pr, runs, digest,
     tags: [], release: null, issues: [{ number: 3, created_at: day(1), state: "open" }],
     reviews: [{ id: 1, state: "APPROVED", author_association: "COLLABORATOR",
-      user: { login: "reviewer" }, commit_id: head, submitted_at: day(4) }],
+      user: { login: "reviewer", type: "User" }, commit_id: head, submitted_at: day(4) }],
     comments: [],
     evidence: {
       tag: "v1.0.5", commit: sha, sha256: digest, issues: { 3: "Verified in the fixture" },
@@ -44,6 +72,73 @@ test("checks the package script version rather than trusting the proposed tag", 
   assert.equal(packageVersion("version=1.0.5\n"), "v1.0.5");
   assert.equal(packageVersion("plutil -replace CFBundleShortVersionString -string 1.0.3 file"), "v1.0.3");
   assert.equal(packageVersion("# version=1.0.4"), null);
+});
+
+test("only an unambiguous stable version can identify a release", () => {
+  for (const script of [
+    "version=1.0.5-rc.1", "version=1.0.5extra", "version=1.0.5.0",
+    "version=1.0.5\nversion=1.0.6", "version=1.0.5\nversion=$OTHER",
+    "version=1.0.5\nplutil -replace CFBundleShortVersionString -string 1.0.6 file",
+  ]) assert.equal(packageVersion(script), null, script);
+  assert.equal(packageVersion('version=1.0.5\nplutil -replace CFBundleShortVersionString -string "$version" file'), "v1.0.5");
+});
+
+test("a bot or an unidentified approver cannot supply the human review", () => {
+  for (const type of ["Bot", undefined]) {
+    const f = fixture();
+    f.reviews[0].user.type = type;
+    assert.ok(blockers(f).includes("REVIEW"));
+  }
+});
+
+test("a review before the PR was opened is not evidence for it", () => {
+  const f = fixture();
+  f.reviews[0].submitted_at = day(1);
+  assert.ok(blockers(f).includes("REVIEW"));
+});
+
+test("both Python versions and their actual test steps must pass on the PR and main", () => {
+  for (const [index, reason] of [[0, "MAIN_CI"], [2, "PR_CI"]]) {
+    for (const change of [
+      jobs => jobs.shift(),
+      jobs => { jobs[1].name = "lint"; },
+      jobs => { jobs[0].steps[0].conclusion = "skipped"; },
+      jobs => { delete jobs[1].steps; },
+    ]) {
+      const f = fixture();
+      change(f.runs[index].jobs);
+      assert.ok(blockers(f).includes(reason));
+    }
+  }
+});
+
+test("a nominally green Mac job cannot omit its checks or skip the PR-only link check", () => {
+  for (const [index, reason] of [[1, "MAIN_LULU"], [3, "PR_LULU"]]) {
+    for (const change of [
+      job => { job.steps = []; },
+      job => { job.steps.at(-1).conclusion = "skipped"; },
+      job => { job.steps.splice(2, 1); },
+      job => { job.steps[3].conclusion = "cancelled"; },
+    ]) {
+      const f = fixture();
+      change(f.runs[index].jobs[0]);
+      assert.ok(blockers(f).includes(reason));
+    }
+  }
+  const f = fixture();
+  f.runs[3].jobs[1].steps[1].conclusion = "skipped";
+  assert.deepEqual(blockers(f), ["PR_LULU"]);
+});
+
+test("policy and Mac jobs run independently but neither alone qualifies", () => {
+  for (const index of [0, 1]) {
+    const f = fixture();
+    f.runs[3].jobs.splice(index, 1);
+    assert.deepEqual(blockers(f), ["PR_LULU"]);
+  }
+  const f = fixture();
+  f.runs[1].jobs[0].steps[0].conclusion = "skipped";
+  assert.deepEqual(blockers(f), ["MAIN_LULU"]);
 });
 
 test("v1.0.4 shape: a draft and successful Python run after publication cannot qualify", () => {

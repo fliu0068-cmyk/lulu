@@ -5,8 +5,14 @@ const sha = /^[0-9a-f]{40}$/;
 const digest = /^[0-9a-f]{64}$/;
 
 export function packageVersion(script) {
-  const version = /^(?:version=([0-9]+\.[0-9]+\.[0-9]+)|plutil -replace CFBundleShortVersionString -string ([0-9]+\.[0-9]+\.[0-9]+) )/m.exec(script);
-  return version ? "v" + (version[1] || version[2]) : null;
+  // Recognize the legacy literal and the current shared variable without running shell code.
+  const declarations = [...script.matchAll(/^[ \t]*version=(.*)$/gm)];
+  if (declarations.length > 1) return null;
+  const declared = declarations[0]?.[1].trim();
+  const fields = [...script.matchAll(/^[ \t]*plutil -replace CFBundle(?:ShortVersionString|Version) -string (\S+)/gm)]
+    .map(match => match[1] === '"$version"' ? declared : match[1]);
+  const value = declared ?? fields[0];
+  return /^\d+\.\d+\.\d+$/.test(value) && fields.every(v => v === value) ? "v" + value : null;
 }
 
 export function issueNumbers(body = "") {
@@ -43,13 +49,15 @@ function reviewed(pr, reviews, comments) {
   for (const r of reviews) {
     if (!["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state) ||
         !["MEMBER", "COLLABORATOR", "OWNER"].includes(r.author_association) ||
-        !r.user?.login || r.user.login === pr.user?.login || !before(r.submitted_at, pr.merged_at)) continue;
+        !r.user?.login || r.user.login === pr.user?.login ||
+        !before(pr.created_at, r.submitted_at) || !before(r.submitted_at, pr.merged_at)) continue;
     const previous = latest.get(r.user.login);
     if (!previous || r.id > previous.id) latest.set(r.user.login, r);
   }
   const decisions = [...latest.values()];
   if (decisions.some(r => r.state === "CHANGES_REQUESTED")) return false;
-  if (decisions.some(r => r.state === "APPROVED" && r.commit_id === pr.head.sha)) return true;
+  if (pr.user?.login && decisions.some(r => r.state === "APPROVED" &&
+      r.user.type === "User" && r.commit_id === pr.head.sha)) return true;
   // A solo owner cannot approve their own PR in GitHub. Require a human record
   // tied to the full head, never a checkbox, a bot, or an edit after merge.
   const prefix = "/lulu-reviewed " + pr.head.sha + " ";
@@ -80,12 +88,37 @@ export function latestRun(runs, workflow, commit, pr, headPulls = []) {
     .sort((a, b) => b.id - a.id)[0];
 }
 
+// A job can be green with conditional steps skipped. Match the evidence used
+// for this release explicitly, including the PR-only issue check.
+function requiredChecks(jobs, workflow, pr) {
+  const completed = (name, required) => {
+    const matches = jobs.filter(job => job.name === name);
+    const steps = matches[0]?.steps;
+    return matches.length === 1 && Array.isArray(steps) && required.every(label =>
+      steps.some(step => step.name === label && step.conclusion === "success"));
+  };
+  if (workflow === "ci") return ["test (py3.11)", "test (py3.12)"].every(name => completed(name, [
+    "Unit tests (deterministic mock LLM)",
+    "Build sdist + wheel and check metadata",
+    "Install wheel in a clean venv and smoke the CLI",
+  ]));
+  return completed("Lulu release evidence", [
+    "Check release policy fixtures",
+    ...(pr ? ["Verify the PR refers to a pre-existing issue"] : []),
+  ]) && completed("Lulu Mac and WeChat", [
+    "Check Apple Silicon",
+    "Typecheck the embedded app",
+    "Test setup and simulated WeChat",
+    "Run the embedded test suite",
+  ]);
+}
+
 function passed(f, workflow, commit, pr, cutoff) {
   const run = latestRun(f.runs, workflow, commit, pr, f.headPulls);
   return run?.status === "completed" && run.conclusion === "success" &&
     before(run.updated_at, cutoff) && run.jobs?.length > 0 &&
     run.jobs.every(job => job.conclusion === "success") &&
-    (workflow !== "lulu" || run.jobs.some(job => job.name === "Lulu Mac and WeChat"));
+    requiredChecks(run.jobs, workflow, pr);
 }
 
 export function blockers(f) {

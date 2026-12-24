@@ -2,9 +2,10 @@
 // Only GET requests. No write token, tag, upload or publish operation is needed.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createReadStream, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { blockers, issueNumbers, issuesReady, latestRun, mergedCandidate, packageVersion } from "./policy.mjs";
+import { verifyMacImage } from "./image.mjs";
 
 const repo = "fliu0068-cmyk/lulu";
 const jsonFile = file => JSON.parse(readFileSync(file, "utf8"));
@@ -26,7 +27,8 @@ const issuesFor = pr => issueNumbers(pr.body).map(n => get("issues/" + n));
 const shaPattern = /^[0-9a-f]{40}$/;
 
 async function digestFor(file) {
-  if (!statSync(file).isFile() || !statSync(file).size) throw Error("Missing DMG");
+  const stat = lstatSync(file);
+  if (!stat.isFile() || !stat.size) throw Error("Missing regular DMG");
   const h = createHash("sha256");
   for await (const chunk of createReadStream(file)) h.update(chunk);
   const digest = h.digest("hex");
@@ -80,16 +82,26 @@ async function checkRelease(tag, record) {
       runs.push(r);
     }
   }
+  const image = record && join(dirname(resolve(record)), "Lulu-arm64.dmg");
   const reasons = blockers({
     tag, candidate, main, tags, release, pr, runs, evidence, headPulls,
     checkout: run("git", ["rev-parse", "HEAD"]),
     packageTag: packageVersion(readFileSync("scripts/lulu-v2/setup/package.sh", "utf8")),
     dirty: !!run("git", ["status", "--porcelain", "--untracked-files=all"]),
-    digest: record ? await digestFor(join(dirname(resolve(record)), "Lulu-arm64.dmg")) : null,
+    digest: image ? await digestFor(image) : null,
     issues: pr ? issuesFor(pr) : [],
     reviews: pr ? list("pulls/" + pr.number + "/reviews") : [],
     comments: pr ? list("issues/" + pr.number + "/comments") : [],
   });
+  if (!reasons.length) {
+    try {
+      verifyMacImage(image, tag);
+      if (await digestFor(image) !== evidence.sha256) throw Error("File changed during verification");
+    } catch (error) {
+      console.error("Image verification failed:", error.message);
+      reasons.push("PACKAGE");
+    }
+  }
   // A moving base invalidates the decision regardless of the earlier checks.
   if (!reasons.length && get("commits/main").sha !== main) reasons.push("MAIN_MOVED");
   if (reasons.length) throw Error("Blocked: " + reasons.join(", ") + ". See docs/lulu-release.md.");

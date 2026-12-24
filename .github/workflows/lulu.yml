@@ -3,27 +3,25 @@ name: Lulu
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, edited, ready_for_review]
+    types: [opened, reopened, synchronize, edited]
   push:
     branches: [main]
 
 permissions:
   contents: read
-  issues: read
 
 concurrency:
   group: lulu-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  mac:
-    name: Lulu Mac and WeChat
-    runs-on: macos-latest
-    timeout-minutes: 25
-    env:
-      CI: "true"
-      LULU_VECTOR_E2E: "0"
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  evidence:
+    name: Lulu release evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +36,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/lulu-v2/release/preflight.mjs --pr
+
+  mac:
+    name: Lulu Mac and WeChat
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      LULU_VECTOR_E2E: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check Apple Silicon
+        run: test "$(uname -m)" = arm64
       - name: Install pinned dependencies
         run: |
           npm install --global pnpm@11.18.0
