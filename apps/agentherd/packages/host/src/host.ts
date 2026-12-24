@@ -1,5 +1,6 @@
 import { findLessons } from "./lulu-class.ts";
 import { prepareFileGrant } from "./scoped-files.ts";
+import { prepareProjectTest } from "./task-exec.ts";
 import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -1213,7 +1214,11 @@ export class Host implements HostApi {
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
       ...(weixin?.live
-        ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
+        ? {
+            bindingCurrent: () => weixin.live?.() === true,
+            prepareGrant: prepareFileGrant,
+            prepareTest: prepareProjectTest,
+          }
         : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
@@ -1835,12 +1840,14 @@ export class Host implements HostApi {
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     if (
       !paths.length &&
-      /^撤销授权(?:\s|$)/u.test(text.trim()) &&
+      /^(?:撤销授权(?:\s|$)|调整缓存|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(
+        text.trim(),
+      ) &&
       this.herd &&
       this.opts.createWeixin &&
       this.config().channel?.channelId === LOCAL
     ) {
-      // Let the owner stop work before any conversational lookup or budget check.
+      // Owner controls and exact tests do not need a conversational lookup.
       // The paired input handler still verifies sender, binding and exact reference.
       await this.petFeed.say(text);
       return this.pet();

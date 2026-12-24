@@ -49,6 +49,8 @@ export interface HerdOptions {
   bindingCurrent?: () => boolean;
   /** Only a direct owner message can enter a host-supplied, bounded executor. */
   prepareGrant?: import("./request-grants.ts").PrepareGrant;
+  /** Independent test executor. No command authority follows a file grant. */
+  prepareTest?: import("./request-grants.ts").PrepareGrant;
   /** Queue overlapping local turns when either task works directly in the folder. */
   serializeLocalFolders?: boolean;
   /** Never resubmit a dispatched prompt or substitute a new session on recovery. */

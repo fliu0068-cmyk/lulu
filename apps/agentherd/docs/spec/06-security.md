@@ -103,3 +103,19 @@ or text file up to 1 MiB. Reject hidden components, known agent instruction
 files, links, concurrent changes, ambiguous matches and oversized results.
 Pass replacement text through a pipe. Do not read the file body before
 approval or include unrelated content in the result.
+
+## One owner-authorized project test
+
+[ADR 0141](../adr/0141-lulu-project-tests.md) defines two disjoint
+one-request decisions. Require the current linked owner and a complete
+card, even in automatic mode. Reject requests under custom guards, deny
+rules, blocked locations and profile overlap. Recheck before dispatch,
+between steps and during execution. Do not expose the runner through
+a worker tool, prompt, PR event, persisted rule or saved project choice.
+
+An approved restricted test can use the original directory, selected
+CommonJS inputs, Node, system runtime files and one temporary cache
+descriptor. Deny ordinary file reads and writes, other executables and
+network access to the test and its descendants. A separate high-risk
+machine choice can access account files and the network. Never infer
+this choice, retry automatically or carry it to a new request.
