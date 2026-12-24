@@ -156,3 +156,13 @@ sidebar shape and visible link before reporting the separate title.
 Reject malformed, mixed, truncated or unverified rows as a whole. Never
 treat a failed read as an empty list. Do not request file access, use a
 screenshot, inspect local records or fall through to a general agent.
+
+## Terminal refusal in a paired owner turn
+
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
