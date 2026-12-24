@@ -311,3 +311,32 @@ Ordinary approvals keep their actions. In
 budget and revoke a running request from the pet. Hold a socket or worker
 open during shutdown and reconnect. Neither a later operation nor a pending
 choice may then start.
+
+## E2E-LULU-PROJECT-EDITS
+
+Run `packages/core/test/e2e/project-grants.e2e.test.ts` and
+`packages/core/test/store.test.ts`. Check upgrade from schema 22, an empty
+initial ledger, restarts, two same-named projects, wrong owners and pairing
+generations, profile copies, corrupted or restored rows, stale inputs,
+changed rules and timeout. Pause metadata checks, revoke from the other
+surface and explicitly re-grant. The paused request must stay stopped in
+both directions. An already-started operation can report its result.
+
+Run `packages/host/test/scoped-files.test.ts` on macOS. Move a verified
+parent and unchanged file into a replacement project root and confirm the
+helper refuses the swap. Check a direct child, links and sensitive names.
+In `scripts/lulu-v2/weixin/scoped-files.test.mjs` in the outer repository,
+request a project from the pet, choose the explicit option in simulated
+Weixin, modify a real file without a second card and revoke. The next
+request must again need confirmation. Repeat with the signed app's own
+Node, Host, adapter and helper. A simulated transport does not prove phone
+receipt.
+
+After building the desktop app, run
+`pnpm exec electron test/lulu-project-settings.cjs` from `apps/desktop`.
+Use its synthetic picker and Host with the real preload and renderer.
+Check cancellation, a separate full confirmation, removal of stale status
+when disconnected, updates from Weixin, a long path and revocation.
+The signed scenario in `scoped-files.test.mjs` also exercises the actual
+Host socket and a simulated Weixin transport in both directions. Verify
+the change event reveals no directory or decision code.

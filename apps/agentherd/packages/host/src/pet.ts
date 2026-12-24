@@ -412,7 +412,7 @@ export class PetFeed {
     if (
       this.opts.echo !== undefined &&
       !(this.inner?.id === "weixin" && /^(?:调整目录|按月份?归档|撤销授权)/u.test(t)) &&
-      !/^修改文案\s*「/u.test(t) &&
+      !/^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(t) &&
       this.inner !== undefined &&
       this.inner.id !== "local" &&
       (this.inner.canEcho?.() ?? true)

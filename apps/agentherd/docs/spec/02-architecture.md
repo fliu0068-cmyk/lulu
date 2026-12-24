@@ -98,6 +98,12 @@ Rules:
 ## 4. Local API
 
 - Used by the desktop app and the CLI. Agents do not use it.
+- In paired Lulu, Settings reads `projectPermissions` and calls
+  `revokeProjectPermission` for a displayed revision. The
+  `project-permissions` change event carries only a null payload. Request
+  an independent owner decision with `petSay`, then use `petPress` on
+  that exact open card. There is no unconditional project grant method.
+  See [ADR 0140](../adr/0140-lulu-project-edits.md).
 - Transport: a Unix domain socket at `~/.agentherd/run/herd.sock`, file mode `600`, in a
   directory with mode `700`. No TCP port. On Windows, which has no socket files there, it is
   the named pipe `\\.\pipe\agentherd-<id>`, where `<id>` is the first 16 hex digits of the
