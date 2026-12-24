@@ -154,3 +154,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0148](0148-lulu-project-reference.md) | Keep an external reference out of the saved project permission | Local implementation |
 | [0149](0149-lulu-test-inputs.md) | Revise named test inputs before one restricted run | Local implementation |
 | [0150](0150-lulu-one-time-check.md) | Approve a literal edit and a restricted test once | Local implementation |
+| [0151](0151-recovered-page-pickup.md) | Keep one verified page version with a pending completion | Local implementation |
