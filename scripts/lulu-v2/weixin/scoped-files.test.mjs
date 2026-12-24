@@ -140,6 +140,9 @@ test("a standalone revoke needs a reference only when multiple grants exist", as
     await f.channel.queue;
     const [first, second] = feed.pending();
     assert.ok(first && second);
+    await f.say("撤销授权。");
+    await f.say("撤销授权 " + first.target.slice(6, 13) + "。");
+    assert.equal(feed.pending().length, 2);
     await f.say("撤销授权");
     await f.channel.queue;
     assert.match(f.sent.at(-1).text, /多.*编号/u);
@@ -150,6 +153,9 @@ test("a standalone revoke needs a reference only when multiple grants exist", as
     await f.say("撤销授权", quote.id);
     await f.say("撤销授权 123");
     await f.say("同意");
+    assert.equal(feed.pending().length, 1);
+    await f.say("撤销授权！！");
+    await f.say("撤销授权。", quote.id);
     assert.equal(feed.pending().length, 1);
     const packet = f.packet("撤销授权");
     await f.channel.receive(packet);
@@ -278,6 +284,8 @@ test("a final stop mark retires pending edits and saved access on both surfaces"
       await feed.press(feed.pending()[0].target, "grant-project");
       const [entry] = await herd.projectPermissions();
       assert.ok(entry?.active);
+      await source.say("撤销项目授权 " + entry.code + "。稍等");
+      assert.equal((await herd.projectPermissions()).length, 1);
       await source.say("撤销项目授权 " + entry.code + "。");
       assert.deepEqual(await herd.projectPermissions(), []);
     }

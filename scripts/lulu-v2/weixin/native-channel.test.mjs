@@ -61,6 +61,9 @@ test("a final stop mark closes only the addressed refusal, never an approval", a
   await f.channel.receive(voice);
   await f.say("拒绝。");
   await f.say("拒绝 " + code + "！", one.id);
+  await f.say("拒绝。稍后再说", one.id);
+  await f.say("拒绝！！", one.id);
+  await f.say("拒绝 " + code.slice(1) + "。");
   await f.say("同意。", one.id);
   await f.say("同意 " + code + "!");
   assert.deepEqual(f.received, []);

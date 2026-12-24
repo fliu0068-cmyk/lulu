@@ -138,7 +138,7 @@ export class OwnerCommands {
         return;
       }
       if (text.startsWith("撤销项目授权")) {
-        const code = /^撤销项目授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
+        const code = /^撤销项目授权\s+([a-f0-9]{8})[。.!！]?$/iu.exec(text)?.[1];
         const revoked = code && this.projects.revoke(code);
         return await grants.result(
           revoked
@@ -195,7 +195,7 @@ export class OwnerCommands {
         return await grants.result("需要本次连接后单独发送的项目指令。未申请授权。");
       return await this.projectMessage(text, grants);
     }
-    if (text === "撤销授权") {
+    if (/^撤销授权[。.!！]?$/u.test(text)) {
       const result = await grants.revokeOnly();
       if (result === "many")
         await say(ctx, "有多份授权，未撤销。请发送「撤销授权 编号」，编号见对应卡片。");
@@ -203,7 +203,7 @@ export class OwnerCommands {
       return;
     }
     if (text.startsWith("撤销授权")) {
-      const code = /^撤销授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
+      const code = /^撤销授权\s+([a-f0-9]{8})[。.!！]?$/iu.exec(text)?.[1];
       if (!code || !(await grants.revoke(code)))
         await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
       return;
