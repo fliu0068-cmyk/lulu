@@ -145,11 +145,35 @@ it("a paired pet can stop an active request even when the daily budget is spent"
   }
 });
 
+it.each(["。", ".", "！", "!"])(
+  "lets a paired pet revoke the only pending request with %s after the budget is spent",
+  async (mark) => {
+    const f = await fixture();
+    try {
+      const id = await f.request();
+      f.spendBudget();
+      for (const suffix of [mark + mark, mark + "稍等", "？"]) {
+        const view = await f.host.petSay("撤销授权" + suffix);
+        expect(view.goalReply).toContain("预算");
+        expect(view.pending.map((p) => p.target)).toEqual([id]);
+      }
+      const view = await f.host.petSay("撤销授权" + mark);
+      expect(view.goalReply).toBeUndefined();
+      expect(view.pending).toEqual([]);
+      await expect(f.host.petPress(id, "grant-folders")).rejects.toThrow();
+      expect(f.moves).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 it("a local-only profile gets no budget override", async () => {
   const f = await fixture(false);
   try {
     f.spendBudget();
     expect((await f.host.petSay("撤销授权 12345678")).goalReply).toContain("预算");
+    expect((await f.host.petSay("撤销授权。")).goalReply).toContain("预算");
     expect(f.prepare).not.toHaveBeenCalled();
   } finally {
     await f.close();
