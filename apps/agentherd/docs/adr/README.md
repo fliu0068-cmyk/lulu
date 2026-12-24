@@ -146,3 +146,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0140](0140-lulu-project-edits.md) | Remember one bounded edit category for a verified Lulu project | Local implementation |
 | [0141](0141-lulu-project-tests.md) | Run each owner-selected project test in its original directory | Local implementation |
 | [0145](0145-lulu-project-check.md) | Remember one restricted check for an exact project edit | Local implementation |
+| [0146](0146-lulu-edit-and-test.md) | Offer one edit and an account-wide test in a single request | Local implementation |

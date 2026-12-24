@@ -132,6 +132,25 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
       ],
       modes: limited ? ["restricted"] : ["machine"],
       task: limited ? "restricted" : "machine",
+      ...(!limited
+        ? {
+            machineInputs: {
+              root: project,
+              identity: key,
+              install,
+              async current() {
+                if (running.has(key) || !check(paths)) return false;
+                const now = await inspectTest(runtime, spec);
+                return (
+                  !running.has(key) &&
+                  check(paths) &&
+                  now.length === ids.length &&
+                  now.every((id, index) => id === ids[index])
+                );
+              },
+            },
+          }
+        : {}),
       ...(limited && cache === project && ids[2] === key
         ? {
             restrictedInputs: {

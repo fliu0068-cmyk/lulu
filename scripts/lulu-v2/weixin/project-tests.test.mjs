@@ -1100,3 +1100,215 @@ test("one-request sequence preserves an edit and reports a failed installation o
     await o.herd.stop();
   }
 });
+
+test("one-request sequence accepts only an explicit choice and stops after the file step", mac, async (t) => {
+  const w = projectCheck(t);
+  const { gets, installed, tested } = await fixturePackage(t, w);
+  const o = await owner(t, w);
+  try {
+    await o.f.say("任务列表");
+    const instruction = sequence(w);
+    await o.herd.handle({ kind: "message", from: binding.ownerId, text: instruction });
+    await o.f.say(instruction, "old-report");
+    await o.f.channel.receive({ ...o.f.packet(instruction), from_user_id: "other" });
+    await o.f.channel.receive({ ...o.f.packet(instruction), create_time_ms: o.f.packet("").create_time_ms - 1 });
+    await o.feed.say(instruction.replace(w.file, join(w.project + " 2", "guide.md")));
+    await o.feed.say(instruction.replace("安装依赖并测试", "运行受限测试"));
+    await o.feed.say(instruction + "并自动推送");
+    assert.deepEqual(o.feed.pending(), []);
+    const refused = await o.offer(instruction);
+    await o.feed.press(refused.card.target, "deny");
+    const { card, quote } = await o.offer(instruction);
+    assert.notEqual(card.target, refused.card.target);
+    assert.match(card.body, /「仅允许本步」只修改文案/u);
+    await o.f.say("本次整机全权", refused.quote.id);
+    await o.f.say("始终允许这个项目", quote.id);
+    for (const action of ["grant-step", "grant-machine", "allow"])
+      await o.herd.handle({ kind: "action", from: binding.ownerId, target: card.target, action });
+    assert.equal(o.feed.pending().length, 1);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    await o.f.say("仅允许本步", quote.id);
+    await o.f.say("本次整机全权", quote.id);
+    await o.result(/已修改 1 处[\s\S]*仅允许本步，安装和测试未启动/u);
+    assert.equal(o.f.sent.filter((m) => /已修改 1 处/u.test(m.text)).length, 1);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.deepEqual(gets, []);
+    assert.equal(existsSync(installed) || existsSync(tested), false);
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+    assert.deepEqual(o.feed.pending(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+for (const status of [0, 27]) {
+  test("one-request sequence runs in place once and reports test exit " + status, mac, async (t) => {
+    const w = projectCheck(t);
+    const { gets, installed, tested } = await fixturePackage(t, w);
+    const script = join(w.project, "check.cjs");
+    writeFileSync(script, readFileSync(script, "utf8") +
+      '\nassert.equal(fs.readFileSync("guide.md", "utf8"), "after");\nprocess.exitCode = ' + status + ";");
+    const o = await owner(t, w);
+    try {
+      const { card, quote } = await o.offer(sequence(w));
+      if (status) {
+        await o.feed.press(card.target, "grant-machine");
+      } else {
+        const reply = o.f.packet("本次整机全权", quote.id);
+        await o.f.channel.receive(reply);
+        await o.f.channel.receive(reply);
+      }
+      await o.f.say("本次整机全权", quote.id);
+      await o.result(status
+        ? /已修改 1 处[\s\S]*安装正常退出（退出码 0）。\n项目测试未通过（退出码 27）/u
+        : /已修改 1 处[\s\S]*安装正常退出（退出码 0）。\n项目测试正常退出（退出码 0）/u);
+      const replies = o.f.sent.filter((m) => /已修改 1 处|安装正常退出|项目测试(?:正常退出|未通过)/u.test(m.text));
+      assert.equal(replies.length, 1);
+      assert.ok(replies[0].text.includes(w.file));
+      assert.match(replies[0].text, /文案在写入时已核对，命令结束后未再次核对/u);
+      assert.doesNotMatch(replies[0].text, /SYNTHETIC_PRIVATE|测试通过/u);
+      assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+      assert.ok(existsSync(installed));
+      assert.equal(readFileSync(tested, "utf8"), "once");
+      assert.equal(readFileSync(w.file, "utf8"), "after");
+      assert.deepEqual(await o.herd.projectPermissions(), []);
+      const next = await o.offer(sequence(w).replace("before", "after").replace("改为「after」", "改为「last」"));
+      assert.notEqual(next.card.target, card.target);
+      await o.f.say("本次整机全权", quote.id);
+      assert.equal(o.feed.pending().length, 1);
+      await o.feed.press(next.card.target, "deny");
+      assert.equal(readFileSync(w.file, "utf8"), "after");
+      assert.equal(readFileSync(tested, "utf8"), "once");
+    } finally {
+      await o.herd.stop();
+    }
+  });
+}
+
+test("one-request sequence tests without install only when explicitly requested", mac, async (t) => {
+  const w = projectCheck(t);
+  const marker = join(w.project, "tested");
+  projectFiles(w, 'require("node:fs").appendFileSync("tested","once");');
+  const o = await owner(t, w);
+  try {
+    const { card } = await o.offer(sequence(w, w.machine));
+    assert.match(card.body, /不先安装依赖/u);
+    assert.doesNotMatch(card.body, /npm install/u);
+    await o.feed.press(card.target, "grant-machine");
+    await o.result(/已修改 1 处[\s\S]*项目测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(marker, "utf8"), "once");
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(existsSync(join(w.project, "node_modules")), false);
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("one-request sequence will not run after an unmatched edit or a changed package manifest", mac, async (t) => {
+  const w = projectCheck(t);
+  const { gets, installed, tested } = await fixturePackage(t, w);
+  const o = await owner(t, w);
+  try {
+    const miss = await o.offer(sequence(w).replace("before", "not present"));
+    await o.feed.press(miss.card.target, "grant-machine");
+    await o.result(/找不到指定原文，未修改。\n安装和测试未启动/u);
+    const change = await o.offer(sequence(w));
+    const manifest = join(w.project, "package.json");
+    writeFileSync(manifest, readFileSync(manifest, "utf8") + "\n");
+    await o.f.say("本次整机全权", change.quote.id);
+    await o.result(/项目或权限已变化，未修改。安装和测试未启动/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.deepEqual(gets, []);
+    assert.equal(existsSync(installed) || existsSync(tested), false);
+    assert.deepEqual(o.feed.pending(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("one-request sequence stops the active download while retaining the edit", mac, async (t) => {
+  const w = projectCheck(t);
+  const { gets, installed, tested } = await fixturePackage(t, w, "pause");
+  const o = await owner(t, w);
+  try {
+    const { card, quote } = await o.offer(sequence(w));
+    await o.feed.press(card.target, "grant-machine");
+    await waitFor(() => gets.length, "one local fixture request");
+    await o.f.say("撤销授权");
+    await o.result(/已修改 1 处[\s\S]*安装已启动，已撤销。\n测试未启动/u);
+    await o.f.say("本次整机全权", quote.id);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+    assert.equal(existsSync(installed) || existsSync(tested), false);
+    assert.equal(o.f.sent.filter((m) => /已修改 1 处|安装已启动/u.test(m.text)).length, 1);
+    assert.deepEqual(o.feed.pending(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("one-request sequence rejects a replacement project with an identical file tree", mac, async (t) => {
+  const w = projectCheck(t);
+  const { gets } = await fixturePackage(t, w);
+  const o = await owner(t, w);
+  try {
+    const { card } = await o.offer(sequence(w));
+    const prior = join(w.base, "old");
+    renameSync(w.project, prior);
+    mkdirSync(w.project, { mode: 0o700 });
+    for (const name of readdirSync(prior)) writeFileSync(join(w.project, name), readFileSync(join(prior, name)));
+    await o.feed.press(card.target, "grant-machine");
+    await o.result(/项目或权限已变化，未修改。安装和测试未启动/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal(readFileSync(join(prior, "guide.md"), "utf8"), "before");
+    assert.deepEqual(gets, []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+for (const change of ["revoked", "manifest", "deny"]) {
+  test("one-request sequence checks " + change + " between the actual write and dispatch", mac, async (t) => {
+    const w = projectCheck(t);
+    const { gets, tested } = await fixturePackage(t, w);
+    const hold = Promise.withResolvers();
+    let committed = false;
+    const files = w.files;
+    w.files = Object.assign(async (...args) => {
+      const plan = await files(...args);
+      return { ...plan, edit: async (signal) => {
+        const result = await plan.edit(signal);
+        committed = result.changed;
+        await hold.promise;
+        return result;
+      }};
+    }, { projectIdentity: files.projectIdentity });
+    const o = await owner(t, w);
+    try {
+      const { card, quote } = await o.offer(sequence(w));
+      await o.feed.press(card.target, "grant-machine");
+      await waitFor(() => committed, "the edit before installation");
+      assert.equal(readFileSync(w.file, "utf8"), "after");
+      if (change === "revoked") await o.f.say("撤销授权");
+      if (change === "deny") o.herd.addRule({ id: "deny", action: "deny",
+        match: { toolKind: "execute" }, createdBy: "owner", createdAt: new Date().toISOString() });
+      if (change === "manifest") {
+        const manifest = join(w.project, "package.json");
+        writeFileSync(manifest, readFileSync(manifest, "utf8") + "\n");
+      }
+      hold.resolve();
+      await o.result(change === "manifest"
+        ? /已修改 1 处[\s\S]*安装未启动[\s\S]*测试未启动/u
+        : /已修改 1 处[\s\S]*授权已失效，安装和测试未启动/u);
+      await o.f.say("本次整机全权", quote.id);
+      assert.deepEqual(gets, []);
+      assert.equal(existsSync(tested), false);
+      assert.equal(o.f.sent.filter((m) => /已修改 1 处/u.test(m.text)).length, 1);
+      assert.deepEqual(await o.herd.projectPermissions(), []);
+    } finally {
+      hold.resolve();
+      await o.herd.stop();
+    }
+  });
+}
