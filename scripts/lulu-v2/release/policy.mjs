@@ -58,15 +58,30 @@ function reviewed(pr, reviews, comments) {
     c.body?.startsWith(prefix) && text(c.body.slice(prefix.length)));
 }
 
-export function latestRun(runs, workflow, commit, pr) {
+function belongsToPR(run, pr, headPulls) {
+  if (!Array.isArray(run.pull_requests)) return false;
+  if (run.pull_requests.length) return run.pull_requests.some(p => p.number === pr.number);
+  // GitHub can drop run backlinks after a merge. Only use the head's
+  // independent association when repo, branch, SHA and time identify one PR.
+  const repo = run.head_repository?.full_name;
+  if (!repo || !run.head_branch || !before(pr.created_at, run.created_at) ||
+      !before(run.created_at, pr.merged_at) || pr.head.ref !== run.head_branch ||
+      pr.head.repo?.full_name !== repo) return false;
+  const matches = headPulls.filter(p => p.head?.sha === run.head_sha &&
+    p.head.ref === run.head_branch && p.head.repo?.full_name === repo &&
+    before(p.created_at, run.created_at) && (!p.closed_at || before(run.created_at, p.closed_at)));
+  return matches.length === 1 && matches[0].number === pr.number;
+}
+
+export function latestRun(runs, workflow, commit, pr, headPulls = []) {
   return runs.filter(r => r.head_sha === commit && r.path === ".github/workflows/" + workflow + ".yml" &&
-    (pr ? r.event === "pull_request" && r.pull_requests?.some(p => p.number === pr.number)
+    (pr ? r.event === "pull_request" && belongsToPR(r, pr, headPulls)
       : r.event === "push" && r.head_branch === "main"))
     .sort((a, b) => b.id - a.id)[0];
 }
 
-function passed(runs, workflow, commit, pr, cutoff) {
-  const run = latestRun(runs, workflow, commit, pr);
+function passed(f, workflow, commit, pr, cutoff) {
+  const run = latestRun(f.runs, workflow, commit, pr, f.headPulls);
   return run?.status === "completed" && run.conclusion === "success" &&
     before(run.updated_at, cutoff) && run.jobs?.length > 0 &&
     run.jobs.every(job => job.conclusion === "success") &&
@@ -88,11 +103,11 @@ export function blockers(f) {
     need(issuesReady(pr, f.issues), "ISSUE");
     need(reviewed(pr, f.reviews, f.comments), "REVIEW");
     for (const name of ["ci", "lulu"])
-      need(passed(f.runs, name, pr.head.sha, pr, pr.merged_at), "PR_" + name.toUpperCase());
+      need(passed(f, name, pr.head.sha, pr, pr.merged_at), "PR_" + name.toUpperCase());
     need(issueNumbers(pr.body).every(id => text(e?.issues?.[id])), "SCOPE");
   }
   for (const name of ["ci", "lulu"])
-    need(passed(f.runs, name, candidate, null, cutoff), "MAIN_" + name.toUpperCase());
+    need(passed(f, name, candidate, null, cutoff), "MAIN_" + name.toUpperCase());
   need(e?.tag === f.tag && e.commit === candidate && [e.mac, e.upgrade, e.rollback].every(text), "EVIDENCE");
   need(digest.test(f.digest) && f.digest === e?.sha256, "PACKAGE");
   need(["verified", "unverified"].includes(e?.phone) && text(e?.phoneNotes), "PHONE");

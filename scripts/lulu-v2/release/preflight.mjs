@@ -60,6 +60,7 @@ async function checkRelease(tag, record) {
   const cutoff = release?.published_at || new Date().toISOString();
   const pulls = list("commits/" + candidate + "/pulls");
   const pr = pulls.find(p => mergedCandidate(p, candidate, cutoff));
+  const headPulls = pr ? list("commits/" + pr.head.sha + "/pulls") : [];
   const evidence = record ? jsonFile(record) : null;
   console.log("Release", tag, "· candidate", candidate, "· main", main);
   console.log("Associated PRs:", pulls.map(p => "#" + p.number + " " +
@@ -72,7 +73,7 @@ async function checkRelease(tag, record) {
     const commit = link ? link.head.sha : candidate;
     const found = list("actions/runs?head_sha=" + commit + "&event=" + (link ? "pull_request" : "push"), "workflow_runs");
     for (const name of ["ci", "lulu"]) {
-      const r = latestRun(found, name, commit, link);
+      const r = latestRun(found, name, commit, link, headPulls);
       if (!r) continue;
       r.jobs = list("actions/runs/" + r.id + "/jobs?filter=latest", "jobs");
       console.log(r.event, name, r.status, r.conclusion, "attempt", r.run_attempt, r.html_url);
@@ -80,7 +81,7 @@ async function checkRelease(tag, record) {
     }
   }
   const reasons = blockers({
-    tag, candidate, main, tags, release, pr, runs, evidence,
+    tag, candidate, main, tags, release, pr, runs, evidence, headPulls,
     checkout: run("git", ["rev-parse", "HEAD"]),
     packageTag: packageVersion(readFileSync("scripts/lulu-v2/setup/package.sh", "utf8")),
     dirty: !!run("git", ["status", "--porcelain", "--untracked-files=all"]),

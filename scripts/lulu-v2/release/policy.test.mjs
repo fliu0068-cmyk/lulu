@@ -113,3 +113,36 @@ test("missing evidence and results from the wrong tag fail closed", () => {
   f.evidence = { ...fixture().evidence, tag: "v1.0.3" };
   assert.ok(blockers(f).includes("EVIDENCE"));
 });
+
+function archivedPR() {
+  // GitHub's run for the merged #17 has an empty pull_requests array.
+  const f = fixture();
+  f.pr.head.ref = "feature";
+  f.pr.head.repo = { full_name: "example/lulu" };
+  f.headPulls = [f.pr];
+  Object.assign(f.runs[2], {
+    pull_requests: [], head_repository: f.pr.head.repo, created_at: day(3),
+  });
+  return f;
+}
+
+test("a merged PR with a missing run backlink can be uniquely attributed", () => {
+  assert.deepEqual(blockers(archivedPR()), []);
+});
+
+test("never guess a run from the SHA alone or override an explicit PR number", () => {
+  for (const change of [
+    { head_repository: { full_name: "other/lulu" } },
+    { head_branch: "other" }, { created_at: day(1) },
+    { pull_requests: [{ number: 5 }] }, { head_sha: sha },
+  ]) {
+    const f = archivedPR();
+    Object.assign(f.runs[2], change);
+    assert.ok(blockers(f).includes("PR_CI"));
+  }
+  const f = archivedPR();
+  f.headPulls.push({ ...f.pr, number: 5 });
+  assert.ok(blockers(f).includes("PR_CI"));
+  f.headPulls = [];
+  assert.ok(blockers(f).includes("PR_CI"));
+});
