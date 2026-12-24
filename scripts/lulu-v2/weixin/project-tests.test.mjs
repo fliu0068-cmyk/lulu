@@ -1064,3 +1064,39 @@ test("an unreadable edit target never starts a check or a replacement card", mac
     await o.herd.stop();
   }
 });
+
+function sequence(w, action = w.install) {
+  return w.edit.replace("并运行已授权测试", "，然后" + action);
+}
+
+test("one-request sequence preserves an edit and reports a failed installation once", mac, async (t) => {
+  const w = projectCheck(t);
+  const { gets, installed, tested } = await fixturePackage(t, w, "offline");
+  const o = await owner(t, w);
+  try {
+    await grantCheck(o, w);
+    const start = o.f.sent.length;
+    const { card, quote } = await o.offer(sequence(w));
+    assert.deepEqual(card.options.map((option) => option.action), ["grant-step", "grant-machine", "deny"]);
+    assert.match(card.body, /before.*after/u);
+    assert.match(card.body, /npm install.*npm test/u);
+    assert.match(card.body, /项目外.*联网.*发送数据/u);
+    assert.ok(card.body.includes(w.file));
+    assert.ok(card.body.includes(w.project));
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.deepEqual(gets, []);
+    await o.f.say("同意", quote.id);
+    assert.equal(o.feed.pending().length, 1);
+    await o.f.say("本次整机全权", quote.id);
+    await o.result(/已修改 1 处[\s\S]*安装未通过（退出码 [1-9]\d*）。\n测试未启动/u);
+    assert.equal(o.f.sent.slice(start).filter((m) => /已修改 1 处|安装未通过/u.test(m.text)).length, 1);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.deepEqual(gets, [["GET", "/math.tgz"]]);
+    assert.equal(existsSync(installed), false);
+    assert.equal(existsSync(tested), false);
+    assert.equal(o.feed.pending().length, 0);
+    assert.deepEqual((await o.herd.projectPermissions()).map((p) => p.test), [["math.test.cjs", "math.cjs"]]);
+  } finally {
+    await o.herd.stop();
+  }
+});
