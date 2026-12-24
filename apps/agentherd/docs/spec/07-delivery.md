@@ -377,7 +377,9 @@ with a real temporary project. Keep actual phone receipt separate.
 Run the desktop project settings scenario with a simulated picker.
 Set `LULU_TEST_CANDIDATE` to the signed app to load its preload and renderer.
 Check the default-off option, required entry, optional modules, stale
-inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).\n\n## E2E-LULU-PROJECT-REFERENCE
+inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).
+
+## E2E-LULU-PROJECT-REFERENCE
 
 Run the Core decision and project suites, the native scoped file suite,
 and the Weixin scoped file and project test journeys. Use the same
@@ -395,4 +397,4 @@ journeys with the signed Mac application and its own helper.
   project and run the named restricted check. Verify that the test is
   denied access to the draft. Ask to compare again and require a new
   one-use decision. Revoke and regrant before answering the old card.
-  Confirm both files and the recorded project permissions directly.\n
+  Confirm both files and the recorded project permissions directly.
