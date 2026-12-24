@@ -59,7 +59,14 @@ async function check() {
   assert.match(phone.start, /微信/);
   assert.ok(phone.onScreen, "phone action must fit the default setup window");
   if (process.env.LULU_WELCOME_CAPTURE) {
+    // Hidden windows can finish the DOM update before Chromium has
+    // submitted a frame. Wait for the selected profile to be painted.
+    await run(async () => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    });
     const image = await win.webContents.capturePage();
+    assert.ok(!image.isEmpty(), "setup capture must contain a frame");
     fs.writeFileSync(process.env.LULU_WELCOME_CAPTURE, image.toPNG());
   }
   win.setSize(760, 570);
