@@ -1312,3 +1312,57 @@ for (const change of ["revoked", "manifest", "deny"]) {
     }
   });
 }
+
+function onceWithCheck(w) {
+  return sequence(w, "运行受限测试「" + w.entry + "」只读「" + w.source + "」");
+}
+
+test("one restricted sequence needs one decision and leaves no project access", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    const request = onceWithCheck(w);
+    const { card, quote } = await o.offer(request);
+    assert.deepEqual(card.options.map((option) => option.action), ["grant-step", "grant-checked", "deny"]);
+    assert.match(card.body, /before.*after/u);
+    for (const path of [w.project, w.file, w.entry, w.source]) assert.ok(card.body.includes(path));
+    assert.match(card.body, /不能联网/u);
+    assert.match(card.body, /不会保存为项目许可/u);
+    for (const answer of ["同意", "仅运行受限测试", "按目录允许", "本次整机全权", "始终允许这个项目"])
+      await o.f.say(answer, quote.id);
+    assert.equal(o.feed.pending().length, 1);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    await o.f.say("修改并受限测试", quote.id);
+    await o.f.say("修改并受限测试", quote.id);
+    await o.result(/已修改 1 处[\s\S]*受限测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(o.f.sent.filter((m) => /已修改 1 处|退出码/u.test(m.text)).length, 1);
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+    assert.deepEqual(o.feed.pending(), []);
+    const next = await o.offer(request.replace("「after」", "「last」").replace("「before」", "「after」"));
+    assert.notEqual(next.card.target, card.target);
+    await o.f.say("修改并受限测试", quote.id);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(o.feed.pending().length, 1);
+    await o.feed.press(next.card.target, "deny");
+    assert.deepEqual(o.feed.pending(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
+
+test("one restricted sequence must recheck the selected module before editing", mac, async (t) => {
+  const w = projectCheck(t);
+  const o = await owner(t, w);
+  try {
+    const { card } = await o.offer(onceWithCheck(w));
+    writeFileSync(w.source, "module.exports = n => n * 3;");
+    await o.feed.press(card.target, "grant-checked");
+    await o.result(/未修改。测试未启动/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal(o.f.sent.some((m) => /退出码/u.test(m.text)), false);
+    assert.deepEqual(await o.herd.projectPermissions(), []);
+  } finally {
+    await o.herd.stop();
+  }
+});
