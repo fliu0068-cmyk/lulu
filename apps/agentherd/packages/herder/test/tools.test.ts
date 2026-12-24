@@ -1533,6 +1533,17 @@ describe("paired follow-up safeguards", () => {
     await expect(start(f)).rejects.toThrow(/Clarify/);
     expect(f.rec.started).toEqual([]);
   });
+  it.each([
+    "帮我拟评审回复",
+    "这条评论怎么回",
+    "Draft a reply to the review",
+    "帮我拟一条回复",
+    "Draft a reply",
+  ])("keeps a review draft inside the paired conversation: %s", async (words) => {
+    const f = setupFollow(words, [review, ...pages]);
+    await expect(start(f)).rejects.toThrow(/Clarify/);
+    expect(f.rec.started).toEqual([]);
+  });
   it("an existing page title or watched link is not a new topic by itself", async () => {
     for (const words of ["把报名网页的标题改蓝", "看一下 " + url, "还是刚才那个"]) {
       const f = setupFollow(words, [review, ...pages]);

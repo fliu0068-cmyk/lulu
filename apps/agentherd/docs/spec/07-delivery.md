@@ -256,7 +256,8 @@ plus the Core notification, follow-up, GitHub, Herder and Host suites.
    review body to the model. Expect no worker, post or pending approval.
 
 8. In the paired Herder tests, mark a vague review reply as a new
-   topic. Check no worker starts. Request a draft and verify one read.
+   topic. Repeat with an explicit request for a review draft. Check no
+   worker starts. Use the review tool and verify one read.
    Select a page before specifying the edit. Interleave a PR alert and
    check one dispatch to the selected page with the owner's limits.
    Reject a shortened instruction. Verify that explicit independent

@@ -117,6 +117,15 @@ export function independentWork(
     );
   if (explicit || newWorkspace) return true;
   if (f.original || f.offer) return false;
+  if (
+    f.items.some((item) => item.id.startsWith("pr:")) &&
+    /(?:拟|草稿|回复|答复|怎么回|如何回|\b(?:draft|reply|respond|response)\b)/iu.test(words) &&
+    (/(?:评审|评论|\b(?:review|comment|PR)\b)/iu.test(words) ||
+      /^(?:(?:请|先|帮我)*(?:拟|写|起草)?(?:一?[条份个])?(?:回复|答复|怎么回|如何回)|(?:please )?draft a (?:reply|response))[。.！!？?]*$/iu.test(
+        words,
+      ))
+  )
+    return false;
   const items = new Set(f.items.map((item) => item.id));
   if (
     f.items.some((item) => item.label.length > 1 && words.includes(item.label)) ||
