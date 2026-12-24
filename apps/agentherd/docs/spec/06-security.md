@@ -154,4 +154,18 @@ valid through both steps. Check the held inputs again at launch.
 Do not run a test on a failed, ambiguous or unconfirmed edit. Keep the
 confirmed edit in the result after cancellation or a test failure.
 Revocation blocks pending steps and stops the active restricted group.
-No test can inherit the document, install, network or machine access.
+No test can inherit the document, install, network or machine access.\n\n## A one-time reference for a project
+
+[ADR 0148](../adr/0148-lulu-project-reference.md) keeps both reads out
+of the saved action. Accept a decision only from the paired channel or
+its pet. A direct invocation cannot approve a file step. Require a single
+project, one file beneath it, and a separate reference outside it and
+the profile. Check deny rules and reject hidden paths, links, changed
+metadata and invalid text. Use the helper with both descriptors held.
+Keep file contents local and report only equality or a stopped check.
+
+A valid difference is a completed comparison. It may precede an explicit
+project choice. Invalidate the pending read if the owner revokes, the
+pairing changes or a newer project offer supersedes it. Recheck the
+project and any test inputs before saving. A later comparison requires
+its own one-use card even for the same two files.\n

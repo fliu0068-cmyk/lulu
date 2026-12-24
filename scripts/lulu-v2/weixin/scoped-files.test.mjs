@@ -766,6 +766,16 @@ test("a reference is read once and never becomes a project permission after rest
     await outcome(f, /已修改 1 处/u);
     assert.deepEqual(feed.pending(), []);
     assert.equal(readFileSync(target, "utf8"), contents.replace("49", "50"));
+    const recheck = request().slice(request().indexOf("核对文案"));
+    await f.say(recheck, "90071992547400000");
+    assert.deepEqual(feed.pending(), []);
+    await f.say(recheck);
+    const [again] = feed.pending();
+    assert.ok(again, "even a saved project requires fresh consent for the reference");
+    assert.deepEqual(again.options.map((o) => o.action), ["grant-step", "deny"]);
+    await feed.press(again.target, "grant-step");
+    await outcome(f, /两份文案不同/u);
+    assert.equal((await herd.projectPermissions()).length, 1);
     await f.say(edit(reference));
     const [pending] = feed.pending();
     assert.deepEqual(pending.options.map((o) => o.action), ["grant-step", "deny"]);
@@ -774,6 +784,38 @@ test("a reference is read once and never becomes a project permission after rest
     const [entry] = await herd.projectPermissions();
     assert.equal(herd.revokeProjectPermission(entry.code), true);
     assert.deepEqual(await herd.projectPermissions(), []);
+  } finally {
+    await herd.stop();
+  }
+});
+
+test("a comparison never stores permissions after a step, denial, or a replaced reference", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const { f, feed, herd } = await scopedFileFixture(t);
+  const { target, reference, contents, request } = referencePair(t);
+  try {
+    await f.say(request());
+    const [denied] = feed.pending();
+    await feed.press(denied.target, "deny");
+    await assert.rejects(feed.press(denied.target, "grant-project"));
+    await f.say(request());
+    const [once] = feed.pending();
+    await feed.press(once.target, "grant-step");
+    await outcome(f, /仅核对这一次/u);
+    assert.deepEqual(await herd.projectPermissions(), []);
+    await feed.say(request());
+    const [changed] = feed.pending();
+    renameSync(reference, reference + "-old");
+    writeFileSync(reference, contents);
+    await feed.press(changed.target, "grant-project");
+    await outcome(f, /未完成核对/u);
+    assert.deepEqual(await herd.projectPermissions(), []);
+    assert.deepEqual(feed.pending(), []);
+    assert.ok(f.sent.every((m) => !m.text?.includes(contents)));
+    for (const file of [target, reference, reference + "-old"])
+      assert.equal(readFileSync(file, "utf8"), contents);
+    assert.deepEqual(herd.tasks(), []);
   } finally {
     await herd.stop();
   }

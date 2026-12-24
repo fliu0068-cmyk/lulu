@@ -382,4 +382,12 @@ previously selected restricted test. Handle this request before model
 dispatch. A PR event, a task reply or a general request to check a file
 cannot select this permission. Saving a choice performs neither action.
 Return one result covering the edit and the observed script exit or
-reason for stopping. Do not claim the script inspected the document.
+reason for stopping. Do not claim the script inspected the document.\n\n## Compare a project document with a temporary draft
+
+A standalone paired message can name two existing documents while the
+owner confirms a project. Show the project, each file and the scope of
+each choice. A single step only compares. The project choice also saves
+the stated future project actions after a successful comparison. Leave
+the draft out of every saved action. Handle a later explicit comparison
+before model dispatch and ask once for both reads. A quote, voice input,
+an attachment or an event cannot request or approve these file operations.\n

@@ -172,13 +172,62 @@ func projectID(_ fd: Int32, _ path: String) -> String? {
     return value
 }
 
+func textPath(_ folder: String, _ name: String) -> Bool {
+    let lower = name.lowercased()
+    return folder.hasPrefix("/") && folder != "/" && !name.contains("/") && !name.hasPrefix(".") &&
+          !folder.split(separator: "/").contains(where: { $0.hasPrefix(".") }) &&
+          (lower.hasSuffix(".md") || lower.hasSuffix(".txt")) &&
+          !["agents.md", "claude.md", "skill.md", "gemini.md"].contains(lower)
+}
+
+// Metadata probes use edit-info. Read only the two confirmed files and
+// expose only the outcome. Check both held paths again after the reads.
+func compareText(_ args: [String]) -> String {
+    let project = args[2], target = args[4], name = args[5]
+    let other = args[7], draft = args[8]
+    guard textPath(target, name), textPath(other, draft),
+          target == project || target.hasPrefix(project + "/"),
+          other != project, !other.hasPrefix(project + "/") else { return "unsafe" }
+    let flags = O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
+    let base = open(project, flags)
+    guard base >= 0 else { return status(errno) }
+    defer { close(base) }
+    guard projectID(base, project) == args[3] else { return "changed" }
+    let relative = target == project ? "." : String(target.dropFirst(project.count + 1))
+    let dir = openat(base, relative, flags)
+    guard dir >= 0 else { return status(errno) }
+    defer { close(dir) }
+    let ref = open(other, flags)
+    guard ref >= 0 else { return status(errno) }
+    defer { close(ref) }
+    guard sourceID(dir, name) != nil, sourceID(ref, draft) != nil else { return "changed" }
+    let readFlags = O_RDONLY | O_SHLOCK | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+    let first = openat(dir, name, readFlags)
+    guard first >= 0 else { return status(errno) }
+    defer { close(first) }
+    let second = openat(ref, draft, readFlags)
+    guard second >= 0 else { return status(errno) }
+    defer { close(second) }
+    func matches(_ folder: Int32, _ file: Int32, _ offset: Int) -> Bool {
+        let path = args[offset], leaf = args[offset + 1]
+        guard let parent = verified(folder, path), sameFile(folder, leaf, file),
+              let version = editVersion(file, path + "/" + leaf) else { return false }
+        return parent + "|" + version == args[offset + 2]
+    }
+    func current() -> Bool {
+        var a = stat(), b = stat()
+        return projectID(base, project) == args[3] && fstat(base, &a) == 0 &&
+            fstat(dir, &b) == 0 && a.st_dev == b.st_dev &&
+            matches(dir, first, 4) && matches(ref, second, 7)
+    }
+    guard current(), let left = readText(first), let right = readText(second),
+          current() else { return "changed" }
+    return left == right ? "same" : "different"
+}
+
 func editText(_ args: [String]) -> String {
     let folder = args[2], name = args[3], preview = args[1] == "edit-info"
-    let lower = name.lowercased()
-    guard folder.hasPrefix("/"), folder != "/", !name.contains("/"), !name.hasPrefix("."),
-          !folder.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
-          lower.hasSuffix(".md") || lower.hasSuffix(".txt"),
-          !["agents.md", "claude.md", "skill.md", "gemini.md"].contains(lower) else { return "unsafe" }
+    guard textPath(folder, name) else { return "unsafe" }
     let scoped = args[1] == "project-edit"
     let project = scoped ? args[6] : ""
     let flagsDir = O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
@@ -262,6 +311,8 @@ if args.count == 3 && args[1] == "project-id" {
     let fd = open(args[2], O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
     defer { if fd >= 0 { close(fd) } }
     print(projectID(fd, args[2]) ?? "unsafe")
+} else if args.count == 10 && args[1] == "compare-text" {
+    print(compareText(args))
 } else if (args.count == 4 && args[1] == "edit-info") || (args.count == 6 && args[1] == "edit") ||
           (args.count == 8 && args[1] == "project-edit") {
     print(editText(args))

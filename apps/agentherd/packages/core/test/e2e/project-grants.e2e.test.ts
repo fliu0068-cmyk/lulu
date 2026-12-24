@@ -484,3 +484,109 @@ it("cannot substitute a text-only decision for a saved script or change its fing
   expect(g.notes().at(-1)).toContain("只允许修改文案");
   expect(g.run).not.toHaveBeenCalled();
 });
+
+// E2E-LULU-PROJECT-REFERENCE. Only the existing action may survive a comparison.
+const referenceRequest =
+  "授权项目「" +
+  project +
+  "」并允许受限测试「guide.test.cjs」并核对文案「" +
+  project +
+  "/docs/title.md」与参考稿「/work/Design drafts/title.txt」";
+it.each(["step", "project", "deny"])(
+  "keeps the one-time reference separate on %s",
+  async (mode) => {
+    const f = await boot();
+    const read = vi.fn(async () => "different" as const);
+    f.prepareGrant.compareText = async () => read;
+    await f.send(referenceRequest, "channel");
+    const card = f.cards().at(-1)!;
+    expect(card.body).toContain("guide.test.cjs");
+    expect(card.body).toContain("仅本次只读");
+    expect(read).not.toHaveBeenCalled();
+    await f.answer(card.itemId, "local", mode === "deny" ? "deny" : "grant-" + mode);
+    await f.answer(card.itemId, "channel");
+    if (mode !== "deny") await vi.waitFor(() => expect(f.notes().at(-1)).toContain("两份文案不同"));
+    expect(read).toHaveBeenCalledTimes(mode === "deny" ? 0 : 1);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.executed).not.toHaveBeenCalled();
+    const saved = await f.herd.projectPermissions();
+    if (mode === "project") {
+      expect(saved).toMatchObject([{ root: project, test: ["guide.test.cjs"], testActive: true }]);
+      expect(JSON.stringify(saved)).not.toContain("Design drafts");
+      expect(f.notes().at(-1)).toContain("两份文案不同");
+    } else expect(saved).toEqual([]);
+  },
+);
+
+it.each(["revoke", "timeout", "other offer", "lost binding", "read error"])(
+  "does not remember a project when the comparison ends with %s",
+  async (change) => {
+    const f = await boot();
+    const started = gate(),
+      hold = gate();
+    f.prepareGrant.compareText = async () => async () => {
+      started.release();
+      await hold.promise;
+      if (change === "read error") throw Error("not confirmed");
+      return "same";
+    };
+    await f.send(referenceRequest);
+    const id = f.cards().at(-1)!.itemId;
+    // Weixin consumes each inbound packet serially. Returning from the
+    // decision must let the very next packet revoke a pending read.
+    await f.answer(id, "channel");
+    await started.promise;
+    if (change === "revoke") await f.send("撤销授权 " + id.slice(6, 14));
+    if (change === "timeout") await f.clock.advance(300_000);
+    if (change === "other offer") await f.offer();
+    if (change === "lost binding") f.unlink();
+    hold.release();
+    if (change !== "lost binding") {
+      await vi.waitFor(() => expect(f.notes().some((s) => s.includes("未完成核对"))).toBe(true));
+      expect(await f.herd.projectPermissions()).toEqual([]);
+    }
+    expect(f.notes().some((s) => s.includes("已授权项目"))).toBe(false);
+    expect(f.run).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a new step for every later read and invalidates it on revoke and regrant", async () => {
+  const f = await boot();
+  const read = vi.fn(async () => "same" as const);
+  f.prepareGrant.compareText = async () => read;
+  const code = await f.allow();
+  const command = referenceRequest.slice(referenceRequest.indexOf("核对文案"));
+  await f.send(command, "channel", f.now() - 1000);
+  expect(f.cards()).toEqual([]);
+  await f.send(command, "channel");
+  const pending = f.cards().at(-1)!;
+  expect(pending.options.map((o) => o.action)).toEqual(["grant-step", "deny"]);
+  expect(f.herd.revokeProjectPermission(code)).toBe(true);
+  await f.allow();
+  await f.answer(pending.itemId, "local", "grant-step");
+  expect(read).not.toHaveBeenCalled();
+  await f.send(command);
+  const next = f.cards().at(-1)!;
+  await f.answer(next.itemId, "channel", "grant-step");
+  await f.answer(next.itemId, "local", "grant-step");
+  expect(read).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("两份文案一致"));
+  await f.send(command);
+  expect(f.cards()).toHaveLength(1);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("requires the paired decision surface for both choices on a reference card", async () => {
+  const f = await boot();
+  const read = vi.fn(async () => "same" as const);
+  f.prepareGrant.compareText = async () => read;
+  await f.send(referenceRequest);
+  const target = f.cards().at(-1)!.itemId;
+  for (const action of ["grant-project", "grant-step"])
+    await f.herd.handle({ kind: "action", from: "owner", target, action });
+  expect(f.cards()).toHaveLength(1);
+  expect(read).not.toHaveBeenCalled();
+  await f.answer(target, "local", "grant-step");
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(await f.herd.projectPermissions()).toEqual([]);
+});
