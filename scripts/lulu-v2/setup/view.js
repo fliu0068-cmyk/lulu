@@ -70,7 +70,7 @@ function show(n) {
     $("example").textContent = phone ? "任务列表" : "帮我整理一下今天的工作计划。";
     $("followup").textContent = phone ? "在微信里发出这句话，就能查看任务进度。" : "也可以发一个 GitHub PR 链接，问问是否已经合并。";
     $("start").textContent = phone ? "关联并启动微信与桌宠" : "打开桌宠";
-    $("scope").textContent = phone ? "首次收到微信消息后，桌面对话和任务通知也会发到本人微信。请引用审批消息回复「同意」或「拒绝」。" :
+    $("scope").textContent = phone ? "首次收到微信消息后，桌面对话和任务通知也会发到本人微信。请引用审批消息，回复卡片上的完整选项。无法引用时发「待审批」。" :
       "将切换到独立桌面档案。原微信档案和任务会保留。";
   }
 }
