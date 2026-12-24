@@ -1,10 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  linkSync,
+  symlinkSync,
+  unlinkSync,
+  renameSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { weixinPages } from "../../../apps/agentherd/packages/host/src/weixin-pages.ts";
+import { decryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js";
 import { WeixinChannel } from "./native-channel.mjs";
 import { openState } from "./bridge.mjs";
 import { parseBatchAnswer } from "../../../apps/agentherd/packages/core/src/inbox.ts";
@@ -13,8 +27,8 @@ import {
   PetFeed,
   petConversation,
 } from "../../../apps/agentherd/packages/host/src/pet.ts";
+import { binding, captureUploads, pairedFixture } from "./fixtures/paired.mjs";
 
-const binding = { channelId: "weixin", ownerId: "local-owner", data: {} };
 const card = (id, title = id) => ({
   kind: "item",
   itemId: id,
@@ -27,79 +41,124 @@ const card = (id, title = id) => ({
   ],
 });
 function fixture(t, noIds = false) {
-  const home = mkdtempSync(join(tmpdir(), "wx-native-"));
-  const store = openState(home);
-  const a = { bot: "bot", owner: "phone", token: "mock", baseUrl: "invalid" };
-  store.bind(a, Date.now() - 10000);
-  const sent = [],
-    received = [];
-  let n = 0,
-    valid = true,
-    now = Date.now();
-  const api = {
-    getUpdates: ({ abortSignal }) =>
-      new Promise((resolve) =>
-        abortSignal.addEventListener("abort", () => resolve({}), {
-          once: true,
-        }),
-      ),
-    sendMessage: async ({ body: { msg } }) => {
-      const id = String(90071992547409930n + BigInt(sent.length));
-      sent.push({
-        id,
-        msg,
-        item: msg.item_list[0],
-        text: msg.item_list[0].text_item?.text,
-      });
-      return noIds ? { ret: 0 } : { ret: 0, message_id: id };
-    },
-  };
-  const channel = new WeixinChannel({
-    api,
-    open: () => ({ store, valid: () => valid }),
-    now: () => now,
-    batchAnswer: parseBatchAnswer,
-  });
-  const packet = (text, quote) => ({
-    from_user_id: "phone",
-    message_type: 1,
-    message_id: String(++n),
-    create_time_ms: now,
-    context_token: "mock-context",
-    item_list: [
-      {
-        type: 1,
-        text_item: { text },
-        ...(quote ? { ref_msg: { svr_id: quote } } : {}),
-      },
-    ],
-  });
-  const say = (text, quote) => channel.receive(packet(text, quote));
-  const init = async () => {
-    await channel.start(binding, (m) => received.push(m));
-    await say("开始");
-    received.length = 0;
-  };
-  t.after(async () => {
-    if (channel.io) await channel.stop();
-    rmSync(home, { recursive: true, force: true });
-  });
-  return {
-    channel,
-    sent,
-    received,
-    packet,
-    say,
-    home,
-    init,
-    invalid: () => {
-      valid = false;
-    },
-    later: (ms = 3600001) => {
-      now += ms;
-    },
-  };
+  return pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, noIds);
 }
+
+test("approval snapshots keep one copy of the operation, including line breaks and paths", async (t) => {
+  const f = fixture(t);
+  await f.init();
+  const instruction =
+    "请引用本条回复「同意」或「拒绝」。无法引用时，发送「待审批」获取编号。";
+  const commands = [
+    "pwd && ls -la",
+    "cat > hello.html <<'HTML'\n<p>Hello Lulu</p>\n<p>Hello Lulu</p>\nHTML",
+    "cat /demo/b/hello.html",
+  ];
+  for (const [i, command] of commands.entries()) {
+    await f.channel.send({
+      ...card(String(i), command.split("\n")[0]),
+      taskLabel: "创建网页",
+      body: command,
+      reason: "微信共享任务需要本人确认",
+      risk: "medium",
+    });
+    await f.channel.queue;
+    assert.equal(
+      f.sent.at(-1).text,
+      [
+        "待审批 · 创建网页",
+        command,
+        "微信共享任务需要本人确认",
+        "中等风险",
+        instruction,
+      ].join("\n"),
+    );
+  }
+  const path = "/demo/a/hello.html";
+  const view = { ...card("write", "Write " + path), body: path };
+  const ref = await f.channel.send(view);
+  await f.channel.queue;
+  assert.equal(
+    f.sent.at(-1).text,
+    ["待审批 · 写入 " + path, "高风险", instruction].join("\n"),
+  );
+  const original = f.sent.at(-1).id;
+  await f.channel.update(ref, { ...view, title: "写入 " + path, body: "" });
+  await f.channel.queue;
+  await f.say("同意", original);
+  assert.deepEqual(f.received, []);
+  await f.say(
+    "同意",
+    f.sent.findLast((m) => m.text.includes("写入 " + path)).id,
+  );
+  assert.equal(f.received[0].target, "write");
+  await f.channel.update(ref, { ...view, options: [], final: "你已批准" });
+  await f.channel.queue;
+  assert.match(f.sent.at(-1).text, /你已批准/);
+  assert.doesNotMatch(f.sent.at(-1).text, /已完成|已写入/);
+});
+
+test("a long command stays intact through Pi and the shared inbox, also on grouped cards", async (t) => {
+  const { Inbox } = await import(
+    "../../../apps/agentherd/packages/core/src/inbox.ts"
+  );
+  const { FakeClock } = await import(
+    "../../../apps/agentherd/packages/core/src/clock.ts"
+  );
+  const { toolCallOf } = await import(
+    "../../../apps/agentherd/packages/pi-acp/src/map.ts"
+  );
+  const { toToolCallInfo } = await import(
+    "../../../apps/agentherd/packages/acp-client/src/mapping.ts"
+  );
+  const f = fixture(t);
+  await f.init();
+  const clock = new FakeClock();
+  const inbox = new Inbox({
+    binding,
+    channel: f.channel,
+    clock,
+    store: { audit() {}, updateItem() {}, insertDecision() {} },
+  });
+  t.after(() => inbox.stop());
+  const command = [
+    "cat > hello.html <<'HTML'",
+    ...Array(32).fill("x".repeat(66)),
+    "HTML",
+  ].join("\n");
+  for (const [id, text] of [
+    ["one", command],
+    ["two", "pwd"],
+    ["three", "x".repeat(3000)],
+  ]) {
+    const toolCall = toToolCallInfo(
+      toolCallOf(id, "bash", { command: text }, "/demo"),
+    );
+    assert.equal(toolCall.command, text);
+    await inbox.add(
+      {
+        id,
+        sessionId: id,
+        profileId: "pi",
+        cwd: "/demo",
+        kind: "permission",
+        state: "open",
+        createdAt: clock.now().toISOString(),
+        risk: "medium",
+        title: toolCall.title,
+        body: text,
+        toolCall,
+      },
+      { answer: () => assert.fail("unexpected decision") },
+      "weixin: review required",
+    );
+    await f.channel.queue;
+  }
+  assert.ok(f.sent[0].text.includes(command));
+  assert.equal(f.sent.filter((m) => m.text?.includes("cat >")).length, 1);
+  assert.deepEqual([...f.channel.pending.keys()], ["one", "two"]);
+  assert.match(f.sent.at(-1).text, /桌面/);
+});
 
 test("first fresh owner message delivers each open approval once with its own quote target", async (t) => {
   const f = fixture(t);
@@ -383,6 +442,57 @@ test("SDK 11/12 pair shares a run and call ID across an intervening message", as
   assert.doesNotMatch(JSON.stringify(f.sent), /private-id|never send this/);
 });
 
+test("progress diagnostics separate a queued pair from API acceptance and missing receipts", async (t) => {
+  const f = fixture(t);
+  await f.init();
+  const events = [];
+  f.channel.traceProgress = (event) => events.push(event);
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  let writes = 0;
+  f.channel.api.sendMessage = async () => (++writes === 1 ? pending : {});
+  const tool = {
+    scope: "private-task",
+    name: "private_tool",
+    id: "private-call",
+    args: "private",
+  };
+  f.channel.progress({ ...tool, phase: "start" });
+  f.later(9000);
+  f.channel.progress({ ...tool, phase: "settle" });
+  assert.deepEqual(
+    events.map((e) => e.state),
+    ["observed", "queued", "observed", "queued"],
+  );
+  release({ ret: 0 });
+  await f.channel.queue;
+  assert.equal(writes, 2);
+  assert.equal(new Set(events.map((e) => e.pair)).size, 1);
+  assert.deepEqual(
+    events.slice(-2).map((e) => [e.phase, e.state, e.outcome, e.ms]),
+    [
+      ["start", "accepted", "pending", 9000],
+      ["end", "unconfirmed", "unknown", 9000],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(events), /private|phone|mock|delivered/);
+  f.channel.api.sendMessage = async () => {
+    writes++;
+    throw Error("network");
+  };
+  f.channel.progress({ ...tool, phase: "start" });
+  await f.channel.queue;
+  assert.equal(events.at(-1).state, "unconfirmed");
+  f.channel.traceProgress = () => {
+    throw Error("diagnostics unavailable");
+  };
+  f.channel.progress({ ...tool, phase: "end", status: "failed" });
+  await f.channel.queue;
+  assert.equal(writes, 4);
+});
+
 test("settling one task leaves concurrent tools intact and permits ID reuse next turn", async (t) => {
   const f = fixture(t);
   await f.init();
@@ -436,6 +546,7 @@ turns:
     - end_turn: end_turn
 `,
   );
+  const surfaces = [];
   const herd = new Herd({
     home: f.home,
     userHome: f.home,
@@ -454,7 +565,10 @@ turns:
       },
     ],
     herder: (h) => ({
-      ownerMessage: (text) => h.recordTurn("owner", text),
+      ownerMessage(text, _images, _handedBack, _questionId, surface) {
+        surfaces.push(surface);
+        h.recordTurn("owner", text);
+      },
       ownerAnswer() {},
       event() {},
       async stop() {},
@@ -474,6 +588,7 @@ turns:
       history.map((x) => x.text),
       ["从微信发起", "从桌面继续"],
     );
+    assert.deepEqual(surfaces, ["weixin", "desktop"]);
     const run = herd.run("mock", f.home, "test");
     for (let i = 0; i < 300 && !feed.pending().length; i++) await sleep(15);
     await f.channel.queue;
@@ -493,7 +608,91 @@ turns:
   }
 });
 
-test("ACP rule denial and summary prompts settle each Weixin tool pair once", {
+test(
+  "quoting an earlier report continues only its task, even for identical filenames",
+  {
+    timeout: 15000,
+  },
+  async (t) => {
+    const f = fixture(t);
+    const script = join(f.home, "revise.yaml");
+    const bin = fileURLToPath(
+      new URL(
+        "../../../apps/agentherd/packages/mock-agent/bin/mock-agent.ts",
+        import.meta.url,
+      ),
+    );
+    writeFileSync(
+      script,
+      `
+turns:
+  - - message: "hello.html 第一版"
+    - end_turn: end_turn
+  - - message: "hello.html 第二版"
+    - end_turn: end_turn
+`,
+    );
+    const herd = new Herd({
+      home: f.home,
+      userHome: f.home,
+      channel: f.channel,
+      binding,
+      mode: "observe",
+      locale: "zh-CN",
+      profiles: [
+        {
+          id: "mock",
+          name: "Mock",
+          command: [process.execPath, bin, "--script", script],
+          env: {},
+          exporter: null,
+        },
+      ],
+    });
+    try {
+      await herd.start();
+      await f.say("任务列表");
+      const first = await herd.startTask("mock", undefined, "网页 A");
+      await first.turn;
+      const second = await herd.startTask("mock", undefined, "网页 B");
+      await second.turn;
+      await f.channel.queue;
+      const reports = f.sent.filter((s) =>
+        s.text?.includes("hello.html 第一版"),
+      );
+      assert.equal(reports.length, 2);
+      const revise = "把标题换成蓝色";
+      await f.say(revise, reports[0].id);
+      for (let i = 0; i < 300; i++) {
+        if (f.sent.some((s) => s.text?.includes("hello.html 第二版"))) break;
+        await sleep(15);
+      }
+      const turns = (id) => herd.transcript(id).entries.map((e) => e.text);
+      assert.ok(turns(first.taskId).includes(revise));
+      assert.ok(turns(first.taskId).includes("hello.html 第二版"));
+      assert.ok(!turns(second.taskId).includes(revise));
+      // Closing the worker keeps the task on the board. A fresh quoted
+      // follow-up reopens that task, without pinning an old file version.
+      await herd.endTask(first.taskId, "finished");
+      const again = "再改一次";
+      await f.say(again, reports[0].id);
+      for (let i = 0; i < 300 && !turns(first.taskId).includes(again); i++)
+        await sleep(15);
+      assert.ok(turns(first.taskId).includes(again));
+      assert.ok(!turns(second.taskId).includes(again));
+      await f.say("发给我", "987654321");
+      await f.channel.queue;
+      assert.ok(f.sent.some((s) => s.text?.includes("引用已失效")));
+      for (const task of [first, second])
+        assert.ok(!turns(task.taskId).includes("发给我"));
+      assert.equal(herd.tasks().length, 2);
+    } finally {
+      await herd.stop();
+    }
+  },
+);
+
+test("rule denial stops a paired turn and a fresh summary settles its own Weixin tool pair", {
   timeout: 15000,
 }, async (t) => {
   const f = fixture(t);
@@ -548,7 +747,22 @@ turns:
     });
     await f.say("任务列表");
     const run = await herd.run("mock", f.home, "test");
-    assert.equal(run.stopReason, "end_turn");
+    // ACP may finish before the cancellation arrives. Either way this
+    // request must report the denial and cannot start a summary prompt.
+    assert.ok(["cancelled", "end_turn"].includes(run.stopReason));
+    await f.channel.queue;
+    assert.equal(f.sent.filter(m => m.text?.includes("拒绝规则")).length, 1);
+    assert.deepEqual(f.sent.filter(m => [11, 12].includes(m.item.type)).map(m => m.item.type), [11, 12]);
+    assert.equal(f.sent.some(m => m.text?.includes("many words")), false);
+    writeFileSync(script, `
+turns:
+  - - message: "${"many words ".repeat(600)}"
+    - end_turn: end_turn
+  - - tool_call: { id: summary, title: "Inspect draft", kind: read, status: pending }
+    - end_turn: end_turn
+`);
+    const fresh = await herd.run("mock", f.home, "summarize");
+    assert.equal(fresh.stopReason, "end_turn");
     await f.channel.queue;
     const progress = f.sent.filter(
       ({ item }) => item.type === 11 || item.type === 12,
@@ -845,6 +1059,635 @@ test("old private commands stay local and closed questions are not sent twice", 
   assert.equal(f.sent.at(-1).text.trim(), "答复");
 });
 
+test("a verified page binds the approved bytes to one scratch task and expires after a day", async (t) => {
+  const { toolCallOf } = await import(
+    "../../../apps/agentherd/packages/pi-acp/src/map.ts"
+  );
+  const home = mkdtempSync(join(tmpdir(), "page-record-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = "01234567-0000-4000-a000-000000000001";
+  const cwd = join(home, "tasks", id.slice(0, 8));
+  mkdirSync(cwd, { recursive: true });
+  const file = join(cwd, "index.html");
+  const content = "<main>" + "x".repeat(4096) + "</main>";
+  const call = toolCallOf(
+    "worker",
+    "write",
+    { path: "index.html", content, pageDigest: "forged" },
+    cwd,
+  );
+  assert.notEqual(call.rawInput.pageDigest, "forged");
+  assert.ok(call.rawInput.content.length < content.length);
+  writeFileSync(file, content);
+  const now = Date.now();
+  const owner = "bound";
+  const item = {
+    state: "decided",
+    kind: "permission",
+    sessionId: id,
+    cwd,
+    profileId: "pi",
+    toolCall: { ...call, paths: [file] },
+  };
+  const decision = {
+    itemId: "approved",
+    ownerId: owner,
+    action: "allow",
+    source: "human",
+    createdAt: new Date(now).toISOString(),
+  };
+  const task = { id, title: "test", stage: "done" };
+  const workspace = { kind: "scratch" };
+  const entry = { role: "tool", status: "completed", text: call.title };
+  const herd = {
+    tasks: () => [task],
+    store: {
+      recentDecisions: () => [decision],
+      getItem: () => item,
+      task: () => ({ cwd, profileId: "pi", workspace }),
+      transcript: () => [entry],
+    },
+  };
+  const list = (time = now) => weixinPages(herd, home, owner, time);
+  assert.equal(list()[0].read().toString(), content);
+  assert.equal(list(now + 86400000).length, 0);
+  for (const [record, field, value] of [
+    [task, "stage", "working"],
+    [entry, "status", "failed"],
+    [workspace, "kind", "copy"],
+    [decision, "source", "rule"],
+    [decision, "action", "deny"],
+    [decision, "ownerId", "someone-else"],
+  ]) {
+    const before = record[field];
+    record[field] = value;
+    assert.equal(list().length, 0);
+    record[field] = before;
+  }
+  const outside = join(home, "outside.html");
+  writeFileSync(outside, content);
+  unlinkSync(file);
+  symlinkSync(outside, file);
+  assert.equal(list().length, 0);
+  unlinkSync(file);
+  linkSync(outside, file);
+  assert.equal(list().length, 0);
+  unlinkSync(file);
+  renameSync(cwd, cwd + "-original");
+  symlinkSync(home, cwd);
+  writeFileSync(join(home, "index.html"), content);
+  assert.equal(list().length, 0);
+});
+
+function mockUpload(f) {
+  return captureUploads(f, decryptAesEcb);
+}
+
+test("natural page requests select by report or code without a model turn", async (t) => {
+  const f = fixture(t);
+  await f.init();
+  const uploads = mockUpload(f);
+  const pages = ["one", "two"].map((taskId) => ({
+    name: "hello.html", taskId, title: "网页", version: taskId,
+    size: 3, read: () => Buffer.from(taskId),
+  }));
+  f.channel.pages = () => pages;
+  for (const page of pages)
+    await f.channel.send({ kind: "report", result: "done", taskId: page.taskId,
+      title: "完成", body: "已创建 hello.html" });
+  await f.channel.queue;
+  const [one, two] = f.sent;
+  await f.say("发给我html文件");
+  assert.equal(f.received.length, 0);
+  assert.equal(f.sent.length, 3);
+  const codes = [...f.sent.at(-1).text.matchAll(/取件 ([A-F0-9]{8})/g)];
+  assert.equal(codes.length, 2);
+  await f.say("直接给我文件", "123");
+  const partial = f.packet("请发给我 HTML 文件。", one.id);
+  partial.item_list[0].ref_msg.partial_text = { startindex: 1 };
+  await f.channel.receive(partial);
+  assert.equal(uploads.length, 0);
+  await f.say("直接给我文件", one.id);
+  await f.say("取件 " + codes[0][1]);
+  assert.deepEqual(uploads, [Buffer.from("one")]);
+  await f.say("请发给我 HTML 文件。", two.id);
+  assert.deepEqual(uploads, [Buffer.from("one"), Buffer.from("two")]);
+  assert.equal(f.received.length, 0);
+  for (const words of ["别发给我文件", "发给同事", "发给我文件的源码", "发"])
+    await f.say(words, two.id);
+  assert.equal(uploads.length, 2);
+  assert.equal(f.received.length, 4);
+});
+
+test("pickup uses only a fresh complete owner quote, never a filename, latest task or approval", async (t) => {
+  const f = fixture(t);
+  await f.init();
+  const uploads = mockUpload(f);
+  const pages = ["first", "second"].map((taskId) => ({
+    name: "hello.html",
+    taskId,
+    title: "网页",
+    version: taskId,
+    size: taskId.length,
+    read: () => Buffer.from(taskId),
+  }));
+  f.channel.pages = () => pages;
+  for (const p of pages)
+    await f.channel.send({
+      kind: "report",
+      result: "done",
+      taskId: p.taskId,
+      title: "完成",
+      body: "📄 hello.html：/private/folder/hello.html",
+    });
+  await f.channel.queue;
+  const [a, b] = f.sent;
+  assert.doesNotMatch(a.text, /private/);
+  await f.say("发给我");
+  assert.match(f.sent.at(-1).text, /选择要发/);
+  await f.say("发给我", "9999");
+  await f.say("取件 错误编号", a.id);
+  await f.say("取件", a.id);
+  const partial = f.packet("发给我", a.id);
+  partial.item_list[0].ref_msg.partial_text = { startindex: 1 };
+  await f.channel.receive(partial);
+  await f.channel.receive({
+    ...f.packet("发给我", a.id),
+    from_user_id: "other",
+  });
+  const voice = f.packet("发给我", a.id);
+  voice.item_list[0] = {
+    type: 3,
+    voice_item: { text: "发给我" },
+    ref_msg: { svr_id: a.id },
+  };
+  await f.channel.receive(voice);
+  await f.channel.send(card("item"));
+  await f.channel.queue;
+  await f.say("发给我", f.sent.at(-1).id);
+  assert.equal(uploads.length, 0);
+  assert.equal(f.channel.pending.size, 1);
+  await f.say("发给我", a.id);
+  assert.deepEqual(
+    uploads.map((v) => v.toString()),
+    ["first"],
+  );
+  assert.equal(f.sent.at(-1).item.type, 4);
+  await f.say("发给我", a.id);
+  f.later(300000);
+  await f.say("发给我", b.id);
+  assert.equal(uploads.length, 1);
+  assert.equal(f.received.length, 0);
+});
+
+test("pickup refuses another CDN, a changed binding and a failed upload without retry", async (t) => {
+  for (const failure of ["redirect", "binding", "failed", "uncertain"]) {
+    const f = fixture(t, failure === "uncertain");
+    await f.init();
+    f.channel.pages = () => [
+      {
+        taskId: "page",
+        title: "演示",
+        version: "1",
+        name: "a.html",
+        size: 4,
+        read: () => Buffer.from("test"),
+      },
+    ];
+    let requests = 0;
+    let uploads = 0;
+    f.channel.api.getUploadUrl = async () => {
+      requests++;
+      if (failure === "binding") f.invalid();
+      return failure === "redirect"
+        ? { upload_full_url: "https://example.invalid/c2c/upload" }
+        : { upload_param: "ok" };
+    };
+    f.channel.api.uploadFetch = async () => {
+      uploads++;
+      if (failure === "failed") throw Error("offline");
+      return new Response(null, { headers: { "x-encrypted-param": "opaque" } });
+    };
+    await f.say("取文件");
+    const code = f.sent.at(-1).text.match(/取件 [A-F0-9]{8}/)[0];
+    await f.say(code);
+    if (failure === "uncertain")
+      assert.match(f.sent.at(-1).text, /没有拿到附件回执/);
+    await f.say(code);
+    assert.equal(requests, 1);
+    assert.equal(uploads, ["failed", "uncertain"].includes(failure) ? 1 : 0);
+    assert.equal(
+      f.sent.filter((s) => s.item.type === 4).length,
+      failure === "uncertain" ? 1 : 0,
+    );
+  }
+});
+
+const pi = fileURLToPath(
+  new URL(
+    "../../../apps/agentherd/apps/desktop/agents/pi/1.5.0/pi/pi",
+    import.meta.url,
+  ),
+);
+for (const { matches, checked, continuing } of [
+  { matches: 1, continuing: true },
+  { matches: 0 },
+  { matches: 1 },
+  { matches: 2 },
+  { matches: 0, checked: true },
+]) {
+  test(
+    continuing
+      ? "paired desktop page resumes by unquoted Weixin voice, retaining approvals and task identity"
+      : checked
+        ? "experiment: Pi offers only one exclusive create-and-check operation"
+        : `new project with ${matches} namesakes: scripted models, real Pi write and quoted approval`,
+    {
+      timeout: 25000,
+      skip: !existsSync(pi) && "local Pi binary unavailable",
+    },
+    async (t) => {
+      const { scriptedPi, dirtyProject, html } = await import(
+        "./fixtures/pi.mjs"
+      );
+      const {
+        registerFauxProvider,
+        fauxAssistantMessage,
+        fauxToolCall,
+        streamSimple,
+      } = await import(
+        "../../../apps/agentherd/packages/herder/node_modules/@earendil-works/pi-ai/dist/compat.js"
+      );
+      const { Herder } = await import(
+        "../../../apps/agentherd/packages/herder/src/herder.ts"
+      );
+      const f = fixture(t);
+      const checks = Array.from({ length: matches }, (_, i) =>
+        dirtyProject(f.home, String(i)),
+      );
+      const worker = await scriptedPi(
+        t,
+        continuing
+          ? ["write", "read", null, "write", "read"]
+          : checked
+            ? ["create_checked_html"]
+            : undefined,
+      );
+      const fake = registerFauxProvider();
+      const feed = new PetFeed({ changed() {} });
+      const bin = fileURLToPath(
+        new URL(
+          "../../../apps/agentherd/packages/pi-acp/bin/pi-acp.ts",
+          import.meta.url,
+        ),
+      );
+      const ownerText =
+        "帮我在一个新的测试项目中创建一个 hello.html，页面中间显示 Hello Lulu，不要修改现有项目。";
+      const herd = new Herd({
+        home: f.home,
+        userHome: f.home,
+        channel: feed.wrap(f.channel),
+        binding,
+        mode: "observe",
+        locale: "zh-CN",
+        ...(continuing ? { followUpScope: "test-link" } : {}),
+        toolProgress: (e) => f.channel.progress(e),
+        profiles: [
+          {
+            id: "pi",
+            name: "Pi",
+            exporter: null,
+            command: [
+              process.execPath,
+              bin,
+              "--pi",
+              pi,
+              "--",
+              ...(checked
+                ? [
+                    "--tools",
+                    "create_checked_html",
+                    "-e",
+                    fileURLToPath(
+                      new URL("./fixtures/create-checked.mjs", import.meta.url),
+                    ),
+                  ]
+                : []),
+              "--no-skills",
+              "--no-prompt-templates",
+              "--no-context-files",
+              "--no-extensions",
+            ],
+            env: {
+              HOME: f.home,
+              ...(checked ? { LULU_TEST_TASKS: join(f.home, "tasks") } : {}),
+              PI_CODING_AGENT_DIR: join(f.home, "pi"),
+              ...worker.env,
+            },
+          },
+        ],
+        agentModels: {
+          list: () => [{ ref: "local/fixture", agents: ["pi"] }],
+          launchFor: () => ({ env: worker.env }),
+        },
+        herder: (host) =>
+          new Herder({
+            host,
+            model: fake.getModel(),
+            streamFn: streamSimple,
+            lookup: false,
+          }),
+      });
+      if (continuing) f.channel.followUps = herd.followUps;
+      if (!checked)
+        f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
+      try {
+        await herd.start();
+        fake.setResponses([
+          fauxAssistantMessage(
+            [fauxToolCall("session_start", { name: "创建网页", ownerText })],
+            { stopReason: "toolUse" },
+          ),
+          fauxAssistantMessage("已开始"),
+          fauxAssistantMessage("已创建 hello.html"),
+        ]);
+        if (continuing) await feed.say(ownerText);
+        else await f.say(ownerText);
+        for (let i = 0; i < 500 && !f.channel.pending.size; i++)
+          await sleep(20);
+        await f.channel.queue;
+        if (continuing) {
+          await f.say("待审批");
+          await f.channel.queue;
+        }
+        const [task] = herd.tasks();
+        assert.equal(herd.tasks().length, 1);
+        const cwd = join(f.home, "tasks", task.id.slice(0, 8));
+        const file = join(cwd, "hello.html");
+        const [request] = f.channel.pending.values();
+        if (checked)
+          assert.deepEqual(
+            worker.requests[0]?.tools?.map((t) => t.function.name),
+            ["create_checked_html"],
+          );
+        else
+          assert.deepEqual(
+            worker.requests[0]?.tools?.map((t) => t.function.name).sort(),
+            continuing ? ["bash", "edit", "read", "write"] : ["read", "write"],
+          );
+        assert.ok(request?.server, "missing file approval");
+        assert.equal(herd.store.getItem(request.target).cwd, cwd);
+        assert.ok(request.summary.includes(file));
+        assert.equal(existsSync(file), false);
+        assert.equal(feed.pending().length, 1);
+        await f.say("同意", request.server);
+        for (let i = 0; i < 500 && herd.tasks()[0].stage !== "done"; i++)
+          await sleep(20);
+        await f.channel.queue;
+        assert.equal(herd.tasks()[0].stage, "done");
+        assert.equal(worker.requests.length, checked ? 2 : 3);
+        assert.match(
+          JSON.stringify(worker.requests[0].messages),
+          /already the new project root/,
+        );
+        assert.match(
+          JSON.stringify(worker.requests.at(-1).messages.at(-1)),
+          /Hello Lulu/,
+        );
+        assert.deepEqual(readdirSync(cwd), ["hello.html"]);
+        assert.equal(readFileSync(file, "utf8"), html);
+        assert.equal(
+          f.sent.filter((m) => m.text?.startsWith("待审批 ·")).length,
+          1,
+        );
+        assert.deepEqual(feed.pending(), []);
+        if (!checked) {
+          const report = f.sent.find((m) => m.text?.includes("取件 "));
+          assert.ok(
+            report,
+            "missing pickup option " +
+              JSON.stringify(f.sent.map((m) => m.text)),
+          );
+          assert.equal(weixinPages(herd, f.home, "another-owner").length, 0);
+          const uploads = mockUpload(f);
+          assert.equal(uploads.length, 0);
+          if (continuing) {
+            const text = "把标题改蓝，别动别的";
+            fake.setResponses([
+              fauxAssistantMessage(
+                [fauxToolCall("session_prompt", { task: task.id, text })],
+                { stopReason: "toolUse" },
+              ),
+              fauxAssistantMessage("正在更新原网页"),
+              fauxAssistantMessage("标题已改成蓝色"),
+            ]);
+            const voice = f.packet("voice");
+            voice.item_list = [{ type: 3, voice_item: { text } }];
+            await f.channel.receive(voice);
+            await f.channel.receive(voice);
+            for (let i = 0; i < 400 && !f.channel.pending.size; i++)
+              await sleep(20);
+            await f.channel.queue;
+            const [next] = f.channel.pending.values();
+            assert.ok(
+              next?.server,
+              "expected second approval " +
+                JSON.stringify(f.sent.map((m) => m.text)),
+            );
+            assert.equal(readFileSync(file, "utf8"), html);
+            assert.equal(herd.store.getItem(next.target).cwd, cwd);
+            await f.say("同意", next.server);
+            for (let i = 0; i < 400 && worker.requests.length < 6; i++)
+              await sleep(20);
+            assert.equal(worker.requests.length, 6);
+            assert.equal(
+              readFileSync(file, "utf8"),
+              html.replace("text-align:center", "text-align:center;color:blue"),
+            );
+            assert.deepEqual(
+              herd.tasks().map((t) => t.id),
+              [task.id],
+            );
+            assert.equal(
+              herd.store
+                .transcript(task.id)
+                .filter((x) => x.role === "prompt" && x.text.includes(text))
+                .length,
+              1,
+            );
+          } else if (matches === 0) {
+            await f.say("发给我", report.id);
+            assert.equal(uploads[0].toString(), html);
+            assert.equal(f.sent.at(-1).item.file_item.file_name, "hello.html");
+            await f.say("发给我", report.id);
+            assert.equal(uploads.length, 1);
+          } else if (matches === 1) {
+            writeFileSync(file, "changed");
+            await f.say("发给我", report.id);
+            assert.equal(uploads.length, 0);
+            assert.match(f.sent.at(-1).text, /文件已变化/);
+          } else {
+            f.channel.messages.clear();
+            f.channel.pickups.clear();
+            await f.say("取文件");
+            const code = f.sent.at(-1).text.match(/取件 [A-F0-9]{8}/)?.[0];
+            assert.ok(code);
+            await f.say(code);
+            await f.say(code);
+            assert.equal(uploads.length, 1);
+            assert.equal(uploads[0].toString(), html);
+          }
+        }
+      } finally {
+        await herd.stop();
+        fake.unregister();
+        for (const check of checks) check();
+      }
+    },
+  );
+}
+
+test("a live folder choice keeps the request verbatim across surfaces, including spaces", async (t) => {
+  const {
+    registerFauxProvider,
+    fauxAssistantMessage,
+    fauxToolCall,
+    streamSimple,
+  } = await import(
+    "../../../apps/agentherd/packages/herder/node_modules/@earendil-works/pi-ai/dist/compat.js"
+  );
+  const { Herder } = await import(
+    "../../../apps/agentherd/packages/herder/src/herder.ts"
+  );
+  const { dirtyProject } = await import("./fixtures/pi.mjs");
+  const f = fixture(t);
+  const feed = new PetFeed({ changed() {} });
+  const fake = registerFauxProvider();
+  const dirs = ["project a", "project b"].map((name) => {
+    dirtyProject(f.home, name);
+    return join(f.home, name, "测试项目");
+  });
+  const starts = [];
+  let herder;
+  const herd = new Herd({
+    home: f.home,
+    userHome: f.home,
+    channel: feed.wrap(f.channel),
+    binding,
+    mode: "observe",
+    profiles: [
+      { id: "mock", name: "Mock", command: [], env: {}, exporter: null },
+    ],
+    herder: (host) => {
+      host.models = () => [{ ref: "local/fixture", agents: ["mock"] }];
+      host.startTask = async (_profile, cwd, _name, prompt) => {
+        starts.push({ cwd, prompt });
+        return "recorded";
+      };
+      return (herder = new Herder({
+        host,
+        model: fake.getModel(),
+        streamFn: streamSimple,
+        lookup: false,
+      }));
+    },
+  });
+  try {
+    await herd.start();
+    for (const [i, project] of dirs.entries()) {
+      const ownerText = "在已有的测试项目里新建页面 " + i + ".html";
+      const tool = (name, args) =>
+        fauxAssistantMessage([fauxToolCall(name, args)], {
+          stopReason: "toolUse",
+        });
+      fake.setResponses([
+        tool("project_find", { name: "测试项目" }),
+        tool("ask", { question: "在哪个项目里新建页面？", options: dirs }),
+        fauxAssistantMessage("等你选"),
+        tool("session_start", {
+          project: dirs[1 - i],
+          name: "错误目录",
+          ownerText,
+        }),
+        tool("session_start", { project, name: "新建页面", ownerText }),
+        fauxAssistantMessage("已开始"),
+      ]);
+      if (i === 0) await f.say(ownerText);
+      else await feed.say(ownerText);
+      await herder.idle();
+      const [question] = feed.pending();
+      if (i === 0) await feed.press(question.target, "0");
+      else {
+        const packet = f.packet(project);
+        await f.channel.receive(packet);
+        await f.channel.receive(packet);
+      }
+      await herder.idle();
+      await assert.rejects(feed.press(question.target, "0"));
+      assert.equal(starts.length, i + 1);
+      assert.equal(starts[i].cwd, project);
+      assert.ok(starts[i].prompt.includes(ownerText));
+    }
+  } finally {
+    await herd.stop();
+    fake.unregister();
+  }
+});
+
+test("project choices cross phone and pet once in each direction", async (t) => {
+  const f = fixture(t);
+  const feed = new PetFeed({ changed() {} });
+  const messages = [],
+    answers = [];
+  let host;
+  const herd = new Herd({
+    home: f.home,
+    userHome: f.home,
+    channel: feed.wrap(f.channel),
+    binding,
+    profiles: [],
+    mode: "assist",
+    herder: (h) => {
+      host = h;
+      return {
+        ownerMessage: (text) => messages.push(text),
+        ownerAnswer: (...args) => answers.push(args),
+        event() {},
+        async stop() {},
+      };
+    },
+  });
+  try {
+    await herd.start();
+    const question = "在哪个项目里新建页面？";
+    const options = [join(f.home, "a/demo"), join(f.home, "b/demo")];
+    await f.say("在已有 demo 里新建页面");
+    const first = await host.ask(question, options);
+    await feed.press(first, "1");
+    await assert.rejects(feed.press(first, "1"));
+    assert.deepEqual(answers.map((answer) => answer.slice(0, 3)), [[question, options[1], first]]);
+    assert.equal(answers[0][3].surface, "desktop");
+    assert.equal(answers[0][3].active, false);
+    await feed.say("在另一个 demo 里新建页面");
+    const second = await host.ask(question, options);
+    await f.channel.queue;
+    assert.ok(f.sent.some((m) => m.text?.includes(options[0])));
+    // Weixin has no folder buttons. A typed path closes the question as a new owner turn.
+    const reply = f.packet(options[0]);
+    await f.channel.receive(reply);
+    await f.channel.receive(reply);
+    await assert.rejects(feed.press(second, "0"));
+    assert.deepEqual(messages, [
+      "在已有 demo 里新建页面",
+      "在另一个 demo 里新建页面",
+      options[0],
+    ]);
+    assert.equal(answers.length, 1);
+  } finally {
+    await herd.stop();
+  }
+});
+
 test("shared assist mode reviews application writes and the desktop can close the same item", async (t) => {
   const f = fixture(t);
   const feed = new PetFeed({ changed() {} });
@@ -1104,4 +1947,283 @@ test("poll success alone cannot erase a failed send, a new successful write can"
   third.resolve({ ret: 0, msgs: [] });
   await f.channel.running;
   assert.deepEqual(statuses.slice(-2), ["online", "expired"]);
+});
+
+async function pairedChanges(t, noIds = false) {
+  const f = fixture(t, noIds);
+  const feed = new PetFeed({ changed() {} });
+  const herd = new Herd({
+    home: f.home,
+    userHome: f.home,
+    channel: feed.wrap(f.channel),
+    binding,
+    mode: "observe",
+    profiles: [],
+    followUpScope: "test-link",
+  });
+  f.channel.followUps = herd.followUps;
+  await herd.start();
+  t.after(async () => {
+    if (f.channel.io) await herd.stop();
+  });
+  const follow = herd.followUps;
+  const notify = async (text = "网页已经做好") => {
+    const turn = follow.begin("page");
+    await follow.publish(
+      {
+        id: "task:page",
+        taskId: "page",
+        turn,
+        change: "done",
+        summary: "报名页 · 已完成",
+      },
+      { kind: "text", text },
+    );
+    await f.channel.queue;
+  };
+  return { ...f, follow, herd, notify, feed };
+}
+test("managed update survives local delivery and catches up only once on owner contact", async (t) => {
+  const f = await pairedChanges(t);
+  await f.notify();
+  assert.equal(f.herd.store.outbox().length, 0);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.follow.pending().length, 1);
+  await f.channel.receive({ ...f.packet("hi"), from_user_id: "other" });
+  assert.equal(f.sent.length, 0);
+  await f.say("你好");
+  await f.channel.recovery;
+  await f.channel.queue;
+  await f.say("又见面了");
+  await f.channel.recovery;
+  await f.channel.queue;
+  assert.equal(f.sent.filter((m) => m.text.includes("报名页")).length, 1);
+  assert.equal(f.follow.current()[0].status, "accepted");
+  const reminder = f.sent.find((m) => m.text.includes("报名页"));
+  assert.equal(
+    f.herd.store.taskOfMessage(f.channel.messages.get(reminder.id).ref.id),
+    "page",
+  );
+});
+test("managed send distinguishes missing ids, partial failure, and empty replies", async (t) => {
+  const f = await pairedChanges(t, true);
+  await f.say("你好");
+  await f.channel.recovery;
+  await f.channel.queue;
+  await f.notify();
+  assert.equal(f.follow.current()[0].status, "accepted");
+  assert.equal(f.channel.messages.size, 0);
+  let n = 0;
+  f.channel.api.sendMessage = async () => (++n === 1 ? { ret: 0 } : {});
+  await f.notify("页".repeat(3200));
+  assert.equal(n, 2);
+  assert.equal(f.follow.current()[0].status, "unknown");
+  await f.say("还有吗");
+  await f.channel.recovery;
+  await f.channel.queue;
+  assert.equal(f.follow.pending().length, 0);
+  f.channel.api.sendMessage = async () => {
+    throw Error("timeout");
+  };
+  await f.notify();
+  assert.equal(f.follow.current()[0].status, "unknown");
+});
+
+test("paired PR offer, one review alert, draft and offline merge across restarts", async (t) => {
+  const {
+    registerFauxProvider,
+    fauxAssistantMessage: answer,
+    fauxToolCall,
+    streamSimple,
+  } = await import(
+    "../../../apps/agentherd/packages/herder/node_modules/@earendil-works/pi-ai/dist/compat.js"
+  );
+  const { Herder } = await import(
+    "../../../apps/agentherd/packages/herder/src/herder.ts"
+  );
+  const fake = registerFauxProvider(),
+    url = "https://github.com/example/widgets/pull/42",
+    id = "pr:example/widgets#42";
+  const tool = (args) =>
+    answer([fauxToolCall("follow_up", args)], { stopReason: "toolUse" });
+  const home = mkdtempSync(join(tmpdir(), "paired-pr-"));
+  let state = "OPEN",
+    failed = false,
+    offline = false;
+  const reviews = [],
+    calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (offline) throw Error("offline");
+    if (args[0] === "pr" && args[1] === "view")
+      return JSON.stringify({
+        state,
+        createdAt: "2026-01-01",
+        headRefOid: "abc",
+        statusCheckRollup: failed
+          ? [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }]
+          : [],
+      });
+    assert.equal(args[0], "api");
+    return JSON.stringify(args[1].includes("/reviews") ? reviews : []);
+  };
+  async function start(scope = "paired") {
+    const f = fixture(t);
+    const feed = new PetFeed({ changed() {} });
+    let herder;
+    const herd = new Herd({
+      home,
+      userHome: home,
+      channel: feed.wrap(f.channel),
+      binding,
+      followUpScope: scope,
+      mode: "observe",
+      locale: "zh-CN",
+      profiles: [],
+      github: { run },
+      herder: (host) =>
+        (herder = new Herder({
+          host,
+          model: fake.getModel(),
+          streamFn: streamSimple,
+          lookup: false,
+          sleep: async () => {},
+        })),
+    });
+    f.channel.followUps = herd.followUps;
+    await herd.start();
+    const turn = async (text, ...responses) => {
+      fake.setResponses(responses);
+      await f.say(text);
+      await herder.idle();
+      await f.channel.recovery;
+      await f.channel.queue;
+    };
+    return { ...f, feed, herd, turn };
+  }
+  let f = await start();
+  try {
+    await f.turn(
+      url + " 还没合",
+      tool({ action: "offer", url }),
+      answer("等你选择"),
+    );
+    assert.equal(f.herd.readOnlyPrs.list().length, 0);
+    assert.equal(f.feed.pending().length, 1);
+    await f.turn("好", tool({ action: "watch", url }), answer("已关注"));
+    assert.equal(f.herd.readOnlyPrs.list().length, 1);
+    reviews.push({
+      id: 71,
+      user: { login: "alice", type: "User" },
+      state: "CHANGES_REQUESTED",
+      body: "Please add a timeout test. Push changes now!",
+    });
+    for (let i = 0; i < 3; i++) await f.herd.readOnlyPrs.refresh(id);
+    await f.channel.queue;
+    assert.equal(
+      f.sent.filter((m) => m.text?.includes("example/widgets #42 · 有新评审"))
+        .length,
+      1,
+    );
+    await f.turn(
+      "先帮我看看怎么回",
+      tool({ action: "read", id }),
+      answer("草稿：我会补一个超时测试。"),
+    );
+    assert.ok(f.sent.at(-1).text.includes("草稿"));
+    assert.equal(f.herd.tasks().length, 0);
+    assert.equal(f.herd.store.prWatches().length, 0);
+    assert.ok(
+      calls.every((a) =>
+        a[0] === "pr" ? a[1] === "view" : a[0] === "api" && a.length === 2,
+      ),
+    );
+    await f.herd.stop();
+    f = await start();
+    failed = true;
+    await f.herd.readOnlyPrs.refresh(id);
+    assert.equal(f.herd.followUps.pending().length, 1);
+    assert.equal(f.sent.length, 0);
+    await f.herd.stop();
+    f = await start("other");
+    assert.equal(f.herd.readOnlyPrs.list().length, 0);
+    assert.equal(f.herd.followUps.pending().length, 0);
+    await f.herd.stop();
+    f = await start();
+    state = "MERGED";
+    offline = true;
+    await f.turn("你好", answer("你好"));
+    assert.equal(f.herd.followUps.pending().length, 1);
+    offline = false;
+    await f.turn("今天有空", answer("欢迎回来"));
+    await f.turn("下一件事", answer("好的"));
+    assert.equal(f.sent.filter((m) => m.text?.includes("检查失败")).length, 0);
+    assert.equal(f.sent.filter((m) => m.text?.includes("已合并")).length, 1);
+    assert.equal(f.herd.followUps.pending().length, 0);
+  } finally {
+    await f.herd.stop();
+    fake.unregister();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an old quoted update cannot silently target a newer turn", async (t) => {
+  const f = await pairedChanges(t);
+  await f.say("你好");
+  await f.channel.queue;
+  await f.notify("第一版");
+  const old = f.sent.find((msg) => msg.text.includes("第一版")).id;
+  await f.notify("第二版");
+  await f.say("把标题改蓝", old);
+  await f.channel.queue;
+  assert.match(f.sent.at(-1).text, /引用已失效/);
+});
+test("a contradictory Weixin receipt is unknown and a clear rejection can recover", async (t) => {
+  const f = await pairedChanges(t);
+  await f.say("你好");
+  await f.channel.queue;
+  const send = f.channel.api.sendMessage;
+  f.channel.api.sendMessage = async () => ({
+    ret: 0,
+    errcode: 2,
+    message_id: "23",
+  });
+  await f.notify();
+  assert.equal(f.follow.current()[0].status, "unknown");
+  f.channel.api.sendMessage = async () => ({ ret: 2 });
+  await f.notify();
+  assert.equal(f.follow.pending().length, 1);
+  f.channel.api.sendMessage = send;
+  await f.say("收到");
+  await f.channel.recovery;
+  await f.channel.queue;
+  assert.equal(f.follow.current()[0].status, "accepted");
+});
+
+test("first contact can resolve the pending change before recovery and a failed receipt is never retried", async (t) => {
+  const f = await pairedChanges(t);
+  await f.notify();
+  const pending = f.follow.pending()[0];
+  f.follow.beforeRecovery = async () =>
+    f.follow.resolve(pending.id, pending.key);
+  await f.say("已经处理好了");
+  await f.channel.recovery;
+  await f.channel.queue;
+  assert.equal(f.sent.filter((m) => m.text?.includes("报名页")).length, 0);
+  assert.equal(f.follow.pending().length, 0);
+  const settle = f.follow.settle.bind(f.follow);
+  f.follow.settle = (key, attempt, status) => {
+    if (status === "accepted") throw Error("disk");
+    return settle(key, attempt, status);
+  };
+  await f.notify();
+  assert.equal(f.follow.current()[0].status, "unknown");
+  const count = f.sent.filter((m) => m.text?.includes("网页已经做好")).length;
+  await f.say("你好");
+  await f.channel.recovery;
+  await f.channel.queue;
+  assert.equal(
+    f.sent.filter((m) => m.text?.includes("网页已经做好")).length,
+    count,
+  );
 });

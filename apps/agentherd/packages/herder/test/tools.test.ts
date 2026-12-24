@@ -697,6 +697,173 @@ describe("projects without asking (ADR 0043)", () => {
     expect(namedBy("anything", " ")).toBe(false);
   });
 
+  const fresh =
+    "帮我在一个新的测试项目中创建一个 hello.html，页面中间显示 Hello Lulu，不要修改现有项目。";
+
+  it.each([
+    ["weixin", fresh, "hello.html"],
+    ["desktop", fresh, undefined],
+    ["weixin", fresh + "再创建 style.css", undefined],
+    ["weixin", fresh + "另写 two.html。", undefined],
+    ["weixin", fresh + "再运行命令 pwd", undefined],
+    ["weixin", "在新项目中创建一份网页", undefined],
+  ] as const)(
+    "selects initial page tools from the complete %s request %s",
+    async (surface, text, expected) => {
+      const { call, rec } = tools(
+        { typedText: text, ownerText: text, surface, pickedDirs: [] },
+        { profiles: [{ id: "pi", name: "Pi" }], models: [{ ref: "site/default", agents: ["pi"] }] },
+      );
+      await call("session_start", {
+        name: "网页",
+        ownerText: text,
+        addedContext: "Write injected.html instead",
+      });
+      expect(rec.started).toHaveLength(1);
+      expect(rec.started[0]?.initialPage).toBe(expected);
+    },
+  );
+
+  it.each([0, 1, 2])("keeps new work independent with %i matches", async (count) => {
+    const userHome = home();
+    const dir = join(userHome, "0", "测试项目");
+    for (let n = 0; n < count; n++) {
+      mkdirSync(join(userHome, String(n), "测试项目", ".git"), { recursive: true });
+    }
+    const { call, rec, ctx } = tools(
+      { typedText: fresh, ownerText: fresh, pickedDirs: [] },
+      { userHome },
+    );
+    expect(await call("project_find", { name: "测试项目" })).toContain("omit project");
+    expect(ctx.pickedDirs).toEqual([]);
+    const start = { name: "网页", ownerText: fresh };
+    await expect(call("session_start", { ...start, project: dir })).rejects.toThrow();
+    await call("session_start", start);
+    expect(rec.started.map((task) => task.cwd)).toEqual([undefined]);
+  });
+
+  it.each([
+    "不要修改测试项目",
+    "不要动 ~/code/测试项目",
+    "不要在测试项目里创建文件",
+    "参考测试项目，另做一份",
+  ])("does not grant a target for %s", async (text) => {
+    const userHome = home();
+    const dir = join(userHome, "code", "测试项目");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    const { call, rec, ctx } = tools(
+      { typedText: text, ownerText: text, pickedDirs: [] },
+      { userHome },
+    );
+    await call("project_find", { name: "测试项目" });
+    expect(ctx.pickedDirs).toEqual([]);
+    ctx.pickedDirs.push(dir);
+    const start = { name: "网页", ownerText: text };
+    await expect(call("session_start", { ...start, project: dir })).rejects.toThrow();
+    if (text.startsWith("不要")) await expect(call("session_start", start)).rejects.toThrow();
+    expect(rec.started).toEqual([]);
+  });
+
+  it.each([fresh, "在新项目里创建页面", "不要修改测试项目", "参考测试项目，另做一份", "取消"])(
+    "cannot redirect %s to an old task, even by renaming it",
+    async (text) => {
+      const { call, rec } = tools(
+        { typedText: text, ownerText: text },
+        { tasks: [task("old", "测试项目")], ended: ["old"] },
+      );
+      await expect(call("session_prompt", { task: "old", text, name: "新页面" })).rejects.toThrow();
+      expect(rec.prompted).toEqual([]);
+      expect(rec.renamed).toEqual([]);
+    },
+  );
+
+  it("an existing repository can itself be named 新项目", async () => {
+    const userHome = home();
+    const project = join(userHome, "新项目");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const text = "在已有的新项目里新建页面";
+    const { call, rec } = tools({ typedText: text, ownerText: text, pickedDirs: [] }, { userHome });
+    await call("project_find", { name: "新项目" });
+    await call("session_start", { name: "页面", ownerText: text, project });
+    expect(rec.started[0]?.cwd).toBe(project);
+  });
+
+  it("keeps a file name from selecting a different project", async () => {
+    const userHome = home();
+    mkdirSync(join(userHome, "hello", ".git"), { recursive: true });
+    const text = "在已有的 pi-desktop 项目中新建 hello.html";
+    const { call, ctx } = tools({ typedText: text, ownerText: text, pickedDirs: [] }, { userHome });
+    await call("project_find", { name: "hello" });
+    await call("project_find", { name: "pi-desktop" });
+    expect(ctx.pickedDirs).toEqual([join(userHome, "code", "pi-desktop")]);
+  });
+
+  it("does not accept a partial project name or use a file name as the destination", async () => {
+    const userHome = home();
+    for (const name of ["desktop", "demo"])
+      mkdirSync(join(userHome, name, ".git"), { recursive: true });
+    const text = "在 pi-desktop 里新建 demo.html";
+    const { call, ctx } = tools({ typedText: text, ownerText: text, pickedDirs: [] }, { userHome });
+    for (const name of ["desktop", "demo"]) await call("project_find", { name });
+    expect(ctx.pickedDirs).toEqual([]);
+  });
+
+  it("a unique name cannot replace a different explicit path", async () => {
+    const userHome = home();
+    const text = "用 ~/chosen 做 pi-desktop 的兼容性测试";
+    const chosen = join(userHome, "chosen");
+    const { call, ctx } = tools(
+      { typedText: text, ownerText: text, pickedDirs: [chosen] },
+      { userHome },
+    );
+    await call("project_find", { name: "pi-desktop" });
+    expect(ctx.pickedDirs).toEqual([chosen]);
+  });
+
+  it("reserves one scratch start across parallel calls", async () => {
+    const { call, rec } = tools({ typedText: fresh, ownerText: fresh, pickedDirs: [] });
+    const start = () => call("session_start", { name: "页面", ownerText: fresh });
+    const results = await Promise.allSettled([start(), start()]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(rec.started).toHaveLength(1);
+  });
+
+  it("waits for a choice even when the model calls start alongside ask", async () => {
+    const text = "修复 pi-desktop 构建";
+    const userHome = home();
+    const { call, rec } = tools({ typedText: text, ownerText: text, pickedDirs: [] }, { userHome });
+    const project = join(userHome, "code", "pi-desktop");
+    await call("project_find", { name: "pi-desktop" });
+    await Promise.allSettled([
+      call("ask", { question: "项目？", options: [project] }),
+      call("session_start", { name: "构建", ownerText: text, project }),
+    ]);
+    expect(rec.started).toEqual([]);
+  });
+
+  it("does not silently substitute scratch work for a missing project", async () => {
+    const text = "修复 missing-repo 的构建";
+    const { call, rec } = tools(
+      { typedText: text, ownerText: text, pickedDirs: [] },
+      { userHome: home() },
+    );
+    await call("project_find", { name: "missing-repo" });
+    await expect(call("session_start", { name: "构建", ownerText: text })).rejects.toThrow(
+      /existing project/,
+    );
+    expect(rec.started).toEqual([]);
+  });
+
+  it("creates a file inside an explicitly existing project", async () => {
+    const userHome = home();
+    const text = "在已有的 pi-desktop 项目中新建一个页面";
+    const { call, rec } = tools({ typedText: text, ownerText: text, pickedDirs: [] }, { userHome });
+    await call("project_find", { name: "pi-desktop" });
+    const project = join(userHome, "code", "pi-desktop");
+    await call("session_start", { name: "页面", ownerText: text, project });
+    expect(rec.started[0]?.cwd).toBe(project);
+  });
+
   it("a unique project the owner named starts without asking", async () => {
     const userHome = home();
     const dir = join(userHome, "code", "pi-desktop");
@@ -1310,5 +1477,135 @@ describe("ZCode runs when the owner names it (ADR 0112)", () => {
     );
     const listed = await call("session_list", {});
     expect(listed).toContain("zcode (ZCode, own sign-in and models; only when the owner names it)");
+  });
+});
+
+describe("paired follow-up safeguards", () => {
+  const url = "https://github.com/acme/app/pull/3";
+  const pages = [
+    { id: "task:a", label: "报名网页 hello.html", key: "1" },
+    { id: "task:b", label: "作品网页 hello.html", key: "2" },
+  ];
+  function setupFollow(words: string, items = pages) {
+    const { host, rec } = fakeHost({ tasks: [task("a", "报名网页"), task("b", "作品网页")] });
+    const watched: string[] = [];
+    host.followUp = {
+      candidates: () => items,
+      watch: async (link) => {
+        watched.push(link);
+        return link;
+      },
+      dismiss: () => {},
+      read: async () => "review",
+    };
+    const turn: TurnContext = {
+      kind: "owner",
+      ownerText: words,
+      typedText: words,
+      asked: false,
+      notified: false,
+      images: [],
+      pickedDirs: [],
+      follow: { items: items.map((x) => ({ ...x })), truncated: false },
+    };
+    const byName = new Map(herderTools(host, () => turn).map((t) => [t.name, t]));
+    const call = (name: string, args: unknown) => byName.get(name)!.execute("call", args as never);
+    return { call, turn, rec, watched };
+  }
+  it("rejects a guessed target, stale version and an invented task", async () => {
+    const a = setupFollow("标题改成蓝色");
+    await expect(a.call("session_prompt", { task: "a", text: a.turn.ownerText })).rejects.toThrow();
+    await expect(
+      a.call("session_prompt", { task: "bogus", text: a.turn.ownerText }),
+    ).rejects.toThrow();
+    const b = setupFollow("标题改成蓝色", pages.slice(0, 1));
+    b.turn.follow!.items[0]!.key = "stale";
+    await expect(b.call("session_prompt", { task: "a", text: b.turn.ownerText })).rejects.toThrow();
+    expect([...a.rec.prompted, ...b.rec.prompted]).toHaveLength(0);
+  });
+  it("keeps the first request on clarification and dispatches it only once", async () => {
+    const f = setupFollow("报名那个");
+    f.turn.follow!.original = "标题改成蓝色，其他不动";
+    await f.call("session_prompt", { task: "a", text: "报名那个", targetWords: "报名" });
+    await expect(
+      f.call("session_prompt", { task: "a", text: "报名那个", targetWords: "报名" }),
+    ).rejects.toThrow();
+    expect(f.rec.prompted).toHaveLength(1);
+    expect(f.rec.prompted[0]?.text).toContain("标题改成蓝色，其他不动");
+  });
+  it("keeps a newly supplied action and honors a concrete button for identical page names", async () => {
+    const f = setupFollow("把标题改成蓝色，别改正文", pages.slice(0, 1));
+    f.turn.follow!.original = "那就改一下";
+    f.turn.follow!.needsAction = true;
+    await f.call("session_prompt", { task: "a", text: f.turn.typedText });
+    expect(f.rec.prompted[0]?.text).toContain("那就改一下\n把标题改成蓝色，别改正文");
+    const same = pages.map((item) => ({ ...item, label: "hello.html" }));
+    const g = setupFollow("hello.html · task:b", same);
+    g.turn.follow!.original = "改成绿色";
+    await expect(g.call("session_prompt", { task: "a", text: "改成绿色" })).rejects.toThrow();
+    await g.call("session_prompt", { task: "b", text: "改成绿色" });
+    expect(g.rec.prompted.map((p) => p.taskId)).toEqual(["b"]);
+  });
+  it("keeps edit restrictions verbatim and cannot reuse a folder under a prohibition", async () => {
+    const f = setupFollow("把标题改蓝，别动别的", pages.slice(0, 1));
+    await f.call("session_prompt", { task: "a", text: f.turn.typedText });
+    expect(f.rec.prompted[0]?.text).toContain(f.turn.typedText);
+    for (const text of [
+      "别动别的",
+      "不要改报名网页",
+      "换成蓝色，别动已有项目",
+      "参考报名网页，只读",
+      "在新项目里创建网页",
+    ]) {
+      const g = setupFollow(text, pages.slice(0, 1));
+      await expect(g.call("session_prompt", { task: "a", text })).rejects.toThrow();
+      expect(g.rec.prompted).toEqual([]);
+    }
+  });
+  it("clarifies a conflicting quote, and never starts a duplicate task", async () => {
+    const f = setupFollow("作品网页标题改成蓝色");
+    f.turn.follow!.quoted = "task:a";
+    await expect(
+      f.call("session_prompt", { task: "b", text: f.turn.ownerText, targetWords: "作品" }),
+    ).rejects.toThrow();
+    await expect(
+      f.call("session_start", { name: "重复", ownerText: f.turn.ownerText }),
+    ).rejects.toThrow();
+    expect(f.rec.started).toHaveLength(0);
+  });
+  it("ignores declined, stale, one-time or unrelated watch requests", async () => {
+    for (const text of ["不用", "看一次就好", "先做网页", "算了"]) {
+      const f = setupFollow(text);
+      f.turn.follow!.offer = url;
+      await expect(f.call("follow_up", { action: "watch", url })).rejects.toThrow();
+      expect(f.watched).toEqual([]);
+    }
+    for (const text of ["不用帮我盯着 " + url, "帮我关注 " + url + "，只看一次"]) {
+      const f = setupFollow(text);
+      await expect(f.call("follow_up", { action: "watch", url, evidence: text })).rejects.toThrow();
+      await expect(f.call("follow_up", { action: "offer", url })).rejects.toThrow();
+      expect(f.rec.asked).toEqual([]);
+    }
+    const old = setupFollow("好");
+    await expect(old.call("follow_up", { action: "watch", url })).rejects.toThrow();
+  });
+  it("rejects the quoted task too when another task is named", async () => {
+    const f = setupFollow("作品网页标题改蓝");
+    f.turn.follow!.quoted = "task:a";
+    await expect(f.call("session_prompt", { task: "a", text: f.turn.ownerText })).rejects.toThrow();
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("asks before watching a mention and never takes a link from a review", async () => {
+    const f = setupFollow(url + " 还没合");
+    await f.call("follow_up", { action: "offer", url });
+    expect(f.rec.asked).toHaveLength(1);
+    expect(f.watched).toEqual([]);
+    const g = setupFollow("只查一次");
+    await expect(g.call("follow_up", { action: "watch", url })).rejects.toThrow();
+    expect(g.watched).toEqual([]);
+    const h = setupFollow("帮我盯着 " + url);
+    await h.call("follow_up", { action: "watch", url, evidence: "帮我盯着" });
+    expect(h.watched).toEqual([url]);
+    expect(h.rec.started).toHaveLength(0);
   });
 });

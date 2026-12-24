@@ -1,0 +1,229 @@
+// Run the same scenario in the workspace and with a staged app's own Node,
+// Host, channel, ACP bridge and Pi. Only the model and transport are fixtures.
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { binding, captureUploads, pairedFixture } from "./fixtures/paired.mjs";
+import { dirtyProject, scriptedPi } from "./fixtures/pi.mjs";
+
+const candidate = process.env.LULU_TEST_CANDIDATE;
+const res = candidate && realpathSync(join(candidate, "Contents/Resources"));
+const host = res ? join(res, "host") : join(import.meta.dirname, "../../../apps/agentherd");
+const channel = res ? join(res, "trial/scripts/lulu-v2/weixin") : import.meta.dirname;
+const agents = res ? join(res, "agents") : join(host, "apps/desktop/agents");
+function runtime(...parts) {
+  const file = realpathSync(join(...parts));
+  if (res) assert.ok(file.startsWith(res + sep), "runtime escaped the candidate");
+  return file;
+}
+if (res) assert.equal(realpathSync(process.execPath), runtime(res, "trial/node"));
+const { WeixinChannel } = await import(runtime(channel, "native-channel.mjs"));
+const { openState } = await import(runtime(channel, "bridge.mjs"));
+const { decryptAesEcb } = await import(
+  runtime(channel, "node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js")
+);
+const { parseBatchAnswer } = await import(runtime(host, "packages/core/src/inbox.ts"));
+const { Herd } = await import(runtime(host, "packages/core/src/herd.ts"));
+const { Herder } = await import(runtime(host, "packages/herder/src/herder.ts"));
+const { PetFeed } = await import(runtime(host, "packages/host/src/pet.ts"));
+const { weixinPages } = await import(runtime(host, "packages/host/src/weixin-pages.ts"));
+const {
+  registerFauxProvider,
+  fauxAssistantMessage: reply,
+  fauxToolCall: tool,
+  streamSimple,
+} = await import(
+  runtime(
+    res ? host : join(host, "packages/herder"),
+    "node_modules/@earendil-works/pi-ai/dist/compat.js",
+  )
+);
+const manifest = join(agents, "pi/current.json");
+const pi = res || existsSync(manifest) ? JSON.parse(readFileSync(runtime(manifest), "utf8")) : null;
+const bin = runtime(host, "packages/pi-acp/bin/pi-acp.ts");
+const html =
+  '<!doctype html><meta charset="utf-8"><body style="margin:0;display:grid;place-items:center;min-height:100vh"><h1 style="text-align:center">Hello Lulu</h1></body>';
+const blue = html.replace("text-align:center", "text-align:center;color:blue");
+const request =
+  "新建一个测试项目，创建 hello.html，页面中央显示 Hello Lulu，请勿修改已有项目。";
+
+async function until(check, reason) {
+  for (let i = 0; i < 500; i++) {
+    if (check()) return;
+    await sleep(20);
+  }
+  assert.fail(reason);
+}
+
+for (const deny of [false, true]) {
+  test(deny
+    ? "refusal closes the page request without a write or pickup"
+    : "Weixin page creation, pickup and a separately approved edit on one task", {
+    timeout: 45000,
+    skip: !res && !pi && "local Pi unavailable",
+  }, async (t) => {
+    const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
+    const unchanged = ["first", "second"].map((name) => dirtyProject(f.home, name));
+    const uploads = captureUploads(f, decryptAesEcb);
+    const worker = await scriptedPi(
+      t,
+      deny ? ["write"] : ["write", "read", null, "write", "read"],
+      html,
+    );
+    const fake = registerFauxProvider();
+    const feed = new PetFeed({ changed() {} });
+    const herd = new Herd({
+      home: f.home,
+      userHome: f.home,
+      channel: feed.wrap(f.channel),
+      binding,
+      locale: "zh-CN",
+      mode: "observe",
+      followUpScope: "test-link",
+      bindingCurrent: () => f.channel.live(),
+      toolProgress: (e) => f.channel.progress(e),
+      profiles: [
+        {
+          id: "pi",
+          name: "Pi",
+          exporter: null,
+          command: [
+            process.execPath,
+            bin,
+            "--pi",
+            runtime(agents, "pi", pi.version, pi.executable),
+            "--",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+            "--no-extensions",
+          ],
+          env: { HOME: f.home, PI_CODING_AGENT_DIR: join(f.home, "pi"), ...worker.env },
+        },
+      ],
+      agentModels: {
+        list: () => [{ ref: "local/fixture", agents: ["pi"] }],
+        launchFor: () => ({ env: worker.env }),
+      },
+      herder: (host) =>
+        new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false }),
+    });
+    f.channel.followUps = herd.followUps;
+    f.channel.pages = (taskId) => weixinPages(herd, f.home, binding.ownerId, Date.now(), taskId);
+    const cards = () => f.sent.filter((m) => m.text?.startsWith("待审批 ·"));
+    const reports = () => f.sent.filter((m) => m.text?.includes("取件 "));
+    const approval = async () => {
+      await until(() => f.channel.pending.size === 1, "missing file approval");
+      await f.channel.queue;
+      const [item] = f.channel.pending.values();
+      assert.ok(item.server);
+      assert.equal(feed.pending().length, 1);
+      assert.equal(feed.pending()[0].target, item.target);
+      return item;
+    };
+    try {
+      await herd.start();
+      fake.setResponses([
+        reply([tool("session_start", { name: "创建网页", ownerText: request })], {
+          stopReason: "toolUse",
+        }),
+        reply("已开始"),
+        reply("已结束"),
+      ]);
+      const packet = f.packet(request);
+      await f.channel.receive(packet);
+      await f.channel.receive(packet);
+      const initial = await approval();
+      const [task] = herd.tasks();
+      const dir = join(f.home, "tasks", task.id.slice(0, 8));
+      const file = join(dir, "hello.html");
+      assert.equal(herd.tasks().length, 1);
+      assert.equal(herd.store.getItem(initial.target).cwd, dir);
+      assert.ok(initial.summary.includes(file));
+      assert.deepEqual(worker.requests[0].tools.map((t) => t.function.name).sort(), [
+        "read",
+        "write",
+      ]);
+      assert.equal(existsSync(file), false);
+      await f.say(deny ? "拒绝" : "同意", initial.server);
+      if (deny) {
+        await until(() => herd.tasks()[0].stage === "failed", "refusal did not stop the task");
+        assert.equal(herd.store.getItem(initial.target).state, "decided");
+        await f.say("同意", initial.server);
+        await f.say("取文件");
+        await f.channel.queue;
+        assert.equal(existsSync(file), false);
+        assert.deepEqual(readdirSync(dir), []);
+        assert.equal(worker.requests.length, 1);
+        assert.equal(reports().length, 0);
+        assert.equal(f.channel.pending.size, 0);
+        assert.deepEqual(feed.pending(), []);
+        assert.deepEqual(weixinPages(herd, f.home, binding.ownerId), []);
+        assert.equal(cards().length, 1);
+        assert.equal(uploads.length, 0);
+        return;
+      }
+      await until(() => reports().length === 1, "missing first pickup report");
+      assert.equal(herd.tasks()[0].stage, "done");
+      assert.equal(cards().length, 1);
+      assert.equal(worker.requests.length, 3);
+      assert.match(JSON.stringify(worker.requests[2].messages.at(-1)), /Hello Lulu/);
+      assert.equal(readFileSync(file, "utf8"), html);
+      assert.deepEqual(readdirSync(dir), ["hello.html"]);
+      const [first] = reports();
+      assert.equal(uploads.length, 0);
+      await f.say("直接给我文件", first.id);
+      await f.say("发给我", first.id);
+      assert.deepEqual(uploads, [Buffer.from(html)]);
+      const change = "把标题改成蓝色";
+      fake.setResponses([
+        reply([tool("session_prompt", { task: task.id, text: change })], { stopReason: "toolUse" }),
+        reply("正在修改"),
+        reply("已修改标题"),
+      ]);
+      const follow = f.packet(change, first.id);
+      await f.channel.receive(follow);
+      await f.channel.receive(follow);
+      const next = await approval();
+      assert.notEqual(next.target, initial.target);
+      assert.equal(herd.store.getItem(next.target).cwd, dir);
+      await f.say("同意", initial.server);
+      assert.equal(readFileSync(file, "utf8"), html);
+      assert.equal(f.channel.pending.size, 1);
+      await f.say("同意", next.server);
+      await until(() => reports().length === 2, "missing updated pickup report");
+      await f.channel.queue;
+      assert.equal(cards().length, 2);
+      assert.equal(worker.requests.length, 6);
+      assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /color:blue/);
+      assert.equal(herd.tasks()[0].stage, "done");
+      assert.deepEqual(
+        herd.tasks().map((row) => row.id),
+        [task.id],
+      );
+      assert.equal(
+        herd.store.transcript(task.id).filter((e) => e.role === "prompt" && e.text.includes(change))
+          .length,
+        1,
+      );
+      assert.equal(readFileSync(file, "utf8"), blue);
+      assert.deepEqual(readdirSync(dir), ["hello.html"]);
+      await f.say("发给我", first.id);
+      assert.equal(uploads.length, 1);
+      await f.say("发给我html文件", reports()[1].id);
+      assert.deepEqual(uploads, [Buffer.from(html), Buffer.from(blue)]);
+      assert.deepEqual(
+        f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
+        ["hello.html", "hello.html"],
+      );
+      assert.deepEqual(feed.pending(), []);
+      assert.equal(f.channel.pending.size, 0);
+    } finally {
+      await herd.stop();
+      fake.unregister();
+      for (const check of unchanged) check();
+    }
+  });
+}

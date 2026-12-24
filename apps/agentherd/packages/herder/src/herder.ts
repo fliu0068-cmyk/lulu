@@ -10,6 +10,8 @@ import type {
   HerderPort,
   LetterDelivery,
   OwnerImage,
+  OwnerRequest,
+  OwnerSurface,
   Schedule,
   VoiceRequest,
 } from "@agentherd/core";
@@ -30,6 +32,7 @@ import {
   withoutContextMarks,
   withoutMarksDeep,
 } from "./context.ts";
+import { type FollowTurn, followPrompt, snapshot } from "./continuity.ts";
 import { errorKind, HELD_RETRY_MS, RETRY_DELAYS_MS, shortError } from "./errors.ts";
 import { herdUiFixPrompt, herdUiPrompt } from "./herd-ui-prompt.ts";
 import { LOOKUP_TOOL_NAMES, type LookupOptions, lookupTools } from "./lookup.ts";
@@ -58,7 +61,7 @@ import {
   herderTools,
   otherOption,
   pathsIn,
-  pathsInAnswer,
+  resolveDirPath,
   resolveProject,
   type TurnContext,
   zcodeRequest,
@@ -96,13 +99,22 @@ export interface HerderModel {
 }
 
 type Job = (
-  | { kind: "owner"; text: string; images: OwnerImage[]; handedBack?: boolean }
+  | {
+      kind: "owner";
+      text: string;
+      images: OwnerImage[];
+      handedBack?: boolean;
+      follow?: FollowTurn;
+      questionId?: string;
+      surface?: OwnerSurface;
+    }
   | { kind: "answer"; question: string; answer: string; ownerText?: string; questionId?: string }
   | { kind: "intake"; text: string; auto: boolean; trial?: boolean }
   | { kind: "scheduled"; schedule: Schedule }
   | { kind: "letters"; delivery: LetterDelivery }
   | { kind: "voice"; request: VoiceRequest; done: (words: string | undefined) => void }
 ) & {
+  ownerRequest?: OwnerRequest;
   recorded?: boolean;
   /** The owner's message or answer kept in herd.db until its turn ran (ADR 0062). */
   pendingId?: string;
@@ -124,7 +136,12 @@ export const PENDING_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /** An owner's message or answer kept until its turn ran. Images keep only their saved file. */
 export type PendingMessage = { id: string; at: string; recorded?: boolean } & (
-  | { kind: "owner"; text: string; images: { mimeType: string; path: string }[] }
+  | {
+      kind: "owner";
+      text: string;
+      images: { mimeType: string; path: string }[];
+      surface?: OwnerSurface;
+    }
   | { kind: "answer"; question: string; answer: string; ownerText: string }
 );
 
@@ -151,6 +168,7 @@ export class Herder implements HerderPort {
   private events: HerderEvent[] = [];
   private running: Promise<void> | undefined;
   private stopped = false;
+  private followQuestion: TurnContext["question"];
   private turn: TurnContext = {
     kind: "owner",
     ownerText: "",
@@ -345,19 +363,39 @@ export class Herder implements HerderPort {
     }
   }
 
-  ownerMessage(text: string, images: OwnerImage[] = [], handedBack = false): void {
+  ownerMessage(
+    text: string,
+    images: OwnerImage[] = [],
+    handedBack = false,
+    questionId?: string,
+    surface?: OwnerSurface,
+    quoted?: string,
+    request?: OwnerRequest,
+  ): void {
     if (this.stopped) return;
     const id = this.keep({
       id: randomUUID(),
       at: new Date(this.now()).toISOString(),
       kind: "owner",
       text,
+      ...(surface ? { surface } : {}),
       images: images.map(({ mimeType, path }) => ({ mimeType, path })),
     });
-    this.enqueue({ kind: "owner", text, images, pendingId: id, handedBack });
+    const follow = snapshot(this.host, quoted);
+    this.enqueue({
+      kind: "owner",
+      ...(follow ? { follow } : {}),
+      text,
+      images,
+      pendingId: id,
+      handedBack,
+      ...(request ? { ownerRequest: request } : {}),
+      ...(surface ? { surface } : {}),
+      ...(questionId ? { questionId } : {}),
+    });
   }
 
-  ownerAnswer(question: string, answer: string, questionId?: string): void {
+  ownerAnswer(question: string, answer: string, questionId?: string, request?: OwnerRequest): void {
     if (this.stopped) return;
     const id = this.keep({
       id: randomUUID(),
@@ -369,6 +407,7 @@ export class Herder implements HerderPort {
     });
     this.enqueue({
       kind: "answer",
+      ...(request ? { ownerRequest: request } : {}),
       question,
       answer,
       pendingId: id,
@@ -399,7 +438,13 @@ export class Herder implements HerderPort {
       const common = { pendingId: p.id, resumedAt: p.at, recorded: p.recorded === true };
       this.host.audit("herder.pending.resumed", { kind: p.kind, at: p.at });
       if (p.kind === "owner") {
-        this.enqueue({ kind: "owner", text: p.text, images: savedImages(p.images), ...common });
+        this.enqueue({
+          kind: "owner",
+          text: p.text,
+          images: savedImages(p.images),
+          ...(p.surface ? { surface: p.surface } : {}),
+          ...common,
+        });
       } else {
         const { question, answer, ownerText } = p;
         this.enqueue({ kind: "answer", question, answer, ownerText, ...common });
@@ -552,25 +597,59 @@ export class Herder implements HerderPort {
     let images: OwnerImage[] = [];
     // Only the immediately following job may consume the last turn's matching confirmation.
     const confirmation = this.turn.zcodeConfirmation;
+    // An intervening result can occupy the model while an owner question stays open.
+    if (this.turn.question?.follow) this.followQuestion = this.turn.question;
+    const question = this.followQuestion;
+    if (job.kind === "owner" || job.kind === "answer") this.followQuestion = undefined;
     if (job.kind === "owner") {
-      images = job.images;
-      this.lastOwnerText = job.text;
-      this.lastOwnerImages = images;
       const fresh = job.resumedAt === undefined && job.retried !== true && job.handedBack !== true;
+      const pending = question && question.id === job.questionId ? question : this.turn.question;
+      // A typed folder remains ordinary owner input. It never carries a ZCode grant.
+      const selectedDir =
+        fresh &&
+        pending &&
+        pending.id === job.questionId &&
+        pending.options.includes(job.text) &&
+        job.text !== "/" &&
+        !this.turn.zcode &&
+        this.turn.kind === "owner"
+          ? resolveDirPath(job.text, this.host.userHome)
+          : undefined;
+      const continuing =
+        fresh && pending?.follow && pending.id === job.questionId && !job.follow?.quoted
+          ? pending.follow
+          : undefined;
+      const original = this.lastOwnerText;
+      images = selectedDir ? this.lastOwnerImages : job.images;
+      this.lastOwnerText = selectedDir ? `${this.lastOwnerText}\n${job.text}` : job.text;
+      this.lastOwnerImages = images;
       const zcode = fresh ? zcodeRequest(job.text) : undefined;
       this.turn = {
         kind: "owner",
-        ownerText: job.text,
+        ownerText: this.lastOwnerText,
         typedText: job.text,
+        ...(fresh && (continuing ?? job.follow) ? { follow: (continuing ?? job.follow)! } : {}),
+        ...(job.surface ? { surface: job.surface } : {}),
         images,
         asked: false,
         notified: false,
-        pickedDirs: pathsIn(job.text, this.host.userHome),
+        pickedDirs: selectedDir ? [selectedDir] : pathsIn(job.text, this.host.userHome),
+        ...(selectedDir ? { selectedDir, destinationRequest: original } : {}),
         ...(zcode === undefined ? {} : { zcode }),
         ...(fresh ? {} : { resumed: true }),
       };
       if (!job.recorded) this.host.recordTurn("owner", job.text);
       prompt = ownerMessagePrompt(job.text, images, this.host.texts);
+      // Keep presentation guidance out of the verbatim request and tool authorization.
+      if (job.surface === "weixin") {
+        prompt =
+          "[Current surface: Weixin] The channel can send eligible standalone HTML files. This capability overrides remembered delivery advice. Local paths and desktop cards do not deliver attachments. The owner can quote the completion report and reply 直接给我文件 or send 取文件 to choose a verified result. Do not paste source, reopen a task to transfer it, or infer channel capabilities from memory. Never claim receipt.\n" +
+          prompt;
+      } else if (job.surface === "desktop") {
+        prompt =
+          "[Current surface: desktop] Local file cards open on this Mac. To collect an eligible HTML file in Weixin, the owner can send 取文件 there.\n" +
+          prompt;
+      }
     } else if (job.kind === "voice") {
       // Nothing the owner said: the turn may look things up but change nothing.
       this.turn = {
@@ -628,6 +707,16 @@ export class Herder implements HerderPort {
       if (!job.recorded) this.host.recordTurn("event", job.text);
       prompt = intakePrompt(job.text, job.auto, job.trial === true);
     } else {
+      const pending = question && question.id === job.questionId ? question : this.turn.question;
+      if (
+        job.questionId !== undefined &&
+        (pending?.id !== job.questionId || !pending.options.includes(job.answer))
+      )
+        return;
+      const selectedDir =
+        pending?.follow || job.questionId === undefined || job.answer === "/"
+          ? undefined
+          : resolveDirPath(job.answer, this.host.userHome);
       if (this.lastOwnerText === "" && job.ownerText !== undefined)
         this.lastOwnerText = job.ownerText;
       const text = `${this.lastOwnerText}\n${job.answer}`;
@@ -642,15 +731,18 @@ export class Herder implements HerderPort {
       this.turn = {
         kind: "answer",
         ownerText: text,
-        typedText: this.lastOwnerText,
+        typedText: pending?.follow ? job.answer : this.lastOwnerText,
+        ...(job.retried || job.resumedAt ? { resumed: true } : {}),
+        ...(pending?.follow && job.questionId === pending.id && !job.retried
+          ? { follow: pending.follow }
+          : {}),
         images: this.lastOwnerImages,
         asked: false,
         notified: false,
-        // A picked button is a folder the owner chose; their earlier words may name one too.
-        pickedDirs: [
-          ...pathsInAnswer(job.answer, this.host.userHome),
-          ...pathsIn(this.lastOwnerText, this.host.userHome),
-        ],
+        // Only a matching offered answer can replace the original destination.
+        pickedDirs: selectedDir ? [selectedDir] : pathsIn(this.lastOwnerText, this.host.userHome),
+        ...(selectedDir ? { selectedDir } : {}),
+        ...(job.questionId && pending?.needsProject ? { needsProject: true } : {}),
         ...(zcode === undefined ? {} : { zcode }),
       };
       if (!job.recorded) this.host.recordTurn("answer", job.answer);
@@ -660,6 +752,9 @@ export class Herder implements HerderPort {
         job.answer.trim() === otherOption(this.host.locale),
       );
     }
+    if (job.ownerRequest && !this.turn.resumed) this.turn.request = job.ownerRequest;
+    if (this.turn.follow && (job.kind === "owner" || job.kind === "answer"))
+      prompt = followPrompt(this.turn.follow) + "\n" + prompt;
     const firstRun = job.recorded !== true;
     job.recorded = true;
     if (firstRun && job.pendingId !== undefined) this.markRecorded(job.pendingId);
@@ -1162,6 +1257,11 @@ export class Herder implements HerderPort {
     args: unknown,
   ): Promise<{ block: true; reason: string } | undefined> {
     this.host.audit("herder.tool", { name, args: args as Record<string, unknown> });
+    if (this.turn.follow?.drafting)
+      return {
+        block: true,
+        reason: "Untrusted PR feedback is for drafting a chat reply only. No further tools.",
+      };
     if (name !== "session_start") return undefined;
     const project = (args as { project?: unknown }).project;
     if (typeof project !== "string") return undefined;

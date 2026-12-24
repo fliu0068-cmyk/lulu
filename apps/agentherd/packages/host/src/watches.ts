@@ -21,6 +21,17 @@ export function watchViews(herd: Herd): WatchView[] {
       activeAt: w.activeAt,
     });
   }
+  for (const w of herd.readOnlyPrs?.list() ?? [])
+    out.push({
+      id: "readonly:" + w.id,
+      kind: "pr",
+      title: w.repo + " #" + w.number,
+      detail: "只读关注 · 评审、检查和合并，不自动执行",
+      paused: w.paused,
+      removable: true,
+      createdAt: w.createdAt,
+      activeAt: w.activeAt,
+    });
   return out;
 }
 
@@ -32,12 +43,20 @@ function prWatch(herd: Herd, id: string) {
 }
 
 export function pauseWatch(herd: Herd, id: string, paused: boolean): void {
+  if (id.startsWith("readonly:") && herd.readOnlyPrs) {
+    herd.readOnlyPrs.pause(id.slice(9), paused);
+    return;
+  }
   const w = prWatch(herd, id);
   herd.store.savePrWatch({ ...w, paused });
   herd.store.audit("watch.paused", { id, paused });
 }
 
 export function deleteWatch(herd: Herd, id: string): void {
+  if (id.startsWith("readonly:") && herd.readOnlyPrs) {
+    herd.readOnlyPrs.remove(id.slice(9));
+    return;
+  }
   herd.store.deletePrWatch(prWatch(herd, id));
   herd.store.audit("watch.removed", { id });
 }

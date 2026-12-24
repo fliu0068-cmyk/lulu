@@ -139,3 +139,6 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0133](0133-pi-launch-gate.md) | Gate Pi execution and rescan abandoned transfers | Accepted |
 | [0134](0134-lulu-native-weixin.md) | Share the desktop Herd with personal Weixin in Lulu | Accepted |
 | [0135](0135-retire-phone-runtime.md) | Retire standalone Lulu phone execution and packaging | Accepted |
+| [0136](0136-lulu-weixin-page-pickup.md) | Keep the source of a Lulu turn and deliver verified pages on request | Local implementation |
+| [0137](0137-lulu-follow-up.md) | Track follow-ups separately from desktop delivery | Local implementation |
+| [0138](0138-lulu-owner-request.md) | End a paired owner request before answering a refusal | Accepted |

@@ -48,6 +48,7 @@ export type {
   FeedItem,
   FeedQuery,
   FeedSource,
+  FollowCandidate,
   HerderContextItem,
   HerderContextPart,
   HerderContextParts,
@@ -66,6 +67,7 @@ export type {
   HerderSuggestion,
   HerderTurnRole,
   OwnerImage,
+  OwnerSurface,
   VoiceRequest,
 } from "./herder-port.ts";
 export {
@@ -255,6 +257,7 @@ export {
   summaryPrompt,
   withFiles,
 } from "./report.ts";
+export type { OwnerRequest } from "./request-lifecycle.ts";
 export type { Schedule, ScheduleWhen } from "./schedules.ts";
 export { checkWhen, describeWhen, EVERY_HOURS_MAX, EVERY_HOURS_MIN, nextRun } from "./schedules.ts";
 export type { SocialKind, SocialNotice, SocialPlatform, SocialSource } from "./social-watch.ts";

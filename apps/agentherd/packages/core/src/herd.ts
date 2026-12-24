@@ -12,6 +12,7 @@ import { readActionChoices } from "./action-choices.ts";
 import { approveAppCalls, blockDeniedOfficePreflight, recordAppCalls } from "./app-calls.ts";
 import { Board } from "./board.ts";
 import { type Clock, systemClock, type Timer } from "./clock.ts";
+import { FollowUps } from "./follow-up.ts";
 import { GitHubWatch } from "./github-watch.ts";
 import {
   allTasks,
@@ -44,6 +45,7 @@ import { type OutsideAction, shortTitle, UNSURE_SHOWN } from "./outside-actions.
 import { OwnerCommands } from "./owner-commands.ts";
 import { Registry } from "./registry.ts";
 import { Relay, type RelayState } from "./relay.ts";
+import type { OwnerRequest } from "./request-lifecycle.ts";
 import type { SocialPlatform } from "./social-watch.ts";
 import { SourceHealth, type SourceState } from "./source-health.ts";
 import {
@@ -169,6 +171,7 @@ export class Herd {
         {
           ...(opts.apps === undefined ? {} : { apps: opts.apps }),
           ...(opts.catalog === undefined ? {} : { catalog: opts.catalog }),
+          currentRequest: (taskId) => this.ctx.following.get(taskId)?.request,
           approve: (taskId, calls) => approveAppCalls(this.ctx, taskId, calls),
           checkPreflight: (taskId, call) => blockDeniedOfficePreflight(this.ctx, taskId, call),
           denied: (title) => this.texts.appDenied(title),
@@ -197,6 +200,14 @@ export class Herd {
       mailbox: () => this.mailbox,
       waits: () => this.waits,
     };
+    if (closeStale && opts.followUpScope && opts.channel.id === "weixin") {
+      this.ctx.followUps = new FollowUps(
+        this.store,
+        this.ctx.outbox,
+        this.clock,
+        opts.followUpScope,
+      );
+    }
     this.relays = new Relay(this.ctx);
     this.runner = new TaskRunner(this.ctx, this.relays, this);
     this.owner = new OwnerCommands(this.ctx, this.relays, this);
@@ -244,6 +255,10 @@ export class Herd {
       },
       opts.waitAskMinutes,
     );
+    if (this.ctx.followUps)
+      this.ctx.followUps.beforeRecovery = async () => {
+        await this.herder?.idle?.();
+      };
     this.herder = opts.herder?.(this.herderHost());
     this.github =
       opts.github === undefined
@@ -298,6 +313,61 @@ export class Herd {
       locale: this.opts.locale ?? DEFAULT_LOCALE,
       texts: this.texts,
       userHome: this.opts.userHome,
+      ...(this.ctx.followUps
+        ? {
+            followUp: {
+              candidates: () => {
+                const current = this.ctx.followUps!.current();
+                const items = current.flatMap((u) => {
+                  if (u.taskId) {
+                    const t = this.ctx.following.get(u.taskId)?.task;
+                    return t
+                      ? [
+                          {
+                            id: u.id,
+                            key: u.key,
+                            label: this.store.followSummary(t.title + " (" + t.project + ")"),
+                          },
+                        ]
+                      : [];
+                  }
+                  return [];
+                });
+                const relay = this.relays.current();
+                const active = relay && this.ctx.following.get(relay.taskId);
+                if (
+                  active &&
+                  !active.ended &&
+                  !items.some((item) => item.id === "task:" + active.task.id)
+                ) {
+                  items.push({
+                    id: "task:" + active.task.id,
+                    key: active.followTurn ?? active.task.id,
+                    label: this.store.followSummary(active.task.title),
+                  });
+                }
+                for (const w of this.readOnlyPrs?.list() ?? []) {
+                  if (!w.paused)
+                    items.push({
+                      id: w.id,
+                      key: current.find((u) => u.id === w.id)?.key ?? w.generation,
+                      label: w.url,
+                    });
+                }
+                return items;
+              },
+              watch: async (url: string) => {
+                if (!this.readOnlyPrs) throw Error("GitHub is unavailable. No watch created.");
+                return this.readOnlyPrs.watch(url);
+              },
+              read: async (id: string) => {
+                if (!this.readOnlyPrs) throw Error("GitHub is unavailable.");
+                return this.readOnlyPrs.review(id);
+              },
+              dismiss: (id: string, key: string) => this.ctx.followUps?.resolve(id, key),
+            },
+          }
+        : {}),
       profiles: () =>
         this.opts.profiles.map((p) => ({
           id: p.id,
@@ -357,7 +427,17 @@ export class Herd {
           }),
       sources: () => this.ctx.sources.list(),
       checkModel: async (ref) => this.opts.agentModels?.check?.(ref) ?? { ok: true },
-      startTask: async (profileId, cwd, title, prompt, model, images, allowed) => {
+      startTask: async (
+        profileId,
+        cwd,
+        title,
+        prompt,
+        model,
+        images,
+        allowed,
+        initialPage,
+        request,
+      ) => {
         const { taskId, turn } = await this.startTask(
           profileId,
           cwd,
@@ -367,13 +447,15 @@ export class Herd {
           images,
           allowed,
           "herder",
+          initialPage,
+          request,
         );
         turn.catch(() => {});
         return taskId;
       },
-      promptTask: (taskId, text, images, ownerAuthorized) =>
+      promptTask: (taskId, text, images, ownerAuthorized, request) =>
         void this.runner
-          .promptTask(taskId, text, images, "herder", false, ownerAuthorized)
+          .promptTask(taskId, text, images, "herder", false, ownerAuthorized, request)
           .catch(() => {}),
       renameTask: (taskId, name) => this.runner.renameTask(taskId, name),
       cancelTurn: (taskId) => this.cancelTurn(taskId),
@@ -381,7 +463,7 @@ export class Herd {
       startRelay: (taskId) => this.relays.start(taskId),
       endRelay: () => this.relays.end("ended by the Herder"),
       say: (text) => this.owner.herderSays(text),
-      ask: (text, options) => this.owner.ask(text, options),
+      ask: (text, options, follow) => this.owner.ask(text, options, false, follow),
       alert: (text, retry) =>
         send(this.ctx, {
           kind: "text",
@@ -463,6 +545,13 @@ export class Herd {
   /** The active relay, if its task is still open. */
   relay(): RelayState | undefined {
     return this.relays.current();
+  }
+
+  get readOnlyPrs() {
+    return this.github?.readOnly;
+  }
+  get followUps() {
+    return this.ctx.followUps;
   }
 
   async start(): Promise<void> {
@@ -637,7 +726,7 @@ export class Herd {
         ? [t.resumeYes, t.resumeNo]
         : [t.resumeAll, t.resumeNo, ...tasks.slice(0, 2).map((task) => t.resumeOnly(task.title))];
     try {
-      await this.owner.ask(t.resumeQuestion(lines.join("\n")), [...options, t.otherOption]);
+      await this.owner.ask(t.resumeQuestion(lines.join("\n")), [...options, t.otherOption], true);
     } catch {
       const pending = this.store.settleResumeNotice(fallback.id);
       if (pending) await outbox.attempt(pending);
@@ -709,8 +798,21 @@ export class Herd {
     images?: OwnerImage[],
     allowed?: readonly OutboundStep[],
     from: PromptFrom = "owner",
+    initialPage?: string,
+    request?: OwnerRequest,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
-    return this.runner.startTask(profileId, cwd, ownerText, prompt, model, images, allowed, from);
+    return this.runner.startTask(
+      profileId,
+      cwd,
+      ownerText,
+      prompt,
+      model,
+      images,
+      allowed,
+      from,
+      initialPage,
+      request,
+    );
   }
 
   /**
@@ -722,8 +824,9 @@ export class Herd {
     text: string,
     images?: OwnerImage[],
     from: PromptFrom = "owner",
+    request?: OwnerRequest,
   ): Promise<RunResult> {
-    return this.runner.promptTask(taskId, text, images, from);
+    return this.runner.promptTask(taskId, text, images, from, false, false, request);
   }
 
   /** Cancels the current turn of a task, then sends the text as the next prompt. */
@@ -732,8 +835,9 @@ export class Herd {
     text: string,
     images?: OwnerImage[],
     from: PromptFrom = "owner",
+    request?: OwnerRequest,
   ): Promise<RunResult> {
-    return this.runner.interruptTask(taskId, text, images, from);
+    return this.runner.interruptTask(taskId, text, images, from, request);
   }
 
   /** Cancels the current turn of a task, if one is running. */
@@ -830,6 +934,7 @@ export class Herd {
   }
 
   async stop(): Promise<void> {
+    this.ctx.followUps?.stop();
     this.stopPiScan = true;
     this.piScan?.cancel();
     this.runner.stopDispatch();
