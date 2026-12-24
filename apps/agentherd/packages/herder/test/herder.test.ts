@@ -1263,7 +1263,9 @@ describe("paired task continuity", () => {
     herder.ownerAnswer("报名页还是作品页？", rec.asked[0]!.options[1]!, "ask-1");
     await herder.idle();
     expect(rec.asked).toHaveLength(1);
-    expect(rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n" + original }]);
+    expect(rec.prompted).toEqual([
+      { taskId: "a", text: "[Owner's message]\n" + original + "\n报名那个" },
+    ]);
     expect(rec.started).toEqual([]);
     await herder.stop();
   });

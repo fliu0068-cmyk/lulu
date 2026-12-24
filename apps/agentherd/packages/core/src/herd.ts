@@ -45,7 +45,7 @@ import { type OutsideAction, shortTitle, UNSURE_SHOWN } from "./outside-actions.
 import { OwnerCommands } from "./owner-commands.ts";
 import { Registry } from "./registry.ts";
 import { Relay, type RelayState } from "./relay.ts";
-import type { OwnerRequest } from "./request-lifecycle.ts";
+import { captureBinding, type OwnerRequest } from "./request-lifecycle.ts";
 import type { SocialPlatform } from "./social-watch.ts";
 import { SourceHealth, type SourceState } from "./source-health.ts";
 import {
@@ -309,6 +309,7 @@ export class Herd {
   }
 
   private herderHost(): HerderHost {
+    const currentBinding = captureBinding(this.ctx);
     return {
       locale: this.opts.locale ?? DEFAULT_LOCALE,
       texts: this.texts,
@@ -362,7 +363,10 @@ export class Herd {
               },
               read: async (id: string) => {
                 if (!this.readOnlyPrs) throw Error("GitHub is unavailable.");
-                return this.readOnlyPrs.review(id);
+                if (!currentBinding()) throw Error("Pairing changed. Discard this draft.");
+                const feedback = await this.readOnlyPrs.review(id);
+                if (!currentBinding()) throw Error("Pairing changed. Discard this draft.");
+                return feedback;
               },
               dismiss: (id: string, key: string) => this.ctx.followUps?.resolve(id, key),
             },

@@ -1558,18 +1558,63 @@ describe("paired follow-up safeguards", () => {
       const pr = { id: "pr:acme/app#3", label: url, key: "old" };
       const current = [pr];
       const f = setupFollow("拟一份回复", current);
-      const pending = Promise.withResolvers<string>();
-      f.host.followUp!.read = () => pending.promise;
+      let finish!: (feedback: string) => void;
+      const pending = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      f.host.followUp!.read = () => pending;
       const attempt = f.call("follow_up", { action: "read", id: pr.id });
       if (change === "replaced") current[0] = { ...pr, key: "new" };
       else current.pop();
-      pending.resolve("obsolete review");
+      finish("obsolete review");
       await expect(attempt).rejects.toThrow(/changed|expired/);
       await expect(f.call("follow_up", { action: "read", id: pr.id })).rejects.toThrow();
       expect(f.turn.follow!.drafting).toBe(true);
       expect(f.rec.started).toEqual([]);
     },
   );
+  it("does not lose relay changes or confuse a button name with a refusal", async () => {
+    const f = setupFollow("报名那个，把取消按钮改蓝");
+    f.turn.follow!.original = "把按钮改一下";
+    f.host.relayTaskId = () => "b";
+    const action = { task: "a", text: f.turn.typedText, targetWords: "报名" };
+    await expect(f.call("session_prompt", action)).rejects.toThrow(/changed/);
+    expect(f.rec.prompted).toEqual([]);
+    f.host.relayTaskId = () => undefined;
+    await expect(f.call("session_prompt", action)).rejects.toThrow();
+    const next = setupFollow(f.turn.typedText);
+    next.turn.follow!.original = "把按钮改一下";
+    await next.call("session_prompt", action);
+    expect(next.rec.prompted[0]?.text).toContain(next.turn.typedText);
+  });
+  it("rejects an expired quoted action even if the owner repeats the title", async () => {
+    const current = pages.map((x) => ({ ...x }));
+    const f = setupFollow("报名网页，标题改蓝", current);
+    f.turn.follow!.original = "改一下";
+    f.turn.follow!.needsAction = true;
+    f.turn.follow!.quoted = "task:a";
+    current[0]!.key = "replacement";
+    await expect(
+      f.call("session_prompt", {
+        task: "a",
+        text: f.turn.typedText,
+        targetWords: "报名",
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("does not ask again or dispatch a cancelled follow-up", async () => {
+    const f = setupFollow("算了吧");
+    f.turn.follow!.original = "改一下";
+    await expect(
+      f.call("session_start", { newTopic: true, name: "新任务", ownerText: f.turn.typedText }),
+    ).rejects.toThrow(/Clarify/);
+    await expect(
+      f.call("follow_up", { action: "clarify", question: "改哪一个？" }),
+    ).rejects.toThrow();
+    expect(f.rec.asked).toEqual([]);
+    expect(f.rec.prompted).toEqual([]);
+  });
   it("keeps the first request on clarification and dispatches it only once", async () => {
     const f = setupFollow("报名那个");
     f.turn.follow!.original = "标题改成蓝色，其他不动";

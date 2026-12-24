@@ -228,7 +228,7 @@ for (const deny of [false, true]) {
   });
 }
 
-for (const outcome of ["current", "dismissed", "unpaired"]) {
+for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
   test("paired review read ends " + outcome, { timeout: 15000 }, async (t) => {
     const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
     const fake = registerFauxProvider();
@@ -257,7 +257,10 @@ for (const outcome of ["current", "dismissed", "unpaired"]) {
       userHome: f.home,
       channel: feed.wrap(f.channel),
       binding,
-      bindingCurrent: () => f.channel.live(),
+      bindingCurrent: () => {
+        if (interrupted && outcome === "unavailable") throw Error("fixture binding unavailable");
+        return f.channel.live();
+      },
       locale: "zh-CN",
       mode: "observe",
       followUpScope: "review-fixture",
