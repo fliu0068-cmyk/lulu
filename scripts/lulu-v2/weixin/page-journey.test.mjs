@@ -49,6 +49,8 @@ const blue = html.replace("text-align:center", "text-align:center;color:blue");
 const request =
   "新建一个测试项目，创建 hello.html，页面中央显示 Hello Lulu，请勿修改已有项目。";
 
+const pageMark = (text) => text.match(/版本 ([A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4})/u)?.[1];
+
 async function until(check, reason) {
   for (let i = 0; i < 500; i++) {
     if (check()) return;
@@ -212,6 +214,9 @@ for (const deny of [false, true]) {
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       await f.say("发给我", first.id);
       assert.equal(uploads.length, 1);
+      const originalMark = pageMark(first.text);
+      const revisedMark = pageMark(reports()[1].text);
+      assert.ok(originalMark && revisedMark && originalMark !== revisedMark);
       await f.say("发给我html文件", reports()[1].id);
       assert.deepEqual(uploads, [Buffer.from(html), Buffer.from(blue)]);
       assert.deepEqual(
@@ -227,8 +232,6 @@ for (const deny of [false, true]) {
     }
   });
 }
-
-const pageMark = (text) => text.match(/版本 ([A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4})/u)?.[1];
 
 test("an expired report still identifies the right namesake in a reordered pickup list", async (t) => {
   const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, true);
@@ -246,7 +249,9 @@ test("an expired report still identifies the right namesake in a reordered picku
     const content = "<h1>" + suffix + "</h1>";
     writeFileSync(file, content);
     const itemId = "private-action-" + suffix;
-    tasks.push({ id, cwd, title: "创建网页", profileId: "pi", stage: "done", workspace: { kind: "scratch" } });
+    tasks.push({
+      id, cwd, title: "创建网页", profileId: "pi", stage: "done", workspace: { kind: "scratch" },
+    });
     decisions.push({
       ownerId: binding.ownerId, action: "allow", source: "human", itemId,
       createdAt: new Date(Date.now() - 1000).toISOString(),
@@ -300,6 +305,9 @@ test("an expired report still identifies the right namesake in a reordered picku
   assert.ok(other);
   await f.say(other);
   assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>"), Buffer.from("<h1>b</h1>")]);
-  assert.deepEqual(f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name), [name, name]);
+  assert.deepEqual(
+    f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
+    [name, name],
+  );
   assert.deepEqual(f.received, []);
 });
