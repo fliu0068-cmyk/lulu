@@ -12,6 +12,7 @@ const labels = {
   folders: "按目录允许",
   project: "始终允许这个项目",
   restricted: "仅运行受限测试",
+  checked: "修改并运行受限测试",
   machine: "本次整机全权",
 };
 export type GrantMode = keyof typeof labels;
@@ -33,7 +34,7 @@ export interface GrantPlan {
   detail: string;
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
-  task?: "restricted" | "machine" | "edit-machine";
+  task?: "restricted" | "machine" | "edit-machine" | "edit-restricted";
   /** A one-use snapshot. Never stored as a project permission. */
   machineInputs?: {
     root: string;
@@ -44,7 +45,12 @@ export interface GrantPlan {
   /** These two files are for one read. Neither is a durable grant root. */
   comparison?: { target: string; reference: string };
   /** Evidence from the restricted launcher with its cache at the project root. */
-  restrictedInputs?: { identity: string; names: string[]; fingerprint: string };
+  restrictedInputs?: {
+    identity: string;
+    names: string[];
+    fingerprint: string;
+    current?: () => Promise<boolean>;
+  };
   /** A structured outcome is required before a second operation is eligible. */
   edit?: (signal: AbortSignal) => Promise<{ changed: boolean; summary: string }>;
   revise?: (text: string, kind?: Revision) => Promise<GrantPlan>;
@@ -94,22 +100,46 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
       throw Error("Expected one project and a separate read-only comparison");
   } else if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
     throw Error("A project decision must stand alone");
-  if (plan.task === "edit-machine") {
+  if (plan.task === "edit-machine" || plan.task === "edit-restricted") {
+    const limited = plan.task === "edit-restricted";
+    const [edit, root, ...inputs] = plan.roots;
     if (
       modes.length !== 2 ||
       modes[0] !== "step" ||
-      modes[1] !== "machine" ||
+      modes[1] !== (limited ? "checked" : "machine") ||
       plan.revise ||
       plan.project ||
-      plan.roots.length !== 2 ||
-      !plan.roots[0]?.file ||
-      plan.roots[0].recursive ||
-      !plan.roots[1]?.recursive ||
-      plan.roots[1].file ||
-      !plan.roots[0].path.startsWith(plan.roots[1].path + "/")
+      !edit?.file ||
+      edit.recursive ||
+      !root ||
+      root.file ||
+      root.recursive !== (plan.task === "edit-machine") ||
+      !edit.path.startsWith(root.path + "/")
     )
-      throw Error("A combined decision requires one project edit and an explicit machine choice");
-  } else if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
+      throw Error("Expected one edit and a separate explicit test choice");
+    if (limited) {
+      const cache = inputs.pop();
+      if (
+        !cache ||
+        cache.path !== root.path ||
+        cache.file ||
+        cache.recursive ||
+        inputs.length < 1 ||
+        inputs.length > 9 ||
+        inputs.some(
+          (r) =>
+            !r.file ||
+            r.recursive ||
+            !r.path.startsWith(root.path + "/") ||
+            r.path.slice(root.path.length + 1).includes("/"),
+        )
+      )
+        throw Error("Expected named test inputs and a project-local cache");
+    } else if (inputs.length) throw Error("Unexpected machine roots");
+  } else if (
+    modes.some((m) => m === "machine" || m === "restricted" || m === "checked") ||
+    plan.task
+  ) {
     if (
       !plan.task ||
       modes.length !== 1 ||

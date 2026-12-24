@@ -130,6 +130,16 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
     const key = ids[0];
     if (!key || !check(paths)) throw Error("Unverified project");
     const install = action === "install";
+    const current = async () => {
+      if (running.has(key) || !check(paths)) return false;
+      const now = await inspectTest(runtime, spec);
+      return (
+        !running.has(key) &&
+        check(paths) &&
+        now.length === ids.length &&
+        now.every((id, index) => id === ids[index])
+      );
+    };
     return {
       title: limited ? "在原项目运行受限测试？" : "仅本次允许整机运行项目脚本？",
       detail: limited
@@ -164,16 +174,7 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
               root: project,
               identity: key,
               install,
-              async current() {
-                if (running.has(key) || !check(paths)) return false;
-                const now = await inspectTest(runtime, spec);
-                return (
-                  !running.has(key) &&
-                  check(paths) &&
-                  now.length === ids.length &&
-                  now.every((id, index) => id === ids[index])
-                );
-              },
+              current,
             },
           }
         : {}),
@@ -183,6 +184,7 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
       !spec.names.some((name) => name.startsWith("/"))
         ? {
             restrictedInputs: {
+              current,
               identity: key,
               names: spec.names.slice(),
               fingerprint: createHash("sha256")

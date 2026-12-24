@@ -439,6 +439,22 @@ survives. For the signed app, also exercise the actual Host socket from
 the outer scoped-files suite. Run a local test that observes the edit.
 Record handset receipt separately from simulated delivery.
 
+### E2E-LULU-ONE-TIME-CHECK
+
+Run the edit-and-test core tests and the project-tests WeChat suite.
+Use a temporary project with a literal edit, a named check and a module.
+Require a single decision, a confirmed edit and one observed exit.
+Compare refusal, an edit-only choice, a stale or mismatched code, changed
+inputs before and after the edit, missing enforcement and revocation.
+Verify that the check cannot read the document. Preserve the completed
+edit when the test exits 23. Require a fresh choice on the next request.
+
+With the signed candidate run the scoped-files Host socket case. Request
+the pair through the desktop API, reject an attempted machine choice
+and accept the paired WeChat answer. Expect exit 46, one result, an
+unchanged npm marker and no stored permission. Use synthetic transport.
+Verify phone receipt separately.
+
 ## E2E-LULU-FOLDER-CHECKS
 
 Run the outer repository's `scripts/lulu-v2/setup/access.test.mjs` with
