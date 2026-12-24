@@ -269,5 +269,11 @@ titles and byte counts. Let the codes expire, reverse the list and
 request new codes. Match each version label to its original report.
 A label alone cannot select a file. Redeem the new codes and verify the
 exact bytes once each. A separately approved edit gets a different label.
+Complete another page from the desktop before the first Weixin message.
+Approve the write in the pet. On first contact, expect one short summary,
+no earlier approvals and no automatic upload. Quote the summary, compare
+the uploaded bytes and repeat the request. Exactly one copy should arrive
+at the simulated endpoint. Cover a missing server ID, an expired code, a
+new turn, a changed write, an interrupted delivery and a new pairing.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.

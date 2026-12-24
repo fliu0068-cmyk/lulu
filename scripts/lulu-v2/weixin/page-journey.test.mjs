@@ -59,10 +59,14 @@ async function until(check, reason) {
   assert.fail(reason);
 }
 
-for (const deny of [false, true]) {
+for (const mode of ["live", "refusal", "reconnect"]) {
+  const deny = mode === "refusal";
+  const offline = mode === "reconnect";
   test(deny
     ? "refusal closes the page request without a write or pickup"
-    : "Weixin page creation, pickup and a separately approved edit on one task", {
+    : offline
+      ? "desktop page approval before first contact preserves pickup on a recovered summary"
+      : "Weixin page creation, pickup and a separately approved edit on one task", {
     timeout: 45000,
     skip: !res && !pi && "local Pi unavailable",
   }, async (t) => {
@@ -116,11 +120,12 @@ for (const deny of [false, true]) {
     f.channel.pages = (taskId) => weixinPages(herd, f.home, binding.ownerId, Date.now(), taskId);
     const cards = () => f.sent.filter((m) => m.text?.startsWith("待审批 ·"));
     const reports = () => f.sent.filter((m) => m.text?.includes("取件 "));
-    const approval = async () => {
+    const approval = async (desktopOnly = false) => {
       await until(() => f.channel.pending.size === 1, "missing file approval");
       await f.channel.queue;
       const [item] = f.channel.pending.values();
-      assert.ok(item.server);
+      if (desktopOnly) assert.equal(item.server, undefined);
+      else assert.ok(item.server);
       assert.equal(feed.pending().length, 1);
       assert.equal(feed.pending()[0].target, item.target);
       return item;
@@ -134,22 +139,38 @@ for (const deny of [false, true]) {
         reply("已开始"),
         reply("已结束"),
       ]);
-      const packet = f.packet(request);
-      await f.channel.receive(packet);
-      await f.channel.receive(packet);
-      const initial = await approval();
+      if (offline) await feed.say(request);
+      else {
+        const packet = f.packet(request);
+        await f.channel.receive(packet);
+        await f.channel.receive(packet);
+      }
+      const initial = await approval(offline);
       const [task] = herd.tasks();
       const dir = join(f.home, "tasks", task.id.slice(0, 8));
       const file = join(dir, "hello.html");
       assert.equal(herd.tasks().length, 1);
       assert.equal(herd.store.getItem(initial.target).cwd, dir);
       assert.ok(initial.summary.includes(file));
-      assert.deepEqual(worker.requests[0].tools.map((t) => t.function.name).sort(), [
-        "read",
-        "write",
-      ]);
+      // Only a first turn initiated from Weixin narrows the Pi tool list.
+      assert.deepEqual(
+        worker.requests[0].tools.map((t) => t.function.name).sort(),
+        offline ? ["bash", "edit", "read", "write"] : ["read", "write"],
+      );
       assert.equal(existsSync(file), false);
-      await f.say(deny ? "拒绝" : "同意", initial.server);
+      if (offline) {
+        await feed.press(initial.target, "allow");
+        await until(
+          () => herd.followUps.pending().some((u) => u.taskId === task.id && u.change === "done"),
+          "missing desktop completion",
+        );
+        assert.equal(f.sent.length, 0);
+        assert.deepEqual(feed.pending(), []);
+        assert.equal(uploads.length, 0);
+        await f.say("任务列表");
+        await f.channel.recovery;
+        await f.channel.queue;
+      } else await f.say(deny ? "拒绝" : "同意", initial.server);
       if (deny) {
         await until(() => herd.tasks()[0].stage === "failed", "refusal did not stop the task");
         assert.equal(herd.store.getItem(initial.target).state, "decided");
@@ -169,7 +190,7 @@ for (const deny of [false, true]) {
       }
       await until(() => reports().length === 1, "missing first pickup report");
       assert.equal(herd.tasks()[0].stage, "done");
-      assert.equal(cards().length, 1);
+      assert.equal(cards().length, offline ? 0 : 1);
       assert.equal(worker.requests.length, 3);
       assert.match(JSON.stringify(worker.requests[2].messages.at(-1)), /Hello Lulu/);
       assert.equal(readFileSync(file, "utf8"), html);
@@ -179,6 +200,18 @@ for (const deny of [false, true]) {
       await f.say("直接给我文件", first.id);
       await f.say("发给我", first.id);
       assert.deepEqual(uploads, [Buffer.from(html)]);
+      if (offline) {
+        assert.ok(pageMark(first.text));
+        assert.doesNotMatch(first.text, /已结束|<!doctype|workspace|\/tasks\//iu);
+        assert.equal(herd.followUps.pending().length, 0);
+        await f.say("任务列表");
+        await f.channel.recovery;
+        await f.channel.queue;
+        assert.equal(reports().length, 1);
+        assert.equal(uploads.length, 1);
+        assert.equal(f.sent.filter((m) => m.item.type === 4).length, 1);
+        return;
+      }
       const change = "把标题改成蓝色";
       fake.setResponses([
         reply([tool("session_prompt", { task: task.id, text: change })], { stopReason: "toolUse" }),
