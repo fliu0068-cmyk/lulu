@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import test from "node:test";
 
@@ -35,6 +35,9 @@ test("signed Mac package matches its sources and has no shared Host files", {
   assert.equal(JSON.parse(readFileSync(join(res, "app/package.json"))).version, version);
   assert.equal(realpathSync(process.execPath), realpathSync(join(res, "trial/node")));
   const host = realpathSync(join(res, "host"));
+  for (const name of [".modules.yaml", ".pnpm-workspace-state-v1.json"]) {
+    assert.equal(existsSync(join(host, "node_modules", name)), false);
+  }
   for (const entry of readdirSync(host, { recursive: true, withFileTypes: true })) {
     const file = join(entry.parentPath, entry.name);
     if (entry.isFile()) assert.equal(statSync(file).nlink, 1, file);

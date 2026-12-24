@@ -29,6 +29,10 @@ export function stageHost(staging: string, dest: string): void {
   for (const dir of [modules, join(modules, "@agentherd")]) {
     if (!lstatSync(dir).isDirectory()) throw Error(`Expected a packaged directory: ${dir}`);
   }
+  // pnpm's install state includes the builder's absolute store path.
+  for (const name of [".modules.yaml", ".pnpm-workspace-state-v1.json"]) {
+    rmSync(join(modules, name), { force: true });
+  }
   renameSync(modules, join(dest, "node_modules"));
   const scope = join(dest, "node_modules", "@agentherd");
   for (const name of readdirSync(scope)) {

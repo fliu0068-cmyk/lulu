@@ -1,4 +1,5 @@
 import {
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -51,6 +52,15 @@ describe.skipIf(process.platform === "win32")("macOS host deployment", () => {
     }
     writeFileSync(core, "later app edit");
     expect(readFileSync(src, "utf8")).toBe("later workspace edit");
+  });
+  it("omits pnpm state that records the builder's local store path", () => {
+    const { staging, dest } = fixture();
+    for (const name of [".modules.yaml", ".pnpm-workspace-state-v1.json"]) {
+      writeFileSync(join(staging, "node_modules", name), JSON.stringify({ storeDir: base }));
+    }
+    stageHost(staging, dest);
+    expect(existsSync(join(dest, "node_modules", ".modules.yaml"))).toBe(false);
+    expect(existsSync(join(dest, "node_modules", ".pnpm-workspace-state-v1.json"))).toBe(false);
   });
   it("refuses a dependency symlink pointing outside the staged host", () => {
     const { src, staging, dest, core } = fixture();
