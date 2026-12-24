@@ -1,4 +1,5 @@
 import { findLessons } from "./lulu-class.ts";
+import { prepareFileGrant } from "./scoped-files.ts";
 import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -1204,7 +1205,9 @@ export class Host implements HostApi {
       ),
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
-      ...(weixin?.live ? { bindingCurrent: () => weixin.live?.() === true } : {}),
+      ...(weixin?.live
+        ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
+        : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
       requireOriginalSession: config.channel.channelId === LOCAL,

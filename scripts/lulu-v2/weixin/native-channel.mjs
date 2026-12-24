@@ -306,6 +306,7 @@ export class WeixinChannel {
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (
       !answer &&
+      !text.startsWith("撤销授权") &&
       !["待审批", "任务列表", "/status", "status", "/end", "/help"].includes(
         text,
       ) &&

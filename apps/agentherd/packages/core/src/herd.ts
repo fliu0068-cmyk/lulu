@@ -934,6 +934,7 @@ export class Herd {
   }
 
   async stop(): Promise<void> {
+    this.owner.stopGrants();
     this.ctx.followUps?.stop();
     this.stopPiScan = true;
     this.piScan?.cancel();

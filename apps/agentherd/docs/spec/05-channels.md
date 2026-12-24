@@ -42,6 +42,10 @@ A scoped file card accepts only an option shown on that card (`仅允许本步`,
 or a fresh one-use code identifies one version of the request for at most
 five minutes. A revised card retires the earlier quote and code. Only a
 standalone typed message can propose, revise or revoke a file request.
+Use `撤销授权` followed by the eight-character reference on the card to
+stop later operations, including when the conversation budget is spent.
+This reference cannot approve work. It differs from the one-use reply
+code issued by `待审批`. Completed changes remain in place.
 
 Weixin shows the complete redacted command, including repeated lines and all paths, even
 when several requests share a desktop card. Omit the title if the body already starts

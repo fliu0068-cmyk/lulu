@@ -1,0 +1,234 @@
+// A plan is supplied by a trusted executor. Neither the model nor a channel
+// supplies paths at decision time. A change produces a completely new offer.
+import { randomUUID } from "node:crypto";
+import type { Channel, Inbound, ItemView, MessageRef } from "@agentherd/protocol";
+import { redact } from "@agentherd/rules";
+import type { Clock, Timer } from "./clock.ts";
+
+const labels = {
+  step: "仅允许本步",
+  folders: "按目录允许",
+};
+export type GrantMode = keyof typeof labels;
+export type ScopeCheck = (paths: string[]) => boolean;
+export type PrepareGrant = (text: string, check: ScopeCheck) => Promise<GrantPlan>;
+export interface GrantPlan {
+  title: string;
+  step: string;
+  detail: string;
+  roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
+  modes: readonly GrantMode[];
+  revise?: (text: string) => Promise<GrantPlan>;
+  execute: (mode: GrantMode, signal: AbortSignal) => Promise<string>;
+}
+interface Offer {
+  view: ItemView;
+  plan: GrantPlan;
+  deadline: number;
+  timer: Timer;
+  ref?: MessageRef;
+  final?: string;
+}
+
+function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>): ItemView {
+  const modes = [...new Set(plan.modes)];
+  const lines = [
+    plan.detail,
+    "本步：" + plan.step,
+    ...plan.roots.map(
+      (r) => r.path + " · " + r.use + (r.file ? "" : r.recursive ? " · 含子目录" : " · 不含子目录"),
+    ),
+    modes.includes("folders") ? "按目录只允许这一次归档。本步只做上面一项。" : "只允许上面这一步。",
+    "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
+    "发送「撤销授权 " + id.slice(6, 14) + "」可停止后续操作，已完成的改动保留。",
+  ];
+  if (plan.revise)
+    lines.push(
+      "增减目录时请列全要保留的来源和目标。旧卡失效，核对新卡后再决定。示例：\n调整目录 " +
+        id.slice(6, 14) +
+        " 「/来源一」、「/来源二」到「/目标」",
+    );
+  const body = lines.join("\n");
+  const all = plan.title + "\n" + body;
+  if (
+    !modes.length ||
+    modes.some((mode) => !Object.hasOwn(labels, mode)) ||
+    !plan.roots.length ||
+    all.length > 1900 ||
+    redact(all, secrets) !== all ||
+    /[\p{Cf}\r\u2028\u2029]/u.test(all) ||
+    plan.roots.some((r) => !r.path.startsWith("/") || /[\p{C}]/u.test(r.path))
+  )
+    throw Error("Cannot show a full scope");
+  return {
+    kind: "item",
+    itemId: id,
+    title: plan.title,
+    body,
+    risk: "medium",
+    options: [
+      ...modes.map((mode) => ({ action: "grant-" + mode, label: labels[mode] })),
+      { action: "deny", label: "拒绝" },
+    ],
+  };
+}
+
+export class RequestGrants {
+  private readonly pending = new Map<string, Offer>();
+  private readonly running = new Map<string, AbortController>();
+  private stopped = false;
+  private readonly channel: Channel;
+  private readonly clock: Clock;
+  private readonly current: () => boolean;
+  private readonly owner: string;
+  private readonly secrets: Record<string, string> | undefined;
+  constructor(
+    channel: Channel,
+    clock: Clock,
+    current: () => boolean,
+    owner: string,
+    secrets?: Record<string, string>,
+  ) {
+    this.channel = channel;
+    this.clock = clock;
+    this.current = current;
+    this.owner = owner;
+    this.secrets = secrets;
+  }
+  private live() {
+    try {
+      return !this.stopped && this.current();
+    } catch {
+      return false;
+    }
+  }
+  async offer(input: GrantPlan): Promise<void> {
+    if (!this.live()) return;
+    const id = "grant:" + randomUUID();
+    const plan = { ...input, roots: input.roots.map((r) => ({ ...r })), modes: [...input.modes] };
+    const view = describe(plan, id, this.secrets);
+    const offer: Offer = {
+      view,
+      plan,
+      deadline: this.clock.now().getTime() + 300000,
+      timer: this.clock.after(300000, () => {
+        void this.finish(offer, "审批超时，未执行。");
+      }),
+    };
+    this.pending.set(id, offer);
+    try {
+      offer.ref = await this.channel.send(view);
+      if (offer.final) await this.update(offer);
+    } catch {
+      this.remove(offer);
+      throw Error("Could not deliver the scope");
+    }
+  }
+  private remove(o: Offer) {
+    this.pending.delete(o.view.itemId);
+    o.timer.cancel();
+  }
+  private async update(o: Offer) {
+    if (o.ref && o.final && this.live())
+      await this.channel.update(o.ref, { ...o.view, options: [], final: o.final }).catch(() => {});
+  }
+  private async finish(o: Offer, final: string) {
+    if (!this.pending.has(o.view.itemId)) return;
+    this.remove(o);
+    o.final = final;
+    await this.update(o);
+  }
+  private identify(code: string): string | undefined {
+    if (!this.live() || !/^[0-9a-f]{8}$/i.test(code)) return;
+    const matches = [...this.pending.keys(), ...this.running.keys()].filter(
+      (id) => id.slice(6, 14) === code.toLowerCase(),
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  async revoke(code: string): Promise<boolean> {
+    const id = this.identify(code);
+    if (!id) return false;
+    const offer = this.pending.get(id);
+    if (offer) {
+      await this.finish(offer, "授权已撤销，未执行。");
+      return true;
+    }
+    const run = this.running.get(id);
+    if (!run || run.signal.aborted) return false;
+    run.abort();
+    await this.result(
+      "已撤销授权 " + id.slice(6, 14) + "。正在处理的一项可能完成，已完成的改动保留。",
+    );
+    return true;
+  }
+  async revise(code: string, text: string): Promise<boolean> {
+    const id = this.identify(code);
+    const offer = id ? this.pending.get(id) : undefined;
+    if (!offer?.plan.revise || !offer.ref) return false;
+    await this.answer({
+      kind: "action",
+      from: this.owner,
+      action: "grant-revise",
+      text,
+      target: offer.view.itemId,
+    });
+    return true;
+  }
+  async answer(input: Extract<Inbound, { kind: "action" }>) {
+    const o = this.pending.get(input.target);
+    if (!o || input.from !== this.owner || !o.ref) return;
+    if (!this.live() || this.clock.now().getTime() >= o.deadline)
+      return this.finish(o, "已失效，未执行。");
+    if (input.action === "grant-revise" && o.plan.revise && input.text?.trim()) {
+      await this.finish(o, "原说明已失效，未执行。");
+      if (!this.live()) return;
+      try {
+        await this.offer(await o.plan.revise(input.text.trim()));
+      } catch {
+        await this.result("新目录无法核实，未执行。请重新指定完整范围。");
+      }
+      return;
+    }
+    if (input.action === "deny") return this.finish(o, "你已拒绝，本次请求已停止。");
+    const mode = o.plan.modes.find((m) => input.action === "grant-" + m);
+    if (!mode) return;
+    // Consume synchronously, before another surface can answer. No dispatch
+    // after shutdown or a binding change while the original card is closing.
+    const controller = new AbortController();
+    this.running.set(input.target, controller);
+    let summary: string;
+    try {
+      await this.finish(
+        o,
+        "已选择「" +
+          labels[mode] +
+          "」。发送「撤销授权 " +
+          input.target.slice(6, 14) +
+          "」可停止后续操作。",
+      );
+      if (!this.live() || controller.signal.aborted) return;
+      if (this.clock.now().getTime() >= o.deadline)
+        return await this.result("授权已过期，未执行。");
+      const timeout = this.clock.after(5 * 60_000, () => controller.abort());
+      try {
+        summary = await o.plan.execute(mode, controller.signal);
+      } catch {
+        summary = "执行结果未确认，未自动重试。请核对原目录。";
+      } finally {
+        timeout.cancel();
+      }
+    } finally {
+      this.running.delete(input.target);
+    }
+    await this.result(summary);
+  }
+  private async result(text: string) {
+    if (this.live())
+      await this.channel.send({ kind: "text", text: redact(text, this.secrets) }).catch(() => {});
+  }
+  stop() {
+    this.stopped = true;
+    for (const o of this.pending.values()) this.remove(o);
+    for (const run of this.running.values()) run.abort();
+  }
+}

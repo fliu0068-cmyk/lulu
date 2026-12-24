@@ -17,6 +17,19 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+In a paired Lulu profile, handle typed file commands directly in the Host
+([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
+archive of up to eight named source folders into one destination or replace
+one literal occurrence in one existing text file. Show all paths, uses,
+limits and the exact first step. One step counts candidates or creates a
+named month folder. Only the folder choice moves matching reports. A text
+edit has no folder choice. No model or worker chooses the scope.
+
+For a revision, replace the complete folder list and request a new decision.
+For a revocation, stop the matching pending or running request. An unknown
+or ambiguous identifier cannot affect another task. Report what completed,
+what was skipped and any uncertainty. The next request needs a new card.
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |

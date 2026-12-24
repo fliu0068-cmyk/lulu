@@ -70,3 +70,30 @@ to one paired owner and one task turn. Close it on refusal, expiry,
 cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
+
+### Scoped file operations
+
+[ADR 0139](../adr/0139-lulu-scoped-files.md) limits one paired decision to
+one in-memory plan. Reject incomplete or redacted cards, unknown modes,
+unverified roots, overlapping directories and repeated choices. Fail closed
+when a custom guard or deny rule is present. A model, shortcut for ordinary
+approvals, saved rule or quoted command cannot grant this access.
+
+Check the live binding, policy and cancellation before dispatch and at
+operation boundaries. Allow five minutes to choose and five minutes to
+start the requested operations. An operation in progress can finish.
+Never persist authority across restarts. Neither a refusal nor a scope
+change executes the plan.
+
+Archive only top-level PDF, DOCX, XLSX and PPTX names starting with a
+valid YYYY-MM month followed by a space, hyphen, underscore or extension.
+Inventory at most 10,000 entries and 200 matching names in total before
+moving anything. Skip unsafe links, changed identities, cross-volume moves
+and existing destinations. The first explicit step may create one named
+month folder before inventory.
+
+Limit a one-step edit to an owned regular non-executable UTF-8 Markdown
+or text file up to 1 MiB. Reject hidden components, known agent instruction
+files, links, concurrent changes, ambiguous matches and oversized results.
+Pass replacement text through a pipe. Do not read the file body before
+approval or include unrelated content in the result.

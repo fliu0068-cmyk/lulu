@@ -12,6 +12,7 @@ import type {
   TextView,
 } from "@agentherd/protocol";
 import { HERD_UI_TARGET, herdUiChoices, herdUiPlain } from "@agentherd/protocol/herd-ui";
+import { guardCheck, redact } from "@agentherd/rules";
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
@@ -21,6 +22,7 @@ import { DEFAULT_TIMEOUT_MINUTES, type OwnerInputSource } from "./inbox.ts";
 import { MAILBOX_TARGET } from "./mailbox.ts";
 import { forgetMemory, memoryListText, restoreMemory } from "./memory-commands.ts";
 import type { Relay } from "./relay.ts";
+import { RequestGrants } from "./request-grants.ts";
 import { OwnerRequest } from "./request-lifecycle.ts";
 import { WORKSPACE_TARGET } from "./task-runner.ts";
 import type { Task } from "./tasks.ts";
@@ -51,11 +53,89 @@ export class OwnerCommands {
   private readonly ctx: HerdContext;
   private readonly relay: Relay;
   private readonly tasks: TaskOps;
+  private readonly grants?: RequestGrants;
 
   constructor(ctx: HerdContext, relay: Relay, tasks: TaskOps) {
     this.ctx = ctx;
     this.relay = relay;
     this.tasks = tasks;
+    const { opts } = ctx;
+    if (opts.channel.id === "weixin" && opts.prepareGrant && opts.bindingCurrent) {
+      const owner = opts.binding.ownerId,
+        generation = opts.followUpScope;
+      this.grants = new RequestGrants(
+        opts.channel,
+        ctx.clock,
+        () =>
+          opts.binding.ownerId === owner &&
+          opts.followUpScope === generation &&
+          opts.bindingCurrent?.() === true,
+        owner,
+        opts.secrets,
+      );
+    }
+  }
+
+  stopGrants(): void {
+    this.grants?.stop();
+  }
+
+  private async scopedMessage(inbound: Extract<Inbound, { kind: "message" }>): Promise<void> {
+    const { ctx, grants } = this;
+    const { opts } = ctx;
+    if (
+      !grants ||
+      !opts.prepareGrant ||
+      !opts.bindingCurrent?.() ||
+      inbound.replyTo ||
+      inbound.images?.length ||
+      inbound.files?.length
+    ) {
+      await say(ctx, "需要配对有效且独立发送的文字指令。未执行。");
+      return;
+    }
+    const text = inbound.text.trim();
+    if (text.startsWith("撤销授权")) {
+      const code = /^撤销授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
+      if (!code || !(await grants.revoke(code)))
+        await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
+      return;
+    }
+    if (text.startsWith("调整目录")) {
+      const m = /^调整目录\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
+      if (!m || !(await grants.revise(m[1] ?? "", m[2] ?? "")))
+        await say(ctx, "找不到唯一有效的授权卡。未更改目录。");
+      return;
+    }
+    const editing = text.startsWith("修改文案");
+    try {
+      if (editing && redact(text, opts.secrets) !== text) throw Error("Sensitive request");
+      const plan = await opts.prepareGrant(text, (paths) => {
+        // All modes require an explicit answer to this complete card. No
+        // rule or model can auto-approve it, including in observe mode.
+        if (!opts.bindingCurrent?.() || !paths.length) return false;
+        if (paths.some((path) => redact(path, opts.secrets) !== path)) return false;
+        if (
+          guardCheck(
+            { kind: editing ? "edit" : "move", title: editing ? "Edit text" : "Archive", paths },
+            { cwd: opts.home, home: opts.userHome },
+            opts.extraGuards,
+          ).hit
+        )
+          return false;
+        // A batch may touch files that are unknown before approval. A deny
+        // rule or a custom guard cannot be relaxed by a directory choice.
+        return !opts.extraGuards?.length && !ctx.store.listRules().some((r) => r.action === "deny");
+      });
+      await grants.offer(plan);
+    } catch {
+      await say(
+        ctx,
+        editing
+          ? "未修改。请检查文件、权限和拒绝规则。仅支持已有的普通 .md 或 .txt 文件，请勿包含敏感信息。例如：修改文案「/项目/说明.md」把「旧标题」改为「新标题」。"
+          : "未执行。请确认配对、Mac 文件权限和拒绝规则。请指定 1 至 8 个来源和一个目标，目录须已存在且互不包含。例如：按月归档「/来源一」、「/来源二」到「/目标」。",
+      );
+    }
   }
 
   /** Owner input from the channel or desktop. Errors are recorded rather than thrown back. */
@@ -68,6 +148,17 @@ export class OwnerCommands {
         return;
       }
       if (inbound.kind === "action") {
+        if (inbound.target.startsWith("grant:")) {
+          // The phone reads messages in order. Consume the decision now and let
+          // the next message revoke the grant while a file operation is running.
+          if (inbound.action === "grant-step" || inbound.action === "grant-folders") {
+            void this.grants?.answer(inbound).catch(() => {
+              void say(ctx, "文件操作结果未确认，请核对原件。").catch(() => {});
+            });
+            return;
+          }
+          return await this.grants?.answer(inbound);
+        }
         if (this.asks.has(inbound.target))
           return await this.onAskAnswer(inbound.target, inbound.action, source);
         if (inbound.target === HERDER_RETRY_TARGET) return ctx.herder()?.retry?.();
@@ -88,6 +179,12 @@ export class OwnerCommands {
         await ctx.inbox.handle(inbound, source);
         return;
       }
+      if (
+        (ctx.opts.channel.id === "weixin" &&
+          /^(?:调整目录|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
+        /^修改文案\s*「/u.test(inbound.text.trim())
+      )
+        return await this.scopedMessage(inbound);
       // "都批" or "批 1、3" answers the open approval card (ADR 0056).
       if (
         (inbound.images ?? []).length === 0 &&

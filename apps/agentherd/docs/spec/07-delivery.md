@@ -275,3 +275,19 @@ card offers only its explicit choices. Try a generic approval, an unquoted
 choice, a voice reply and a wider permission. None may decide the card.
 Change the scope and try the original quote and code. Only the new quote
 can select the revised scope, and a replay cannot submit a second decision.
+
+Use the paired Host and temporary files for the following cases. Decline
+an archive, revoke a second request and approve a third with a fresh code.
+Change the source list from both surfaces. Only files from the final list
+may move. A one-step choice can create its exact month directory without
+moving any file. For an edit, reject an earlier request, approve a new one
+and verify the unchanged surrounding bytes. Replace the target between
+offer and decision. The newer content must survive.
+
+Run `packages/core/test/request-grants.test.ts` and
+`packages/host/test/scoped-files.test.ts` for expiry, binding changes,
+revocation during close and execution, conflicting names, links, concurrent
+edits and limits. Exercise a second inbound message while an operation is
+still running. Verify no subsequent move starts after cancellation.
+Run the paired scenario again with the signed app's Node, Host, Weixin
+adapter and bundled helper. The transport is still simulated.
