@@ -1,6 +1,10 @@
 // The same policy is used by the PR check, the read-only CLI and offline tests.
 const before = (at, limit) => Date.parse(at) <= Date.parse(limit);
-const text = value => typeof value === "string" && !!value.trim();
+// Do not count unchanged guide prompts as evidence. A Markdown URL is a valid reference.
+function text(value) {
+  const note = typeof value === "string" ? value.trim() : "";
+  return !!note && !/^<(?!https?:\/\/)[^<>]+>$/iu.test(note);
+}
 const sha = /^[0-9a-f]{40}$/;
 const digest = /^[0-9a-f]{64}$/;
 
@@ -61,9 +65,13 @@ function reviewed(pr, reviews, comments) {
   // A solo owner cannot approve their own PR in GitHub. Require a human record
   // tied to the full head, never a checkbox, a bot, or an edit after merge.
   const prefix = "/lulu-reviewed " + pr.head.sha + " ";
-  return comments.some(c => c.author_association === "OWNER" && c.user?.type === "User" &&
-    before(pr.created_at, c.created_at) && before(c.updated_at, pr.merged_at) &&
-    c.body?.startsWith(prefix) && text(c.body.slice(prefix.length)));
+  return comments.some(c => {
+    if (c.author_association !== "OWNER" || c.user?.type !== "User" ||
+        !before(pr.created_at, c.created_at) || !before(c.updated_at, pr.merged_at) ||
+        !c.body?.startsWith(prefix)) return false;
+    const note = c.body.slice(prefix.length).split(/[\r\n]/, 1)[0].trim();
+    return text(note) && note !== "实际检查过的行为和风险";
+  });
 }
 
 function belongsToPR(run, pr, headPulls) {
@@ -90,22 +98,33 @@ export function latestRun(runs, workflow, commit, pr, headPulls = []) {
 
 // A job can be green with conditional steps skipped. Match the evidence used
 // for this release explicitly, including the PR-only issue check.
-function requiredChecks(jobs, workflow, pr) {
+function requiredChecks(jobs, workflow, pr, localMacNote) {
+  // Only the entire hosted Mac job may be omitted, with a matching, recorded
+  // repository switch and separate evidence for this exact commit.
+  const macs = jobs.filter(job => job.name === "Lulu Mac and WeChat");
+  const mac = macs.length === 1 ? macs[0] : undefined;
+  const local = workflow === "lulu" && mac?.conclusion === "skipped" &&
+    !mac.steps?.length && text(localMacNote);
+  if (!jobs.every(job => job.conclusion === "success" || (local && job === mac))) return false;
   const completed = (name, required) => {
     const matches = jobs.filter(job => job.name === name);
     const steps = matches[0]?.steps;
-    return matches.length === 1 && Array.isArray(steps) && required.every(label =>
-      steps.some(step => step.name === label && step.conclusion === "success"));
+    return matches.length === 1 && Array.isArray(steps) && required.every(label => {
+      const named = steps.filter(step => step.name === label);
+      return named.length === 1 && named[0].conclusion === "success";
+    });
   };
   if (workflow === "ci") return ["test (py3.11)", "test (py3.12)"].every(name => completed(name, [
     "Unit tests (deterministic mock LLM)",
     "Build sdist + wheel and check metadata",
     "Install wheel in a clean venv and smoke the CLI",
   ]));
-  return completed("Lulu release evidence", [
+  if (!completed("Lulu release evidence", [
     "Check release policy fixtures",
     ...(pr ? ["Verify the PR refers to a pre-existing issue"] : []),
-  ]) && completed("Lulu Mac and WeChat", [
+    ...(local ? ["Record hosted Mac exception"] : []),
+  ])) return false;
+  return local || completed("Lulu Mac and WeChat", [
     "Check Apple Silicon",
     "Install pinned dependencies",
     "Prepare the pinned Electron executable",
@@ -119,8 +138,7 @@ function passed(f, workflow, commit, pr, cutoff) {
   const run = latestRun(f.runs, workflow, commit, pr, f.headPulls);
   return run?.status === "completed" && run.conclusion === "success" &&
     before(run.updated_at, cutoff) && run.jobs?.length > 0 &&
-    run.jobs.every(job => job.conclusion === "success") &&
-    requiredChecks(run.jobs, workflow, pr);
+    requiredChecks(run.jobs, workflow, pr, f.evidence?.localMacChecks?.[commit]);
 }
 
 export function blockers(f) {

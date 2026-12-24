@@ -31,6 +31,10 @@ jobs:
           node-version: "24"
       - name: Check release policy fixtures
         run: node --test scripts/lulu-v2/release/*.test.mjs
+      - name: Record hosted Mac exception
+        if: vars.LULU_SKIP_HOSTED_MAC == 'true'
+        run: |
+          echo 'Hosted Mac checks skipped by repository setting. Record local arm64 checks for this commit before release. See #19.' >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the PR refers to a pre-existing issue
         if: github.event_name == 'pull_request'
         env:
@@ -39,6 +43,7 @@ jobs:
 
   mac:
     name: Lulu Mac and WeChat
+    if: vars.LULU_SKIP_HOSTED_MAC != 'true'
     runs-on: macos-15
     timeout-minutes: 25
     env:

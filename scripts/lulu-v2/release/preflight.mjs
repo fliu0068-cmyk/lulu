@@ -79,6 +79,8 @@ async function checkRelease(tag, record) {
       if (!r) continue;
       r.jobs = list("actions/runs/" + r.id + "/jobs?filter=latest", "jobs");
       console.log(r.event, name, r.status, r.conclusion, "attempt", r.run_attempt, r.html_url);
+      if (name === "lulu" && r.jobs.some(j => j.name === "Lulu Mac and WeChat" && j.conclusion === "skipped"))
+        console.log("Hosted Mac skipped. Check localMacChecks for", commit);
       runs.push(r);
     }
   }

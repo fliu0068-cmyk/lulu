@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { blockers, issueNumbers, issuesReady, packageVersion } from "./policy.mjs";
 
 const sha = "a".repeat(40), head = "b".repeat(40), digest = "c".repeat(64);
@@ -153,6 +154,61 @@ test("policy and Mac jobs run independently but neither alone qualifies", () => 
   assert.deepEqual(blockers(f), ["MAIN_LULU"]);
 });
 
+function hostedMacPaused(f, index) {
+  const run = f.runs[index];
+  const [mac, evidence] = run.jobs;
+  mac.conclusion = "skipped";
+  mac.steps = [];
+  evidence.steps.push({ name: "Record hosted Mac exception", conclusion: "success" });
+  f.evidence.localMacChecks ??= {};
+  f.evidence.localMacChecks[run.head_sha] = "arm64 typecheck, channel and app tests passed locally";
+}
+
+test("a declared Mac outage can use separate local results on the PR, main or both", () => {
+  for (const indices of [[1], [3], [1, 3]]) {
+    const f = fixture();
+    for (const index of indices) hostedMacPaused(f, index);
+    assert.deepEqual(blockers(f), []);
+  }
+});
+
+test("an exception cannot excuse a failed Mac job, a missing announcement or another skipped check", () => {
+  for (const [index, reason] of [[1, "MAIN_LULU"], [3, "PR_LULU"]]) {
+    for (const change of [
+      jobs => { jobs[0].conclusion = "cancelled"; },
+      jobs => { jobs[0].conclusion = "failure"; },
+      jobs => { jobs[0].steps.push({ name: "Check Apple Silicon", conclusion: "failure" }); },
+      jobs => { jobs[1].steps.pop(); },
+      jobs => { jobs[1].steps.at(-1).conclusion = "skipped"; },
+      jobs => { jobs[1].steps[0].conclusion = "skipped"; },
+      jobs => { jobs.push({ name: "Extra check", conclusion: "skipped" }); },
+      jobs => { jobs.push({ ...jobs[0] }); },
+      jobs => { jobs.shift(); },
+    ]) {
+      const f = fixture();
+      hostedMacPaused(f, index);
+      change(f.runs[index].jobs);
+      assert.deepEqual(blockers(f), [reason]);
+    }
+  }
+});
+
+test("a local Mac note cannot be inherited from another commit or replace the Python jobs", () => {
+  for (const [index, reason] of [[1, "MAIN_LULU"], [3, "PR_LULU"]]) {
+    for (const note of [undefined, " ", "<本机检查结果>"]) {
+      const f = fixture();
+      hostedMacPaused(f, 1);
+      hostedMacPaused(f, 3);
+      f.evidence.localMacChecks[f.runs[index].head_sha] = note;
+      assert.deepEqual(blockers(f), [reason]);
+    }
+  }
+  const f = fixture();
+  hostedMacPaused(f, 1);
+  f.runs[0].jobs[1].conclusion = "skipped";
+  assert.deepEqual(blockers(f), ["MAIN_CI"]);
+});
+
 test("v1.0.4 shape: a draft and successful Python run after publication cannot qualify", () => {
   const f = fixture();
   f.main = "d".repeat(40);
@@ -209,6 +265,31 @@ test("a solo maintainer can record an explicit review for this head before merge
   assert.deepEqual(blockers(f), []);
   comment.updated_at = day(6);
   assert.ok(blockers(f).includes("REVIEW"));
+});
+
+test("copying the guide's review prompt cannot stand in for a maintainer's own notes", () => {
+  const f = fixture();
+  f.reviews = [];
+  for (const note of ["实际检查过的行为和风险", " <实际检查过的行为和风险> ", " ", "\nother text"]) {
+    f.comments = [{ author_association: "OWNER", user: { type: "User" },
+      body: "/lulu-reviewed " + head + " " + note, created_at: day(4), updated_at: day(4) }];
+    assert.deepEqual(blockers(f), ["REVIEW"]);
+  }
+});
+
+test("the release record from the guide still needs real notes after filling in SHA and digest", () => {
+  const guide = readFileSync(new URL("../../../docs/lulu-release.md", import.meta.url), "utf8");
+  const template = JSON.parse(guide.match(/```json\s+([\s\S]+?)```/)[1]);
+  for (const field of ["mac", "upgrade", "rollback", "phoneNotes", "issues"]) {
+    const f = fixture();
+    if (field === "issues") f.evidence.issues[3] = template.issues["19"];
+    else f.evidence[field] = template[field];
+    const reason = field === "issues" ? "SCOPE" : field === "phoneNotes" ? "PHONE" : "EVIDENCE";
+    assert.deepEqual(blockers(f), [reason], field);
+  }
+  const f = fixture();
+  f.evidence.issues[3] = "<https://example.org/result>";
+  assert.deepEqual(blockers(f), []);
 });
 
 test("missing evidence and results from the wrong tag fail closed", () => {
