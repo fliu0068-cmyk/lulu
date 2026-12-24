@@ -16,6 +16,7 @@ export interface TestRuntime {
 export interface TestSpec {
   project: string;
   action: "restricted" | "install" | "test";
+  /** The entry stays local. Only a one-run revision may include absolute module paths. */
   names: string[];
   cache?: string;
 }
@@ -79,7 +80,10 @@ export async function inspectTest(runtime: TestRuntime, spec: TestSpec): Promise
   const ids: unknown = JSON.parse(data);
   if (
     !Array.isArray(ids) ||
-    ids.length !== (spec.action === "restricted" ? 4 + spec.names.length : 7) ||
+    ids.length !==
+      (spec.action === "restricted"
+        ? 4 + spec.names.length + spec.names.filter((name) => name.startsWith("/")).length
+        : 7) ||
     !ids.every(
       (id, index) =>
         typeof id === "string" &&
@@ -98,13 +102,13 @@ const machine = `const fs = require("node:fs"); ${ready} require(process.argv[1]
 const restricted = `
 const fs = require("node:fs");
 const { registerHooks, isBuiltin } = require("node:module");
-const { pathToFileURL } = require("node:url");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 const path = require("node:path");
 const entries = JSON.parse(process.env.LULU_TEST_INPUTS);
 delete process.env.LULU_TEST_INPUTS;
 const sources = new Map();
 for (const { name, fd } of entries) {
-  const file = path.join(process.cwd(), name);
+  const file = path.resolve(process.cwd(), name);
   let blocked = false;
   try { const handle = fs.openSync(file, "r"); fs.closeSync(handle); }
   catch (error) { blocked = error.code === "EPERM" || error.code === "EACCES"; }
@@ -116,8 +120,11 @@ for (const { name, fd } of entries) {
 registerHooks({
   resolve(specifier, context, next) {
     if (isBuiltin(specifier)) return next(specifier, context);
-    const url = pathToFileURL(path.resolve(specifier)).href;
-    if (!specifier.startsWith("./") || !sources.has(url)) throw Error("Module not selected");
+    const parent = context.parentURL?.startsWith("file:")
+      ? path.dirname(fileURLToPath(context.parentURL)) : process.cwd();
+    const url = pathToFileURL(path.resolve(parent, specifier)).href;
+    if (!(specifier.startsWith("./") || specifier.startsWith("../")) || !sources.has(url))
+      throw Error("Module not selected");
     return { url, shortCircuit: true };
   },
   load(url, context, next) {

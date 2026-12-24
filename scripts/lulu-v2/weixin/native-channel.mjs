@@ -326,7 +326,7 @@ export class WeixinChannel {
         return this.requestPage(words, item, hasQuote, quoted);
     }
     const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
-    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|核对文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
+    if (/^(?:调整目录|调整缓存|调整测试|按月份?归档|(?:修改文案|核对文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (

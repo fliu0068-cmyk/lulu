@@ -235,11 +235,15 @@ export class OwnerCommands {
         await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
       return;
     }
-    if (/^调整(?:目录|缓存)/u.test(text)) {
-      const m = /^调整(目录|缓存)\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
+    if (/^调整(?:目录|缓存|测试)/u.test(text)) {
+      const m = /^调整(目录|缓存|测试)\s+([a-fA-F0-9]{8})(?:\s+([\s\S]+))?$/u.exec(text);
       if (
         !m ||
-        !(await grants.revise(m[2] ?? "", m[3] ?? "", m[1] === "缓存" ? "cache" : "folders"))
+        !(await grants.revise(
+          m[2] ?? "",
+          m[3] ?? "",
+          m[1] === "测试" ? "inputs" : m[1] === "缓存" ? "cache" : "folders",
+        ))
       )
         await say(ctx, "找不到唯一有效的授权卡。未更改目录。");
       return;
@@ -370,7 +374,7 @@ export class OwnerCommands {
     } catch {
       await say(
         ctx,
-        "未启动测试。请检查原目录、文件、配对、拒绝规则和本机运行环境。受限测试仅支持项目顶层的 .test.cjs 和点名的同目录 .cjs 模块。未切换权限。",
+        "未启动测试。请检查原目录、文件、配对、拒绝规则和本机运行环境。首次申请请点名项目顶层的 .test.cjs 和同目录 .cjs 模块。如需其他目录的模块，先只指定入口，再按卡片说明调整测试。未切换权限。",
       );
     }
   }
@@ -431,12 +435,12 @@ export class OwnerCommands {
       }
       if (
         (ctx.opts.channel.id === "weixin" &&
-          /^(?:调整目录|调整缓存|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
+          /^(?:调整目录|调整缓存|调整测试|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
         /^(?:(?:修改文案|核对文案)\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(
           inbound.text.trim(),
         )
       )
-        return inbound.text.trim().startsWith("调整缓存") && !pairedInput
+        return /^调整(?:缓存|测试)/u.test(inbound.text.trim()) && !pairedInput
           ? undefined
           : await this.scopedMessage(inbound, source, pairedInput);
       // "都批" or "批 1、3" answers the open approval card (ADR 0056).

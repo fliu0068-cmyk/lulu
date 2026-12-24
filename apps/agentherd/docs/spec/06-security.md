@@ -143,6 +143,12 @@ network access to the test and its descendants. A separate high-risk
 machine choice can access account files and the network. Never infer
 this choice, retry automatically or carry it to a new request.
 
+[ADR 0149](../adr/0149-lulu-test-inputs.md) allows an owner to revise
+one pending restricted run. Pin every retained input and its parent.
+Hand only selected file descriptors to the runtime. Keep the original
+entry, project, runtime, scratch limit and process restrictions. Never
+persist an external module in a project action.
+
 A project controls its output and can hide a denied operation. Keep raw
 output private. Report the project name, observed exits and unstarted
 steps. A zero exit does not verify that the assertions ran or passed.

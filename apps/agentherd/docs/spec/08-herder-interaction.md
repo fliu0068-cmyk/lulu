@@ -405,3 +405,13 @@ the stated future project actions after a successful comparison. Leave
 the draft out of every saved action. Handle a later explicit comparison
 before model dispatch and ask once for both reads. A quote, voice input,
 an attachment or an event cannot request or approve these file operations.
+
+## Revise one pending restricted test
+
+For a standalone owner instruction with the current card's identifier,
+replace the complete module list and scratch location or just the scratch
+location. Ignore quoted or transcribed changes. Retire the old decision
+even when the named replacement fails validation. Show each final path,
+explain that modules can run code, and ask for a fresh decision. Allow
+clearing all optional modules. Keep the original test and the one-run
+limit. A saved project action cannot be edited through this request.
