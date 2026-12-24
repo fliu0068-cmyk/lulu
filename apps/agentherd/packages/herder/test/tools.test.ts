@@ -1487,7 +1487,10 @@ describe("paired follow-up safeguards", () => {
     { id: "task:b", label: "作品网页 hello.html", key: "2" },
   ];
   function setupFollow(words: string, items = pages) {
-    const { host, rec } = fakeHost({ tasks: [task("a", "报名网页"), task("b", "作品网页")] });
+    const { host, rec } = fakeHost({
+      tasks: [task("a", "报名网页"), task("b", "作品网页")],
+      models: [{ ref: "site/default", agents: ["mock"] }],
+    });
     const watched: string[] = [];
     host.followUp = {
       candidates: () => items,
@@ -1512,6 +1515,55 @@ describe("paired follow-up safeguards", () => {
     const call = (name: string, args: unknown) => byName.get(name)!.execute("call", args as never);
     return { call, turn, rec, watched, host };
   }
+  const review = { id: "pr:acme/app#3", label: url, key: "v3" };
+  const start = (f: ReturnType<typeof setupFollow>, ownerText = f.turn.typedText) =>
+    f.call("session_start", { newTopic: true, name: "新任务", ownerText });
+  it.each(["改一下", "那就改一下。", "Go ahead and change it", "帮我改一下这个 PR"])(
+    "a model's newTopic claim cannot start a worker for an incomplete review reply: %s",
+    async (words) => {
+      const f = setupFollow(words, [review]);
+      await expect(start(f)).rejects.toThrow(/Clarify/);
+      expect(f.rec.started).toEqual([]);
+      await f.call("follow_up", { action: "clarify", needsAction: true, question: "具体改什么？" });
+      expect(f.rec.asked).toHaveLength(1);
+    },
+  );
+  it("cannot turn an explicit reference to an older page into unrelated work", async () => {
+    const f = setupFollow("把刚才的页面标题改蓝", [review, ...pages]);
+    await expect(start(f)).rejects.toThrow(/Clarify/);
+    expect(f.rec.started).toEqual([]);
+  });
+  it("does not repurpose a target selection or a watch answer as a new task", async () => {
+    for (const answer of ["报名网页 hello.html · task:a", "报名那个"]) {
+      const f = setupFollow(answer);
+      f.turn.follow!.original = "把标题改蓝";
+      await expect(start(f)).rejects.toThrow(/Clarify/);
+      expect(f.rec.started).toEqual([]);
+    }
+    const f = setupFollow("好", []);
+    f.turn.follow!.offer = url;
+    await expect(start(f)).rejects.toThrow(/Clarify/);
+    expect(f.rec.started).toEqual([]);
+  });
+  it("requires all owner limits on independent work while a reminder is active", async () => {
+    const fresh = "另开一个独立任务写读书笔记";
+    const f = setupFollow(fresh + "，只用现有资料", [review]);
+    await expect(start(f, fresh)).rejects.toThrow(/Clarify/);
+    expect(f.rec.started).toEqual([]);
+    await start(f);
+    expect(f.rec.started).toHaveLength(1);
+    expect(f.rec.started[0]?.prompt).toContain(f.turn.typedText);
+  });
+  it.each([
+    "新建一个测试项目，创建 hello.html",
+    "另开一个新任务写读书笔记",
+    "Start a separate task to summarize the notes",
+  ])("an explicit independent request still starts exactly once: %s", async (words) => {
+    const f = setupFollow(words, [review, ...pages]);
+    await start(f);
+    await expect(start(f)).rejects.toThrow();
+    expect(f.rec.started).toHaveLength(1);
+  });
   it("rejects a guessed target, stale version and an invented task", async () => {
     const a = setupFollow("标题改成蓝色");
     await expect(a.call("session_prompt", { task: "a", text: a.turn.ownerText })).rejects.toThrow();
