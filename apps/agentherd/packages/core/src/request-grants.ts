@@ -27,6 +27,10 @@ export interface GrantPlan {
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
   task?: "restricted" | "machine";
+  /** Evidence from the restricted launcher with its cache at the project root. */
+  restrictedInputs?: { identity: string; names: string[]; fingerprint: string };
+  /** A structured outcome is required before a second operation is eligible. */
+  edit?: (signal: AbortSignal) => Promise<{ changed: boolean; summary: string }>;
   revise?: (text: string) => Promise<GrantPlan>;
   /** Only an exact edit prepared with the same verified directory may carry this ticket. */
   project?: ProjectRoot;

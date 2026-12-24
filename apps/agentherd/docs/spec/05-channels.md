@@ -301,6 +301,16 @@ select either action. A replacement cache needs a new restricted card.
 The owner can revoke the current choice from either surface. Keep
 script output and credentials out of both surfaces.
 
+### A fixed check after a project edit
+
+A separate project card can name a restricted test and its modules.
+The owner must explicitly select this scope and confirm the full card.
+A later standalone exact edit must also ask for the saved test. Reject
+quoted, delayed, foreign or replayed commands. A direct test request
+still uses its own one-request card. Listing permissions shows whether
+the test inputs still match. Revocation from either surface invalidates
+the current revision even if a new choice follows immediately.
+
 ## Lulu visible titles
 
 Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for

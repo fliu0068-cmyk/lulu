@@ -12,6 +12,15 @@ app.setPath("userData", temp);
 app.dock?.hide();
 const root = "/Projects/Guide/产品手册";
 const capture = process.env.LULU_PROJECT_CAPTURE;
+const candidate = process.env.LULU_TEST_CANDIDATE;
+const output = candidate
+  ? path.join(fs.realpathSync(candidate), "Contents/Resources/app/out")
+  : path.resolve(__dirname, "../out");
+function asset(name) {
+  const file = path.join(output, name);
+  if (candidate) assert.equal(fs.realpathSync(file), file);
+  return file;
+}
 
 async function run() {
   const w = new BrowserWindow({
@@ -20,7 +29,7 @@ async function run() {
     show: false,
     frame: false,
     webPreferences: {
-      preload: path.join(__dirname, "../out/preload/index.cjs"),
+      preload: asset("preload/index.cjs"),
       backgroundThrottling: false,
     },
   });
@@ -59,6 +68,7 @@ async function run() {
     fs.writeFileSync(path.join(capture, name + ".png"), (await wc.capturePage(box)).toPNG());
   };
 
+  let combined = false;
   let selected,
     entries = [],
     pending = [],
@@ -91,7 +101,10 @@ async function run() {
     if (method === "pet") return pet();
     if (method === "projectPermissions") return entries;
     if (method === "petSay") {
-      assert.deepEqual(args, [`授权项目「${root}」`]);
+      const suffix = combined
+        ? "并允许受限测试「guide.test.cjs」只读「format.cjs」、「labels.cjs」"
+        : "";
+      assert.deepEqual(args, ["授权项目「" + root + "」" + suffix]);
       offered++;
       pending = [
         {
@@ -104,6 +117,15 @@ async function run() {
           ],
         },
       ];
+      if (combined) {
+        pending[0].title = "长期允许项目文案修改和指定受限测试？";
+        pending[0].body = [
+          "只在本人明确要求并完成修改后运行「guide.test.cjs」。只读模块「format.cjs」、「labels.cjs」。",
+          "测试能列出项目顶层名称，只读上述脚本和模块，可启动受限 Node 子进程。不联网，不读取文案。",
+          root + " · 文案含子目录 · 测试限顶层",
+          "本步只保存许可，不修改或运行。",
+        ].join("\n");
+      }
       return pet();
     }
     if (method === "petPress") {
@@ -117,6 +139,9 @@ async function run() {
           created: Date.UTC(2026, 11, 24),
           source: "desktop",
           active: true,
+          ...(combined
+            ? { test: ["guide.test.cjs", "format.cjs", "labels.cjs"], testActive: true }
+            : {}),
         },
       ];
       changed();
@@ -131,7 +156,7 @@ async function run() {
     throw Error("Unexpected method: " + method);
   });
   nativeTheme.themeSource = "light";
-  await w.loadFile(path.join(__dirname, "../out/renderer/index.html"), { hash: "settings" });
+  await w.loadFile(asset("renderer/index.html"), { hash: "settings" });
   await has("尚未授权任何项目");
   await click("选择项目");
   assert.equal(offered, 0);
@@ -178,8 +203,44 @@ async function run() {
   await click("撤销");
   await has("尚未授权任何项目");
   assert.equal(entries.length, 0);
+  combined = true;
+  w.setSize(980, 840);
+  await js("document.querySelector('[aria-label=\"同时允许一份受限测试\"]').click()");
+  const type = async (label, value) => {
+    const input = "document.querySelector(" + JSON.stringify('[aria-label="' + label + '"]') + ")";
+    await wait("!!" + input);
+    await js(
+      "(() => { const box = " +
+        input +
+        "; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(box, " +
+        JSON.stringify(value) +
+        "); box.dispatchEvent(new Event('input', { bubbles: true })); })()",
+    );
+  };
+  await type("测试入口", "../other.test.cjs");
+  await click("选择项目");
+  await has("请填写一个项目顶层");
+  assert.equal(offered, 1);
+  await type("测试入口", "guide.test.cjs");
+  await type("只读模块", "format.cjs、labels.cjs");
+  await shot("project-check-input");
+  await click("选择项目");
+  await has("长期允许项目文案修改和指定受限测试");
+  assert.equal(accepted, 1);
+  await shot("project-check-confirm");
+  await click("始终允许这个项目");
+  await has("受限测试已核对");
+  await has("labels.cjs");
+  assert.equal(accepted, 2);
+  await shot("project-check-active");
+  entries[0].testActive = false;
+  changed();
+  await has("受限测试须重新授权");
+  await click("撤销");
+  await has("尚未授权任何项目");
+  assert.equal(entries.length, 0);
   console.log(
-    "project settings: cancelled picker, explicit decision, refresh, long path and both revocations passed",
+    "project settings: cancelled picker, explicit decision, refresh, long path, named check, changed input and both revocations passed",
   );
 }
 
