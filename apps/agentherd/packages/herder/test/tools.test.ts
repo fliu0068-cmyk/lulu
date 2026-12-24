@@ -1533,6 +1533,13 @@ describe("paired follow-up safeguards", () => {
     await expect(start(f)).rejects.toThrow(/Clarify/);
     expect(f.rec.started).toEqual([]);
   });
+  it("an existing page title or watched link is not a new topic by itself", async () => {
+    for (const words of ["把报名网页的标题改蓝", "看一下 " + url, "还是刚才那个"]) {
+      const f = setupFollow(words, [review, ...pages]);
+      await expect(start(f)).rejects.toThrow(/Clarify/);
+      expect(f.rec.started).toEqual([]);
+    }
+  });
   it("does not repurpose a target selection or a watch answer as a new task", async () => {
     for (const answer of ["报名网页 hello.html · task:a", "报名那个"]) {
       const f = setupFollow(answer);
@@ -1563,6 +1570,53 @@ describe("paired follow-up safeguards", () => {
     await start(f);
     await expect(start(f)).rejects.toThrow();
     expect(f.rec.started).toHaveLength(1);
+  });
+  it.each(["改一下", "那就改一下。", "Go ahead and change it", "报名网页 hello.html"])(
+    "a lone target is insufficient for an incomplete edit: %s",
+    async (words) => {
+      const f = setupFollow(words, pages.slice(0, 1));
+      await expect(f.call("session_prompt", { task: "a", text: words })).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+    },
+  );
+  it("an option answers only the target question and stays selected while asking for the edit", async () => {
+    const f = setupFollow("报名网页 hello.html · task:a");
+    f.turn.follow!.original = "改一下";
+    await expect(f.call("session_prompt", { task: "a", text: "改一下" })).rejects.toThrow();
+    await f.call("follow_up", { action: "clarify", needsAction: true, question: "要改哪里？" });
+    expect(f.turn.question?.follow?.quoted).toBe("task:a");
+    expect(f.turn.question?.follow?.original).toBe("改一下");
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("keeps a free-form target without treating the selection as the missing edit", async () => {
+    const f = setupFollow("报名那个");
+    f.turn.follow!.original = "改一下";
+    await expect(
+      f.call("session_prompt", { task: "a", text: "报名那个", targetWords: "报名" }),
+    ).rejects.toThrow(/missing action/);
+    await f.call("follow_up", {
+      action: "clarify",
+      id: "task:a",
+      targetWords: "报名",
+      needsAction: true,
+      question: "具体改哪里？",
+    });
+    expect(f.turn.question?.follow?.quoted).toBe("task:a");
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("keeps ordinary independent requests possible beside a PR notification", async () => {
+    for (const words of ["帮我整理上次课的笔记", "Summarize this week's IT jobs"]) {
+      const f = setupFollow(words, [review]);
+      await start(f);
+      expect(f.rec.started).toHaveLength(1);
+    }
+  });
+  it("accepts a fresh independent task instead of an outstanding watch offer", async () => {
+    const f = setupFollow("另开一个新任务写读书笔记", []);
+    f.turn.follow!.offer = url;
+    await start(f);
+    expect(f.rec.started).toHaveLength(1);
+    expect(f.watched).toEqual([]);
   });
   it("rejects a guessed target, stale version and an invented task", async () => {
     const a = setupFollow("标题改成蓝色");

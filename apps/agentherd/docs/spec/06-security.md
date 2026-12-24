@@ -75,3 +75,8 @@ For a draft from a watched PR, check the live pairing before and after
 the read. Match the reminder version and relay again before returning
 feedback to the model. A failed check discards the feedback. Reading it
 ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+The model's new-topic choice does not confer permission. With a pending
+follow-up, validate the complete owner message before starting separate
+work. A target choice alone cannot start a worker. Recheck any target
+retained while asking for a missing edit against the live version.
