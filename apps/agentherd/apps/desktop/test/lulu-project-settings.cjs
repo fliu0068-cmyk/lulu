@@ -15,8 +15,14 @@ const capture = process.env.LULU_PROJECT_CAPTURE;
 
 async function run() {
   const w = new BrowserWindow({
-    width: 980, height: 840, show: false, frame: false,
-    webPreferences: { preload: path.join(__dirname, "../out/preload/index.cjs"), backgroundThrottling: false },
+    width: 980,
+    height: 840,
+    show: false,
+    frame: false,
+    webPreferences: {
+      preload: path.join(__dirname, "../out/preload/index.cjs"),
+      backgroundThrottling: false,
+    },
   });
   const wc = w.webContents;
   const js = (code) => wc.executeJavaScript(code);
@@ -53,13 +59,28 @@ async function run() {
     fs.writeFileSync(path.join(capture, name + ".png"), (await wc.capturePage(box)).toPNG());
   };
 
-  let selected, entries = [], pending = [], offered = 0, accepted = 0;
+  let selected,
+    entries = [],
+    pending = [],
+    offered = 0,
+    accepted = 0;
   const changed = () => wc.send("host:event", { topic: "project-permissions", data: null });
   const pet = () => ({ connected: true, pending, cards: [], history: [] });
   const ordinary = {
-    status: { home: "/Example/Profile", version: "test", mode: "observe", herder: { on: true },
-      channel: { bound: true, connected: true, weixin: true }, profiles: [], keepAwake: false },
-    tasks: { tasks: [], items: [] }, models: { services: [], roles: {} }, providers: [], setupState: {}, agents: [],
+    status: {
+      home: "/Example/Profile",
+      version: "test",
+      mode: "observe",
+      herder: { on: true },
+      channel: { bound: true, connected: true, weixin: true },
+      profiles: [],
+      keepAwake: false,
+    },
+    tasks: { tasks: [], items: [] },
+    models: { services: [], roles: {} },
+    providers: [],
+    setupState: {},
+    agents: [],
   };
   ipcMain.handle("host:connected", () => true);
   ipcMain.handle("app:theme", () => "light");
@@ -72,18 +93,32 @@ async function run() {
     if (method === "petSay") {
       assert.deepEqual(args, [`授权项目「${root}」`]);
       offered++;
-      pending = [{
-        target: "grant:settings-test", title: "长期允许这个项目修改文案？",
-        body: `仅限你本人每次单独发来的精确文案指令，含子目录。每次只改一个已有的普通 .md 或 .txt 文件中唯一匹配的一处，最多 1 MiB。不含归档、命令、联网或外发。\n本步：只保存项目许可，不修改任何文件。\n${root} · 长期允许精确修改文案 · 含子目录\n长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。`,
-        options: [{ action: "grant-project", label: "始终允许这个项目" }, { action: "deny", label: "拒绝" }],
-      }];
+      pending = [
+        {
+          target: "grant:settings-test",
+          title: "长期允许这个项目修改文案？",
+          body: `仅限你本人每次单独发来的精确文案指令，含子目录。每次只改一个已有的普通 .md 或 .txt 文件中唯一匹配的一处，最多 1 MiB。不含归档、命令、联网或外发。\n本步：只保存项目许可，不修改任何文件。\n${root} · 长期允许精确修改文案 · 含子目录\n长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。`,
+          options: [
+            { action: "grant-project", label: "始终允许这个项目" },
+            { action: "deny", label: "拒绝" },
+          ],
+        },
+      ];
       return pet();
     }
     if (method === "petPress") {
       assert.deepEqual(args, ["grant:settings-test", "grant-project"]);
       accepted++;
       pending = [];
-      entries = [{ root, code: "a12b34cd", created: Date.UTC(2026, 11, 24), source: "desktop", active: true }];
+      entries = [
+        {
+          root,
+          code: "a12b34cd",
+          created: Date.UTC(2026, 11, 24),
+          source: "desktop",
+          active: true,
+        },
+      ];
       changed();
       return { ...pet(), last: { text: "已授权项目" } };
     }
@@ -121,21 +156,41 @@ async function run() {
   await click("撤销");
   await has("已撤销");
   assert.equal(entries.length, 0);
-  entries = [{ root: root + "/章节".repeat(46), code: "00bb11cc", created: Date.now(), source: "weixin", active: false }];
+  entries = [
+    {
+      root: root + "/章节".repeat(46),
+      code: "00bb11cc",
+      created: Date.now(),
+      source: "weixin",
+      active: false,
+    },
+  ];
   changed();
   await has("微信确认");
   await has("暂不可用");
   w.setSize(780, 700);
   await delay(80);
-  assert.ok(await js("document.querySelector('bdi').clientWidth >= document.querySelector('bdi').scrollWidth"));
+  assert.ok(
+    await js(
+      "document.querySelector('bdi').clientWidth >= document.querySelector('bdi').scrollWidth",
+    ),
+  );
   await click("撤销");
   await has("尚未授权任何项目");
   assert.equal(entries.length, 0);
-  console.log("project settings: cancelled picker, explicit decision, refresh, long path and both revocations passed");
+  console.log(
+    "project settings: cancelled picker, explicit decision, refresh, long path and both revocations passed",
+  );
 }
 
-app.whenReady().then(run).then(() => app.exit(0), (error) => {
-  console.error(error);
-  app.exit(1);
-});
+app
+  .whenReady()
+  .then(run)
+  .then(
+    () => app.exit(0),
+    (error) => {
+      console.error(error);
+      app.exit(1);
+    },
+  );
 app.on("quit", () => fs.rmSync(temp, { force: true, recursive: true }));
