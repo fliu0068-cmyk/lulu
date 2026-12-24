@@ -16,7 +16,7 @@ For Apple Silicon Macs. macOS 14 or newer recommended. Apple has not notarized t
 
 > Create hello.html in a fresh folder without modifying existing projects.
 
-Weixin and the pet share one Herder, task list and approval queue. After first contact, desktop prompts and reports may also reach your phone. Quote an approval and reply 同意 or 拒绝. Send 待审批 for a one-use fallback code. Legacy phone-only desktop automation and file-return commands have been retired.
+Weixin and the pet share one Herder, task list and approval queue. After first contact, desktop prompts and reports may also reach your phone. Quote the approval and reply with one of the exact choices shown on its card. Send 待审批 for a one-use fallback code. Legacy phone-only desktop automation and file-return commands have been retired.
 
 ## Collect a page in Weixin
 
