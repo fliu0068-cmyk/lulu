@@ -1157,6 +1157,8 @@ export class Host implements HostApi {
     this.wecomApps.close();
     this.setupRun++;
     await this.dingTalkAccount?.stop();
+    // A memory job may be waiting for model files or an in-flight inference.
+    await this.embedder?.close();
     await this.stopHerd();
   }
 
