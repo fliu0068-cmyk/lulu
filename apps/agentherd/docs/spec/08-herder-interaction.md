@@ -386,3 +386,12 @@ dispatch. A PR event, a task reply or a general request to check a file
 cannot select this permission. Saving a choice performs neither action.
 Return one result covering the edit and the observed script exit or
 reason for stopping. Do not claim the script inspected the document.
+
+## Reporting a one-request edit and test
+
+An explicit edit with an account-wide test stays outside the model.
+The owner can limit it to the edit without being asked again. In one
+result, distinguish the confirmed write from subsequent command effects.
+State when installation or testing never started. Report observed exits
+without exposing script output. If a helper disconnects, keep verified
+progress and describe the remaining uncertainty.

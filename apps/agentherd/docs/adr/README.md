@@ -149,3 +149,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0143](0143-lulu-private-titles.md) | Keep visible conversation titles on the requesting surface | Local implementation |
 | [0144](0144-lulu-terminal-denial.md) | Stop the Pi turn before releasing a refused owner tool | Local implementation |
 | [0145](0145-lulu-project-check.md) | Remember one restricted check for an exact project edit | Local implementation |
+| [0146](0146-lulu-edit-and-test.md) | Offer one edit and an account-wide test in a single request | Local implementation |

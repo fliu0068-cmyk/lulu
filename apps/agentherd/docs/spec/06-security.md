@@ -155,6 +155,18 @@ confirmed edit in the result after cancellation or a test failure.
 Revocation blocks pending steps and stops the active restricted group.
 No test can inherit the document, install, network or machine access.
 
+## One edit with an explicit machine choice
+
+[ADR 0146](../adr/0146-lulu-edit-and-test.md) permits exactly one
+additional card shape. It has one verified edit path, its named project
+and the two distinct choices to edit only or run the full sequence.
+Exclude revisions, persistence, external roots and restricted modes.
+Accept only a fresh owner instruction, before resolving standing
+permissions. The file helper and launcher must agree on the directory.
+Check the command inputs before starting the full sequence and at launch.
+A changed root, incomplete edit or lost authorization stops later work.
+The machine choice has the same risks and limits as a standalone run.
+
 ## Mac folder checks
 
 Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and

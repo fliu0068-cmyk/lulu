@@ -15,6 +15,7 @@ import { HERD_UI_TARGET, herdUiChoices, herdUiPlain } from "@agentherd/protocol/
 import { guardCheck, redact } from "@agentherd/rules";
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
+import { editAndTest, prepareSequence } from "./edit-and-test.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
 import type { OwnerImage, OwnerSurface } from "./herder-port.ts";
 import { HERDER_RETRY_TARGET } from "./herder-port.ts";
@@ -218,6 +219,32 @@ export class OwnerCommands {
     }
     const editing = text.startsWith("修改文案");
     const combined = editing && /并运行已授权测试[。.]?$/u.test(text);
+    if (editing && /」\s*[,，]\s*然后/u.test(text)) {
+      if (!pairedInput) return;
+      try {
+        const request = editAndTest(text);
+        if (
+          !request ||
+          !opts.prepareTest ||
+          redact(text, opts.secrets) !== text ||
+          (source === "channel" && opts.ownerSentAt?.(inbound) === undefined)
+        )
+          throw Error("A fresh owner instruction is required");
+        const plan = await prepareSequence(
+          request,
+          opts.prepareGrant,
+          opts.prepareTest,
+          (paths) => this.scopeAllowed(paths, true),
+          (paths) => this.testAllowed(request.task, paths),
+        );
+        await grants.offer(plan);
+      } catch {
+        await grants.result(
+          "无法核实整条指令，未修改，未运行命令。请核对文案、项目、配对和 npm 环境。",
+        );
+      }
+      return;
+    }
     try {
       if (editing && redact(text, opts.secrets) !== text) throw Error("Sensitive request");
       const edit = editing && pairedInput && this.projects?.edit(text, inbound, source);
@@ -332,11 +359,10 @@ export class OwnerCommands {
       }
       if (inbound.kind === "action") {
         if (inbound.target.startsWith("grant:")) {
-          if (inbound.action === "grant-project" && !pairedInput) return;
+          if (!pairedInput && inbound.action.startsWith("grant-")) return;
           // The phone reads messages in order. Consume the decision now and let
           // the next message revoke the grant while a file operation is running.
           const test = inbound.action === "grant-restricted" || inbound.action === "grant-machine";
-          if ((test || inbound.action === "grant-revise") && !pairedInput) return;
           if (test || inbound.action === "grant-step" || inbound.action === "grant-folders") {
             void this.grants?.answer(inbound, source).catch(() => {
               void say(ctx, "操作结果未确认，请核对原目录。").catch(() => {});

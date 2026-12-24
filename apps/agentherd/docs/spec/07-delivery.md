@@ -388,6 +388,23 @@ Set `LULU_TEST_CANDIDATE` to the signed app to load its preload and renderer.
 Check the default-off option, required entry, optional modules, stale
 inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).
 
+### E2E-LULU-EDIT-AND-TEST
+
+Use the core edit-and-test suite and the outer project-tests suite.
+Start with an existing restricted permission and an explicit owner
+instruction to edit a file and install a loopback dependency. Require
+one new high-risk choice. Try a generic yes, stale quote, unpaired input,
+two competing surfaces, a replaced directory and an edited manifest.
+The single-step choice must make no network request.
+
+Select the full sequence in a real temporary project. Verify the literal
+write, one download, one test marker and one final outcome. Compare a
+failed download, exit 27, a lost response, denial, shutdown and revocation
+during download and after the write. Verify no account-wide authority
+survives. For the signed app, also exercise the actual Host socket from
+the outer scoped-files suite. Run a local test that observes the edit.
+Record handset receipt separately from simulated delivery.
+
 ## E2E-LULU-FOLDER-CHECKS
 
 Run the outer repository's `scripts/lulu-v2/setup/access.test.mjs` with

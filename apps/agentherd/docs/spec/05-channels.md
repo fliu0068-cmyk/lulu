@@ -311,6 +311,16 @@ still uses its own one-request card. Listing permissions shows whether
 the test inputs still match. Revocation from either surface invalidates
 the current revision even if a new choice follows immediately.
 
+### One edit and an account-wide command
+
+The paired owner can explicitly request one literal edit and either
+a project test or installation followed by a test. Show the complete
+sequence on one high-risk card. “仅允许本步” permits the edit only.
+“本次整机全权” permits the sequence once. “拒绝” ends the request.
+Accept a current quote or one fresh code on the phone. Neither a
+generic yes nor any remembered choice can select a command. Consume the
+choice across both surfaces before dispatch and send one final report.
+
 ## Lulu visible titles
 
 Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
