@@ -30,6 +30,13 @@ test("the Mac installer uses the release version and tests the signed page journ
   assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTasks"') > launcher);
   const project = source.indexOf("weixin/project-tests.test.mjs");
   assert.ok(project > sign && project < source.indexOf("hdiutil create"));
+  const titles = source.indexOf("LuluTitles.swift");
+  assert.ok(titles > helper && titles < sign);
+  assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTitles"') > titles);
+  assert.doesNotMatch(source, /LULU_TITLE_FIXTURES/);
+  for (const suite of ["setup/visible-titles.test.mjs", "weixin/visible-titles.test.mjs"]) {
+    assert.ok(source.indexOf(suite) > sign && source.indexOf(suite) < source.indexOf("hdiutil create"));
+  }
   const access = source.indexOf("setup/access.test.mjs");
   assert.ok(access > sign && access < source.indexOf("hdiutil create"));
 });
@@ -80,6 +87,8 @@ test("signed Mac package matches its sources and has no shared Host files", {
   for (const sub of [
     "packages/pi-acp/extension/gate.ts",
     "packages/host/src/weixin-pages.ts",
+    "packages/host/src/visible-titles.ts",
+    "packages/host/src/run.ts",
     "packages/host/src/host.ts",
     "packages/host/src/scoped-files.ts",
     "packages/host/src/task-exec.ts",

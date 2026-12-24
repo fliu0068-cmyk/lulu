@@ -146,3 +146,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0140](0140-lulu-project-edits.md) | Remember one bounded edit category for a verified Lulu project | Local implementation |
 | [0141](0141-lulu-project-tests.md) | Run each owner-selected project test in its original directory | Local implementation |
 | [0142](0142-lulu-folder-checks.md) | Separate Mac folder listing from temporary writes | Local implementation |
+| [0143](0143-lulu-private-titles.md) | Keep visible conversation titles on the requesting surface | Local implementation |

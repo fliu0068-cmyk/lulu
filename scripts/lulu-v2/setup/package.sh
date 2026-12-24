@@ -52,6 +52,9 @@ codesign --verify --strict "$runtime/LuluFiles"
 xcrun swiftc -target arm64-apple-macosx14.0 -O "$desktop/native/LuluTasks.swift" -o "$runtime/LuluTasks"
 codesign --force --sign - "$runtime/LuluTasks"
 codesign --verify --strict "$runtime/LuluTasks"
+xcrun swiftc -parse-as-library -target arm64-apple-macosx14.0 -O "$desktop/native/LuluTitles.swift" -o "$runtime/LuluTitles"
+codesign --force --sign - "$runtime/LuluTitles"
+codesign --verify --strict "$runtime/LuluTitles"
 ln -s ../../host "$runtime/apps/agentherd"
 mkdir -p "$runtime/scripts/lulu-v2/"{weixin,setup}
 cp scripts/lulu-v2/weixin/{native-channel,bridge,media,transport}.mjs "$runtime/scripts/lulu-v2/weixin/"
@@ -92,6 +95,7 @@ mkdir "$temp/clean"
 )
 HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" LULU_TEST_CANDIDATE="$app" \
   "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs scripts/lulu-v2/setup/access.test.mjs \
+    scripts/lulu-v2/setup/visible-titles.test.mjs scripts/lulu-v2/weixin/visible-titles.test.mjs \
     scripts/lulu-v2/weixin/page-journey.test.mjs scripts/lulu-v2/weixin/scoped-files.test.mjs \
     scripts/lulu-v2/weixin/project-tests.test.mjs
 codesign --verify --deep --strict "$app"

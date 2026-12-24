@@ -4,6 +4,9 @@ const lists = cells.filter((cell) => !cell.dataset.key.endsWith(":write"));
 const hint = document.getElementById("hint");
 const all = document.getElementById("all");
 const settings = document.getElementById("settings");
+const titles = document.getElementById("titles");
+const titleSettings = document.getElementById("title-settings");
+const titleStatus = document.getElementById("title-status");
 const folders = { Documents: "文稿", Desktop: "桌面", Downloads: "下载" };
 const labels = {
   listed: "能列出", writable: "试写成功", denied: "未获允许", missing: "目录不存在",
@@ -16,7 +19,7 @@ function status(cell, state) {
 }
 function lock(value) {
   busy = value;
-  for (const control of [...cells, all, settings]) control.disabled = value;
+  for (const control of [...cells, all, settings, titles, titleSettings]) control.disabled = value;
 }
 async function check(items) {
   if (busy) return;
@@ -71,3 +74,29 @@ settings.onclick = async () => {
   }
 };
 document.getElementById("close").onclick = () => window.access("close");
+
+async function accessibility(open) {
+  if (busy) return;
+  lock(true);
+  titleStatus.dataset.status = "";
+  titleStatus.textContent = open ? "未检查" : "检查中…";
+  try {
+    const value = await window.access(open ? "title-settings" : "titles").catch(() => "error");
+    if (open) {
+      hint.textContent = value === "opened"
+        ? "请核对「隐私与安全性 → 辅助功能」中的授权，返回后点「复查」。"
+        : "请手动打开「系统设置 → 隐私与安全性 → 辅助功能」，调整后返回复查。";
+      return;
+    }
+    const result = ["trusted", "denied"].includes(value) ? value : "error";
+    titleStatus.dataset.status = result;
+    titleStatus.textContent = result === "trusted" ? "已授权" : labels[result];
+    hint.textContent = result === "trusted"
+      ? "已确认辅助功能授权。能否单独读取可见会话名，要在你发起查询时核验。"
+      : "未确认辅助功能授权。需要查询会话名时，可点「辅助功能设置…」核对，返回后复查。";
+  } finally {
+    lock(false);
+  }
+}
+titles.onclick = () => accessibility(false);
+titleSettings.onclick = () => accessibility(true);
