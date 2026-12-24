@@ -42,7 +42,11 @@ it.runIf(process.platform === "darwin" && models)(
           model.warm();
           const [a, b] = await Promise.all([model.embed(["demo"]), model.embed(["demo", "sample"])]);
           if (a?.[0]?.length !== 512 || b?.length !== 2 || b[1]?.length !== 512 || !a[0].every(Number.isFinite)) throw Error("vectors");
-          await model.close?.();
+          const pending = model.embed(["in flight"]);
+          await Promise.resolve();
+          await model.close();
+          if ((await pending) !== undefined) throw Error("late result");
+          await model.close();
           process.exit(0);
         `,
       });
@@ -55,3 +59,32 @@ it.runIf(process.platform === "darwin" && models)(
   },
   30000,
 );
+
+it("cancels an in-flight download before waiting for memory jobs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vector-cancel-"));
+  let signal: AbortSignal | undefined;
+  let notify = () => {};
+  const started = new Promise<void>((done) => {
+    notify = done;
+  });
+  const request = vi.fn((_url: string, init: RequestInit) => {
+    signal = init.signal ?? undefined;
+    notify();
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(Error("cancelled")), { once: true });
+    });
+  });
+  vi.stubGlobal("fetch", request);
+  try {
+    const model = new LocalEmbedder(home);
+    const query = model.embed(["example"]);
+    await started;
+    await model.close();
+    expect(signal?.aborted).toBe(true);
+    expect(await query).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
