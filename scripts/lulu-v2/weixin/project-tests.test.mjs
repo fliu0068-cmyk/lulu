@@ -74,7 +74,7 @@ test("only the matching explicit one-request machine decision can start project 
 
 const { Herd } = await import(runtime(host, "packages/core/src/herd.ts"));
 const { PetFeed } = await import(runtime(host, "packages/host/src/pet.ts"));
-const { prepareFileGrant } = await import(runtime(host, "packages/host/src/scoped-files.ts"));
+const { filePlanner, prepareFileGrant } = await import(runtime(host, "packages/host/src/scoped-files.ts"));
 const { testPlanner } = await import(runtime(host, "packages/host/src/task-exec.ts"));
 const { packagedRuntime } = await import(runtime(host, "packages/host/src/macos-exec.ts"));
 const mac = { skip: process.platform !== "darwin" };
@@ -159,7 +159,9 @@ async function owner(t, work, check = () => true, profile) {
     profiles: [],
     mode: "observe",
     bindingCurrent: () => f.channel.live() && check(),
-    prepareGrant: prepareFileGrant,
+    prepareGrant: work.files ?? prepareFileGrant,
+    followUpScope: "d".repeat(64),
+    ownerSentAt: (message) => f.channel.ownerSentAt(message),
     prepareTest: work.prepare,
   });
   await herd.start();
@@ -775,4 +777,53 @@ test("a script swallowing a denied operation cannot certify its own assertions",
   assert.match(summary, /未核实.*断言/u);
   assert.ok(summary.includes("原项目 with spaces") && summary.includes("math.test.cjs"));
   assert.equal(summary.includes(w.base), false);
+});
+
+function projectCheck(t) {
+  const w = workspace(t);
+  let files = prepareFileGrant;
+  if (!res) {
+    const binary = join(build, "LuluFiles");
+    if (!existsSync(binary))
+      execFileSync("/usr/bin/xcrun", ["swiftc",
+        runtime(host, "apps/desktop/native/LuluFiles.swift"), "-o", binary]);
+    files = filePlanner(binary);
+  }
+  const file = join(w.project, "guide.md");
+  writeFileSync(file, "before");
+  const grant = "授权项目「" + w.project + "」并允许受限测试「math.test.cjs」只读「math.cjs」";
+  const edit = "修改文案「" + file + "」把「before」改为「after」并运行已授权测试";
+  return { ...w, file, files, grant, edit };
+}
+
+test("a remembered restricted check can follow one explicit edit after restart", mac, async (t) => {
+  const w = projectCheck(t);
+  const first = await owner(t, w);
+  try {
+    await first.f.say("任务列表");
+    await first.feed.say(w.grant);
+    await first.f.channel.queue;
+    const card = first.feed.pending()[0];
+    assert.ok(card, "missing combined project decision");
+    assert.match(card.body, /math\.test\.cjs.*math\.cjs/su);
+    assert.deepEqual(card.options.map((o) => o.action), ["grant-project", "deny"]);
+    const quote = first.f.sent.findLast((m) => m.text?.includes(card.body));
+    await first.f.say("始终允许这个项目", quote.id);
+    await first.result(/已授权项目/u);
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+    assert.equal(first.f.sent.some((m) => m.text?.includes("退出码")), false);
+  } finally {
+    await first.herd.stop();
+  }
+  const next = await owner(t, w, () => true, first.f.home);
+  try {
+    await next.f.say("任务列表");
+    await next.feed.say(w.edit);
+    await next.result(/已修改 1 处[\s\S]*受限测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(next.feed.pending().length, 0);
+    assert.equal(next.f.sent.filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+  } finally {
+    await next.herd.stop();
+  }
 });
