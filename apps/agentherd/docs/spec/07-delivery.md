@@ -441,3 +441,20 @@ worker model request, one closed card, a failed task, an empty task
 folder and no upload. Repeat with normal cancellation and a signed app.
 The Pi bridge tests cover a later independent prompt, a nonterminal tool
 rejection and a queued message when both stop signals arrive together.
+
+## E2E-LULU-UPGRADE-COPY
+
+Run the core upgrade-copy and store tests. Repeat a migration at one fixed
+instant after changing restored data. Verify both prior states independently.
+Fail creation, flushing, validation, publication and migration. The previous
+reader must retain the original data. A current or new store creates no copy.
+
+Run the outer stage-rollback suite and grants-install scenario. For the latter,
+set LULU_TEST_PREVIOUS to the released 1.0.4 app, LULU_TEST_CANDIDATE to
+a distinct signed candidate and run its bundled Node. Use disposable data,
+a simulated paired channel and both real stores. Exercise failure, retry,
+restart, an expired pending decision, a verified write and revocation.
+Restore a later database without its receipt and require a fresh decision.
+Stage a verified 22 backup, open it with the previous reader and repeat the
+upgrade. Verify the project file independently. A profile rehearsal does
+not establish a production upgrade or delivery to a phone.

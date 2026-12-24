@@ -196,3 +196,12 @@ Pi bridge clears queued messages and orders the abort before releasing
 the denied call. A missing or delayed session cancellation cannot permit
 a fresh model request from the refusal. Keep ordinary tool denials local
 to the call. A new owner instruction has its own lifetime.
+
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.

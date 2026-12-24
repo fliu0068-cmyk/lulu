@@ -139,6 +139,7 @@ All state is under `~/.agentherd/` (overridable by `AGENTHERD_HOME`):
 | `plugins/` | Installed plugins, one folder each, and the official library cache (ADR 0094) |
 | `docs/` | Documents the owner reads: Markdown articles agents write, a Git repository the host commits to (ADR 0108) |
 | `herd.db` | SQLite: sessions, tasks, items, decisions, rules, memory, the Herder's whole conversation (`herder_messages` with `herder_rounds`, ADR 0095), the cards sent to the owner (`owner_cards`, ADR 0072), each Herder request's token use (`herder_requests`), its folds (`herder_folds`), events and system prompts (ADR 0095), the mailbox's sources and letters (`mailbox_sources`, `mailbox_letters`, ADR 0099) |
+| `herd.db.v<schema>-<timestamp>-<uuid>.bak` | A private SQLite copy checked before each upgrade. See [ADR 0147](../adr/0147-lulu-upgrade-copy.md). |
 | `run/herd.sock` | Local API socket (not on Windows, see §4) |
 | `logs/` | Rotated logs. Secrets redacted. |
 | `backups/` | Copies of agent config files before each export |
