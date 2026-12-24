@@ -23,8 +23,9 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { arch } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fetchAgents } from "./fetch-agents.ts";
+import { stageHost } from "./stage-host.ts";
 
 const local = process.argv.includes("--local-preview");
 const NAME = local ? "噜噜预览" : "噜噜";
@@ -99,16 +100,8 @@ function packHost(dest: string): void {
   } finally {
     if (saved !== undefined) writeFileSync(state, saved);
   }
+  stageHost(staging, dest);
   const packages = join(dest, "packages");
-  mkdirSync(packages, { recursive: true });
-  const modules = join(staging, "node_modules");
-  renameSync(modules, join(dest, "node_modules"));
-  renameSync(staging, join(packages, "host"));
-  const scope = join(dest, "node_modules", "@agentherd");
-  for (const name of readdirSync(scope)) {
-    renameSync(join(scope, name), join(packages, name));
-    symlinkSync(relative(scope, join(packages, name)), join(scope, name));
-  }
   // Tests are not shipped; neither are onnxruntime builds for other systems (about 140 MB).
   for (const name of readdirSync(packages)) {
     for (const extra of ["test", "tests", "tsconfig.json"]) {
