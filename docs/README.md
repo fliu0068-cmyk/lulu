@@ -14,6 +14,7 @@
 
 ## 开发与历史
 
+- [从 MiniHarness 到 Lulu](evolution.md) 解释代码维护工作台和桌面助手为什么并存，以及各自如何判断任务完成。
 - [当前架构与演进记录](lulu-architecture.md)
 - [安装、升级和源码构建](lulu-install.md)
 - [旧版本研究和验收档案](lulu-archive.md) 仅用于追溯决策，旧脚本和旧安装命令已停用。
