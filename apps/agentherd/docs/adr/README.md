@@ -155,3 +155,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0149](0149-lulu-test-inputs.md) | Revise named test inputs before one restricted run | Local implementation |
 | [0150](0150-lulu-one-time-check.md) | Approve a literal edit and a restricted test once | Local implementation |
 | [0151](0151-recovered-page-pickup.md) | Keep one verified page version with a pending completion | Local implementation |
+| [0152](0152-lulu-exclusive-page-creation.md) | Create a new Weixin page without replacing another writer's file | Local implementation |

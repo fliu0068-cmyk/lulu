@@ -1319,25 +1319,26 @@ const pi = fileURLToPath(
     import.meta.url,
   ),
 );
-for (const { matches, checked, continuing } of [
+for (const { matches, continuing, collision } of [
+  { matches: 0, collision: "different" },
+  { matches: 0, collision: "identical" },
   { matches: 1, continuing: true },
   { matches: 0 },
   { matches: 1 },
   { matches: 2 },
-  { matches: 0, checked: true },
 ]) {
   test(
-    continuing
+    collision
+      ? `new page approval keeps a file saved while the card was open (${collision} bytes)`
+      : continuing
       ? "paired desktop page resumes by unquoted Weixin voice, retaining approvals and task identity"
-      : checked
-        ? "experiment: Pi offers only one exclusive create-and-check operation"
-        : `new project with ${matches} namesakes: scripted models, real Pi write and quoted approval`,
+      : `new project with ${matches} namesakes: scripted models, real Pi write and quoted approval`,
     {
       timeout: 25000,
       skip: !existsSync(pi) && "local Pi binary unavailable",
     },
     async (t) => {
-      const { scriptedPi, dirtyProject, html } = await import(
+      const { scriptedPi, dirtyProject, html: smallPage } = await import(
         "./fixtures/pi.mjs"
       );
       const {
@@ -1355,13 +1356,14 @@ for (const { matches, checked, continuing } of [
       const checks = Array.from({ length: matches }, (_, i) =>
         dirtyProject(f.home, String(i)),
       );
+      // A long page must still be picked up by the bridge digest, not its truncated card.
+      const html = matches === 2 ? smallPage + "<!--" + "页面".repeat(1200) + "-->" : smallPage;
       const worker = await scriptedPi(
         t,
         continuing
           ? ["write", "read", null, "write", "read"]
-          : checked
-            ? ["create_checked_html"]
-            : undefined,
+          : ["lulu_create_html"],
+        html,
       );
       const fake = registerFauxProvider();
       const feed = new PetFeed({ changed() {} });
@@ -1393,16 +1395,6 @@ for (const { matches, checked, continuing } of [
               "--pi",
               pi,
               "--",
-              ...(checked
-                ? [
-                    "--tools",
-                    "create_checked_html",
-                    "-e",
-                    fileURLToPath(
-                      new URL("./fixtures/create-checked.mjs", import.meta.url),
-                    ),
-                  ]
-                : []),
               "--no-skills",
               "--no-prompt-templates",
               "--no-context-files",
@@ -1410,7 +1402,6 @@ for (const { matches, checked, continuing } of [
             ],
             env: {
               HOME: f.home,
-              ...(checked ? { LULU_TEST_TASKS: join(f.home, "tasks") } : {}),
               PI_CODING_AGENT_DIR: join(f.home, "pi"),
               ...worker.env,
             },
@@ -1429,8 +1420,7 @@ for (const { matches, checked, continuing } of [
           }),
       });
       if (continuing) f.channel.followUps = herd.followUps;
-      if (!checked)
-        f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
+      f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
       try {
         await herd.start();
         fake.setResponses([
@@ -1455,27 +1445,43 @@ for (const { matches, checked, continuing } of [
         const cwd = join(f.home, "tasks", task.id.slice(0, 8));
         const file = join(cwd, "hello.html");
         const [request] = f.channel.pending.values();
-        if (checked)
-          assert.deepEqual(
-            worker.requests[0]?.tools?.map((t) => t.function.name),
-            ["create_checked_html"],
-          );
-        else
-          assert.deepEqual(
-            worker.requests[0]?.tools?.map((t) => t.function.name).sort(),
-            continuing ? ["bash", "edit", "read", "write"] : ["read", "write"],
-          );
+        assert.deepEqual(
+          worker.requests[0]?.tools?.map((t) => t.function.name).sort(),
+          continuing ? ["bash", "edit", "read", "write"] : ["lulu_create_html"],
+        );
         assert.ok(request?.server, "missing file approval");
         assert.equal(herd.store.getItem(request.target).cwd, cwd);
         assert.ok(request.summary.includes(file));
         assert.equal(existsSync(file), false);
         assert.equal(feed.pending().length, 1);
+        if (collision) {
+          const first = collision === "identical" ? html : "<h1>Already saved by another writer</h1>";
+          writeFileSync(file, first, { flag: "wx" });
+          await f.say("同意", request.server);
+          for (let i = 0; i < 500 && !["failed", "done"].includes(herd.tasks()[0].stage); i++)
+            await sleep(20);
+          await f.channel.queue;
+          await f.say("同意", request.server);
+          await f.say("取文件");
+          await f.channel.queue;
+          assert.equal(readFileSync(file, "utf8"), first);
+          assert.deepEqual(readdirSync(cwd), ["hello.html"]);
+          assert.equal(herd.tasks()[0].stage, "failed");
+          assert.deepEqual(weixinPages(herd, f.home, binding.ownerId), []);
+          assert.equal(f.sent.some((m) => m.text?.includes("取件 ")), false);
+          assert.equal(worker.requests.length, 1, "a conflict must stop before another model turn");
+          const messages = f.sent.map((m) => m.text).filter(Boolean).join("\n");
+          assert.doesNotMatch(messages, /已创建 hello\.html/);
+          assert.match(messages, /同名文件/);
+          assert.deepEqual(feed.pending(), []);
+          return;
+        }
         await f.say("同意", request.server);
         for (let i = 0; i < 500 && herd.tasks()[0].stage !== "done"; i++)
           await sleep(20);
         await f.channel.queue;
         assert.equal(herd.tasks()[0].stage, "done");
-        assert.equal(worker.requests.length, checked ? 2 : 3);
+        assert.equal(worker.requests.length, continuing ? 3 : 2);
         assert.match(
           JSON.stringify(worker.requests[0].messages),
           /already the new project root/,
@@ -1491,82 +1497,80 @@ for (const { matches, checked, continuing } of [
           1,
         );
         assert.deepEqual(feed.pending(), []);
-        if (!checked) {
-          const report = f.sent.find((m) => m.text?.includes("取件 "));
+        const report = f.sent.find((m) => m.text?.includes("取件 "));
+        assert.ok(
+          report,
+          "missing pickup option " +
+            JSON.stringify(f.sent.map((m) => m.text)),
+        );
+        assert.equal(weixinPages(herd, f.home, "another-owner").length, 0);
+        const uploads = mockUpload(f);
+        assert.equal(uploads.length, 0);
+        if (continuing) {
+          const text = "把标题改蓝，别动别的";
+          fake.setResponses([
+            fauxAssistantMessage(
+              [fauxToolCall("session_prompt", { task: task.id, text })],
+              { stopReason: "toolUse" },
+            ),
+            fauxAssistantMessage("正在更新原网页"),
+            fauxAssistantMessage("标题已改成蓝色"),
+          ]);
+          const voice = f.packet("voice");
+          voice.item_list = [{ type: 3, voice_item: { text } }];
+          await f.channel.receive(voice);
+          await f.channel.receive(voice);
+          for (let i = 0; i < 400 && !f.channel.pending.size; i++)
+            await sleep(20);
+          await f.channel.queue;
+          const [next] = f.channel.pending.values();
           assert.ok(
-            report,
-            "missing pickup option " +
+            next?.server,
+            "expected second approval " +
               JSON.stringify(f.sent.map((m) => m.text)),
           );
-          assert.equal(weixinPages(herd, f.home, "another-owner").length, 0);
-          const uploads = mockUpload(f);
+          assert.equal(readFileSync(file, "utf8"), html);
+          assert.equal(herd.store.getItem(next.target).cwd, cwd);
+          await f.say("同意", next.server);
+          for (let i = 0; i < 400 && worker.requests.length < 6; i++)
+            await sleep(20);
+          assert.equal(worker.requests.length, 6);
+          assert.equal(
+            readFileSync(file, "utf8"),
+            html.replace("text-align:center", "text-align:center;color:blue"),
+          );
+          assert.deepEqual(
+            herd.tasks().map((t) => t.id),
+            [task.id],
+          );
+          assert.equal(
+            herd.store
+              .transcript(task.id)
+              .filter((x) => x.role === "prompt" && x.text.includes(text))
+              .length,
+            1,
+          );
+        } else if (matches === 0) {
+          await f.say("发给我", report.id);
+          assert.equal(uploads[0].toString(), html);
+          assert.equal(f.sent.at(-1).item.file_item.file_name, "hello.html");
+          await f.say("发给我", report.id);
+          assert.equal(uploads.length, 1);
+        } else if (matches === 1) {
+          writeFileSync(file, "changed");
+          await f.say("发给我", report.id);
           assert.equal(uploads.length, 0);
-          if (continuing) {
-            const text = "把标题改蓝，别动别的";
-            fake.setResponses([
-              fauxAssistantMessage(
-                [fauxToolCall("session_prompt", { task: task.id, text })],
-                { stopReason: "toolUse" },
-              ),
-              fauxAssistantMessage("正在更新原网页"),
-              fauxAssistantMessage("标题已改成蓝色"),
-            ]);
-            const voice = f.packet("voice");
-            voice.item_list = [{ type: 3, voice_item: { text } }];
-            await f.channel.receive(voice);
-            await f.channel.receive(voice);
-            for (let i = 0; i < 400 && !f.channel.pending.size; i++)
-              await sleep(20);
-            await f.channel.queue;
-            const [next] = f.channel.pending.values();
-            assert.ok(
-              next?.server,
-              "expected second approval " +
-                JSON.stringify(f.sent.map((m) => m.text)),
-            );
-            assert.equal(readFileSync(file, "utf8"), html);
-            assert.equal(herd.store.getItem(next.target).cwd, cwd);
-            await f.say("同意", next.server);
-            for (let i = 0; i < 400 && worker.requests.length < 6; i++)
-              await sleep(20);
-            assert.equal(worker.requests.length, 6);
-            assert.equal(
-              readFileSync(file, "utf8"),
-              html.replace("text-align:center", "text-align:center;color:blue"),
-            );
-            assert.deepEqual(
-              herd.tasks().map((t) => t.id),
-              [task.id],
-            );
-            assert.equal(
-              herd.store
-                .transcript(task.id)
-                .filter((x) => x.role === "prompt" && x.text.includes(text))
-                .length,
-              1,
-            );
-          } else if (matches === 0) {
-            await f.say("发给我", report.id);
-            assert.equal(uploads[0].toString(), html);
-            assert.equal(f.sent.at(-1).item.file_item.file_name, "hello.html");
-            await f.say("发给我", report.id);
-            assert.equal(uploads.length, 1);
-          } else if (matches === 1) {
-            writeFileSync(file, "changed");
-            await f.say("发给我", report.id);
-            assert.equal(uploads.length, 0);
-            assert.match(f.sent.at(-1).text, /文件已变化/);
-          } else {
-            f.channel.messages.clear();
-            f.channel.pickups.clear();
-            await f.say("取文件");
-            const code = f.sent.at(-1).text.match(/取件 [A-F0-9]{8}/)?.[0];
-            assert.ok(code);
-            await f.say(code);
-            await f.say(code);
-            assert.equal(uploads.length, 1);
-            assert.equal(uploads[0].toString(), html);
-          }
+          assert.match(f.sent.at(-1).text, /文件已变化/);
+        } else {
+          f.channel.messages.clear();
+          f.channel.pickups.clear();
+          await f.say("取文件");
+          const code = f.sent.at(-1).text.match(/取件 [A-F0-9]{8}/)?.[0];
+          assert.ok(code);
+          await f.say(code);
+          await f.say(code);
+          assert.equal(uploads.length, 1);
+          assert.equal(uploads[0].toString(), html);
         }
       } finally {
         await herd.stop();

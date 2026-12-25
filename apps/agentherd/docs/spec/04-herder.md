@@ -43,6 +43,11 @@ on either surface to see each path, category, source and status.
 Both revocation commands accept a single final `。`, `.`, `！` or `!`.
 The same reference and ambiguity checks apply on both surfaces.
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |
