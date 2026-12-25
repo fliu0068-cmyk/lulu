@@ -17,6 +17,11 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |
