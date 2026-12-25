@@ -77,11 +77,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
     const uploads = captureUploads(f, decryptAesEcb);
     const worker = await scriptedPi(
       t,
-      offline
-        ? ["write", "read"]
-        : deny
-          ? ["lulu_create_html"]
-          : ["lulu_create_html", null, "write", "read"],
+      deny ? ["lulu_create_html"] : ["lulu_create_html", null, "write", "read"],
       html,
     );
     const fake = registerFauxProvider();
@@ -158,10 +154,10 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
       assert.equal(herd.tasks().length, 1);
       assert.equal(herd.store.getItem(initial.target).cwd, dir);
       assert.ok(initial.summary.includes(file));
-      // Only a first turn initiated from Weixin narrows the Pi tool list.
+      // The paired pet and phone share the same first-turn creation guard.
       assert.deepEqual(
         worker.requests[0].tools.map((t) => t.function.name).sort(),
-        offline ? ["bash", "edit", "read", "write"] : ["lulu_create_html"],
+        ["lulu_create_html"],
       );
       assert.equal(existsSync(file), false);
       let cancellations = 0;
@@ -206,7 +202,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
       await until(() => reports().length === 1, "missing first pickup report");
       assert.equal(herd.tasks()[0].stage, "done");
       assert.equal(cards().length, offline ? 0 : 1);
-      assert.equal(worker.requests.length, offline ? 3 : 2);
+      assert.equal(worker.requests.length, 2);
       assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /Hello Lulu/);
       assert.equal(readFileSync(file, "utf8"), html);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);

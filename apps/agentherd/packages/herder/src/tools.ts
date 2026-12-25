@@ -967,7 +967,7 @@ export function herderTools(
         if (zcode) t.zcodeDispatched = true;
         const initialPage =
           policy === "scratch" &&
-          t.surface === "weixin" &&
+          (t.surface === "weixin" || (t.surface === "desktop" && host.followUp !== undefined)) &&
           !t.resumed &&
           profile === "pi" &&
           !t.images.length

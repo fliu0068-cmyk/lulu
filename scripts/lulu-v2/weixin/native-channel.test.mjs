@@ -1320,8 +1320,9 @@ const pi = fileURLToPath(
   ),
 );
 for (const { matches, continuing, collision } of [
-  { matches: 0, collision: "different" },
-  { matches: 0, collision: "identical" },
+  { matches: 0, collision: "different bytes" },
+  { matches: 0, collision: "paired desktop", continuing: true },
+  { matches: 0, collision: "identical bytes" },
   { matches: 1, continuing: true },
   { matches: 0 },
   { matches: 1 },
@@ -1329,7 +1330,7 @@ for (const { matches, continuing, collision } of [
 ]) {
   test(
     collision
-      ? `new page approval keeps a file saved while the card was open (${collision} bytes)`
+      ? `new page approval keeps a file saved while the card was open (${collision})`
       : continuing
       ? "paired desktop page resumes by unquoted Weixin voice, retaining approvals and task identity"
       : `new project with ${matches} namesakes: scripted models, real Pi write and quoted approval`,
@@ -1361,7 +1362,7 @@ for (const { matches, continuing, collision } of [
       const worker = await scriptedPi(
         t,
         continuing
-          ? ["write", "read", null, "write", "read"]
+          ? ["lulu_create_html", null, "write", "read"]
           : ["lulu_create_html"],
         html,
       );
@@ -1447,7 +1448,7 @@ for (const { matches, continuing, collision } of [
         const [request] = f.channel.pending.values();
         assert.deepEqual(
           worker.requests[0]?.tools?.map((t) => t.function.name).sort(),
-          continuing ? ["bash", "edit", "read", "write"] : ["lulu_create_html"],
+          ["lulu_create_html"],
         );
         assert.ok(request?.server, "missing file approval");
         assert.equal(herd.store.getItem(request.target).cwd, cwd);
@@ -1455,9 +1456,10 @@ for (const { matches, continuing, collision } of [
         assert.equal(existsSync(file), false);
         assert.equal(feed.pending().length, 1);
         if (collision) {
-          const first = collision === "identical" ? html : "<h1>Already saved by another writer</h1>";
+          const first = collision === "identical bytes" ? html : "<h1>Already saved by another writer</h1>";
           writeFileSync(file, first, { flag: "wx" });
-          await f.say("同意", request.server);
+          if (continuing) await feed.press(request.target, "allow");
+          else await f.say("同意", request.server);
           for (let i = 0; i < 500 && !["failed", "done"].includes(herd.tasks()[0].stage); i++)
             await sleep(20);
           await f.channel.queue;
@@ -1481,7 +1483,7 @@ for (const { matches, continuing, collision } of [
           await sleep(20);
         await f.channel.queue;
         assert.equal(herd.tasks()[0].stage, "done");
-        assert.equal(worker.requests.length, continuing ? 3 : 2);
+        assert.equal(worker.requests.length, 2);
         assert.match(
           JSON.stringify(worker.requests[0].messages),
           /already the new project root/,
@@ -1532,9 +1534,9 @@ for (const { matches, continuing, collision } of [
           assert.equal(readFileSync(file, "utf8"), html);
           assert.equal(herd.store.getItem(next.target).cwd, cwd);
           await f.say("同意", next.server);
-          for (let i = 0; i < 400 && worker.requests.length < 6; i++)
+          for (let i = 0; i < 400 && worker.requests.length < 5; i++)
             await sleep(20);
-          assert.equal(worker.requests.length, 6);
+          assert.equal(worker.requests.length, 5);
           assert.equal(
             readFileSync(file, "utf8"),
             html.replace("text-align:center", "text-align:center;color:blue"),
