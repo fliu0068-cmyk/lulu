@@ -1289,7 +1289,8 @@ const pi = fileURLToPath(
     import.meta.url,
   ),
 );
-for (const { matches, checked, continuing } of [
+for (const { matches, checked, continuing, collision } of [
+  { matches: 0, collision: true },
   { matches: 1, continuing: true },
   { matches: 0 },
   { matches: 1 },
@@ -1297,7 +1298,9 @@ for (const { matches, checked, continuing } of [
   { matches: 0, checked: true },
 ]) {
   test(
-    continuing
+    collision
+      ? "new page approval keeps a file saved while the card was open"
+      : continuing
       ? "paired desktop page resumes by unquoted Weixin voice, retaining approvals and task identity"
       : checked
         ? "experiment: Pi offers only one exclusive create-and-check operation"
@@ -1440,6 +1443,22 @@ for (const { matches, checked, continuing } of [
         assert.ok(request.summary.includes(file));
         assert.equal(existsSync(file), false);
         assert.equal(feed.pending().length, 1);
+        if (collision) {
+          const first = "<h1>Already saved by another writer</h1>";
+          writeFileSync(file, first, { flag: "wx" });
+          await f.say("同意", request.server);
+          for (let i = 0; i < 500 && !["failed", "done"].includes(herd.tasks()[0].stage); i++)
+            await sleep(20);
+          await f.channel.queue;
+          assert.equal(readFileSync(file, "utf8"), first);
+          assert.deepEqual(readdirSync(cwd), ["hello.html"]);
+          assert.equal(herd.tasks()[0].stage, "failed");
+          assert.deepEqual(weixinPages(herd, f.home, binding.ownerId), []);
+          assert.equal(f.sent.some((m) => m.text?.includes("取件 ")), false);
+          assert.equal(JSON.stringify(worker.requests).includes(first), false);
+          assert.deepEqual(feed.pending(), []);
+          return;
+        }
         await f.say("同意", request.server);
         for (let i = 0; i < 500 && herd.tasks()[0].stage !== "done"; i++)
           await sleep(20);
