@@ -1,5 +1,7 @@
 # ADR 0130. Buffer one explicit owner style edit per Weixin binding
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for the isolated Lulu preview, 2026-12-18. Extends ADR 0129.
 
 When the Host is unreachable, accept a standalone style change or removal

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 · 2026-12-24
+
+- 在微信明确要求新建独立项目和一个指定的 HTML 文件时，Pi 的首轮工具收窄到这个文件的写入和读回。写入仍需本人批准。拒绝或超时后，原请求停止，后续修改需要新的决定。
+- 在有取件提示的完成报告上引用回复「直接给我文件」，即可请求该版 HTML 附件。也可单独发「取文件」，按编号选取。仅处理已核对的独立任务成果，文件变化或引用失效时停止。
+- 桌宠和微信共享后续任务，支持继续修改和只读关注 PR。微信发送结果不明确时不会自动重发。新增深色首次设置向导和独立的打包文件检查。
+- 仅适用于 Apple Silicon Mac。应用使用临时签名，未经 Apple 公证。已用本机 Pi 与模拟微信检查网页交付，真实账号收件和打开效果仍待验证。
+
 ## 1.0.3 · 2026-12-22
 
 微信和桌宠共用主管、任务列表、对话与审批。支持引用决定和五分钟应急编号。移除独立微信监听、手机任务接管、旧桌面助手与专用电脑控制组件。绑定和桌面档案继续使用，旧微信历史不自动导入。详见[架构演进](docs/lulu-architecture.md)。
@@ -30,7 +37,7 @@
 ## MiniHarness 历史版本
 
 Earlier versions correspond to the
-Gate milestones documented in the archived [supervisor review](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/00-supervisor-review.md).
+Gate milestones documented in the archived [supervisor review](https://github.com/fliu0068-cmyk/lulu/blob/120dbdb801a0105cf4afa692d9294b12abb6a438/docs/00-supervisor-review.md).
 
 ## 0.6.0
 
@@ -38,7 +45,7 @@ Gate milestones documented in the archived [supervisor review](https://github.co
   worker process with `SIGKILL` and resumes from a **new OS process** via
   `mini_harness.cli resume`; 3 scenarios (F5/F4c/F6) x 5 repeats = 15/15 PASS,
   `dup_side_effects=0`, `lost_results=0`, `orphan_processes=0`, SQLite integrity ok.
-- **P0-2 positioning**: [docs/15-comparison.md](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/15-comparison.md) compares Temporal / DBOS / LangGraph
+- **P0-2 positioning**: [docs/15-comparison.md](https://github.com/fliu0068-cmyk/lulu/blob/120dbdb801a0105cf4afa692d9294b12abb6a438/docs/15-comparison.md) compares Temporal / DBOS / LangGraph
   with mini-harness, states explicitly that this is not a new paradigm, and adds 12
   interview Q&A. README gains a short "why not Temporal/DBOS/LangGraph" section.
 - **P0-3 engineering facade**: GitHub Actions CI (Python 3.11/3.12), version `0.6.0`

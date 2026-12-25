@@ -1,6 +1,6 @@
 # 噜噜架构演进 · 从独立微信助手到共享主管
 
-2026-12-22 · 1.0.3 · [PR #16](https://github.com/fliu0068-cmyk/lulu/pull/16) · [ADR 0135](../apps/agentherd/docs/adr/0135-retire-phone-runtime.md)
+原生通道决策 · 2026-12-22 · 1.0.3 · [PR #16](https://github.com/fliu0068-cmyk/lulu/pull/16) · [ADR 0135](../apps/agentherd/docs/adr/0135-retire-phone-runtime.md)
 
 ## 促成这次变更的使用场景
 
@@ -13,7 +13,7 @@
 | 原生预览 4dc6609 | Host 持有微信 Channel，复用 Herder 和 PetFeed | 真机完成暗号续聊、PR 查询、三次引用审批并生成独立 HTML。打包脚本仍复制旧代码，根启动脚本还指向旧主管 |
 | 1.0.3 | 撤下独立运行时、旧 RPC、旧启动器和过期按钮。安装包逐个列出允许进入的通道模块 | 后续功能由主管与任务系统实现，微信负责收发和身份校验 |
 
-## 现在的一条消息
+## 微信与桌宠怎样共用一项任务
 
 1. 设置向导选择档案，绑定本人微信。已绑定账号沿用原来的记录和游标。
 2. Host 独占轮询，校验身份、时效、引用和重复消息。原生通道转交桌宠使用的同一套会话。工具进度使用腾讯 SDK 类型 11、12。
@@ -24,8 +24,24 @@
 
 旧脚本、私人话题同步、微信任务接管、界面辅助程序、固定文件回传和旧桌面应用退出发行包。保留形象与署名、绑定校验、历史记录保护、通用 Pi 进程恢复及独立的 MiniHarness 工作台。旧数据库原地保留，不导入旧对话，不执行旧任务。Git 历史保留设计依据，旧指南仅供查阅。
 
+## 正式版如何确认任务和文件
+
+以下链接固定到 [v1.0.4](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。默认分支 `caab665` 尚无这批实现。Lulu 使用仓库内的 [AgentHerd 适配版](../apps/agentherd/)，个人微信由 [Host](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/host/src/run.ts) 加载仓库外层的[原生通道](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/weixin/native-channel.mjs)。未配对的桌面档案、飞书以及上游 AgentHerd 各有自己的入口和验收范围。独立的 [MiniHarness 工作台](../WORKBENCH.md)不参与这条链路。
+
+| 决策 | 实现和约束 | 从哪里验证 |
+| --- | --- | --- |
+| [0136 · 按请求返回网页](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/docs/adr/0136-lulu-weixin-page-pickup.md) | [Herder](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/herder/src/tools.ts)识别目标。只有从微信发起、无图片、明确要求一个新独立网页的 Pi 首轮才有单文件提示。[Host](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/host/src/weixin-pages.ts)核对批准记录、完成的写入及当前字节，通道在本人请求后上传 | [创建、续改与拒绝](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/weixin/page-journey.test.mjs)。[排他创建夹具](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/weixin/checked-page.test.mjs)只在测试中注册，[#64](https://github.com/fliu0068-cmyk/lulu/issues/64) 说明普通写入仍有冲突风险 |
+| [0137 · 桌面与微信分别记回执](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/docs/adr/0137-lulu-follow-up.md) | [Core 跟进记录](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/core/src/follow-up.ts)合并同一对象的变化，首次联系后先处理本人输入，再核对待补发摘要。普通工具进度不补发，结果未知不重发 | [Host 启动和订阅](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/host/test/follow-up.test.ts)及[双端续办](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-follow-up) |
+| [0138 · 拒绝结束本次请求](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/docs/adr/0138-lulu-owner-request.md) | [请求状态](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/core/src/request-lifecycle.ts)与任务寿命分离。拒绝、过期或换绑先关闭本次请求，再答复执行器。之后的独立指令重新判断 | [迟批、重试与新请求](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/core/test/e2e/request-stop.e2e.test.ts)。取消时的额外模型调用另见 [#40](https://github.com/fliu0068-cmyk/lulu/pull/40) |
+
+## 打包与回退
+
+- [源码入口](../安装噜噜.command)负责安装构建依赖、准备执行器和制作镜像。[启动入口](../启动噜噜.command)只寻找已安装且带原生通道的应用。两者都不启动旧版独立微信主管。
+- 对比[主线快照](https://github.com/fliu0068-cmyk/lulu/blob/caab66524b9c83158436f3c3f7c69a1d39d4567e/scripts/lulu-v2/setup/package.sh)与[发布版脚本](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/setup/package.sh)。1.0.4 隔离 Host 源文件，校验版本、签名和包内资源，运行[发布测试](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/setup/release.test.mjs)。应用采用临时签名，未经 Apple 公证。常规源码测试会跳过需要签名候选包的检查。
+- 冻结安装依赖后，[1.0.4 的部署步骤](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/apps/desktop/scripts/package-mac.ts)仍使用 `pnpm deploy --legacy`，可能重新解析版本。[#26](https://github.com/fliu0068-cmyk/lulu/issues/26) 记录了偏差。[#28](https://github.com/fliu0068-cmyk/lulu/pull/28) 在草稿中校验清单、共享锁及离线缺包，尚不能据此称发布包可复现。
+- [#33](https://github.com/fliu0068-cmyk/lulu/pull/33) 的项目许可引入数据库版本 23，1.0.4 无法直接打开这种数据库。[#46](https://github.com/fliu0068-cmyk/lulu/pull/46) 修复重复升级丢失最近回退副本的问题。预览验收使用隔离档案，验证升级、回退、写入后再升级。退回旧程序不会撤回已执行的文件操作。
+- 在 `caab665`，根目录的 [CI](../.github/workflows/ci.yml) 验证 Python 工作台。内嵌项目的工作流不会自动成为外层仓库的 Mac 检查。[#23 的发布清单](https://github.com/fliu0068-cmyk/lulu/blob/7b64dbf7140caf91418e61097fc45a73387f941f/docs/lulu-release.md)尚未合入。Linux、指定提交的本机 Mac、托管 Mac 和真实手机证据分别记录。
+
 ## 可重复验证
 
-从仓库根目录运行 `node --test scripts/lulu-v2/{weixin,setup}/*.test.mjs`。在 `apps/agentherd` 下运行 `pnpm exec vitest run apps/desktop/test/native-weixin.test.ts`。按[安装指南](lulu-install.md)构建后，检查镜像签名、校验和及启动向导，再用隔离账号模拟收发。真实用户可发送「任务列表」并在桌宠中接续普通问题。
-
-本轮保留逐项审批。一次授权、同名项目误选、卡片摘要和客户端进度可见性仍需分别验收。接口成功不能证明手机显示了进度。
+按[验收记录](lulu-weixin-acceptance.md)选择对应版本的测试。需要复验 1.0.4 时在独立副本检出该标签。主线的共享会话测试、旧预览的真机审批、签名候选包和手机收件分别留证。
