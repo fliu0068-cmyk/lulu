@@ -111,7 +111,7 @@ Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd'
 `pi --mode rpc --no-session -e extension/gate.ts` (plus `-e extension/mcp.ts` when stdio
 `mcpServers` offer tools) for each ACP session:
 
-- For an explicit new single-page HTML task from the paired Weixin owner,
+- For an explicit new single-page HTML task from Weixin or its paired desktop pet,
   the Herder narrows the first scratch Pi turn to `lulu_create_html`
   ([0152](../adr/0152-lulu-exclusive-page-creation.md)). It needs both
   ordinary read and write tools. Ask once for the requested name and
