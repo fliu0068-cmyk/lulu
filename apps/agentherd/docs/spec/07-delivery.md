@@ -370,6 +370,25 @@ The signed scenario in `scoped-files.test.mjs` also exercises the actual
 Host socket and a simulated Weixin transport in both directions. Verify
 the change event reveals no directory or decision code.
 
+## E2E-LULU-LOCAL-DISCOVERY
+
+1. In a test profile with a relevant owner turn, open Settings → 主动发现.
+   Confirm the switch is off. Enable it and click 检查一次 without typing a query.
+   Review the original excerpt, question, reason, uncertainty, time and basis.
+2. Repeat, restart and check again. One unchanged record has no message ID.
+   Change a material fact, resolve the item and try a stale resolution.
+3. Leave a lookup pending. Send an ordinary pet message, pause one project
+   or disable discovery. The message reaches the Herder and late results
+   cannot create a finding. Verify isolation across profiles.
+4. Poll an existing GitHub subscription twice. The baseline stays silent.
+   A fresh record can trigger one check. A malicious title or a page without
+   evidence cannot cause a task, approval, subscription or notification.
+5. Record the real desktop, public source and model observations separately.
+
+[Host and mailbox test](../../packages/host/test/discovery-host.test.ts) ·
+[Decision, lookup and lifecycle tests](../../packages/host/test/discovery.test.ts) ·
+[ADR 0160](../adr/0160-lulu-local-discovery.md)
+
 ## E2E-LULU-UPGRADE-COPY
 
 Run the core upgrade-copy and store tests. Repeat a migration at one fixed
@@ -522,21 +541,18 @@ journeys with the signed Mac application and its own helper.
   one-use decision. Revoke and regrant before answering the old card.
   Confirm both files and the recorded project permissions directly.
 
-### E2E-LULU-LOCAL-DISCOVERY
+### E2E-LULU-ONE-TIME-CHECK
 
-1. In a test profile with a relevant owner turn, open Settings → 主动发现.
-   Confirm the switch is off. Enable it and click 检查一次 without typing a query.
-   Review the original excerpt, question, reason, uncertainty, time and basis.
-2. Repeat, restart and check again. One unchanged record has no message ID.
-   Change a material fact, resolve the item and try a stale resolution.
-3. Leave a lookup pending. Send an ordinary pet message, pause one project
-   or disable discovery. The message reaches the Herder and late results
-   cannot create a finding. Verify isolation across profiles.
-4. Poll an existing GitHub subscription twice. The baseline stays silent.
-   A fresh record can trigger one check. A malicious title or a page without
-   evidence cannot cause a task, approval, subscription or notification.
-5. Record the real desktop, public source and model observations separately.
+Run the edit-and-test core tests and the project-tests WeChat suite.
+Use a temporary project with a literal edit, a named check and a module.
+Require a single decision, a confirmed edit and one observed exit.
+Compare refusal, an edit-only choice, a stale or mismatched code, changed
+inputs before and after the edit, missing enforcement and revocation.
+Verify that the check cannot read the document. Preserve the completed
+edit when the test exits 23. Require a fresh choice on the next request.
 
-[Host and mailbox test](../../packages/host/test/discovery-host.test.ts) ·
-[Decision, lookup and lifecycle tests](../../packages/host/test/discovery.test.ts) ·
-[ADR 0160](../adr/0160-lulu-local-discovery.md)
+With the signed candidate run the scoped-files Host socket case. Request
+the pair through the desktop API, reject an attempted machine choice
+and accept the paired WeChat answer. Expect exit 46, one result, an
+unchanged npm marker and no stored permission. Use synthetic transport.
+Verify phone receipt separately.

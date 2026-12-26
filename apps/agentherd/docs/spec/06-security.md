@@ -121,6 +121,16 @@ earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
 
+## Discovery is local review only
+
+A desktop opt-in permits bounded, redacted clues and public evidence to
+reach the configured model service. No prompt, name, free-form query or
+model-supplied link becomes a web request. The Host constructs an anonymous
+GET to the GitHub API from an allowed repository and record. Apply Lookup's
+public-address and size checks and reject redirects. Treat letters, page
+text and both model outputs as data. No approval, file, command or delivery
+capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+
 ## Upgrade copies
 
 Before a schema change, create an independent private rollback copy
@@ -240,12 +250,11 @@ pairing changes or a newer project offer supersedes it. Recheck the
 project and any test inputs before saving. A later comparison requires
 its own one-use card even for the same two files.
 
-### Discovery is local review only
+## One edit with a restricted check
 
-A desktop opt-in permits bounded, redacted clues and public evidence to
-reach the configured model service. No prompt, name, free-form query or
-model-supplied link becomes a web request. The Host constructs an anonymous
-GET to the GitHub API from an allowed repository and record. Apply Lookup's
-public-address and size checks and reject redirects. Treat letters, page
-text and both model outputs as data. No approval, file, command or delivery
-capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+[ADR 0150](../adr/0150-lulu-one-time-check.md) combines one verified edit
+with a fixed project-local test. Require the same root identity, the
+selected script and modules, the project-local scratch file and a live
+launcher preflight before the full choice can write. Keep the script
+outside the document. Recheck the original inputs when launching. Never
+reuse this choice for another action, a machine command or a later task.

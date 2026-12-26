@@ -65,18 +65,19 @@ const grantWords = new Map([
   ["始终允许这个项目", "grant-project"],
   ["本次整机全权", "grant-machine"],
   ["仅运行受限测试", "grant-restricted"],
+  ["修改并运行受限测试", "grant-checked"],
   ["拒绝", "deny"],
 ]);
-function grantHint(p, code) {
+function grantHint(p, code, target = "本条") {
   const choices = [...grantWords]
     .filter(([, action]) => p.actions.includes(action))
     .map(([word]) => "「" + word + (code ? " " + code : "") + "」")
     .join("、");
   return code
     ? "五分钟内回复" + choices + "。"
-    : "请引用本条回复" + choices + "。无法引用时发送「待审批」。";
+    : "请引用" + target + "回复" + choices + "。无法引用时发送「待审批」。";
 }
-const instructions =
+const approvalInstructions =
   "请引用对应的审批消息回复「同意」或「拒绝」。不能引用时，发送「待审批」查看应急编号。";
 const quoteInstructions =
   "请引用本条回复「同意」或「拒绝」。无法引用时，发送「待审批」获取编号。";
@@ -343,7 +344,8 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    const reply = /^(\S+)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    const answer = reply && (reply[1] === "同意" || grantWords.has(reply[1])) ? reply : undefined;
     if (/^(?:调整目录|调整缓存|调整测试|按月份?归档|(?:修改文案|核对文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
@@ -413,6 +415,9 @@ export class WeixinChannel {
       }
       return;
     }
+    const instructions = open.some((p) => p.grant)
+      ? "请引用原审批消息，用文字回复卡片上的完整选项。无法引用时发送「待审批」，再回复对应选项和编号。"
+      : approvalInstructions;
     if (answer) {
       if (
         item.type !== Type.TEXT ||
@@ -431,7 +436,7 @@ export class WeixinChannel {
         ? grantWords.get(answer[1])
         : answer[1] === "同意" ? "allow" : answer[1] === "拒绝" ? "deny" : undefined;
       if (!action || !p.actions.includes(action))
-        return this.note(p.grant ? grantHint(p) : expired);
+        return this.note(p.grant ? grantHint(p, undefined, "原审批消息") : expired);
       this.pending.delete(p.target);
       limited(this.closed, p.target, "answered");
       return this.sink({
@@ -442,7 +447,7 @@ export class WeixinChannel {
       });
     }
     if (
-      /^(?:仅允许本步|按目录允许|本次整机全权|仅运行受限测试|始终允许这个项目)(?:\s|[!！。.，,]|$)/u.test(text) ||
+      grantWords.has(text.split(/[\s!！。.，,]/u, 1)[0]) ||
       this.batchAnswer(text) ||
       /^(?:同意|拒绝|批准|批|允许|allow|deny|approve)(?:\s|[!！。.，,]|$)/i.test(
         text,

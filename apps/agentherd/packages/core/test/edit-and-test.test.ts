@@ -188,3 +188,137 @@ it("keeps the confirmed write in one result when the test helper disconnects", a
   expect(f.run).toHaveBeenCalledOnce();
   expect(f.reports()).toEqual(["已写入\n项目命令结果未确认，已停止后续步骤，未自动重试。"]);
 });
+
+const checkedText =
+  text.slice(0, text.indexOf("安装依赖")) +
+  "运行受限测试「" +
+  root +
+  "/unit.test.cjs」只读「" +
+  root +
+  "/math.cjs」";
+
+function checkedFixture() {
+  const f = fixture();
+  const names = ["unit.test.cjs", "math.cjs"];
+  const paths = [root, ...names.map((name) => root + "/" + name), root];
+  const task: GrantPlan = {
+    title: "one restricted test",
+    step: "run unit.test.cjs",
+    detail: "project inputs",
+    roots: paths.map((path, i) => ({
+      path,
+      use: "check",
+      recursive: false,
+      file: i > 0 && i < paths.length - 1,
+    })),
+    modes: ["restricted"],
+    task: "restricted",
+    restrictedInputs: { identity, names, fingerprint: "1".repeat(64), current: f.current },
+    revise: vi.fn(async () => task),
+    execute: f.run,
+  };
+  const prepare = async () => {
+    const request = editAndTest(checkedText);
+    if (!request) throw Error("Missing named test");
+    return prepareSequence(
+      request,
+      f.files,
+      async (input) => {
+        expect(input).toBe(request.task);
+        return task;
+      },
+      () => f.grants.live(),
+      () => f.grants.live(),
+    );
+  };
+  return { ...f, task, prepare };
+}
+
+it("accepts a named check without rewriting its inputs or permitting a second command", () => {
+  expect(editAndTest(checkedText + "。")).toMatchObject({
+    root,
+    file,
+    install: false,
+    names: ["unit.test.cjs", "math.cjs"],
+  });
+  expect(editAndTest(checkedText.split("只读")[0] ?? "")?.names).toEqual(["unit.test.cjs"]);
+  for (const input of [
+    checkedText + "然后整机运行测试「/work」",
+    checkedText + "缓存「/work」",
+    checkedText + "、",
+    checkedText.replace("unit.test.cjs", "unit.cjs"),
+  ])
+    expect(editAndTest(input)).toBeUndefined();
+  expect(() =>
+    editAndTest(checkedText.replace(root + "/math.cjs", root + " 2/math.cjs")),
+  ).toThrow();
+  expect(() => editAndTest(checkedText.replace(file, root + " 2/file.md"))).toThrow();
+});
+
+it("refuses a missing or mixed launcher observation before offering the sequence", async () => {
+  for (const kind of ["missing", "machine", "replaced", "partial", "wider", "alias"]) {
+    const f = checkedFixture();
+    const seen = f.task.restrictedInputs;
+    if (!seen || !f.machine.machineInputs) throw Error("Missing observations");
+    if (kind === "missing") delete seen.current;
+    if (kind === "machine") f.task.machineInputs = f.machine.machineInputs;
+    if (kind === "replaced") seen.identity = "7:21:13:0";
+    if (kind === "partial") f.task.roots = f.task.roots.slice(0, -1);
+    if (kind === "wider") f.task.modes = ["restricted", "machine"];
+    if (kind === "alias") seen.names[1] = "other.cjs";
+    await expect(f.prepare()).rejects.toThrow();
+    expect(f.edit).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  }
+});
+
+it("only the complete temporary choice can run the check and it expires with the card", async () => {
+  const f = checkedFixture();
+  const plan = await f.prepare();
+  expect(plan.revise).toBeUndefined();
+  for (const modes of [
+    ["checked"],
+    ["step", "restricted"],
+    ["step", "machine"],
+    ["step", "checked", "project"],
+  ] as const)
+    await expect(f.grants.offer({ ...plan, modes })).rejects.toThrow();
+  await expect(f.grants.offer({ ...plan, roots: plan.roots.slice(0, -1) })).rejects.toThrow();
+  await f.grants.offer(plan);
+  const id = f.channel.ofKind("item")[0]?.view.itemId;
+  if (!id) throw Error("Missing offer");
+  await f.clock.advance(300_000);
+  await f.answer(id, "grant-checked");
+  expect(f.edit).not.toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.clock.pending()).toBe(0);
+});
+
+it("stops at a changed binding while preflight is checking the original inputs", async () => {
+  const f = checkedFixture();
+  const plan = await f.prepare();
+  f.current.mockImplementationOnce(async () => {
+    f.detach();
+    return true;
+  });
+  await f.grants.offer(plan);
+  const id = f.channel.ofKind("item")[0]?.view.itemId;
+  if (!id) throw Error("Missing offer");
+  await f.answer(id, "grant-checked");
+  expect(f.edit).not.toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+});
+
+it("never treats a failure to confirm the write as permission to run the named test", async () => {
+  const f = checkedFixture();
+  const plan = await f.prepare();
+  f.edit.mockRejectedValueOnce(Error("Unconfirmed"));
+  await f.grants.offer(plan);
+  const id = f.channel.ofKind("item")[0]?.view.itemId;
+  if (!id) throw Error("Missing offer");
+  await f.answer(id, "grant-checked");
+  expect(f.current).toHaveBeenCalledOnce();
+  expect(f.edit).toHaveBeenCalledOnce();
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.reports()).toEqual(["文案修改结果未确认，请核对文件。测试未启动。"]);
+});

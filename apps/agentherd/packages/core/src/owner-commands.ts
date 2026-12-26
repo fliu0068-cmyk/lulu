@@ -277,7 +277,7 @@ export class OwnerCommands {
         await grants.offer(plan);
       } catch {
         await grants.result(
-          "无法核实整条指令，未修改，未运行命令。请核对文案、项目、配对和 npm 环境。",
+          "无法核实整条指令，未修改，未运行命令。请核对文案、项目、配对和测试环境。",
         );
       }
       return;
@@ -402,7 +402,10 @@ export class OwnerCommands {
           if (!pairedInput) return;
           // The phone reads messages in order. Consume the decision now and let
           // the next message revoke the grant while a file operation is running.
-          const test = inbound.action === "grant-restricted" || inbound.action === "grant-machine";
+          const test =
+            inbound.action === "grant-restricted" ||
+            inbound.action === "grant-checked" ||
+            inbound.action === "grant-machine";
           const comparison =
             inbound.action === "grant-project" && this.grants?.hasComparison(inbound.target);
           if (
