@@ -9,7 +9,7 @@ const actions = new Map(directories.flatMap((folder) => [
   [folder + ":write", ["write-probe", folder]],
 ]));
 
-export async function probe(key, home, helper) {
+export async function probe(key, home, helper, signal) {
   const action = actions.get(key);
   if (!action) throw Error("Unknown permission check");
   if (typeof home !== "string" || typeof helper !== "string" || !isAbsolute(home) || resolve(home) !== home || home === "/" || !isAbsolute(helper))
@@ -17,7 +17,7 @@ export async function probe(key, home, helper) {
   const [verb, folder] = action;
   try {
     const { stdout } = await run(helper, [verb, join(home, folder)], {
-      timeout: 90000, maxBuffer: 128, env: { PATH: "/usr/bin:/bin" },
+      signal, timeout: 90000, maxBuffer: 128, env: { PATH: "/usr/bin:/bin" },
     });
     const value = stdout.trim();
     const valid = verb === "list" ? ["listed"] : ["writable", "cleanup"];
