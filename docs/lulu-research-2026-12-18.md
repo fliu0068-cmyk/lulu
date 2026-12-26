@@ -1,3 +1,5 @@
+> 历史档案。调研时的源码链接固定在 f1d15db。独立主管方案已由共享 Host 取代。[架构演进](lulu-architecture.md) · [使用指南](README.md)
+
 # Lulu 架构调研｜独立运行、多 Agent 调度与持续交付
 
 2026-12-18 · 规划讨论材料 · 未决策、未实施
@@ -24,11 +26,11 @@
 
 ### Lulu 现状与取舍
 
-[微信监听入口](../scripts/lulu-v2/weixin-supervisor/listener.mjs#L37) 启动时会连接桌面环境。[就绪检查](../scripts/lulu-v2/weixin/preview.mjs#L18) 要求 AH 本机通道已绑定、已连接，处于观察或辅助模式，并存在 Pi 配置。运行中已有部分降级能力。[任务快照](../scripts/lulu-v2/weixin-supervisor/p2.mjs#L166) 等待约 2.4 秒后可以标记任务服务离线，[受影响的任务工具](../scripts/lulu-v2/weixin-supervisor/p2.mjs#L760) 随之受限。
+[微信监听入口](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/listener.mjs#L37) 启动时会连接桌面环境。[就绪检查](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin/preview.mjs#L18) 要求 AH 本机通道已绑定、已连接，处于观察或辅助模式，并存在 Pi 配置。运行中已有部分降级能力。[任务快照](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/p2.mjs#L166) 等待约 2.4 秒后可以标记任务服务离线，[受影响的任务工具](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/p2.mjs#L760) 随之受限。
 
 建议区分身份与能力。本人绑定和独立权限检查仍须有效。AH、Pi、Codex、Computer Use、网页读取和文件工具分别报告可用、暂时离线、未登录或缺少权限。模型依据本轮真实状态选择工具，不沿用旧对话里的故障判断。不能因 AH 离线就绕过授权。
 
-等待审批只暂停相关任务。执行器崩溃时先尝试恢复原会话，连续失败时保存现场并退出当前焦点。其他独立任务继续。保留[同一或嵌套工作目录的并发保护](../apps/agentherd/packages/core/src/task-runner.ts#L98)，避免两个任务同时修改同一份文件。单机可优先复用 SQLite，无需引入 Kafka。
+等待审批只暂停相关任务。执行器崩溃时先尝试恢复原会话，连续失败时保存现场并退出当前焦点。其他独立任务继续。保留[同一或嵌套工作目录的并发保护](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/apps/agentherd/packages/core/src/task-runner.ts#L98)，避免两个任务同时修改同一份文件。单机可优先复用 SQLite，无需引入 Kafka。
 
 **讨论用验收场景**：AH 启动失败时，已验证身份的用户仍能聊天、找文件或使用可用的电脑工具。项目 A 等待审批时，独立任务 B 可以完成。身份失效时，相关电脑操作必须停止。
 
@@ -42,7 +44,7 @@
 
 ### Lulu 现状与取舍
 
-[微信创建任务](../apps/agentherd/packages/host/src/host.ts#L1991) 的可选执行器受 Pi 默认模型兼容性限制。调研时 AH 库中 42 条任务记录全部使用 Pi，包含开发验收，不能据此推断日常需求分布或其他执行器的质量。[续做接口](../apps/agentherd/packages/host/src/host.ts#L1941) 会检查任务版本、工作目录、执行器和待审批事项。微信现有[“直连”入口](../scripts/lulu-v2/weixin-supervisor/p2.mjs#L1800) 与 [AH Relay](../apps/agentherd/packages/core/src/relay.ts) 的指定任务转接不同。
+[微信创建任务](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/apps/agentherd/packages/host/src/host.ts#L1991) 的可选执行器受 Pi 默认模型兼容性限制。调研时 AH 库中 42 条任务记录全部使用 Pi，包含开发验收，不能据此推断日常需求分布或其他执行器的质量。[续做接口](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/apps/agentherd/packages/host/src/host.ts#L1941) 会检查任务版本、工作目录、执行器和待审批事项。微信现有[“直连”入口](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/p2.mjs#L1800) 与 [AH Relay](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/apps/agentherd/packages/core/src/relay.ts) 的指定任务转接不同。
 
 建议保留三种使用方式。
 
@@ -69,7 +71,7 @@
 
 ### Lulu 现状与取舍
 
-[跟进记录](../scripts/lulu-v2/weixin-supervisor/followup.mjs#L3) 已持久化任务与版本。重启后，提交中或发送中的记录标为 unknown。待跟进记录超过 6 小时过期，旧记录保留约 7 天。这里的时间约束针对跟进记录，不能当作用户目标已经取消。[后台复核](../scripts/lulu-v2/weixin-supervisor/p2.mjs#L2193) 会回查任务状态和报告。[微信发送处理](../scripts/lulu-v2/weixin/bridge.mjs#L259) 已区分接口受理与手机送达未知。
+[跟进记录](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/followup.mjs#L3) 已持久化任务与版本。重启后，提交中或发送中的记录标为 unknown。待跟进记录超过 6 小时过期，旧记录保留约 7 天。这里的时间约束针对跟进记录，不能当作用户目标已经取消。[后台复核](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/p2.mjs#L2193) 会回查任务状态和报告。[微信发送处理](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin/bridge.mjs#L259) 已区分接口受理与手机送达未知。
 
 建议分别保存用户目标、执行器任务、已核验产物和通信回执。执行器完成后，Lulu 仍负责核对原始委托。模型依据目标决定需要哪些证据，程序保证证据可追溯。无需为每种需求编排固定步骤，也无需为每次操作额外调用审核模型。
 

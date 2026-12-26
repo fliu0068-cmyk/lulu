@@ -10,11 +10,19 @@ For Apple Silicon Macs. macOS 14 or newer recommended. Apple has not notarized t
   <img src="docs/lulu-onboarding.png" width="720" alt="Lulu welcoming you on Mac">
 </p>
 
+**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The default branch at `caab665` still builds as 1.0.3.
+
+**Check the filename before approving.** If another program saves a file there while approval is pending, 1.0.4 can overwrite it. Refuse that write and choose a different name. Receipt and opening the file on a phone remain unverified.
+
 ## Try asking
 
 > Check whether https://github.com/facebook/react/pull/1 was merged and show the source.
 
-> Create hello.html in a fresh folder without modifying existing projects.
+> Use Pi to create hello.html in a new, separate project. Center the words Hello Lulu. Leave existing projects untouched.
+
+> Change the heading on that page to blue and leave everything else alone.
+
+After each launch, send `任务列表` from your own Weixin account and check for a reply. Approving a write does not send an attachment. Within five minutes, quote the full report offering the page and type `直接给我文件`. If you can’t quote it, send `取文件` by itself.
 
 Weixin and the pet share one Herder, task list and approval queue. After first contact, desktop prompts and reports may also reach your phone. Quote the approval and reply with one of the exact choices shown on its card. Send 待审批 for a one-use fallback code. Legacy phone-only desktop automation and file-return commands have been retired.
 
@@ -34,6 +42,8 @@ still matches, the summary offers a fresh pickup code. It sends no file
 until you ask. Otherwise, use 取文件 to make a new selection.
 
 ## Get started
+
+Folder checks are optional. “可用” confirms that Lulu can list a folder. Write access is checked when you try to save a file.
 
 1. Open the DMG, drag 噜噜 to Applications, launch it and select 开始设置.
 2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.

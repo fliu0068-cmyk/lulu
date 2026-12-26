@@ -3,7 +3,7 @@
 - Status: Accepted; partly superseded by [ADR 0066](0066-pinned-agents-and-claude-code-for-hard-work.md)
 - Date: 2026-11-05
 - Supersedes: [ADR 0023](0023-app-downloads-pinned-agent-clis.md) (the pin; the download flow stays)
-- Related: [ADR 0022](0022-pi-through-a-bundled-acp-bridge.md), [03-agents.md](../spec/03-agents.md#managed-downloads)
+- Related: [ADR 0022](0022-pi-through-a-bundled-acp-bridge.md), [Current agent packaging](../spec/03-agents.md#agents-inside-the-app)
 
 ## Context
 
