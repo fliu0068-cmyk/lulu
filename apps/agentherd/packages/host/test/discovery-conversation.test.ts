@@ -286,7 +286,7 @@ it("returns a visible local rejection when an owner submits a reference after di
 it("shows the scheduled invitation in the offline pet and keeps its reference across restart", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 11, 1, 8));
-  const { host, home, comparisons, enable } = jobDemo("武汉也可以");
+  const { host, home, comparisons, enable, chat } = jobDemo("武汉也可以");
   cleanup.push(async () => {
     vi.useRealTimers();
     await host.stop();
@@ -299,6 +299,12 @@ it("shows the scheduled invitation in the offline pet and keeps its reference ac
     host.changeDiscovery(host.discovery().session, { kind: "weixin", enabled: true }),
   ).toThrow();
   expect(host.pet().last).toBeUndefined();
+  expect(host.pet().history).toEqual([]);
+  for (const [text, reply] of chat) {
+    await host.petSay(text);
+    await vi.waitFor(() => expect(host.pet().last?.text).toBe(reply));
+  }
+  expect(host.pet().history.map((line) => line.text)).toEqual(chat.flat());
   vi.setSystemTime(new Date(2026, 11, 1, 14));
   await host.reconnect();
   await vi.waitFor(() => expect(host.discovery().last?.outcome).toBe("verified"));
@@ -313,7 +319,7 @@ it("shows the scheduled invitation in the offline pet and keeps its reference ac
   expect(host.discovery().items[0].messageId).toBe(item.messageId);
   const db = Store.open(join(home, "herd.db"));
   try {
-    expect(db.herderTurns(50)).toHaveLength(3);
+    expect(db.herderTurns(50).map((line) => line.text)).toEqual(chat.flat());
   } finally {
     db.close();
   }
@@ -447,7 +453,7 @@ it("rejects a demo mixed with a channel factory, personal home or missing fixtur
     createChannel: blocked,
     discoveryComplete: blocked,
     discoveryRead: blocked,
-    discoveryJobDemo: { owner: "fixture", compared: blocked },
+    discoveryJobDemo: { owner: "fixture", compared: blocked, herder: blocked },
   };
   for (const invalid of [
     { createWeixin: blocked },

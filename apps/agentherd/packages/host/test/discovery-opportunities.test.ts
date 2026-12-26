@@ -471,7 +471,9 @@ it("requires a checked duty, current search intent and compatible terms before i
       db.addHerderTurn("owner", trial.owner ?? intent);
       db.addHerderTurn("owner", "武汉也可以");
       if (trial.newer) db.addHerderTurn("owner", trial.newer);
-      const { read, complete } = replayJob(trial.detail, trial.answer);
+      // Leave the chat eligible so silence must come from the evidence check.
+      db.addHerderTurn("herder", "明白，我会留意具体职责。");
+      const { read, complete } = replayJob(trial.detail, trial.answer, trial.owner);
       const show = vi.fn(),
         compared = vi.fn();
       const worker = new DiscoveryWorker({

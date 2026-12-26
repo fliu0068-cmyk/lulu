@@ -1016,12 +1016,21 @@ and duty, compatible location and verified requirement. Use the latest
 city restriction even if the planner cited only the search intent. Do not
 promote a deferred urgent item. Manual checks never invite.
 
-Require both opt-ins and a live, unpaired, quiet-hours-free profile. Check
-for pending decisions, relay, changes of topic and newer turns before
-committing. A missed invitation has no retry queue. The normal digest can
-still review a current pending finding. A committed invitation excludes
-only that version from the digest. Preserve the record in Settings and
-the reference in pet history.
+Require both opt-ins and a live, unpaired profile outside quiet hours.
+The latest main turn must be a Herder reply. The due check can verify
+the job while the exchange is still recent. Offer it only after ten
+minutes without chat activity or draft edits and with an empty input.
+A draft in the demo field blocks the offer, even after ten minutes.
+Clearing it starts the interval again. Never inspect other applications.
+
+Check immediately and on the existing minute tick for up to thirty
+minutes after verification. Drop this opportunity on another submitted
+turn, pending decision, relay, quiet time, lost consent, source pause,
+new check or restart. Revalidate the item and conversation before writing.
+Never retry a failed invitation. The normal digest can still review
+a current pending finding. A committed invitation excludes only that
+version from the digest. Preserve the record in Settings and the
+reference in pet history.
 
 Only the immediate desktop question “哪个岗位？” may select the single
 current reference from the invitation despite older findings. Recheck the

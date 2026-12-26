@@ -24,6 +24,7 @@ import {
   FEED_SOURCES,
   type GhRun,
   Herd,
+  type HerderFactory,
   isSubscription,
   type JsonRpcMessage,
   MAILBOX_EVERY_DEFAULT,
@@ -247,7 +248,10 @@ export interface HostOptions {
   discoveryComplete?: Completer;
   discoveryRead?: ReadOriginal;
   /** Available only to an offline local fixture. No config or renderer switch. */
-  discoveryJobDemo?: import("./discovery-job-demo.ts").JobDemo & { owner: string };
+  discoveryJobDemo?: import("./discovery-job-demo.ts").JobDemo & {
+    owner: string;
+    herder: HerderFactory;
+  };
   userHome?: string;
   /** Model keys (and anything else under account names). */
   secrets: SecretStore;
@@ -401,6 +405,7 @@ export class Host implements HostApi {
       opts.discoveryJobDemo &&
       (opts.createWeixin ||
         opts.home !== opts.userHome ||
+        !opts.discoveryJobDemo.herder ||
         !opts.discoveryComplete ||
         !opts.discoveryRead)
     )
@@ -1643,6 +1648,13 @@ export class Host implements HostApi {
   }
 
   private herderFactory() {
+    const demo = this.opts.discoveryJobDemo;
+    if (demo) {
+      const channel = this.config().channel;
+      if (channel?.channelId !== LOCAL || channel.ownerId !== demo.owner)
+        throw Error("The offline job demo requires its own local owner.");
+      return demo.herder;
+    }
     const gh = this.opts.gh ?? runGh(withSystemProxy());
     const choice = herderFromSettings(
       this.settings(),

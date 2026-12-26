@@ -167,4 +167,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0161](0161-lulu-opportunities.md) | Verify one public job or paper without sending the owner's search text | Local implementation |
 | [0162](0162-lulu-academic-originals.md) | Compare owner-shared study originals and verify official admission rounds | Local implementation |
 | [0163](0163-lulu-discovery-conversation.md) | Keep discovery conversation separate from owner commands | Local implementation |
-| [0164](0164-lulu-offline-job-invitation.md) | Treat one offline internship invitation as a local delivery | Offline demo only |
+| [0164](0164-lulu-offline-job-invitation.md) | Offer one offline internship when the conversation is idle | Offline demo only |

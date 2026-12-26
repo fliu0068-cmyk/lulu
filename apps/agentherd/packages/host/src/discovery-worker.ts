@@ -37,6 +37,8 @@ function localDay(now: Date) {
 }
 const INTERVAL = 6 * 60 * 60_000;
 const TIMEOUT = 60_000;
+const JOB_IDLE = 10 * 60_000;
+const JOB_WINDOW = 30 * 60_000;
 
 interface Options {
   db: Store;
@@ -81,6 +83,13 @@ export class DiscoveryWorker {
   private timer?: NodeJS.Timeout;
   private active?: Run;
   private pending?: StoredLetter;
+  // One short-lived chance in this demo session. Never persist or replay it.
+  private waitingJob?: {
+    item: DiscoveryItem;
+    invitation: string;
+    current: () => boolean;
+    until: number;
+  };
   // Bounded by the profile limit. Keep one pending check per shared record.
   private readonly pendingStudies = new Set<string>();
   private stopped = false;
@@ -296,7 +305,10 @@ export class DiscoveryWorker {
       try {
         const next = Date.parse(this.journal.state.nextAt ?? "");
         if (!(next > Date.now())) this.start("due");
-        else this.reviewDigest(false);
+        else {
+          this.offerIdleJob();
+          this.reviewDigest(false);
+        }
       } catch {
         this.stop();
         this.opts.changed();
@@ -315,6 +327,7 @@ export class DiscoveryWorker {
 
   stop() {
     this.stopped = true;
+    this.waitingJob = undefined;
     this.cancelDigest();
     this.pending = undefined;
     this.pendingStudies.clear();
@@ -336,12 +349,14 @@ export class DiscoveryWorker {
           throw Error("请先确认当前档案和提醒方式。");
         this.conversation.invalidate();
         if (action.kind === "conversation") {
+          this.waitingJob = undefined;
           this.cancelDigest();
           this.journal.save({ conversation: action.enabled, weixin: false });
         } else this.journal.save({ weixin: action.enabled });
         break;
       }
       case "digest":
+        this.waitingJob = undefined;
         this.reviewDigest(true);
         return this.view();
       case "enable": {
@@ -355,6 +370,7 @@ export class DiscoveryWorker {
           nextAt: action.enabled ? new Date(Date.now() + INTERVAL).toISOString() : undefined,
         });
         if (!action.enabled) {
+          this.waitingJob = undefined;
           this.cancelDigest();
           this.pending = undefined;
           this.pendingStudies.clear();
@@ -439,6 +455,7 @@ export class DiscoveryWorker {
             ? this.active.source
             : state.items.find((i) => i.topic === topic);
         if (typeof paused !== "boolean" || (paused && !source)) throw Error("请刷新来源。");
+        if (paused && this.waitingJob?.item.topic === topic) this.waitingJob = undefined;
         const next = state.paused.filter((p) => p.topic !== topic);
         if (paused && source) next.push({ topic, source: source.source });
         this.journal.save({ paused: next });
@@ -493,11 +510,12 @@ export class DiscoveryWorker {
 
   private start(trigger: DiscoveryTrigger, letter?: StoredLetter, study?: string) {
     if (!this.journal.state.enabled || this.active || !this.live()) return;
+    this.waitingJob = undefined;
     this.cancelDigest();
     if (trigger === "due")
       this.journal.save({ nextAt: new Date(Date.now() + INTERVAL).toISOString() });
     const run: Run = { controller: new AbortController(), trigger, letter, study };
-    if (trigger === "due" && this.opts.jobDemo)
+    if (trigger === "due" && this.opts.jobDemo && this.opts.db.herderTurns(1)[0]?.role === "herder")
       run.canInvite = this.conversation.invitationWindow();
     this.active = run;
     this.opts.changed();
@@ -545,14 +563,56 @@ export class DiscoveryWorker {
     try {
       if (item && item.decision === "now" && outcome === "verified")
         this.conversation.publish([item]);
-      else if (item && invitation && outcome === "verified" && run.canInvite?.()) {
-        const current = this.journal.item(item.id);
-        if (current && current.version === item.version)
-          this.conversation.publish([current], { invitation });
+      else if (item && invitation && outcome === "verified" && run.canInvite) {
+        this.waitingJob = {
+          item,
+          invitation,
+          current: run.canInvite,
+          until: Date.now() + JOB_WINDOW,
+        };
+        this.offerIdleJob();
       }
     } finally {
       this.opts.changed();
       this.drain();
+    }
+  }
+
+  /** The scheduler can verify an opening during a chat. Only a completed
+   * exchange may wait for silence. A new turn, a busy signal or lost
+   * consent retires the opportunity instead of postponing it again. */
+  private offerIdleJob() {
+    const job = this.waitingJob;
+    if (!job) return;
+    this.waitingJob = undefined;
+    const now = Date.now();
+    if (
+      now >= job.until ||
+      !job.current() ||
+      !this.conversation.active() ||
+      this.opts.busy?.() ||
+      this.opts.quiet() ||
+      !this.valid(job.item, true) ||
+      job.item.messageId
+    )
+      return;
+    const draft = this.opts.jobDemo?.draft?.();
+    const last = Math.max(
+      Date.parse(this.opts.db.herderTurns(1)[0]?.at ?? ""),
+      Date.parse(this.opts.latest?.() ?? "") || 0,
+      Date.parse(this.journal.state.posts?.at(-1)?.at ?? "") || 0,
+      draft?.at ?? 0,
+    );
+    if (draft?.active || !(now - last >= JOB_IDLE)) {
+      this.waitingJob = job;
+      return;
+    }
+    try {
+      this.conversation.publish([job.item], { invitation: job.invitation });
+    } catch {
+      // A failed optional post must not stop the timer. The journal alone
+      // decides whether the item still belongs in a digest. Never retry it.
+      this.opts.changed();
     }
   }
 

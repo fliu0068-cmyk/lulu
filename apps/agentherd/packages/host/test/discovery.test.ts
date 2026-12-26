@@ -985,6 +985,106 @@ function scheduledJob(
   };
 }
 
+async function recentJob(options: Parameters<typeof scheduledJob>[0] = {}, answered = true) {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 8));
+  const h = scheduledJob(options);
+  await vi.advanceTimersByTimeAsync(357 * 60_000);
+  h.db.addHerderTurn("owner", "武汉也可以去");
+  await vi.advanceTimersByTimeAsync(60_000);
+  if (answered) h.db.addHerderTurn("herder", "好，两个城市都看看。");
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  expect(h.worker.view().last).toMatchObject({ trigger: "due", outcome: "verified" });
+  expect(h.worker.view().items[0].messageId).toBeNull();
+  expect(h.show).not.toHaveBeenCalled();
+  return h;
+}
+
+it("holds the verified job through a draft and waits ten full minutes after clearing it", async () => {
+  let draft = { active: false, at: 0 };
+  const h = await recentJob({ jobDemo: { compared: vi.fn(), draft: () => draft } });
+  await vi.advanceTimersByTimeAsync(7 * 60_000);
+  draft = { active: true, at: Date.now() };
+  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  expect(h.show).not.toHaveBeenCalled();
+  draft = { active: false, at: Date.now() };
+  await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+  expect(h.show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.show).toHaveBeenCalledOnce();
+  expect(h.worker.view().items[0].messageId).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.show).toHaveBeenCalledOnce();
+  expect(h.requests).toHaveLength(2);
+});
+
+it("counts from the last reply and leaves an unanswered turn alone", async () => {
+  const h = await recentJob();
+  await vi.advanceTimersByTimeAsync(8 * 60_000 - 1);
+  expect(h.show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.show).toHaveBeenCalledOnce();
+  h.worker.stop();
+  const unanswered = await recentJob({}, false);
+  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  expect(unanswered.show).not.toHaveBeenCalled();
+});
+
+it.each(["turn", "command", "quiet", "busy", "pause", "toggle", "restart", "timeout"] as const)(
+  "does not catch up after %s interrupts the idle wait",
+  async (reason) => {
+    let blocked = false;
+    let draft = { active: false, at: 0 };
+    const h = await recentJob({
+      quiet: () => reason === "quiet" && blocked,
+      busy: () => reason === "busy" && blocked,
+      jobDemo: { compared: vi.fn(), draft: () => draft },
+    });
+    blocked = true;
+    if (reason === "turn") {
+      h.db.addHerderTurn("owner", "改天再聊吧");
+      h.db.addHerderTurn("herder", "好。");
+    }
+    if (reason === "command") h.worker.conversation.otherPetInput();
+    if (reason === "pause") {
+      h.change({ kind: "pause", topic: "jobs:tencent", paused: true });
+      h.change({ kind: "pause", topic: "jobs:tencent", paused: false });
+    }
+    if (reason === "toggle") {
+      h.change({ kind: "conversation", enabled: false });
+      h.change({ kind: "conversation", enabled: true });
+    }
+    const current = reason === "restart" ? h.restart() : h;
+    if (reason === "timeout") draft = { active: true, at: Date.now() };
+    await vi.advanceTimersByTimeAsync((reason === "timeout" ? 21 : 1) * 60_000);
+    blocked = false;
+    if (reason === "timeout") draft = { active: false, at: Date.now() };
+    await vi.advanceTimersByTimeAsync(32 * 60_000);
+    expect(h.show).not.toHaveBeenCalled();
+    expect(current.worker.view().items[0]).toMatchObject({ decision: "digest", messageId: null });
+  },
+);
+
+it("keeps the scheduler running if the delayed invitation cannot be saved", async () => {
+  const h = await recentJob();
+  const saving = vi.spyOn(DiscoveryStore.prototype, "save").mockImplementationOnce(() => {
+    throw Error("journal write failed");
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(saving).toHaveBeenCalledWith(expect.objectContaining({ posts: expect.any(Array) }));
+  } finally {
+    saving.mockRestore();
+  }
+  expect(h.worker.view().enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  expect(h.worker.view().last?.outcome).toBe("unchanged");
+  expect(h.show).not.toHaveBeenCalled();
+  h.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.show.mock.calls[0][0].text).toContain("发现摘要");
+});
+
 it("never invites on a manual check, a note, or a paired profile", async () => {
   vi.useFakeTimers();
   const local = scheduledJob();

@@ -1,4 +1,4 @@
-# ADR 0164. Treat one offline internship invitation as a local delivery
+# ADR 0164. Offer one offline internship when the conversation is idle
 
 [Issue #109](https://github.com/fliu0068-cmyk/lulu/issues/109) asks whether
 a useful opening can start a conversation without a deadline. Preserve
@@ -11,8 +11,20 @@ a demo owner, a scripted model and an offline original reader. The Host
 rejects a Weixin factory, separate user home or missing fixture dependency.
 The renderer, saved preferences and models have no switch for this behavior.
 The [replay](../../../../scripts/lulu-v2/job-demo.mjs) loads the pet alone in
-a disposable profile. It only accepts read requests for the pet, status and
-tasks, and one fixed text question. No user account, task or approval is needed.
+a disposable profile. It accepts reads for the pet, status and tasks and
+only the expected text for each step. The local channel and a scripted
+Herder record both sides of the exchange. No user account, task or approval
+is needed.
+
+Verification says nothing about whether the owner has finished talking.
+Use the pet's ten-minute conversation gap as the idle threshold. The
+fixture supplies only draft presence and the last edit time. It has no
+system activity monitor. The existing minute tick can hold one verified
+item in memory for less than thirty minutes. This bounds the age of an
+unsolicited line without a second timer or a durable delivery queue.
+An unsent edit restarts the idle interval. Sending a turn invalidates
+the original context. An unanswered turn, a busy or quiet check, lost
+consent and a restart cannot create a later interruption.
 
 Use the original digest rank and existing record. Compare a narrow set of
 explicit internship, responsibility and location phrases after checking

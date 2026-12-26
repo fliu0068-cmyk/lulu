@@ -5,6 +5,8 @@ import type { Candidate } from "./discovery-planner.ts";
 import type { Original } from "./discovery-source.ts";
 
 export interface JobDemo {
+  /** Only the offline pet supplies this. Never read or retain the draft text. */
+  draft?: () => { active: boolean; at: number };
   compared: (comparison: {
     kind: "match" | "conflict" | "uncertain";
     id: string;
@@ -44,7 +46,7 @@ export function matchDemoJob(
   );
   if (index < 0) return;
   const intent =
-    /^我(?:正在|在|想)找\s*(Java|Python|Go)\s*后端(?:开发)?实习[，,]\s*想做\s*(Agent)\s*工具调用[。！]?$/u.exec(
+    /^我(?:正在|在|想)找\s*(Java|Python|Go)\s*后端(?:开发)?实习[，,]\s*想?做\s*(Agent)\s*工具调用[。！]?$/u.exec(
       turns[index].text,
     );
   if (!intent || !relevance.includes("实习") || !relevance.includes(intent[1])) return;
@@ -88,6 +90,6 @@ export function matchDemoJob(
   if (kind === "conflict") return "conflict";
   if (kind !== "match") return;
   return {
-    invitation: `你上次说想找个能做 ${intent[2]} 的后端实习。${location}有个岗，正好要用 ${task[1]} 做${task[2]}。想看看吗？`,
+    invitation: `刚看到${location}有个 ${task[1]} 后端实习，写明了要给 ${intent[2]} 做${task[2]}。想看看吗？`,
   };
 }
