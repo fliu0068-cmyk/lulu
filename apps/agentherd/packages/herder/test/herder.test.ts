@@ -1253,6 +1253,64 @@ describe("paired task continuity", () => {
   }
   const tool = (name: string, args: Record<string, string>) =>
     fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+  it("a new review cannot replace the chosen page during a cross-surface clarification", async () => {
+    const items = [page, portfolio];
+    const { herder, rec, provider, reads } = paired(items);
+    const original = "标题蓝一点";
+    const choice = "报名那份，正文字一个都不要改";
+    const seen: string[] = [];
+    provider.setResponses([
+      tool("follow_up", { action: "clarify", question: "是报名页还是作品页？" }),
+      fauxAssistantMessage(QUIET),
+      (context) => {
+        const prompt = JSON.stringify(context.messages.at(-1)?.content);
+        const ref = /@[a-f0-9-]+-0\b/u.exec(prompt)?.[0];
+        if (ref) seen.push(ref);
+        return tool("session_prompt", { task: ref ?? "missing", targetWords: "报名那份" });
+      },
+      fauxAssistantMessage("已转交。"),
+    ]);
+    herder.ownerMessage(original, [], false, undefined, "desktop");
+    await herder.idle();
+    expect(rec.asked).toHaveLength(1);
+    expect(rec.prompted).toEqual([]);
+    items.unshift(pr);
+    herder.ownerMessage(choice, [], false, "ask-1", "weixin");
+    await herder.idle();
+    expect(seen).toHaveLength(1);
+    expect(rec.asked).toHaveLength(1);
+    expect(rec.prompted).toEqual([
+      { taskId: "a", text: "[Owner's message]\n" + original + "\n" + choice },
+    ]);
+    expect(reads).toEqual([]);
+    expect(rec.started).toEqual([]);
+    await herder.stop();
+  });
+  it("answers a topic change before a named edit, without requiring another confirmation of the target", async () => {
+    const items = [page];
+    const { herder, rec, provider, reads } = paired(items);
+    const words = "刚才报名页标题再大点，正文还是原样";
+    provider.setResponses([
+      fauxAssistantMessage("可以在浏览器中检查。"),
+      (context) => {
+        const prompt = JSON.stringify(context.messages.at(-1)?.content);
+        const task = /@[a-f0-9-]+-1\b/u.exec(prompt)?.[0];
+        return tool("session_prompt", { task: task ?? "missing" });
+      },
+      fauxAssistantMessage("已转交。"),
+    ]);
+    herder.ownerMessage("怎么检查网页？", [], false, undefined, "weixin");
+    await herder.idle();
+    expect(rec.prompted).toEqual([]);
+    items.unshift(pr);
+    herder.ownerMessage(words, [], false, undefined, "desktop");
+    await herder.idle();
+    expect(rec.asked).toEqual([]);
+    expect(rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n" + words }]);
+    expect(reads).toEqual([]);
+    expect(rec.started).toEqual([]);
+    await herder.stop();
+  });
   it("asks once for two hello.html pages, consumes the live answer once and keeps the limits", async () => {
     const { herder, rec, provider } = paired([page, portfolio]);
     const original = "把标题改蓝，别动别的";

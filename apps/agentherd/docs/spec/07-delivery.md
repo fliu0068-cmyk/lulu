@@ -564,3 +564,15 @@ Check the phone and pet replies, the saved conversation and a subsequent
 status question. An ordinary how-to question must still get a useful reply.
 In `packages/herder/test/tools.test.ts`, reject a wrong receipt and ensure a
 failed rename cannot cause a successful hand-off to be retried.
+
+### E2E-LULU-PAGE-SELECTION
+
+Use the paired Herder with two tasks named hello.html. Ask for a blue
+heading on desktop. Before the owner selects the registration page on
+Weixin, insert a review alert. Expect one question, no earlier action,
+one admission for the chosen task with both owner messages verbatim,
+and zero new workers or review reads. Repeat after a question on another
+topic with a named page. No target question is needed. Test stale menu
+references, changed versions, duplicate prefixes, conflicting quotes,
+cancellation, mixed folder restrictions and capture requests in the
+Herder tool tests. This checks hand-off, not the resulting file bytes.
