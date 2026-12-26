@@ -17,6 +17,11 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
 In a paired Lulu profile, handle typed file commands directly in the Host
 ([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
 archive of up to eight named source folders into one destination or replace
@@ -28,7 +33,18 @@ edit has no folder choice. No model or worker chooses the scope.
 For a revision, replace the complete folder list and request a new decision.
 For a revocation, stop the matching pending or running request. An unknown
 or ambiguous identifier cannot affect another task. Report what completed,
-what was skipped and any uncertainty. The next request needs a new card.
+what was skipped and any uncertainty. A one-time decision never covers
+the next request.
+
+For paired Lulu, `授权项目「/absolute/project」` requests an independent
+decision ([0140](../adr/0140-lulu-project-edits.md)). Only the explicit
+`始终允许这个项目` option remembers exact text edits below that root.
+Confirmation writes no project files. Later direct owner instructions of
+the form `修改文案「/absolute/project/intro.md」把「old」改为「new」`
+can use the current permission without another card. Use `查看项目授权`
+on either surface to see each path, category, source and status.
+`撤销项目授权 1234abcd` revokes just the displayed revision. Ordinary
+`撤销授权` still controls a pending or running one-time request.
 
 AgentHerd has three roles:
 

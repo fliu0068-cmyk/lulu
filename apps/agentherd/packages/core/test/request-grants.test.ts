@@ -173,3 +173,37 @@ it("does not offer an out-of-scope mode even if a planner supplies one", async (
   await expect(grants.offer({ ...plan, modes: ["machine" as never] })).rejects.toThrow();
   expect(channel.ofKind("item")).toHaveLength(0);
 });
+
+it("never mixes a test with a generic approval or a remembered choice", async () => {
+  const { grants, plan, channel, answer, execute } = fixture();
+  const task: GrantPlan = { ...plan, task: "machine", modes: ["machine"] };
+  for (const modes of [["step"], ["restricted"], ["machine", "folders"]] as const)
+    await expect(grants.offer({ ...task, modes })).rejects.toThrow();
+  await expect(grants.offer({ ...task, revise: async () => plan })).rejects.toThrow();
+  await grants.offer(task);
+  const card = channel.ofKind("item").at(-1)?.view;
+  if (!card) throw Error("missing test decision");
+  expect(card.risk).toBe("high");
+  expect(card.options.map((o) => o.action)).toEqual(["grant-machine", "deny"]);
+  for (const action of ["allow", "grant-folders", "grant-project", "grant-restricted"])
+    await answer(card.itemId, action);
+  await answer(card.itemId, "grant-machine", "someone else");
+  expect(execute).not.toHaveBeenCalled();
+  await Promise.all([answer(card.itemId, "grant-machine"), answer(card.itemId, "grant-machine")]);
+  expect(execute).toHaveBeenCalledExactlyOnceWith("machine", expect.any(AbortSignal));
+  expect(channel.ofKind("text")).toHaveLength(1);
+});
+
+it("a test decision cannot survive expiry, a new process or a different link", async () => {
+  for (const end of ["time", "restart", "binding"]) {
+    const { grants, plan, channel, clock, answer, execute, unlink } = fixture();
+    await grants.offer({ ...plan, task: "restricted", modes: ["restricted"] });
+    const id = channel.ofKind("item")[0]?.view.itemId ?? "";
+    if (end === "time") await clock.advance(300000);
+    if (end === "binding") unlink();
+    if (end === "restart") grants.stop();
+    await answer(id, "grant-restricted");
+    expect(execute).not.toHaveBeenCalled();
+    expect(clock.pending()).toBe(0);
+  }
+});

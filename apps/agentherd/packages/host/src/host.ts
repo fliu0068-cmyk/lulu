@@ -1,5 +1,6 @@
 import { findLessons } from "./lulu-class.ts";
 import { prepareFileGrant } from "./scoped-files.ts";
+import { prepareProjectTest } from "./task-exec.ts";
 import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -247,6 +248,7 @@ export interface HostOptions {
   ) => Channel & {
     progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
     followUpScope?: string;
+    ownerSentAt?: (message: object) => number | undefined;
     live?: () => boolean;
     followUps?: NonNullable<Herd["followUps"]>;
   };
@@ -1157,6 +1159,8 @@ export class Host implements HostApi {
     this.wecomApps.close();
     this.setupRun++;
     await this.dingTalkAccount?.stop();
+    // A memory job may be waiting for model files or an in-flight inference.
+    await this.embedder?.close();
     await this.stopHerd();
   }
 
@@ -1212,8 +1216,19 @@ export class Host implements HostApi {
       ),
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
+      ...(weixin?.ownerSentAt ? { ownerSentAt: (m: object) => weixin.ownerSentAt?.(m) } : {}),
       ...(weixin?.live
-        ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
+        ? {
+            projectPermissionsChanged: () =>
+              this.emit({ topic: "project-permissions", data: null }),
+          }
+        : {}),
+      ...(weixin?.live
+        ? {
+            bindingCurrent: () => weixin.live?.() === true,
+            prepareGrant: prepareFileGrant,
+            prepareTest: prepareProjectTest,
+          }
         : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
@@ -1835,12 +1850,14 @@ export class Host implements HostApi {
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     if (
       !paths.length &&
-      /^撤销授权(?:\s|$)/u.test(text.trim()) &&
+      /^(?:(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)|调整缓存|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(
+        text.trim(),
+      ) &&
       this.herd &&
       this.opts.createWeixin &&
       this.config().channel?.channelId === LOCAL
     ) {
-      // Let the owner stop work before any conversational lookup or budget check.
+      // Owner controls and exact tests do not need a conversational lookup.
       // The paired input handler still verifies sender, binding and exact reference.
       await this.petFeed.say(text);
       return this.pet();
@@ -1939,6 +1956,15 @@ export class Host implements HostApi {
       if (hint) return { ...this.pet(), goalReply: hint };
     }
     return this.pet();
+  }
+
+  async projectPermissions() {
+    if (!this.herd) throw Error("项目授权暂不可用");
+    return this.herd.projectPermissions();
+  }
+
+  revokeProjectPermission(code: string) {
+    return this.herd?.revokeProjectPermission(code) === true;
   }
 
   async petPress(target: string, action: string): Promise<PetView> {

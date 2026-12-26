@@ -4,9 +4,11 @@ Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](..
 [0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
-know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
-the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
-plain push service (Bark/ntfy).
+know which chat app is in use. The original AgentHerd v1 baseline names
+**Feishu** (also Lark). Lulu adds a personal Weixin adapter for paired
+profiles in this repository. Verify Feishu and Weixin separately. A test
+of one channel says nothing about delivery on the other. Slack, Telegram,
+Discord, DingTalk, WeCom and simple push services remain separate proposals.
 
 ## Personal Weixin in Lulu
 
@@ -29,6 +31,12 @@ Distinguish local link mismatch from a server-expired login. Hide restart as a
 remedy for either terminal state. Opening setup once preserves the old startup
 selection until the user completes the wizard. Reusing a profile cannot renew
 a revoked login. The desktop remains usable.
+
+On ordinary app quit, retire the desktop's connected snapshot after Host
+shutdown. Preserve a verified terminal reason from the same session. With
+no final heartbeat, report an unconfirmed connection. An older process
+must not replace a newer process's snapshot. An abrupt process exit may
+skip the final event. Check the process and current heartbeat separately.
 
 Each pending operation has its own message. Quote the full message and reply
 `同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
@@ -283,3 +291,14 @@ requests that report's verified HTML file. Without a quote, offer
 single-use choices. A filename, partial quote or bare verb grants no
 access. An unknown upload outcome must not trigger an automatic retry.
 Remembered text about sending source code cannot override these rules.
+
+### One in-place test from the paired owner
+
+The desktop and paired Weixin share a single test card. Only a typed
+standalone instruction offers it. The positive action for a restricted
+run is “仅运行受限测试”. For an account-wide run it is “本次整机全权”.
+Require a matching current quote or a fresh pending code on Weixin.
+A normal yes, a file choice, voice input or a previous quote cannot
+select either action. A replacement cache needs a new restricted card.
+The owner can revoke the current choice from either surface. Keep
+script output and credentials out of both surfaces.
