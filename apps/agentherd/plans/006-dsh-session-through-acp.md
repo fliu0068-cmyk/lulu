@@ -20,7 +20,7 @@
 M1 proved the loop with the mock agent. This plan runs the first real agent, DeepSeek Harness,
 through the same loop: `agentherd run --profile dsh <dir> <prompt>` starts `dsh acp`, and every
 write or network command DSH wants to run reaches the owner as a card
-([03-agents.md](../docs/spec/03-agents.md#dsh-approvals)).
+([03-agents.md](../docs/spec/03-agents.md#agent-profiles)).
 
 ## Current state
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { DatabaseSync } from "node:sqlite";
@@ -69,6 +69,7 @@ import {
   TRANSCRIPT_TABLE_SQL,
 } from "./store-schema.ts";
 import type { Task } from "./tasks.ts";
+import { backUpBeforeUpgrade } from "./upgrade-copy.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
 export type { AuditRow, DecisionRow, SessionRow, StoredItem } from "./store-rows.ts";
@@ -134,17 +135,16 @@ export class Store {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     }
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    if (path !== ":memory:") {
-      // WAL before anything is written, and the schema below in one transaction: every table
-      // committed on its own was a separate disk flush, seconds on a slow disk (Windows CI).
-      this.db.exec("PRAGMA journal_mode = WAL");
-    }
     this.secrets = options?.secrets;
-    if (path !== ":memory:") this.backUpBeforeUpgrade(path);
-
-    this.db.exec("BEGIN");
     try {
+      this.db.exec("PRAGMA busy_timeout = 5000");
+      if (path !== ":memory:") {
+        // Enable WAL before the migration transaction. A failed copy must
+        // also close the connection so the older reader can reopen the file.
+        this.db.exec("PRAGMA journal_mode = WAL");
+        backUpBeforeUpgrade(this.db, path);
+      }
+      this.db.exec("BEGIN");
       this.migrate();
       this.db.exec("COMMIT");
     } catch (error) {
@@ -1171,26 +1171,6 @@ export class Store {
    */
   writeHerderLog(from: number, messages: unknown[]): void {
     this.transaction(() => this.herder.writeLog(from, messages));
-  }
-
-  /**
-   * Copies herd.db before its schema is brought up to date (ADR 0095): an upgrade can rewrite
-   * whole tables, and the copy is the way back.
-   */
-  private backUpBeforeUpgrade(path: string): void {
-    if (!existsSync(path)) return;
-    let version: number;
-    try {
-      const row = this.db.prepare("SELECT version FROM schema_version LIMIT 1").get();
-      if (row === undefined) return;
-      version = Number(row.version);
-    } catch {
-      return; // A new database: nothing to keep.
-    }
-    if (version >= LATEST_SCHEMA_VERSION) return;
-    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-    const copy = `${path}.v${version}-${stamp}.bak`;
-    if (!existsSync(copy)) this.db.prepare("VACUUM INTO ?").run(copy);
   }
 
   /** Before schema version 8 the Herder kept the tail of its conversation in `state`. */

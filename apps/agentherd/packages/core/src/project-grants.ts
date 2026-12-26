@@ -31,6 +31,10 @@ interface RecordRow extends ProjectRoot {
   source: ProjectPermission["source"];
   created: number;
 }
+type Comparison = NonNullable<GrantPlan["comparison"]>;
+const compareStep =
+  "在本机按字节核对下列两份 UTF-8 文案（各至多 1 MiB）。不修改文件、不运行测试，只报告是否一致。";
+const compareFailed = "未完成核对，未保存新的项目许可。请检查文件、配对和权限。";
 const hash = (fields: unknown[]) =>
   createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 const inside = (path: string, root: string) => path === root || path.startsWith(root + "/");
@@ -188,7 +192,83 @@ export class ProjectGrants {
     return identity;
   }
 
-  async offer(root: string, names?: string[]): Promise<GrantPlan> {
+  private async prepareComparison(project: ProjectRoot, pair: Comparison, current: () => boolean) {
+    const { target, reference } = pair;
+    const { opts } = this.ctx;
+    const prepare = opts.prepareGrant?.compareText;
+    if (
+      !prepare ||
+      !current() ||
+      !visibleRoot(target, this.ctx) ||
+      !visibleRoot(reference, this.ctx) ||
+      !target.startsWith(project.root + "/") ||
+      overlaps(project.root, reference) ||
+      overlaps(realpathSync(opts.home), reference) ||
+      inside(reference, join(resolve(opts.userHome), "Library")) ||
+      /^\/(?:System|Library|Applications|bin|sbin|usr|etc|dev|cores)(?:\/|$)/iu.test(reference)
+    )
+      throw Error("Expected a separate reference file");
+    const read = await prepare(
+      project,
+      target,
+      reference,
+      (paths) => current() && this.check(paths),
+    );
+    return async (signal: AbortSignal) => {
+      try {
+        if (signal.aborted || !current()) return;
+        const result = await read(signal);
+        if (signal.aborted || !current()) return;
+        if (result === "same") return "两份文案一致。";
+        if (result === "different") return "两份文案不同。";
+      } catch {
+        // The binding or the file changed while the helper was running.
+        return;
+      }
+    };
+  }
+
+  /** A saved project identifies the first file. Both reads need a new one-time decision. */
+  async compareOnce(
+    pair: Comparison,
+    message: object,
+    source: OwnerInputSource,
+  ): Promise<GrantPlan> {
+    const rows = this.ctx.store.projects
+      .rows(this.subject())
+      .filter((r) => this.intact(r) && inside(pair.target, r.root));
+    const row = rows[0];
+    const at = source === "channel" ? this.ctx.opts.ownerSentAt?.(message) : undefined;
+    if (
+      rows.length !== 1 ||
+      !row ||
+      (source === "channel" &&
+        (at === undefined || !Number.isSafeInteger(at) || at <= row.created)) ||
+      (await this.identify(row.root)) !== row.identity
+    )
+      throw Error("Expected one current project");
+    const current = () => this.current(row) && this.check([row.root]);
+    const compare = await this.prepareComparison(row, pair, current);
+    if (!current()) throw Error("The project changed");
+    return {
+      title: "只核对这两份文案？",
+      step: compareStep,
+      detail: "项目许可不包含读取参考稿。这次只读下面两个文件，不扩大原有许可。",
+      roots: [
+        { path: pair.target, use: "仅本次只读的项目文案", file: true, recursive: false },
+        { path: pair.reference, use: "参考稿仅本次只读", file: true, recursive: false },
+      ],
+      modes: ["step"],
+      execute: async (mode, signal) =>
+        (mode === "step" && (await compare(signal))) || compareFailed,
+    };
+  }
+
+  async offer(
+    root: string,
+    names?: string[],
+    comparison?: GrantPlan["comparison"],
+  ): Promise<GrantPlan> {
     const subject = this.subject();
     const rows = () => this.ctx.store.projects.rows(subject);
     const available = () => !rows().some((r) => overlaps(r.root, root) && this.intact(r));
@@ -215,11 +295,18 @@ export class ProjectGrants {
           ).action
         : "edit-v1";
     const action = await inspect();
+    const compare = comparison
+      ? await this.prepareComparison({ root, identity }, comparison, current)
+      : undefined;
     if (!current()) throw Error("Project changed");
     const scope =
       "仅限你本人每次单独发来的精确文案指令，含子目录。每次只改一个已有的普通 .md 或 .txt 文件中唯一匹配的一处，最多 1 MiB。";
     return {
-      title: names ? "长期允许项目文案修改和指定受限测试？" : "长期允许这个项目修改文案？",
+      title: comparison
+        ? "核对两份文案并记住项目许可？"
+        : names
+          ? "长期允许项目文案修改和指定受限测试？"
+          : "长期允许这个项目修改文案？",
       detail: names
         ? scope +
           "\n仅在明确要求并完成修改后运行「" +
@@ -228,10 +315,20 @@ export class ProjectGrants {
           (names.length > 1 ? "只读模块「" + names.slice(1).join("」、「") + "」。" : "") +
           "\n测试能列出项目顶层名称，只读上述脚本和模块，可启动受限 Node 子进程。仅在项目内使用本次临时缓存（8 MiB）。不读取文案，不安装依赖，不联网。更改测试或模块要重新授权。"
         : scope + "不含归档、命令、联网或外发。",
-      step: "只保存项目许可，不修改任何文件。仅在以后明确交办时使用。",
+      step: comparison ? compareStep : "只保存项目许可，不修改任何文件。仅在以后明确交办时使用。",
+      ...(comparison ? { comparison } : {}),
       roots: [{ path: root, use: "长期允许精确修改文案", recursive: true }],
-      modes: ["project"],
+      modes: comparison ? ["step", "project"] : ["project"],
       execute: async (mode, signal, source) => {
+        let result = "";
+        if (comparison) {
+          if (!compare || (mode !== "step" && (mode !== "project" || !source)))
+            return compareFailed;
+          const outcome = await compare(signal);
+          if (!outcome) return compareFailed;
+          result = outcome + "\n";
+          if (mode === "step") return result + "仅核对这一次，未保存项目许可。";
+        }
         if (
           mode !== "project" ||
           !source ||
@@ -242,7 +339,7 @@ export class ProjectGrants {
           signal.aborted ||
           !current()
         )
-          return "项目或授权已变化，未保存。请重新指定项目。";
+          return result + "项目或授权已变化，未保存。请重新指定项目。";
         this.offers.delete(root);
         const row: RecordRow = {
           id: randomUUID().replaceAll("-", ""),
@@ -262,7 +359,10 @@ export class ProjectGrants {
           throw error;
         }
         this.ctx.opts.projectPermissionsChanged?.();
-        return `已授权项目内的精确文案修改，含子目录。${names ? "\n受限测试及模块：" + names.join("、") : ""}\n${root}\n发「撤销项目授权 ${row.id.slice(0, 8)}」可随时撤销。`;
+        return (
+          result +
+          `已授权项目内的精确文案修改，含子目录。${names ? "\n受限测试及模块：" + names.join("、") : ""}\n${root}\n发「撤销项目授权 ${row.id.slice(0, 8)}」可随时撤销。`
+        );
       },
     };
   }
@@ -329,7 +429,12 @@ export class ProjectGrants {
   }
 
   /** Capture the exact revision before the first await. A later grant cannot rescue this request. */
-  edit(text: string, message: object, source: OwnerInputSource): Promise<string> | undefined {
+  edit(
+    text: string,
+    message: object,
+    source: OwnerInputSource,
+    accepted?: () => void,
+  ): Promise<string> | undefined {
     const file = /^修改文案\s*「([^「」]+)」/u.exec(text)?.[1];
     const { opts, clock } = this.ctx;
     if (
@@ -348,7 +453,7 @@ export class ProjectGrants {
     const row = matches[0];
     if (!row || matches.length !== 1 || (source === "channel" && at <= row.created)) return;
     const suffix = /\s*并运行已授权测试[。.]?$/u;
-    if (!suffix.test(text)) return this.execute(row, text, file, at);
+    if (!suffix.test(text)) return this.execute(row, text, file, at, accepted);
     const saved = savedCheck(row.action);
     if (!saved) return Promise.resolve("当前项目只允许修改文案，未修改，测试未启动。");
     if (this.checks.has(row.id)) return Promise.resolve("本项目已有修改和检查在进行，未重复执行。");
@@ -357,10 +462,12 @@ export class ProjectGrants {
     const deadline = clock.after(Math.max(0, at + 300_000 - clock.now().getTime()), () =>
       run.abort("expired"),
     );
-    return this.execute(row, text.replace(suffix, ""), file, at, run.signal).finally(() => {
-      deadline.cancel();
-      this.checks.delete(row.id);
-    });
+    return this.execute(row, text.replace(suffix, ""), file, at, accepted, run.signal).finally(
+      () => {
+        deadline.cancel();
+        this.checks.delete(row.id);
+      },
+    );
   }
 
   private async execute(
@@ -368,6 +475,7 @@ export class ProjectGrants {
     text: string,
     file: string,
     at: number,
+    accepted?: () => void,
     signal?: AbortSignal,
   ) {
     const { opts, clock } = this.ctx;
@@ -410,6 +518,7 @@ export class ProjectGrants {
       return stopped;
     if (signal) {
       if (!check || !plan.edit) return stopped;
+      accepted?.();
       let result: Awaited<ReturnType<NonNullable<GrantPlan["edit"]>>> | undefined;
       try {
         result = await plan.edit(signal);
@@ -429,6 +538,7 @@ export class ProjectGrants {
         return result.summary + "\n受限测试结果未确认，未自动重试。";
       }
     }
+    accepted?.();
     // The Host checks allowed() again immediately before spawning its single native mutation.
     // Once started, that operation finishes its own identity checks and reports its outcome.
     try {

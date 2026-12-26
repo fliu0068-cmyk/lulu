@@ -32,7 +32,7 @@ export function FeishuBody({ flow }: { flow: FeishuFlow }) {
         />
         <Row
           title="处理审批"
-          description="引用对应的审批消息回复「同意」或「拒绝」。无法引用时，发送「待审批」获取一次性编号。"
+          description="完整引用对应的审批消息，用文字回复卡片上的选项。无法引用时发「待审批」，五分钟内按提示带编号回复。"
         />
       </Group>
     );

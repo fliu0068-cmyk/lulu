@@ -207,3 +207,30 @@ it("a test decision cannot survive expiry, a new process or a different link", a
     expect(clock.pending()).toBe(0);
   }
 });
+
+it("a comparison cannot smuggle a second durable root or grant another operation", async () => {
+  const { grants, plan, execute, channel } = fixture();
+  const root = { path: "/project", use: "project", recursive: true };
+  const pair = { target: "/project/title.md", reference: "/design/reference.txt" };
+  const compare: GrantPlan = {
+    ...plan,
+    roots: [root],
+    modes: ["step", "project"],
+    comparison: pair,
+  };
+  for (const change of [
+    { modes: ["project"] },
+    { modes: ["step", "project", "machine"] },
+    { modes: ["step", "folders"] },
+    { revise: async () => plan },
+    { edit: async () => ({ changed: true, summary: "" }) },
+    { roots: [root, { ...root, path: "/design" }] },
+    { comparison: { ...pair, reference: "/project/other.md" } },
+    { comparison: { ...pair, reference: "/outside/../project/title.md" } },
+    { comparison: { ...pair, target: "/project-copy/title.md" } },
+  ] satisfies Partial<GrantPlan>[]) {
+    await expect(grants.offer({ ...compare, ...change })).rejects.toThrow();
+  }
+  expect(execute).not.toHaveBeenCalled();
+  expect(channel.ofKind("item")).toEqual([]);
+});

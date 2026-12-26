@@ -1,4 +1,5 @@
 import { FakeChannel } from "@agentherd/channel-fake";
+import type { ReportView } from "@agentherd/protocol";
 import { expect, it, vi } from "vitest";
 import { FakeClock } from "../src/clock.ts";
 import { FollowUps } from "../src/follow-up.ts";
@@ -115,5 +116,72 @@ it("an unavailable PR cannot starve an unrelated pending page", async () => {
   await follow.recover((u) => recovered.push(u.id));
   expect(recovered).toEqual(["task:page"]);
   expect(follow.pending()).toHaveLength(2);
+  db.close();
+});
+
+function completion(taskId: string): ReportView {
+  return {
+    kind: "report",
+    taskId,
+    result: "done",
+    title: "Page",
+    body: "private report body",
+    automaticDecisions: [],
+    summarized: false,
+  };
+}
+
+it("keeps one opaque version only for the matching pending completion", async () => {
+  const { db, follow, open } = fixture();
+  const turn = follow.begin("a");
+  const version = "d".repeat(64);
+  const lookup = vi.fn(() => version);
+  follow.pageVersionFor = lookup;
+  const change = { id: "task:a", turn, taskId: "a", change: "done", summary: "Page ready" };
+  await follow.publish(change, completion("a"));
+  await follow.publish(change, completion("a"));
+  expect(lookup).toHaveBeenCalledExactlyOnceWith("a");
+  const entry = follow.pending()[0];
+  if (!entry) throw Error("missing completion");
+  expect(entry.pageVersion).toBe(version);
+  expect(JSON.stringify(entry)).not.toContain("private report body");
+  const attempt = follow.claim(entry.key);
+  if (!attempt) throw Error("missing delivery attempt");
+  follow.settle(entry.key, attempt, "pending");
+  expect(follow.pending()[0]?.pageVersion).toBe(version);
+  expect(open("another-owner").pending()).toEqual([]);
+  expect(follow.claim(entry.key)).toBeTruthy();
+  const recovered = open();
+  expect(recovered.current()[0]?.status).toBe("unknown");
+  expect(recovered.current()[0]?.pageVersion).toBeUndefined();
+  db.close();
+});
+
+it("page lookup failures never suppress a task result or persist unexpected values", async () => {
+  const { db, channel, follow } = fixture();
+  const lookup = vi
+    .fn((_id: string): string | undefined => undefined)
+    .mockImplementationOnce(() => {
+      throw Error("unavailable");
+    })
+    .mockReturnValueOnce("/private/path/hello.html");
+  follow.pageVersionFor = lookup;
+  for (const id of ["a", "b", "c"]) {
+    await follow.publish(
+      {
+        id: `task:${id}`,
+        turn: follow.begin(id),
+        taskId: id,
+        change: "done",
+        summary: "Page ready",
+      },
+      completion(id === "c" ? "unrelated" : id),
+    );
+  }
+  expect(lookup.mock.calls).toEqual([["a"], ["b"]]);
+  expect(channel.messages).toHaveLength(3);
+  expect(follow.pending()).toHaveLength(3);
+  expect(follow.pending().every((u) => u.pageVersion === undefined)).toBe(true);
+  expect(JSON.stringify(follow.pending())).not.toContain("/private/path");
   db.close();
 });

@@ -17,6 +17,11 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
 In a paired Lulu profile, handle typed file commands directly in the Host
 ([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
 archive of up to eight named source folders into one destination or replace
@@ -882,6 +887,30 @@ In a paired profile, a task completion, a decision, a blocker or a failure
 can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
 marked `local-channel` records local acceptance only.
+
+A reply to a live follow-up question keeps the original request and the
+owner's free-form answer in order. An exact generated target option selects
+a task without contributing instructions. Keep the quote if the question
+asks only for the missing action. Require the same live candidate version
+and relay. Stop on cancellation or a conflicting target. The worker still
+needs the usual approval for its actions.
+
+A model-supplied `newTopic` flag cannot make a partial answer into
+an independent task. When reminders are active, keep the complete
+new owner instruction. A target option, an incomplete request to edit
+or a watch answer alone cannot launch work. With an open question,
+recognize an explicit switch to separate work. Ordinary unrelated tasks
+can still start next to a reminder without a special prefix.
+
+If the owner selected a page but gave no edit, ask only what should
+change. Preserve the verified target through that question. A newer
+unrelated review cannot redirect the edit.
+
+Distinguish a watch offer, a question about the target and a question
+about the missing action. When the owner independently supplies a
+verified project edit, retire only the unique missing-action question
+that was open at intake. Cancel its timer without sending any part of
+the edit to the Herder. The project operation supplies its own result.
 
 Use `follow_up` for a PR mentioned in conversation. Offer a watch once
 and require an affirmative answer to the live offer or a direct request
