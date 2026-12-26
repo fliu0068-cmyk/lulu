@@ -930,7 +930,7 @@ export function herderTools(
           ? ""
           : [
               policy === "scratch"
-                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page call write directly, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
+                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
                 : "",
               taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
@@ -962,7 +962,7 @@ export function herderTools(
         if (zcode) t.zcodeDispatched = true;
         const initialPage =
           policy === "scratch" &&
-          t.surface === "weixin" &&
+          (t.surface === "weixin" || (t.surface === "desktop" && host.followUp !== undefined)) &&
           !t.resumed &&
           profile === "pi" &&
           !t.images.length

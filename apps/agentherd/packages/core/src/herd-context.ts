@@ -47,6 +47,12 @@ import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 export interface HerdOptions {
   followUpScope?: string;
   bindingCurrent?: () => boolean;
+  /** Native adapter timestamp for the original, standalone owner text only. */
+  ownerSentAt?: (message: object) => number | undefined;
+  /** Invalidate the local settings view without broadcasting project paths. */
+  projectPermissionsChanged?: () => void;
+  /** Only a direct owner message can enter a host-supplied, bounded executor. */
+  prepareGrant?: import("./request-grants.ts").PrepareGrant;
   /** Queue overlapping local turns when either task works directly in the folder. */
   serializeLocalFolders?: boolean;
   /** Never resubmit a dispatched prompt or substitute a new session on recovery. */
