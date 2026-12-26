@@ -1,3 +1,4 @@
+// The Host binds each operation to a single owner request and a verified scope.
 // The setup panel probes access with the same executable as owner-approved file operations.
 import Darwin
 import Foundation
@@ -191,6 +192,17 @@ func sameFile(_ dir: Int32, _ name: String, _ fd: Int32) -> Bool {
         identity(named) == identity(opened)
 }
 
+// The project and the named parent must remain the same directories on
+// the same volume. Resolve the parent from the held project descriptor.
+func projectID(_ fd: Int32, _ path: String) -> String? {
+    var s = stat()
+    let parts = path.split(separator: "/")
+    guard parts.count >= 3, !parts.contains(where: { $0.hasPrefix(".") }),
+          fstat(fd, &s) == 0, s.st_uid == geteuid(), s.st_mode & 0o022 == 0,
+          let value = verified(fd, path) else { return nil }
+    return value
+}
+
 func editText(_ args: [String]) -> String {
     let folder = args[2], name = args[3], preview = args[1] == "edit-info"
     let lower = name.lowercased()
@@ -198,10 +210,30 @@ func editText(_ args: [String]) -> String {
           !folder.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
           lower.hasSuffix(".md") || lower.hasSuffix(".txt"),
           !["agents.md", "claude.md", "skill.md", "gemini.md"].contains(lower) else { return "unsafe" }
-    let dir = open(folder, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+    let scoped = args[1] == "project-edit"
+    let project = scoped ? args[6] : ""
+    let flagsDir = O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
+    let base = scoped ? open(project, flagsDir) : -1
+    defer { if base >= 0 { close(base) } }
+    let dir: Int32
+    if scoped {
+        guard base >= 0, projectID(base, project) == args[7],
+              folder == project || folder.hasPrefix(project + "/") else { return "changed" }
+        let relative = folder == project ? "." : String(folder.dropFirst(project.count + 1))
+        guard !relative.split(separator: "/").contains("..") else { return "unsafe" }
+        dir = openat(base, relative, flagsDir)
+    } else {
+        dir = open(folder, flagsDir)
+    }
     guard dir >= 0 else { return status(errno) }
+    func stillInProject() -> Bool {
+        if !scoped { return true }
+        var a = stat(), b = stat()
+        return projectID(base, project) == args[7] && fstat(base, &a) == 0 &&
+            fstat(dir, &b) == 0 && a.st_dev == b.st_dev
+    }
     defer { close(dir) }
-    guard let parent = verified(dir, folder), preview || parent == args[4],
+    guard stillInProject(), let parent = verified(dir, folder), preview || parent == args[4],
           sourceID(dir, name) != nil else { return "changed" }
     let flags = preview ? O_EVTONLY : (O_RDWR | O_EXLOCK)
     let original = openat(dir, name, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
@@ -226,7 +258,7 @@ func editText(_ args: [String]) -> String {
     // Stage an exclusive clone with the original metadata. Do not truncate
     // the owner's file or fall back to an unchecked path-based write.
     let scratch = ".lulu-edit-" + UUID().uuidString
-    guard verified(dir, folder, parent) != nil, editVersion(original, path) == version,
+    guard stillInProject(), verified(dir, folder, parent) != nil, editVersion(original, path) == version,
           sameFile(dir, name, original) else { return "changed" }
     guard fclonefileat(original, dir, scratch, UInt32(CLONE_ACL)) == 0 else { return "staging" }
     let recovery = "check:" + scratch
@@ -245,12 +277,12 @@ func editText(_ args: [String]) -> String {
     let written = after.withUnsafeBytes { pwrite(staged, $0.baseAddress, $0.count, 0) }
     guard written == after.count, ftruncate(staged, off_t(after.count)) == 0, fsync(staged) == 0,
           readText(staged) == after else { return discard("staging") }
-    guard verified(dir, folder, parent) != nil, editVersion(original, path) == version,
+    guard stillInProject(), verified(dir, folder, parent) != nil, editVersion(original, path) == version,
           sameFile(dir, name, original), sameFile(dir, scratch, staged) else { return discard("changed") }
     // Swap keeps both objects available for verification. A missing name
     // fails instead of creating a new document. Never delete an unknown file.
     guard renameatx_np(dir, scratch, dir, name, UInt32(RENAME_SWAP)) == 0 else { return discard("staging") }
-    guard verified(dir, folder, parent) != nil, sameFile(dir, name, staged),
+    guard stillInProject(), verified(dir, folder, parent) != nil, sameFile(dir, name, staged),
           readText(staged) == after, readText(original) == before,
           sameFile(dir, scratch, original), unlinkat(dir, scratch, 0) == 0 else { return recovery }
     return "edited"
@@ -259,7 +291,12 @@ func editText(_ args: [String]) -> String {
 let args = CommandLine.arguments
 if args.count == 3 && ["list", "write-probe"].contains(args[1]) {
     print(probe(args[2], writing: args[1] == "write-probe"))
-} else if (args.count == 4 && args[1] == "edit-info") || (args.count == 6 && args[1] == "edit") {
+} else if args.count == 3 && args[1] == "project-id" {
+    let fd = open(args[2], O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+    defer { if fd >= 0 { close(fd) } }
+    print(projectID(fd, args[2]) ?? "unsafe")
+} else if (args.count == 4 && args[1] == "edit-info") || (args.count == 6 && args[1] == "edit") ||
+          (args.count == 8 && args[1] == "project-edit") {
     print(editText(args))
 } else if (args.count == 3 && args[1] == "identity") ||
           (args.count == 5 && ["scan", "mkdir"].contains(args[1])) ||

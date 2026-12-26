@@ -16,6 +16,7 @@ const host = Object.fromEntries(
 
 const bridge: Bridge = {
   host,
+  chooseProjectDirectory: () => ipcRenderer.invoke("app:choose-project-directory"),
   onEvent(listener) {
     const handler = (_e: unknown, event: HostEvent) => listener(event);
     ipcRenderer.on("host:event", handler);

@@ -15,7 +15,16 @@ import type {
 } from "@agentherd/host/api";
 import { HOST_METHODS } from "@agentherd/host/api";
 import { connectHost, type HostClient, socketPath } from "@agentherd/host/server";
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  powerSaveBlocker,
+  shell,
+} from "electron";
 import APP_ICON from "../../../../../../desktop/renderer/lulu.png?asset";
 import type { Notice, NoticeTab } from "../shared/pet-notify.ts";
 import { ApproveKey, type PetArm, shortcutLabel } from "../shared/pet-shortcuts.ts";
@@ -230,6 +239,17 @@ function savedTheme(): Theme {
 const docsRoot = join(home, "docs");
 const fromMain = (e: { sender: Electron.WebContents }) =>
   win !== undefined && e.sender === win.webContents;
+ipcMain.handle("app:choose-project-directory", async (event) => {
+  const parent = win;
+  if (!parent || !fromMain(event)) return;
+  const choice = await dialog.showOpenDialog(parent, {
+    title: "选择要授权的项目目录",
+    buttonLabel: "核对范围",
+    properties: ["openDirectory", "noResolveAliases"],
+  });
+  if (!choice.canceled && choice.filePaths.length === 1 && fromMain(event))
+    return choice.filePaths[0];
+});
 ipcMain.handle("docs:read-image", (e, path: unknown) =>
   fromMain(e) ? docPicture(path, docsRoot) : undefined,
 );

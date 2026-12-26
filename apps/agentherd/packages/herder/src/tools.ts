@@ -22,7 +22,14 @@ import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
-import { type FollowArgs, type FollowTurn, followAction, verified } from "./continuity.ts";
+import {
+  type FollowArgs,
+  type FollowTurn,
+  followAction,
+  followCancelled,
+  followInstruction,
+  verified,
+} from "./continuity.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
 import {
   decisionsText,
@@ -740,6 +747,7 @@ export function herderTools(
         if (
           f &&
           (f.used ||
+            followCancelled(f, t.typedText) ||
             (f.offer &&
               !(
                 args.newTopic &&
@@ -930,7 +938,7 @@ export function herderTools(
           ? ""
           : [
               policy === "scratch"
-                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page call write directly, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
+                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
                 : "",
               taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
@@ -962,7 +970,7 @@ export function herderTools(
         if (zcode) t.zcodeDispatched = true;
         const initialPage =
           policy === "scratch" &&
-          t.surface === "weixin" &&
+          (t.surface === "weixin" || (t.surface === "desktop" && host.followUp !== undefined)) &&
           !t.resumed &&
           profile === "pi" &&
           !t.images.length
@@ -1036,11 +1044,7 @@ export function herderTools(
           const combined = original ? original + "\n" + reply : reply;
           if (args.task !== task.id || ![original, reply, combined].includes(args.text.trim()))
             throw Error("Use the exact task and owner's full instruction.");
-          args = {
-            ...args,
-            text:
-              follow.needsAction || args.text.trim() === combined ? combined : (original ?? reply),
-          };
+          args = { ...args, text: followInstruction(follow, reply) };
           follow.used = true;
         }
         const profile = host.taskProfileId?.(task.id);

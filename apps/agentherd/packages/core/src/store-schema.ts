@@ -291,7 +291,19 @@ export const MAILBOX_V19_SQL = MAILBOX_V19_COLUMNS.map(
   ([table, column, def]) => `ALTER TABLE ${table} ADD COLUMN ${column} ${def};`,
 ).join("\n");
 
-export const LATEST_SCHEMA_VERSION = 22;
+/** Schema 23. No former decision or workspace is a project permission. */
+export const PROJECT_GRANTS_SQL = `CREATE TABLE IF NOT EXISTS project_grants(
+  id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL,
+  root TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  action TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  UNIQUE(subject, root)
+) STRICT;`;
+
+export const LATEST_SCHEMA_VERSION = 23;
 
 export const SCHEMA_SQL = `
 CREATE TABLE sessions(
@@ -358,4 +370,5 @@ ${HERDER_TABLES_SQL}
 ${MAILBOX_TABLES_SQL}
 ${MAILBOX_V19_SQL}
 ${ACTIONS_TABLE_SQL}
+${PROJECT_GRANTS_SQL}
 `;

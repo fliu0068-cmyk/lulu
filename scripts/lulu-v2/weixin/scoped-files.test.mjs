@@ -5,11 +5,15 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { binding, pairedFixture } from "./fixtures/paired.mjs";
@@ -94,16 +98,18 @@ test("scope cards accept only their own explicit typed option, quote or fresh co
   ]);
 });
 
-async function ownerFixture(t, prepareGrant, f = fixture(t)) {
+async function ownerFixture(t, prepareGrant, f = fixture(t), home = f.home) {
   const feed = new PetFeed({ changed() {} });
   const herd = new Herd({
-    home: f.home,
+    home,
     userHome: f.home,
     channel: feed.wrap(f.channel),
     binding,
     profiles: [],
     mode: "observe",
     bindingCurrent: () => f.channel.live(),
+    followUpScope: "a".repeat(64),
+    ownerSentAt: (message) => f.channel.ownerSentAt(message),
     prepareGrant,
   });
   await herd.start();
@@ -468,5 +474,198 @@ test("a literal edit needs its own one-step approval and never delegates to a wo
     assert.equal(herd.openTasks().length, 0);
   } finally {
     await herd.stop();
+  }
+});
+
+test("only an explicit project decision covers later edits and either surface can revoke", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const { f, feed, herd } = await scopedFileFixture(t);
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "lulu-project-")));
+  try {
+    const folder = join(project, "docs");
+    mkdirSync(folder);
+    const file = join(folder, "notes.md");
+    writeFileSync(file, "first title");
+    const edit = (from, to) => `修改文案「${file}」把「${from}」改为「${to}」`;
+    await f.say("开始");
+    await feed.say(`授权项目「${project}」`);
+    await f.channel.queue;
+    const offer = feed.pending()[0];
+    assert.ok(offer, "missing project confirmation");
+    assert.ok(offer.body.includes(project));
+    assert.match(offer.body, /文案.*子目录/u);
+    assert.deepEqual(offer.options.map((o) => o.action), ["grant-project", "deny"]);
+    const quote = f.sent.findLast((m) => m.text?.includes(offer.body));
+    assert.ok(quote);
+    await f.say("同意", quote.id);
+    await f.say("仅允许本步", quote.id);
+    assert.equal(feed.pending().length, 1);
+    await f.say("始终允许这个项目", quote.id);
+    await outcome(f, /已授权项目/u);
+    assert.equal(readFileSync(file, "utf8"), "first title");
+    await feed.say(edit("first", "second"));
+    await outcome(f, /已修改 1 处/u);
+    assert.equal(readFileSync(file, "utf8"), "second title");
+    assert.deepEqual(feed.pending(), []);
+    await f.say("查看项目授权");
+    await f.channel.queue;
+    const entry = f.sent.findLast((m) => m.text?.includes("撤销项目授权 ") && m.text.includes(project));
+    const revoke = entry?.text.match(/撤销项目授权 [a-f0-9]{8}/iu)?.[0];
+    assert.ok(revoke);
+    await f.say(revoke);
+    await outcome(f, /已撤销项目授权/u);
+    await feed.say(edit("second", "third"));
+    assert.deepEqual(feed.pending()[0]?.options.map((o) => o.action), ["grant-step", "deny"]);
+    assert.equal(readFileSync(file, "utf8"), "second title");
+    assert.equal(herd.openTasks().length, 0);
+  } finally {
+    await herd.stop();
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("a fresh Weixin edit survives a Host restart but never a replacement root or an old quote", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const first = await scopedFileFixture(t);
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "lulu-restart-")));
+  const root = join(base, "Guide");
+  const file = join(root, "title.md");
+  const sibling = join(base, "elsewhere", "Guide");
+  const other = join(sibling, "title.md");
+  const request = (path) => `修改文案「${path}」把「before」改为「after」`;
+  mkdirSync(root);
+  mkdirSync(sibling, { recursive: true });
+  writeFileSync(file, "before");
+  writeFileSync(other, "before");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  let stale;
+  try {
+    await first.f.say(`授权项目「${root}」`);
+    await first.f.channel.queue;
+    const offer = first.feed.pending()[0];
+    assert.ok(offer);
+    const quoted = first.f.sent.findLast((m) => m.text?.includes(offer.body));
+    const voice = first.f.packet("", quoted.id);
+    voice.item_list = [{ type: 3, voice_item: { text: "始终允许这个项目" }, ref_msg: { svr_id: quoted.id } }];
+    await first.f.channel.receive(voice);
+    await first.f.say("始终允许这个项目");
+    assert.equal(first.feed.pending().length, 1);
+    await first.feed.press(offer.target, "grant-project");
+    await outcome(first.f, /已授权项目/u);
+    await first.f.say(request(other));
+    stale = first.feed.pending()[0].target;
+  } finally {
+    await first.herd.stop();
+  }
+  await delay(10);
+  const planner = res ? prepareFileGrant : filePlanner(join(first.base, "LuluFiles"));
+  const { herd, feed, f } = await ownerFixture(t, planner, fixture(t), first.f.home);
+  try {
+    await assert.rejects(feed.press(stale, "grant-step"));
+    await f.say(request(file), "90071992547400000");
+    const voiceEdit = f.packet("");
+    voiceEdit.item_list = [{ type: 3, voice_item: { text: request(file) } }];
+    await f.channel.receive(voiceEdit);
+    assert.equal(readFileSync(file, "utf8"), "before");
+    const fresh = f.packet(request(file));
+    await f.channel.receive(fresh);
+    await f.channel.receive(fresh);
+    await outcome(f, /已修改 1 处/u);
+    assert.equal(f.sent.filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+    assert.equal(readFileSync(file, "utf8"), "after");
+    assert.deepEqual(feed.pending(), []);
+    await f.say(request(other));
+    const pending = feed.pending()[0];
+    assert.deepEqual(pending.options.map((v) => v.action), ["grant-step", "deny"]);
+    await feed.press(pending.target, "deny");
+    assert.equal(readFileSync(other, "utf8"), "before");
+    renameSync(root, root + "-old");
+    mkdirSync(root);
+    writeFileSync(file, "before");
+    await f.say(request(file));
+    await outcome(f, /项目授权、文件或配对已变化/u);
+    assert.equal(readFileSync(file, "utf8"), "before");
+    await feed.say("查看项目授权");
+    await outcome(f, /暂不可用/u);
+    const code = f.sent.findLast((m) => m.text?.includes("暂不可用")).text.match(/撤销项目授权 [a-f0-9]{8}/iu)?.[0];
+    await feed.say(code);
+    await outcome(f, /已撤销项目授权/u);
+    await f.say(request(file));
+    assert.equal(feed.pending().length, 1);
+    assert.equal(readFileSync(file, "utf8"), "before");
+  } finally {
+    await herd.stop();
+  }
+});
+
+test("the packaged Host socket and Weixin share one permission and publish a path-free change event", {
+  skip: !res || process.platform !== "darwin",
+}, async (t) => {
+  const { Host } = await import(runtime(host, "packages/host/src/host.ts"));
+  const { writeConfig } = await import(runtime(host, "packages/host/src/config.ts"));
+  const { connectHost, serveApi, socketPath } = await import(runtime(host, "packages/host/src/server.ts"));
+  const f = fixture(t);
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "lulu-ledger-")));
+  const project = join(base, "Guide");
+  const file = join(project, "title.md");
+  mkdirSync(project);
+  writeFileSync(file, "First title");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  f.channel.followUpScope = "b".repeat(64);
+  writeConfig(f.home, { channel: { channelId: "local", ownerId: binding.ownerId, data: {} } });
+  const service = new Host({
+    home: f.home, userHome: f.home, profiles: () => [], env: {},
+    secrets: { get: () => undefined, set() {}, delete() {} },
+    createChannel: () => { throw Error("Unexpected channel"); },
+    createWeixin: () => f.channel,
+  });
+  let client, server;
+  try {
+    await service.start();
+    const address = socketPath(f.home);
+    server = await serveApi(service, address);
+    client = await connectHost(address);
+    const events = [];
+    client.onEvent((e) => { if (e.topic === "project-permissions") events.push(e.data); });
+    const api = client.host;
+    assert.equal((await api.status()).channel.weixin, true);
+    assert.deepEqual(await api.projectPermissions(), []);
+    await f.say("任务列表");
+    const view = await api.petSay(`授权项目「${project}」`);
+    const offer = view.pending.find((p) => p.options.some((o) => o.action === "grant-project"));
+    assert.ok(offer);
+    assert.deepEqual(await api.projectPermissions(), []);
+    await api.petPress(offer.target, "grant-project");
+    const [entry] = await api.projectPermissions();
+    assert.equal(entry.root, project);
+    assert.equal(entry.source, "desktop");
+    assert.equal(entry.active, true);
+    assert.deepEqual(events, [null]);
+    await api.petSay(`修改文案「${file}」把「First」改为「Second」`);
+    await outcome(f, /已修改 1 处/u);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+    await f.say("撤销项目授权 " + entry.code);
+    await outcome(f, /已撤销项目授权/u);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null]);
+    assert.equal(await api.revokeProjectPermission(entry.code), false);
+    await f.say(`授权项目「${project}」`);
+    await f.channel.queue;
+    const quote = f.sent.findLast((m) => m.text?.includes("始终允许这个项目") && m.text.includes(project));
+    assert.ok(quote);
+    await f.say("始终允许这个项目", quote.id);
+    const [next] = await api.projectPermissions();
+    assert.equal(next.source, "weixin");
+    assert.notEqual(next.code, entry.code);
+    assert.equal(await api.revokeProjectPermission(next.code), true);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null]);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+  } finally {
+    client?.close();
+    await server?.close();
+    await service.stop();
   }
 });

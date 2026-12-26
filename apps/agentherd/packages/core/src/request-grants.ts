@@ -4,22 +4,33 @@ import { randomUUID } from "node:crypto";
 import type { Channel, Inbound, ItemView, MessageRef } from "@agentherd/protocol";
 import { redact } from "@agentherd/rules";
 import type { Clock, Timer } from "./clock.ts";
+import type { OwnerInputSource } from "./inbox.ts";
+import type { ProjectRoot } from "./project-grants.ts";
 
 const labels = {
   step: "仅允许本步",
   folders: "按目录允许",
+  project: "始终允许这个项目",
+  restricted: "仅运行受限测试",
+  machine: "本次整机全权",
 };
 export type GrantMode = keyof typeof labels;
 export type ScopeCheck = (paths: string[]) => boolean;
-export type PrepareGrant = (text: string, check: ScopeCheck) => Promise<GrantPlan>;
+export interface PrepareGrant {
+  (text: string, check: ScopeCheck, project?: ProjectRoot): Promise<GrantPlan>;
+  projectIdentity?: (root: string) => Promise<string>;
+}
 export interface GrantPlan {
   title: string;
   step: string;
   detail: string;
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
+  task?: "restricted" | "machine";
   revise?: (text: string) => Promise<GrantPlan>;
-  execute: (mode: GrantMode, signal: AbortSignal) => Promise<string>;
+  /** Only an exact edit prepared with the same verified directory may carry this ticket. */
+  project?: ProjectRoot;
+  execute: (mode: GrantMode, signal: AbortSignal, source?: OwnerInputSource) => Promise<string>;
 }
 interface Offer {
   view: ItemView;
@@ -32,17 +43,47 @@ interface Offer {
 
 function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>): ItemView {
   const modes = [...new Set(plan.modes)];
+  const project = modes.includes("project");
+  if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
+    throw Error("A project decision must stand alone");
+  if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
+    if (
+      !plan.task ||
+      modes.length !== 1 ||
+      modes[0] !== plan.task ||
+      (plan.task === "machine" && plan.revise)
+    )
+      throw Error("Test scopes require their own explicit decision");
+  }
   const lines = [
     plan.detail,
     "本步：" + plan.step,
     ...plan.roots.map(
       (r) => r.path + " · " + r.use + (r.file ? "" : r.recursive ? " · 含子目录" : " · 不含子目录"),
     ),
-    modes.includes("folders") ? "按目录只允许这一次归档。本步只做上面一项。" : "只允许上面这一步。",
-    "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
-    "发「撤销授权」停止后续操作。多份时发「撤销授权 " + id.slice(6, 14) + "」。已完成的改动保留。",
+    ...(plan.task
+      ? [
+          "仅本次，5 分钟内决定，执行满 5 分钟停止调度并终止本次进程组。不会保存为项目许可。不授予管理员权限。审批和结果会同步到本人微信。",
+        ]
+      : [
+          project
+            ? "长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。"
+            : modes.includes("folders")
+              ? "按目录只允许这一次归档。本步只做上面一项。"
+              : "只允许上面这一步。",
+          "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
+        ]),
+    project
+      ? "确认前可发「撤销授权 " + id.slice(6, 14) + "」取消这张申请。"
+      : "发「撤销授权」停止后续操作。多份时发「撤销授权 " +
+        id.slice(6, 14) +
+        "」。已完成的改动保留。",
   ];
-  if (plan.revise)
+  if (plan.revise && plan.task === "restricted")
+    lines.push(
+      "更换缓存后旧卡失效，核对新卡再决定。示例：\n调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+    );
+  else if (plan.revise)
     lines.push(
       "增减目录时请列全要保留的来源和目标。旧卡失效，核对新卡后再决定。示例：\n调整目录 " +
         id.slice(6, 14) +
@@ -65,7 +106,7 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     itemId: id,
     title: plan.title,
     body,
-    risk: "medium",
+    risk: project || plan.task === "machine" ? "high" : "medium",
     options: [
       ...modes.map((mode) => ({ action: "grant-" + mode, label: labels[mode] })),
       { action: "deny", label: "拒绝" },
@@ -95,7 +136,7 @@ export class RequestGrants {
     this.owner = owner;
     this.secrets = secrets;
   }
-  private live() {
+  live() {
     try {
       return !this.stopped && this.current();
     } catch {
@@ -171,10 +212,19 @@ export class RequestGrants {
     );
     return true;
   }
-  async revise(code: string, text: string): Promise<boolean> {
+  async revise(
+    code: string,
+    text: string,
+    target: "cache" | "folders" = "folders",
+  ): Promise<boolean> {
     const id = this.identify(code);
     const offer = id ? this.pending.get(id) : undefined;
-    if (!offer?.plan.revise || !offer.ref) return false;
+    if (
+      !offer?.plan.revise ||
+      !offer.ref ||
+      (offer.plan.task === "restricted") !== (target === "cache")
+    )
+      return false;
     await this.answer({
       kind: "action",
       from: this.owner,
@@ -184,7 +234,7 @@ export class RequestGrants {
     });
     return true;
   }
-  async answer(input: Extract<Inbound, { kind: "action" }>) {
+  async answer(input: Extract<Inbound, { kind: "action" }>, source?: OwnerInputSource) {
     const o = this.pending.get(input.target);
     if (!o || input.from !== this.owner || !o.ref) return;
     if (!this.live() || this.clock.now().getTime() >= o.deadline)
@@ -210,20 +260,28 @@ export class RequestGrants {
     try {
       await this.finish(
         o,
-        "已选择「" +
-          labels[mode] +
-          "」。发「撤销授权」停止后续操作。多份时发「撤销授权 " +
-          input.target.slice(6, 14) +
-          "」。",
+        mode === "project"
+          ? "正在核对项目身份，保存结果将单独通知。"
+          : "已选择「" +
+              labels[mode] +
+              "」。发「撤销授权」停止后续操作。多份时发「撤销授权 " +
+              input.target.slice(6, 14) +
+              "」。",
       );
       if (!this.live() || controller.signal.aborted) return;
       if (this.clock.now().getTime() >= o.deadline)
         return await this.result("授权已过期，未执行。");
-      const timeout = this.clock.after(5 * 60_000, () => controller.abort());
+      const timeout = this.clock.after(5 * 60_000, () => controller.abort("expired"));
       try {
-        summary = await o.plan.execute(mode, controller.signal);
+        summary =
+          mode === "project"
+            ? await o.plan.execute(mode, controller.signal, source)
+            : await o.plan.execute(mode, controller.signal);
       } catch {
-        summary = "执行结果未确认，未自动重试。请核对原目录。";
+        summary =
+          mode === "project"
+            ? "未能确认是否已保存，请发送「查看项目授权」核对。"
+            : "执行结果未确认，未自动重试。请核对原目录。";
       } finally {
         timeout.cancel();
       }
@@ -232,13 +290,13 @@ export class RequestGrants {
     }
     await this.result(summary);
   }
-  private async result(text: string) {
+  async result(text: string) {
     if (this.live())
       await this.channel.send({ kind: "text", text: redact(text, this.secrets) }).catch(() => {});
   }
   stop() {
     this.stopped = true;
     for (const o of this.pending.values()) this.remove(o);
-    for (const run of this.running.values()) run.abort();
+    for (const run of this.running.values()) run.abort("shutdown");
   }
 }
