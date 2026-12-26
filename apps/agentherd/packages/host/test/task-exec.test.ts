@@ -85,3 +85,43 @@ it("distinguishes a failed install from a missing test result and a failed asser
   step.mockResolvedValueOnce(success).mockResolvedValueOnce({ started: true, code: 3 });
   expect(await run()).toMatch(/安装正常退出.*\n项目测试未通过（退出码 3）/);
 });
+
+it("limits a module revision to its own decision and pins the retained files", async () => {
+  inspect.mockResolvedValueOnce(["project", "node", "project", "sandbox", "entry"]);
+  const first = await prepare(restricted, () => true);
+  const other = "/local/separate folder/helper.cjs";
+  const select = "只读「" + other + "」缓存「/local/example/project」";
+  await expect(first.revise!(select, "cache")).rejects.toThrow();
+  inspect.mockResolvedValueOnce(["project", "node", "project", "sandbox", "entry", "mod", "dir"]);
+  const revised = await first.revise!(select, "inputs");
+  expect(revised.restrictedInputs).toBeUndefined();
+  expect(revised.roots.filter((r) => r.file).map((r) => r.path)).toEqual([
+    "/local/example/project/a.test.cjs",
+    other,
+  ]);
+  for (const index of [0, 1, 2, 3, 4, 5, 6]) {
+    const ids = ["project", "node", "project", "sandbox", "entry", "mod", "dir"];
+    ids[index] = "changed";
+    inspect.mockResolvedValueOnce(ids);
+    await expect(revised.revise!(select, "inputs")).rejects.toThrow();
+  }
+  expect(step).not.toHaveBeenCalled();
+});
+
+it("checks the final external paths against policy and never forwards them to a machine run", async () => {
+  const denied = "/local/other/shared.cjs";
+  const plan = await prepare(restricted, (paths) => !paths.includes(denied));
+  await expect(
+    plan.revise!("只读「" + denied + "」缓存「/local/cache」", "inputs"),
+  ).rejects.toThrow();
+  for (const supplied of [
+    "只读「/local/.hidden/shared.cjs」缓存「/local/cache」",
+    "只读「/local/other/secret.cjs」缓存「/local/cache」",
+    "只读「/local/other/../shared.cjs」缓存「/local/cache」",
+    "只读「/local/other/shared.cjs」缓存「/local/cache」然后安装依赖",
+    "不读模块缓存「/local/cache」只读「/local/other/shared.cjs」",
+  ])
+    await expect(plan.revise!(supplied, "inputs")).rejects.toThrow();
+  expect(inspect).toHaveBeenCalledOnce();
+  expect(step).not.toHaveBeenCalled();
+});

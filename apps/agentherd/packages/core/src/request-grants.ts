@@ -15,6 +15,7 @@ const labels = {
   machine: "本次整机全权",
 };
 export type GrantMode = keyof typeof labels;
+type Revision = "cache" | "folders" | "inputs";
 export type ScopeCheck = (paths: string[]) => boolean;
 export interface PrepareGrant {
   (text: string, check: ScopeCheck, project?: ProjectRoot): Promise<GrantPlan>;
@@ -46,7 +47,7 @@ export interface GrantPlan {
   restrictedInputs?: { identity: string; names: string[]; fingerprint: string };
   /** A structured outcome is required before a second operation is eligible. */
   edit?: (signal: AbortSignal) => Promise<{ changed: boolean; summary: string }>;
-  revise?: (text: string) => Promise<GrantPlan>;
+  revise?: (text: string, kind?: Revision) => Promise<GrantPlan>;
   /** Only an exact edit prepared with the same verified directory may carry this ticket. */
   project?: ProjectRoot;
   execute: (mode: GrantMode, signal: AbortSignal, source?: OwnerInputSource) => Promise<string>;
@@ -151,7 +152,10 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
   ];
   if (plan.revise && plan.task === "restricted")
     lines.push(
-      "更换缓存后旧卡失效，核对新卡再决定。示例：\n调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+      "调整后旧卡失效。只改缓存，或列全要保留的模块和缓存。外部模块仅本次可执行，不授予目录读取权。核对新卡后再决定。",
+      "调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+      "调整测试 " + id.slice(6, 14) + " 只读「/项目/公共库/工具.cjs」缓存「/临时缓存」",
+      "移除全部模块时，把只读部分换成「不读模块」四个字，不带引号。",
     );
   else if (plan.revise)
     lines.push(
@@ -285,40 +289,49 @@ export class RequestGrants {
     );
     return true;
   }
-  async revise(
-    code: string,
-    text: string,
-    target: "cache" | "folders" = "folders",
-  ): Promise<boolean> {
+  async revise(code: string, text: string, target: Revision = "folders"): Promise<boolean> {
     const id = this.identify(code);
     const offer = id ? this.pending.get(id) : undefined;
     if (
       !offer?.plan.revise ||
       !offer.ref ||
-      (offer.plan.task === "restricted") !== (target === "cache")
+      (offer.plan.task === "restricted") !== (target !== "folders")
     )
       return false;
-    await this.answer({
-      kind: "action",
-      from: this.owner,
-      action: "grant-revise",
-      text,
-      target: offer.view.itemId,
-    });
+    await this.answer(
+      {
+        kind: "action",
+        from: this.owner,
+        action: "grant-revise",
+        text,
+        target: offer.view.itemId,
+      },
+      undefined,
+      target,
+    );
     return true;
   }
-  async answer(input: Extract<Inbound, { kind: "action" }>, source?: OwnerInputSource) {
+  async answer(
+    input: Extract<Inbound, { kind: "action" }>,
+    source?: OwnerInputSource,
+    revision?: Revision,
+  ) {
     const o = this.pending.get(input.target);
     if (!o || input.from !== this.owner || !o.ref) return;
     if (!this.live() || this.clock.now().getTime() >= o.deadline)
       return this.finish(o, "已失效，未执行。");
-    if (input.action === "grant-revise" && o.plan.revise && input.text?.trim()) {
+    if (input.action === "grant-revise" && o.plan.revise && (revision || input.text?.trim())) {
       await this.finish(o, "原说明已失效，未执行。");
       if (!this.live()) return;
       try {
-        await this.offer(await o.plan.revise(input.text.trim()));
+        if (!input.text?.trim()) throw Error("Missing replacement");
+        await this.offer(await o.plan.revise(input.text.trim(), revision));
       } catch {
-        await this.result("新目录无法核实，未执行。请重新指定完整范围。");
+        await this.result(
+          revision === "inputs"
+            ? "无法核实新的测试范围，未执行。请重新申请并列全模块和缓存。"
+            : "新目录无法核实，未执行。请重新指定完整范围。",
+        );
       }
       return;
     }

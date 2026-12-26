@@ -399,6 +399,13 @@ paired transport. No production chat or user workspace is needed.
 - In the original directory, load the selected module and use the cache.
   Check file and network denials in the test and a Node child, including
   pre-existing links. Verify a changed cache retires the original decision.
+- Replace both modules and scratch storage. Import a sibling module
+  from a directory with spaces and another module relative to that one.
+  Confirm the parent and child can share the new scratch descriptor.
+  Check denials for direct access, unselected siblings and removed
+  inputs. Reject old codes, quotes and buttons, duplicate delivery,
+  invalid replacements, cancellation and changes to retained inputs or
+  their parent directories. Clear all optional modules in a separate run.
 - Serve a small dependency on loopback. Check its request count, installed
   content and the test's independent marker. Run a restricted test at the
   same time as a download. The network choice must stay with the install.
