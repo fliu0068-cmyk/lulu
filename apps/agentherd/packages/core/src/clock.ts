@@ -22,8 +22,7 @@ export const systemClock: Clock = {
 /** A clock for tests. `advance` runs due timers in time order. */
 export class FakeClock implements Clock {
   private time: number;
-  private timers: { at: number; seq: number; fn: () => void; live: boolean }[] = [];
-  private seq = 0;
+  private readonly timers = new Set<{ at: number; fn: () => void }>();
 
   constructor(start = "2026-11-04T00:00:00.000Z") {
     this.time = Date.parse(start);
@@ -34,11 +33,11 @@ export class FakeClock implements Clock {
   }
 
   after(ms: number, fn: () => void): Timer {
-    const timer = { at: this.time + ms, seq: this.seq++, fn, live: true };
-    this.timers.push(timer);
+    const timer = { at: this.time + ms, fn };
+    this.timers.add(timer);
     return {
       cancel: () => {
-        timer.live = false;
+        this.timers.delete(timer);
       },
     };
   }
@@ -47,21 +46,23 @@ export class FakeClock implements Clock {
   async advance(ms: number): Promise<void> {
     const end = this.time + ms;
     for (;;) {
-      const due = this.timers
-        .filter((t) => t.live && t.at <= end)
-        .sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
-      if (due === undefined) break;
-      due.live = false;
+      // Set iteration keeps equal deadlines in insertion order. Retire
+      // each timer before its callback, even across long simulated runs.
+      let due: { at: number; fn: () => void } | undefined;
+      for (const timer of this.timers) {
+        if (timer.at <= end && (!due || timer.at < due.at)) due = timer;
+      }
+      if (!due) break;
+      this.timers.delete(due);
       this.time = due.at;
       due.fn();
       // Let async work started by the timer run before the next one.
       await new Promise((r) => setImmediate(r));
     }
     this.time = end;
-    this.timers = this.timers.filter((t) => t.live);
   }
 
   pending(): number {
-    return this.timers.filter((t) => t.live).length;
+    return this.timers.size;
   }
 }

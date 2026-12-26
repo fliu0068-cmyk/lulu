@@ -14,6 +14,7 @@ Lulu 只提供源码。先[验证源码](lulu-install.md#从源码验证)，已�
 
 ## 开发与历史
 
+- [从 Issue 到发布的检查清单](lulu-release.md)
 - [当前架构与演进记录](lulu-architecture.md)
 - [源码验证、构建与已有安装](lulu-install.md)
 - [旧版本研究和验收档案](lulu-archive.md) 仅用于追溯决策，旧脚本和旧安装命令已停用。
