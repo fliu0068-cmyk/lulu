@@ -267,3 +267,39 @@ quoting the report. Decrypt and compare the simulated upload. Replay
 the quote and try a stale approval. Check that both have no effect.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.
+
+## E2E-LULU-FILE-SCOPE
+
+Run `scripts/lulu-v2/weixin/scoped-files.test.mjs` from the outer repository.
+Use an isolated profile and the simulated Weixin transport. Verify that the
+card offers only its explicit choices. Try a generic approval, an unquoted
+choice, a voice reply and a wider permission. None may decide the card.
+Change the scope and try the original quote and code. Only the new quote
+can select the revised scope, and a replay cannot submit a second decision.
+
+Use the paired Host and temporary files for the following cases. Decline
+an archive, revoke a second request and approve a third with a fresh code.
+Send a standalone revocation with two pending requests. Both must remain.
+Revoke one by reference, then revoke the other without a reference. Replay
+the same packet after a new offer and check that it stays pending.
+Change the source list from both surfaces. Only files from the final list
+may move. A one-step choice can create its exact month directory without
+moving any file. For an edit, reject an earlier request, approve a new one
+and verify the unchanged surrounding bytes. Replace the target between
+offer and decision. The newer content must survive.
+
+Run `packages/core/test/request-grants.test.ts` and
+`packages/host/test/scoped-files.test.ts` for expiry, binding changes,
+revocation during close and execution, conflicting names, links, concurrent
+edits and limits. Exercise a second inbound message while an operation is
+still running. Verify no subsequent move starts after cancellation.
+Run the paired scenario again with the signed app's Node, Host, Weixin
+adapter and bundled helper. The transport is still simulated.
+
+In `apps/desktop/test/pet-notify.test.ts`, verify that long folder scopes
+and text edits have no sensitive preview or direct notification buttons.
+Ordinary approvals keep their actions. In
+`packages/host/test/grant-lifecycle.test.ts`, exhaust the conversation
+budget and revoke a running request from the pet. Hold a socket or worker
+open during shutdown and reconnect. Neither a later operation nor a pending
+choice may then start.

@@ -933,7 +933,13 @@ export class Herd {
     });
   }
 
+  /** End file authority synchronously, even if the Host still has work to drain. */
+  stopFileGrants(): void {
+    this.owner.stopGrants();
+  }
+
   async stop(): Promise<void> {
+    this.stopFileGrants();
     this.ctx.followUps?.stop();
     this.stopPiScan = true;
     this.piScan?.cancel();
