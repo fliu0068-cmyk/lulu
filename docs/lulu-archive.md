@@ -1,13 +1,14 @@
 # 噜噜档案总表
 
-**开发与验收先读** [微信真实使用失败复盘与验收要求](lulu-weixin-acceptance.md)。先跑用户原话到取得成果的完整场景，分别标记真实和模拟环节。手机未实收不得写成全链路通过。
+> 历史档案。以下时间线和分工保留当时的判断。独立微信主管、旧启动口令和专用回传服务已退役。请从[路线图](../ROADMAP.md)、[任务计划](lulu-native-next-plan.md)与[微信验收](lulu-weixin-acceptance.md)接续。
 
+## 怎样查原决定
 
-> 历史记录，保留当时的运行状态和计划。[当前入口与进度](README.md) · [路径兼容](paths.md)
-
-档案索引 · 2026-12-16 16:45（Asia/Shanghai）对齐。主计划：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。
-
-本页记录档案归属、权威顺序和合并规则，不重复进度。噜噜的文档由不同 agent 在不同时期写成；之后同一事实只维护一处。
+- 12 月 16 日的[迁移主计划](lulu-agentherd-migration.md)记录 P0–P6、T1–T9 和当时的验收条件。[微信阶段](lulu-weixin.md)记录旧绑定和测试断点。两份记录均已停止追加。
+- 早期桌宠预览分为 [H0–H4 双端任务](lulu-h0-h4.md)、[H5–H6 旧附件命令](lulu-h5-h6.md)、[H7–H8 陪伴](lulu-h7-h8.md)和 [H9–H10 语聊与用量](lulu-h9-h10.md)。[I 系列](lulu-i-integration.md)汇总双端实验，[J 系列](lulu-j-work.md)和 [K 系列](lulu-k-review.md)记录工作流和完成检查。
+- 12 月 17 日的[六小时复查](lulu-six-hours.md)保留手机取件失败后的排查过程。旧监督计划已结束。
+- 12 月 18 日的[独立运行调研](lulu-research-2026-12-18.md)、[4B 计划](lulu-4b-plan-2026-12-18.md)、[开发记录](lulu-4b-integration.md)和[阶段收尾](lulu-4b-closeout.md)保留当时的备选方案与失败证据。
+- 后来的[原生通道计划](lulu-native-weixin-plan.md)引入单一 Host。[架构演进](lulu-architecture.md)说明替代关系，[使用指南](README.md)记录生效版本及操作。交付时按[同步约定](README.md#修改后同步哪些记录)更新原任务和用户文案。
 
 ## 2026-12-16 16:45 助手页与本机打包
 
@@ -17,25 +18,9 @@
 
 [G1–G3 第一版](lulu-g1-g3.md) 已启用。原生复盘合成验证、桌宠画像、两端回答偏好和单项项目近况已测试。15:34 功能盘点保留为更新前快照。
 
-## 权威顺序
+## 当时的辅助材料
 
-1. **主干主计划（Codex 主笔）**：[lulu-agentherd-migration.md](lulu-agentherd-migration.md)。P0–P6、T1–T9、产品决策、验收门槛和主干进度以它为准；DSH 在第六轮补记微信支线摘要。
-2. **微信阶段（Codex 主笔）**：[lulu-weixin.md](lulu-weixin.md)。微信四步顺序、绑定和测试断点以它为准；时间最新，微信相关新消息先合并到这里。
-3. **历史/素材档案**：[lulu-architecture.md](lulu-architecture.md)、[lulu-animation.md](lulu-animation.md)。只保留迁移前实现与素材事实，不记录第二代当前状态。
-4. **其他 AI（DSH）辅助档案**：保存在 DSH 工作区 `/Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/`，只作背景，不更新当前状态：
-   - [AgentHerd-对齐规划.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/AgentHerd-对齐规划.md>)（13:50）：全产品对齐 Phase 0–5 规划，路线 A 已被采纳。
-   - [接手评估.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/接手评估.md>)（10:50–11:00）：接手时快照。
-   - [动态效果-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-交接.md>)、[动态效果-v2-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-v2-交接.md>)、[动态效果-v3-交接.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动态效果-v3-交接.md>)（11:35–13:47）：桌宠动画交接。
-   - [动图素材-第二批.md](</Users/Admin/Documents/deepseek-harness/default-workspace/lulu-handoff/动图素材-第二批.md>)：素材清单。
-
-## 合并规则
-
-- 冲突时先以 Codex 主计划和微信子计划为准；辅助档案的说法要先用代码、提交或实测核对，再决定是否回写。
-- 新消息如果比现有记录晚，合并进对应主题中时间最晚的文档：微信写 `lulu-weixin.md`，整体阶段/验收写 `lulu-agentherd-migration.md`。不要只留在对话里。
-- 更新时保留日期、提交号和旧记录；已完成项改写状态，未完成项只留一处，避免多处承诺。
-- 历史文档加注“历史档案”，不再往里追加当前状态；辅助档案只作背景。
-- 不把密钥、令牌、私聊内容或临时日志当作档案内容提交；测试证据写到临时路径时注明可复验命令。
-- 文档标题下注明性质：主计划 / 当前阶段 / 历史档案 / 辅助档案。
+迁移时另有本地接手评估、AgentHerd 对齐规划、三轮动态效果交接和第二批素材清单。这些材料不随仓库分发。保留[桌宠素材记录](lulu-animation.md)和当时已采纳的迁移路线供追溯。
 
 ## 对接参考（不是计划）
 
@@ -43,18 +28,18 @@
 
 - 渠道接口与 owner 绑定：[apps/agentherd/docs/spec/05-channels.md](../apps/agentherd/docs/spec/05-channels.md)
 - Host 本地 API（`herd.sock`、`petSay`、`petPress`、`stopTask`）：[apps/agentherd/docs/spec/02-architecture.md](../apps/agentherd/docs/spec/02-architecture.md)
-- 微信插件能力：[scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md](../scripts/lulu-v2/weixin/node_modules/@tencent-weixin/openclaw-weixin/README.zh_CN.md)
+- 旧版微信插件依赖见[当时的清单](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin/package.json)。SDK 自带说明未纳入仓库。
 - 桌宠动画行为与素材：[lulu-animation.md](lulu-animation.md)（历史/素材）
 - 旧版维护工作台计划 `docs/41-planning-and-scheduling.md` 属于另一条产品线，不是噜噜计划。
 
-## 最近时间线
+## 迁移时间线
 
 - 2026-12-16 15:37 · [AgentHerd 与噜噜能力盘点](lulu-capabilities.md)。76 项能力，原 111 个 Host 方法名保留，另增 6 个。当前预览画像、长期记忆、共享笔记、信箱来源均为 0，目标库未见。主管用量页可复用，微信回合和实际执行费用待对齐。本次仅盘点，未改变运行配置。
 
 - 2026-12-16 15:09 · 动画 F5 与图鉴首版 `eb90f00` 已加载到在线预览。点击桌宠 → 动作图鉴 → 新增 15 / 全部 38。翻滚、泡沫、旧版泡澡和吃东西仅点播。支持安静、标准、活泼及闲置小动作独立开关。微信监听未重启，重载后主机与共享查询正常。
 - 构建、类型、第三批 15 段文件与帧数核对通过。修复图鉴隐藏聊天列表后反复测量导致的白屏。真实窗口确认新增与总数，点播蓝发弹琴看到图鉴和桌宠同步显示。批量逐一点击未完成，未跑隔离测试。后续继续日常行为变化、互动与任务状态联动。
 
-### 当前运行 · 2026-12-16 14:56
+### 当时运行 · 2026-12-16 14:56
 
 本人授权直接使用。预览桌宠与微信监听已从 C2 同步更新至 `462e058`，正式启动入口保留。复核仅一个监听、微信轮询连通、本地绑定和共享查询正常，原任务 1 个已完成、无待审批。重启清空临时上下文与旧确认码。未主动发微信。此前 C2 在线记录均为历史。
 
