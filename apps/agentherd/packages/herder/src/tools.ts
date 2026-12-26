@@ -1,6 +1,7 @@
 // The Herder's tools (docs/spec/04-herder.md §1). None of them answers an item, runs a command
 // or writes a file.
 
+import { type Admission, admissionReply, dispatchError } from "./admission.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, join, posix, resolve, win32 } from "node:path";
 import {
@@ -76,6 +77,7 @@ export interface TurnContext {
   typedText: string;
   surface?: OwnerSurface;
   request?: OwnerRequest;
+  admission?: Admission;
   /** The owner's images this turn; tasks started or messaged for the owner get them. */
   images: OwnerImage[];
   asked: boolean;
@@ -973,17 +975,26 @@ export function herderTools(
           !t.images.length
             ? singleNewPage(t.destinationRequest ?? t.typedText)
             : undefined;
-        const taskId = await host.startTask(
-          profile,
-          cwd,
-          title,
-          prompt,
-          model,
-          t.images.length === 0 ? undefined : t.images,
-          allowed.length ? allowed : undefined,
-          initialPage,
-          t.request,
-        );
+        const taskId = await host
+          .startTask(
+            profile,
+            cwd,
+            title,
+            prompt,
+            model,
+            t.images.length === 0 ? undefined : t.images,
+            allowed.length ? allowed : undefined,
+            initialPage,
+            t.request,
+          )
+          .catch((error: unknown) => {
+            dispatchError(t.admission, error);
+            throw error;
+          });
+        if (!taskId) {
+          if (t.admission) t.admission.reason = "unknown";
+          throw Error("Task acceptance could not be verified. Check its status before retrying.");
+        }
         const switched =
           picked?.switched === undefined
             ? ""
@@ -1066,27 +1077,37 @@ export function herderTools(
         const verbatim =
           profile === ZCODE_PROFILE || !!follow?.original || isVerbatim(args.text, t.ownerText);
         const name = args.name?.trim();
-        if (name !== undefined && name !== "") host.renameTask(task.id, name);
         const text = verbatim
           ? `${"[Owner's message]"}\n${args.text.trim()}`
           : `${HERDER_LABEL}\n${args.text.trim()}`;
-        if (t.request)
-          host.promptTask(
+        const ended = !host.openTasks().some((o) => o.id === task.id);
+        const receipt = await host
+          .promptTask(
             task.id,
             text,
             t.images.length ? t.images : undefined,
-            profile === ZCODE_PROFILE,
+            profile === ZCODE_PROFILE ? true : t.request ? false : undefined,
             t.request,
-          );
-        else if (profile === ZCODE_PROFILE) {
-          host.promptTask(task.id, text, t.images.length === 0 ? undefined : t.images, true);
-        } else if (t.images.length === 0) host.promptTask(task.id, text);
-        else host.promptTask(task.id, text, t.images);
-        const reopened = host.openTasks().some((o) => o.id === task.id)
-          ? ""
-          : " (it had ended; Lulu starts its agent again first)";
+          )
+          .catch((error: unknown) => {
+            dispatchError(t.admission, error);
+            throw error;
+          });
+        if (receipt?.status !== "accepted" || receipt.taskId !== task.id) {
+          if (t.admission) t.admission.reason = "unknown";
+          throw Error("Task acceptance could not be verified. Check its status before retrying.");
+        }
+        if (name !== undefined && name !== "") {
+          try {
+            host.renameTask(task.id, name);
+          } catch {
+            // A presentation failure cannot undo admission or justify replaying the prompt.
+            host.audit("task.rename-failed", { taskId: task.id });
+          }
+        }
+        const reopened = ended ? " (it had ended; reopened before acceptance)" : "";
         return ok(
-          `sent to ${task.id.slice(0, 8)}${verbatim ? "" : " (labeled as from the Herder)"}${reopened}`,
+          `accepted by ${task.id.slice(0, 8)}${verbatim ? "" : " (labeled as from the Herder)"}${reopened}; completion is pending`,
         );
       },
     },
@@ -1231,6 +1252,9 @@ export function herderTools(
       parameters: notifySchema,
       execute: async (_id: string, args: { text: string }) => {
         if (turn().kind === "event") throw new Error(SPEAK_IN_REPLY);
+        const evidence = turn().admission;
+        if (evidence && admissionReply(evidence, args.text, host.locale === "en"))
+          throw Error("Task admission is reported in the final reply. Do not notify separately.");
         await host.say(args.text);
         turn().notified = true;
         return ok("sent");

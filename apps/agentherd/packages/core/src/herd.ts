@@ -457,10 +457,20 @@ export class Herd {
         turn.catch(() => {});
         return taskId;
       },
-      promptTask: (taskId, text, images, ownerAuthorized, request) =>
-        void this.runner
-          .promptTask(taskId, text, images, "herder", false, ownerAuthorized, request)
-          .catch(() => {}),
+      promptTask: async (taskId, text, images, ownerAuthorized, request) => {
+        const { turn } = await this.runner.admitPrompt(
+          taskId,
+          text,
+          images,
+          "herder",
+          false,
+          ownerAuthorized,
+          request,
+        );
+        // Completion, failure and cancellation are reported by the runner.
+        void turn.catch(() => {});
+        return { taskId, status: "accepted" };
+      },
       renameTask: (taskId, name) => this.runner.renameTask(taskId, name),
       cancelTurn: (taskId) => this.cancelTurn(taskId),
       endTask: (taskId) => this.endTask(taskId, this.texts.endedByOwner),

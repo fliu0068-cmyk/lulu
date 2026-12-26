@@ -548,3 +548,19 @@ journeys with the signed Mac application and its own helper.
   denied access to the draft. Ask to compare again and require a new
   one-use decision. Revoke and regrant before answering the old card.
   Confirm both files and the recorded project permissions directly.
+
+### E2E-LULU-ADMISSION
+
+In `packages/core/test/e2e/request-stop.e2e.test.ts`, start a scripted ACP
+worker on a fake paired channel. Leave its permission open and queue a
+second request. Observe the receipt before answering the card, then end
+the task. The unused request is cancelled. Exercise shutdown, desktop-only
+recovery, repeated requests, failed and late reopen, and a changed binding.
+None of those cases may place the rejected prompt on the worker queue.
+
+In `packages/herder/test/herder.test.ts`, use a scripted model that claims
+success after no dispatch, an invalid target, or only partial admission.
+Check the phone and pet replies, the saved conversation and a subsequent
+status question. An ordinary how-to question must still get a useful reply.
+In `packages/herder/test/tools.test.ts`, reject a wrong receipt and ensure a
+failed rename cannot cause a successful hand-off to be retried.
