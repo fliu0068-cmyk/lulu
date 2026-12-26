@@ -28,7 +28,8 @@ profile owns its history. On a binding change, exclude earlier unscoped
 turns, notes and subscriptions. A renderer command carries the live session
 and a resolution also carries the fact version. Reopening Settings can
 recover the current view without replaying a conversation or a notification.
-There is no channel receipt or automatic digest. Turning discovery off
+With local review alone there is no channel receipt or automatic digest.
+[ADR 0163](0163-lulu-discovery-conversation.md) adds separate, optional delivery. Turning discovery off
 cancels the worker and keeps history. Older builds ignore the keys.
 
 [Behavior](../spec/04-herder.md#lulu-local-discovery) ·

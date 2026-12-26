@@ -219,5 +219,8 @@ session. The Host owns the timer, cancellation, read-only lookup and scoped
 journal in `herd.db`. A study update names the current document revision.
 Keep edits and evidence revisions distinct so a forward cannot supersede
 a notice. A study check and a pending mailbox event share the worker.
-See [ADR 0162](../adr/0162-lulu-academic-originals.md). It has no dependency on phone delivery. See
+See [ADR 0162](../adr/0162-lulu-academic-originals.md). The optional [conversation](../adr/0163-lulu-discovery-conversation.md)
+merges scoped lines into the pet view without writing shared Herder turns.
+The phone adapter accepts a guarded text callback. It cannot call discovery
+tools or replace the active desktop binding. For the local-only mode see
 [ADR 0160](../adr/0160-lulu-local-discovery.md).

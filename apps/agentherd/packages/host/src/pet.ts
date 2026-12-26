@@ -380,6 +380,16 @@ export class PetFeed {
     return this.sink !== undefined;
   }
 
+  /** A local discovery has a scoped transcript, never a shared owner card. */
+  discovery(line: PetLine) {
+    this.lastLine = { ...line, id: ++this.seq, ref: "discovery:" + line.id };
+    this.changed();
+  }
+  get discoveryLine(): number | undefined {
+    const key = this.lastLine?.ref;
+    return key?.startsWith("discovery:") ? Number(key.slice(10)) : undefined;
+  }
+
   get last(): PetLine | undefined {
     if (this.lastLine === undefined) return undefined;
     const { ref: _ref, ...line } = this.lastLine;

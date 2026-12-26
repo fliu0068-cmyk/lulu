@@ -1,4 +1,5 @@
 import type { DiscoveryChange, DiscoveryView } from "./api.ts";
+import { isDiscoveryReference } from "./discovery-conversation.ts";
 import { discoveryOriginal, type ReadOriginal } from "./discovery-source.ts";
 import { leaveDiscoveryProfile } from "./discovery-store.ts";
 import { DiscoveryWorker, offlineDiscovery } from "./discovery-worker.ts";
@@ -262,6 +263,8 @@ export interface HostOptions {
     pagePickup?: NonNullable<import("@agentherd/core").HerdOptions["pagePickup"]>;
     live?: () => boolean;
     followUps?: NonNullable<Herd["followUps"]>;
+    sendDiscovery?: import("./discovery-conversation.ts").DiscoverySend;
+    discoveryReply?: (text: string, quoted: string | undefined, fresh: boolean) => boolean;
   };
   env?: Record<string, string>;
   /** Also offer the mock profile with this script. */
@@ -1402,6 +1405,12 @@ export class Host implements HostApi {
           this.discoveryWorker = new DiscoveryWorker({
             db: herd.store,
             identity: JSON.stringify([owner, weixin?.followUpScope]),
+            show: (line) => this.petFeed.discovery(line),
+            busy: () => !!herd.relay() || this.petFeed.pending().length > 0,
+            latest: () =>
+              this.petFeed.discoveryLine === undefined ? this.petFeed.last?.at : undefined,
+            digestHour: () => this.mailboxDigestHour(),
+            send: weixin?.sendDiscovery?.bind(weixin),
             live,
             overBudget: () => this.overBudget(),
             quiet: () => {
@@ -1423,8 +1432,17 @@ export class Host implements HostApi {
                 (text) => herd.store.memory.redact(text),
                 this.opts.fetch ? { fetch: this.opts.fetch } : {},
               ),
-            changed: () => this.emit({ topic: "discovery", data: null }),
+            changed: () => {
+              this.emit({ topic: "discovery", data: null });
+              if (this.petFeed.discoveryLine !== undefined)
+                this.emit({ topic: "pet", data: this.pet() });
+            },
           });
+          if (weixin?.sendDiscovery) {
+            const worker = this.discoveryWorker;
+            weixin.discoveryReply = (text, quoted, fresh) =>
+              worker.conversation.reply(text, true, quoted, fresh);
+          }
           this.emit({ topic: "discovery", data: null });
         } else {
           leaveDiscoveryProfile(herd.store);
@@ -1878,8 +1896,15 @@ export class Host implements HostApi {
             cost: 0,
           })
         : undefined;
-    const last = this.petFeed.last;
     const conversation = this.petConversation();
+    const local = this.petFeed.discoveryLine;
+    const last =
+      local === undefined ||
+      conversation.history.some(
+        (line) => line.id === local && line.text === this.petFeed.last?.text,
+      )
+        ? this.petFeed.last
+        : undefined;
     const guess = this.petSuggestion;
     // A card that came after it waits for the owner: answering it comes first.
     const suggestion =
@@ -1903,12 +1928,18 @@ export class Host implements HostApi {
   private petConversation(): Pick<PetView, "history" | "cards"> {
     const store = this.herd?.store;
     if (store === undefined) return { history: [], cards: [] };
-    return petConversation(
+    const chat = petConversation(
       store.herderTurns(PET_HISTORY_MAX),
       store.ownerCards(PET_CARDS_MAX),
       (id) => store.task(id)?.task.title,
       (ref) => this.petFeed.isOpen(ref),
     );
+    const lines = this.discoveryWorker?.conversation.history() ?? [];
+    if (lines.length)
+      chat.history = [...chat.history, ...lines]
+        .sort((a, b) => a.at.localeCompare(b.at))
+        .slice(-PET_HISTORY_MAX);
+    return chat;
   }
 
   private briefTasks(now: Date) {
@@ -1933,6 +1964,17 @@ export class Host implements HostApi {
   private readonly privateTitles = titleQuery();
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
+    if (
+      isDiscoveryReference(text) &&
+      (!this.discoveryWorker?.conversation.active() || paths.length)
+    )
+      return {
+        ...this.pet(),
+        goalReply: paths.length
+          ? "请单独引用发现，不要附带文件。"
+          : "发现对话已关闭或当前档案不可用，未处理这条引用。",
+      };
+    if (!paths.length && this.discoveryWorker?.conversation.reply(text)) return this.pet();
     if (
       !paths.length &&
       /^(?:撤销授权[。.!！]$|(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)|调整缓存|调整测试|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(

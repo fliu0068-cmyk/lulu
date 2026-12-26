@@ -110,12 +110,34 @@ function EventRow({ line }: { line: PetLine }) {
 }
 
 /** One line of the conversation as its kind is drawn. */
-export function LineView(props: { line: PetLine; openFile: OpenFile }) {
+export function LineView(props: {
+  line: PetLine;
+  openFile: OpenFile;
+  quoteDiscovery?: (code: string) => void;
+}) {
   const { line } = props;
   if (line.kind === "owner") {
     return (
       <div className="pet-me" title={clockOf(line.at)}>
         {line.text}
+      </div>
+    );
+  }
+  if (line.discoveryCodes) {
+    return (
+      <div className="pet-reply" title={clockOf(line.at)}>
+        <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{line.text}</div>
+        {props.quoteDiscovery &&
+          line.discoveryCodes.map((code) => (
+            <button
+              className="pet-more"
+              type="button"
+              key={code}
+              onClick={() => props.quoteDiscovery?.(code)}
+            >
+              引用发现 {code}
+            </button>
+          ))}
       </div>
     );
   }

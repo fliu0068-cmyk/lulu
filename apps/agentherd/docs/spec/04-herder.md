@@ -973,7 +973,7 @@ pull request is expired even if its description is empty. An empty open
 record or release cannot support a finding. Match release tags to their
 GitHub paths, including the encoded equals signs in LangChain tags.
 Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
-budget and invalid model output. No messages, new watches or tasks.
+budget and invalid model output. Local review alone sends no messages and creates no watches or tasks.
 
 Use the source and stable record ID, then a version of status and evidence.
 Refresh only the check time when the question, cited clues and original
@@ -981,8 +981,31 @@ version still match. A job title is part of the facts. A change to any of them r
 the same item. If that fails, retain the old excerpt and verification time
 as history. A failed detail lookup invalidates only the selected record. A list failure cannot identify a record. The old recommendation no longer applies.
 Keep up to 64 recent unresolved records and explicit resolutions. Retain
-references instead of copying owner messages. Message IDs remain null.
+references instead of copying owner messages. A local message ID stays null until a conversation entry is committed.
 See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+
+## Lulu discovery conversation
+
+Enable conversation separately after local discovery. Speak about verified
+timely changes in the main pet conversation. Show the original excerpt,
+personal impact, uncertainty, source and a short reference. Defer during
+quiet hours, an open decision or a relay. Note-only findings stay silent.
+At the configured morning digest hour on a later day, or on explicit request,
+check up to four pending originals by their saved IDs. A new first result in
+a search cannot replace a queued record. Verify the current arXiv revision
+against the original's submission history. Never summarize changed, unavailable, expired, paused or resolved evidence. Empty reviews stay silent. A review
+interrupted by an approval can retry on the next idle tick. The first
+published automatic digest marks that day complete.
+
+Prefer an explicit code or a current quoted message. A short follow-up
+such as “我还差什么” can refer to a single current finding after recent
+discovery conversation. Ask for a reference if several remain. Use the
+stored evidence for questions about conditions, changes, dates and materials.
+A disabled desktop reference gets a local rejection without entering the
+Herder. A correction records the owner's wording on this item and suppresses the
+old conclusion. Completion resolves the record. A stop pauses just its
+source. No reply can start work or decide an approval. Use an independent
+owner command for actions. See [ADR 0163](../adr/0163-lulu-discovery-conversation.md).
 
 ## Paired Lulu follow-ups
 

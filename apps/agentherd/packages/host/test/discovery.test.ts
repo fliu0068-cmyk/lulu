@@ -715,3 +715,146 @@ it("keeps the last verification time after a ranking timeout and respects a conc
     h.worker.stop();
   }
 });
+
+it("defers during quiet hours and reopens the original before a digest", async () => {
+  let quiet = true;
+  const show = vi.fn();
+  const read = vi
+    .fn<ReadOriginal>()
+    .mockResolvedValueOnce(original)
+    .mockResolvedValueOnce({ ...original, version: "newer" });
+  const h = setup(undefined, { read, show, quiet: () => quiet });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  expect((await h.finish()).items[0].decision).toBe("digest");
+  h.change({ kind: "digest" });
+  expect(read).toHaveBeenCalledOnce();
+  quiet = false;
+  h.change({ kind: "digest" });
+  await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(h.worker.view().items[0].status).toBe("unavailable");
+  expect(show).not.toHaveBeenCalled();
+});
+
+it("does not revive a pending digest after late owner input, pause or disable", async () => {
+  for (const action of ["input", "pause", "disable"]) {
+    const pending = deferOriginal();
+    const show = vi.fn();
+    const read = vi
+      .fn<ReadOriginal>()
+      .mockResolvedValueOnce(original)
+      .mockReturnValueOnce(pending.promise);
+    let quiet = true;
+    const h = setup(undefined, { show, read, quiet: () => quiet });
+    h.enable();
+    h.change({ kind: "conversation", enabled: true });
+    h.check();
+    await h.finish();
+    quiet = false;
+    h.change({ kind: "digest" });
+    expect(read).toHaveBeenCalledTimes(2);
+    if (action === "input") h.db.addHerderTurn("owner", "这个实验已经取消。");
+    if (action === "pause") h.change({ kind: "pause", topic, paused: true });
+    if (action === "disable") h.enable(false);
+    pending.resolve(original);
+    await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false));
+    expect(show).not.toHaveBeenCalled();
+    h.worker.stop();
+  }
+});
+
+it("reviews an eligible item once after the configured digest hour on the next day", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2027, 1, 4, 20, 0, 0));
+  const show = vi.fn();
+  let quiet = true;
+  const h = setup(undefined, { quiet: () => quiet, digestHour: () => 9, show });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(h.worker.view().items[0].decision).toBe("digest");
+  quiet = false;
+  vi.setSystemTime(new Date(2027, 1, 5, 8, 58, 0));
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(show).toHaveBeenCalledTimes(1);
+  expect(show.mock.calls[0][0].text).toContain("发现摘要");
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).toHaveBeenCalledTimes(1);
+});
+
+it("retries the morning digest after an approval interrupts its original read", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2027, 1, 4, 20, 0, 0));
+  const show = vi.fn(),
+    pending = deferOriginal();
+  let quiet = true,
+    busy = false,
+    hold = false;
+  const h = setup(undefined, {
+    quiet: () => quiet,
+    busy: () => busy,
+    digestHour: () => 9,
+    show,
+    read: async () => (hold ? pending.promise : original),
+  });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  await vi.advanceTimersByTimeAsync(10);
+  quiet = false;
+  vi.setSystemTime(new Date(2027, 1, 5, 8, 58, 0));
+  await vi.advanceTimersByTimeAsync(60000);
+  hold = true;
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(h.worker.view().reviewingDigest).toBe(true);
+  busy = true;
+  pending.resolve(original);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(show).not.toHaveBeenCalled();
+  expect(h.worker.view().items[0].messageId).toBeNull();
+  hold = false;
+  busy = false;
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).toHaveBeenCalledTimes(1);
+});
+
+it("reviews the saved GitHub release even if latest now points at a different release", async () => {
+  let checks = 0;
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const newer = ++checks > 1 && String(input).endsWith("/latest");
+    return Response.json({
+      id: newer ? 53 : 42,
+      html_url: newer ? url.replace("v1.0", "v1.1") : url,
+      tag_name: newer ? "v1.1" : "v1.0",
+      body: text,
+      draft: false,
+    });
+  });
+  const show = vi.fn();
+  let quiet = true;
+  const h = setup(undefined, {
+    show,
+    quiet: () => quiet,
+    read: githubOriginal((x) => x, { fetch: request, resolve: async () => ["1.1.1.1"] }),
+  });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  expect((await h.finish()).items[0].decision).toBe("digest");
+  quiet = false;
+  h.change({ kind: "digest" });
+  await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false), { interval: 2 });
+  expect(request.mock.calls.map(([input]) => String(input))).toEqual([
+    "https://api.github.com/repos/vllm-project/vllm/releases/latest",
+    "https://api.github.com/repos/vllm-project/vllm/releases/42",
+  ]);
+  expect(show).toHaveBeenCalledOnce();
+  expect(h.worker.view().items[0].messageId).toBeTruthy();
+});

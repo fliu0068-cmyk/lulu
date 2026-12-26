@@ -2517,3 +2517,36 @@ test("first contact can resolve the pending change before recovery and a failed 
     count,
   );
 });
+
+test("discovery requires current owner context and separates local refs from service receipts", async (t) => {
+  const f = fixture(t);
+  assert.deepEqual(await f.channel.sendDiscovery("check", () => true), { status: "unavailable" });
+  await f.init();
+  const sent = await f.channel.sendDiscovery("check", () => true);
+  assert.deepEqual(sent, { status: "accepted", serverId: f.sent[0].id });
+  const seen = [];
+  f.channel.discoveryReply = (text, quote, fresh) => {
+    if (quote !== sent.serverId) return false;
+    seen.push({ text, fresh });
+    return true;
+  };
+  const msg = f.packet("我还差什么", sent.serverId);
+  await f.channel.receive({ ...msg, from_user_id: "other" });
+  await f.channel.receive(msg);
+  await f.channel.receive(msg);
+  assert.deepEqual(seen, [{ text: "我还差什么", fresh: true }]);
+  assert.equal(f.received.length, 0);
+  await f.say("普通任务");
+  assert.equal(f.received.length, 1);
+  assert.deepEqual(await f.channel.sendDiscovery("cancelled", () => false), { status: "unavailable" });
+  f.invalid();
+  assert.deepEqual(await f.channel.sendDiscovery("lost binding", () => true), { status: "unavailable" });
+  assert.equal(f.sent.length, 1);
+});
+
+test("a successful Weixin response without a server ID does not fabricate a quote", async (t) => {
+  const f = fixture(t, true);
+  await f.init();
+  assert.deepEqual(await f.channel.sendDiscovery("check", () => true), { status: "accepted" });
+  assert.equal(f.sent.length, 1);
+});

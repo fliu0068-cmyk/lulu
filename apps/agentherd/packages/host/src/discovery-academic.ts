@@ -223,26 +223,43 @@ export function readAdmission(
         throw Error("no article");
       return response.text;
     };
-    const list = await html(admissions[index].url);
-    const links = [...list.matchAll(/<a\b[^>]*\bhref=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi)];
     const normalize = (s: string) => htmlToText(s).text.replace(/\s+/g, "");
-    const found = links.find((m) => match.test(normalize(m[2])));
-    if (!found) return links.some((m) => m[1].includes(`/c${column}a`)) ? "empty" : "unavailable";
-    const path = /^\/\d{4}\/\d{4}\/c(\d+)a(\d+)\/page\.htm$/.exec(found[1]);
+    const { saved } = source;
+    let href: string;
+    let listedTitle: string | undefined;
+    if (saved) {
+      if (typeof saved.url !== "string" || !saved.url.startsWith(`${base}/`)) return "unavailable";
+      href = saved.url.slice(base.length);
+    } else {
+      const list = await html(admissions[index].url);
+      const links = [...list.matchAll(/<a\b[^>]*\bhref=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi)];
+      const found = links.find((m) => match.test(normalize(m[2])));
+      if (!found) return links.some((m) => m[1].includes(`/c${column}a`)) ? "empty" : "unavailable";
+      href = found[1];
+      listedTitle = normalize(found[2]);
+    }
+    const path = /^\/\d{4}\/\d{4}\/c(\d+)a(\d+)\/page\.htm$/.exec(href);
     if (!path || path[1] !== column) return "unavailable";
     const id = `admission:seu:${path[2]}`;
+    if (saved && saved.id !== id) return "unavailable";
     if (skip?.has(id)) return "empty";
     selected?.(id);
-    const url = base + found[1];
+    const url = base + href;
     const page = await html(url);
     const header = /<span\s+class=['"]Article_Title['"]>([\s\S]*?)<\/span>/i.exec(page);
     const body =
       /<div\s+class=['"]wp_articlecontent['"]>\s*<div\s+class=['"]Article_Content['"]>([\s\S]*?)<\/div>\s*<\/div>/i.exec(
         page,
       );
-    const title = normalize(found[2]);
+    const title = header ? normalize(header[1]) : "";
     const year = /(\d{4})年/.exec(title)?.[1];
-    if (!header || !body || !year || normalize(header[1]) !== title || !title.includes("东南大学"))
+    if (
+      !body ||
+      !year ||
+      !match.test(title) ||
+      (listedTitle !== undefined && listedTitle !== title) ||
+      !title.includes("东南大学")
+    )
       return "unavailable";
     const text = redact(htmlToText(body[1]).text.replace(/\s+/g, " ").trim());
     if (text.length < 16) return "unavailable";

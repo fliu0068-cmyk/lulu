@@ -2,7 +2,27 @@ import { createHash } from "node:crypto";
 import type { Store } from "@agentherd/core";
 import type { DiscoveryCheck, DiscoveryItem, DiscoveryView } from "./api.ts";
 
-type Journal = Pick<DiscoveryView, "enabled" | "nextAt" | "paused" | "items" | "last" | "studies">;
+export interface DiscoveryRef {
+  id: string;
+  version: string;
+  code: string;
+}
+export interface DiscoveryPost {
+  seq: number;
+  at: string;
+  kind: "owner" | "say";
+  text: string;
+  refs: DiscoveryRef[];
+  serverId?: string;
+}
+type Journal = Pick<
+  DiscoveryView,
+  "enabled" | "nextAt" | "paused" | "items" | "last" | "studies" | "conversation" | "weixin"
+> & {
+  posts?: DiscoveryPost[];
+  sequence?: number;
+  digestDay?: string;
+};
 const ACTIVE = "lulu.discovery.v1.active";
 const KEEP = 64;
 
@@ -29,6 +49,16 @@ export class DiscoveryStore {
     if (
       saved !== undefined &&
       (!Array.isArray(saved?.items) ||
+        (saved.posts !== undefined &&
+          (!Array.isArray(saved.posts) ||
+            !saved.posts.every(
+              (post) =>
+                post &&
+                Number.isSafeInteger(post.seq) &&
+                typeof post.text === "string" &&
+                Array.isArray(post.refs) &&
+                post.refs.every((ref) => ref && typeof ref.code === "string"),
+            ))) ||
         (saved.studies !== undefined && !Array.isArray(saved.studies)) ||
         !Array.isArray(saved?.paused) ||
         !saved.items.every(
@@ -50,7 +80,8 @@ export class DiscoveryStore {
     if (active?.scope !== scope) {
       // Old turns and notes have no binding field. After a change, do not
       // consume the other profile's history or silently restart discoveries.
-      if (this.state.enabled) this.save({ enabled: false, nextAt: undefined });
+      if (this.state.enabled)
+        this.save({ enabled: false, nextAt: undefined, conversation: false, weixin: false });
       db.setState(ACTIVE, { scope, since: this.since });
     }
   }

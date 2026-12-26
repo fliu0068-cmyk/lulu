@@ -327,3 +327,25 @@ it("refuses a stale resolve while assessing the new notice", async () => {
   h.change({ kind: "resolve", id, version: latest.version, resolved: true });
   expect(h.worker.view().items[0].resolved).toBe(true);
 });
+
+it("reopens the exact admissions article for a digest without reselecting a newer cohort", async () => {
+  const audience = "全日制在读硕士生";
+  const fact = "请上传加盖公章的成绩单。";
+  const timing = `${cohort}年11月30日12时`;
+  const text = `适用对象为${audience}。报名截止时间：${timing}。${fact}`;
+  const h = setup({ source: admission, responses: [index(), source(text), source(text)] });
+  const interest = "我打算申请东南大学全日制博士。";
+  h.db.addHerderTurn("owner", interest);
+  h.rank.mockResolvedValueOnce(
+    JSON.stringify({ ...base, relevance: interest, fact, audience, timing }),
+  );
+  h.change({ kind: "conversation", enabled: true });
+  h.change({ kind: "check" });
+  expect((await h.done()).items[0].decision).toBe("digest");
+  h.change({ kind: "digest" });
+  await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false), { interval: 2 });
+  expect(h.request.mock.calls.slice(2).map(([url]) => String(url))).toEqual([
+    `https://yzb.seu.edu.cn${path}`,
+  ]);
+  expect(h.worker.view().items[0].messageId).toBeTruthy();
+});

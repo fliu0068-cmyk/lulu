@@ -23,8 +23,11 @@ export interface Original {
     | { kind: "paper"; title: string };
 }
 
+// A digest can identify a record inside an existing source. It cannot supply
+// a network target. Each reader checks both fields before building a request.
+export type SavedOriginal = Pick<Original, "id" | "url">;
 export type ReadOriginal = (
-  source: Source,
+  source: Source & { saved?: SavedOriginal },
   signal: AbortSignal,
   skip?: Set<string>,
   selected?: (id: string) => void,
@@ -52,7 +55,26 @@ export function githubOriginal(
   network: Pick<LookupOptions, "fetch" | "resolve"> = {},
 ): ReadOriginal {
   return async (source, signal) => {
-    const { resource, repo, topic } = source;
+    const { repo, topic, saved } = source;
+    let { resource } = source;
+    if (saved) {
+      if (resource === "releases/latest") {
+        const release = /:releases\/([1-9]\d{0,15})$/.exec(saved.id)?.[1];
+        if (
+          !release ||
+          !Number.isSafeInteger(Number(release)) ||
+          saved.id !== `${topic}:releases/${release}` ||
+          !URL.canParse(saved.url)
+        )
+          return "unavailable";
+        const link = new URL(saved.url);
+        if (saved.url !== `https://github.com${link.pathname}` || !releaseTag(repo, link.pathname))
+          return "unavailable";
+        resource = `releases/${release}`;
+      } else if (saved.id !== `${topic}:${resource}` || saved.url !== source.url) {
+        return "unavailable";
+      }
+    }
     const response = await readPublicOriginal(
       `https://api.github.com/repos/${repo}/${resource}`,
       signal,

@@ -434,6 +434,10 @@ export class WeixinChannel {
       !!m.context_token.trim() && input.at >= this.started && input.at <= this.now() &&
       this.now() - input.at < 60000 && (m.message_state === undefined || m.message_state === MessageState.FINISH) &&
       (!hasQuote || (!!quoted && !Object.hasOwn(quote, "partial_text")));
+    // Only a fresh, owner-authenticated text can update a discovery. Preserve
+    // native task and approval quotes. Never interpret the text of a quote.
+    if (item.type === Type.TEXT && standalone && (!hasQuote || (quoted && !this.messages.has(quoted))) &&
+        this.discoveryReply?.(text, quoted, verified)) return;
     if (this.windowCapture && await this.windows.answer({
       text, previous, verified, quoted, hasQuote, at: input.at, intent: spokenIntent(raw, grantWords),
     })) return;
@@ -1326,6 +1330,21 @@ export class WeixinChannel {
       this.offer(p);
     }
   }
+  // A local Channel.send ref is not a delivery receipt. Do not replay a
+  // discovery after restart or wait for the owner's next contact to send it.
+  async sendDiscovery(text, current) {
+    const context = this.context;
+    const valid = () => context === this.context && this.live() && current();
+    if (!context?.token || !valid()) return { status: "unavailable" };
+    let accepted = false;
+    let serverId;
+    await this.enqueue(textItem(text), context, valid, (id) => { serverId = id; }, {
+      delivery: { accepted: () => { accepted = true; } },
+    });
+    if (!accepted) return { status: "unknown" };
+    return { status: "accepted", ...(serverId ? { serverId } : {}) };
+  }
+
   async send(view, opts = {}) {
     const ref = {
       channelId: this.id,
