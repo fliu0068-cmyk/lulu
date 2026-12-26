@@ -1,12 +1,12 @@
 # Lulu 使用与开发
 
-[路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
-
 Lulu 只提供源码。先[验证源码](lulu-install.md#从源码验证)，已有安装可直接查看[设置指南](lulu-install.md#连接模型)。打开「噜噜」即可配置模型、微信和可选权限。
 
-下方标有 1.0.4 的操作适用于[历史安装](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。开发版功能需要核对源码提交，不会自动出现在旧安装中。
-
 ## 个人微信原生通道
+
+以下操作对应 [Mac 正式版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。历史提交 `caab665` 构建为 1.0.3，没有网页取件入口。
+
+[路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
 
 让 Mac 保持唤醒、联网并运行噜噜。每次启动后，先在已配对的本人微信发送「任务列表」。收到回复后问一个普通问题，在 Mac 展开桌宠接着聊。两端共用主管、任务和审批。首次来信后，新的桌面输入可能随答复发到本人微信，任务报告和审批也可能同步。切换到「只用桌面」会使用独立档案。
 

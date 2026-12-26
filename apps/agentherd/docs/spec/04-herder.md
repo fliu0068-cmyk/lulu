@@ -17,6 +17,11 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
 In a paired Lulu profile, handle typed file commands directly in the Host
 ([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
 archive of up to eight named source folders into one destination or replace
@@ -42,11 +47,6 @@ on either surface to see each path, category, source and status.
 `撤销授权` still controls a pending or running one-time request.
 Both revocation commands accept a single final `。`, `.`, `！` or `!`.
 The same reference and ambiguity checks apply on both surfaces.
-
-If the initial approved page creation fails, close that owner request and
-report the failure directly. A model summary cannot override it. The next
-owner instruction gets a fresh decision. See
-[0152](../adr/0152-lulu-exclusive-page-creation.md).
 
 For a paired scratch page, `session_prompt.headingOnly` can narrow an
 implicit request. Preserve the owner's full words. Bind the request to the
