@@ -166,6 +166,8 @@ test("a verified page edit preserves the body without reopening a private conver
   await f.say("把这些会话最后一条发给我", "8101");
   await f.say("报名页别改正文，再把聊天记录发来", "8101");
   await f.say("报名页别动正文，但把正文读出来", "8101");
+  await f.say("报名页标题大点，别动正文，读一下上一条", "8101");
+  await f.say("报名页标题大点，别动正文，把刚才的内容贴出来");
   current.length = 0;
   await f.say(edit);
   assert.equal(f.received.length, 2);

@@ -364,4 +364,5 @@ when a current completion has page evidence. A quote must identify that live
 update. Unquoted text must independently name a page. Preserve the original
 words, including the restriction. This check neither chooses the task nor
 confers write access. Incomplete quotes, unverified context and requests
-to read message bodies stay private. Preserve the privacy flag on this path.
+to read message bodies stay private. Do not strip line breaks to qualify a
+mixed request for this exception. Preserve the privacy flag on this path.

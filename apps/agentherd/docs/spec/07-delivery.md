@@ -554,7 +554,8 @@ journeys with the signed Mac application and its own helper.
 After a synthetic title query, cite a current page report and request a
 larger heading with no body edits. Verify verbatim routing and the original
 quote. Repeat without a quote and with a named page. Reject mixed requests
-for message content, stale updates, partial references and lost page proof.
+for message content (including an implicit “read the previous one”), stale
+updates, partial references, compound lines and lost page proof.
 Only one title read is allowed. No returned title reaches the shared feed.
 See the Host and Weixin `visible-titles` tests. Task selection and write
 approval are separate checks.

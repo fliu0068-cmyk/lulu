@@ -98,10 +98,12 @@ type PageContext = {
 };
 
 // This only removes a false privacy match. It cannot select a task, dispatch it, or approve a write.
-function preservesPageBody(words: string, context?: () => PageContext | undefined): boolean {
-  if (!context || !words.includes("正文") || /[\p{C}]/u.test(words)) return false;
+function preservesPageBody(text: string, context?: () => PageContext | undefined): boolean {
+  if (!context || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
+  const words = text.replace(/\s+/gu, "");
+  if (!words.includes("正文")) return false;
   if (
-    /(?:会话|消息|对话|聊天|记录|上面|它们|这些|截图|截屏|最后一条|预览|打开第|点开|发送|发给|读出|念出|转发|复制)/u.test(
+    /(?:会话|消息|对话|聊天|记录|上面|它们|这些|那些|截图|截屏|条|预览|打开|点开|发送|发给|发我|发来|读|念|转发|复制|内容|贴出|显示|列出|看看|查看|查一下)/u.test(
       words,
     )
   )
@@ -151,7 +153,7 @@ export function titleQuery(read: () => Promise<unknown> = nativeRead) {
     )
       return;
     if (!candidate) {
-      if (recent && preservesPageBody(words, page)) return;
+      if (recent && preservesPageBody(text, page)) return;
       if (recent && privateFollowUp.test(words)) return refused;
       recent = false;
       return;
