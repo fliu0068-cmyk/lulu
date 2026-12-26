@@ -159,3 +159,8 @@ Pi bridge clears queued messages and orders the abort before releasing
 the denied call. A missing or delayed session cancellation cannot permit
 a fresh model request from the refusal. Keep ordinary tool denials local
 to the call. A new owner instruction has its own lifetime.
+
+For a draft from a watched PR, check the live pairing before and after
+the read. Match the reminder version and relay again before returning
+feedback to the model. A failed check discards the feedback. Reading it
+ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
