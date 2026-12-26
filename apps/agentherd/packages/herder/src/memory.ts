@@ -128,13 +128,97 @@ function short(id: string): string {
   return id.slice(0, 8);
 }
 
-/** The active entry whose id starts with `prefix`; throws when none or several. */
-function resolveId(memory: MemoryStore, prefix: string): MemoryRow {
-  const p = prefix.trim();
+// One Herder owner turn. An unrelated lookup cannot turn an unchanged failure
+// into progress. No failure keys, evidence or identifiers enter persistent state.
+class MemoryProgress {
+  private readonly failures = new Set<string>();
+  private readonly removed = new Set<string>();
+  private saved = 0;
+  stopped?: "deleted" | "missing" | "invalid";
+
+  committed(ops: MemoryOp[]) {
+    for (const op of ops) {
+      if (op.op === "remove") this.removed.add(op.id);
+      else this.saved++;
+    }
+  }
+
+  fail(reason: "missing" | "invalid", op: ToolOp, message: string, old?: MemoryRow): never {
+    const prefix = op.id?.trim() ?? "";
+    const prior =
+      reason === "missing" && prefix.length >= 8
+        ? [...this.removed].filter((id) => id.startsWith(prefix))
+        : [];
+    const deleted = prior.length === 1 ? prior[0] : undefined;
+    const key = JSON.stringify([
+      reason,
+      op.action,
+      old?.id ?? deleted ?? prefix,
+      old?.updatedAt,
+      // A new proposed entry or new evidence can be a real correction.
+      // Once a target is absent, changing other fields cannot make it exist.
+      ...(reason === "invalid"
+        ? [
+            message,
+            op.kind,
+            op.action === "add" ? op.content?.trim() : undefined,
+            op.evidence?.trim(),
+          ]
+        : []),
+    ]);
+    if (this.failures.has(key)) this.stopped = deleted ? "deleted" : reason;
+    this.failures.add(key);
+    throw new Error(message);
+  }
+
+  explain(english: boolean): string | undefined {
+    if (!this.stopped) return;
+    const facts: string[] = [];
+    if (this.removed.size)
+      facts.push(
+        english
+          ? `Removed ${this.removed.size} memory entries.`
+          : `已删除 ${this.removed.size} 条记忆。`,
+      );
+    if (this.saved)
+      facts.push(
+        english ? `Saved ${this.saved} memory changes.` : `已保存 ${this.saved} 项记忆更改。`,
+      );
+    if (this.stopped === "missing")
+      facts.push(english ? "I couldn't find that entry." : "未找到指定的记忆。");
+    if (this.stopped === "invalid")
+      facts.push(
+        english ? "The proposed change still failed validation." : "这次更改仍未通过核对。",
+      );
+    if (this.stopped === "deleted")
+      facts.push(
+        english
+          ? "That entry was already removed in this request."
+          : "这条记忆在本轮已删除，无需重复操作。",
+      );
+    facts.push(
+      english
+        ? "I stopped retrying. The failed changes were not saved."
+        : "已停止重试，未通过核对的更改未保存。",
+    );
+    return facts.join(english ? " " : "");
+  }
+}
+
+const progress = new WeakMap<TurnContext, MemoryProgress>();
+
+export function memoryStop(turn: TurnContext, english = false): string | undefined {
+  return progress.get(turn)?.explain(english);
+}
+
+/** Resolve only a nonempty prefix against the current active version. */
+function resolveId(memory: MemoryStore, op: ToolOp, state: MemoryProgress): MemoryRow {
+  const p = op.id?.trim();
+  if (!p) return state.fail("invalid", op, `${op.action} needs id`);
   const hits = memory.list({ status: "active" }).filter((r) => r.id.startsWith(p));
   if (hits.length === 1 && hits[0] !== undefined) return hits[0];
-  if (hits.length === 0) throw new Error(`no memory with id ${p}`);
-  throw new Error(`several memories start with ${p}; use more of the id`);
+  if (hits.length === 0) return state.fail("missing", op, `no memory with id ${p}`);
+  return state.fail("invalid", op, `several memories start with ${p}; use more of the id`);
 }
 
 export interface ToolOp {
@@ -307,12 +391,17 @@ Profile, owner and note memory is small; when full, the call fails with what is 
       parameters: memorySchema,
       execute: async (_id: string, args: { operations: ToolOp[] }) => {
         const t = turn();
+        if (t.kind !== "owner" && t.kind !== "answer")
+          throw new Error("not saved: memory is written only while answering the owner");
+        const state = progress.get(t) ?? new MemoryProgress();
+        progress.set(t, state);
+        if (state.stopped) throw Error("Memory changes have stopped for this turn.");
         const ops: MemoryOp[] = [];
         for (const op of args.operations) {
-          const old = op.id === undefined ? undefined : resolveId(memory, op.id);
-          if (op.action !== "add" && old === undefined) throw new Error(`${op.action} needs id`);
+          const old =
+            op.action === "add" && op.id === undefined ? undefined : resolveId(memory, op, state);
           const problem = opProblem(op, t, old);
-          if (problem !== undefined) throw new Error(`not saved: ${problem}`);
+          if (problem !== undefined) state.fail("invalid", op, `not saved: ${problem}`, old);
           const content = (op.content ?? "").trim();
           const examples = opExamples(op);
           if (op.action === "add") {
@@ -350,6 +439,7 @@ Profile, owner and note memory is small; when full, the call fails with what is 
             );
           });
           memory.write(ops, { actor: "herder", source: said ? "said" : "noticed" });
+          state.committed(ops);
         } catch (error) {
           if (!(error instanceof MemoryFullError)) throw error;
           const lines = error.entries.map(entryLine).join("\n");

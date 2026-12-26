@@ -1,3 +1,4 @@
+import { pageScope } from "./page-revision.ts";
 // The core facade (docs/spec/02-architecture.md §1). It receives a Channel; it imports no
 // channel package and no Electron. The work lives in the parts it wires together:
 // owner-commands.ts (inbound), relay.ts, task-runner.ts (task lifecycle and turns),
@@ -457,10 +458,20 @@ export class Herd {
         turn.catch(() => {});
         return taskId;
       },
-      promptTask: (taskId, text, images, ownerAuthorized, request) =>
-        void this.runner
-          .promptTask(taskId, text, images, "herder", false, ownerAuthorized, request)
-          .catch(() => {}),
+      promptTask: async (taskId, text, images, ownerAuthorized, request) => {
+        const { turn } = await this.runner.admitPrompt(
+          taskId,
+          text,
+          images,
+          "herder",
+          false,
+          ownerAuthorized,
+          request,
+        );
+        // Completion, failure and cancellation are reported by the runner.
+        void turn.catch(() => {});
+        return { taskId, status: "accepted" };
+      },
       renameTask: (taskId, name) => this.runner.renameTask(taskId, name),
       cancelTurn: (taskId) => this.cancelTurn(taskId),
       endTask: (taskId) => this.endTask(taskId, this.texts.endedByOwner),
@@ -514,6 +525,19 @@ export class Herd {
    */
   mcp(token: string, msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
     return this.ctx.mcp.handle(token, msg);
+  }
+
+  /** Inspect only receipts issued by this live pairing. No approval or transfer here. */
+  completedPages(owner: string, now: number, taskId?: string) {
+    const ctx = this.ctx;
+    if (
+      ctx.opts.channel.id !== "weixin" ||
+      !ctx.opts.followUpScope ||
+      owner !== ctx.opts.binding.ownerId ||
+      !captureBinding(ctx)()
+    )
+      return [];
+    return ctx.store.completedPages(owner, pageScope(ctx), now, taskId);
   }
 
   /** All tasks this Herd follows or followed. */
