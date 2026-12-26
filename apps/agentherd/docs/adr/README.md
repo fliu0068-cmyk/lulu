@@ -142,3 +142,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0136](0136-lulu-weixin-page-pickup.md) | Keep the source of a Lulu turn and deliver verified pages on request | Local implementation |
 | [0137](0137-lulu-follow-up.md) | Track follow-ups separately from desktop delivery | Local implementation |
 | [0138](0138-lulu-owner-request.md) | End a paired owner request before answering a refusal | Accepted |
+| [0152](0152-lulu-exclusive-page-creation.md) | Create a new Weixin page without replacing another writer's file | Local implementation |
