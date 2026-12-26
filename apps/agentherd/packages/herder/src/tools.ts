@@ -28,6 +28,8 @@ import {
   followAction,
   followCancelled,
   followInstruction,
+  independentWork,
+  requireAction,
   verified,
 } from "./continuity.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
@@ -748,16 +750,11 @@ export function herderTools(
           f &&
           (f.used ||
             followCancelled(f, t.typedText) ||
-            (f.offer &&
-              !(
-                args.newTopic &&
-                t.kind === "owner" &&
-                args.ownerText === t.typedText &&
-                !t.typedText.includes(f.offer)
-              )) ||
             f.quoted ||
             f.relay ||
-            ((f.original || f.items.length) && !args.newTopic))
+            ((f.original || f.offer || f.items.length) &&
+              (!args.newTopic ||
+                !independentWork(host, f, t, args.ownerText, targetPolicy(t) === "scratch"))))
         )
           throw Error("Clarify or continue the existing task. Do not start a duplicate.");
         if (t.kind === "event" || t.kind === "letters")
@@ -1044,6 +1041,7 @@ export function herderTools(
           const combined = original ? original + "\n" + reply : reply;
           if (args.task !== task.id || ![original, reply, combined].includes(args.text.trim()))
             throw Error("Use the exact task and owner's full instruction.");
+          requireAction(follow, reply, task.title, args.targetWords);
           args = { ...args, text: followInstruction(follow, reply) };
           follow.used = true;
         }

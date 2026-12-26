@@ -15,8 +15,9 @@ import { HERD_UI_TARGET, herdUiChoices, herdUiPlain } from "@agentherd/protocol/
 import { guardCheck, redact } from "@agentherd/rules";
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
+import { editAndTest, prepareSequence } from "./edit-and-test.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
-import type { OwnerImage, OwnerSurface } from "./herder-port.ts";
+import type { FollowQuestion, OwnerImage, OwnerSurface } from "./herder-port.ts";
 import { HERDER_RETRY_TARGET } from "./herder-port.ts";
 import { DEFAULT_TIMEOUT_MINUTES, type OwnerInputSource } from "./inbox.ts";
 import { MAILBOX_TARGET } from "./mailbox.ts";
@@ -46,7 +47,13 @@ export class OwnerCommands {
   /** Open questions from the Herder, by ask id. */
   private readonly asks = new Map<
     string,
-    { ref: MessageRef; view: AskView; timer: Timer; resume: boolean; follow: boolean }
+    {
+      ref: MessageRef;
+      view: AskView;
+      timer: Timer;
+      resume: boolean;
+      follow: FollowQuestion | undefined;
+    }
   >();
   /** Herder replies whose herd-ui choices can still be picked, by target (ADR 0074). */
   private readonly choices = new Map<string, OpenChoices>();
@@ -79,11 +86,13 @@ export class OwnerCommands {
         ctx,
         () => this.grants?.live() === true,
         (paths) => this.scopeAllowed(paths, true),
+        (paths) => this.testAllowed("运行受限测试", paths),
       );
     }
   }
 
   stopGrants(): void {
+    this.projects?.stop();
     this.grants?.stop();
   }
 
@@ -118,6 +127,13 @@ export class OwnerCommands {
             [
               entry.root,
               "精确修改文案，含子目录 · " + (entry.active ? "生效中" : "暂不可用"),
+              ...(entry.test
+                ? [
+                    "受限测试 · " +
+                      entry.test.join("、") +
+                      (entry.testActive ? " · 已核对" : " · 暂不可用，请重新核对"),
+                  ]
+                : []),
               (entry.source === "weixin" ? "微信" : "Mac") +
                 " 确认 · " +
                 new Date(entry.created).toLocaleDateString("zh-CN"),
@@ -132,14 +148,32 @@ export class OwnerCommands {
         const revoked = code && this.projects.revoke(code);
         return await grants.result(
           revoked
-            ? "已撤销项目授权。后续操作需重新审批，已开始的一处修改可能完成。"
+            ? "已撤销项目授权。后续操作需重新审批，已开始的一处修改可能完成，运行中的受限检查将停止。"
             : "未找到唯一有效的项目授权。请发「查看项目授权」核对编号。",
         );
       }
-      const root = /^授权项目\s*「([^「」]+)」$/u.exec(text)?.[1];
+      const comparison = /\s*并核对文案\s*「([^「」]+)」\s*与参考稿\s*「([^「」]+)」[。.]?$/u.exec(
+        text,
+      );
+      const match =
+        /^授权项目\s*「([^「」]+)」(?:\s*并允许受限测试\s*「([^「」]+)」(?:\s*只读\s*(「[^「」]+」(?:\s*、\s*「[^「」]+」){0,7}))?)?$/u.exec(
+          comparison ? text.slice(0, comparison.index) : text,
+        );
+      const root = match?.[1];
+      const names = match?.[2]
+        ? [
+            match[2],
+            ...Array.from((match[3] ?? "").matchAll(/「([^「」]+)」/gu), (m) => m[1] ?? ""),
+          ]
+        : undefined;
       if (!root) throw Error("Expected one project");
-      await grants.offer(await this.projects.offer(root));
+      const pair = comparison ? { target: comparison[1]!, reference: comparison[2]! } : undefined;
+      await grants.offer(await this.projects.offer(root, names, pair));
     } catch {
+      if (text.includes("并核对文案"))
+        return await grants.result(
+          "无法确认这两份文件的范围。请点名项目内的文案和项目外的参考稿，只支持普通 .md 或 .txt 文件。未保存许可。",
+        );
       await grants.result(
         "未能核实项目授权。请检查目录、配对和拒绝规则。项目不能与已有授权重叠。示例：授权项目「/项目目录」。",
       );
@@ -165,6 +199,25 @@ export class OwnerCommands {
       return;
     }
     const text = inbound.text.trim();
+    if (/^核对文案\s*「/u.test(text)) {
+      if (!pairedInput) return;
+      try {
+        const match = /^核对文案\s*「([^「」]+)」\s*与参考稿\s*「([^「」]+)」[。.]?$/u.exec(text);
+        if (!match || !this.projects) throw Error("Missing comparison scope");
+        await grants.offer(
+          await this.projects.compareOnce(
+            { target: match[1]!, reference: match[2]! },
+            inbound,
+            source,
+          ),
+        );
+      } catch {
+        await grants.result(
+          "未核对。请确认项目授权有效，项目文案和外部参考稿均为点名的普通 .md 或 .txt 文件。",
+        );
+      }
+      return;
+    }
     if (/^(?:授权项目|查看项目授权|撤销项目授权)/u.test(text)) {
       if (!pairedInput) return;
       if (
@@ -188,25 +241,69 @@ export class OwnerCommands {
         await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
       return;
     }
-    if (/^调整(?:目录|缓存)/u.test(text)) {
-      const m = /^调整(目录|缓存)\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
+    if (/^调整(?:目录|缓存|测试)/u.test(text)) {
+      const m = /^调整(目录|缓存|测试)\s+([a-fA-F0-9]{8})(?:\s+([\s\S]+))?$/u.exec(text);
       if (
         !m ||
-        !(await grants.revise(m[2] ?? "", m[3] ?? "", m[1] === "缓存" ? "cache" : "folders"))
+        !(await grants.revise(
+          m[2] ?? "",
+          m[3] ?? "",
+          m[1] === "测试" ? "inputs" : m[1] === "缓存" ? "cache" : "folders",
+        ))
       )
         await say(ctx, "找不到唯一有效的授权卡。未更改目录。");
       return;
     }
     const editing = text.startsWith("修改文案");
+    const combined = editing && /并运行已授权测试[。.]?$/u.test(text);
+    if (editing && /」\s*[,，]\s*然后/u.test(text)) {
+      if (!pairedInput) return;
+      try {
+        const request = editAndTest(text);
+        if (
+          !request ||
+          !opts.prepareTest ||
+          redact(text, opts.secrets) !== text ||
+          (source === "channel" && opts.ownerSentAt?.(inbound) === undefined)
+        )
+          throw Error("A fresh owner instruction is required");
+        const plan = await prepareSequence(
+          request,
+          opts.prepareGrant,
+          opts.prepareTest,
+          (paths) => this.scopeAllowed(paths, true),
+          (paths) => this.testAllowed(request.task, paths),
+        );
+        await grants.offer(plan);
+      } catch {
+        await grants.result(
+          "无法核实整条指令，未修改，未运行命令。请核对文案、项目、配对和 npm 环境。",
+        );
+      }
+      return;
+    }
     try {
       if (editing && redact(text, opts.secrets) !== text) throw Error("Sensitive request");
-      const edit = editing && pairedInput && this.projects?.edit(text, inbound, source);
+      const edit =
+        editing &&
+        pairedInput &&
+        this.projects?.edit(text, inbound, source, this.pendingEditQuestion());
       if (edit) {
         // The other surface can revoke while the helper verifies metadata.
         void edit.then(
           (result) => grants.result(result),
-          () => grants.result("项目或文案无法核实，未修改。请检查项目授权、文件和拒绝规则。"),
+          () =>
+            grants.result(
+              combined
+                ? "无法核实项目或文案，未修改，测试未启动。请检查项目授权、文件和拒绝规则。"
+                : "项目或文案无法核实，未修改。请检查项目授权、文件和拒绝规则。",
+            ),
         );
+        return;
+      }
+      if (combined) {
+        if (pairedInput)
+          await grants.result("没有匹配的有效项目授权，未修改，测试未启动。请先查看项目授权。");
         return;
       }
       const plan = await opts.prepareGrant(text, (paths) => this.scopeAllowed(paths, editing));
@@ -214,11 +311,53 @@ export class OwnerCommands {
     } catch {
       await say(
         ctx,
-        editing
-          ? "未修改。请检查文件、权限和拒绝规则。仅支持已有的普通 .md 或 .txt 文件，请勿包含敏感信息。例如：修改文案「/项目/说明.md」把「旧标题」改为「新标题」。"
-          : "未执行。请确认配对、Mac 文件权限和拒绝规则。请指定 1 至 8 个来源和一个目标，目录须已存在且互不包含。例如：按月归档「/来源一」、「/来源二」到「/目标」。",
+        combined
+          ? "无法核实本次指令，未修改，测试未启动。请检查项目授权、文件和拒绝规则。"
+          : editing
+            ? "未修改。请检查文件、权限和拒绝规则。仅支持已有的普通 .md 或 .txt 文件，请勿包含敏感信息。例如：修改文案「/项目/说明.md」把「旧标题」改为「新标题」。"
+            : "未执行。请确认配对、Mac 文件权限和拒绝规则。请指定 1 至 8 个来源和一个目标，目录须已存在且互不包含。例如：按月归档「/来源一」、「/来源二」到「/目标」。",
       );
     }
+  }
+
+  private testAllowed(text: string, paths: string[]) {
+    const { ctx } = this;
+    const { opts } = ctx;
+    const root = paths[0];
+    if (
+      !root ||
+      !opts.bindingCurrent?.() ||
+      opts.extraGuards?.length ||
+      ctx.store.listRules().some((rule) => rule.action === "deny")
+    )
+      return false;
+    const home = resolve(opts.userHome);
+    const profile = resolve(opts.home);
+    if (
+      paths.some(
+        (path) =>
+          path === home ||
+          home.startsWith(path + "/") ||
+          path === profile ||
+          path.startsWith(profile + "/") ||
+          profile.startsWith(path + "/") ||
+          redact(path, opts.secrets) !== path,
+      )
+    )
+      return false;
+    const commands = text.startsWith("运行受限测试")
+      ? ["node"]
+      : text.startsWith("安装依赖并测试")
+        ? ["npm install", "npm test"]
+        : ["npm test"];
+    return commands.every(
+      (command) =>
+        !guardCheck(
+          { kind: "execute", title: "Project test", paths, command },
+          { cwd: root, home },
+          opts.extraGuards,
+        ).hit,
+    );
   }
 
   private async projectTest(inbound: Extract<Inbound, { kind: "message" }>) {
@@ -238,49 +377,13 @@ export class OwnerCommands {
       return;
     }
     try {
-      const plan = await opts.prepareTest(text, (paths) => {
-        const root = paths[0];
-        if (
-          !root ||
-          !opts.bindingCurrent?.() ||
-          opts.extraGuards?.length ||
-          ctx.store.listRules().some((rule) => rule.action === "deny")
-        )
-          return false;
-        const home = resolve(opts.userHome);
-        const profile = resolve(opts.home);
-        if (
-          paths.some(
-            (path) =>
-              path === home ||
-              home.startsWith(path + "/") ||
-              path === profile ||
-              path.startsWith(profile + "/") ||
-              profile.startsWith(path + "/") ||
-              redact(path, opts.secrets) !== path,
-          )
-        )
-          return false;
-        const commands = text.startsWith("运行受限测试")
-          ? ["node"]
-          : text.startsWith("安装依赖并测试")
-            ? ["npm install", "npm test"]
-            : ["npm test"];
-        return commands.every(
-          (command) =>
-            !guardCheck(
-              { kind: "execute", title: "Project test", paths, command },
-              { cwd: root, home },
-              opts.extraGuards,
-            ).hit,
-        );
-      });
+      const plan = await opts.prepareTest(text, (paths) => this.testAllowed(text, paths));
       if (!plan.task) throw Error("Missing test scope");
       await grants.offer(plan);
     } catch {
       await say(
         ctx,
-        "未启动测试。请检查原目录、文件、配对、拒绝规则和本机运行环境。受限测试仅支持项目顶层的 .test.cjs 和点名的同目录 .cjs 模块。未切换权限。",
+        "未启动测试。请检查原目录、文件、配对、拒绝规则和本机运行环境。首次申请请点名项目顶层的 .test.cjs 和同目录 .cjs 模块。如需其他目录的模块，先只指定入口，再按卡片说明调整测试。未切换权限。",
       );
     }
   }
@@ -296,12 +399,18 @@ export class OwnerCommands {
       }
       if (inbound.kind === "action") {
         if (inbound.target.startsWith("grant:")) {
-          if (inbound.action === "grant-project" && !pairedInput) return;
+          if (!pairedInput) return;
           // The phone reads messages in order. Consume the decision now and let
           // the next message revoke the grant while a file operation is running.
           const test = inbound.action === "grant-restricted" || inbound.action === "grant-machine";
-          if ((test || inbound.action === "grant-revise") && !pairedInput) return;
-          if (test || inbound.action === "grant-step" || inbound.action === "grant-folders") {
+          const comparison =
+            inbound.action === "grant-project" && this.grants?.hasComparison(inbound.target);
+          if (
+            test ||
+            comparison ||
+            inbound.action === "grant-step" ||
+            inbound.action === "grant-folders"
+          ) {
             void this.grants?.answer(inbound, source).catch(() => {
               void say(ctx, "操作结果未确认，请核对原目录。").catch(() => {});
             });
@@ -335,10 +444,12 @@ export class OwnerCommands {
       }
       if (
         (ctx.opts.channel.id === "weixin" &&
-          /^(?:调整目录|调整缓存|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
-        /^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(inbound.text.trim())
+          /^(?:调整目录|调整缓存|调整测试|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
+        /^(?:(?:修改文案|核对文案)\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(
+          inbound.text.trim(),
+        )
       )
-        return inbound.text.trim().startsWith("调整缓存") && !pairedInput
+        return /^调整(?:缓存|测试)/u.test(inbound.text.trim()) && !pairedInput
           ? undefined
           : await this.scopedMessage(inbound, source, pairedInput);
       // "都批" or "批 1、3" answers the open approval card (ADR 0056).
@@ -387,7 +498,12 @@ export class OwnerCommands {
   }
 
   /** Sends a question with buttons; the answer goes to the Herder. */
-  async ask(text: string, options: string[], resume = false, follow = false): Promise<string> {
+  async ask(
+    text: string,
+    options: string[],
+    resume = false,
+    follow?: FollowQuestion,
+  ): Promise<string> {
     const askId = `ask-${randomUUID()}`;
     const view: AskView = {
       kind: "ask",
@@ -448,11 +564,24 @@ export class OwnerCommands {
     ctx.herder()?.ownerAnswer(question, answer.label);
   }
 
-  /** Closes an open Herder question without a pick; the Herder hears why. */
+  // Capture the question at intake. A later question must survive even
+  // if the project or its files take time to verify.
+  private pendingEditQuestion() {
+    const waiting = [...this.asks.entries()].filter(([, q]) => q.follow === "action" && !q.resume);
+    const id = waiting.length === 1 ? waiting[0]?.[0] : undefined;
+    if (!id) return;
+    return () => {
+      // Retire the card and timer synchronously. No model turn, path or
+      // replacement text is needed to settle an explicit project action.
+      void this.closeAsk(id, this.ctx.texts.answeredInChat, { audit: "herder.ask.project-edit" });
+    };
+  }
+
+  /** Only a closure with a reason is reported to the Herder. */
   private async closeAsk(
     askId: string,
     final: string,
-    how: { why: string; audit: string },
+    how: { why?: string; audit: string },
   ): Promise<void> {
     const { ctx } = this;
     const ask = this.asks.get(askId);
@@ -465,7 +594,7 @@ export class OwnerCommands {
     } catch (error) {
       ctx.store.audit("send.error", { kind: "ask", message: (error as Error).message });
     }
-    ctx.herder()?.event({ kind: "ask-closed", title: ask.view.text, text: how.why });
+    if (how.why) ctx.herder()?.event({ kind: "ask-closed", title: ask.view.text, text: how.why });
   }
 
   /**

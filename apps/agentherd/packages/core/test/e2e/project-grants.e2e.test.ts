@@ -49,6 +49,31 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
   const identity = vi.fn(async () => "7:42:12:0");
   const before = vi.fn(async () => {});
   const executed = vi.fn(async () => "已完成一处修改");
+  const editResult = vi.fn(async (_signal: AbortSignal) => ({
+    changed: true,
+    summary: "已写入一处",
+  }));
+  const run = vi.fn(async (_signal: AbortSignal) => "受限测试正常退出");
+  const prepareTest: PrepareGrant = async (text, check) => {
+    const script = project + "/guide.test.cjs";
+    const paths = [project, script, project];
+    if (text !== "运行受限测试「" + script + "」" || !check(paths)) throw Error("Blocked check");
+    return {
+      title: "受限测试",
+      detail: "入口",
+      step: "测试",
+      modes: ["restricted"],
+      task: "restricted",
+      roots: paths.map((path, i) => ({ path, recursive: false, file: i === 1, use: "test" })),
+      restrictedInputs: {
+        names: ["guide.test.cjs"],
+        identity: "7:42:12:0",
+        fingerprint: "f".repeat(64),
+      },
+      execute: async (mode, signal) =>
+        mode === "restricted" && !signal.aborted && check(paths) ? run(signal) : "拒绝",
+    };
+  };
   const prepareGrant: PrepareGrant = async (text, check, scope) => {
     const file = text.split("「")[1]?.split("」")[0];
     if (!file || !check([file])) throw Error("Invalid file");
@@ -59,7 +84,7 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
       step: "改文案",
       roots: [{ path: file, use: "文案", file: true, recursive: false }],
       modes: ["step"],
-      ...(scope ? { project: scope } : {}),
+      ...(scope ? { project: scope, edit: editResult } : {}),
       execute: async () => (check([file]) ? executed() : "未执行"),
     };
   };
@@ -74,6 +99,7 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
     bindingCurrent: () => linked,
     ownerSentAt: (input) => events.get(input),
     prepareGrant,
+    prepareTest,
     mode: "observe",
     profiles: [],
   });
@@ -118,6 +144,8 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
     identity,
     before,
     executed,
+    editResult,
+    run,
     prepareGrant,
     now,
     send,
@@ -353,4 +381,212 @@ it("allows a fresh explicit decision after restoring a revoked row without its r
   expect(await restored.allow()).not.toBe(code);
   await restored.send(edit());
   await vi.waitFor(() => expect(restored.executed).toHaveBeenCalledOnce());
+});
+
+// E2E-LULU-PROJECT-CHECK. The native supervisor has separate Mac coverage.
+const combined = edit() + "并运行已授权测试";
+async function remember(f: Awaited<ReturnType<typeof boot>>) {
+  await f.send("授权项目「" + project + "」并允许受限测试「guide.test.cjs」");
+  const card = f.cards().at(-1);
+  if (!card) throw Error("Expected the explicit combined choice");
+  await f.answer(card.itemId);
+  await f.clock.advance(1);
+  expect((await f.herd.projectPermissions())[0]?.testActive).toBe(true);
+}
+
+it("refuses to infer a second operation from a success string or a missing response", async () => {
+  const f = await boot();
+  await remember(f);
+  f.editResult.mockResolvedValueOnce({ changed: false, summary: "已修改 1 处" });
+  await f.send(combined);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("测试未启动"));
+  f.editResult.mockRejectedValueOnce(Error("Disconnected after dispatch"));
+  await f.send(combined);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("文案修改结果未确认"));
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.editResult).toHaveBeenCalledTimes(2);
+});
+
+it.each(["rule", "timeout", "disconnect", "shutdown"])(
+  "checks %s again after the first operation commits",
+  async (change) => {
+    const f = await boot();
+    await remember(f);
+    const hold = gate();
+    const started = gate();
+    f.editResult.mockImplementationOnce(async () => {
+      started.release();
+      await hold.promise;
+      return { changed: true, summary: "已写入一处" };
+    });
+    await f.send(combined, "channel");
+    await started.promise;
+    if (change === "rule")
+      f.herd.addRule({
+        id: "deny",
+        action: "deny",
+        match: { toolKind: "execute" },
+        createdBy: "owner",
+        createdAt: f.clock.now().toISOString(),
+      });
+    if (change === "timeout") await f.clock.advance(300_000);
+    if (change === "disconnect") f.unlink();
+    if (change === "shutdown") f.herd.stopFileGrants();
+    hold.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.run).not.toHaveBeenCalled();
+    if (change === "rule" || change === "timeout")
+      expect(f.notes().at(-1)).toContain("已写入一处\n授权已失效，测试未启动");
+    else expect(f.notes().join("")).not.toContain("已写入一处");
+  },
+);
+
+it("expires the entire edit and test together while the runner is active", async () => {
+  const f = await boot();
+  await remember(f);
+  const started = gate();
+  f.run.mockImplementationOnce(async (signal) => {
+    started.release();
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return String(signal.reason);
+  });
+  await f.send(combined, "channel");
+  await started.promise;
+  await f.clock.advance(299_999);
+  expect(f.run.mock.calls[0]?.[0].aborted).toBe(false);
+  await f.clock.advance(1);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toBe("已写入一处\nexpired"));
+  expect(f.run).toHaveBeenCalledOnce();
+  expect(f.editResult).toHaveBeenCalledOnce();
+});
+
+it("cannot substitute a text-only decision for a saved script or change its fingerprint in SQLite", async () => {
+  const f = await boot();
+  await remember(f);
+  await f.stop();
+  const db = new DatabaseSync(join(f.home, "herd.db"));
+  try {
+    db.prepare("UPDATE project_grants SET action=replace(action, ?, ?)").run(
+      "f".repeat(64),
+      "e".repeat(64),
+    );
+  } finally {
+    db.close();
+  }
+  const g = await boot(f.home);
+  expect(await g.herd.projectPermissions()).toEqual([]);
+  await g.send(combined);
+  expect(g.editResult).not.toHaveBeenCalled();
+  expect(g.run).not.toHaveBeenCalled();
+  expect(g.cards()).toEqual([]);
+  await g.allow();
+  await g.send(combined);
+  expect(g.notes().at(-1)).toContain("只允许修改文案");
+  expect(g.run).not.toHaveBeenCalled();
+});
+
+// E2E-LULU-PROJECT-REFERENCE. Only the existing action may survive a comparison.
+const referenceRequest =
+  "授权项目「" +
+  project +
+  "」并允许受限测试「guide.test.cjs」并核对文案「" +
+  project +
+  "/docs/title.md」与参考稿「/work/Design drafts/title.txt」";
+it.each(["step", "project", "deny"])(
+  "keeps the one-time reference separate on %s",
+  async (mode) => {
+    const f = await boot();
+    const read = vi.fn(async () => "different" as const);
+    f.prepareGrant.compareText = async () => read;
+    await f.send(referenceRequest, "channel");
+    const card = f.cards().at(-1)!;
+    expect(card.body).toContain("guide.test.cjs");
+    expect(card.body).toContain("仅本次只读");
+    expect(read).not.toHaveBeenCalled();
+    await f.answer(card.itemId, "local", mode === "deny" ? "deny" : "grant-" + mode);
+    await f.answer(card.itemId, "channel");
+    if (mode !== "deny") await vi.waitFor(() => expect(f.notes().at(-1)).toContain("两份文案不同"));
+    expect(read).toHaveBeenCalledTimes(mode === "deny" ? 0 : 1);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.executed).not.toHaveBeenCalled();
+    const saved = await f.herd.projectPermissions();
+    if (mode === "project") {
+      expect(saved).toMatchObject([{ root: project, test: ["guide.test.cjs"], testActive: true }]);
+      expect(JSON.stringify(saved)).not.toContain("Design drafts");
+      expect(f.notes().at(-1)).toContain("两份文案不同");
+    } else expect(saved).toEqual([]);
+  },
+);
+
+it.each(["revoke", "timeout", "other offer", "lost binding", "read error"])(
+  "does not remember a project when the comparison ends with %s",
+  async (change) => {
+    const f = await boot();
+    const started = gate(),
+      hold = gate();
+    f.prepareGrant.compareText = async () => async () => {
+      started.release();
+      await hold.promise;
+      if (change === "read error") throw Error("not confirmed");
+      return "same";
+    };
+    await f.send(referenceRequest);
+    const id = f.cards().at(-1)!.itemId;
+    // Weixin consumes each inbound packet serially. Returning from the
+    // decision must let the very next packet revoke a pending read.
+    await f.answer(id, "channel");
+    await started.promise;
+    if (change === "revoke") await f.send("撤销授权 " + id.slice(6, 14));
+    if (change === "timeout") await f.clock.advance(300_000);
+    if (change === "other offer") await f.offer();
+    if (change === "lost binding") f.unlink();
+    hold.release();
+    if (change !== "lost binding") {
+      await vi.waitFor(() => expect(f.notes().some((s) => s.includes("未完成核对"))).toBe(true));
+      expect(await f.herd.projectPermissions()).toEqual([]);
+    }
+    expect(f.notes().some((s) => s.includes("已授权项目"))).toBe(false);
+    expect(f.run).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a new step for every later read and invalidates it on revoke and regrant", async () => {
+  const f = await boot();
+  const read = vi.fn(async () => "same" as const);
+  f.prepareGrant.compareText = async () => read;
+  const code = await f.allow();
+  const command = referenceRequest.slice(referenceRequest.indexOf("核对文案"));
+  await f.send(command, "channel", f.now() - 1000);
+  expect(f.cards()).toEqual([]);
+  await f.send(command, "channel");
+  const pending = f.cards().at(-1)!;
+  expect(pending.options.map((o) => o.action)).toEqual(["grant-step", "deny"]);
+  expect(f.herd.revokeProjectPermission(code)).toBe(true);
+  await f.allow();
+  await f.answer(pending.itemId, "local", "grant-step");
+  expect(read).not.toHaveBeenCalled();
+  await f.send(command);
+  const next = f.cards().at(-1)!;
+  await f.answer(next.itemId, "channel", "grant-step");
+  await f.answer(next.itemId, "local", "grant-step");
+  expect(read).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("两份文案一致"));
+  await f.send(command);
+  expect(f.cards()).toHaveLength(1);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("requires the paired decision surface for both choices on a reference card", async () => {
+  const f = await boot();
+  const read = vi.fn(async () => "same" as const);
+  f.prepareGrant.compareText = async () => read;
+  await f.send(referenceRequest);
+  const target = f.cards().at(-1)!.itemId;
+  for (const action of ["grant-project", "grant-step"])
+    await f.herd.handle({ kind: "action", from: "owner", target, action });
+  expect(f.cards()).toHaveLength(1);
+  expect(read).not.toHaveBeenCalled();
+  await f.answer(target, "local", "grant-step");
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(await f.herd.projectPermissions()).toEqual([]);
 });

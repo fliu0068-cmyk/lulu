@@ -137,7 +137,8 @@ one-request decisions. Require the current linked owner and a complete
 card, even in automatic mode. Reject requests under custom guards, deny
 rules, blocked locations and profile overlap. Recheck before dispatch,
 between steps and during execution. Do not expose the runner through
-a worker tool, prompt, PR event, persisted rule or saved project choice.
+a worker tool, prompt, PR event or persisted rule. Never remember either
+standalone decision as project authority.
 
 An approved restricted test can use the original directory, selected
 CommonJS inputs, Node, system runtime files and one temporary cache
@@ -146,9 +147,29 @@ network access to the test and its descendants. A separate high-risk
 machine choice can access account files and the network. Never infer
 this choice, retry automatically or carry it to a new request.
 
+[ADR 0149](../adr/0149-lulu-test-inputs.md) allows an owner to revise
+one pending restricted run. Pin every retained input and its parent.
+Hand only selected file descriptors to the runtime. Keep the original
+entry, project, runtime, scratch limit and process restrictions. Never
+persist an external module in a project action.
+
 A project controls its output and can hide a denied operation. Keep raw
 output private. Report the project name, observed exits and unstarted
 steps. A zero exit does not verify that the assertions ran or passed.
+
+## A fixed check after a verified edit
+
+[ADR 0145](../adr/0145-lulu-project-check.md) adds a separately selected
+project action. An existing edit-only choice stays edit-only. Pin one
+restricted entry, its named modules and the observed runtime identities
+to the decision. Reject noncanonical records, different projects, an
+external cache and missing containment. The same decision must remain
+valid through both steps. Check the held inputs again at launch.
+
+Do not run a test on a failed, ambiguous or unconfirmed edit. Keep the
+confirmed edit in the result after cancellation or a test failure.
+Revocation blocks pending steps and stops the active restricted group.
+No test can inherit the document, install, network or machine access.
 
 ## Terminal refusal in a paired owner turn
 
@@ -185,6 +206,39 @@ sidebar shape and visible link before reporting the separate title.
 Reject malformed, mixed, truncated or unverified rows as a whole. Never
 treat a failed read as an empty list. Do not request file access, use a
 screenshot, inspect local records or fall through to a general agent.
+
+The model's new-topic choice does not confer permission. With a pending
+follow-up, validate the complete owner message before starting separate
+work. A target choice alone cannot start a worker. Recheck any target
+retained while asking for a missing edit against the live version.
+
+## One edit with an explicit machine choice
+
+[ADR 0146](../adr/0146-lulu-edit-and-test.md) permits exactly one
+additional card shape. It has one verified edit path, its named project
+and the two distinct choices to edit only or run the full sequence.
+Exclude revisions, persistence, external roots and restricted modes.
+Accept only a fresh owner instruction, before resolving standing
+permissions. The file helper and launcher must agree on the directory.
+Check the command inputs before starting the full sequence and at launch.
+A changed root, incomplete edit or lost authorization stops later work.
+The machine choice has the same risks and limits as a standalone run.
+
+## A one-time reference for a project
+
+[ADR 0148](../adr/0148-lulu-project-reference.md) keeps both reads out
+of the saved action. Accept a decision only from the paired channel or
+its pet. A direct invocation cannot approve a file step. Require a single
+project, one file beneath it, and a separate reference outside it and
+the profile. Check deny rules and reject hidden paths, links, changed
+metadata and invalid text. Use the helper with both descriptors held.
+Keep file contents local and report only equality or a stopped check.
+
+A valid difference is a completed comparison. It may precede an explicit
+project choice. Invalidate the pending read if the owner revokes, the
+pairing changes or a newer project offer supersedes it. Recheck the
+project and any test inputs before saving. A later comparison requires
+its own one-use card even for the same two files.
 
 ### Discovery is local review only
 

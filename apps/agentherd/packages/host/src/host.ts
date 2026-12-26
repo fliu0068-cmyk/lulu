@@ -1924,7 +1924,7 @@ export class Host implements HostApi {
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     if (
       !paths.length &&
-      /^(?:(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)|调整缓存|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(
+      /^(?:(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)|调整缓存|调整测试|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(
         text.trim(),
       ) &&
       this.herd &&

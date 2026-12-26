@@ -282,6 +282,15 @@ A poll, a different profile or an expired quote cannot restore an old
 conversation. Ordinary messages and previous approval decisions stay out of
 recovery. File pickup continues to require its own valid request.
 
+A pending completion for one approved standalone page can carry an opaque
+version reference ([ADR 0151](../adr/0151-recovered-page-pickup.md)).
+A recovered summary offers a new code only for that exact, still eligible
+write. A full quote is usable only with a matching server reference. The
+attempt must have been accepted and the task change must still be current.
+Without proof, direct the owner to the current file list. Never attach a
+later version to an older completion. A rejected attempt cannot lend its
+code to a later successful one.
+
 
 ### Requesting a page in Weixin
 
@@ -303,6 +312,16 @@ select either action. A replacement cache needs a new restricted card.
 The owner can revoke the current choice from either surface. Keep
 script output and credentials out of both surfaces.
 
+### A fixed check after a project edit
+
+A separate project card can name a restricted test and its modules.
+The owner must explicitly select this scope and confirm the full card.
+A later standalone exact edit must also ask for the saved test. Reject
+quoted, delayed, foreign or replayed commands. A direct test request
+still uses its own one-request card. Listing permissions shows whether
+the test inputs still match. Revocation from either surface invalidates
+the current revision even if a new choice follows immediately.
+
 ## Lulu visible titles
 
 Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
@@ -312,3 +331,13 @@ a new message ID. Reject quotes, stale or compound requests and changes
 of binding. Never echo results, attach a task, retry a private reply or
 offer it for later pickup. The focused desktop pet clears the answer on
 dismissal, loss of focus, leaving chat, another submission or 60 seconds.
+
+### One edit and an account-wide command
+
+The paired owner can explicitly request one literal edit and either
+a project test or installation followed by a test. Show the complete
+sequence on one high-risk card. “仅允许本步” permits the edit only.
+“本次整机全权” permits the sequence once. “拒绝” ends the request.
+Accept a current quote or one fresh code on the phone. Neither a
+generic yes nor any remembered choice can select a command. Consume the
+choice across both surfaces before dispatch and send one final report.

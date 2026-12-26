@@ -1989,6 +1989,209 @@ async function pairedChanges(t, noIds = false) {
   };
   return { ...f, follow, herd, notify, feed };
 }
+async function offlinePage(t, noIds = false) {
+  const f = await pairedChanges(t, noIds);
+  const uploads = mockUpload(f);
+  const original = {
+    name: "hello.html", title: "报名页", taskId: "page", version: "approved-one",
+    size: 3, read: () => Buffer.from("one"),
+  };
+  const pages = [original];
+  f.channel.pages = () => pages;
+  const turn = f.follow.begin("page");
+  await f.follow.publish(
+    { id: "task:page", taskId: "page", turn, change: "done", summary: "报名页 · 已完成" },
+    { kind: "report", taskId: "page", title: "报名页", result: "done", body: "仅供桌面的完整内容" },
+  );
+  await f.channel.queue;
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.follow.pending().length, 1);
+  const reconnect = async () => {
+    await f.say("任务列表");
+    await f.channel.recovery;
+    await f.channel.queue;
+    const updates = f.sent.filter((m) => m.text?.includes("报名页 · 已完成"));
+    assert.equal(updates.length, 1);
+    assert.doesNotMatch(updates[0].text, /仅供桌面的完整内容/);
+    assert.equal(uploads.length, 0);
+    return updates[0];
+  };
+  return { ...f, pages, uploads, reconnect };
+}
+
+for (const noIds of [false, true]) {
+  test("recovered page offers only its approved bytes by " + (noIds ? "code" : "quote"), async (t) => {
+    const f = await offlinePage(t, noIds);
+    f.later(3600000);
+    const update = await f.reconnect();
+    assert.match(update.text, /hello\.html · 3 字节 · 版本 [A-F0-9]{4}(?:-[A-F0-9]{4}){2}/);
+    const code = /取件 ([A-F0-9]{8})/.exec(update.text)?.[1];
+    assert.ok(code);
+    assert.equal(f.follow.current()[0].status, "accepted");
+    if (noIds) await f.say("取件 " + code);
+    else await f.say("直接给我文件", update.id);
+    await f.say("取件 " + code);
+    await f.channel.queue;
+    assert.deepEqual(f.uploads, [Buffer.from("one")]);
+    assert.equal(f.sent.filter((m) => m.item.file_item).length, 1);
+  });
+}
+
+test("recovered page cannot offer a newer write under the old task report", async (t) => {
+  const f = await offlinePage(t);
+  f.pages[0] = { ...f.pages[0], version: "approved-two", read: () => Buffer.from("two") };
+  const update = await f.reconnect();
+  assert.doesNotMatch(update.text, /取件 [A-F0-9]{8}|版本 [A-F0-9]{4}/);
+  assert.match(update.text, /取文件/);
+  await f.say("直接给我文件", update.id);
+  assert.equal(f.uploads.length, 0);
+});
+
+test("recovered page keeps its version across restart only for the same pairing", async (t) => {
+  const first = await offlinePage(t);
+  const [entry] = first.follow.pending();
+  assert.match(entry.pageVersion, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(entry), /hello\.html|approved-one|仅供桌面|取件|mock-context/);
+  assert.equal(first.channel.pickups.size, 0);
+  await first.herd.stop();
+
+  for (const scope of ["unrelated", "test-link"]) {
+    const f = fixture(t);
+    const feed = new PetFeed({ changed() {} });
+    const herd = new Herd({
+      home: first.home, userHome: first.home, channel: feed.wrap(f.channel), binding,
+      mode: "observe", profiles: [], followUpScope: scope,
+    });
+    const uploads = mockUpload(f);
+    f.channel.followUps = herd.followUps;
+    f.channel.pages = () => first.pages;
+    await herd.start();
+    try {
+      await f.say("任务列表");
+      await f.channel.recovery;
+      await f.channel.queue;
+      const summaries = f.sent.filter((m) => m.text?.includes("报名页 · 已完成"));
+      if (scope === "unrelated") {
+        assert.deepEqual(summaries, []);
+        assert.equal(f.channel.pickups.size, 0);
+        continue;
+      }
+      assert.equal(summaries.length, 1);
+      assert.match(summaries[0].text, /取件 [A-F0-9]{8}/);
+      assert.equal(herd.followUps.current()[0].pageVersion, undefined);
+      assert.equal(uploads.length, 0);
+      await f.say("直接给我文件", summaries[0].id);
+      assert.deepEqual(uploads, [Buffer.from("one")]);
+    } finally {
+      await herd.stop();
+    }
+  }
+});
+
+test("recovered page requires a fresh choice when the original is missing or ambiguous", async (t) => {
+  for (const change of ["missing", "ambiguous", "failed"]) {
+    const f = await offlinePage(t);
+    if (change === "missing") f.pages.length = 0;
+    if (change === "ambiguous")
+      f.pages.push({ ...f.pages[0], name: "other.html", version: "approved-other" });
+    if (change === "failed") f.channel.pages = () => { throw Error("unavailable"); };
+    const update = await f.reconnect();
+    assert.match(update.text, /取文件/);
+    assert.doesNotMatch(update.text, /取件 [A-F0-9]{8}|版本 [A-F0-9]{4}/);
+    await f.say("直接给我文件", update.id);
+    assert.equal(f.channel.pickups.size, 0);
+    assert.equal(f.uploads.length, 0);
+  }
+});
+
+test("recovered page choices expire and a later turn invalidates an earlier code and quote", async (t) => {
+  for (const reason of ["time", "new-turn", "cancel", "superseded"]) {
+    const f = await offlinePage(t);
+    const update = await f.reconnect();
+    const code = /取件 ([A-F0-9]{8})/.exec(update.text)[1];
+    if (reason === "time") f.later(300000);
+    if (reason === "new-turn") f.follow.begin("page");
+    if (reason === "cancel") f.follow.cancel("page");
+    if (reason === "superseded") f.pages[0].version = "approved-next";
+    await f.say("直接给我文件", update.id);
+    await f.say("取件 " + code);
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.sent.some((m) => m.item.file_item), false);
+  }
+});
+
+test("recovered page never repeats an uncertain completion or uploads without a request", async (t) => {
+  const f = await offlinePage(t);
+  const send = f.channel.api.sendMessage;
+  let attempts = 0;
+  f.channel.api.sendMessage = async (args) => {
+    if (args.body.msg.item_list[0].text_item?.text.includes("报名页 · 已完成")) {
+      attempts++;
+      throw Error("timeout");
+    }
+    return send(args);
+  };
+  for (let i = 0; i < 2; i++) {
+    await f.say("任务列表");
+    await f.channel.recovery;
+    await f.channel.queue;
+  }
+  assert.equal(attempts, 1);
+  assert.equal(f.follow.current()[0].status, "unknown");
+  assert.equal(f.follow.current()[0].pageVersion, undefined);
+  assert.equal(f.uploads.length, 0);
+});
+
+test("recovered page never revives a code from a rejected send after a fresh offer", async (t) => {
+  const f = await offlinePage(t);
+  const send = f.channel.api.sendMessage;
+  const codes = [];
+  f.channel.api.sendMessage = async (args) => {
+    const text = args.body.msg.item_list[0].text_item?.text;
+    const code = /取件 ([A-F0-9]{8})/.exec(text)?.[1];
+    if (code) {
+      codes.push(code);
+      if (codes.length === 1) return { ret: 1 };
+    }
+    return send(args);
+  };
+  for (const expected of ["pending", "accepted"]) {
+    await f.say("任务列表");
+    await f.channel.recovery;
+    await f.channel.queue;
+    assert.equal(f.follow.current()[0].status, expected);
+  }
+  assert.equal(codes.length, 2);
+  assert.notEqual(codes[0], codes[1]);
+  await f.say("取件 " + codes[0]);
+  assert.equal(f.uploads.length, 0);
+  await f.say("取件 " + codes[1]);
+  assert.deepEqual(f.uploads, [Buffer.from("one")]);
+});
+
+test("recovered page does not guess a version from an earlier journal without a proof", async (t) => {
+  const f = await pairedChanges(t);
+  await f.notify();
+  const uploads = mockUpload(f);
+  f.channel.pages = () => [{
+    name: "hello.html", title: "报名页", taskId: "page", version: "later",
+    size: 3, read: () => Buffer.from("new"),
+  }];
+  await f.say("任务列表");
+  await f.channel.recovery;
+  await f.channel.queue;
+  const report = f.sent.find((m) => m.text?.includes("报名页"));
+  assert.match(report.text, /取文件/);
+  assert.doesNotMatch(report.text, /取件 [A-F0-9]{8}|版本 [A-F0-9]{4}/);
+  await f.say("直接给我文件", report.id);
+  assert.equal(uploads.length, 0);
+  await f.say("取文件");
+  const code = /取件 ([A-F0-9]{8})/.exec(f.sent.at(-1).text)?.[1];
+  assert.ok(code);
+  await f.say("取件 " + code);
+  assert.deepEqual(uploads, [Buffer.from("new")]);
+});
+
 test("managed update survives local delivery and catches up only once on owner contact", async (t) => {
   const f = await pairedChanges(t);
   await f.notify();

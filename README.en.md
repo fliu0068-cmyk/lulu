@@ -36,6 +36,11 @@ the new report. Only matching HTML files from approved standalone tasks
 in the last 24 hours qualify. Confirm receipt by opening the attachment
 on your phone.
 
+In the development preview, a page may finish on the desktop before your
+first Weixin message. Send 任务列表 to catch up. If the original version
+still matches, the summary offers a fresh pickup code. It sends no file
+until you ask. Otherwise, use 取文件 to make a new selection.
+
 ## Get started
 
 1. Launch a local build or an existing copy of 噜噜 and select 开始设置.

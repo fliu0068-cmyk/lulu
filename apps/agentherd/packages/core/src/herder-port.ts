@@ -135,6 +135,8 @@ export interface ToolProgress {
   status?: "completed" | "failed" | "blocked" | "unknown";
 }
 
+export type FollowQuestion = "target" | "action" | "watch";
+
 export interface FollowCandidate {
   id: string;
   key: string;
@@ -205,7 +207,7 @@ export interface HerderHost {
    * nothing waits on them. Unsent ones are dropped; sent ones lose their button.
    */
   closeAlerts?(why: "done" | "stale"): Promise<void>;
-  ask(text: string, options: string[], follow?: boolean): Promise<string | undefined>;
+  ask(text: string, options: string[], follow?: FollowQuestion): Promise<string | undefined>;
   /** Names of the owner's connected apps; agents use them (docs/spec/09-agent-tools.md §3). */
   apps?(): string[];
   /** The owner's mailbox sources (ADR 0099). */

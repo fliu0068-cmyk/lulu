@@ -15,10 +15,17 @@ const labels = {
   machine: "本次整机全权",
 };
 export type GrantMode = keyof typeof labels;
+type Revision = "cache" | "folders" | "inputs";
 export type ScopeCheck = (paths: string[]) => boolean;
 export interface PrepareGrant {
   (text: string, check: ScopeCheck, project?: ProjectRoot): Promise<GrantPlan>;
   projectIdentity?: (root: string) => Promise<string>;
+  compareText?: (
+    project: ProjectRoot,
+    target: string,
+    reference: string,
+    check: ScopeCheck,
+  ) => Promise<(signal: AbortSignal) => Promise<"same" | "different">>;
 }
 export interface GrantPlan {
   title: string;
@@ -26,8 +33,21 @@ export interface GrantPlan {
   detail: string;
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
-  task?: "restricted" | "machine";
-  revise?: (text: string) => Promise<GrantPlan>;
+  task?: "restricted" | "machine" | "edit-machine";
+  /** A one-use snapshot. Never stored as a project permission. */
+  machineInputs?: {
+    root: string;
+    identity: string;
+    install: boolean;
+    current: () => Promise<boolean>;
+  };
+  /** These two files are for one read. Neither is a durable grant root. */
+  comparison?: { target: string; reference: string };
+  /** Evidence from the restricted launcher with its cache at the project root. */
+  restrictedInputs?: { identity: string; names: string[]; fingerprint: string };
+  /** A structured outcome is required before a second operation is eligible. */
+  edit?: (signal: AbortSignal) => Promise<{ changed: boolean; summary: string }>;
+  revise?: (text: string, kind?: Revision) => Promise<GrantPlan>;
   /** Only an exact edit prepared with the same verified directory may carry this ticket. */
   project?: ProjectRoot;
   execute: (mode: GrantMode, signal: AbortSignal, source?: OwnerInputSource) => Promise<string>;
@@ -44,9 +64,52 @@ interface Offer {
 function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>): ItemView {
   const modes = [...new Set(plan.modes)];
   const project = modes.includes("project");
-  if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
+  const pair = plan.comparison;
+  if (pair) {
+    const root = plan.roots[0];
+    if (
+      modes.length !== 2 ||
+      modes[0] !== "step" ||
+      modes[1] !== "project" ||
+      plan.roots.length !== 1 ||
+      !root?.recursive ||
+      root.file ||
+      plan.revise ||
+      plan.task ||
+      plan.project ||
+      plan.edit ||
+      !pair.target.startsWith(root.path + "/") ||
+      pair.reference === root.path ||
+      pair.reference.startsWith(root.path + "/") ||
+      [pair.target, pair.reference].some(
+        (path) =>
+          !path.startsWith("/") ||
+          /[\p{C}\p{Zl}\p{Zp}「」]/u.test(path) ||
+          path
+            .slice(1)
+            .split("/")
+            .some((part) => !part || part.startsWith(".") || part.trim() !== part),
+      )
+    )
+      throw Error("Expected one project and a separate read-only comparison");
+  } else if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
     throw Error("A project decision must stand alone");
-  if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
+  if (plan.task === "edit-machine") {
+    if (
+      modes.length !== 2 ||
+      modes[0] !== "step" ||
+      modes[1] !== "machine" ||
+      plan.revise ||
+      plan.project ||
+      plan.roots.length !== 2 ||
+      !plan.roots[0]?.file ||
+      plan.roots[0].recursive ||
+      !plan.roots[1]?.recursive ||
+      plan.roots[1].file ||
+      !plan.roots[0].path.startsWith(plan.roots[1].path + "/")
+    )
+      throw Error("A combined decision requires one project edit and an explicit machine choice");
+  } else if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
     if (
       !plan.task ||
       modes.length !== 1 ||
@@ -61,19 +124,27 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     ...plan.roots.map(
       (r) => r.path + " · " + r.use + (r.file ? "" : r.recursive ? " · 含子目录" : " · 不含子目录"),
     ),
+    ...(pair
+      ? [
+          pair.target + " · 本次只读的项目文案",
+          pair.reference + " · 参考稿仅本次只读，不含同目录的其他文件，不保存参考目录权限。",
+          "选「仅允许本步」只核对一次。选「始终允许这个项目」会在核对完成后保存项目许可，即使两份文案不同。",
+        ]
+      : []),
     ...(plan.task
       ? [
           "仅本次，5 分钟内决定，执行满 5 分钟停止调度并终止本次进程组。不会保存为项目许可。不授予管理员权限。审批和结果会同步到本人微信。",
         ]
       : [
           project
-            ? "长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。"
+            ? (pair ? "只有项目许可" : "") +
+              "长期有效，重启后仍会核对项目和配对。发「查看项目授权」查看或撤销。"
             : modes.includes("folders")
               ? "按目录只允许这一次归档。本步只做上面一项。"
               : "只允许上面这一步。",
           "5 分钟内决定，执行最多 5 分钟。只在本机处理，不上传文件。审批和结果会同步到本人微信。",
         ]),
-    project
+    project && !pair
       ? "确认前可发「撤销授权 " + id.slice(6, 14) + "」取消这张申请。"
       : "发「撤销授权」停止后续操作。多份时发「撤销授权 " +
         id.slice(6, 14) +
@@ -81,7 +152,10 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
   ];
   if (plan.revise && plan.task === "restricted")
     lines.push(
-      "更换缓存后旧卡失效，核对新卡再决定。示例：\n调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+      "调整后旧卡失效。只改缓存，或列全要保留的模块和缓存。外部模块仅本次可执行，不授予目录读取权。核对新卡后再决定。",
+      "调整缓存 " + id.slice(6, 14) + " 「/临时缓存」",
+      "调整测试 " + id.slice(6, 14) + " 只读「/项目/公共库/工具.cjs」缓存「/临时缓存」",
+      "移除全部模块时，把只读部分换成「不读模块」四个字，不带引号。",
     );
   else if (plan.revise)
     lines.push(
@@ -106,7 +180,7 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     itemId: id,
     title: plan.title,
     body,
-    risk: project || plan.task === "machine" ? "high" : "medium",
+    risk: project || modes.includes("machine") ? "high" : "medium",
     options: [
       ...modes.map((mode) => ({ action: "grant-" + mode, label: labels[mode] })),
       { action: "deny", label: "拒绝" },
@@ -142,6 +216,9 @@ export class RequestGrants {
     } catch {
       return false;
     }
+  }
+  hasComparison(id: string): boolean {
+    return !!this.pending.get(id)?.plan.comparison;
   }
   async offer(input: GrantPlan): Promise<void> {
     if (!this.live()) return;
@@ -212,40 +289,49 @@ export class RequestGrants {
     );
     return true;
   }
-  async revise(
-    code: string,
-    text: string,
-    target: "cache" | "folders" = "folders",
-  ): Promise<boolean> {
+  async revise(code: string, text: string, target: Revision = "folders"): Promise<boolean> {
     const id = this.identify(code);
     const offer = id ? this.pending.get(id) : undefined;
     if (
       !offer?.plan.revise ||
       !offer.ref ||
-      (offer.plan.task === "restricted") !== (target === "cache")
+      (offer.plan.task === "restricted") !== (target !== "folders")
     )
       return false;
-    await this.answer({
-      kind: "action",
-      from: this.owner,
-      action: "grant-revise",
-      text,
-      target: offer.view.itemId,
-    });
+    await this.answer(
+      {
+        kind: "action",
+        from: this.owner,
+        action: "grant-revise",
+        text,
+        target: offer.view.itemId,
+      },
+      undefined,
+      target,
+    );
     return true;
   }
-  async answer(input: Extract<Inbound, { kind: "action" }>, source?: OwnerInputSource) {
+  async answer(
+    input: Extract<Inbound, { kind: "action" }>,
+    source?: OwnerInputSource,
+    revision?: Revision,
+  ) {
     const o = this.pending.get(input.target);
     if (!o || input.from !== this.owner || !o.ref) return;
     if (!this.live() || this.clock.now().getTime() >= o.deadline)
       return this.finish(o, "已失效，未执行。");
-    if (input.action === "grant-revise" && o.plan.revise && input.text?.trim()) {
+    if (input.action === "grant-revise" && o.plan.revise && (revision || input.text?.trim())) {
       await this.finish(o, "原说明已失效，未执行。");
       if (!this.live()) return;
       try {
-        await this.offer(await o.plan.revise(input.text.trim()));
+        if (!input.text?.trim()) throw Error("Missing replacement");
+        await this.offer(await o.plan.revise(input.text.trim(), revision));
       } catch {
-        await this.result("新目录无法核实，未执行。请重新指定完整范围。");
+        await this.result(
+          revision === "inputs"
+            ? "无法核实新的测试范围，未执行。请重新申请并列全模块和缓存。"
+            : "新目录无法核实，未执行。请重新指定完整范围。",
+        );
       }
       return;
     }
@@ -261,7 +347,11 @@ export class RequestGrants {
       await this.finish(
         o,
         mode === "project"
-          ? "正在核对项目身份，保存结果将单独通知。"
+          ? o.plan.comparison
+            ? "正在核对文案及项目身份。发「撤销授权 " +
+              input.target.slice(6, 14) +
+              "」可停止后续操作。"
+            : "正在核对项目身份，保存结果将单独通知。"
           : "已选择「" +
               labels[mode] +
               "」。发「撤销授权」停止后续操作。多份时发「撤销授权 " +

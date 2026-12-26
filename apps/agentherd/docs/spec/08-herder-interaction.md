@@ -377,3 +377,44 @@ When a newer PR alert arrives, an explicit reference to the page still
 selects the page. For a review draft, read the feedback and answer in chat.
 Further tool calls are blocked for that draft. Approval and file pickup
 remain separate, including when the owner sends transcribed voice input.
+
+## Explicit combined project requests
+
+A paired owner may ask to perform an exact text edit and then run one
+previously selected restricted test. Handle this request before model
+dispatch. A PR event, a task reply or a general request to check a file
+cannot select this permission. Saving a choice performs neither action.
+A verified owner edit settles a single earlier question about the missing
+action. Take no option on the owner's behalf. An unrelated question or
+a new one that appeared during validation remains available.
+Return one result covering the edit and the observed script exit or
+reason for stopping. Do not claim the script inspected the document.
+
+## Reporting a one-request edit and test
+
+An explicit edit with an account-wide test stays outside the model.
+The owner can limit it to the edit without being asked again. In one
+result, distinguish the confirmed write from subsequent command effects.
+State when installation or testing never started. Report observed exits
+without exposing script output. If a helper disconnects, keep verified
+progress and describe the remaining uncertainty.
+
+## Compare a project document with a temporary draft
+
+A standalone paired message can name two existing documents while the
+owner confirms a project. Show the project, each file and the scope of
+each choice. A single step only compares. The project choice also saves
+the stated future project actions after a successful comparison. Leave
+the draft out of every saved action. Handle a later explicit comparison
+before model dispatch and ask once for both reads. A quote, voice input,
+an attachment or an event cannot request or approve these file operations.
+
+## Revise one pending restricted test
+
+For a standalone owner instruction with the current card's identifier,
+replace the complete module list and scratch location or just the scratch
+location. Ignore quoted or transcribed changes. Retire the old decision
+even when the named replacement fails validation. Show each final path,
+explain that modules can run code, and ask for a fresh decision. Allow
+clearing all optional modules. Keep the original test and the one-run
+limit. A saved project action cannot be edited through this request.

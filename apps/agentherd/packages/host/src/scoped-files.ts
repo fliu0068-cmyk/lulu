@@ -19,6 +19,13 @@ const reasons: Record<string, string> = {
   missing: "文件或目录不存在",
   rule: "权限或规则已变化",
 };
+function protectedText(file: string) {
+  return (
+    /(?:^|[/._ -])(?:passwords?|secrets?|credentials?|tokens?|private[-_ ]?key|api[-_ ]?key|id_rsa|passwd|instructions)(?:[/._ -]|$)/iu.test(
+      file,
+    ) || /(?:密码|密钥|口令|凭据|令牌)/u.test(file)
+  );
+}
 function root(path: string | undefined): string {
   if (
     !path?.startsWith("/") ||
@@ -88,6 +95,11 @@ export function filePlanner(helper: string): PrepareGrant {
     if (input !== undefined) request.child.stdin?.on("error", () => {}).end(input);
     return (await request).stdout.trim();
   }
+  async function textInfo(dir: string, name: string) {
+    const info = await invoke(["edit-info", dir, name]);
+    if (!/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info)) throw Error("Cannot verify text file");
+    return info;
+  }
   async function prepareEdit(
     text: string,
     check: ScopeCheck,
@@ -105,10 +117,7 @@ export function filePlanner(helper: string): PrepareGrant {
       project &&
       (!file.startsWith(root(project.root) + "/") ||
         !/^-?\d+:\d+:\d+:\d+$/.test(project.identity) ||
-        /(?:^|[/._ -])(?:passwords?|secrets?|credentials?|tokens?|private[-_ ]?key|api[-_ ]?key|id_rsa|passwd|instructions)(?:[/._ -]|$)/iu.test(
-          file,
-        ) ||
-        /(?:密码|密钥|口令|凭据|令牌)/u.test(file))
+        protectedText(file))
     )
       throw Error("Ineligible project file");
     if (
@@ -125,12 +134,37 @@ export function filePlanner(helper: string): PrepareGrant {
       !check(paths)
     )
       throw Error("Use a single explicit text replacement");
-    const info = await invoke(["edit-info", dir, name]);
+    const info = await textInfo(dir, name);
     const [parent, version] = info.split("|");
-    if (!parent || !version || !/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info) || !check(paths))
-      throw Error("Cannot verify edit target");
+    if (!parent || !version || !check(paths)) throw Error("Cannot verify edit target");
+    const unchanged = (summary: string) => ({ changed: false, summary });
+    const edit = async (signal: AbortSignal) => {
+      if (signal.aborted || !check(paths) || signal.aborted)
+        return unchanged("授权已失效，未修改。");
+      // Revoke before the next operation. Do not interrupt an in-flight swap.
+      const state = await invoke(
+        project
+          ? ["project-edit", dir, name, parent, version, project.root, project.identity]
+          : ["edit", dir, name, parent, version],
+        undefined,
+        JSON.stringify([old, replacement]),
+      );
+      if (state === "edited") return { changed: true, summary: `已修改 1 处并核对结果。\n${file}` };
+      if (state === "busy") return unchanged("文件正在被其他操作使用，未修改。");
+      if (state === "no-match") return unchanged("找不到指定原文，未修改。");
+      if (state === "ambiguous") return unchanged("原文出现多次，未修改。请提供更长且唯一的原文。");
+      if (state === "invalid-text") return unchanged("无法确认为 UTF-8 纯文本，未修改。");
+      if (state === "limit") return unchanged("替换后超过 1 MiB，未修改。");
+      if (state === "staging") return unchanged("无法安全保存替换内容，未修改。");
+      if (Object.hasOwn(reasons, state)) return unchanged(`${reasons[state]}，未修改。`);
+      if (/^check:\.lulu-edit-[0-9A-F-]{36}$/.test(state))
+        return unchanged(
+          `无法核实修改结果，未自动重试。请检查原文件和同目录临时文件 ${state.slice(6)}。`,
+        );
+      throw Error("Unknown edit result");
+    };
     return {
-      ...(project ? { project } : {}),
+      ...(project ? { project, edit } : {}),
       title: "修改一处文案",
       detail:
         "仅处理下列已有的 UTF-8 文本文件（最多 1 MiB）。原文须恰好出现一次。文件有变化就停止。会在同目录临时复制并核对后替换。",
@@ -138,27 +172,8 @@ export function filePlanner(helper: string): PrepareGrant {
       roots: [{ path: file, use: "仅核对并修改这个文件", recursive: false, file: true }],
       modes: ["step"],
       async execute(mode, signal) {
-        if (mode !== "step" || signal.aborted || !check(paths) || signal.aborted)
-          return "授权已失效，未修改。";
-        // Revoke before the next operation. Do not interrupt an in-flight swap.
-        const state = await invoke(
-          project
-            ? ["project-edit", dir, name, parent, version, project.root, project.identity]
-            : ["edit", dir, name, parent, version],
-          undefined,
-          JSON.stringify([old, replacement]),
-        );
-        if (state === "edited") return `已修改 1 处并核对结果。\n${file}`;
-        if (state === "busy") return "文件正在被其他操作使用，未修改。";
-        if (state === "no-match") return "找不到指定原文，未修改。";
-        if (state === "ambiguous") return "原文出现多次，未修改。请提供更长且唯一的原文。";
-        if (state === "invalid-text") return "无法确认为 UTF-8 纯文本，未修改。";
-        if (state === "limit") return "替换后超过 1 MiB，未修改。";
-        if (state === "staging") return "无法安全保存替换内容，未修改。";
-        if (Object.hasOwn(reasons, state)) return `${reasons[state]}，未修改。`;
-        if (/^check:\.lulu-edit-[0-9A-F-]{36}$/.test(state))
-          return `无法核实修改结果，未自动重试。请检查原文件和同目录临时文件 ${state.slice(6)}。`;
-        throw Error("Unknown edit result");
+        if (mode !== "step") return "授权已失效，未修改。";
+        return (await edit(signal)).summary;
       },
     };
   }
@@ -315,6 +330,36 @@ export function filePlanner(helper: string): PrepareGrant {
     const value = await invoke(["project-id", root(path)]);
     if (!/^-?\d+:\d+:\d+:\d+$/.test(value)) throw Error("Unverified project");
     return value;
+  };
+  planner.compareText = async (project, target, reference, check) => {
+    const base = root(project.root);
+    const file = root(target);
+    const draft = root(reference);
+    const paths = [base, dirname(file), file, dirname(draft), draft];
+    if (
+      !file.startsWith(base + "/") ||
+      draft === base ||
+      draft.startsWith(base + "/") ||
+      !/^-?\d+:\d+:\d+:\d+$/.test(project.identity) ||
+      [file, draft].some((path) => protectedText(path) || redact(path) !== path) ||
+      !check(paths)
+    )
+      throw Error("Ineligible comparison");
+    const args = ["compare-text", base, project.identity];
+    for (const path of [file, draft]) {
+      const dir = dirname(path),
+        name = basename(path);
+      const info = await textInfo(dir, name);
+      if (!check(paths)) throw Error("The comparison scope changed");
+      args.push(dir, name, info);
+    }
+    return async (signal) => {
+      if (signal.aborted || !check(paths)) throw Error("Expired comparison");
+      const result = await invoke(args, signal);
+      if (signal.aborted || !check(paths) || (result !== "same" && result !== "different"))
+        throw Error("Cannot verify the comparison");
+      return result;
+    };
   };
   return planner;
 }

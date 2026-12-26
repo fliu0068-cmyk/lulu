@@ -256,6 +256,14 @@ plus the Core notification, follow-up, GitHub, Herder and Host suites.
    make the pairing check throw. Only the stable control may supply the
    review body to the model. Expect no worker, post or pending approval.
 
+8. In the paired Herder tests, mark a vague review reply as a new
+   topic. Repeat with an explicit request for a review draft. Check no
+   worker starts. Use the review tool and verify one read.
+   Select a page before specifying the edit. Interleave a PR alert and
+   check one dispatch to the selected page with the owner's limits.
+   Reject a shortened instruction. Verify that explicit independent
+   work and an unrelated request can still start once.
+
 Separately verify real model decisions and physical phone receipt during
 active use, after silence, before first contact after restart and following
 reconnection. The local tests provide no evidence of phone visibility.
@@ -288,6 +296,12 @@ titles and byte counts. Let the codes expire, reverse the list and
 request new codes. Match each version label to its original report.
 A label alone cannot select a file. Redeem the new codes and verify the
 exact bytes once each. A separately approved edit gets a different label.
+Complete another page from the desktop before the first Weixin message.
+Approve the write in the pet. On first contact, expect one short summary,
+no earlier approvals and no automatic upload. Quote the summary, compare
+the uploaded bytes and repeat the request. Exactly one copy should arrive
+at the simulated endpoint. Cover a missing server ID, an expired code, a
+new turn, a changed write, an interrupted delivery and a new pairing.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.
 
@@ -382,9 +396,21 @@ paired transport. No production chat or user workspace is needed.
 
 - Confirm only the matching owner action works once. Reject general
   approvals, old references, injected messages and a decision after restart.
+- With a saved edit, ask what to change. Issue a standalone project
+  instruction from each surface. Check that its single result retires
+  the earlier question and timer. Try a late button, a new question
+  during verification, an invalid edit and two ambiguous questions.
+  Preserve separate targets, watch offers and approvals.
 - In the original directory, load the selected module and use the cache.
   Check file and network denials in the test and a Node child, including
   pre-existing links. Verify a changed cache retires the original decision.
+- Replace both modules and scratch storage. Import a sibling module
+  from a directory with spaces and another module relative to that one.
+  Confirm the parent and child can share the new scratch descriptor.
+  Check denials for direct access, unselected siblings and removed
+  inputs. Reject old codes, quotes and buttons, duplicate delivery,
+  invalid replacements, cancellation and changes to retained inputs or
+  their parent directories. Clear all optional modules in a separate run.
 - Serve a small dependency on loopback. Check its request count, installed
   content and the test's independent marker. Run a restricted test at the
   same time as a download. The network choice must stay with the install.
@@ -398,6 +424,27 @@ paired transport. No production chat or user workspace is needed.
   The reply must report the exit, omit project output and make no
   assertion of success. Distinguish installation failure, a skipped test,
   a nonzero test exit and loss of the final result.
+
+### E2E-LULU-PROJECT-CHECK
+
+Run the core project-grants E2E and project-check tests. Cover a corrupt
+action, a changed receipt, the five-minute deadline, a policy change,
+loss of binding and shutdown. A success string alone cannot start a test.
+
+On a Mac, run the outer project-tests and scoped-files suites in source
+and against the signed app. Choose an entry and a module on the desktop.
+Confirm from simulated Weixin. Restart the profile and request one edit
+with that fixed check. Require zero new prompts and one combined result.
+Check the file and exit status separately. Change the script before
+confirmation, before the edit and after the write. Revoke from each
+surface between steps and while a real restricted child runs. Verify a
+fresh decision cannot restart the old work. Test the packaged Host socket
+with a real temporary project. Keep actual phone receipt separate.
+
+Run the desktop project settings scenario with a simulated picker.
+Set `LULU_TEST_CANDIDATE` to the signed app to load its preload and renderer.
+Check the default-off option, required entry, optional modules, stale
+inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).
 
 ## Paired page refusal with cancellation withheld
 
@@ -437,6 +484,43 @@ Blur the pet while a reply is pending, return to chat and verify no
 answer resurfaces. Exercise the separate status check in the Mac panel.
 The signed app must reject fixture commands. Do not perform a live title
 read in automated acceptance. Record live compatibility separately.
+
+### E2E-LULU-EDIT-AND-TEST
+
+Use the core edit-and-test suite and the outer project-tests suite.
+Start with an existing restricted permission and an explicit owner
+instruction to edit a file and install a loopback dependency. Require
+one new high-risk choice. Try a generic yes, stale quote, unpaired input,
+two competing surfaces, a replaced directory and an edited manifest.
+The single-step choice must make no network request.
+
+Select the full sequence in a real temporary project. Verify the literal
+write, one download, one test marker and one final outcome. Compare a
+failed download, exit 27, a lost response, denial, shutdown and revocation
+during download and after the write. Verify no account-wide authority
+survives. For the signed app, also exercise the actual Host socket from
+the outer scoped-files suite. Run a local test that observes the edit.
+Record handset receipt separately from simulated delivery.
+
+## E2E-LULU-PROJECT-REFERENCE
+
+Run the Core decision and project suites, the native scoped file suite,
+and the Weixin scoped file and project test journeys. Use the same
+journeys with the signed Mac application and its own helper.
+
+- Combine a project offer with a reference in a folder containing spaces.
+  Verify the full card, no read before approval, and no permission on
+  refusal or a single step. Deliver a duplicate answer from the other
+  surface. Expect one comparison and no edit or test.
+- Change the project root, the draft, its parent, or its type. Try
+  hidden inputs, links, invalid UTF-8 and a denial. Hold a read across
+  cancellation, expiry, a replacement offer, and loss of pairing.
+  No failed comparison may save a new project action.
+- Inspect the project table after confirmation and restart. Edit in the
+  project and run the named restricted check. Verify that the test is
+  denied access to the draft. Ask to compare again and require a new
+  one-use decision. Revoke and regrant before answering the old card.
+  Confirm both files and the recorded project permissions directly.
 
 ### E2E-LULU-LOCAL-DISCOVERY
 

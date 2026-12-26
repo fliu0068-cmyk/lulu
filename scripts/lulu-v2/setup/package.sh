@@ -36,6 +36,9 @@ grep -q prepareFileGrant "$res/host/packages/host/src/host.ts" &&
 test -f "$res/host/packages/host/src/scoped-files.ts" &&
 test -f "$res/host/packages/host/src/task-exec.ts" &&
 test -f "$res/host/packages/host/src/macos-exec.ts" &&
+test -f "$res/host/packages/core/src/project-grants.ts" &&
+test -f "$res/host/packages/core/src/project-check.ts" &&
+test -f "$res/host/packages/core/src/edit-and-test.ts" &&
 test -f "$res/host/packages/core/src/request-grants.ts" &&
 test -f "$res/host/packages/core/src/request-lifecycle.ts" || {
   echo "请先用当前源码重新构建桌面 Host。" >&2
