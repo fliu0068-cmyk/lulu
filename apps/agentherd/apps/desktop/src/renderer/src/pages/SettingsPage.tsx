@@ -31,6 +31,7 @@ import { isQuiet, quietLine, snoozeUntil } from "../../../shared/pet-notify";
 import { type ShortcutState, shortcutLabel, shortcutOf } from "../../../shared/pet-shortcuts";
 import { THEMES, type Theme } from "../../../shared/theme";
 import { FeishuSection } from "../components/FeishuSection";
+import { ProjectPermissions } from "../components/ProjectPermissions";
 import {
   Button,
   Group,
@@ -78,6 +79,7 @@ export function SettingsPage() {
   return (
     <div className="flex flex-col gap-7">
       <FeishuSection />
+      {status.channel.weixin && <ProjectPermissions />}
 
       {!status.channel.weixin && (
         <>

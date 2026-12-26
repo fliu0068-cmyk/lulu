@@ -22,6 +22,13 @@ import {
 class InvalidBinding extends Error {}
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
+// The owner can match a fresh list to an earlier report even when the
+// order changes. This display label is never parsed as a pickup code.
+function pageLabel(page) {
+  const id = digest(JSON.stringify([page.taskId, page.version])).slice(0, 12).toUpperCase();
+  const mark = id.slice(0, 4) + "-" + id.slice(4, 8) + "-" + id.slice(8);
+  return page.name + " · " + page.size + " 字节 · 版本 " + mark;
+}
 const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
 // These are explicit requests for a file. A bare verb, a filename, a
 // negation or a request to send to someone else cannot select a version.
@@ -47,6 +54,24 @@ function quoteId(ref) {
   const nested = serverId(item.msg_id);
   if (direct && direct !== nested) return;
   return nested;
+}
+// A scope card requires its explicit choice, even when it only offers one step.
+const grantWords = new Map([
+  ["仅允许本步", "grant-step"],
+  ["按目录允许", "grant-folders"],
+  ["始终允许这个项目", "grant-project"],
+  ["本次整机全权", "grant-machine"],
+  ["仅运行受限测试", "grant-restricted"],
+  ["拒绝", "deny"],
+]);
+function grantHint(p, code) {
+  const choices = [...grantWords]
+    .filter(([, action]) => p.actions.includes(action))
+    .map(([word]) => "「" + word + (code ? " " + code : "") + "」")
+    .join("、");
+  return code
+    ? "五分钟内回复" + choices + "。"
+    : "请引用本条回复" + choices + "。无法引用时发送「待审批」。";
 }
 const instructions =
   "请引用对应的审批消息回复「同意」或「拒绝」。不能引用时，发送「待审批」查看应急编号。";
@@ -102,6 +127,12 @@ export class WeixinChannel {
   id = "weixin";
   capabilities = ["free-text", "files"];
   pending = new Map();
+  // Trusted metadata stays off the public message contract and cannot be
+  // reconstructed by a model, a relay or a quoted instruction.
+  sentAt = new WeakMap();
+  ownerSentAt(message) {
+    return this.sentAt.get(message);
+  }
   messages = new Map();
   pickups = new Map();
   tools = new Map();
@@ -118,6 +149,7 @@ export class WeixinChannel {
     traceProgress,
     pages,
     batchAnswer,
+    titleQuery,
   }) {
     Object.assign(this, {
       open,
@@ -126,6 +158,7 @@ export class WeixinChannel {
       status,
       now,
       batchAnswer,
+      titleQuery,
       overBudget,
       traceProgress,
       pages,
@@ -276,6 +309,20 @@ export class WeixinChannel {
     const text = (voice ? item.voice_item?.text : input.text)?.trim() ?? "";
     if (voice && (!text || text.length > 3000))
       return this.note("未取得有效语音转写，请用文字发送。");
+    if (this.live() && this.titleQuery && text) {
+      const context = this.context;
+      const addressed = typeof context?.token === "string" && !!context.token.trim();
+      const direct = addressed && !hasQuote && item.type === Type.TEXT &&
+        input.at >= this.started && input.at <= this.now() + 2000 &&
+        this.now() - input.at < 60000 && m.item_list.length === 1;
+      const reply = await this.titleQuery(text, direct);
+      if (reply !== undefined) {
+        // No recovery entry, quote target, task history, shared echo or retry.
+        if (addressed)
+          return this.enqueue(textItem(reply), context, () => context === this.context);
+        return;
+      }
+    }
     if (isSharedCommand(text) || (/^[/／]/u.test(text) && isTopic(text)))
       return this.note("这条旧版指令在微信共享会话中不可用，未发送给模型。");
     if (this.pages) {
@@ -285,9 +332,13 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const answer = /^(同意|拒绝)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
+        (item.type !== Type.TEXT || hasQuote))
+      return this.note("请单独发送文字指令，未执行文件操作。");
     if (
       !answer &&
+      !/^(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)/u.test(text) &&
       !["待审批", "任务列表", "/status", "status", "/end", "/help"].includes(
         text,
       ) &&
@@ -338,7 +389,7 @@ export class WeixinChannel {
         p.codeUntil = this.now() + 300000;
         await this.enqueue(
           textItem(
-            p.summary +
+            p.grant ? p.summary + "\n" + grantHint(p, code) : p.summary +
               "\n五分钟内应急回复「同意 " +
               code +
               "」或「拒绝 " +
@@ -365,8 +416,11 @@ export class WeixinChannel {
       );
       if (candidates.length !== 1 || !this.live()) return this.note(expired);
       const [p] = candidates;
-      const action = answer[1] === "同意" ? "allow" : "deny";
-      if (!p.actions.includes(action)) return this.note(expired);
+      const action = p.grant
+        ? grantWords.get(answer[1])
+        : answer[1] === "同意" ? "allow" : answer[1] === "拒绝" ? "deny" : undefined;
+      if (!action || !p.actions.includes(action))
+        return this.note(p.grant ? grantHint(p) : expired);
       this.pending.delete(p.target);
       limited(this.closed, p.target, "answered");
       return this.sink({
@@ -377,6 +431,7 @@ export class WeixinChannel {
       });
     }
     if (
+      /^(?:仅允许本步|按目录允许|本次整机全权|仅运行受限测试|始终允许这个项目)(?:\s|[!！。.，,]|$)/u.test(text) ||
       this.batchAnswer(text) ||
       /^(?:同意|拒绝|批准|批|允许|allow|deny|approve)(?:\s|[!！。.，,]|$)/i.test(
         text,
@@ -396,6 +451,8 @@ export class WeixinChannel {
       if (linked.approval) return this.note(instructions);
       message.replyTo = linked.ref;
     }
+    if (item.type === Type.TEXT && !hasQuote && input.at >= this.started && input.at <= this.now())
+      this.sentAt.set(message, input.at);
     if (this.live()) await this.sink(message);
   }
   // Diagnostics are opt-in. Only the random wire pair ID, relative time and
@@ -574,21 +631,10 @@ export class WeixinChannel {
       const lines = pages.map((page) => {
         const p = this.offerPage(page);
         const title = page.title.replace(/[\p{C}]/gu, " ").slice(0, 45);
-        return (
-          title +
-          " · " +
-          page.taskId.slice(0, 8) +
-          "\n" +
-          page.name +
-          " · " +
-          page.size +
-          " 字节　回复「取件 " +
-          p.code +
-          "」"
-        );
+        return [title, pageLabel(page), "回复「取件 " + p.code + "」"].join("\n");
       });
       return this.note(
-        "选择要发到本人微信的网页，编号 5 分钟内有效。\n\n" +
+        "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
           lines.join("\n\n"),
       );
     }
@@ -713,7 +759,7 @@ export class WeixinChannel {
     // Reserve before queueing. Missing receipts never trigger a second write.
     p.queued = true;
     void this.enqueue(
-      textItem("待审批 · " + p.summary + "\n" + quoteInstructions),
+      textItem("待审批 · " + p.summary + "\n" + (p.grant ? grantHint(p) : quoteInstructions)),
       this.context,
       () => {
         if (!this.current(p)) return false;
@@ -749,7 +795,7 @@ export class WeixinChannel {
           page = this.offerPage(file);
           text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
           text = [
-            file.name + " · " + file.size + " 字节",
+            pageLabel(file),
             "5 分钟内引用本条回复「发给我」，或回复「取件 " +
               page.code +
               "」，即可把原件发到本人微信。过期后发「取文件」。",
@@ -789,9 +835,10 @@ export class WeixinChannel {
         (!line.final && this.closed.has(target))
       )
         continue;
+      const grant = target.startsWith("grant:");
       const actions = line.options
         .map((o) => o.action)
-        .filter((a) => a === "allow" || a === "deny");
+        .filter((a) => grant ? [...grantWords.values()].includes(a) : a === "allow" || a === "deny");
       const summary = [
         line.taskLabel,
         operation(line.title, line.body),
@@ -802,7 +849,7 @@ export class WeixinChannel {
         .join("\n");
       if (
         line.final ||
-        !actions.includes("allow") ||
+        (grant ? !actions.some((a) => a.startsWith("grant-")) : !actions.includes("allow")) ||
         !actions.includes("deny")
       ) {
         this.pending.delete(target);
@@ -838,7 +885,8 @@ export class WeixinChannel {
         summary,
         actions,
         ref,
-        until: this.now() + 3600000,
+        grant,
+        until: this.now() + (grant ? 300000 : 3600000),
       };
       this.pending.set(target, p);
       this.offer(p);
@@ -883,6 +931,7 @@ export function createNativeChannel({
   overBudget,
   pages,
   batchAnswer,
+  titleQuery,
 }) {
   const root = dirname(home);
   const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
@@ -893,6 +942,7 @@ export function createNativeChannel({
         ? (event) => console.error("[weixin-progress]", JSON.stringify(event))
         : undefined,
     batchAnswer,
+    titleQuery,
     overBudget,
     pages,
     status(state) {

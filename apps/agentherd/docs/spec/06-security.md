@@ -71,10 +71,120 @@ cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
 
+### Scoped file operations
+
+[ADR 0139](../adr/0139-lulu-scoped-files.md) limits one paired decision to
+one in-memory plan. Reject incomplete or redacted cards, unknown modes,
+unverified roots, overlapping directories and repeated choices. Fail closed
+when a custom guard or deny rule is present. A model, shortcut for ordinary
+approvals, saved rule or quoted command cannot grant this access.
+
+Check the live binding, policy and cancellation before dispatch and at
+operation boundaries. Allow five minutes to choose and five minutes to
+start the requested operations. An operation in progress can finish.
+Never persist a one-time decision across restarts. Neither a refusal nor a scope
+change executes the plan.
+
+Desktop notifications for these requests show only a prompt to open the
+complete card. Do not display paths or replacement text, and do not attach
+actions to a shortened notification. A paired owner may revoke without
+spending conversational budget. Retire authority synchronously on shutdown
+or reconnect before draining sockets, background jobs or other services.
+
+Archive only top-level PDF, DOCX, XLSX and PPTX names starting with a
+valid YYYY-MM month followed by a space, hyphen, underscore or extension.
+Inventory at most 10,000 entries and 200 matching names in total before
+moving anything. Skip unsafe links, changed identities, cross-volume moves
+and existing destinations. The first explicit step may create one named
+month folder before inventory.
+
+Limit a one-step edit to an owned regular non-executable UTF-8 Markdown
+or text file up to 1 MiB. Reject hidden components, known agent instruction
+files, links, concurrent changes, ambiguous matches and oversized results.
+Pass replacement text through a pipe. Do not read the file body before
+approval or include unrelated content in the result.
+
+### Project edit decisions
+
+[ADR 0140](../adr/0140-lulu-project-edits.md) covers a separate owner
+choice. Use only signed-helper operations with the same file limits as a
+one-step edit. Require an owned, verified project directory, including
+its device and birth identity. A system location, a home directory, an app
+profile, overlapping roots or a symlink cannot supply a project scope.
+Reject likely credential and instruction filenames. Continue to apply
+guards, secret redaction and deny rules before each mutation.
+
+Match the live installation, owner, binding, database row and local receipt.
+Evaluate incoming owner instructions independently. Recheck at dispatch,
+including after restart. Unverified authority never starts an edit. An
+earlier request cannot inherit a re-grant. Revoking stops new operations
+before replying. An already-dispatched edit may finish. This decision
+grants no command, archive, network or delivery capability.
+
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.
+
+## One owner-authorized project test
+
+[ADR 0141](../adr/0141-lulu-project-tests.md) defines two disjoint
+one-request decisions. Require the current linked owner and a complete
+card, even in automatic mode. Reject requests under custom guards, deny
+rules, blocked locations and profile overlap. Recheck before dispatch,
+between steps and during execution. Do not expose the runner through
+a worker tool, prompt, PR event, persisted rule or saved project choice.
+
+An approved restricted test can use the original directory, selected
+CommonJS inputs, Node, system runtime files and one temporary cache
+descriptor. Deny ordinary file reads and writes, other executables and
+network access to the test and its descendants. A separate high-risk
+machine choice can access account files and the network. Never infer
+this choice, retry automatically or carry it to a new request.
+
+A project controls its output and can hide a denied operation. Keep raw
+output private. Report the project name, observed exits and unstarted
+steps. A zero exit does not verify that the assertions ran or passed.
+
+## Terminal refusal in a paired owner turn
+
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
+
 For a draft from a watched PR, check the live pairing before and after
 the read. Match the reminder version and relay again before returning
 feedback to the model. A failed check discards the feedback. Reading it
 ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+## Mac folder checks
+
+Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and
+optional. Accept only the panel's current main frame. The renderer selects
+a standard folder and either listing or temporary creation. Never accept
+a supplied path. Check all listings without writing. Report unavailable,
+unverified and cleanup outcomes separately. A check grants no authority
+to a task. Revalidate actual operations independently. Closing a panel cancels
+its folder probe. Each panel owns its busy state.
+## Passive sidebar access
+
+Only the fixed Accessibility status action is exposed to setup. Do not
+prompt or inspect a window during that check. The direct owner route in
+[ADR 0143](../adr/0143-lulu-private-titles.md) can invoke one packaged
+read-only helper with no supplied target, command or selector. Check
+the session, foreground process signature, supported version, window,
+sidebar shape and visible link before reporting the separate title.
+Reject malformed, mixed, truncated or unverified rows as a whole. Never
+treat a failed read as an empty list. Do not request file access, use a
+screenshot, inspect local records or fall through to a general agent.
 
 The model's new-topic choice does not confer permission. With a pending
 follow-up, validate the complete owner message before starting separate

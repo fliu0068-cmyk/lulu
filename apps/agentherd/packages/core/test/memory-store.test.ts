@@ -413,7 +413,7 @@ describe("the owner's profile card (ADR 0091)", () => {
     after.close();
     const check = new DatabaseSync(dbPath);
     expect(check.prepare("SELECT count(*) AS n FROM memory_vectors").get()).toEqual({ n: 0 });
-    expect(check.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 22 });
+    expect(check.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 23 });
     check.close();
   });
 });
