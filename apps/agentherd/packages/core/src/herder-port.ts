@@ -191,7 +191,7 @@ export interface HerderHost {
     images?: OwnerImage[],
     ownerAuthorized?: boolean,
     request?: OwnerRequest,
-  ): void;
+  ): Promise<{ taskId: string; status: "accepted" }>;
   /** A new short name for a task, when its work changed. */
   renameTask(taskId: string, name: string): void;
   cancelTurn(taskId: string): Promise<void>;

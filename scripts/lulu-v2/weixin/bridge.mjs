@@ -16,6 +16,8 @@ export function openState(dir) {
  CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,at INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS native_sends(id TEXT PRIMARY KEY,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,at INTEGER);
+ CREATE TABLE IF NOT EXISTS page_transfers(version TEXT PRIMARY KEY,at INTEGER,state TEXT NOT NULL);
+ UPDATE page_transfers SET state='unknown' WHERE state='sending';
  COMMIT;`);
 		if (
 			!db
@@ -65,12 +67,20 @@ export function openState(dir) {
 					throw e;
 				}
 			},
+			// Version fingerprints only. A crash during transfer cannot be retried by recovery.
+			pageAttempt(version) {
+				return db.prepare("SELECT state FROM page_transfers WHERE version=?").get(version)?.state;
+			},
+			recordPage(version, at, state) {
+				db.prepare("INSERT OR REPLACE INTO page_transfers VALUES(?,?,?)").run(version, at, state);
+			},
 			reserveNative(id, at) {
 				return db.prepare("INSERT OR IGNORE INTO native_sends VALUES(?,?)")
 					.run(id, at).changes === 1;
 			},
 			advance(cursor, now) {
 				db.prepare("UPDATE binding SET cursor=?").run(cursor);
+				db.prepare("DELETE FROM page_transfers WHERE at < ?").run(now - 86400000);
 				db.prepare(
 					"DELETE FROM receipts WHERE at < ? AND state NOT IN ('claimed','handled','unknown')",
 				).run(now - 86400000);

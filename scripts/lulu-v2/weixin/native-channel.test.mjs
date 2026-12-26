@@ -1129,14 +1129,18 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   };
   const task = { id, title: "test", stage: "done" };
   const workspace = { kind: "scratch" };
-  const entry = { role: "tool", status: "completed", text: call.title };
+  const entry = {
+    taskId: id, itemId: decision.itemId, call: "worker", requestId: "checked-request",
+    digest: call.rawInput.pageDigest, name: "index.html", completed: true, createdAt: decision.createdAt,
+  };
   const herd = {
     tasks: () => [task],
+    completedPages: (ownerId) =>
+      decision.ownerId === ownerId && decision.source === "human" && decision.action === "allow"
+        ? [entry] : [],
     store: {
-      recentDecisions: () => [decision],
       getItem: () => item,
-      task: () => ({ cwd, profileId: "pi", workspace }),
-      transcript: () => [entry],
+      task: () => ({ task, cwd, profileId: "pi", workspace }),
     },
   };
   const list = (time = now) => weixinPages(herd, home, owner, time);
@@ -1144,7 +1148,10 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   assert.equal(list(now + 86400000).length, 0);
   for (const [record, field, value] of [
     [task, "stage", "working"],
-    [entry, "status", "failed"],
+    [entry, "completed", false],
+    [entry, "digest", "0".repeat(64)],
+    [entry, "call", ""],
+    [entry, "requestId", ""],
     [workspace, "kind", "copy"],
     [decision, "source", "rule"],
     [decision, "action", "deny"],
@@ -1273,8 +1280,16 @@ test("pickup uses only a fresh complete owner quote, never a filename, latest ta
 
 test("pickup refuses another CDN, a changed binding and a failed upload without retry", async (t) => {
   for (const failure of ["redirect", "binding", "failed", "uncertain"]) {
-    const f = fixture(t, failure === "uncertain");
+    const f = fixture(t);
     await f.init();
+    if (failure === "uncertain") {
+      const send = f.channel.api.sendMessage;
+      f.channel.api.sendMessage = async (args) => {
+        const receipt = await send(args);
+        // A success code without an ID still proves service acceptance.
+        return args.body.msg.item_list[0].type === 4 ? {} : receipt;
+      };
+    }
     f.channel.pages = () => [
       {
         taskId: "page",
@@ -1363,9 +1378,10 @@ for (const { matches, continuing, collision } of [
       const worker = await scriptedPi(
         t,
         continuing
-          ? ["lulu_create_html", null, "write", "read"]
+          ? ["lulu_create_html", null, "lulu_edit_heading"]
           : ["lulu_create_html"],
         html,
+        continuing ? html.replace("text-align:center", "text-align:center;color:blue") : undefined,
       );
       const fake = registerFauxProvider();
       const feed = new PetFeed({ changed() {} });
@@ -1384,7 +1400,7 @@ for (const { matches, continuing, collision } of [
         binding,
         mode: "observe",
         locale: "zh-CN",
-        ...(continuing ? { followUpScope: "test-link" } : {}),
+        followUpScope: "test-link",
         toolProgress: (e) => f.channel.progress(e),
         profiles: [
           {
@@ -1421,7 +1437,7 @@ for (const { matches, continuing, collision } of [
             lookup: false,
           }),
       });
-      if (continuing) f.channel.followUps = herd.followUps;
+      f.channel.followUps = herd.followUps;
       f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
       try {
         await herd.start();
@@ -1534,10 +1550,12 @@ for (const { matches, continuing, collision } of [
           );
           assert.equal(readFileSync(file, "utf8"), html);
           assert.equal(herd.store.getItem(next.target).cwd, cwd);
+          assert.match(next.summary, /只改单行样式，文字不变/);
+          assert.deepEqual(worker.requests[2].tools.map(t => t.function.name), ["lulu_edit_heading"]);
           await f.say("同意", next.server);
-          for (let i = 0; i < 400 && worker.requests.length < 5; i++)
+          for (let i = 0; i < 400 && worker.requests.length < 4; i++)
             await sleep(20);
-          assert.equal(worker.requests.length, 5);
+          assert.equal(worker.requests.length, 4);
           assert.equal(
             readFileSync(file, "utf8"),
             html.replace("text-align:center", "text-align:center;color:blue"),

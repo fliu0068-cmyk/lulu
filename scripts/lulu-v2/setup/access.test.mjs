@@ -162,6 +162,60 @@ test("a folder that can only be listed must never appear writable", {
   assert.equal(await readFile(existing, "utf8"), "unchanged");
 });
 
+test("closing the panel aborts its probe without blocking the next panel", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const module = { exports: {} };
+  const checks = [];
+  let handler, current;
+  class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      current = this;
+      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
+    }
+    loadFile(path) { this.webContents.mainFrame = { url: require("node:url").pathToFileURL(path).href }; }
+    close() { this.emit("closed"); }
+  }
+  const ipcMain = {
+    handle(_name, callback) { handler = callback; },
+    removeHandler() { handler = undefined; },
+  };
+  const source = await readFile(join(ui, "access.cjs"), "utf8");
+  // Defer the native helper, including its response to cancellation.
+  runInNewContext(source.replace("await import(", "await load("), {
+    module, __dirname: ui, AbortController,
+    require: (name) => name === "electron" ? { BrowserWindow, ipcMain } : require(name),
+    load: async () => ({
+      probe(_key, _home, _helper, signal) {
+        const check = Promise.withResolvers();
+        checks.push({ ...check, signal });
+        return check.promise;
+      },
+    }),
+  });
+  function ask(key) {
+    const sender = current.webContents;
+    return handler({ sender, senderFrame: sender.mainFrame }, key);
+  }
+  module.exports.openAccess({ filesHome: ui });
+  const old = ask("Documents");
+  await new Promise(setImmediate);
+  await ask("close");
+  assert.equal(checks[0].signal.aborted, true);
+  module.exports.openAccess({ filesHome: ui });
+  const fresh = ask("Desktop");
+  await new Promise(setImmediate);
+  assert.equal(checks.length, 2);
+  checks[0].resolve("error");
+  await old;
+  assert.equal(await ask("Downloads"), "error");
+  assert.equal(checks[1].signal.aborted, false);
+  checks[1].resolve("listed");
+  assert.equal(await fresh, "listed");
+  current.close();
+
 test("accessibility status stays separate from files and never claims a successful read", async () => {
   const answers = ["trusted", "opened", "denied", "private text", "listed"];
   const { calls, controls, buttons } = await panel(() => answers.shift());

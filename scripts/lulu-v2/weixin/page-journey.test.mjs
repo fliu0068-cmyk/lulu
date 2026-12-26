@@ -1,6 +1,7 @@
 // Run the same scenario in the workspace and with a staged app's own Node,
 // Host, channel, ACP bridge and Pi. Only the model and transport are fixtures.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import test from "node:test";
@@ -44,8 +45,10 @@ const manifest = join(agents, "pi/current.json");
 const pi = res || existsSync(manifest) ? JSON.parse(readFileSync(runtime(manifest), "utf8")) : null;
 const bin = runtime(host, "packages/pi-acp/bin/pi-acp.ts");
 const html =
-  '<!doctype html><meta charset="utf-8"><body style="margin:0;display:grid;place-items:center;min-height:100vh"><h1 style="text-align:center">Hello Lulu</h1></body>';
+  '<!doctype html><meta charset="utf-8"><body style="margin:0;display:grid;place-items:center;min-height:100vh"><h1 style="text-align:center">Hello Lulu</h1>\r\n<p data-copy="keep">报名正文 &amp; 说明</p></body>';
 const blue = html.replace("text-align:center", "text-align:center;color:blue");
+const larger = html.replace("text-align:center","text-align:center;font-size:48px");
+const newHeading = '<h1 style="text-align:center;font-size:48px">Hello Lulu</h1>';
 const request =
   "新建一个测试项目，创建 hello.html，页面中央显示 Hello Lulu，请勿修改已有项目。";
 
@@ -59,10 +62,16 @@ async function until(check, reason) {
   assert.fail(reason);
 }
 
-for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
+const headingCases = [
+  "heading", "changed", "rejected-heading", "extra", "insert", "semantic", "blue",
+  "unchanged", "another", "ambiguous", "no-call", "nested", "style", "duplicate", "main-text", "main-body",
+];
+for (const scenario of ["create", "deny", "withheld", "reconnect", "direct", "recovered-direct", ...headingCases]) {
   const deny = scenario === "deny" || scenario === "withheld";
-  const offline = scenario === "reconnect";
-  test(scenario === "withheld"
+  const offline = scenario === "reconnect" || scenario === "recovered-direct";
+  const direct = scenario === "direct" || scenario === "recovered-direct";
+  const heading = headingCases.includes(scenario);
+  test(direct ? "verified natural page pickup: " + scenario : heading ? "verified heading edit: " + scenario : scenario === "withheld"
     ? "refusal seals the Pi turn even when the session cancellation is withheld"
     : deny
     ? "refusal closes the page request without a write or pickup"
@@ -73,15 +82,32 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
     skip: !res && !pi && "local Pi unavailable",
   }, async (t) => {
     const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
-    const unchanged = ["first", "second"].map((name) => dirtyProject(f.home, name));
+    const count = scenario === "blue" ? 0 : scenario === "semantic" ? 1 : 2;
+    const unchanged = ["first", "second"].slice(0, count).map((name) => dirtyProject(f.home, name));
     const uploads = captureUploads(f, decryptAesEcb);
-    const worker = await scriptedPi(
-      t,
-      deny ? ["lulu_create_html"] : ["lulu_create_html", null, "write", "read"],
-      html,
-    );
+    const original = scenario === "ambiguous" ? html + "<h1>Another</h1>"
+      : scenario === "main-text" ? "<main>Hello Lulu</main>"
+      : scenario === "main-body" ? "<main>Hello Lulu</main><p>正文</p>" : html;
+    const proposed = {
+      "main-text": "<main>Other content</main>",
+      "main-body": '<main style="color:blue">Hello Lulu</main>',
+      extra: blue.replace("报名正文", "额外改写"),
+      insert: newHeading + "<p>额外改写</p>",
+      blue: newHeading.replace("font-size:48px", "color:blue"),
+      unchanged: '<h1 style="text-align:center">Hello Lulu</h1>',
+      another: '<h1 onclick="bad()">Hello Lulu</h1>',
+      nested: '<h1 style="text-align:center"><span>Hello Lulu</span></h1>',
+      style: newHeading.replace("font-size:48px", "display:none"),
+      duplicate: newHeading.replace("<h1 ", '<h1 style="text-align:center" '),
+    };
+    const steps = deny ? ["lulu_create_html"]
+      : scenario === "no-call" ? ["lulu_create_html", null]
+      : heading && scenario !== "extra" ? ["lulu_create_html", null, "lulu_edit_heading"]
+      : ["lulu_create_html", null, "write", "read"];
+    const worker = await scriptedPi(t, steps, original, proposed[scenario] ?? (heading ? newHeading : undefined));
     const fake = registerFauxProvider();
     const feed = new PetFeed({ changed() {} });
+    let herder;
     const herd = new Herd({
       home: f.home,
       userHome: f.home,
@@ -90,6 +116,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
       locale: "zh-CN",
       mode: "observe",
       followUpScope: "test-link",
+      pagePickup: (message) => f.channel.pagePickup(message),
       bindingCurrent: () => f.channel.live(),
       toolProgress: (e) => f.channel.progress(e),
       profiles: [
@@ -116,7 +143,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
         launchFor: () => ({ env: worker.env }),
       },
       herder: (host) =>
-        new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false }),
+        (herder = new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false })),
     });
     f.channel.followUps = herd.followUps;
     f.channel.pages = (taskId) => weixinPages(herd, f.home, binding.ownerId, Date.now(), taskId);
@@ -204,13 +231,28 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
       assert.equal(cards().length, offline ? 0 : 1);
       assert.equal(worker.requests.length, 2);
       assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /Hello Lulu/);
-      assert.equal(readFileSync(file, "utf8"), html);
+      assert.equal(readFileSync(file, "utf8"), original);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       const [first] = reports();
       assert.equal(uploads.length, 0);
-      await f.say("直接给我文件", first.id);
-      await f.say("发给我", first.id);
-      assert.deepEqual(uploads, [Buffer.from(html)]);
+      const collect = async (text) => {
+        await herder.idle();
+        await f.channel.queue;
+        fake.setResponses([
+          reply([tool("request_page", {})], { stopReason: "toolUse" }),
+          reply("已在手机上打开"),
+        ]);
+        await f.say(text);
+        await herder.idle();
+        await f.channel.queue;
+        assert.ok(!f.sent.some((m) => m.text?.includes("已在手机上打开")));
+      };
+      if (direct) await collect("发我看看");
+      else {
+        await f.say("直接给我文件", first.id);
+        await f.say("发给我", first.id);
+      }
+      assert.deepEqual(uploads, [Buffer.from(original)]);
       if (offline) {
         assert.ok(pageMark(first.text));
         assert.doesNotMatch(first.text, /已结束|<!doctype|workspace|\/tasks\//iu);
@@ -223,27 +265,66 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
         assert.equal(f.sent.filter((m) => m.item.type === 4).length, 1);
         return;
       }
-      const change = "把标题改成蓝色";
+      const edits = {
+        blue: "把标题改成蓝色",
+        changed: "别碰正文，把主标题调大些",
+        "rejected-heading": "正文还是原样，主标题大些",
+        semantic: "最上面 Hello Lulu 那行看起来还是小，帮我再放大点",
+      };
+      const change = edits[scenario] ?? (heading
+        ? "报名页标题再大一点，正文字一个都不要改"
+        : "把这个网页的文字改成蓝色");
       fake.setResponses([
-        reply([tool("session_prompt", { task: task.id, text: change })], { stopReason: "toolUse" }),
+        reply([tool("session_prompt", { task: task.id, text: change, ...(scenario === "semantic" ? {headingOnly:true} : {}) })], { stopReason: "toolUse" }),
         reply("正在修改"),
         reply("已修改标题"),
       ]);
       const follow = f.packet(change, first.id);
       await f.channel.receive(follow);
       await f.channel.receive(follow);
+      if (["extra", "insert", "ambiguous", "unchanged", "another", "nested", "style", "duplicate", "main-text", "main-body", "no-call"].includes(scenario)) {
+        await until(() => herd.tasks()[0].stage === "failed", "unverified revision did not stop");
+        await f.channel.queue;
+        assert.equal(cards().length, 1);
+        assert.equal(reports().length, 1);
+        assert.equal(readFileSync(file, "utf8"), original);
+        assert.equal(uploads.length, 1);
+        assert.deepEqual(readdirSync(dir), ["hello.html"]);
+        return;
+      }
       const next = await approval();
+      if (heading) {
+        assert.deepEqual(worker.requests[2].tools.map(t => t.function.name), ["lulu_edit_heading"]);
+        assert.match(next.summary, /只改.*标题/);
+        assert.ok(next.summary.includes(pageMark(first.text)));
+        assert.match(next.summary, scenario === "blue" ? /color:blue/ : /font-size:48px/);
+        assert.doesNotMatch(JSON.stringify(herd.store.getItem(next.target).toolCall.rawInput), /报名正文/);
+        assert.doesNotMatch(next.summary, /报名正文/);
+      }
       assert.notEqual(next.target, initial.target);
       assert.equal(herd.store.getItem(next.target).cwd, dir);
       await f.say("同意", initial.server);
-      assert.equal(readFileSync(file, "utf8"), html);
+      assert.equal(readFileSync(file, "utf8"), original);
       assert.equal(f.channel.pending.size, 1);
+      if (scenario === "changed" || scenario === "rejected-heading") {
+        const current = scenario === "changed" ? html.replace("报名正文","本人保存") : html;
+        if (scenario === "changed") writeFileSync(file, current);
+        await f.say(scenario === "changed" ? "同意" : "拒绝", next.server);
+        await until(() => herd.tasks()[0].stage === "failed", "revision failure not reported");
+        await f.channel.queue;
+        assert.equal(readFileSync(file, "utf8"), current);
+        assert.equal(reports().length, 1);
+        assert.equal(cards().length, 2);
+        assert.equal(uploads.length, 1);
+        assert.deepEqual(weixinPages(herd, f.home, binding.ownerId), []);
+        return;
+      }
       await f.say("同意", next.server);
       await until(() => reports().length === 2, "missing updated pickup report");
       await f.channel.queue;
       assert.equal(cards().length, 2);
-      assert.equal(worker.requests.length, 5);
-      assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /color:blue/);
+      assert.equal(worker.requests.length, heading ? 4 : 5);
+      assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), heading && scenario !== "blue" ? /font-size:48px/ : /color:blue/);
       assert.equal(herd.tasks()[0].stage, "done");
       assert.deepEqual(
         herd.tasks().map((row) => row.id),
@@ -254,15 +335,18 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
           .length,
         1,
       );
-      assert.equal(readFileSync(file, "utf8"), blue);
+      assert.equal(readFileSync(file, "utf8"), heading && scenario !== "blue" ? larger : blue);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
-      await f.say("发给我", first.id);
+      if (!direct) await f.say("发给我", first.id);
       assert.equal(uploads.length, 1);
       const originalMark = pageMark(first.text);
       const revisedMark = pageMark(reports()[1].text);
       assert.ok(originalMark && revisedMark && originalMark !== revisedMark);
-      await f.say("发给我html文件", reports()[1].id);
-      assert.deepEqual(uploads, [Buffer.from(html), Buffer.from(blue)]);
+      if (direct) {
+        await collect("给我刚改好的那份");
+        await f.say("发给我", first.id);
+      } else await f.say("发给我html文件", reports()[1].id);
+      assert.deepEqual(uploads, [Buffer.from(original), Buffer.from(heading && scenario !== "blue" ? larger : blue)]);
       assert.deepEqual(
         f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
         ["hello.html", "hello.html"],
@@ -276,6 +360,90 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
     }
   });
 }
+
+test("an expired report still identifies the right namesake in a reordered pickup list", async (t) => {
+  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, true);
+  await f.init();
+  const uploads = captureUploads(f, decryptAesEcb);
+  const name = "hello.html";
+  const items = new Map();
+  const decisions = [];
+  const tasks = [];
+  for (const suffix of ["a", "b"]) {
+    const id = suffix.repeat(8) + "-1234-4567-8901-123456789012";
+    const cwd = join(f.home, "tasks", id.slice(0, 8));
+    mkdirSync(cwd, { recursive: true });
+    const file = join(cwd, name);
+    const content = "<h1>" + suffix + "</h1>";
+    writeFileSync(file, content);
+    const itemId = "private-action-" + suffix;
+    tasks.push({
+      id, cwd, title: "创建网页", profileId: "pi", stage: "done", workspace: { kind: "scratch" },
+    });
+    decisions.push({
+      ownerId: binding.ownerId, action: "allow", source: "human", itemId,
+      createdAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    items.set(itemId, {
+      cwd, sessionId: id, profileId: "pi", kind: "permission", state: "decided",
+      toolCall: { kind: "edit", title: "Write " + file, paths: [file], rawInput: { path: name, content } },
+    });
+  }
+  const herd = {
+    tasks: () => tasks,
+    completedPages: (owner, _at, taskId) => decisions.flatMap((d) => {
+      const item = items.get(d.itemId);
+      if (d.ownerId !== owner || (taskId && item.sessionId !== taskId)) return [];
+      return [{
+        ...d, taskId: item.sessionId, requestId: "request-" + d.itemId, call: "call-" + d.itemId,
+        completed: true, name,
+        digest: createHash("sha256").update(item.toolCall.rawInput.content).digest("hex"),
+      }];
+    }),
+    store: {
+      task: (id) => tasks.find((row) => row.id === id),
+      getItem: (id) => items.get(id),
+    },
+  };
+  f.channel.pages = (id) => weixinPages(herd, f.home, binding.ownerId, Date.now(), id);
+  assert.equal(f.channel.pages().length, 2);
+  for (const { id } of tasks)
+    await f.channel.send({ kind: "report", result: "done", taskId: id, title: "网页完成", body: "已创建" });
+  await f.channel.queue;
+  const [a, b] = f.sent;
+  const first = pageMark(a.text);
+  const second = pageMark(b.text);
+  assert.ok(first && second && first !== second, "namesakes need distinct marks on their reports");
+  const expired = a.text.match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(expired);
+  f.later(300000);
+  decisions.reverse();
+  await f.say(expired);
+  await f.say("取文件");
+  const list = f.sent.at(-1).text;
+  const rows = list.split("\n\n").slice(1);
+  assert.deepEqual(rows.map(pageMark), [second, first]);
+  for (const text of [a.text, b.text, list]) {
+    assert.ok(!text.includes(f.home));
+    assert.doesNotMatch(text, /private-action-/u);
+  }
+  await f.say("取件 " + first);
+  assert.equal(uploads.length, 0);
+  const claim = rows[1].match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(claim);
+  await f.say(claim);
+  await f.say(claim);
+  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>")]);
+  const other = rows[0].match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(other);
+  await f.say(other);
+  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>"), Buffer.from("<h1>b</h1>")]);
+  assert.deepEqual(
+    f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
+    [name, name],
+  );
+  assert.deepEqual(f.received, []);
+});
 
 for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
   test("paired review read ends " + outcome, { timeout: 15000 }, async (t) => {
@@ -351,8 +519,15 @@ for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
       await f.channel.recovery;
       await f.channel.queue;
       assert.equal(interrupted, true);
-      assert.equal(results.length, 1);
-      assert.equal(results[0].includes(feedback), outcome === "current");
+      // Lost or uncheckable pairing ends the request before another model call.
+      // A dismissed review still gives the same owner a safe explanation.
+      const stopped = outcome === "unpaired" || outcome === "unavailable";
+      assert.equal(results.length, stopped ? 0 : 1);
+      assert.equal(results.some((r) => r.includes(feedback)), outcome === "current");
+      if (stopped) {
+        assert.ok(f.sent.every((m) => !m.text?.includes("已核对")));
+        assert.ok(!JSON.stringify(herd.store.herderLog()).includes(feedback));
+      }
       assert.deepEqual(herd.tasks(), []);
       assert.deepEqual(feed.pending(), []);
       assert.ok(f.sent.every((m) => !m.text?.includes(feedback)));
@@ -362,82 +537,3 @@ for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
     }
   });
 }
-
-test("an expired report still identifies the right namesake in a reordered pickup list", async (t) => {
-  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, true);
-  await f.init();
-  const uploads = captureUploads(f, decryptAesEcb);
-  const name = "hello.html";
-  const items = new Map();
-  const decisions = [];
-  const tasks = [];
-  for (const suffix of ["a", "b"]) {
-    const id = suffix.repeat(8) + "-1234-4567-8901-123456789012";
-    const cwd = join(f.home, "tasks", id.slice(0, 8));
-    mkdirSync(cwd, { recursive: true });
-    const file = join(cwd, name);
-    const content = "<h1>" + suffix + "</h1>";
-    writeFileSync(file, content);
-    const itemId = "private-action-" + suffix;
-    tasks.push({
-      id, cwd, title: "创建网页", profileId: "pi", stage: "done", workspace: { kind: "scratch" },
-    });
-    decisions.push({
-      ownerId: binding.ownerId, action: "allow", source: "human", itemId,
-      createdAt: new Date(Date.now() - 1000).toISOString(),
-    });
-    items.set(itemId, {
-      cwd, sessionId: id, profileId: "pi", kind: "permission", state: "decided",
-      toolCall: { kind: "edit", title: "Write " + file, paths: [file], rawInput: { path: name, content } },
-    });
-  }
-  const herd = {
-    tasks: () => tasks,
-    store: {
-      task: (id) => tasks.find((row) => row.id === id),
-      getItem: (id) => items.get(id),
-      recentDecisions: () => decisions,
-      transcript: (id) => [{
-        role: "tool", status: "completed", text: "Write " + join(f.home, "tasks", id.slice(0, 8), name),
-      }],
-    },
-  };
-  f.channel.pages = (id) => weixinPages(herd, f.home, binding.ownerId, Date.now(), id);
-  assert.equal(f.channel.pages().length, 2);
-  for (const { id } of tasks)
-    await f.channel.send({ kind: "report", result: "done", taskId: id, title: "网页完成", body: "已创建" });
-  await f.channel.queue;
-  const [a, b] = f.sent;
-  const first = pageMark(a.text);
-  const second = pageMark(b.text);
-  assert.ok(first && second && first !== second, "namesakes need distinct marks on their reports");
-  const expired = a.text.match(/取件 [A-F0-9]{8}/u)?.[0];
-  assert.ok(expired);
-  f.later(300000);
-  decisions.reverse();
-  await f.say(expired);
-  await f.say("取文件");
-  const list = f.sent.at(-1).text;
-  const rows = list.split("\n\n").slice(1);
-  assert.deepEqual(rows.map(pageMark), [second, first]);
-  for (const text of [a.text, b.text, list]) {
-    assert.ok(!text.includes(f.home));
-    assert.doesNotMatch(text, /private-action-/u);
-  }
-  await f.say("取件 " + first);
-  assert.equal(uploads.length, 0);
-  const claim = rows[1].match(/取件 [A-F0-9]{8}/u)?.[0];
-  assert.ok(claim);
-  await f.say(claim);
-  await f.say(claim);
-  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>")]);
-  const other = rows[0].match(/取件 [A-F0-9]{8}/u)?.[0];
-  assert.ok(other);
-  await f.say(other);
-  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>"), Buffer.from("<h1>b</h1>")]);
-  assert.deepEqual(
-    f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
-    [name, name],
-  );
-  assert.deepEqual(f.received, []);
-});
