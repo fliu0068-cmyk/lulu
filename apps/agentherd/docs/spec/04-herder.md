@@ -992,13 +992,16 @@ personal impact, uncertainty, source and a short reference. Defer during
 quiet hours, an open decision or a relay. Note-only findings stay silent.
 At the configured morning digest hour on a later day, or on explicit request,
 check up to four pending originals. Never summarize changed, unavailable,
-expired, paused or resolved evidence. Empty reviews stay silent.
+expired, paused or resolved evidence. Empty reviews stay silent. A review
+interrupted by an approval can retry on the next idle tick. The first
+published automatic digest marks that day complete.
 
 Prefer an explicit code or a current quoted message. A short follow-up
 such as “我还差什么” can refer to a single current finding after recent
 discovery conversation. Ask for a reference if several remain. Use the
 stored evidence for questions about conditions, changes, dates and materials.
-A correction records the owner's wording on this item and suppresses the
+A disabled desktop reference gets a local rejection without entering the
+Herder. A correction records the owner's wording on this item and suppresses the
 old conclusion. Completion resolves the record. A stop pauses just its
 source. No reply can start work or decide an approval. Use an independent
 owner command for actions. See [ADR 0163](../adr/0163-lulu-discovery-conversation.md).

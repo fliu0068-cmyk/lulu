@@ -786,3 +786,41 @@ it("reviews an eligible item once after the configured digest hour on the next d
   await vi.advanceTimersByTimeAsync(60000);
   expect(show).toHaveBeenCalledTimes(1);
 });
+
+it("retries the morning digest after an approval interrupts its original read", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2027, 1, 4, 20, 0, 0));
+  const show = vi.fn(),
+    pending = deferOriginal();
+  let quiet = true,
+    busy = false,
+    hold = false;
+  const h = setup(undefined, {
+    quiet: () => quiet,
+    busy: () => busy,
+    digestHour: () => 9,
+    show,
+    read: async () => (hold ? pending.promise : original),
+  });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  await vi.advanceTimersByTimeAsync(10);
+  quiet = false;
+  vi.setSystemTime(new Date(2027, 1, 5, 8, 58, 0));
+  await vi.advanceTimersByTimeAsync(60000);
+  hold = true;
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(h.worker.view().reviewingDigest).toBe(true);
+  busy = true;
+  pending.resolve(original);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(show).not.toHaveBeenCalled();
+  expect(h.worker.view().items[0].messageId).toBeNull();
+  hold = false;
+  busy = false;
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(show).toHaveBeenCalledTimes(1);
+});

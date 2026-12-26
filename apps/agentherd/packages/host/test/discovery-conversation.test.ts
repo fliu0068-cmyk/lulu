@@ -268,3 +268,14 @@ it("does not treat a request to submit as completion or shift a repeated complet
   await h.host.petSay("已解决");
   expect(h.host.discovery().items.find((i) => i.id === a.id)?.resolved).toBe(false);
 });
+
+it("returns a visible local rejection when an owner submits a reference after disabling conversation", async () => {
+  const h = await setup();
+  h.change({ kind: "conversation", enabled: true });
+  const item = await h.add("关闭提醒");
+  h.change({ kind: "conversation", enabled: false });
+  const view = await h.host.petSay("发现 " + item.messageId + " 已解决");
+  expect(view.goalReply).toContain("已关闭");
+  expect(h.host.discovery().items[0].resolved).toBe(false);
+  expect(h.history()).toHaveLength(1);
+});

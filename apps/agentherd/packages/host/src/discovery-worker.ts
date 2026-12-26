@@ -226,7 +226,6 @@ export class DiscoveryWorker {
       )
       .slice(0, 4);
     if (!pending.length) return;
-    if (!manual) this.journal.save({ digestDay: day });
     const controller = new AbortController();
     this.digest = controller;
     this.opts.changed();
@@ -266,7 +265,11 @@ export class DiscoveryWorker {
           });
         }
       }
-      if (!signal.aborted && this.live()) this.conversation.publish(checked, true);
+      if (signal.aborted || !this.live()) return;
+      const published = this.conversation.publish(checked, true);
+      // A check or incoming approval can displace a pending digest. Retry
+      // at the next idle tick unless a post actually committed.
+      if (published && !manual) this.journal.save({ digestDay: day });
     };
     void review()
       .catch(() => {})

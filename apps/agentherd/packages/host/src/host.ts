@@ -1,4 +1,5 @@
 import type { DiscoveryChange, DiscoveryView } from "./api.ts";
+import { isDiscoveryReference } from "./discovery-conversation.ts";
 import { discoveryOriginal, type ReadOriginal } from "./discovery-source.ts";
 import { leaveDiscoveryProfile } from "./discovery-store.ts";
 import { DiscoveryWorker, offlineDiscovery } from "./discovery-worker.ts";
@@ -1963,6 +1964,16 @@ export class Host implements HostApi {
   private readonly privateTitles = titleQuery();
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
+    if (
+      isDiscoveryReference(text) &&
+      (!this.discoveryWorker?.conversation.active() || paths.length)
+    )
+      return {
+        ...this.pet(),
+        goalReply: paths.length
+          ? "请单独引用发现，不要附带文件。"
+          : "发现对话已关闭或当前档案不可用，未处理这条引用。",
+      };
     if (!paths.length && this.discoveryWorker?.conversation.reply(text)) return this.pet();
     if (
       !paths.length &&

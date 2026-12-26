@@ -23,6 +23,7 @@ export interface ConversationOptions {
 }
 
 const codePattern = /^发现\s*[#＃]?([0-9a-f]{8})(?:[\s，,：:]+|$)/iu;
+export const isDiscoveryReference = (text: string) => codePattern.test(text.trim());
 const done =
   /^(?:我)?(?:(?:已经|已)(?:解决|处理|完成|提交|投递|投过|交过|做完|搞定)(?:好了|过了|了)?|(?:解决|处理|完成|提交|投递|投过|交过|做完|搞定)(?:好了|过了|了)|投过|交过|搞定)$/u;
 const stop =
@@ -105,7 +106,7 @@ export class DiscoveryConversation {
         .map((ref) => ref.code),
     }));
   }
-  private active() {
+  active() {
     const s = this.journal.state;
     return this.opts.live() && s.enabled && s.conversation === true;
   }
@@ -154,6 +155,7 @@ export class DiscoveryConversation {
     });
     const post = this.append(refs, text, undefined, items);
     if (paired) this.forward(post, true);
+    return true;
   }
 
   private forward(post: DiscoveryPost, proactive: boolean, evidence = false) {
