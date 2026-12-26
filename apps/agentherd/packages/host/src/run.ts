@@ -9,6 +9,7 @@ import { mcpSocketPath, serveMcp } from "./mcp-socket.ts";
 import { searchPath } from "./profiles.ts";
 import { applySystemProxy } from "./proxy.ts";
 import { type ApiServer, serveApi, socketPath } from "./server.ts";
+import { titleQuery } from "./visible-titles.ts";
 
 export interface RunHostOptions {
   home: string;
@@ -56,6 +57,7 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
         overBudget,
         pages,
         batchAnswer: parseBatchAnswer,
+        titleQuery: titleQuery(),
       });
   }
   const host = new Host({

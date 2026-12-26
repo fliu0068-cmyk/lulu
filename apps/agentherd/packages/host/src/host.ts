@@ -1,6 +1,7 @@
 import { findLessons } from "./lulu-class.ts";
 import { prepareFileGrant } from "./scoped-files.ts";
 import { prepareProjectTest } from "./task-exec.ts";
+import { titleQuery } from "./visible-titles.ts";
 import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -1159,6 +1160,8 @@ export class Host implements HostApi {
     this.wecomApps.close();
     this.setupRun++;
     await this.dingTalkAccount?.stop();
+    // A memory job may be waiting for model files or an in-flight inference.
+    await this.embedder?.close();
     await this.stopHerd();
   }
 
@@ -1845,6 +1848,8 @@ export class Host implements HostApi {
     return goalReminder(this.opts.home, now, () => this.briefTasks(now));
   }
 
+  private readonly privateTitles = titleQuery();
+
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     if (
       !paths.length &&
@@ -1860,6 +1865,10 @@ export class Host implements HostApi {
       await this.petFeed.say(text);
       return this.pet();
     }
+    // This answer lives only in this request's return value. Skip style,
+    // history, chat echoes, agent dispatch and the normal notification feed.
+    const privateReply = await this.privateTitles(text, paths.length === 0);
+    if (privateReply !== undefined) return { ...this.pet(), privateReply };
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     if (isSharedCommand(text) || isTopic(text))
       return { ...this.pet(), goalReply: "这条旧版指令已停用，未发送给模型。" };

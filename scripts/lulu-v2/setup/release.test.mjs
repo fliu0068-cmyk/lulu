@@ -30,6 +30,15 @@ test("the Mac installer uses the release version and tests the signed page journ
   assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTasks"') > launcher);
   const project = source.indexOf("weixin/project-tests.test.mjs");
   assert.ok(project > sign && project < source.indexOf("hdiutil create"));
+  const titles = source.indexOf("LuluTitles.swift");
+  assert.ok(titles > helper && titles < sign);
+  assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTitles"') > titles);
+  assert.doesNotMatch(source, /LULU_TITLE_FIXTURES/);
+  for (const suite of ["setup/visible-titles.test.mjs", "weixin/visible-titles.test.mjs"]) {
+    assert.ok(source.indexOf(suite) > sign && source.indexOf(suite) < source.indexOf("hdiutil create"));
+  }
+  const access = source.indexOf("setup/access.test.mjs");
+  assert.ok(access > sign && access < source.indexOf("hdiutil create"));
 });
 
 test("signed Mac package matches its sources and has no shared Host files", {
@@ -63,6 +72,11 @@ test("signed Mac package matches its sources and has no shared Host files", {
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
   }
+  for (const name of ["access.html", "access.js", "access.cjs", "access-preload.cjs",
+      "index.html", "entry.mjs", "view.js", "style.css", "access.mjs"]) {
+    const base = name === "access.mjs" ? "trial/scripts/lulu-v2/setup" : "app/setup";
+    assert.equal(readFileSync(join(res, base, name), "utf8"), read("scripts/lulu-v2/setup/" + name));
+  }
   for (const name of ["LuluFiles", "LuluTasks"]) {
     const helper = join(res, "trial", name);
     assert.equal(realpathSync(helper), join(realpathSync(res), "trial", name));
@@ -73,8 +87,13 @@ test("signed Mac package matches its sources and has no shared Host files", {
   for (const sub of [
     "packages/pi-acp/extension/gate.ts",
     "packages/host/src/weixin-pages.ts",
+    "packages/host/src/visible-titles.ts",
+    "packages/host/src/run.ts",
     "packages/host/src/host.ts",
     "packages/host/src/scoped-files.ts",
+    "packages/core/src/store.ts",
+    "packages/core/src/store-schema.ts",
+    "packages/core/src/upgrade-copy.ts",
     "packages/host/src/task-exec.ts",
     "packages/host/src/macos-exec.ts",
     "packages/core/src/edit-and-test.ts",
@@ -82,6 +101,10 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/core/src/project-grants.ts",
     "packages/core/src/request-grants.ts",
     "packages/core/src/owner-commands.ts",
+    "packages/acp-client/src/connection.ts",
+    "packages/acp-client/src/mapping.ts",
+    "packages/pi-acp/src/bridge.ts",
+    "packages/core/src/permission.ts",
   ]) {
     assert.equal(readFileSync(join(host, sub), "utf8"), read("apps/agentherd/" + sub));
   }

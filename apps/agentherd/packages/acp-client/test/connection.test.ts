@@ -78,6 +78,12 @@ function nextPermission(conn: AgentConnection): Promise<PermissionRequest> {
   });
 }
 
+// ACP replies and mock diagnostics travel on separate pipes. A completed
+// turn does not mean the corresponding stderr chunk has arrived yet.
+async function expectDiagnostic(conn: AgentConnection, text: string): Promise<void> {
+  await expect.poll(() => conn.stderr().join("\n")).toContain(text);
+}
+
 const PERMISSION = `
 turns:
   - - message: "starting"
@@ -111,7 +117,7 @@ describe("startAgent with the mock agent", () => {
       "starting",
       "ran",
     ]);
-    expect(conn.stderr().join("\n")).toContain('"optionId":"allow"');
+    await expectDiagnostic(conn, '"optionId":"allow"');
     expect(conn.stderr().join("\n")).not.toContain('"optionId":"always"');
   });
 
@@ -122,7 +128,7 @@ describe("startAgent with the mock agent", () => {
     (await asked).respond({ kind: "deny" });
     expect(await turn).toEqual({ stopReason: "end_turn" });
     expect(updates.filter((u) => u.type === "message").map((u) => u.text)).toEqual(["starting"]);
-    expect(conn.stderr().join("\n")).toContain('"outcome":"deny"');
+    await expectDiagnostic(conn, '"outcome":"deny"');
   });
 
   it("only the first respond counts", async () => {
@@ -134,7 +140,7 @@ describe("startAgent with the mock agent", () => {
     expect(p.respond({ kind: "allow" })).toBe(false);
     expect(p.answered).toBe(true);
     await turn;
-    expect(conn.stderr().join("\n")).toContain('"outcome":"deny"');
+    await expectDiagnostic(conn, '"outcome":"deny"');
   });
 
   it("cancel answers open requests cancelled and ends the turn cancelled", async () => {
@@ -391,7 +397,7 @@ describe("setModel (ADR 0104)", () => {
   it("picks the session's model by the agent's own name", async () => {
     const { conn, sessionId } = await start("turns: []\n");
     await conn.setModel(sessionId, "gemini-3.8-flash");
-    expect(conn.stderr().join("\n")).toContain("config model=gemini-3.8-flash");
+    await expectDiagnostic(conn, "config model=gemini-3.8-flash");
   });
   it("turns the model's name into the id the session offers it under (DSH, ADR 0106)", async () => {
     const { conn, sessionId } = await start(
@@ -404,9 +410,7 @@ describe("setModel (ADR 0104)", () => {
       ].join("\n"),
     );
     await conn.setModel(sessionId, "claude-sonnet-5-5");
-    expect(conn.stderr().join("\n")).toContain(
-      'config model=["personal-claude","claude-sonnet-5-5"]',
-    );
+    await expectDiagnostic(conn, 'config model=["personal-claude","claude-sonnet-5-5"]');
   });
 });
 
@@ -450,10 +454,9 @@ describe("prepareSession (ADR 0112)", () => {
   it("counts the mode as established when the session confirms it after the request", async () => {
     const { conn, sessionId } = await start("set_mode: confirm\nturns: []\n");
     await conn.prepareSession(sessionId, "guarded");
-    const log = conn.stderr().join("\n");
-    expect(log).toContain("mode guarded");
+    await expectDiagnostic(conn, "mode guarded");
     // The confirmation came before any work: there is no prompt line yet.
-    expect(log).not.toContain("prompt ");
+    expect(conn.stderr().join("\n")).not.toContain("prompt ");
   });
 
   it("sessionMode reports the latest mode, before and after prepareSession", async () => {
@@ -527,7 +530,7 @@ describe("prepareSession (ADR 0112)", () => {
     await conn.loadSession(id, dir);
     await conn.prepareSession(id, "guarded");
     await conn.setModel(id, "glm-5.3");
-    expect(conn.stderr().join("\n")).toContain("config model=glm-5.3");
+    await expectDiagnostic(conn, "config model=glm-5.3");
   });
 
   it("times out within timeoutMs when session/set_mode RPC hangs", async () => {

@@ -1,4 +1,5 @@
 // The Host binds each operation to a single owner request and a verified scope.
+// The setup panel probes access with the same executable as owner-approved file operations.
 import Darwin
 import Foundation
 
@@ -15,6 +16,36 @@ func directory(_ path: String) -> Int32 {
     guard path.hasPrefix("/"), !path.utf8.contains(0),
           !path.split(separator: "/").contains("..") else { errno = EINVAL; return -1 }
     return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+}
+
+func probe(_ path: String, writing: Bool) -> String {
+    let fd = writing
+        ? open(path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        : directory(path)
+    guard fd >= 0 else { return status(errno) }
+    defer { close(fd) }
+    guard let id = verified(fd, path) else { return "unsupported" }
+    if !writing {
+        let copy = dup(fd)
+        guard copy >= 0 else { return "error" }
+        guard let stream = fdopendir(copy) else { close(copy); return status(errno) }
+        defer { closedir(stream) }
+        errno = 0
+        _ = readdir(stream)
+        guard errno == 0 else { return status(errno) }
+        return verified(fd, path, id) != nil ? "listed" : "unsupported"
+    }
+    let name = ".lulu-check-" + UUID().uuidString
+    let file = openat(fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard file >= 0 else { return status(errno) }
+    defer { close(file) }
+    // Unlink the exclusive file immediately. The descriptor remains writable.
+    var scratch = stat()
+    guard sameFile(fd, name, file), unlinkat(fd, name, 0) == 0,
+          fstat(file, &scratch) == 0, scratch.st_nlink == 0 else { return "cleanup" }
+    var byte: UInt8 = 0
+    guard write(file, &byte, 1) == 1, fsync(file) == 0 else { return status(errno) }
+    return verified(fd, path, id) != nil ? "writable" : "unsupported"
 }
 
 // Bind the directory identity without scanning its entries before approval.
@@ -258,7 +289,9 @@ func editText(_ args: [String]) -> String {
 }
 
 let args = CommandLine.arguments
-if args.count == 3 && args[1] == "project-id" {
+if args.count == 3 && ["list", "write-probe"].contains(args[1]) {
+    print(probe(args[2], writing: args[1] == "write-probe"))
+} else if args.count == 3 && args[1] == "project-id" {
     let fd = open(args[2], O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
     defer { if fd >= 0 { close(fd) } }
     print(projectID(fd, args[2]) ?? "unsafe")

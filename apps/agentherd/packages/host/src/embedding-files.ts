@@ -23,6 +23,7 @@ export async function ensureEmbeddingFiles(
   dir: string,
   log: (line: string) => void,
   request = fetch,
+  signal?: AbortSignal,
 ): Promise<void> {
   const pending = new Map(Object.entries(files));
   for (const [name, expected] of pending) {
@@ -33,8 +34,10 @@ export async function ensureEmbeddingFiles(
     if (!pending.size) return;
     try {
       for (const [name, expected] of pending) {
+        signal?.throwIfAborted();
+        const timeout = AbortSignal.timeout(name.endsWith(".onnx") ? 60000 : 10000);
         const response = await request(`${root}/${name}`, {
-          signal: AbortSignal.timeout(name.endsWith(".onnx") ? 60000 : 10000),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!response.ok) throw Error(`HTTP ${response.status}`);
         const bytes = new Uint8Array(await response.arrayBuffer());
@@ -51,6 +54,7 @@ export async function ensureEmbeddingFiles(
         pending.delete(name);
       }
     } catch (error) {
+      signal?.throwIfAborted();
       log(`[memory] ${new URL(root).hostname}: ${(error as Error).message}`);
     }
   }
