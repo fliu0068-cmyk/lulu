@@ -1,3 +1,4 @@
+import { pageScope } from "./page-revision.ts";
 // The core facade (docs/spec/02-architecture.md §1). It receives a Channel; it imports no
 // channel package and no Electron. The work lives in the parts it wires together:
 // owner-commands.ts (inbound), relay.ts, task-runner.ts (task lifecycle and turns),
@@ -524,6 +525,19 @@ export class Herd {
    */
   mcp(token: string, msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
     return this.ctx.mcp.handle(token, msg);
+  }
+
+  /** Inspect only receipts issued by this live pairing. No approval or transfer here. */
+  completedPages(owner: string, now: number, taskId?: string) {
+    const ctx = this.ctx;
+    if (
+      ctx.opts.channel.id !== "weixin" ||
+      !ctx.opts.followUpScope ||
+      owner !== ctx.opts.binding.ownerId ||
+      !captureBinding(ctx)()
+    )
+      return [];
+    return ctx.store.completedPages(owner, pageScope(ctx), now, taskId);
   }
 
   /** All tasks this Herd follows or followed. */

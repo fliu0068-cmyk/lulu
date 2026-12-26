@@ -262,6 +262,13 @@ Each kind of message looks different, the same in Feishu and in the app:
 | Every model fails | The owner's message stays queued and runs when a model works; a timer or letter waits and is tried again quietly | Red card with the error, the start of the owner's words and 「重试」, once; closed when what it held ran, or as out of date after a restart (ADR 0037) |
 | 401, no balance, 400 | No retry | Red card naming what to change |
 
+These retries apply to work that can still run. A paired refusal, skip,
+timeout or cancellation ends the request, including a held retry. The task
+report accounts for completed and unconfirmed steps. A connection request
+may already have asked the owner or started opening an app. Do not replay
+it after a model error. Ask the owner to check the pending question or the
+connection in Settings. An unrelated pending message still resumes.
+
 The owner's message is never dropped silently: it is handled, or the owner is told why not.
 
 ## 6. The 主管 page and its action log
@@ -423,3 +430,25 @@ An explicit one-time edit followed by a named restricted check also
 stays outside the model. The owner chooses the two steps together or the
 edit alone. Report the confirmed write even if the script fails or
 cannot start. Avoid claims that the script inspected the changed text.
+
+### Repeated memory failures
+
+For an owner message or an answer, check each memory operation against
+the live entries. A prefix must be nonempty and unique. Validate the
+complete batch before writing. Record a removal or save only after the
+store commits it. Keep progress in the active turn, never on disk.
+
+Let the Herder look up the target or correct a deterministic input error.
+On a second identical missing target or validation failure in the same
+state, end the turn after the tool batch. A missing ID stays missing even
+if unrelated arguments change. Treat a known deleted entry's displayed
+prefix and full ID as the same target. Unrelated reads do not erase the
+failure. A valid correction, a changed target, a live restored version or
+new evidence still goes through the usual checks. A new owner turn starts
+with no prior failures.
+
+Tell the owner what was committed and what could not be saved, using the
+store outcome. Distinguish an entry removed in this turn from one that
+could not be found. Never infer a previous deletion from absence. No
+extra model summary is needed. This rule does not set a general retry
+limit on worker tasks, network errors or unrelated tools.

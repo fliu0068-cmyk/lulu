@@ -258,6 +258,7 @@ export interface HostOptions {
     progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
     followUpScope?: string;
     ownerSentAt?: (message: object) => number | undefined;
+    pagePickup?: NonNullable<import("@agentherd/core").HerdOptions["pagePickup"]>;
     live?: () => boolean;
     followUps?: NonNullable<Herd["followUps"]>;
   };
@@ -1240,6 +1241,7 @@ export class Host implements HostApi {
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
       ...(weixin?.ownerSentAt ? { ownerSentAt: (m: object) => weixin.ownerSentAt?.(m) } : {}),
+      ...(weixin?.pagePickup ? { pagePickup: (m: object) => weixin.pagePickup?.(m) } : {}),
       ...(weixin?.live
         ? {
             projectPermissionsChanged: () =>
@@ -1945,7 +1947,9 @@ export class Host implements HostApi {
     }
     // This answer lives only in this request's return value. Skip style,
     // history, chat echoes, agent dispatch and the normal notification feed.
-    const privateReply = await this.privateTitles(text, paths.length === 0);
+    const privateReply = await this.privateTitles(text, paths.length === 0, () =>
+      paths.length === 0 ? { updates: this.herd?.followUps?.pageEvidence() ?? [] } : undefined,
+    );
     if (privateReply !== undefined) return { ...this.pet(), privateReply };
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     if (isSharedCommand(text) || isTopic(text))

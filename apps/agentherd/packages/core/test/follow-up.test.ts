@@ -185,3 +185,36 @@ it("page lookup failures never suppress a task result or persist unexpected valu
   expect(JSON.stringify(follow.pending())).not.toContain("/private/path");
   db.close();
 });
+
+it("keeps settled page evidence local to the live binding and matching version", async () => {
+  const { db, follow, open } = fixture();
+  const turn = follow.begin("a");
+  let version = "a".repeat(64);
+  follow.pageVersionFor = () => version;
+  await follow.publish(
+    { id: "task:a", turn, taskId: "a", change: "done", summary: "Ready" },
+    completion("a"),
+  );
+  const key = follow.current()[0]?.key;
+  if (!key) throw Error("Missing report");
+  expect(follow.pageEvidence("wrong")).toEqual([]);
+  expect(follow.pageEvidence(key)[0]?.pageVersion).toBe(version);
+  const attempt = follow.claim(key);
+  if (!attempt) throw Error("Missing attempt");
+  expect(follow.pageEvidence()).toEqual([]);
+  follow.settle(key, attempt, "accepted");
+  expect(follow.current()[0]?.pageVersion).toBeUndefined();
+  expect(follow.pageEvidence(key)[0]?.pageVersion).toBe(version);
+  for (const other of [open(), open("other-owner")]) {
+    other.pageVersionFor = () => version;
+    expect(other.pageEvidence(key)).toEqual([]);
+  }
+  version = "b".repeat(64);
+  expect(follow.pageEvidence(key)).toEqual([]);
+  version = "a".repeat(64);
+  follow.begin("a");
+  expect(follow.pageEvidence(key)).toEqual([]);
+  follow.stop();
+  expect(follow.pageEvidence()).toEqual([]);
+  db.close();
+});

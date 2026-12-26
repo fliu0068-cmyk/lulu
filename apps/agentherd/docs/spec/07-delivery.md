@@ -1,5 +1,69 @@
 # 07. Delivery
 
+### E2E-LULU-HERDER-STOP
+
+In `packages/herder/test/owner-stop.test.ts`, script one model batch that
+hands work to a task and then tries to end a different task. Close the
+first request synchronously and during the wait. Check actual callbacks,
+renames, model calls, alerts, replies and restart state. Repeat during
+backoff, key lookup and pairing loss. Preserve a fresh owner turn, a
+separate pending message and two concurrent public reads. Lose the model
+response after a connection question and count the questions.
+In `page-journey.test.mjs`, interrupt a review read by losing the pairing
+or making its check throw. Expect no follow-up model call or stale message.
+The paired and dismissed controls still reach the model, with feedback
+only for the current review.
+
+### E2E-LULU-OWNER-PAGE-REQUEST
+
+In `current-page.test.mjs`, request the sole current page in text and a
+voice transcript. Vary the model proposal independently. Verify refusal,
+topic change, two reports, duplicate names beyond the display window,
+choice expiry, context and pairing changes, repeated envelopes, missing
+receipts, explicit repeat requests, restart and owner feedback. Inspect
+the decrypted bytes. In `page-journey.test.mjs`, run Pi through creation,
+a separately approved edit and recovery after first contact. Use simulated
+transport and a scripted model. Check actual phone delivery separately.
+
+### E2E-LULU-PAGE-RECEIPT
+
+In the native adapter's `page-receipts.test.mjs`, approve two attempts
+with the same bytes and call ID on separate requests. Fail the second and
+deliver a late completion. Neither the old offer nor the failed attempt
+can be read. Test restart, binding loss, a different owner, equal times,
+a running task, 1 MiB and 24 hours. Keep an approved version visible after
+10,000 unrelated decisions and 2,000 transcript entries. List twelve
+versions five at a time while new versions arrive and ordering changes.
+
+### E2E-LULU-HEADING-REVISION
+
+Create a page containing a plain heading, CRLF, non-ASCII prose and an
+entity. Ask for a larger or blue heading after picking up the original.
+Compare the version and both headings on the second card. Approve once.
+Compare all bytes in the file and the second attachment. Repeat with an
+implicit request, a refusal, two headings, a changed file, a whole-page
+write, an extra paragraph and an event handler. Require no unverified
+update. Preserve the paired desktop to voice flow for a page made of a
+single main. Reject changed text there or a main next to other prose.
+Exercise late answers, link and directory replacement, disk and
+readback failures separately. See `page-journey.test.mjs`,
+`checked-heading.test.mjs` and `checked-page.test.mjs` in the Lulu Weixin
+adapter. They use a scripted model or callbacks and a simulated transport.
+
+### E2E-LULU-MEMORY-PROGRESS
+
+Run `packages/herder/test/memory-progress.test.ts` with the real Herder
+loop, in-memory SQLite and a scripted provider. Remove one entry. Reject
+a save without owner evidence, search, then repeat the missing removal
+fifteen times before the scripted final reply. The original script has
+nineteen provider requests. Stop after five, with one owner-facing account
+of the completed removal and failed save. Do not expose a raw identifier.
+
+Verify a changed target, replacement, restored entry, new evidence, blank
+identifier, a new owner turn and unrelated reads. A failed operation in
+an atomic batch writes nothing. Once stopped, no further memory tool call
+in the same batch can write.
+
 ## 1. Milestones
 
 | ID | Name | Result | Exit criteria |
@@ -592,3 +656,28 @@ Check the phone and pet replies, the saved conversation and a subsequent
 status question. An ordinary how-to question must still get a useful reply.
 In `packages/herder/test/tools.test.ts`, reject a wrong receipt and ensure a
 failed rename cannot cause a successful hand-off to be retried.
+
+### E2E-LULU-PAGE-SELECTION
+
+Use the paired Herder with two tasks named hello.html. Ask for a blue
+heading on desktop. Before the owner selects the registration page on
+Weixin, insert a review alert. Expect one question, no earlier action,
+one admission for the chosen task with both owner messages verbatim,
+and zero new workers or review reads. Repeat after a question on another
+topic with a named page. No target question is needed. Test stale menu
+references, changed versions, duplicate prefixes, conflicting quotes,
+cancellation, mixed folder restrictions and capture requests in the
+Herder tool tests. This checks hand-off, not the resulting file bytes.
+
+### E2E-LULU-PRIVATE-PAGE
+
+After a synthetic title query, cite a current page report and request a
+larger heading with no body edits. Verify verbatim routing and the original
+quote. Repeat without a quote and with a named page. Reject mixed requests
+for message content (including an implicit “read the previous one”), stale
+updates, partial references, compound lines and lost page proof.
+Only one title read is allowed. No returned title reaches the shared feed.
+See the Host and Weixin `visible-titles` tests. Task selection and write
+approval are separate checks. Repeat with a real follow-up journal and an
+accepted recovery message. Verify that replacing the page or reopening the
+store cannot reuse the in-memory evidence.

@@ -23,6 +23,7 @@ import {
   MemoryStore,
 } from "./memory-store.ts";
 import { ACTIONS_TABLE_SQL, ActionStore } from "./outside-actions.ts";
+import type { PageWrite } from "./page-revision.ts";
 import { pendingTextKey, releaseKey, remoteTurnKey } from "./pi-recovery.ts";
 import {
   absent,
@@ -1145,6 +1146,81 @@ export class Store {
       this.deleteState(RESUME_NOTICE);
     }, true);
     return pending;
+  }
+
+  /** The latest approved attempt owns the name, even if it never completes.
+   * A late notification cannot make a superseded attempt current again. */
+  recordPage(taskId: string, write: PageWrite): boolean {
+    const key = `lulu.write:${taskId}/${write.name.toLowerCase()}`;
+    if (!write.completed) {
+      this.setState(key, write);
+      return true;
+    }
+    const pending = JSON.stringify({ ...write, completed: false });
+    return (
+      this.db
+        .prepare("UPDATE state SET value_json = ? WHERE key = ? AND value_json = ?")
+        .run(JSON.stringify(write), key, pending).changes === 1
+    );
+  }
+
+  /** An implicit heading edit requires a single file on the task. */
+  pageBase(taskId: string): PageWrite | undefined {
+    if (!/^[0-9a-f-]{36}$/.test(taskId)) return;
+    const rows = this.db
+      .prepare("SELECT value_json FROM state WHERE key GLOB ? ORDER BY key LIMIT 2")
+      .all(`lulu.write:${taskId}/*`);
+    if (!rows[0]) return;
+    const write = JSON.parse(String(rows[0].value_json)) as PageWrite;
+    return rows.length === 1 ? write : { ...write, ambiguous: true };
+  }
+
+  /** Scope before sorting. Do not use either the inbox or the transcript display window. */
+  completedPages(owner: string, scope: string, now: number, taskId?: string) {
+    if (
+      !owner ||
+      !scope ||
+      !Number.isFinite(now) ||
+      (taskId !== undefined && !/^[0-9a-f-]{36}$/.test(taskId))
+    )
+      return [];
+    const rows = this.db
+      .prepare(`
+      SELECT s.key, s.value_json, i.session_id, d.item_id, d.created_at
+      FROM state s JOIN items i ON i.id = json_extract(s.value_json,'$.itemId')
+      JOIN decisions d ON d.item_id = i.id
+      WHERE s.key GLOB ? AND json_extract(s.value_json,'$.completed') = 1
+        AND json_extract(s.value_json,'$.scope') = ?
+        AND i.profile_id = 'pi' AND i.kind = 'permission' AND i.state = 'decided'
+        AND d.owner_id = ? AND d.source = 'human' AND d.action = 'allow'
+        AND d.created_at > ? AND d.created_at <= ?
+        AND NOT EXISTS (SELECT 1 FROM decisions other WHERE other.item_id = d.item_id
+          AND other.rowid <> d.rowid)
+      ORDER BY d.created_at DESC, d.rowid DESC, s.key
+    `)
+      .all(
+        taskId ? `lulu.write:${taskId}/*` : "lulu.write:*",
+        scope,
+        owner,
+        new Date(now - 86400000).toISOString(),
+        new Date(now).toISOString(),
+      );
+    return rows.flatMap((row) => {
+      const write = JSON.parse(String(row.value_json)) as PageWrite;
+      const id = String(row.session_id);
+      if (
+        write.completed !== true ||
+        !write.call ||
+        !write.requestId ||
+        write.itemId !== row.item_id ||
+        write.scope !== scope ||
+        typeof write.name !== "string" ||
+        row.key !== `lulu.write:${id}/${write.name.toLowerCase()}` ||
+        (taskId !== undefined && id !== taskId)
+      )
+        return [];
+      return [{ ...write, taskId: id, createdAt: String(row.created_at) }];
+    });
   }
 
   getState<T>(key: string): T | undefined {
