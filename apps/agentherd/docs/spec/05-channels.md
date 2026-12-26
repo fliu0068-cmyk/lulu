@@ -356,3 +356,12 @@ a new message ID. Reject quotes, stale or compound requests and changes
 of binding. Never echo results, attach a task, retry a private reply or
 offer it for later pickup. The focused desktop pet clears the answer on
 dismissal, loss of focus, leaving chat, another submission or 60 seconds.
+
+### Page edits after a private title query
+
+A request to leave a web page's body alone may proceed to ordinary routing
+when a current completion has page evidence. A quote must identify that live
+update. Unquoted text must independently name a page. Preserve the original
+words, including the restriction. This check neither chooses the task nor
+confers write access. Incomplete quotes, unverified context and requests
+to read message bodies stay private. Preserve the privacy flag on this path.

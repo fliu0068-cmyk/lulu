@@ -327,7 +327,18 @@ export class WeixinChannel {
       const direct = addressed && !hasQuote && item.type === Type.TEXT &&
         input.at >= this.started && input.at <= this.now() + 2000 &&
         this.now() - input.at < 60000 && m.item_list.length === 1;
-      const reply = await this.titleQuery(text, direct);
+      const reply = await this.titleQuery(text, direct, () => {
+        if (!addressed || item.type !== Type.TEXT || m.item_list.length !== 1 ||
+            input.at < this.started || input.at > this.now() + 2000 || this.now() - input.at >= 60000)
+          return;
+        const linked = quoted && this.messages.get(quoted);
+        if (hasQuote && (!linked?.followKey || linked.approval || Object.hasOwn(quote, "partial_text")))
+          return;
+        return {
+          updates: this.followUps?.current() ?? [],
+          ...(hasQuote ? { quotedKey: linked.followKey } : {}),
+        };
+      });
       if (reply !== undefined) {
         // No recovery entry, quote target, task history, shared echo or retry.
         if (addressed)

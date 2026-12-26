@@ -112,3 +112,36 @@ it("requires standalone intent and stays passive in a source checkout", async ()
   expect(read).toHaveBeenCalledTimes(1);
   expect(await titleQuery()("列出豆包会话名")).toContain("尚未确认");
 });
+
+it("distinguishes preserving a verified page body from reading private messages", async () => {
+  const read = vi.fn().mockResolvedValue(good);
+  const ask = titleQuery(read);
+  const page = { id: "task:a", taskId: "a", change: "done", key: "a", pageVersion: "a".repeat(64) };
+  const live = () => ({ updates: [page] });
+  await ask("列出豆包会话名");
+  for (const text of [
+    "报名页，别改正文，只把标题调大",
+    "报名页，正文还是原样，字体小点",
+    "报名页，正文字一个都不要改，标题调大",
+    "报名页，正文一个字都不要改，标题调大",
+  ])
+    expect(await ask(text, true, live)).toBeUndefined();
+  for (const text of [
+    "把这些会话最后一条发给我",
+    "报名页，别改正文，标题调大，继续查",
+    "报名页，别动正文，标题调大，换个办法",
+    "标题大点，别动正文",
+    "报名页标题不变，把正文发过来",
+  ])
+    expect(await ask(text, true, live)).toContain("未读取");
+  const edit = "报名页，别改正文，只把标题调大";
+  expect(await ask(edit, true, () => ({ updates: [{ ...page, change: "failed" }] }))).toContain(
+    "未读取",
+  );
+  expect(
+    await ask(edit, true, () => {
+      throw Error("unavailable");
+    }),
+  ).toContain("未读取");
+  expect(read).toHaveBeenCalledTimes(1);
+});

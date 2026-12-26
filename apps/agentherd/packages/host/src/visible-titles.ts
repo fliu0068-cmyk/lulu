@@ -83,10 +83,65 @@ function format(snapshot: unknown): string {
   return result.length <= 2600 ? result : unable;
 }
 
+const privateFollowUp =
+  /(?:^继续[。！？!?]?$|截一张图|把它们|这些标题|上面这些|上述会话|最后一条|正文|截[屏图]|会话内容|本地记录|聊天记录|消息内容|消息预览|上条消息|继续查|换种方式|换个办法|展开看看|打开第|点开)/u;
+
+type PageContext = {
+  updates: readonly {
+    id: string;
+    taskId?: string;
+    change: string;
+    pageVersion?: string;
+    key: string;
+  }[];
+  quotedKey?: string;
+};
+
+// This only removes a false privacy match. It cannot select a task, dispatch it, or approve a write.
+function preservesPageBody(words: string, context?: () => PageContext | undefined): boolean {
+  if (!context || !words.includes("正文") || /[\p{C}]/u.test(words)) return false;
+  if (
+    /(?:会话|消息|对话|聊天|记录|上面|它们|这些|截图|截屏|最后一条|预览|打开第|点开|发送|发给|读出|念出|转发|复制)/u.test(
+      words,
+    )
+  )
+    return false;
+  const rest = words.replace(
+    /(?:(?:别|不要|不用|不许|不必|禁止|不能)(?:再|去)?(?:改动?|修改|碰|动|更改|调整|变更)(?:页面的?)?正文|正文(?:还是原样|(?:保持|维持)?(?:原样|不变)|(?:一个字|字一个|一个标点|字)?(?:也|都)?(?:别|不要|不用|不许|不能|不)(?:改动?|修改|动|碰|更改)))/u,
+    "",
+  );
+  if (
+    rest === words ||
+    privateFollowUp.test(rest) ||
+    !/(?:标题|字号|字体|颜色|样式|页眉|布局)/u.test(rest)
+  )
+    return false;
+  try {
+    const page = context();
+    if (!page || (!page.quotedKey && !/(?:网页|页面|[\p{L}\p{N}]{2,}页|\.html?\b)/iu.test(rest)))
+      return false;
+    return page.updates.some(
+      (u) =>
+        !!u.taskId &&
+        u.id === `task:${u.taskId}` &&
+        u.change === "done" &&
+        !!u.pageVersion &&
+        /^[a-f0-9]{64}$/u.test(u.pageVersion) &&
+        (!page.quotedKey || u.key === page.quotedKey),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function titleQuery(read: () => Promise<unknown> = nativeRead) {
   // Remember only that a private query happened, never a returned title.
   let recent = false;
-  return async (text: string, direct = true): Promise<string | undefined> => {
+  return async (
+    text: string,
+    direct = true,
+    page?: () => PageContext | undefined,
+  ): Promise<string | undefined> => {
     const words = text.trim().replace(/\s+/gu, "");
     const candidate =
       /(?:豆包|doubao)/iu.test(words) && /(?:会话|聊天|对话|标题|消息列表)/u.test(words);
@@ -96,13 +151,8 @@ export function titleQuery(read: () => Promise<unknown> = nativeRead) {
     )
       return;
     if (!candidate) {
-      if (
-        recent &&
-        /(?:^继续[。！？!?]?$|截一张图|把它们|这些标题|上面这些|上述会话|最后一条|正文|截[屏图]|会话内容|本地记录|聊天记录|消息内容|消息预览|上条消息|继续查|换种方式|换个办法|展开看看|打开第|点开)/u.test(
-          words,
-        )
-      )
-        return refused;
+      if (recent && preservesPageBody(words, page)) return;
+      if (recent && privateFollowUp.test(words)) return refused;
       recent = false;
       return;
     }
