@@ -17,6 +17,7 @@ import {
   studyVersion,
 } from "./discovery-academic.ts";
 import { eventSource, ownerClues, publicSources, type Source } from "./discovery-context.ts";
+import { DiscoveryConversation, type DiscoverySend } from "./discovery-conversation.ts";
 import { opportunitySources } from "./discovery-opportunities.ts";
 import { planDiscovery } from "./discovery-planner.ts";
 import { assessDiscovery } from "./discovery-policy.ts";
@@ -30,6 +31,9 @@ export function deadlinePassed(item: DiscoveryItem, now: number): boolean {
   return !!deadline && Date.parse(deadline) <= now;
 }
 
+function localDay(now: Date) {
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
 const INTERVAL = 6 * 60 * 60_000;
 const TIMEOUT = 60_000;
 
@@ -42,6 +46,11 @@ interface Options {
   complete: Completer;
   read: ReadOriginal;
   changed: () => void;
+  show?: (line: import("./api.ts").PetLine) => void;
+  send?: DiscoverySend;
+  busy?: () => boolean;
+  digestHour?: () => number;
+  latest?: () => string | undefined;
 }
 
 interface Run {
@@ -72,10 +81,39 @@ export class DiscoveryWorker {
   // Bounded by the profile limit. Keep one pending check per shared record.
   private readonly pendingStudies = new Set<string>();
   private stopped = false;
+  private digest?: AbortController;
+  readonly conversation: DiscoveryConversation;
 
   constructor(opts: Options) {
     this.opts = opts;
     this.journal = new DiscoveryStore(opts.db, opts.identity);
+    this.conversation = new DiscoveryConversation(this.journal, {
+      live: () => this.live(),
+      quiet: opts.quiet,
+      busy: () => opts.busy?.() ?? false,
+      send: opts.send,
+      changed: opts.changed,
+      show: (line) => opts.show?.(line),
+      latest: () => [opts.db.herderTurns(1)[0]?.at ?? "", opts.latest?.() ?? ""].sort().at(-1),
+      safe: (text) =>
+        text.length <= 320 &&
+        opts.db.memory.redact(text) === text &&
+        !/[\p{Cc}\p{Cf}]|https?:|@|\/Users\/|\/home\/|-----BEGIN|«redacted»|1[3-9]\d{9}/iu.test(
+          text,
+        ),
+      valid: (item, delivering) => this.valid(item, delivering),
+      act: (item, action, correction) => {
+        if (action === "stop")
+          this.change(this.session, { kind: "pause", topic: item.topic, paused: true });
+        else {
+          this.journal.save({
+            items: this.journal.state.items.map((i) =>
+              i === item ? { ...i, resolved: true, correction } : i,
+            ),
+          });
+        }
+      },
+    });
     this.schedule();
   }
 
@@ -86,8 +124,11 @@ export class DiscoveryWorker {
   view(): DiscoveryView {
     if (!this.live()) return offlineDiscovery();
     const source = this.active?.source;
+    const { posts: _posts, sequence: _sequence, digestDay: _day, ...visible } = this.journal.state;
     const view: DiscoveryView = structuredClone({
-      ...this.journal.state,
+      ...visible,
+      paired: !!this.opts.send,
+      reviewingDigest: !!this.digest,
       session: this.session,
       running: !!this.active,
       current: source && { topic: source.topic, source: source.source },
@@ -116,6 +157,127 @@ export class DiscoveryWorker {
     return view;
   }
 
+  private context() {
+    return createHash("sha256")
+      .update(JSON.stringify(ownerClues(this.opts.db, this.journal.since, Date.now())))
+      .digest("hex");
+  }
+
+  private sourceFor(item: DiscoveryItem): Source | undefined {
+    const letterId = item.eligibility?.letterId;
+    if (letterId !== undefined) {
+      const letter = this.opts.db.mailbox.letter(letterId);
+      const source = letter && eventSource(this.opts.db, letter, this.journal.since);
+      return source?.topic === item.topic && source.url === item.url ? source : undefined;
+    }
+    if (item.topic.startsWith("study:")) {
+      const study = this.journal.state.studies?.find((s) => studyTopic(s.id) === item.topic);
+      return study && studyVersion(study) === item.version ? studySource(study) : undefined;
+    }
+    return [...publicSources, ...opportunitySources, ...admissions].find(
+      (s) => s.topic === item.topic && s.source === item.source,
+    );
+  }
+
+  private valid(item: DiscoveryItem, delivering: boolean) {
+    return (
+      this.live() &&
+      this.journal.state.enabled &&
+      this.journal.item(item.id) === item &&
+      item.status === "verified" &&
+      item.decision !== "noted" &&
+      !item.resolved &&
+      !this.journal.paused(item.topic) &&
+      !deadlinePassed(item, Date.now()) &&
+      !!this.sourceFor(item) &&
+      (!delivering ||
+        (!!item.eligibility &&
+          item.eligibility.until > Date.now() &&
+          item.eligibility.context === this.context()))
+    );
+  }
+  private cancelDigest() {
+    this.digest?.abort();
+    this.digest = undefined;
+  }
+  private reviewDigest(manual: boolean) {
+    const state = this.journal.state;
+    if (
+      !this.live() ||
+      this.digest ||
+      this.active ||
+      !state.enabled ||
+      state.conversation !== true ||
+      this.opts.quiet() ||
+      this.opts.busy?.()
+    )
+      return;
+    const now = new Date(),
+      day = localDay(now);
+    if (!manual && (state.digestDay === day || now.getHours() < (this.opts.digestHour?.() ?? 8)))
+      return;
+    const pending = state.items
+      .filter(
+        (i) =>
+          i.decision === "digest" &&
+          !i.messageId &&
+          (manual || (i.eligibility?.day ?? day) < day) &&
+          this.valid(i, true),
+      )
+      .slice(0, 4);
+    if (!pending.length) return;
+    if (!manual) this.journal.save({ digestDay: day });
+    const controller = new AbortController();
+    this.digest = controller;
+    this.opts.changed();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT)]);
+    const review = async () => {
+      const checked: DiscoveryItem[] = [];
+      for (const item of pending) {
+        if (signal.aborted || !this.live()) return;
+        if (!this.valid(item, true)) continue;
+        const source = this.sourceFor(item);
+        if (!source) continue;
+        const skip = new Set(this.journal.state.items.filter((i) => i.resolved).map((i) => i.id));
+        const original =
+          source.kind === "study"
+            ? studyOriginal(this.journal.state.studies?.find((s) => s.id === source.resource))
+            : await this.opts.read(source, signal, skip).catch(() => "unavailable" as const);
+        if (signal.aborted || !this.live()) return;
+        if (!this.valid(item, true)) continue;
+        if (
+          typeof original === "object" &&
+          !original.expired &&
+          original.id === item.id &&
+          original.version === item.version &&
+          original.url === item.url
+        )
+          checked.push(item);
+        else {
+          const expired =
+            original === "expired" ||
+            (typeof original === "object" && original.id === item.id && original.expired);
+          this.journal.save({
+            items: this.journal.state.items.map((i) =>
+              i === item
+                ? { ...i, status: expired ? "expired" : "unavailable", decision: "noted" }
+                : i,
+            ),
+          });
+        }
+      }
+      if (!signal.aborted && this.live()) this.conversation.publish(checked, true);
+    };
+    void review()
+      .catch(() => {})
+      .finally(() => {
+        if (this.digest === controller) {
+          this.digest = undefined;
+          this.opts.changed();
+        }
+      });
+  }
+
   private schedule() {
     clearInterval(this.timer);
     if (!this.journal.state.enabled || this.stopped) return;
@@ -123,6 +285,7 @@ export class DiscoveryWorker {
       try {
         const next = Date.parse(this.journal.state.nextAt ?? "");
         if (!(next > Date.now())) this.start("due");
+        else this.reviewDigest(false);
       } catch {
         this.stop();
         this.opts.changed();
@@ -141,6 +304,7 @@ export class DiscoveryWorker {
 
   stop() {
     this.stopped = true;
+    this.cancelDigest();
     this.pending = undefined;
     this.pendingStudies.clear();
     clearInterval(this.timer);
@@ -151,14 +315,34 @@ export class DiscoveryWorker {
     if (!this.live() || session !== this.session) throw Error("请刷新当前档案。");
     const { state } = this.journal;
     switch (action.kind) {
+      case "conversation":
+      case "weixin": {
+        if (
+          !state.enabled ||
+          typeof action.enabled !== "boolean" ||
+          (action.kind === "weixin" && (!this.opts.send || state.conversation !== true))
+        )
+          throw Error("请先确认当前档案和提醒方式。");
+        if (action.kind === "conversation") {
+          this.cancelDigest();
+          this.journal.save({ conversation: action.enabled, weixin: false });
+        } else this.journal.save({ weixin: action.enabled });
+        break;
+      }
+      case "digest":
+        this.reviewDigest(true);
+        return this.view();
       case "enable": {
         if (typeof action.enabled !== "boolean") throw Error("开关无效。");
         if (action.enabled === state.enabled) break;
         this.journal.save({
           enabled: action.enabled,
+          conversation: false,
+          weixin: false,
           nextAt: action.enabled ? new Date(Date.now() + INTERVAL).toISOString() : undefined,
         });
         if (!action.enabled) {
+          this.cancelDigest();
           this.pending = undefined;
           this.pendingStudies.clear();
           this.cancel();
@@ -179,7 +363,12 @@ export class DiscoveryWorker {
           items: state.items.map((item) => {
             if (!refresh || item.topic !== topic) return item;
             // Invalidate controls from both the old result and the interim view.
-            const history = { ...item, version: randomUUID() };
+            const history = {
+              ...item,
+              version: randomUUID(),
+              messageId: null,
+              delivery: undefined,
+            };
             if (record.receipt) return { ...history, resolved: true, decision: "noted" as const };
             return {
               ...history,
@@ -212,6 +401,7 @@ export class DiscoveryWorker {
             !this.active.source);
         this.journal.save({
           studies: state.studies?.filter((s) => s.id !== record.id),
+          posts: state.posts?.filter((p) => !p.refs.some((ref) => ref.id === topic)),
           paused: state.paused.filter((p) => p.topic !== topic),
           items: state.items.filter((item) => item.topic !== topic),
           last:
@@ -255,7 +445,15 @@ export class DiscoveryWorker {
         )
           throw Error("已确认回执，请在有新要求时补充通知。");
         this.journal.save({
-          items: state.items.map((i) => (i === item ? { ...i, resolved: action.resolved } : i)),
+          items: state.items.map((i) =>
+            i === item
+              ? {
+                  ...i,
+                  resolved: action.resolved,
+                  correction: action.resolved ? i.correction : undefined,
+                }
+              : i,
+          ),
         });
         break;
       }
@@ -282,6 +480,7 @@ export class DiscoveryWorker {
 
   private start(trigger: DiscoveryTrigger, letter?: StoredLetter, study?: string) {
     if (!this.journal.state.enabled || this.active || !this.live()) return;
+    this.cancelDigest();
     if (trigger === "due")
       this.journal.save({ nextAt: new Date(Date.now() + INTERVAL).toISOString() });
     const run: Run = { controller: new AbortController(), trigger, letter, study };
@@ -323,6 +522,8 @@ export class DiscoveryWorker {
       },
       item,
     );
+    if (item && item.decision === "now" && outcome === "verified")
+      this.conversation.publish([item]);
     this.opts.changed();
     this.drain();
   }
@@ -454,7 +655,15 @@ export class DiscoveryWorker {
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
     if (!assessment)
       return this.finish(run, original.opportunity || original.academic ? "empty" : "unavailable");
-    if (assessment.decision === "now" && this.opts.quiet()) assessment.decision = "digest";
+    if (assessment.decision === "now" && (this.opts.quiet() || this.opts.busy?.()))
+      assessment.decision = "digest";
+    const sameVersion = prior?.version === original.version;
+    const eligibility = {
+      context: this.context(),
+      until: plan.validUntil,
+      day: localDay(new Date()),
+      letterId: source.letterId,
+    };
     this.finish(run, assessment.status, {
       ...assessment,
       contextVersion,
@@ -467,7 +676,9 @@ export class DiscoveryWorker {
       question: plan.question,
       basis,
       resolved: false,
-      messageId: null,
+      eligibility,
+      messageId: sameVersion ? prior.messageId : null,
+      delivery: sameVersion ? prior.delivery : undefined,
     });
   }
 }

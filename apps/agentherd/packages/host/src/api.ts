@@ -710,6 +710,8 @@ export function isPetShortcut(value: string): boolean {
 
 /** One thing AgentHerd sent to the owner, as the pet shows it. */
 export interface PetLine {
+  /** Render discovery evidence as plain text. Never parse it as a tool or a file. */
+  discoveryCodes?: string[];
   /** Grows with every new line, so the pet knows when to speak. */
   id: number;
   at: string;
@@ -1216,7 +1218,11 @@ export interface DiscoveryItem {
   reason: string;
   status: "verified" | "expired" | "unavailable";
   resolved: boolean;
-  messageId: null;
+  /** Local conversation code. Only transport evidence can confirm an external send. */
+  messageId: string | null;
+  correction?: string;
+  delivery?: "accepted" | "unknown" | "unavailable";
+  eligibility?: { until: number; context: string; letterId?: number; day: string };
 }
 
 export type DiscoveryTrigger = "manual" | "due" | "mailbox" | "study";
@@ -1237,6 +1243,10 @@ export interface DiscoveryCheck {
   url?: string;
 }
 export interface DiscoveryView {
+  conversation?: boolean;
+  weixin?: boolean;
+  paired?: boolean;
+  reviewingDigest?: boolean;
   studies?: DiscoveryStudy[];
   /** Changes with the running profile. Reject stale Settings commands. */
   session: string;
@@ -1250,6 +1260,8 @@ export interface DiscoveryView {
 }
 
 export type DiscoveryChange =
+  | { kind: "conversation" | "weixin"; enabled: boolean }
+  | { kind: "digest" }
   | {
       kind: "shareStudy";
       category: DiscoveryStudy["category"];

@@ -1175,7 +1175,16 @@ export function Pet() {
         />
       );
     }
-    return <LineView line={entry.line} openFile={openFile} />;
+    return (
+      <LineView
+        line={entry.line}
+        openFile={openFile}
+        quoteDiscovery={(code) => {
+          setDraft((current) => "发现 " + code + " " + current.replace(/^发现 [0-9a-f]{8} /u, ""));
+          inputEl.current?.focus();
+        }}
+      />
+    );
   };
 
   const taskPage = taskGroups(tasks, now);

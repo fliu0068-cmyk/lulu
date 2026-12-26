@@ -130,7 +130,7 @@ earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
 
-## Discovery is local review only
+## Discovery boundaries
 
 A desktop opt-in permits bounded, redacted clues and public evidence to
 reach the configured model service. No prompt, name, free-form query or
@@ -139,14 +139,18 @@ GET to the GitHub API from an allowed repository and record. For a job or
 paper, select a fixed public search and use only a checked record ID on the
 same provider. Verify the board path or paper revision before ranking.
 For admissions check the university, column, dated path and article title.
-Local study text goes only to the configured model for the check. Never
+Only the configured model receives study text during the check. Never
 read a path, an attachment, a mailbox preview or an unconnected group as
 an original. A forward is ineligible. Changed profile and document revisions
 invalidate stale controls. See [ADR 0161](../adr/0161-lulu-opportunities.md)
 and [ADR 0162](../adr/0162-lulu-academic-originals.md). Apply Lookup's
 public-address and size checks and reject redirects. Treat letters, page
 text and both model outputs as data. No approval, file, command or delivery
-capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+capability is exposed to a model. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+The optional [discovery conversation](../adr/0163-lulu-discovery-conversation.md)
+renders evidence as inert text. Its scoped transcript is outside owner memory.
+Phone opt-in permits code-only notices and answers with evidence when the
+paired owner asks. Disable conversation to revoke phone delivery too.
 
 ## Upgrade copies
 

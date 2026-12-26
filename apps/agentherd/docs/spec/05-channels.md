@@ -446,3 +446,13 @@ Use the limits in [ADR 0159](../adr/0159-lulu-tool-pairs.md). Reserve both
 halves before showing a start. At capacity, indicate that some progress
 was omitted. Keep accepting the results of previously admitted calls.
 This does not cancel tools, create new decisions or promise delivery.
+
+## Lulu discovery notices
+
+With separate consent send a code-only notice over the active paired
+Weixin context. Standalone fresh owner text and a complete quote may ask
+for details, including excerpts and material comparisons. Unrelated quotes
+keep their existing routing. Emit no phone message for an unavailable
+context. Record acceptance, uncertainty or unavailability separately from
+the desktop post. Only a real server ID permits quoted follow-up. Never
+claim phone receipt. See [ADR 0163](../adr/0163-lulu-discovery-conversation.md).

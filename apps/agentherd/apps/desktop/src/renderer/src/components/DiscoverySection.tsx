@@ -91,6 +91,19 @@ function Finding({
         </span>
       </summary>
       <div className="mt-2 flex flex-col gap-2 break-words text-ink-2">
+        {item.messageId && (
+          <div>
+            已在桌宠提醒 · 发现 {item.messageId}
+            {item.delivery === "accepted"
+              ? " · 微信接口已接受，手机实收未知"
+              : item.delivery === "unknown"
+                ? " · 微信发送未确认"
+                : item.delivery === "unavailable"
+                  ? " · 微信未发送"
+                  : ""}
+          </div>
+        )}
+        {item.correction && <div>你的纠正：{item.correction}</div>}
         {item.academic && <div className="font-medium text-ink">{item.academic.title}</div>}
         {item.academic?.audience && <p>适用对象 · {item.academic.audience}</p>}
         {item.academic?.timing && <p>原文时间 · {item.academic.timing}</p>}
@@ -212,7 +225,7 @@ export function DiscoverySection() {
   return (
     <Section
       title="主动发现"
-      hint="每 6 小时从招聘、论文、东南大学研招网、已分享的通知和 GitHub 中选题。收到符合条件的订阅来信也会检查。一次最多查证一件事，结果只在这里显示。"
+      hint="每 6 小时从招聘、论文、东南大学研招网、已分享的通知和 GitHub 中选题。收到符合条件的订阅来信也会检查。每次选一件事核实。你可以只在这里查看，也可以让噜噜主动开口。"
     >
       <Group>
         <Row
@@ -222,7 +235,7 @@ export function DiscoverySection() {
             </IconTile>
           }
           title="从近期对话和记忆中选题"
-          description="会将相关片段交给已配置的模型，可能产生费用。只查预设的公开来源和你分享的资料，不代投、不发消息或创建任务。"
+          description="会将相关片段交给已配置的模型，可能产生费用。只查预设的公开来源和你分享的资料，不会代投、联系他人或创建任务。"
           trailing={
             <Switch
               label="主动发现"
@@ -232,6 +245,51 @@ export function DiscoverySection() {
             />
           }
         />
+        {view?.enabled && (
+          <Row
+            title="在桌宠主对话提醒"
+            description="有时效的变化及时告诉你。其他内容留到下一次晨间摘要，免打扰时保持安静。"
+            trailing={
+              <Switch
+                label="在桌宠主对话提醒"
+                checked={view.conversation === true}
+                disabled={busy}
+                onChange={(enabled) => void change({ kind: "conversation", enabled })}
+              />
+            }
+          />
+        )}
+        {view?.enabled && view.conversation && (
+          <>
+            <Row
+              title="发现摘要"
+              description="只汇总重新核实后仍有效的内容。没有新发现时不发消息。"
+              trailing={
+                <Button
+                  size="sm"
+                  disabled={busy || view.running || view.reviewingDigest}
+                  onClick={() => void change({ kind: "digest" })}
+                >
+                  {view.reviewingDigest ? "正在复核…" : "现在汇总"}
+                </Button>
+              }
+            />
+            {view.paired && (
+              <Row
+                title="同步到本人微信"
+                description="仅向已配对的本人微信发送提醒编号。用文字追问时会在微信回复原文片段、材料和个人关联。关闭后不再同步。"
+                trailing={
+                  <Switch
+                    label="同步到本人微信"
+                    checked={view.weixin === true}
+                    disabled={busy}
+                    onChange={(enabled) => void change({ kind: "weixin", enabled })}
+                  />
+                }
+              />
+            )}
+          </>
+        )}
         {!view?.session && (
           <Row
             title="当前档案未连接"
@@ -311,7 +369,7 @@ export function DiscoverySection() {
       )}
       {!!view?.items.length && (
         <Group>
-          <Row title="本地记录" description="这里只显示分拣建议，没有发送通知。" />
+          <Row title="本地记录" description="展开查看依据、核实时间、提醒编号和微信发送状态。" />
           {view.items.map((item, i) => (
             <Finding
               key={item.id}

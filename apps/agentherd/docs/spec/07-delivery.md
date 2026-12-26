@@ -450,7 +450,7 @@ the change event reveals no directory or decision code.
 ## E2E-LULU-LOCAL-DISCOVERY
 
 1. In a test profile with a relevant owner turn, open Settings → 主动发现.
-   Confirm the switch is off. Enable it and click 检查一次 without typing a query.
+   Confirm the switch is off. Enable only local discovery. Click 检查一次 without typing a query.
    Review the original excerpt, question, reason, uncertainty, time and basis.
 2. Repeat, restart and check again. One unchanged record has no message ID.
    Change the question or cited clue without editing the release. Verify the
@@ -782,3 +782,24 @@ Record real model, public source and desktop results separately.
 
 [Academic tests](../../packages/host/test/discovery-academic.test.ts) ·
 [ADR 0162](../adr/0162-lulu-academic-originals.md)
+
+## Lulu discovery conversation
+
+1. Enable discovery only. Verify a current course notice without a chat
+   line. Enable conversation. Add a time-sensitive requirement, check the
+   main conversation and follow up about missing materials. Cite the notice
+   and mark it complete. No owner turn, approval, task or memory is created.
+2. Queue a digest. Withdraw one study, review the rest and check again.
+   Do not repeat the post. Check quiet hours, a changed original or a late
+   read. A note alone must not speak.
+3. Keep two findings open. Ask a short question and expect clarification.
+   Use a specific reference to correct one and pause only the other source.
+   A stale or conflicting quote must not fall through to an active task.
+4. Opt in to the paired phone. Simulate a receipt and a restart. Check one
+   quote in each direction, lost binding, owner-only input, no server ID
+   and an uncertain response. Do not treat a successful service call as
+   evidence of the owner reading a message. Test a real device separately.
+
+[Desktop and paired tests](../../packages/host/test/discovery-conversation.test.ts) ·
+[Adapter tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) ·
+[ADR 0163](../adr/0163-lulu-discovery-conversation.md)
