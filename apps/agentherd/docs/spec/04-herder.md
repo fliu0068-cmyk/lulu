@@ -991,8 +991,9 @@ timely changes in the main pet conversation. Show the original excerpt,
 personal impact, uncertainty, source and a short reference. Defer during
 quiet hours, an open decision or a relay. Note-only findings stay silent.
 At the configured morning digest hour on a later day, or on explicit request,
-check up to four pending originals. Never summarize changed, unavailable,
-expired, paused or resolved evidence. Empty reviews stay silent. A review
+check up to four pending originals by their saved IDs. A new first result in
+a search cannot replace a queued record. Verify the current arXiv revision
+against the original's submission history. Never summarize changed, unavailable, expired, paused or resolved evidence. Empty reviews stay silent. A review
 interrupted by an approval can retry on the next idle tick. The first
 published automatic digest marks that day complete.
 

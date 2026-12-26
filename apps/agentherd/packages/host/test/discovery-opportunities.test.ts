@@ -1,6 +1,8 @@
 import { Store } from "@agentherd/core";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Source } from "../src/discovery-context.ts";
+import { admissions } from "../src/discovery-academic.ts";
+import { publicSources, type Source } from "../src/discovery-context.ts";
+import { opportunitySources } from "../src/discovery-opportunities.ts";
 import * as readers from "../src/discovery-source.ts";
 import { DiscoveryWorker } from "../src/discovery-worker.ts";
 
@@ -25,7 +27,7 @@ const feed = (id = article) =>
       "v2</id><summary>Only a snippet.</summary></entry></feed>",
     { headers: { "content-type": "application/atom+xml" } },
   );
-const page = (id = article) =>
+const page = (id = article, history = "[v1] [v2]") =>
   new Response(
     "<title>[" +
       id +
@@ -34,7 +36,7 @@ const page = (id = article) =>
       '" />' +
       '<blockquote class="abstract mathjax"><span>Abstract:</span>' +
       abstract +
-      "</blockquote>",
+      `</blockquote><div class="submission-history">${history}</div>`,
     { headers: { "content-type": "text/html" } },
   );
 const cleanups: (() => void)[] = [];
@@ -329,4 +331,93 @@ it("reassesses a renamed position under the same stable ID", async () => {
   expect(current[0]).toMatchObject({ id: first.id, opportunity: { title } });
   expect(current[0].version).not.toBe(first.version);
   expect(h.rank).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  [
+    job,
+    [list(), detail(), detail()],
+    [
+      `https://careers.tencent.com/tencentcareer/api/post/ByPostId?postId=${position}&language=zh-cn`,
+    ],
+  ],
+  [
+    company,
+    [board(), ad(), ad()],
+    ["https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs/123"],
+  ],
+  [paper, [feed(), page(), page()], [`https://arxiv.org/abs/${article}v2`]],
+] as const)(
+  "reviews the saved %s record without searching a reordered list",
+  async (name, responses, paths) => {
+    const h = setup(name, [...responses]);
+    h.worker.change(h.session, { kind: "conversation", enabled: true });
+    const first = (await h.check()).items[0];
+    expect(first.decision).toBe("digest");
+    h.worker.change(h.session, { kind: "digest" });
+    await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false), { interval: 2 });
+    expect(h.request.mock.calls.slice(2).map(([url]) => String(url))).toEqual(paths);
+    const item = h.worker.view().items[0];
+    expect(item).toMatchObject({ id: first.id, version: first.version, status: "verified" });
+    expect(item.messageId).toBeTruthy();
+    expect(h.rank).toHaveBeenCalledOnce();
+  },
+);
+
+it("withholds a closed position or a newer revision during digest review", async () => {
+  for (const h of [
+    setup(job, [list(), detail(), detail({ IsClosed: true })]),
+    setup(paper, [feed(), page(), page(article, "[v1] [v2] [v3]")]),
+    setup(paper, [feed(), page(), page(article, "")]),
+  ]) {
+    h.worker.change(h.session, { kind: "conversation", enabled: true });
+    const first = (await h.check()).items[0];
+    h.worker.change(h.session, { kind: "digest" });
+    await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false), { interval: 2 });
+    expect(h.worker.view().items[0]).toMatchObject({
+      id: first.id,
+      status: first.topic === "jobs:tencent" ? "expired" : "unavailable",
+      decision: "noted",
+      messageId: null,
+    });
+    expect(h.request).toHaveBeenCalledTimes(3);
+  }
+});
+
+it("rejects mismatched stored IDs, paths and providers before any digest request", async () => {
+  const request = vi.fn<typeof fetch>();
+  const read = readers.discoveryOriginal((x) => x, {
+    fetch: request,
+    resolve: async () => ["1.1.1.1"],
+  });
+  const sources = [...publicSources, ...admissions, ...opportunitySources];
+  const signal = new AbortController().signal;
+  const selected = (name: string) => {
+    const choice = sources.find((source) => source.source === name);
+    if (!choice) throw Error("missing fixture source");
+    return choice;
+  };
+  for (const [source, id, url] of [
+    [selected(job), "jobs:tencent:42", "https://careers.tencent.com/jobdesc.html?postId=43"],
+    [selected(company), "jobs:canonical:123", "https://boards.greenhouse.io/canonical/jobs/123"],
+    [selected(company), "jobs:cloudflare:123", "https://other.example/cloudflare/jobs/123"],
+    [selected(paper), "arxiv:2612.12345", "https://arxiv.org/abs/2612.12345v2?redirect=1"],
+    [selected(paper), "arxiv:2612.12346", "https://arxiv.org/abs/2612.12345v2"],
+    [admissions[0], "admission:seu:123", "https://yzb.seu.edu.cn/2027/0101/c6667a123/page.htm"],
+    [admissions[0], "admission:seu:123", "https://yzb.seu.edu.cn/2027/0101/c6677a456/page.htm"],
+    [admissions[0], "admission:seu:123", "https://other.example/2027/0101/c6677a123/page.htm"],
+    [
+      publicSources[0],
+      `${publicSources[0].topic}:releases/42`,
+      "https://github.com/other/project/releases/tag/v1",
+    ],
+    [
+      publicSources[0],
+      `${publicSources[0].topic}:releases/42/../1`,
+      "https://github.com/vllm-project/vllm/releases/tag/v1",
+    ],
+  ] as const) {
+    expect(await read({ ...source, saved: { id, url } }, signal)).toBe("unavailable");
+  }
+  expect(request).not.toHaveBeenCalled();
 });

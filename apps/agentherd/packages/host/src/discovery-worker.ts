@@ -237,11 +237,12 @@ export class DiscoveryWorker {
         if (!this.valid(item, true)) continue;
         const source = this.sourceFor(item);
         if (!source) continue;
-        const skip = new Set(this.journal.state.items.filter((i) => i.resolved).map((i) => i.id));
         const original =
           source.kind === "study"
             ? studyOriginal(this.journal.state.studies?.find((s) => s.id === source.resource))
-            : await this.opts.read(source, signal, skip).catch(() => "unavailable" as const);
+            : await this.opts
+                .read({ ...source, saved: { id: item.id, url: item.url } }, signal)
+                .catch(() => "unavailable" as const);
         if (signal.aborted || !this.live()) return;
         if (!this.valid(item, true)) continue;
         if (

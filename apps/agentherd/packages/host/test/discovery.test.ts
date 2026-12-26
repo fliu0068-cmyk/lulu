@@ -824,3 +824,37 @@ it("retries the morning digest after an approval interrupts its original read", 
   await vi.advanceTimersByTimeAsync(60000);
   expect(show).toHaveBeenCalledTimes(1);
 });
+
+it("reviews the saved GitHub release even if latest now points at a different release", async () => {
+  let checks = 0;
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const newer = ++checks > 1 && String(input).endsWith("/latest");
+    return Response.json({
+      id: newer ? 53 : 42,
+      html_url: newer ? url.replace("v1.0", "v1.1") : url,
+      tag_name: newer ? "v1.1" : "v1.0",
+      body: text,
+      draft: false,
+    });
+  });
+  const show = vi.fn();
+  let quiet = true;
+  const h = setup(undefined, {
+    show,
+    quiet: () => quiet,
+    read: githubOriginal((x) => x, { fetch: request, resolve: async () => ["1.1.1.1"] }),
+  });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  h.check();
+  expect((await h.finish()).items[0].decision).toBe("digest");
+  quiet = false;
+  h.change({ kind: "digest" });
+  await vi.waitFor(() => expect(h.worker.view().reviewingDigest).toBe(false), { interval: 2 });
+  expect(request.mock.calls.map(([input]) => String(input))).toEqual([
+    "https://api.github.com/repos/vllm-project/vllm/releases/latest",
+    "https://api.github.com/repos/vllm-project/vllm/releases/42",
+  ]);
+  expect(show).toHaveBeenCalledOnce();
+  expect(h.worker.view().items[0].messageId).toBeTruthy();
+});

@@ -790,8 +790,11 @@ Record real model, public source and desktop results separately.
    main conversation and follow up about missing materials. Cite the notice
    and mark it complete. No owner turn, approval, task or memory is created.
 2. Queue a digest. Withdraw one study, review the rest and check again.
-   Do not repeat the post. Check quiet hours, a changed original or a late
-   read. A note alone must not speak.
+   Do not repeat the post. Reorder a job board, release feed or admissions
+   list and verify the saved original. A newer revision of the same paper
+   must suppress the old one. Reject a mismatched ID or off-site link before
+   any request. Check quiet hours, a changed original or a late read.
+   A note alone must not speak.
 3. Keep two findings open. Ask a short question and expect clarification.
    Use a specific reference to correct one and pause only the other source.
    A stale or conflicting quote must not fall through to an active task.

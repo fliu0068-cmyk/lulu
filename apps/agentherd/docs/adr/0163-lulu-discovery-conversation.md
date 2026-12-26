@@ -15,8 +15,12 @@ digest that quoted it. It cannot recall a copy already sent to a model or phone.
 
 Before a digest, re-read at most four eligible originals using their original
 capabilities. Check current consent, version, owner evidence, source authority,
-expiry and quiet hours again. If a public listing now returns a different
-record, withhold the item. Neither selection nor review creates a subscription.
+expiry and quiet hours again. Validate the stored ID and canonical link against
+the current source. Use the original job, release, mailbox record or dated
+admissions article, even if a different entry now heads the list. For arXiv,
+open the saved version and verify it is still last in the submission history.
+Never follow an arbitrary saved URL. Withhold changed or unavailable evidence.
+Neither selection nor review creates a subscription.
 
 A separate switch allows the paired owner to get a short notice with only
 the local codes. The existing adapter needs live owner contact. Recheck at
