@@ -198,6 +198,19 @@ test("a reply in ordinary voice chat after closure still reaches the conversatio
   assert.equal(f.received.at(-1).text, "好");
   assert.deepEqual(f.actions(), [["one", "deny"]]);
 });
+test("expired approvals leave ordinary voice replies in chat but still reject stale quotes", async (t) => {
+  const f = await paired(t);
+  const shown = await f.show("one");
+  f.later();
+  assert.equal(f.channel.pending.size, 1);
+  await f.channel.note("还要解释一下限制吗？");
+  await f.speak("好");
+  await f.speak("可以");
+  await f.speak("可以", shown.id);
+  assert.deepEqual(f.received.map((m) => [m.kind, m.text]), [["message", "好"], ["message", "可以"]]);
+  assert.match(f.sent.at(-1).text, /审批已失效/u);
+  assert.deepEqual(f.actions(), []);
+});
 test("an ordinary voice question must not be hijacked by an open approval", async (t) => {
   const f = await paired(t);
   await f.show("one");
