@@ -90,6 +90,17 @@ function oneLine(text: string, max: number): string {
 }
 
 function waitingNotice(p: PetPending): Notice {
+  // System notifications truncate both descriptions and available choices.
+  // A file decision belongs on the full card, never on the lock screen.
+  if (p.target.startsWith("grant:"))
+    return {
+      key: `p:${p.target}#1`,
+      kind: "waiting",
+      title: "噜噜 · 文件操作待确认",
+      body: "打开完整卡片，核对操作和范围后再决定。",
+      ring: true,
+      tab: "cards",
+    };
   const approval = p.options.some((o) => o.action === "allow");
   const head = approval ? "⚠️ 等你确认" : "❓ 噜噜问你";
   const more = (p.count ?? 1) > 1 ? `（${p.count} 件）` : "";

@@ -18,6 +18,13 @@ test("the Mac installer uses the release version and tests the signed page journ
   const journey = source.indexOf("weixin/page-journey.test.mjs");
   assert.ok(journey > source.indexOf('codesign --force --deep --sign - "$app"'));
   assert.ok(journey < source.indexOf("hdiutil create"));
+  const helper = source.indexOf("LuluFiles.swift");
+  const sign = source.indexOf('codesign --force --deep --sign - "$app"');
+  assert.ok(helper >= 0 && helper < sign);
+  assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluFiles"') > helper);
+  assert.ok(source.indexOf("weixin/scoped-files.test.mjs") > sign);
+  assert.ok(source.indexOf("weixin/scoped-files.test.mjs") < source.indexOf("hdiutil create"));
+  assert.match(source, /prepareFileGrant/);
 });
 
 test("signed Mac package matches its sources and has no shared Host files", {
@@ -51,7 +58,22 @@ test("signed Mac package matches its sources and has no shared Host files", {
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
   }
-  for (const sub of ["packages/pi-acp/extension/gate.ts", "packages/host/src/weixin-pages.ts"]) {
+  const helper = join(res, "trial/LuluFiles");
+  assert.equal(realpathSync(helper), realpathSync(res) + "/trial/LuluFiles");
+  assert.equal(statSync(helper).nlink, 1);
+  execFileSync("codesign", ["--verify", "--strict", helper]);
+  execFileSync("lipo", [helper, "-verify_arch", "arm64"]);
+  for (const sub of [
+    "packages/pi-acp/extension/gate.ts",
+    "packages/host/src/weixin-pages.ts",
+    "packages/host/src/host.ts",
+    "packages/host/src/scoped-files.ts",
+    "packages/core/src/store.ts",
+    "packages/core/src/store-schema.ts",
+    "packages/core/src/upgrade-copy.ts",
+    "packages/core/src/request-grants.ts",
+    "packages/core/src/owner-commands.ts",
+  ]) {
     assert.equal(readFileSync(join(host, sub), "utf8"), read("apps/agentherd/" + sub));
   }
 });

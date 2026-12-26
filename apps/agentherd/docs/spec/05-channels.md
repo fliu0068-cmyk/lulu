@@ -4,9 +4,11 @@ Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](..
 [0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
-know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
-the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
-plain push service (Bark/ntfy).
+know which chat app is in use. The original AgentHerd v1 baseline names
+**Feishu** (also Lark). Lulu adds a personal Weixin adapter for paired
+profiles in this repository. Verify Feishu and Weixin separately. A test
+of one channel says nothing about delivery on the other. Slack, Telegram,
+Discord, DingTalk, WeCom and simple push services remain separate proposals.
 
 ## Personal Weixin in Lulu
 
@@ -30,12 +32,30 @@ remedy for either terminal state. Opening setup once preserves the old startup
 selection until the user completes the wizard. Reusing a profile cannot renew
 a revoked login. The desktop remains usable.
 
+On ordinary app quit, retire the desktop's connected snapshot after Host
+shutdown. Preserve a verified terminal reason from the same session. With
+no final heartbeat, report an unconfirmed connection. An older process
+must not replace a newer process's snapshot. An abrupt process exit may
+skip the final event. Check the process and current heartbeat separately.
+
 Each pending operation has its own message. Quote the full message and reply
 `同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
 Reject ambiguous, stale, partial, voice and batch answers. For clients without a
 usable quote, `待审批` gives a separate one-use code for each live request. Reply
 with the decision and that code within five minutes. A new code replaces the old one.
 The desktop can decide the same item. The channel does not edit or pin messages.
+
+A scoped file card accepts only an option shown on that card (`仅允许本步`,
+`按目录允许` or `拒绝`). A generic `同意` cannot select a scope. A full quote
+or a fresh one-use code identifies one version of the request for at most
+five minutes. A revised card retires the earlier quote and code. Only a
+standalone typed message can propose, revise or revoke a file request.
+Send `撤销授权` to stop the only pending or running file request, even
+when the conversation budget is spent. With several requests, stop none
+and ask for the eight-character reference after `撤销授权`. A wrong or
+partial reference never falls back to the only request.
+This reference cannot approve work. It differs from the one-use reply
+code issued by `待审批`. Completed changes remain in place.
 
 Weixin shows the complete redacted command, including repeated lines and all paths, even
 when several requests share a desktop card. Omit the title if the body already starts

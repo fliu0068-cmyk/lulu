@@ -12,6 +12,7 @@ import type {
   TextView,
 } from "@agentherd/protocol";
 import { HERD_UI_TARGET, herdUiChoices, herdUiPlain } from "@agentherd/protocol/herd-ui";
+import { guardCheck, redact } from "@agentherd/rules";
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
@@ -20,7 +21,9 @@ import { HERDER_RETRY_TARGET } from "./herder-port.ts";
 import { DEFAULT_TIMEOUT_MINUTES, type OwnerInputSource } from "./inbox.ts";
 import { MAILBOX_TARGET } from "./mailbox.ts";
 import { forgetMemory, memoryListText, restoreMemory } from "./memory-commands.ts";
+import { ProjectGrants } from "./project-grants.ts";
 import type { Relay } from "./relay.ts";
+import { RequestGrants } from "./request-grants.ts";
 import { OwnerRequest } from "./request-lifecycle.ts";
 import { WORKSPACE_TARGET } from "./task-runner.ts";
 import type { Task } from "./tasks.ts";
@@ -51,15 +54,172 @@ export class OwnerCommands {
   private readonly ctx: HerdContext;
   private readonly relay: Relay;
   private readonly tasks: TaskOps;
+  private readonly grants?: RequestGrants;
+  readonly projects?: ProjectGrants;
 
   constructor(ctx: HerdContext, relay: Relay, tasks: TaskOps) {
     this.ctx = ctx;
     this.relay = relay;
     this.tasks = tasks;
+    const { opts } = ctx;
+    if (opts.channel.id === "weixin" && opts.prepareGrant && opts.bindingCurrent) {
+      const owner = opts.binding.ownerId,
+        generation = opts.followUpScope;
+      this.grants = new RequestGrants(
+        opts.channel,
+        ctx.clock,
+        () =>
+          opts.binding.ownerId === owner &&
+          opts.followUpScope === generation &&
+          opts.bindingCurrent?.() === true,
+        owner,
+        opts.secrets,
+      );
+      this.projects = new ProjectGrants(
+        ctx,
+        () => this.grants?.live() === true,
+        (paths) => this.scopeAllowed(paths, true),
+      );
+    }
+  }
+
+  stopGrants(): void {
+    this.grants?.stop();
+  }
+
+  private scopeAllowed(paths: string[], editing: boolean) {
+    const { ctx } = this;
+    const { opts } = ctx;
+    if (!this.grants?.live() || !paths.length) return false;
+    if (paths.some((path) => redact(path, opts.secrets) !== path)) return false;
+    if (
+      guardCheck(
+        { kind: editing ? "edit" : "move", title: editing ? "Edit text" : "Archive", paths },
+        { cwd: opts.home, home: opts.userHome },
+        opts.extraGuards,
+      ).hit
+    )
+      return false;
+    // Bounded file choices never relax a deny rule or a custom guard.
+    return !opts.extraGuards?.length && !ctx.store.listRules().some((r) => r.action === "deny");
+  }
+
+  private async projectMessage(text: string, grants: RequestGrants) {
+    try {
+      if (!this.projects) throw Error("No paired profile");
+      if (text === "查看项目授权") {
+        const list = await this.projects.list();
+        if (!list.length)
+          return await grants.result(
+            "当前没有项目授权。申请长期允许精确修改文案，请发送：授权项目「/项目目录」。",
+          );
+        for (const entry of list) {
+          await grants.result(
+            [
+              entry.root,
+              "精确修改文案，含子目录 · " + (entry.active ? "生效中" : "暂不可用"),
+              (entry.source === "weixin" ? "微信" : "Mac") +
+                " 确认 · " +
+                new Date(entry.created).toLocaleDateString("zh-CN"),
+              "发「撤销项目授权 " + entry.code + "」可撤销。",
+            ].join("\n"),
+          );
+        }
+        return;
+      }
+      if (text.startsWith("撤销项目授权")) {
+        const code = /^撤销项目授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
+        const revoked = code && this.projects.revoke(code);
+        return await grants.result(
+          revoked
+            ? "已撤销项目授权。后续操作需重新审批，已开始的一处修改可能完成。"
+            : "未找到唯一有效的项目授权。请发「查看项目授权」核对编号。",
+        );
+      }
+      const root = /^授权项目\s*「([^「」]+)」$/u.exec(text)?.[1];
+      if (!root) throw Error("Expected one project");
+      await grants.offer(await this.projects.offer(root));
+    } catch {
+      await grants.result(
+        "未能核实项目授权。请检查目录、配对和拒绝规则。项目不能与已有授权重叠。示例：授权项目「/项目目录」。",
+      );
+    }
+  }
+
+  private async scopedMessage(
+    inbound: Extract<Inbound, { kind: "message" }>,
+    source: OwnerInputSource,
+    pairedInput: boolean,
+  ): Promise<void> {
+    const { ctx, grants } = this;
+    const { opts } = ctx;
+    if (
+      !grants ||
+      !opts.prepareGrant ||
+      !opts.bindingCurrent?.() ||
+      inbound.replyTo ||
+      inbound.images?.length ||
+      inbound.files?.length
+    ) {
+      await say(ctx, "需要配对有效且独立发送的文字指令。未执行。");
+      return;
+    }
+    const text = inbound.text.trim();
+    if (/^(?:授权项目|查看项目授权|撤销项目授权)/u.test(text)) {
+      if (!pairedInput) return;
+      if (
+        source === "channel" &&
+        text.startsWith("授权项目") &&
+        opts.ownerSentAt?.(inbound) === undefined
+      )
+        return await grants.result("需要本次连接后单独发送的项目指令。未申请授权。");
+      return await this.projectMessage(text, grants);
+    }
+    if (text === "撤销授权") {
+      const result = await grants.revokeOnly();
+      if (result === "many")
+        await say(ctx, "有多份授权，未撤销。请发送「撤销授权 编号」，编号见对应卡片。");
+      if (result === "none") await say(ctx, "当前没有可撤销的文件授权。");
+      return;
+    }
+    if (text.startsWith("撤销授权")) {
+      const code = /^撤销授权\s+([a-f0-9]{8})$/iu.exec(text)?.[1];
+      if (!code || !(await grants.revoke(code)))
+        await say(ctx, "找不到唯一有效的授权。请核对卡片上的撤销编号。");
+      return;
+    }
+    if (text.startsWith("调整目录")) {
+      const m = /^调整目录\s+([a-fA-F0-9]{8})\s+(.+)$/u.exec(text);
+      if (!m || !(await grants.revise(m[1] ?? "", m[2] ?? "")))
+        await say(ctx, "找不到唯一有效的授权卡。未更改目录。");
+      return;
+    }
+    const editing = text.startsWith("修改文案");
+    try {
+      if (editing && redact(text, opts.secrets) !== text) throw Error("Sensitive request");
+      const edit = editing && pairedInput && this.projects?.edit(text, inbound, source);
+      if (edit) {
+        // The other surface can revoke while the helper verifies metadata.
+        void edit.then(
+          (result) => grants.result(result),
+          () => grants.result("项目或文案无法核实，未修改。请检查项目授权、文件和拒绝规则。"),
+        );
+        return;
+      }
+      const plan = await opts.prepareGrant(text, (paths) => this.scopeAllowed(paths, editing));
+      await grants.offer(plan);
+    } catch {
+      await say(
+        ctx,
+        editing
+          ? "未修改。请检查文件、权限和拒绝规则。仅支持已有的普通 .md 或 .txt 文件，请勿包含敏感信息。例如：修改文案「/项目/说明.md」把「旧标题」改为「新标题」。"
+          : "未执行。请确认配对、Mac 文件权限和拒绝规则。请指定 1 至 8 个来源和一个目标，目录须已存在且互不包含。例如：按月归档「/来源一」、「/来源二」到「/目标」。",
+      );
+    }
   }
 
   /** Owner input from the channel or desktop. Errors are recorded rather than thrown back. */
-  async handle(inbound: Inbound, source: OwnerInputSource): Promise<void> {
+  async handle(inbound: Inbound, source: OwnerInputSource, pairedInput = false): Promise<void> {
     const { ctx } = this;
     try {
       if (inbound.from !== ctx.opts.binding.ownerId) {
@@ -68,6 +228,18 @@ export class OwnerCommands {
         return;
       }
       if (inbound.kind === "action") {
+        if (inbound.target.startsWith("grant:")) {
+          if (inbound.action === "grant-project" && !pairedInput) return;
+          // The phone reads messages in order. Consume the decision now and let
+          // the next message revoke the grant while a file operation is running.
+          if (inbound.action === "grant-step" || inbound.action === "grant-folders") {
+            void this.grants?.answer(inbound, source).catch(() => {
+              void say(ctx, "文件操作结果未确认，请核对原件。").catch(() => {});
+            });
+            return;
+          }
+          return await this.grants?.answer(inbound, source);
+        }
         if (this.asks.has(inbound.target))
           return await this.onAskAnswer(inbound.target, inbound.action, source);
         if (inbound.target === HERDER_RETRY_TARGET) return ctx.herder()?.retry?.();
@@ -88,6 +260,12 @@ export class OwnerCommands {
         await ctx.inbox.handle(inbound, source);
         return;
       }
+      if (
+        (ctx.opts.channel.id === "weixin" &&
+          /^(?:调整目录|按月份?归档|撤销授权)/u.test(inbound.text.trim())) ||
+        /^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(inbound.text.trim())
+      )
+        return await this.scopedMessage(inbound, source, pairedInput);
       // "都批" or "批 1、3" answers the open approval card (ADR 0056).
       if (
         (inbound.images ?? []).length === 0 &&

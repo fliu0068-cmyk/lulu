@@ -71,7 +71,7 @@ for (const deny of [false, true]) {
     const uploads = captureUploads(f, decryptAesEcb);
     const worker = await scriptedPi(
       t,
-      deny ? ["write"] : ["write", "read", null, "write", "read"],
+      deny ? ["lulu_create_html"] : ["lulu_create_html", null, "write", "read"],
       html,
     );
     const fake = registerFauxProvider();
@@ -145,8 +145,7 @@ for (const deny of [false, true]) {
       assert.equal(herd.store.getItem(initial.target).cwd, dir);
       assert.ok(initial.summary.includes(file));
       assert.deepEqual(worker.requests[0].tools.map((t) => t.function.name).sort(), [
-        "read",
-        "write",
+        "lulu_create_html",
       ]);
       assert.equal(existsSync(file), false);
       await f.say(deny ? "拒绝" : "同意", initial.server);
@@ -170,8 +169,8 @@ for (const deny of [false, true]) {
       await until(() => reports().length === 1, "missing first pickup report");
       assert.equal(herd.tasks()[0].stage, "done");
       assert.equal(cards().length, 1);
-      assert.equal(worker.requests.length, 3);
-      assert.match(JSON.stringify(worker.requests[2].messages.at(-1)), /Hello Lulu/);
+      assert.equal(worker.requests.length, 2);
+      assert.match(JSON.stringify(worker.requests[1].messages.at(-1)), /Hello Lulu/);
       assert.equal(readFileSync(file, "utf8"), html);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       const [first] = reports();
@@ -198,7 +197,7 @@ for (const deny of [false, true]) {
       await until(() => reports().length === 2, "missing updated pickup report");
       await f.channel.queue;
       assert.equal(cards().length, 2);
-      assert.equal(worker.requests.length, 6);
+      assert.equal(worker.requests.length, 5);
       assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /color:blue/);
       assert.equal(herd.tasks()[0].stage, "done");
       assert.deepEqual(

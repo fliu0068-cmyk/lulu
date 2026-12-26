@@ -136,6 +136,8 @@ export interface DocsBridge {
 
 export interface Bridge {
   host: RemoteHost;
+  /** Choose one local folder for review. This makes no permission decision. */
+  chooseProjectDirectory?(): Promise<string | undefined>;
   pet?: PetBridge;
   /** Host events (status, tasks, models, setup). Returns an unsubscribe function. */
   onEvent(listener: (event: HostEvent) => void): () => void;

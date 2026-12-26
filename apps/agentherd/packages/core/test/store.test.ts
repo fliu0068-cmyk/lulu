@@ -957,3 +957,32 @@ describe("Store (outside actions, ADR 0115)", () => {
     store.close();
   });
 });
+
+it("upgrades schema 22 with an empty project ledger and keeps earlier rules separate", () => {
+  const dir = mkdtempSync(join(tmpdir(), "project-migration-"));
+  const path = join(dir, "herd.db");
+  try {
+    const old = Store.open(path);
+    old.insertRule({
+      id: "ordinary",
+      action: "allow",
+      match: { toolKind: "edit" },
+      createdAt: NOW,
+      createdBy: "owner",
+    });
+    old.close();
+    const raw = new DatabaseSync(path);
+    raw.exec("DROP TABLE project_grants; UPDATE schema_version SET version=22");
+    raw.close();
+    const current = Store.open(path);
+    expect(current.listRules()).toHaveLength(1);
+    current.close();
+    const check = new DatabaseSync(path);
+    expect(check.prepare("SELECT * FROM project_grants").all()).toEqual([]);
+    expect(check.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 23 });
+    check.close();
+    expect(readdirSync(dir).some((file) => file.startsWith("herd.db.v22-"))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
