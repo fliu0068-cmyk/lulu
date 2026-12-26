@@ -1,7 +1,6 @@
 // The Herder's tools (docs/spec/04-herder.md §1). None of them answers an item, runs a command
 // or writes a file.
 
-import { type Admission, admissionReply, dispatchError } from "./admission.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, join, posix, resolve, win32 } from "node:path";
 import {
@@ -22,14 +21,17 @@ import type { AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { type Admission, admissionReply, dispatchError } from "./admission.ts";
 import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
 import {
+  destinationWords,
   type FollowArgs,
   type FollowTurn,
   followAction,
   followCancelled,
   followInstruction,
   independentWork,
+  noWorkerRequest,
   requireAction,
   verified,
 } from "./continuity.ts";
@@ -150,16 +152,18 @@ function targetPolicy(t: TurnContext): "scratch" | "stop" | "confirm" | "existin
   return inside ? "existing" : "normal";
 }
 
-/** A limit on a page edit describes content, not a change of working directory.
- * Only the destination check ignores the trailing limit. Dispatch keeps every word. */
 function continuationPolicy(t: TurnContext) {
   if (!t.follow || t.destinationRequest) return targetPolicy(t);
   for (const text of [t.typedText, t.follow.original]) {
     if (!text) continue;
-    const scope =
-      /[，,。；;]\s*(?:(?:请)?(?:别|不要)(?:动|修改|改|碰)(?:别的|其他(?:地方|内容|部分)?|其它(?:地方|内容|部分)?|正文|标题|布局|样式|颜色|文案)|(?:do not|don't) (?:change|touch|edit) (?:anything else|the body|the layout))[。！.!]?$/iu;
-    const destination = text.trim().replace(scope, "").trim();
-    if (!destination) return "stop";
+    const destination = destinationWords(text);
+    if (!destination || noWorkerRequest(text)) return "stop";
+    if (
+      /(?:写|放|存|搬|换|移动|保存)(?:在|到|进|至|去|成)(?:另一个|另外的?|新|其他|别的|不同的?)(?:项目|仓库|工程|目录|文件夹)/u.test(
+        destination,
+      )
+    )
+      return "confirm";
     const policy = targetPolicy({ ...t, typedText: destination });
     if (policy !== "normal") return policy;
   }
@@ -615,18 +619,31 @@ const sessionStartSchema = obj({
   ),
 });
 const taskSchema = obj({ task: str({ description: "Task id prefix or words of its title" }) });
-const promptSchema = obj({
-  targetWords: opt(
-    str({ description: "Exact words naming the target in the current owner reply." }),
-  ),
-  task: str({ description: "Task id prefix or words of its title" }),
-  text: str({
-    description: "Text for the agent; the owner's words copied exactly if they are theirs",
-  }),
-  name: opt(
-    str({ description: "A new short name for the task, only when this changes what it works on" }),
-  ),
-});
+const promptSchema = (paired: boolean) =>
+  obj({
+    targetWords: opt(
+      str({ description: "Exact words naming the target in the current owner reply." }),
+    ),
+    task: str({
+      description: paired
+        ? "Use this turn's @ref for a current task. Otherwise use the exact full task ID, never a prefix."
+        : "Task id prefix or words of its title",
+    }),
+    text: paired
+      ? opt(
+          str({
+            description: "Omit for @ref. With a full ID copy the complete owner instruction.",
+          }),
+        )
+      : str({
+          description: "Text for the agent; the owner's words copied exactly if they are theirs",
+        }),
+    name: opt(
+      str({
+        description: "A new short name for the task, only when this changes what it works on",
+      }),
+    ),
+  });
 const askSchema = obj({
   question: str(),
   options: arr(str(), { minItems: 1, maxItems: 4 }),
@@ -751,6 +768,7 @@ export function herderTools(
         if (
           f &&
           (f.used ||
+            noWorkerRequest(t.typedText) ||
             followCancelled(f, t.typedText) ||
             f.quoted ||
             f.relay ||
@@ -1017,18 +1035,31 @@ export function herderTools(
       label: "Message a task",
       description:
         "Sends text to a task. The owner's words go unchanged; other text is labeled as yours. An ended task (also one from before a restart) is started again in its folder with its model, then gets the text.",
-      parameters: promptSchema,
+      parameters: promptSchema(!!host.followUp),
       execute: async (
         _id: string,
-        args: { task: string; text: string; name?: string; targetWords?: string },
+        input: { task: string; text?: string; name?: string; targetWords?: string },
       ) => {
         const t = turn();
+        const byRef = !!host.followUp && input.task.startsWith("@");
+        const resolved = byRef ? t.follow?.refs?.get(input.task) : undefined;
+        if (byRef && !resolved?.startsWith("task:"))
+          throw Error("Expired task reference. Use only the current turn's menu.");
+        if (!byRef && !input.text?.trim()) throw Error("Missing task instruction.");
+        let args = {
+          ...input,
+          task: resolved?.slice(5) ?? input.task,
+          text: input.text ?? t.typedText,
+        };
         if (t.kind === "event" || t.kind === "letters")
           throw new Error("only the owner can message tasks; use notify");
         const policy = continuationPolicy(t);
         if (policy !== "normal" || t.selectedDir || t.needsProject || t.asked)
           throw new Error("Do not reuse a previous task for this destination.");
-        const task = anyTask(host, args.task);
+        const task = byRef
+          ? host.tasks().find((item) => item.id === args.task)
+          : anyTask(host, args.task);
+        if (!task) throw Error("The referenced task is no longer available.");
         const follow = t.follow;
         if (host.followUp && t.resumed) throw Error("Do not dispatch a recovered reply.");
         if (follow) {

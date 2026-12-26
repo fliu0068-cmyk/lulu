@@ -885,6 +885,21 @@ agent events, using the same reply and summary for coverage and follow-up.
 
 ## Paired Lulu follow-ups
 
+On paired turns, let the Herder choose between an answer, clarification,
+new work and a continuation. Show a short random reference for each
+displayed task. A reference is local to this menu. Resolve it against
+the same subject, label, report key and relay at dispatch. A bare task ID
+prefix cannot stand in for this reference. The existing exact ID path
+still requires the full owner text. Neither path grants permission.
+
+For a reference, the model can omit the text. Recover it from the owner
+turn and any matching clarification, never from a tool paraphrase. Do
+not dispatch a mere selection, limit, cancellation, advice question or
+capture request to a page. Test complete content restrictions separately
+from folder choices, without removing any words from the actual request.
+Treat conflicting names and quotes as unresolved. A new PR alert does
+not invalidate a named page. Check task admission separately.
+
 In a paired profile, a task completion, a decision, a blocker or a failure
 can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
