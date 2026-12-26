@@ -169,6 +169,11 @@ architecture, signed ad hoc until M5). The desktop main process passes that fold
 `AGENTHERD_AGENTS`; in development `pnpm --filter @agentherd/desktop fetch-agents` fills
 `apps/desktop/agents/`, which the dev app reads.
 
+The Mac build checks all workspace manifests against the frozen lock before staging the
+Host. It deploys the production graph from that lock into a separate directory. A missing
+lock, stale manifest or unavailable locked package stops the build. The signed copy keeps
+the original Host manifest and omits local install state and deployment locks.
+
 The app downloads nothing on its own and updates nothing: no download at start, no 更新 button. A
 new Pi or Codex version comes with a new app; Claude Code is the one exception below. Lookup: `AGENTHERD_<ID>`, the copy inside the app, a copy an older
 app downloaded into `<home>/runtimes` (read only; 移除 deletes it), then `PATH`. A missing agent
