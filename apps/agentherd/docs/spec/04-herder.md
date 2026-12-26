@@ -926,7 +926,7 @@ keep their existing rules. See [ADR 0137](../adr/0137-lulu-follow-up.md).
 Off by default for each desktop profile. After opt-in, check once from
 Settings, every six hours while the Host runs, or when a GitHub source in
 sort mode keeps fresh letters. The first poll, tests of sources and digest
-replay do not count. Coalesce clicks and keep at most one pending event.
+replay do not count. Manual and scheduled checks can revisit recent letters from still-active sources to catch status changes within 30 days. Coalesce clicks and keep at most one pending event.
 Stop a check after one minute, on disable or when the Host shuts down.
 
 Take a bounded sample of recent owner turns and active, owner-backed notes.

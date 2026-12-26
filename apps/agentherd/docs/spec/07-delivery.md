@@ -381,7 +381,7 @@ the change event reveals no directory or decision code.
    or disable discovery. The message reaches the Herder and late results
    cannot create a finding. Verify isolation across profiles.
 4. Poll an existing GitHub subscription twice. The baseline stays silent.
-   A fresh record can trigger one check. A malicious title or a page without
+   A fresh record can trigger one check. Revisit a closed issue without a second delivery, then pause its source and verify it is no longer read. A malicious title or a page without
    evidence cannot cause a task, approval, subscription or notification.
 5. Record the real desktop, public source and model observations separately.
 

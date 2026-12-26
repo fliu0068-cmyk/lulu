@@ -170,7 +170,7 @@ export function DiscoverySection() {
   return (
     <Section
       title="主动发现"
-      hint="每 6 小时查看支持的 GitHub 项目版本，也会检查交给噜噜分拣的新来信。一次最多查证一件事，结果只在这里显示。"
+      hint="每 6 小时检查支持的 GitHub 项目和近期订阅，也会在收到待分拣的新来信时检查。一次最多查证一件事，结果只在这里显示。"
     >
       <Group>
         <Row

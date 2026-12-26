@@ -38,6 +38,7 @@ export interface Source {
   resource: string;
   url: string;
   event?: Clue;
+  letterId?: number;
 }
 
 // Public destinations are chosen here, never built from a prompt or model answer.
@@ -68,6 +69,8 @@ export const publicSources = PROJECTS.map(project);
 /** Only a fresh letter of a still-enabled GitHub source supplies a numeric
  * resource ID. Never follow a link or instruction supplied in its text. */
 export function eventSource(db: Store, letter: StoredLetter, since: number): Source | undefined {
+  const age = Date.now() - Date.parse(letter.at);
+  if (!(age >= 0 && age <= MONTH)) return;
   const original = db.mailbox.letter(letter.id);
   if (
     !original ||
@@ -80,8 +83,7 @@ export function eventSource(db: Store, letter: StoredLetter, since: number): Sou
     return;
   const s = db.mailbox.source(letter.sourceId);
   if (
-    !s ||
-    s.kind !== "github" ||
+    s?.kind !== "github" ||
     !s.started ||
     s.paused ||
     s.act !== "sort" ||
@@ -123,6 +125,7 @@ export function eventSource(db: Store, letter: StoredLetter, since: number): Sou
     return;
   return {
     ...project(repo),
+    letterId: letter.id,
     resource: `${kind === "release" ? "releases" : "issues"}/${id}`,
     url: url.origin + url.pathname,
     event: {

@@ -88,8 +88,13 @@ export class DiscoveryWorker {
     clearInterval(this.timer);
     if (!this.journal.state.enabled || this.stopped) return;
     const tick = () => {
-      const next = Date.parse(this.journal.state.nextAt ?? "");
-      if (!(next > Date.now())) this.start("due");
+      try {
+        const next = Date.parse(this.journal.state.nextAt ?? "");
+        if (!(next > Date.now())) this.start("due");
+      } catch {
+        this.stop();
+        this.opts.changed();
+      }
     };
     this.timer = setInterval(tick, 60_000);
     this.timer.unref();
@@ -226,11 +231,18 @@ export class DiscoveryWorker {
     const { db, complete, overBudget } = this.opts;
     const { signal } = run.controller;
     const { since } = this.journal;
-    const event = () => run.letter && eventSource(db, run.letter, since);
-    const incoming = event();
-    const sources = (run.letter ? (incoming ? [incoming] : []) : publicSources).filter(
-      (s) => !this.journal.paused(s.topic),
-    );
+    // Mailbox IDs are delivered once. A status change can only be noticed
+    // later by going back to the still-authorized original.
+    const sources: Source[] = run.letter
+      ? []
+      : publicSources.filter((s) => !this.journal.paused(s.topic));
+    for (const letter of run.letter ? [run.letter] : db.mailbox.letters(40)) {
+      const source = eventSource(db, letter, since);
+      if (!source || this.journal.paused(source.topic)) continue;
+      if (this.journal.state.items.some((i) => i.url === source.url && i.resolved)) continue;
+      sources.push(source);
+      if (sources.length >= 16) break;
+    }
     const latestOwner = () => db.herderTurns(48).findLast((t) => t.role === "owner")?.id;
     const ownerAtStart = latestOwner();
     const clues = ownerClues(db, since, Date.now());
@@ -246,6 +258,11 @@ export class DiscoveryWorker {
     const plan = await planDiscovery(ask, clues, sources, Date.now(), signal);
     if (!plan) return this.finish(run, "empty");
     const { source } = plan;
+    const authorized = () => {
+      if (source.letterId === undefined) return true;
+      const letter = db.mailbox.letter(source.letterId);
+      return !!letter && JSON.stringify(eventSource(db, letter, since)) === JSON.stringify(source);
+    };
     const current = () =>
       this.active === run &&
       this.live() &&
@@ -253,7 +270,7 @@ export class DiscoveryWorker {
       Date.now() < plan.validUntil &&
       !this.journal.paused(source.topic) &&
       latestOwner() === ownerAtStart &&
-      JSON.stringify(event()) === JSON.stringify(incoming) &&
+      authorized() &&
       JSON.stringify(ownerClues(db, since, Date.now())) === JSON.stringify(clues);
     if (!current()) return this.finish(run, "stale");
     run.source = source;

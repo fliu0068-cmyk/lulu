@@ -25,7 +25,27 @@ export class DiscoveryStore {
     this.key = `lulu.discovery.v1:${scope}`;
     const active = db.getState<{ scope: string; since: number }>(ACTIVE);
     this.since = !active ? 0 : active.scope === scope ? active.since : Date.now() + 1;
-    this.state = db.getState<Journal>(this.key) ?? { enabled: false, paused: [], items: [] };
+    const saved = db.getState<Journal>(this.key);
+    if (
+      saved !== undefined &&
+      (!Array.isArray(saved?.items) ||
+        !Array.isArray(saved?.paused) ||
+        !saved.items.every(
+          (item) => item && typeof item.id === "string" && Array.isArray(item.basis),
+        ) ||
+        !saved.paused.every((p) => p && typeof p.topic === "string"))
+    )
+      throw Error("invalid discovery history");
+    // Treat only a literal opt-in with an intact schedule as enabled.
+    this.state = saved
+      ? {
+          ...saved,
+          enabled:
+            saved.enabled === true &&
+            typeof saved.nextAt === "string" &&
+            Number.isFinite(Date.parse(saved.nextAt)),
+        }
+      : { enabled: false, paused: [], items: [] };
     if (active?.scope !== scope) {
       // Old turns and notes have no binding field. After a change, do not
       // consume the other profile's history or silently restart discoveries.

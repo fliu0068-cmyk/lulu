@@ -1383,46 +1383,53 @@ export class Host implements HostApi {
       this.herd = herd;
       this.writeWaitingProfile();
       this.startMemoryWorker(herd);
-      if (config.channel.channelId === LOCAL) {
-        const owner = config.channel.ownerId;
-        const live = () => {
-          if (this.stopped || this.herd !== herd) return false;
-          const channel = this.config().channel;
-          return (
-            channel?.channelId === LOCAL &&
-            channel.ownerId === owner &&
-            (!weixin || (!!weixin.followUpScope && weixin.live?.() === true))
-          );
-        };
-        this.discoveryWorker = new DiscoveryWorker({
-          db: herd.store,
-          identity: JSON.stringify([owner, weixin?.followUpScope]),
-          live,
-          overBudget: () => this.overBudget(),
-          quiet: () => {
-            const pet = petSettings(this.config());
+      try {
+        if (config.channel.channelId === LOCAL) {
+          const owner = config.channel.ownerId;
+          const live = () => {
+            if (this.stopped || this.herd !== herd) return false;
+            const channel = this.config().channel;
             return (
-              Date.parse(pet.quietUntil) > Date.now() ||
-              inDreamQuietHours(pet.quietHours, new Date()) === true
+              channel?.channelId === LOCAL &&
+              channel.ownerId === owner &&
+              (!weixin || (!!weixin.followUpScope && weixin.live?.() === true))
             );
-          },
-          complete:
-            this.opts.discoveryComplete ??
-            ((system, user, signal) =>
-              this.memoryComplete(system, user, signal, () => {
-                if (!live() || this.overBudget()) throw Error("discovery paused");
-              })),
-          read:
-            this.opts.discoveryRead ??
-            githubOriginal(
-              (text) => herd.store.memory.redact(text),
-              this.opts.fetch ? { fetch: this.opts.fetch } : {},
-            ),
-          changed: () => this.emit({ topic: "discovery", data: null }),
-        });
-        this.emit({ topic: "discovery", data: null });
-      } else {
-        leaveDiscoveryProfile(herd.store);
+          };
+          this.discoveryWorker = new DiscoveryWorker({
+            db: herd.store,
+            identity: JSON.stringify([owner, weixin?.followUpScope]),
+            live,
+            overBudget: () => this.overBudget(),
+            quiet: () => {
+              const pet = petSettings(this.config());
+              return (
+                Date.parse(pet.quietUntil) > Date.now() ||
+                inDreamQuietHours(pet.quietHours, new Date()) === true
+              );
+            },
+            complete:
+              this.opts.discoveryComplete ??
+              ((system, user, signal) =>
+                this.memoryComplete(system, user, signal, () => {
+                  if (!live() || this.overBudget()) throw Error("discovery paused");
+                })),
+            read:
+              this.opts.discoveryRead ??
+              githubOriginal(
+                (text) => herd.store.memory.redact(text),
+                this.opts.fetch ? { fetch: this.opts.fetch } : {},
+              ),
+            changed: () => this.emit({ topic: "discovery", data: null }),
+          });
+          this.emit({ topic: "discovery", data: null });
+        } else {
+          leaveDiscoveryProfile(herd.store);
+        }
+      } catch {
+        // The optional local journal must not take down normal conversation.
+        this.discoveryWorker?.stop();
+        this.discoveryWorker = undefined;
+        this.log("[discovery] local history unavailable");
       }
       this.connected = true;
       this.channelError = undefined;
