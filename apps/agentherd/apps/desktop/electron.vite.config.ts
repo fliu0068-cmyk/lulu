@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
+import { localRestPreview } from "./scripts/local-rest-preview";
 
 // Workspace packages are TypeScript sources; bundle the parts main needs instead of
 // externalizing them. The host itself runs as a separate process (src/main/host-process.ts).
@@ -25,7 +26,7 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(import.meta.dirname, "src/renderer"),
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), localRestPreview()],
     build: {
       rollupOptions: {
         input: {

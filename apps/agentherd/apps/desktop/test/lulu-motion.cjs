@@ -1,5 +1,11 @@
 // Exercise the normal idle clock, including image decoding and the actual CSS fade.
 const assert = require("node:assert/strict");
+const { readdirSync } = require("node:fs");
+const { join } = require("node:path");
+const rests =
+  /^(?:resting-(?:11940|12033|12024|11994)-[\w-]+|resting-(?:slow-look-up|hands-back)-local)\.webp$/;
+const activities =
+  /^(?:activity-(?:sway|greet|step|shades|guitar|tilt|spoon|tongue|read-24414|peek-24587|wake-12003)|resting-(?:11938|11829|24430|12081))-[\w-]+\.webp$/;
 module.exports = async (js) => {
   const result = await js(`new Promise((resolve,reject)=>{
     const steps=[];
@@ -30,8 +36,10 @@ module.exports = async (js) => {
   })`);
   console.log(result);
   const [a, b, c, d, e] = result.steps;
-  for (const name of [a, c, e]) assert.match(name, /^resting-(11940|12033|12024|11994)-/);
-  for (const name of [b, d]) assert.match(name, /^(activity-|resting-(11938|11829|24430|12081)-)/);
+  const assets = new Set(readdirSync(join(__dirname, "../out/renderer/assets")));
+  for (const name of result.steps) assert.ok(assets.has(name), `missing built asset ${name}`);
+  for (const name of [a, c, e]) assert.match(name, rests);
+  for (const name of [b, d]) assert.match(name, activities);
   assert.notEqual(a, e);
   assert.notEqual(a, c);
   assert.notEqual(c, e);

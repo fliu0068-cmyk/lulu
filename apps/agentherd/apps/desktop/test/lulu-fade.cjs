@@ -24,7 +24,11 @@ app
       sample +
       sample +
       "</span></body>";
-    await w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+    await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    // A hidden window can finish navigation before Chromium has a composited frame.
+    await w.webContents.executeJavaScript(
+      "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))",
+    );
     const img = await w.webContents.capturePage({ x: 30, y: 30, width: 10, height: 10 });
     const pixel = img.toBitmap().subarray(0, 4);
     console.log("Midpoint BGRA", Array.from(pixel));
@@ -34,9 +38,9 @@ app
       "overlap dimmed",
     );
   })
+  .then(() => app.quit())
   .catch((e) => {
     console.error(e);
-    process.exitCode = 1;
-  })
-  .finally(() => app.quit());
+    app.exit(1);
+  });
 app.on("quit", () => fs.rmSync(dir, { recursive: true, force: true }));
