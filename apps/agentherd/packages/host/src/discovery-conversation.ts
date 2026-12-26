@@ -14,6 +14,7 @@ export interface ConversationOptions {
   send?: DiscoverySend;
   busy: () => boolean;
   latest: () => string | undefined;
+  demoTurn?: () => number;
   safe: (text: string) => boolean;
   changed: () => void;
   live: () => boolean;
@@ -74,6 +75,15 @@ export class DiscoveryConversation {
   private readonly journal: DiscoveryStore;
   private readonly opts: ConversationOptions;
   private generation = 0;
+  private interrupted?: number;
+
+  /** Local pet commands can finish without writing a Herder turn. */
+  otherPetInput() {
+    if (!this.opts.demoTurn) return;
+    this.interrupted = this.posts.at(-1)?.seq;
+    this.invalidate();
+  }
+
   invalidate() {
     this.generation++;
   }
@@ -84,6 +94,19 @@ export class DiscoveryConversation {
   private get posts() {
     return this.journal.state.posts ?? [];
   }
+  /** The immediately preceding material version may differ after an edit is reverted. */
+  priorInvitation(id: string, version: string) {
+    if (!this.opts.demoTurn) return null;
+    const post = this.posts.findLast(
+      (p) =>
+        p.invitationTurn !== undefined &&
+        p.refs.length === 1 &&
+        p.refs[0].id === id &&
+        p.refs[0].version === version,
+    );
+    return post?.refs[0].code ?? null;
+  }
+
   history(): PetLine[] {
     if (!this.opts.live()) return [];
     return this.posts.map(({ seq, at, kind, text, refs }) => ({
@@ -110,12 +133,25 @@ export class DiscoveryConversation {
     const s = this.journal.state;
     return this.opts.live() && s.enabled && s.conversation === true;
   }
-  private append(refs: DiscoveryRef[], text: string, owner?: string, items?: DiscoveryItem[]) {
+  private append(
+    refs: DiscoveryRef[],
+    text: string,
+    owner?: string,
+    items?: DiscoveryItem[],
+    invitationTurn?: number,
+  ) {
     const at = new Date().toISOString();
     let seq = this.journal.state.sequence ?? 0;
     const posts = this.posts.slice();
     if (owner) posts.push({ seq: ++seq, at, kind: "owner", text: owner, refs });
-    const post: DiscoveryPost = { seq: ++seq, at, kind: "say", text, refs };
+    const post: DiscoveryPost = {
+      seq: ++seq,
+      at,
+      kind: "say",
+      text,
+      refs,
+      ...(invitationTurn !== undefined ? { invitationTurn } : {}),
+    };
     posts.push(post);
     // Commit the association and transcript before notifying either surface.
     this.journal.save({ sequence: seq, posts: posts.slice(-128), ...(items ? { items } : {}) });
@@ -124,10 +160,39 @@ export class DiscoveryConversation {
     return post;
   }
 
-  publish(candidates: DiscoveryItem[], digest = false) {
+  // Capture activity before any asynchronous planning or reading. A toggle,
+  // a new turn or a discovery reply retires this one chance to interrupt.
+  invitationWindow() {
+    const { demoTurn, latest } = this.opts;
+    if (!demoTurn || !this.active() || this.opts.quiet() || this.opts.busy()) return;
+    const generation = this.generation;
+    const turn = demoTurn(),
+      at = latest(),
+      sequence = this.journal.state.sequence;
+    return () =>
+      generation === this.generation &&
+      demoTurn() === turn &&
+      latest() === at &&
+      this.journal.state.sequence === sequence;
+  }
+
+  publish(candidates: DiscoveryItem[], mode: "now" | "digest" | { invitation: string } = "now") {
     if (!this.active() || this.opts.quiet() || this.opts.busy()) return;
+    const invite = typeof mode === "object";
+    if (
+      invite &&
+      (!this.opts.demoTurn ||
+        this.opts.send ||
+        this.journal.state.weixin ||
+        candidates.length !== 1 ||
+        candidates[0].opportunity?.kind !== "job")
+    )
+      return;
     const rows = candidates.filter(
-      (i) => !i.messageId && this.opts.valid(i, true) && i.decision === (digest ? "digest" : "now"),
+      (i) =>
+        !i.messageId &&
+        this.opts.valid(i, true) &&
+        i.decision === (mode === "now" ? "now" : "digest"),
     );
     if (!rows.length) return;
     const refs = rows.map(({ id, version }) => ({
@@ -135,13 +200,13 @@ export class DiscoveryConversation {
       version,
       code: randomBytes(4).toString("hex"),
     }));
-    const body = rows.map((row, index) => describe(row, refs[index])).join("\n\n");
-    const text =
-      (digest ? "发现摘要 · " + rows.length + " 条\n" : "") +
-      body +
-      "\n可以问「我还差什么」，也可以回复「发现 " +
-      refs[0].code +
-      " 已解决」。";
+    const text = invite
+      ? mode.invitation
+      : (mode === "digest" ? "发现摘要 · " + rows.length + " 条\n" : "") +
+        rows.map((row, index) => describe(row, refs[index])).join("\n\n") +
+        "\n可以问「我还差什么」，也可以回复「发现 " +
+        refs[0].code +
+        " 已解决」。";
     const paired = this.journal.state.weixin === true && !!this.opts.send;
     const items = this.journal.state.items.map((i) => {
       const index = rows.indexOf(i);
@@ -153,7 +218,13 @@ export class DiscoveryConversation {
             delivery: paired ? ("unknown" as const) : undefined,
           };
     });
-    const post = this.append(refs, text, undefined, items);
+    const post = this.append(
+      refs,
+      text,
+      undefined,
+      items,
+      invite ? this.opts.demoTurn?.() : undefined,
+    );
     if (paired) this.forward(post, true);
     return true;
   }
@@ -220,9 +291,18 @@ export class DiscoveryConversation {
     const direct = !!target || !!explicit;
     const s = this.journal.state;
     if (!this.active() || (phone && (s.weixin !== true || !fresh))) return direct;
+    const recent = this.posts.at(-1);
+    const whichJob =
+      !direct &&
+      !phone &&
+      words === "哪个岗位" &&
+      !!this.opts.demoTurn &&
+      recent?.kind === "say" &&
+      recent.seq !== this.interrupted &&
+      recent.invitationTurn !== undefined;
     if (!direct) {
-      if (!question.test(words) && !stop.test(words) && !done.test(words) && !fix) return false;
-      const recent = this.posts.at(-1);
+      if (!whichJob && !question.test(words) && !stop.test(words) && !done.test(words) && !fix)
+        return false;
       if (
         !recent ||
         Date.now() - Date.parse(recent.at) > 86400000 ||
@@ -236,6 +316,30 @@ export class DiscoveryConversation {
       if (phone) this.forward(post, false, evidence);
       return true;
     };
+    if (whichJob) {
+      const ref = recent.refs.length === 1 ? recent.refs[0] : undefined;
+      const item = ref && this.journal.item(ref.id);
+      const job = item?.opportunity;
+      if (
+        !ref ||
+        !item ||
+        job?.kind !== "job" ||
+        !matches(ref, item) ||
+        this.opts.demoTurn?.() !== recent.invitationTurn ||
+        !this.opts.valid(item, true)
+      )
+        return respond([], "这条发现的引用已失效，请在桌宠查看最新记录。");
+      return respond(
+        [ref],
+        [
+          job.location + "的「" + job.title + "」。",
+          "原文写着「" + item.fact + "」，" + job.requirement + "。",
+          item.unknown,
+          "出处：" + item.source + "（模拟原文） · " + label(ref),
+        ].join("\n"),
+        msg,
+      );
+    }
     const options = s.items
       .filter((i) => i.messageId && this.opts.valid(i, false))
       .map((i) => ({ id: i.id, version: i.version, code: i.messageId! }));

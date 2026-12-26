@@ -20,12 +20,15 @@ export const assessment = {
   unknown: "还不知道你的时间能否满足要求。",
 };
 export function seedJob(db: Store, location: string) {
-  db.addHerderTurn("owner", intent);
   db.addHerderTurn("owner", "我在课程项目里做过 Java 接口。");
+  db.addHerderTurn("owner", intent);
   db.addHerderTurn("owner", location);
 }
 
-export function replayJob(fields = {}, changes = {}) {
+export function replayJob(
+  fields: Record<string, unknown> = {},
+  changes: Record<string, unknown> = {},
+) {
   const requests: string[] = [];
   const replies: string[] = [];
   const read = discoveryOriginal((s) => s, {
@@ -50,7 +53,7 @@ export function replayJob(fields = {}, changes = {}) {
         : {
             index: data.sources.find((s: { source: string }) => s.source === "腾讯招聘 · 后端开发")
               .index,
-            refs: ["turn:1"],
+            refs: ["turn:2"],
             question: "有能做工具调用的 Java 后端实习吗？",
             validUntil: new Date(Date.now() + 2 * 86400000).toISOString(),
           },

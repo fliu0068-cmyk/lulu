@@ -825,3 +825,27 @@ post after the saved original has been checked again.
 
 [Scheduled control](../../packages/host/test/discovery.test.ts) ·
 [Offline job fixture](../../packages/host/test/job-replay.ts)
+
+In the [offline desktop replay](../../../../scripts/lulu-v2/job-demo.mjs),
+use two fresh profiles with the same clock, project history, owner intent,
+scripted responses and synthetic Tencent listing. Change only the final
+city statement. Never click Check or Digest.
+
+1. Permit Wuhan. A due check opens the pet once. Ask “哪个岗位？” in the
+   renderer. Match the title, original, conditions and code to the journal.
+   Verify the invitation and reply after reconnect.
+2. Allow Nanjing only. Observe the identical selection, response, version
+   and validated quotes at the city comparison. Require a conflict, no
+   recommendation and no pet event. A timeout or failed lookup must fail.
+3. Reject invented evidence, full-time conflicts and closed positions.
+   Interrupt with an owner turn, a pet command, a pause, a profile change,
+   quiet time or a pending decision. Do not catch up on idle.
+4. Fail once before journal commit and once after commit during display.
+   Only the former remains in the digest. Keep an unrelated course in
+   both digest paths. Preserve references across restart and a version
+   reversal. A changed topic, expired item or quoted command cannot borrow
+   the invitation.
+
+[Evidence tests](../../packages/host/test/discovery-opportunities.test.ts) ·
+[Conversation tests](../../packages/host/test/discovery-conversation.test.ts) ·
+[Decision](../adr/0164-lulu-offline-job-invitation.md)

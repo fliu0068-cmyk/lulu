@@ -1007,6 +1007,28 @@ old conclusion. Completion resolves the record. A stop pauses just its
 source. No reply can start work or decide an approval. Use an independent
 owner command for actions. See [ADR 0163](../adr/0163-lulu-discovery-conversation.md).
 
+### Offline internship invitation
+
+Only in the [isolated demo](../adr/0164-lulu-offline-job-invitation.md),
+a due check may offer one newly verified, non-urgent internship. Keep its
+digest rank. Require an explicit recent owner search, a matching language
+and duty, compatible location and verified requirement. Use the latest
+city restriction even if the planner cited only the search intent. Do not
+promote a deferred urgent item. Manual checks never invite.
+
+Require both opt-ins and a live, unpaired, quiet-hours-free profile. Check
+for pending decisions, relay, changes of topic and newer turns before
+committing. A missed invitation has no retry queue. The normal digest can
+still review a current pending finding. A committed invitation excludes
+only that version from the digest. Preserve the record in Settings and
+the reference in pet history.
+
+Only the immediate desktop question “哪个岗位？” may select the single
+current reference from the invitation despite older findings. Recheck the
+main turn, evidence, eligibility, expiry and existing one-day reply window.
+Answer with the title, quoted duty, requirement, uncertainty and simulated
+source. Never use this shortcut for a phone, a completion or a correction.
+
 ## Paired Lulu follow-ups
 
 On paired turns, let the Herder choose between an answer, clarification,

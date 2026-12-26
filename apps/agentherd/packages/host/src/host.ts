@@ -246,6 +246,8 @@ export interface HostOptions {
   /** Tool-free completion for isolated discovery tests. */
   discoveryComplete?: Completer;
   discoveryRead?: ReadOriginal;
+  /** Available only to an offline local fixture. No config or renderer switch. */
+  discoveryJobDemo?: import("./discovery-job-demo.ts").JobDemo & { owner: string };
   userHome?: string;
   /** Model keys (and anything else under account names). */
   secrets: SecretStore;
@@ -395,6 +397,14 @@ export class Host implements HostApi {
   private petSuggestion: { text: string; at: string } | undefined;
 
   constructor(opts: HostOptions) {
+    if (
+      opts.discoveryJobDemo &&
+      (opts.createWeixin ||
+        opts.home !== opts.userHome ||
+        !opts.discoveryComplete ||
+        !opts.discoveryRead)
+    )
+      throw Error("The job demo needs a local sandbox and offline fixtures.");
     this.opts = opts;
     this.agentList = new Agents({
       ...(opts.agentsDir === undefined ? {} : { bundled: new RuntimeStore(opts.agentsDir) }),
@@ -1406,6 +1416,8 @@ export class Host implements HostApi {
             db: herd.store,
             identity: JSON.stringify([owner, weixin?.followUpScope]),
             show: (line) => this.petFeed.discovery(line),
+            jobDemo:
+              this.opts.discoveryJobDemo?.owner === owner ? this.opts.discoveryJobDemo : undefined,
             busy: () => !!herd.relay() || this.petFeed.pending().length > 0,
             latest: () =>
               this.petFeed.discoveryLine === undefined ? this.petFeed.last?.at : undefined,
@@ -1975,6 +1987,7 @@ export class Host implements HostApi {
           : "发现对话已关闭或当前档案不可用，未处理这条引用。",
       };
     if (!paths.length && this.discoveryWorker?.conversation.reply(text)) return this.pet();
+    this.discoveryWorker?.conversation.otherPetInput();
     if (
       !paths.length &&
       /^(?:撤销授权[。.!！]$|(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)|调整缓存|调整测试|(?:安装依赖并测试|整机运行测试|运行受限测试)\s*「)/u.test(

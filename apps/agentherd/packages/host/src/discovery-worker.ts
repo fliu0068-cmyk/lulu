@@ -18,6 +18,7 @@ import {
 } from "./discovery-academic.ts";
 import { eventSource, ownerClues, publicSources, type Source } from "./discovery-context.ts";
 import { DiscoveryConversation, type DiscoverySend } from "./discovery-conversation.ts";
+import type { JobDemo } from "./discovery-job-demo.ts";
 import { opportunitySources } from "./discovery-opportunities.ts";
 import { planDiscovery } from "./discovery-planner.ts";
 import { assessDiscovery } from "./discovery-policy.ts";
@@ -51,6 +52,7 @@ interface Options {
   busy?: () => boolean;
   digestHour?: () => number;
   latest?: () => string | undefined;
+  jobDemo?: JobDemo;
 }
 
 interface Run {
@@ -60,6 +62,7 @@ interface Run {
   study?: string;
   source?: Source;
   rechecking?: string;
+  canInvite?: () => boolean;
 }
 
 export const offlineDiscovery = (): DiscoveryView => ({
@@ -92,6 +95,10 @@ export class DiscoveryWorker {
       quiet: opts.quiet,
       busy: () => opts.busy?.() ?? false,
       send: opts.send,
+      demoTurn:
+        opts.jobDemo && !opts.send && opts.show
+          ? () => opts.db.herderTurns(1)[0]?.id ?? 0
+          : undefined,
       changed: opts.changed,
       show: (line) => opts.show?.(line),
       latest: () => [opts.db.herderTurns(1)[0]?.at ?? "", opts.latest?.() ?? ""].sort().at(-1),
@@ -267,7 +274,7 @@ export class DiscoveryWorker {
         }
       }
       if (signal.aborted || !this.live()) return;
-      const published = this.conversation.publish(checked, true);
+      const published = this.conversation.publish(checked, "digest");
       // A check or incoming approval can displace a pending digest. Retry
       // at the next idle tick unless a post actually committed.
       if (published && !manual) this.journal.save({ digestDay: day });
@@ -490,6 +497,8 @@ export class DiscoveryWorker {
     if (trigger === "due")
       this.journal.save({ nextAt: new Date(Date.now() + INTERVAL).toISOString() });
     const run: Run = { controller: new AbortController(), trigger, letter, study };
+    if (trigger === "due" && this.opts.jobDemo)
+      run.canInvite = this.conversation.invitationWindow();
     this.active = run;
     this.opts.changed();
     const timer = setTimeout(() => {
@@ -506,7 +515,12 @@ export class DiscoveryWorker {
       .finally(() => clearTimeout(timer));
   }
 
-  private finish(run: Run, outcome: DiscoveryCheck["outcome"], item?: DiscoveryItem) {
+  private finish(
+    run: Run,
+    outcome: DiscoveryCheck["outcome"],
+    item?: DiscoveryItem,
+    invitation?: string,
+  ) {
     if (this.active !== run) return;
     this.active = undefined;
     if (!this.live() || !this.journal.state.enabled) return;
@@ -528,10 +542,18 @@ export class DiscoveryWorker {
       },
       item,
     );
-    if (item && item.decision === "now" && outcome === "verified")
-      this.conversation.publish([item]);
-    this.opts.changed();
-    this.drain();
+    try {
+      if (item && item.decision === "now" && outcome === "verified")
+        this.conversation.publish([item]);
+      else if (item && invitation && outcome === "verified" && run.canInvite?.()) {
+        const current = this.journal.item(item.id);
+        if (current && current.version === item.version)
+          this.conversation.publish([current], { invitation });
+      }
+    } finally {
+      this.opts.changed();
+      this.drain();
+    }
   }
 
   private drain() {
@@ -664,10 +686,19 @@ export class DiscoveryWorker {
             : prior.eligibility,
       });
     run.rechecking = prior?.id;
-    const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal, clues);
+    const result = await assessDiscovery(
+      ask,
+      plan,
+      original,
+      Date.now(),
+      signal,
+      clues,
+      run.trigger === "due" && !this.opts.send ? this.opts.jobDemo : undefined,
+    );
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
-    if (!assessment)
+    if (!result)
       return this.finish(run, original.opportunity || original.academic ? "empty" : "unavailable");
+    const { invitation, ...assessment } = result;
     if (assessment.decision === "now" && (this.opts.quiet() || this.opts.busy?.()))
       assessment.decision = "digest";
     const sameVersion = prior?.version === original.version;
@@ -677,21 +708,28 @@ export class DiscoveryWorker {
       day: localDay(new Date()),
       letterId: source.letterId,
     };
-    this.finish(run, assessment.status, {
-      ...assessment,
-      contextVersion,
-      id: original.id,
-      topic: source.topic,
-      source: source.source,
-      url: original.url,
-      version: original.version,
-      checkedAt,
-      question: plan.question,
-      basis,
-      resolved: false,
-      eligibility,
-      messageId: sameVersion ? prior.messageId : null,
-      delivery: sameVersion ? prior.delivery : undefined,
-    });
+    this.finish(
+      run,
+      assessment.status,
+      {
+        ...assessment,
+        contextVersion,
+        id: original.id,
+        topic: source.topic,
+        source: source.source,
+        url: original.url,
+        version: original.version,
+        checkedAt,
+        question: plan.question,
+        basis,
+        resolved: false,
+        eligibility,
+        messageId: sameVersion
+          ? prior.messageId
+          : this.conversation.priorInvitation(original.id, original.version),
+        delivery: sameVersion ? prior.delivery : undefined,
+      },
+      sameVersion ? undefined : invitation,
+    );
   }
 }
