@@ -59,10 +59,12 @@ async function until(check, reason) {
   assert.fail(reason);
 }
 
-for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
-  const deny = scenario === "deny" || scenario === "withheld";
+for (const scenario of ["create", "deny", "withheld", "reconnect", "spoken", "spoken-deny"]) {
+  const deny = scenario === "deny" || scenario === "withheld" || scenario === "spoken-deny";
   const offline = scenario === "reconnect";
-  test(scenario === "withheld"
+  test(scenario.startsWith("spoken")
+    ? "a fresh owner voice decision reaches the real page gate exactly once: " + scenario
+    : scenario === "withheld"
     ? "refusal seals the Pi turn even when the session cancellation is withheld"
     : deny
     ? "refusal closes the page request without a write or pickup"
@@ -180,6 +182,13 @@ for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
         await f.say("任务列表");
         await f.channel.recovery;
         await f.channel.queue;
+      } else if (scenario.startsWith("spoken")) {
+        f.later(1000);
+        const msg = f.packet("");
+        msg.item_list = [{ type: 3, voice_item: { text: deny ? "不同意" : "行，就这么做" } }];
+        await f.channel.receive(msg);
+        await f.channel.receive(msg);
+        await f.say("同意", initial.server);
       } else await f.say(deny ? "拒绝" : "同意", initial.server);
       if (deny) {
         await until(() => herd.tasks()[0].stage === "failed", "refusal did not stop the task");

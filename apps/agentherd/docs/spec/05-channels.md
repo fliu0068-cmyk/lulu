@@ -38,9 +38,18 @@ no final heartbeat, report an unconfirmed connection. An older process
 must not replace a newer process's snapshot. An abrupt process exit may
 skip the final event. Check the process and current heartbeat separately.
 
+For spoken decisions see [ADR 0153](../adr/0153-lulu-spoken-decisions.md).
+A current owner voice item may select or decide an acknowledged operation.
+Reject old, partial, mixed and unidentifiable input. Check the original
+message time against the display receipt. A complete quote takes precedence
+over recency. A bare decision requires a single current display or a
+confirmed selection from the unchanged list. Ask for the missing scope.
+A clear refusal bypasses the chat budget. A changed scope retires the old
+proposal and needs a new one. The following exact wording applies to text.
+
 Each pending operation has its own message. Quote the full message and reply
 `同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
-Reject ambiguous, stale, partial, voice and batch answers. For clients without a
+Reject ambiguous, stale, partial and batch answers. For clients without a
 usable quote, `待审批` gives a separate one-use code for each live request. Reply
 with the decision and that code within five minutes. A new code replaces the old one.
 A typed refusal may end with one period or exclamation mark (`。`, `.`, `！` or `!`).
@@ -311,9 +320,10 @@ Remembered text about sending source code cannot override these rules.
 The desktop and paired Weixin share a single test card. Only a typed
 standalone instruction offers it. The positive action for a restricted
 run is “仅运行受限测试”. For an account-wide run it is “本次整机全权”.
-Require a matching current quote or a fresh pending code on Weixin.
-A normal yes, a file choice, voice input or a previous quote cannot
-select either action. A replacement cache needs a new restricted card.
+Typed decisions require a matching quote or a fresh pending code.
+An unscoped yes in text, a file choice or an obsolete quote cannot
+select either action. A spoken decision follows ADR 0153 and cannot
+choose between two test scopes without an explicit selection. A replacement cache needs a new restricted card.
 The owner can revoke the current choice from either surface. Keep
 script output and credentials out of both surfaces.
 

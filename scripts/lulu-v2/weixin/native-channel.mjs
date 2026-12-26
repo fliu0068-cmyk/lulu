@@ -12,6 +12,7 @@ import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lul
 import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { inbound, openState } from "./bridge.mjs";
 import { download, imageExt, uploadPage } from "./media.mjs";
+import { SpokenDecisions, spokenChoice, spokenIntent } from "./spoken-decisions.mjs";
 import { nativeTransport } from "./transport.mjs";
 import {
   MessageItemType as Type,
@@ -75,12 +76,12 @@ function grantHint(p, code, target = "本条") {
     .join("、");
   return code
     ? "五分钟内回复" + choices + "。"
-    : "请引用" + target + "回复" + choices + "。无法引用时发送「待审批」。";
+    : "请引用" + target + "回复" + choices + "。可用语音决定，多种范围请说清选项。无法引用时发送「待审批」。";
 }
 const approvalInstructions =
   "请引用对应的审批消息回复「同意」或「拒绝」。不能引用时，发送「待审批」查看应急编号。";
 const quoteInstructions =
-  "请引用本条回复「同意」或「拒绝」。无法引用时，发送「待审批」获取编号。";
+  "请引用本条回复「同意」或「拒绝」。如仅有这一项，可直接用语音决定。无法引用时，发送「待审批」获取编号。";
 
 // Keep the whole body verbatim. Pi uses the first command line as the title,
 // or repeats the full path after a verb. Never deduplicate lines inside a script.
@@ -126,11 +127,12 @@ function describe(v) {
   }
 }
 
-// No new permissions are inferred from a quote's text, a partial selection, or a voice transcript.
+// A decision must resolve to one current action offered to this binding.
 export class WeixinChannel {
   id = "weixin";
   capabilities = ["free-text", "files"];
   pending = new Map();
+  speech = new SpokenDecisions();
   // Trusted metadata stays off the public message contract and cannot be
   // reconstructed by a model, a relay or a quoted instruction.
   sentAt = new WeakMap();
@@ -189,6 +191,7 @@ export class WeixinChannel {
   }
   async stop() {
     this.controller?.abort();
+    this.speech.interrupt();
     this.pending.clear();
     this.messages.clear();
     this.pickups.clear();
@@ -285,6 +288,19 @@ export class WeixinChannel {
         store.receipt(input.id, "ignored");
         return;
       }
+      // Some retries receive a new envelope ID. Claim the stable media reference
+      // as well, without storing a transcript, media location or decryption key.
+      const media = input.media?.type === Type.VOICE && input.media.voice_item?.media;
+      const clip = media?.encrypt_query_param || media?.full_url;
+      if (typeof clip === "string" && clip.trim()) {
+        const key = digest(JSON.stringify(["voice", store.get().bot, clip]));
+        if (!store.claim(key, input.at)) {
+          store.receipt(input.id, "ignored");
+          return;
+        }
+        store.receipt(key, "handled");
+      }
+      const previous = this.speech.interrupt();
       this.context = { token: m.context_token, run: randomUUID() };
       if (input.tooLong)
         await this.note("消息超过 3000 字，未执行，请分段发送。");
@@ -292,7 +308,7 @@ export class WeixinChannel {
         // Only unresolved approvals can cross the first contact boundary.
         // Never replay old desktop conversation, reports or closed decisions.
         for (const request of this.pending.values()) this.offer(request);
-        await this.route(m, input);
+        await this.route(m, input, previous);
         // Let this input settle before adding candidates. Do not block incoming approvals.
         if (this.followUps && this.live() && this.context?.token) {
           const context = this.context;
@@ -312,15 +328,25 @@ export class WeixinChannel {
       await this.note("这条消息处理未完成，请先在桌面核对任务状态。");
     }
   }
-  async route(m, input) {
+  async route(m, input, previous) {
     const item = m.item_list[0],
       quote = item.ref_msg;
     const hasQuote = Object.hasOwn(item, "ref_msg");
     const quoted = quoteId(quote);
     const voice = item.type === Type.VOICE;
-    const text = (voice ? item.voice_item?.text : input.text)?.trim() ?? "";
+    const raw = voice ? item.voice_item?.text : input.text;
+    const text = typeof raw === "string" ? raw.trim() : "";
     if (voice && (!text || text.length > 3000))
-      return this.note("未取得有效语音转写，请用文字发送。");
+      return this.note("没有听清，未执行。请再说一次，或用文字回复。");
+    if (voice) {
+      const intent = spokenIntent(raw, grantWords);
+      const linked = quoted && this.messages.get(quoted);
+      const decision = intent.kind !== "unclear";
+      const possible = decision || /(?:同意|批准|答应|允许|拒绝|准许|取消|都批|别发|执行吧|就按|没问题|说可以|可以[不吗？?。！]?$)/u.test(text);
+      if (linked?.approval || (hasQuote && possible) ||
+          (this.pending.size && (possible || (previous && /^(?:嗯|好|行|[.。…])(?:[,.。，…！!？? ]*)$/u.test(text)))))
+        return this.decideSpeech(m, input, previous, intent, hasQuote, quoted);
+    }
     if (this.live() && this.titleQuery && text) {
       const context = this.context;
       const addressed = typeof context?.token === "string" && !!context.token.trim();
@@ -441,7 +467,7 @@ export class WeixinChannel {
         return this.note(instructions);
       const candidates = open.filter((p) =>
         hasQuote
-          ? p.server === quoted
+          ? p.server === quoted || (!!p.display && this.messages.get(quoted)?.selection === p.display)
           : p.codeUntil > this.now() && p.code === answer[2].toUpperCase(),
       );
       if (candidates.length !== 1 || !this.live()) return this.note(expired);
@@ -451,14 +477,7 @@ export class WeixinChannel {
         : answer[1] === "同意" ? "allow" : answer[1] === "拒绝" ? "deny" : undefined;
       if (!action || !p.actions.includes(action))
         return this.note(p.grant ? grantHint(p, undefined, "原审批消息") : expired);
-      this.pending.delete(p.target);
-      limited(this.closed, p.target, "answered");
-      return this.sink({
-        kind: "action",
-        from: this.owner,
-        target: p.target,
-        action,
-      });
+      return this.decide(p, action);
     }
     if (
       grantWords.has(text.split(/[\s!！。.，,]/u, 1)[0]) ||
@@ -513,6 +532,8 @@ export class WeixinChannel {
     delivery,
   ) {
     if (!context || !this.live()) return Promise.resolve();
+    if (item.type === Type.TEXT || item.type === Type.IMAGE || item.type === Type.FILE)
+      this.speech.interrupt();
     this.trace(item, "queued");
     const work = this.queue.then(async () => {
       if (!this.live() || !current()) return this.trace(item, "skipped");
@@ -791,6 +812,62 @@ export class WeixinChannel {
       );
     }
   }
+  decide(p, action) {
+    if (!this.live() || !this.current(p) || !p.actions.includes(action)) return;
+    // Consume synchronously before the shared Host can answer or start another turn.
+    this.pending.delete(p.target);
+    this.speech.interrupt();
+    limited(this.closed, p.target, "answered");
+    return this.sink({ kind: "action", from: this.owner, target: p.target, action });
+  }
+  speechQuestion(text, open, selected, numbered = false) {
+    const context = this.context;
+    const epoch = this.speech.epoch + 1;
+    return this.enqueue(textItem(text), context,
+      () => this.context === context && open.every((p) => this.current(p)),
+      (server) => {
+        if (this.messages.has(server)) return;
+        const at = this.now();
+        if (selected)
+          limited(this.messages, server, { ref: selected.ref, approval: true, selection: selected.display, at });
+        this.speech.show(epoch, open, at, selected, numbered);
+      });
+  }
+  async decideSpeech(m, input, previous, intent, hasQuote, quoted) {
+    const item = m.item_list[0], now = this.now();
+    const open = [...this.pending.values()].filter((p) => this.current(p));
+    if (!this.live() || !serverId(m.message_id) || typeof m.context_token !== "string" ||
+        !m.context_token.trim() || input.at < this.started || input.at > now ||
+        now - input.at >= 60000 || (m.message_state !== undefined && m.message_state !== MessageState.FINISH) ||
+        item.text_item || item.file_item || item.image_item || !item.voice_item ||
+        (hasQuote && (!quoted || Object.hasOwn(item.ref_msg, "partial_text"))))
+      return this.note("无法核对这条语音和原审批，未执行。请引用完整的当前审批再说一次。");
+    const selection = hasQuote && this.messages.get(quoted);
+    const shown = (p) => p.voiceReady && p.server && p.shownAt !== undefined && p.shownAt < input.at &&
+      this.messages.get(p.server)?.display === p.display;
+    const p = hasQuote
+      ? open.find((entry) => shown(entry) && (entry.server === quoted ||
+          (selection?.selection === entry.display && input.at > selection.at)))
+      : this.speech.target(previous, open, input.at, intent);
+    if (!p || !shown(p)) {
+      if (!hasQuote && open.length > 1 && open.length <= 9 && open.every(shown)) {
+        const options = open.map((entry, i) => (i + 1) + ". " + entry.summary).join("\n");
+        if (options.length <= 2500)
+          return this.speechQuestion("有多项审批，请先说选第几项，或引用对应审批。选择不会执行。\n" + options, open, undefined, true);
+      }
+      return this.note(expired);
+    }
+    if (intent.kind === "unclear")
+      return this.note("没有听到明确决定，未执行。请引用对应审批再说一次，或发送「待审批」。");
+    const action = spokenChoice(intent, p.actions, p.summary);
+    if (!action || intent.kind === "select") {
+      const hint = p.grant ? grantHint(p) : "请说同意或拒绝。";
+      return this.speechQuestion("请确认这项操作和范围，尚未执行。\n" + p.summary + "\n" + hint, open, p);
+    }
+    await this.decide(p, action);
+    if (intent.kind === "revise")
+      await this.note("没有批准原范围。请说明修改后的要求，核对新方案后再决定。");
+  }
   current(p) {
     return this.pending.get(p.target) === p && p.until > this.now();
   }
@@ -798,6 +875,7 @@ export class WeixinChannel {
     if (p.queued || !this.current(p) || !this.context || !this.live()) return;
     // Reserve before queueing. Missing receipts never trigger a second write.
     p.queued = true;
+    const epoch = this.speech.epoch + 1;
     void this.enqueue(
       textItem("待审批 · " + p.summary + "\n" + (p.grant ? grantHint(p) : quoteInstructions)),
       this.context,
@@ -807,8 +885,15 @@ export class WeixinChannel {
         return true;
       },
       (server) => {
+        if (this.messages.has(server)) {
+          this.messages.delete(server);
+          return;
+        }
         p.server = server;
-        limited(this.messages, server, { ref: p.ref, approval: true });
+        p.shownAt = this.now();
+        p.display = Symbol();
+        limited(this.messages, server, { ref: p.ref, approval: true, display: p.display });
+        if (!p.revised && p.voiceReady) this.speech.show(epoch, [p], p.shownAt, p);
       },
     );
   }
@@ -913,6 +998,8 @@ export class WeixinChannel {
       }
       // Presentation can collapse different source fields into the same text.
       // A changed operation must retire its old quote and one-use code.
+      const voiceReady = !!(line.title?.trim() || line.body?.trim()) &&
+        line.options.every((o) => actions.includes(o.action) || o.action === "skip");
       const version = digest(
         JSON.stringify([
           line.taskLabel,
@@ -920,6 +1007,7 @@ export class WeixinChannel {
           line.body,
           line.reason,
           line.risk,
+          voiceReady,
           actions,
         ]),
       );
@@ -932,6 +1020,8 @@ export class WeixinChannel {
       const p = {
         target,
         version,
+        revised: !!prev,
+        voiceReady,
         summary,
         actions,
         ref,

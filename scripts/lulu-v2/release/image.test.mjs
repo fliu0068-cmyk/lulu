@@ -33,7 +33,7 @@ function fixture(t) {
       for (const dir of [source, join(res, "trial")]) {
         const channel = join(dir, "scripts/lulu-v2/weixin");
         mkdirSync(channel, { recursive: true });
-        for (const mod of ["bridge", "native-channel", "media", "transport"]) {
+        for (const mod of ["bridge", "native-channel", "media", "spoken-decisions", "transport"]) {
           const file = join(channel, mod + ".mjs");
           if (dir !== source && state.link && mod === "media")
             symlinkSync(join(source, "scripts/lulu-v2/weixin/media.mjs"), file);
