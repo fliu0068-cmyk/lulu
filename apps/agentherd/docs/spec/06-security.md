@@ -185,3 +185,8 @@ sidebar shape and visible link before reporting the separate title.
 Reject malformed, mixed, truncated or unverified rows as a whole. Never
 treat a failed read as an empty list. Do not request file access, use a
 screenshot, inspect local records or fall through to a general agent.
+
+The model's new-topic choice does not confer permission. With a pending
+follow-up, validate the complete owner message before starting separate
+work. A target choice alone cannot start a worker. Recheck any target
+retained while asking for a missing edit against the live version.
