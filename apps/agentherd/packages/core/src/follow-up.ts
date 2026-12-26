@@ -26,6 +26,9 @@ interface Journal {
 export class FollowUps {
   private readonly slot: string;
   private stopped = false;
+  // Delivery clears the durable pickup proof. A same-process edit can still
+  // recognize the subject, but only after rechecking the exact page version.
+  private readonly acceptedPages = new Map<string, string>();
   private readonly store: Store;
   private readonly outbox: Outbox;
   private readonly clock: Clock;
@@ -106,6 +109,22 @@ export class FollowUps {
   // The paired adapter can bind one approved write to a completion. Do not
   // keep page contents, paths, transport credentials or a redeemable code.
   pageVersionFor?: (taskId: string) => string | undefined;
+  pageEvidence(quotedKey?: string): Update[] {
+    if (!this.pageVersionFor) return [];
+    for (const u of this.current()) {
+      if (quotedKey && u.key !== quotedKey) continue;
+      if (!u.taskId || u.id !== "task:" + u.taskId || u.change !== "done") continue;
+      const version =
+        u.status === "accepted"
+          ? this.acceptedPages.get(u.key)
+          : u.status === "pending"
+            ? u.pageVersion
+            : undefined;
+      if (version && this.pageVersionFor(u.taskId) === version)
+        return [{ ...u, pageVersion: version }];
+    }
+    return [];
+  }
   async publish(
     change: Change,
     view: View,
@@ -183,7 +202,16 @@ export class FollowUps {
       )
         return;
       u.status = status;
-      if (status === "accepted") u.summary = "";
+      if (status === "accepted") {
+        u.summary = "";
+        if (u.pageVersion) {
+          this.acceptedPages.set(u.key, u.pageVersion);
+          if (this.acceptedPages.size > 128) {
+            const oldest = this.acceptedPages.keys().next().value;
+            if (oldest) this.acceptedPages.delete(oldest);
+          }
+        }
+      }
       if (status !== "pending") delete u.pageVersion;
       if (status === "pending") delete u.attempt;
     });
@@ -209,6 +237,7 @@ export class FollowUps {
   }
   stop() {
     this.stopped = true;
+    this.acceptedPages.clear();
     delete this.pageVersionFor;
   }
 }

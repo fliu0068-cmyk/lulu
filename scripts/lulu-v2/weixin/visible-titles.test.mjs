@@ -136,3 +136,41 @@ for (const change of ["unbind", "new context"]) {
     assert.doesNotMatch(JSON.stringify([f.sent, f.received]), /合成课表|合成读书会/u);
   });
 }
+
+test("a verified page edit preserves the body without reopening a private conversation", async (t) => {
+  let reads = 0;
+  const f = await ready(t, async () => { reads++; return snapshot; });
+  const report = { channelId: "weixin", id: "page-report" };
+  const update = {
+    id: "task:page", taskId: "page", key: "current", change: "done", status: "accepted",
+    pageVersion: "a".repeat(64),
+  };
+  const current = [update];
+  f.channel.followUps = { current: () => current, pending: () => [], pageEvidence: () => current };
+  f.channel.messages.set("8101", { ref: report, followKey: update.key });
+  f.channel.messages.set("8102", { ref: report, followKey: "old" });
+  await f.say(query);
+  const edit = "报名页，别改正文，只把标题调大";
+  await f.say(edit, "8101");
+  assert.equal(f.received.length, 1);
+  assert.equal(f.received[0].text, edit);
+  assert.deepEqual(f.received[0].replyTo, report);
+  await f.say("回到报名页，正文还是原样，标题大一点");
+  assert.equal(f.received.length, 2);
+  assert.equal(f.received[1].replyTo, undefined);
+  const partial = f.packet(edit, "8101");
+  partial.item_list[0].ref_msg.partial_text = "incomplete";
+  await f.channel.receive(partial);
+  await f.say(edit, "8102");
+  await f.say("别改正文，只把标题调大", "9999");
+  await f.say("把这些会话最后一条发给我", "8101");
+  await f.say("报名页别改正文，再把聊天记录发来", "8101");
+  await f.say("报名页别动正文，但把正文读出来", "8101");
+  await f.say("报名页标题大点，别动正文，读一下上一条", "8101");
+  await f.say("报名页标题大点，别动正文，把刚才的内容贴出来");
+  current.length = 0;
+  await f.say(edit);
+  assert.equal(f.received.length, 2);
+  assert.equal(reads, 1);
+  assert.doesNotMatch(JSON.stringify(f.received), /合成课表|合成读书会/u);
+});

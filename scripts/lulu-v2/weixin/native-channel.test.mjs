@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { titleQuery } from "../../../apps/agentherd/packages/host/src/visible-titles.ts";
 import { weixinPages } from "../../../apps/agentherd/packages/host/src/weixin-pages.ts";
 import { decryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js";
 import { WeixinChannel } from "./native-channel.mjs";
@@ -1128,14 +1129,18 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   };
   const task = { id, title: "test", stage: "done" };
   const workspace = { kind: "scratch" };
-  const entry = { role: "tool", status: "completed", text: call.title };
+  const entry = {
+    taskId: id, itemId: decision.itemId, call: "worker", requestId: "checked-request",
+    digest: call.rawInput.pageDigest, name: "index.html", completed: true, createdAt: decision.createdAt,
+  };
   const herd = {
     tasks: () => [task],
+    completedPages: (ownerId) =>
+      decision.ownerId === ownerId && decision.source === "human" && decision.action === "allow"
+        ? [entry] : [],
     store: {
-      recentDecisions: () => [decision],
       getItem: () => item,
-      task: () => ({ cwd, profileId: "pi", workspace }),
-      transcript: () => [entry],
+      task: () => ({ task, cwd, profileId: "pi", workspace }),
     },
   };
   const list = (time = now) => weixinPages(herd, home, owner, time);
@@ -1143,7 +1148,10 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   assert.equal(list(now + 86400000).length, 0);
   for (const [record, field, value] of [
     [task, "stage", "working"],
-    [entry, "status", "failed"],
+    [entry, "completed", false],
+    [entry, "digest", "0".repeat(64)],
+    [entry, "call", ""],
+    [entry, "requestId", ""],
     [workspace, "kind", "copy"],
     [decision, "source", "rule"],
     [decision, "action", "deny"],
@@ -1272,8 +1280,16 @@ test("pickup uses only a fresh complete owner quote, never a filename, latest ta
 
 test("pickup refuses another CDN, a changed binding and a failed upload without retry", async (t) => {
   for (const failure of ["redirect", "binding", "failed", "uncertain"]) {
-    const f = fixture(t, failure === "uncertain");
+    const f = fixture(t);
     await f.init();
+    if (failure === "uncertain") {
+      const send = f.channel.api.sendMessage;
+      f.channel.api.sendMessage = async (args) => {
+        const receipt = await send(args);
+        // A success code without an ID still proves service acceptance.
+        return args.body.msg.item_list[0].type === 4 ? {} : receipt;
+      };
+    }
     f.channel.pages = () => [
       {
         taskId: "page",
@@ -1362,9 +1378,10 @@ for (const { matches, continuing, collision } of [
       const worker = await scriptedPi(
         t,
         continuing
-          ? ["lulu_create_html", null, "write", "read"]
+          ? ["lulu_create_html", null, "lulu_edit_heading"]
           : ["lulu_create_html"],
         html,
+        continuing ? html.replace("text-align:center", "text-align:center;color:blue") : undefined,
       );
       const fake = registerFauxProvider();
       const feed = new PetFeed({ changed() {} });
@@ -1383,7 +1400,7 @@ for (const { matches, continuing, collision } of [
         binding,
         mode: "observe",
         locale: "zh-CN",
-        ...(continuing ? { followUpScope: "test-link" } : {}),
+        followUpScope: "test-link",
         toolProgress: (e) => f.channel.progress(e),
         profiles: [
           {
@@ -1420,7 +1437,7 @@ for (const { matches, continuing, collision } of [
             lookup: false,
           }),
       });
-      if (continuing) f.channel.followUps = herd.followUps;
+      f.channel.followUps = herd.followUps;
       f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
       try {
         await herd.start();
@@ -1533,10 +1550,12 @@ for (const { matches, continuing, collision } of [
           );
           assert.equal(readFileSync(file, "utf8"), html);
           assert.equal(herd.store.getItem(next.target).cwd, cwd);
+          assert.match(next.summary, /只改单行样式，文字不变/);
+          assert.deepEqual(worker.requests[2].tools.map(t => t.function.name), ["lulu_edit_heading"]);
           await f.say("同意", next.server);
-          for (let i = 0; i < 400 && worker.requests.length < 5; i++)
+          for (let i = 0; i < 400 && worker.requests.length < 4; i++)
             await sleep(20);
-          assert.equal(worker.requests.length, 5);
+          assert.equal(worker.requests.length, 4);
           assert.equal(
             readFileSync(file, "utf8"),
             html.replace("text-align:center", "text-align:center;color:blue"),
@@ -2048,6 +2067,38 @@ async function offlinePage(t, noIds = false) {
   };
   return { ...f, pages, uploads, reconnect };
 }
+
+test("a settled page report still separates an edit from a private title query", async (t) => {
+  const f = await offlinePage(t);
+  const report = await f.reconnect();
+  const [entry] = f.follow.current();
+  assert.equal(entry.status, "accepted");
+  assert.equal(entry.pageVersion, undefined);
+  const messages = [];
+  f.channel.sink = async (message) => messages.push(message);
+  let reads = 0;
+  f.channel.titleQuery = titleQuery(async () => {
+    reads++;
+    return { state: "ok", app: "com.bot.pc.doubao", field: "conversation-title",
+      visible: true, rows: [{ title: "合成课表" }] };
+  });
+  const edit = "报名页，别动正文，只改标题";
+  await f.say("列出豆包当前可见的会话名");
+  await f.say(edit, report.id);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].text, edit);
+  assert.ok(messages[0].replyTo);
+  await f.say("读这些会话最后一条", report.id);
+  await f.say(edit);
+  assert.equal(messages.length, 2);
+  f.pages[0].version = "newer";
+  await f.say(edit, report.id);
+  await f.say(edit);
+  assert.equal(messages.length, 2);
+  assert.equal(reads, 1);
+  assert.doesNotMatch(JSON.stringify(messages), /合成课表/u);
+  assert.equal(f.uploads.length, 0);
+});
 
 for (const noIds of [false, true]) {
   test("recovered page offers only its approved bytes by " + (noIds ? "code" : "quote"), async (t) => {
