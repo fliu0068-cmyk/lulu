@@ -49,6 +49,12 @@ export interface HerdOptions {
   bindingCurrent?: () => boolean;
   /** Native adapter timestamp for the original, standalone owner text only. */
   ownerSentAt?: (message: object) => number | undefined;
+  /** In-memory proposal only. The adapter owns the private display and decision. */
+  windowRequest?: (
+    message: object,
+  ) =>
+    | { expected: boolean; adviceOnly: boolean; propose: (app?: string) => Promise<void> }
+    | undefined;
   /** Invalidate the local settings view without broadcasting project paths. */
   projectPermissionsChanged?: () => void;
   /** Only a direct owner message can enter a host-supplied, bounded executor. */

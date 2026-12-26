@@ -256,7 +256,25 @@ export class Herder implements HerderPort {
       streamFn: opts.streamFn,
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
-      beforeToolCall: async ({ toolCall, args }) => {
+      beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
+        const calls = assistantMessage.content.filter((c) => c.type === "toolCall");
+        if (this.turn.request?.windowRequest?.adviceOnly) {
+          this.turn.windowBlocked = true;
+          return {
+            block: true,
+            reason: "Only answer the question. No operation.",
+            terminate: true,
+          };
+        }
+        if (
+          (calls.length > 1 && calls.some((c) => c.name === "request_window")) ||
+          (this.turn.request?.windowRequest?.expected && toolCall.name !== "request_window")
+        )
+          return {
+            block: true,
+            reason: "A window proposal must be the only action.",
+            terminate: true,
+          };
         const result = await this.check(toolCall.name, args);
         if (this.host.toolProgress && result?.block) blockedTools.add(toolCall.id);
         return result;
@@ -642,6 +660,10 @@ export class Herder implements HerderPort {
       prompt = ownerMessagePrompt(job.text, images, this.host.texts);
       // Keep presentation guidance out of the verbatim request and tool authorization.
       if (job.surface === "weixin") {
+        if (fresh && job.ownerRequest?.windowRequest)
+          prompt =
+            "The paired phone can propose one Mac window for a separate private confirmation. Use request_window alone when the owner wants a current image, including indirect wording. If no app is named ask which one. Never dispatch a screenshot to a task, read chat bodies or promise delivery. Answer how-to questions and web previews as such. Full-screen capture is unavailable.\n" +
+            prompt;
         prompt =
           "[Current surface: Weixin] The channel can send eligible standalone HTML files. This capability overrides remembered delivery advice. Local paths and desktop cards do not deliver attachments. The owner can quote the completion report and reply 直接给我文件 or send 取文件 to choose a verified result. Do not paste source, reopen a task to transfer it, or infer channel capabilities from memory. Never claim receipt.\n" +
           prompt;
@@ -780,7 +802,21 @@ export class Herder implements HerderPort {
     } finally {
       this.activeTurnMemory = "";
     }
-    this.countForReview(prompt, done ? this.lastReply() : "");
+    const windowRequest = this.turn.request?.windowRequest;
+    if (done && (this.turn.windowHandled || this.turn.windowBlocked || windowRequest?.expected)) {
+      // Only the private adapter can report a window outcome. Do not relay a
+      // speculative assistant sentence alongside a proposal or a blocked call.
+      if (!this.turn.windowHandled) await windowRequest?.propose();
+      this.turn.asked = true;
+      const messages = this.agent.state.messages;
+      const last = messages.at(-1);
+      if (last?.role === "assistant")
+        messages[messages.length - 1] = {
+          ...last,
+          content: [{ type: "text", text: "No window captured." }],
+        };
+    }
+    this.countForReview(prompt, done && !this.turn.windowHandled ? this.lastReply() : "");
     if (!done) {
       if (job.kind === "voice") job.done(undefined);
       return;

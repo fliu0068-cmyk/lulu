@@ -44,7 +44,10 @@ export class OwnerRequest {
   readonly #approved = new Set<string>();
   readonly #completed = new Set<string>();
 
-  constructor(ctx: HerdContext, surface: OwnerSurface) {
+  readonly windowRequest?: ReturnType<NonNullable<HerdContext["opts"]["windowRequest"]>>;
+
+  constructor(ctx: HerdContext, surface: OwnerSurface, inbound?: object) {
+    if (surface === "weixin" && inbound) this.windowRequest = ctx.opts.windowRequest?.(inbound);
     this.#ctx = ctx;
     this.surface = surface;
     this.#currentBinding = captureBinding(ctx);

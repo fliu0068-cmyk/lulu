@@ -34,7 +34,7 @@ test("the Mac installer uses the release version and tests the signed page journ
   assert.ok(titles > helper && titles < sign);
   assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTitles"') > titles);
   assert.doesNotMatch(source, /LULU_TITLE_FIXTURES/);
-  for (const suite of ["setup/visible-titles.test.mjs", "weixin/visible-titles.test.mjs"]) {
+  for (const suite of ["setup/visible-titles.test.mjs", "setup/window-capture.test.mjs", "weixin/visible-titles.test.mjs"]) {
     assert.ok(source.indexOf(suite) > sign && source.indexOf(suite) < source.indexOf("hdiutil create"));
   }
   const access = source.indexOf("setup/access.test.mjs");
@@ -68,7 +68,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
   const modules = readdirSync(channel)
     .filter((n) => n.endsWith(".mjs"))
     .sort();
-  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs"]);
+  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs", "window-request.mjs"]);
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
   }
@@ -77,7 +77,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
     const base = name === "access.mjs" ? "trial/scripts/lulu-v2/setup" : "app/setup";
     assert.equal(readFileSync(join(res, base, name), "utf8"), read("scripts/lulu-v2/setup/" + name));
   }
-  for (const name of ["LuluFiles", "LuluTasks", "LuluTitles"]) {
+  for (const name of ["LuluFiles", "LuluTasks", "LuluTitles", "LuluWindow"]) {
     const helper = join(res, "trial", name);
     assert.equal(realpathSync(helper), join(realpathSync(res), "trial", name));
     assert.equal(statSync(helper).nlink, 1);
@@ -88,6 +88,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/pi-acp/extension/gate.ts",
     "packages/host/src/weixin-pages.ts",
     "packages/host/src/visible-titles.ts",
+    "packages/host/src/window-capture.ts",
     "packages/host/src/run.ts",
     "packages/host/src/host.ts",
     "packages/host/src/scoped-files.ts",

@@ -574,3 +574,19 @@ and a second envelope for the same audio. Check that a selection alone
 does nothing. A local test for an outside action records the chosen
 action only. It must not call a real recipient. Device recognition and
 delivery require separate evidence.
+
+### E2E-LULU-PRIVATE-WINDOW
+
+Use [the owner journey](../../../../scripts/lulu-v2/weixin/window-request.test.mjs)
+with a scripted provider, synthetic PNGs and an in-memory receiver. Verify
+the later decision, a second outstanding operation, a changed request,
+delayed delivery, cancellation, no transcript or image leakage from the
+private response, exact uploaded bytes and zero retries after uncertainty.
+Preserve the visible-title boundary and check ordinary chat afterwards.
+
+On an already authorized Mac, opt into [the local AppKit fixture](../../../../scripts/lulu-v2/setup/window-capture.test.mjs)
+with `LULU_TEST_WINDOW_PAIR=1`. Only two newly created same-title
+windows are targets. Check four markers at the fake recipient, no capture
+before consent and no capture after a same-position replacement. Never
+use an actual chat window as a fixture. Test installed permissions and
+human receipt separately.

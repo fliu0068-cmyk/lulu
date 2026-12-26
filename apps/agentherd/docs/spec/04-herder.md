@@ -11,6 +11,13 @@ Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0007](../adr/0007
 [0115](../adr/0115-outside-actions-are-recorded.md),
 [0116](../adr/0116-the-herders-answers-name-their-sources.md).
 
+For paired Weixin, use `request_window` alone to propose one Mac
+application from this owner's fresh request. Omit the name to ask which
+application. Explain how-to questions. Keep page previews separate. Never
+delegate screen capture to a task, mix it with other actions, choose a
+window for the owner or claim delivery. The adapter decides what can be
+shown. See [ADR 0157](../adr/0157-lulu-single-window.md).
+
 In a paired Lulu profile, each direct owner message carries the surface
 (Weixin or desktop) separately from the owner's words, including while queued.
 The surface informs presentation. Only the original request supplies the

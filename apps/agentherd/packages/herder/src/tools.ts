@@ -81,6 +81,8 @@ export interface TurnContext {
   asked: boolean;
   /** A held retry, recovered message, or handed-back task reply is not fresh owner work. */
   resumed?: boolean;
+  windowHandled?: boolean;
+  windowBlocked?: boolean;
   notified: boolean;
   /**
    * Folders the owner typed or picked with a button this turn, and the one project project_find
@@ -1238,6 +1240,36 @@ export function herderTools(
     },
   ];
   const all = tools.map((t) => t as unknown as AgentTool);
+  if (host.followUp)
+    all.push({
+      name: "request_window",
+      label: "Propose one Mac window",
+      description:
+        "Use alone for a paired owner's current request to see a Mac window image here. Copy the application name from this message or omit it to ask. Never pass a title, path, recipient or approval. Do not use for advice, web previews, full screen, chat history or third-party delivery.",
+      parameters: obj({ app: opt(str()) }),
+      execute: async (_id: string, args: { app?: string }) => {
+        const t = turn();
+        const request = t.request;
+        if (
+          t.kind !== "owner" ||
+          t.surface !== "weixin" ||
+          t.resumed ||
+          t.images.length ||
+          t.windowHandled ||
+          !request?.windowRequest ||
+          request.reason ||
+          t.follow?.quoted ||
+          t.follow?.relay
+        )
+          return { ...ok("No current window request. Nothing captured."), terminate: true };
+        t.windowHandled = true;
+        await request.windowRequest.propose(args.app);
+        return {
+          ...ok("Private proposal handled by the phone adapter. No capture authority."),
+          terminate: true,
+        };
+      },
+    } as unknown as AgentTool);
   if (host.followUp)
     all.push({
       name: "follow_up",
