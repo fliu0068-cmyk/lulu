@@ -44,6 +44,8 @@ Reject old, partial, mixed and unidentifiable input. Check the original
 message time against the display receipt. A complete quote takes precedence
 over recency. A bare decision requires a single current display or a
 confirmed selection from the unchanged list. Ask for the missing scope.
+Expired entries alone must not intercept unquoted conversational replies.
+A reply quoting an expired card still cannot decide it.
 A clear refusal bypasses the chat budget. A changed scope retires the old
 proposal and needs a new one. The following exact wording applies to text.
 

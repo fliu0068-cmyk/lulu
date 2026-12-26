@@ -370,8 +370,10 @@ export class WeixinChannel {
       const decision = intent.kind !== "unclear";
       const possible = decision || /(?:同意|批准|答应|允许|拒绝|准许|取消|都批|别发|执行吧|就按|没问题|说可以|可以[不吗？?。！]?$)/u.test(text);
       if (linked?.approval || (hasQuote && possible) ||
-          (this.pending.size && (possible || (previous && /^(?:嗯|好|行|[.。…])(?:[,.。，…！!？? ]*)$/u.test(text)))))
+          ((possible || (previous && /^(?:嗯|好|行|[.。…])(?:[,.。，…！!？? ]*)$/u.test(text))) &&
+            [...this.pending.values()].some((p) => this.current(p))))
         return this.decideSpeech(m, input, previous, intent, hasQuote, quoted);
+    }
     // The transport can attest acceptance only. Owner feedback must quote
     // the actual file, never a completion report or a previous attempt.
     if (item.type === Type.TEXT && quoted && !Object.hasOwn(quote, "partial_text") &&

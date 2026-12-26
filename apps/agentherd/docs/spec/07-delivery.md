@@ -664,7 +664,8 @@ one page. Replay the message and try a late approval. A refusal leaves
 the directory empty. Verify a scoped project grant and its revocation
 in an isolated home. Test a replaced card, a quote of the scope question,
 a desktop refusal, a budget stop, an uncertain receipt, a changed topic,
-and a second envelope for the same audio. Check that a selection alone
-does nothing. A local test for an outside action records the chosen
+and a second envelope for the same audio. Let the last card expire without
+a closing update. Unquoted “好” and “可以” reach chat. Quoting the expired
+card rejects the reply. Check that a selection alone does nothing. A local test for an outside action records the chosen
 action only. It must not call a real recipient. Device recognition and
 delivery require separate evidence.
