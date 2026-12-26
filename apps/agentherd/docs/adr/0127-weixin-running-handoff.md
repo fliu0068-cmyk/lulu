@@ -1,5 +1,7 @@
 # ADR 0127. Retire an active Pi at a turn boundary
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for the isolated Lulu preview, 2026-12-18. Extends ADR 0126.
 
 An open desktop Pi can still use the desktop tool policy. Sending a phone

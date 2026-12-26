@@ -98,7 +98,7 @@ export function weixinPages(
     if (
       !/^[a-z0-9_-][a-z0-9_.-]{0,79}\.html$/i.test(name) ||
       t.paths[0] !== join(dir, name) ||
-      t.title !== `Write ${t.paths[0]}` ||
+      (t.title !== `Write ${t.paths[0]}` && t.title !== `Create ${t.paths[0]}`) ||
       item.cwd !== dir
     )
       continue;

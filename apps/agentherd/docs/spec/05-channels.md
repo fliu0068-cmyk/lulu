@@ -4,9 +4,11 @@ Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](..
 [0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
-know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
-the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
-plain push service (Bark/ntfy).
+know which chat app is in use. The original AgentHerd v1 baseline names
+**Feishu** (also Lark). Lulu adds a personal Weixin adapter for paired
+profiles in this repository. Verify Feishu and Weixin separately. A test
+of one channel says nothing about delivery on the other. Slack, Telegram,
+Discord, DingTalk, WeCom and simple push services remain separate proposals.
 
 ## Personal Weixin in Lulu
 
@@ -29,6 +31,12 @@ Distinguish local link mismatch from a server-expired login. Hide restart as a
 remedy for either terminal state. Opening setup once preserves the old startup
 selection until the user completes the wizard. Reusing a profile cannot renew
 a revoked login. The desktop remains usable.
+
+On ordinary app quit, retire the desktop's connected snapshot after Host
+shutdown. Preserve a verified terminal reason from the same session. With
+no final heartbeat, report an unconfirmed connection. An older process
+must not replace a newer process's snapshot. An abrupt process exit may
+skip the final event. Check the process and current heartbeat separately.
 
 Each pending operation has its own message. Quote the full message and reply
 `同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
@@ -279,6 +287,15 @@ A poll, a different profile or an expired quote cannot restore an old
 conversation. Ordinary messages and previous approval decisions stay out of
 recovery. File pickup continues to require its own valid request.
 
+A pending completion for one approved standalone page can carry an opaque
+version reference ([ADR 0151](../adr/0151-recovered-page-pickup.md)).
+A recovered summary offers a new code only for that exact, still eligible
+write. A full quote is usable only with a matching server reference. The
+attempt must have been accepted and the task change must still be current.
+Without proof, direct the owner to the current file list. Never attach a
+later version to an older completion. A rejected attempt cannot lend its
+code to a later successful one.
+
 
 ### Requesting a page in Weixin
 
@@ -309,6 +326,16 @@ quoted, delayed, foreign or replayed commands. A direct test request
 still uses its own one-request card. Listing permissions shows whether
 the test inputs still match. Revocation from either surface invalidates
 the current revision even if a new choice follows immediately.
+
+## Lulu visible titles
+
+Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
+visible Doubao conversation names has a surface-local answer. On the
+paired channel require current owner text, an intact reply context and
+a new message ID. Reject quotes, stale or compound requests and changes
+of binding. Never echo results, attach a task, retry a private reply or
+offer it for later pickup. The focused desktop pet clears the answer on
+dismissal, loss of focus, leaving chat, another submission or 60 seconds.
 
 ### One edit and an account-wide command
 

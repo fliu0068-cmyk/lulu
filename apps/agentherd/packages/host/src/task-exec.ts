@@ -28,7 +28,7 @@ function location(path: string | undefined): string {
   return path;
 }
 
-function parse(text: string): TestSpec {
+function parse(text: string, revised = false): TestSpec {
   if (redact(text) !== text) throw Error("Sensitive task");
   const full = /^(安装依赖并测试|整机运行测试)\s*「([^「」]+)」[。.]?$/u.exec(text);
   if (full)
@@ -51,19 +51,48 @@ function parse(text: string): TestSpec {
     !file.endsWith(".test.cjs") ||
     files.some(
       (path) =>
-        dirname(path) !== project ||
+        (!revised && dirname(path) !== project) ||
         !path.endsWith(".cjs") ||
         /(?:^|[._ -])(?:secret|credential|password|token|key)s?(?:[._ -]|$)/iu.test(basename(path)),
     ) ||
-    new Set(files).size !== files.length
+    new Set(files.map((path) => path.normalize())).size !== files.length
   )
-    throw Error("Expected named CommonJS files in the project root");
+    throw Error("Expected named CommonJS files");
   return {
     action: "restricted",
     project,
-    names: files.map((path) => basename(path)),
+    names: files.map((path) => (dirname(path) === project ? basename(path) : path)),
     cache: location(match?.[3] ?? project),
   };
+}
+
+interface Selection {
+  spec: TestSpec;
+  ids: string[];
+}
+
+// The launcher appends one directory identity per non-local module after
+// the file identities. Match retained files by path even when reordered.
+function versions({ spec, ids }: Selection) {
+  let parent = 4 + spec.names.length;
+  return new Map(
+    spec.names.map((name, i) => [
+      name,
+      [ids[4 + i], name.startsWith("/") ? ids[parent++] : ids[0]].join("|"),
+    ]),
+  );
+}
+
+function verifyRevision(before: Selection, after: Selection) {
+  const previous = versions(before);
+  if (
+    [0, 1, 3, 4].some((i) => before.ids[i] !== after.ids[i]) ||
+    (before.spec.cache === after.spec.cache && before.ids[2] !== after.ids[2])
+  )
+    throw Error("Changed test or runtime");
+  for (const [name, version] of versions(after))
+    if (previous.has(name) && previous.get(name) !== version)
+      throw Error("A retained input changed");
 }
 
 function result(label: string, exit: TestExit) {
@@ -89,18 +118,15 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
   async function prepare(
     spec: TestSpec,
     check: ScopeCheck,
-    original?: string[],
+    original?: Selection,
   ): Promise<GrantPlan> {
     const { project, action, cache } = spec;
     const limited = action === "restricted";
-    const files = spec.names.map((name) => join(project, name));
+    const files = spec.names.map((name) => (name.startsWith("/") ? name : join(project, name)));
     const paths = [project, ...files, ...(cache ? [cache] : [])];
     if (!check(paths)) throw Error("Denied test");
     const ids = await inspectTest(runtime, spec);
-    // Changing a cache invalidates the previous decision. It cannot also
-    // replace the selected project, runtime, entry or source files.
-    if (original && ids.some((id, i) => i !== 2 && id !== original[i]))
-      throw Error("Changed project");
+    if (original) verifyRevision(original, { spec, ids });
     const key = ids[0];
     if (!key || !check(paths)) throw Error("Unverified project");
     const install = action === "install";
@@ -117,7 +143,7 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
     return {
       title: limited ? "在原项目运行受限测试？" : "仅本次允许整机运行项目脚本？",
       detail: limited
-        ? "只运行点名的 .test.cjs。可列出项目顶层名称，只读点名文件和 Node 所需的系统运行库。仅允许 Node 子进程，不能联网。临时缓存最多 8 MiB，关闭后不保留。"
+        ? "运行点名的 .test.cjs 及它引用的已选模块。可列出项目顶层名称，只读点名文件和 Node 所需的系统运行库。仅允许 Node 子进程，不能联网。临时缓存最多 8 MiB，关闭后不保留。"
         : "高风险。脚本按你的普通账户运行，能读取和改动项目外的文件、使用本机缓存、联网并发送数据。请只对可信项目选择。撤销不能收回已发送的数据，脱离进程组的程序可能继续运行。这项授权不包含另行发布项目。",
       step: limited
         ? "使用 Node 运行 " + spec.names[0] + "，不安装依赖。"
@@ -133,7 +159,7 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
         ...(limited
           ? files.map((path, i) => ({
               path,
-              use: i ? "只读模块" : "只读测试入口",
+              use: i ? "只读模块，可能作为代码执行" : "只读测试入口",
               file: true,
               recursive: false,
             }))
@@ -152,7 +178,10 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
             },
           }
         : {}),
-      ...(limited && cache === project && ids[2] === key
+      ...(limited &&
+      cache === project &&
+      ids[2] === key &&
+      !spec.names.some((name) => name.startsWith("/"))
         ? {
             restrictedInputs: {
               current,
@@ -166,9 +195,21 @@ export function testPlanner(runtime: TestRuntime): PrepareGrant {
         : {}),
       ...(limited
         ? {
-            async revise(text: string) {
+            async revise(text: string, kind?: "folders" | "cache" | "inputs") {
+              if (kind === "inputs") {
+                if (
+                  !/^(?:只读|不读模块\s*缓存)/u.test(text) ||
+                  !/缓存\s*「[^「」]+」[。.]?$/u.test(text)
+                )
+                  throw Error("List all modules and one scratch location");
+                const next = parse(
+                  "运行受限测试「" + files[0] + "」" + text.replace(/^不读模块/u, ""),
+                  true,
+                );
+                return prepare(next, check, { spec, ids });
+              }
               const value = /^「([^「」]+)」$/u.exec(text)?.[1];
-              return prepare({ ...spec, cache: location(value) }, check, ids);
+              return prepare({ ...spec, cache: location(value) }, check, { spec, ids });
             },
           }
         : {}),

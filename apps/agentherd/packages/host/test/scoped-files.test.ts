@@ -47,6 +47,92 @@ describe.runIf(process.platform === "darwin")("scoped file operations", () => {
     return { src, dst, other, text, plan, signal };
   }
   const read = (p: string) => readFileSync(p, "utf8");
+  async function comparison() {
+    const { src, dst, other, plan, signal } = setup();
+    const folder = join(src, "docs");
+    mkdirSync(folder);
+    const target = join(folder, "copy.md");
+    const reference = join(dst, "draft.txt");
+    writeFileSync(target, "same\n");
+    writeFileSync(reference, "same\n");
+    const project = { root: src, identity: await plan.projectIdentity!(src) };
+    let allowed = true;
+    const prepare = (file = reference) => plan.compareText!(project, target, file, () => allowed);
+    return {
+      src,
+      dst,
+      other,
+      target,
+      reference,
+      prepare,
+      signal,
+      revoke: () => {
+        allowed = false;
+      },
+    };
+  }
+  it("compares bytes only after consent and returns no text", async () => {
+    const f = await comparison();
+    expect(await (await f.prepare())(f.signal)).toBe("same");
+    writeFileSync(f.reference, "same\r\n");
+    expect(await (await f.prepare())(f.signal)).toBe("different");
+    for (const bytes of [Buffer.of(0xff), Buffer.of(0)]) {
+      writeFileSync(f.reference, bytes);
+      // The metadata-only offer is allowed. No contents are decoded until execution.
+      const run = await f.prepare();
+      await expect(run(f.signal)).rejects.toThrow();
+      expect(readFileSync(f.reference)).toEqual(bytes);
+    }
+    expect(read(f.target)).toBe("same\n");
+  });
+  it.each(["root", "parent", "target", "reference", "rule", "abort"])(
+    "rejects a changed comparison after preparation: %s",
+    async (change) => {
+      const f = await comparison();
+      const run = await f.prepare();
+      const controller = new AbortController();
+      if (change === "abort") controller.abort();
+      if (change === "rule") f.revoke();
+      if (change === "root") {
+        renameSync(f.src, f.src + "-old");
+        mkdirSync(f.src);
+        renameSync(join(f.src + "-old", "docs"), join(f.src, "docs"));
+      }
+      if (change === "parent") {
+        renameSync(f.dst, f.dst + "-old");
+        mkdirSync(f.dst);
+        renameSync(join(f.dst + "-old", "draft.txt"), f.reference);
+      }
+      if (change === "target") writeFileSync(f.target, "changed");
+      if (change === "reference") {
+        renameSync(f.reference, f.reference + "-old");
+        writeFileSync(f.reference, "same\n");
+      }
+      await expect(run(controller.signal)).rejects.toThrow();
+      expect(read(f.target)).toBe(change === "target" ? "changed" : "same\n");
+      expect(read(f.reference)).toBe("same\n");
+    },
+  );
+  it("refuses links, hidden or sensitive names, oversized inputs and references inside the project", async () => {
+    const f = await comparison();
+    const linked = join(f.other, "link.md");
+    symlinkSync(f.reference, linked);
+    const alias = join(f.other, "design");
+    symlinkSync(f.dst, alias);
+    for (const path of [linked, join(alias, "draft.txt"), f.target])
+      await expect(f.prepare(path)).rejects.toThrow();
+    for (const name of [".title.md", "token.txt", "AGENTS.md", "draft.sh", "密码.txt"]) {
+      const path = join(f.other, name);
+      writeFileSync(path, "placeholder");
+      await expect(f.prepare(path)).rejects.toThrow();
+    }
+    linkSync(f.reference, join(f.other, "hard.md"));
+    await expect(f.prepare()).rejects.toThrow();
+    const large = join(f.other, "large.md");
+    writeFileSync(large, Buffer.alloc(1024 * 1024 + 1, 65));
+    await expect(f.prepare(large)).rejects.toThrow();
+    expect(read(f.target)).toBe("same\n");
+  });
   it("retains the first completed move and starts no more after revocation", async () => {
     const { src, dst, plan, text } = setup();
     const stop = new AbortController();
