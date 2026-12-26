@@ -1,5 +1,16 @@
 # 07. Delivery
 
+### E2E-LULU-OWNER-PAGE-REQUEST
+
+In `current-page.test.mjs`, request the sole current page in text and a
+voice transcript. Vary the model proposal independently. Verify refusal,
+topic change, two reports, duplicate names beyond the display window,
+choice expiry, context and pairing changes, repeated envelopes, missing
+receipts, explicit repeat requests, restart and owner feedback. Inspect
+the decrypted bytes. In `page-journey.test.mjs`, run Pi through creation,
+a separately approved edit and recovery after first contact. Use simulated
+transport and a scripted model. Check actual phone delivery separately.
+
 ### E2E-LULU-PAGE-RECEIPT
 
 In the native adapter's `page-receipts.test.mjs`, approve two attempts

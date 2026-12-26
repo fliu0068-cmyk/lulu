@@ -77,7 +77,7 @@ file transfer permission. The adapter rejects unknown or expired references.
 For a verified standalone HTML page, the native adapter can add an explicit
 pickup offer to a completed report ([0136](../adr/0136-lulu-weixin-page-pickup.md)).
 Quote the complete offer and reply `发给我`, or send `取文件` and use one
-`取件 <code>` within five minutes. A bare request lists candidates. A quote
+`取件 <code>` within five minutes. A file list still requires a selection. A quote
 or code selects the exact approved version. Consume outstanding offers for
 that version before upload. The Host checks the paired owner, scratch root,
 finished Pi write, current bytes, single hard link and 1 MiB cap. Check the
@@ -304,12 +304,23 @@ code to a later successful one.
 
 ### Requesting a page in Weixin
 
-The paired adapter handles explicit file requests before the model.
-For example, a complete quote with “直接给我文件” or “发给我 HTML 文件”
-requests that report's verified HTML file. Without a quote, offer
-single-use choices. A filename, partial quote or bare verb grants no
-access. An unknown upload outcome must not trigger an automatic retry.
-Remembered text about sending source code cannot override these rules.
+The paired adapter handles full quotes, lists and one-use codes locally.
+For example, quote an offered report and type “直接给我文件”. A filename,
+partial quote or display label grants no access.
+
+For a fresh standalone text or voice transcript such as “发我看看”, an
+explicit Herder proposal and the Host's independent checks can select the
+one current, accepted completion. A changed topic or competing result
+requires clarification. Keep all candidates when checking for duplicate
+titles. Show at most five. A clear reply to the accepted question selects
+one visible option for five minutes. Recheck the source turn, binding,
+report attempt and approved bytes. Never substitute a newer file or retry
+an uncertain send. A new owner request after uncertainty carries a warning.
+
+Track the attachment separately as unrequested, sending, accepted or
+unknown. Only a full quote of its server reference with an explicit owner
+statement can mark it received or opened. A bare success code creates no
+quote. See [0156](../adr/0156-lulu-owner-page-request.md).
 
 ### One in-place test from the paired owner
 

@@ -1279,8 +1279,16 @@ test("pickup uses only a fresh complete owner quote, never a filename, latest ta
 
 test("pickup refuses another CDN, a changed binding and a failed upload without retry", async (t) => {
   for (const failure of ["redirect", "binding", "failed", "uncertain"]) {
-    const f = fixture(t, failure === "uncertain");
+    const f = fixture(t);
     await f.init();
+    if (failure === "uncertain") {
+      const send = f.channel.api.sendMessage;
+      f.channel.api.sendMessage = async (args) => {
+        const receipt = await send(args);
+        // A success code without an ID still proves service acceptance.
+        return args.body.msg.item_list[0].type === 4 ? {} : receipt;
+      };
+    }
     f.channel.pages = () => [
       {
         taskId: "page",
