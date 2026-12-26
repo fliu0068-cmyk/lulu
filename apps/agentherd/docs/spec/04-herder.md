@@ -45,6 +45,8 @@ can use the current permission without another card. Use `查看项目授权`
 on either surface to see each path, category, source and status.
 `撤销项目授权 1234abcd` revokes just the displayed revision. Ordinary
 `撤销授权` still controls a pending or running one-time request.
+Both revocation commands accept a single final `。`, `.`, `！` or `!`.
+The same reference and ambiguity checks apply on both surfaces.
 
 AgentHerd has three roles:
 

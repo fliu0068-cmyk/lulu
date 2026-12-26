@@ -43,6 +43,9 @@ Each pending operation has its own message. Quote the full message and reply
 Reject ambiguous, stale, partial, voice and batch answers. For clients without a
 usable quote, `待审批` gives a separate one-use code for each live request. Reply
 with the decision and that code within five minutes. A new code replaces the old one.
+A typed refusal may end with one period or exclamation mark (`。`, `.`, `！` or `!`).
+For example, quote the original message and type `拒绝。`, or send
+`拒绝 A1B2C3D4！` with the current code. Keep every positive option exact.
 The desktop can decide the same item. The channel does not edit or pin messages.
 
 A scoped file card accepts only an option shown on that card (`仅允许本步`,
@@ -51,7 +54,9 @@ or a fresh one-use code identifies one version of the request for at most
 five minutes. A revised card retires the earlier quote and code. Only a
 standalone typed message can propose, revise or revoke a file request.
 Send `撤销授权` to stop the only pending or running file request, even
-when the conversation budget is spent. With several requests, stop none
+when the conversation budget is spent. The paired pet and Weixin accept
+one final period or exclamation mark on this standalone stop.
+With several requests, stop none
 and ask for the eight-character reference after `撤销授权`. A wrong or
 partial reference never falls back to the only request.
 This reference cannot approve work. It differs from the one-use reply

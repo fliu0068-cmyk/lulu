@@ -344,7 +344,9 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const reply = /^(\S+)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    // A keyboard may end a refusal with a period. Keep positive choices exact.
+    const reply = /^(拒绝)(?:[ \t]+([A-F0-9]{8}))?[。.!！]$/iu.exec(text) ??
+      /^(\S+)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
     const answer = reply && (reply[1] === "同意" || grantWords.has(reply[1])) ? reply : undefined;
     if (/^(?:调整目录|调整缓存|调整测试|按月份?归档|(?:修改文案|核对文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
@@ -352,6 +354,7 @@ export class WeixinChannel {
     if (
       !answer &&
       !/^(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)/u.test(text) &&
+      !/^撤销授权[。.!！]$/u.test(text) &&
       !["待审批", "任务列表", "/status", "status", "/end", "/help"].includes(
         text,
       ) &&
