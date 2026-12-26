@@ -10,7 +10,7 @@
   <img src="docs/lulu-onboarding.png" width="720" alt="噜噜在 Mac 上向你打招呼">
 </p>
 
-**[1.0.4 正式版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)**　可以在微信新建独立网页，接着修改，再[按需取回 HTML 原件](docs/README.md#在微信取回网页)（最大 1 MiB）。默认分支在 `caab665` 仍构建为 1.0.3，[查看版本差异](ROADMAP.md)。
+**[1.0.4 正式版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)**　可以在微信新建独立网页，接着修改，再[按需取回 HTML 原件](docs/README.md#在微信取回网页)（最大 1 MiB）。从 `caab665` 构建的 1.0.3 不支持网页取件。[查看版本差异](ROADMAP.md)
 
 **批准前请核对文件名。** 等待审批时如果已有其他程序保存了同名文件，1.0.4 可能覆盖它。请拒绝这次写入，换名再试。真实手机收件与打开仍待验证。
 

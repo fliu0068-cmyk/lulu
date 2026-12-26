@@ -2,7 +2,7 @@
 
 [安装与升级](lulu-install.md) · [路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
 
-以下操作对应 [Mac 正式版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。从默认分支 `caab665` 构建的应用仍标 1.0.3，没有网页取件入口。
+以下操作对应 [Mac 正式版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。历史提交 `caab665` 构建为 1.0.3，没有网页取件入口。
 
 ## 个人微信原生通道
 

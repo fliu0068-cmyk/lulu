@@ -45,6 +45,6 @@
 
 ## 从源码构建
 
-要复核发布版，请使用 [v1.0.4 标签的源码](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。`main` 在 `caab665` 的脚本仍写入 1.0.3，直接构建无法复现 1.0.4 的取件流程。标签中的签名与资源检查也未覆盖全部 Host 依赖版本。[打包依据与后续检查](lulu-architecture.md#打包与回退)
+要复核发布版，请使用 [v1.0.4 标签的源码](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。历史提交 `caab665` 的脚本写入 1.0.3，不能用它验证 1.0.4 的取件流程。标签中的签名与资源检查也未覆盖全部 Host 依赖版本。[打包依据与后续检查](lulu-architecture.md#打包与回退)
 
 在干净的源码目录准备 Xcode 命令行工具、arm64 Node.js 24、npm 及 pnpm 11.18.0。首次安装依赖、获取执行器需要联网，并需数 GB 空间。双击根目录的 `安装噜噜.command` 或执行 `zsh 安装噜噜.command`。产物位于 `dist/Lulu-arm64.dmg`。如已有候选构建或同名镜像，请保留原产物并使用新源码目录。

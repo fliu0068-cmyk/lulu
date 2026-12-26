@@ -10,7 +10,7 @@ For Apple Silicon Macs. macOS 14 or newer recommended. Apple has not notarized t
   <img src="docs/lulu-onboarding.png" width="720" alt="Lulu welcoming you on Mac">
 </p>
 
-**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The default branch at `caab665` still builds as 1.0.3.
+**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The 1.0.3 build at `caab665` does not support HTML pickup. [Compare versions](ROADMAP.md).
 
 **Check the filename before approving.** If another program saves a file there while approval is pending, 1.0.4 can overwrite it. Refuse that write and choose a different name. Receipt and opening the file on a phone remain unverified.
 
