@@ -906,6 +906,12 @@ If the owner selected a page but gave no edit, ask only what should
 change. Preserve the verified target through that question. A newer
 unrelated review cannot redirect the edit.
 
+Distinguish a watch offer, a question about the target and a question
+about the missing action. When the owner independently supplies a
+verified project edit, retire only the unique missing-action question
+that was open at intake. Cancel its timer without sending any part of
+the edit to the Herder. The project operation supplies its own result.
+
 Use `follow_up` for a PR mentioned in conversation. Offer a watch once
 and require an affirmative answer to the live offer or a direct request
 with the owner's exact link. A single lookup, a refusal and silence create

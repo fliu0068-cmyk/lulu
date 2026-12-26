@@ -396,6 +396,11 @@ paired transport. No production chat or user workspace is needed.
 
 - Confirm only the matching owner action works once. Reject general
   approvals, old references, injected messages and a decision after restart.
+- With a saved edit, ask what to change. Issue a standalone project
+  instruction from each surface. Check that its single result retires
+  the earlier question and timer. Try a late button, a new question
+  during verification, an invalid edit and two ambiguous questions.
+  Preserve separate targets, watch offers and approvals.
 - In the original directory, load the selected module and use the cache.
   Check file and network denials in the test and a Node child, including
   pre-existing links. Verify a changed cache retires the original decision.

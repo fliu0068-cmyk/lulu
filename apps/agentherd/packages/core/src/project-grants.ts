@@ -429,7 +429,12 @@ export class ProjectGrants {
   }
 
   /** Capture the exact revision before the first await. A later grant cannot rescue this request. */
-  edit(text: string, message: object, source: OwnerInputSource): Promise<string> | undefined {
+  edit(
+    text: string,
+    message: object,
+    source: OwnerInputSource,
+    accepted?: () => void,
+  ): Promise<string> | undefined {
     const file = /^修改文案\s*「([^「」]+)」/u.exec(text)?.[1];
     const { opts, clock } = this.ctx;
     if (
@@ -448,7 +453,7 @@ export class ProjectGrants {
     const row = matches[0];
     if (!row || matches.length !== 1 || (source === "channel" && at <= row.created)) return;
     const suffix = /\s*并运行已授权测试[。.]?$/u;
-    if (!suffix.test(text)) return this.execute(row, text, file, at);
+    if (!suffix.test(text)) return this.execute(row, text, file, at, accepted);
     const saved = savedCheck(row.action);
     if (!saved) return Promise.resolve("当前项目只允许修改文案，未修改，测试未启动。");
     if (this.checks.has(row.id)) return Promise.resolve("本项目已有修改和检查在进行，未重复执行。");
@@ -457,10 +462,12 @@ export class ProjectGrants {
     const deadline = clock.after(Math.max(0, at + 300_000 - clock.now().getTime()), () =>
       run.abort("expired"),
     );
-    return this.execute(row, text.replace(suffix, ""), file, at, run.signal).finally(() => {
-      deadline.cancel();
-      this.checks.delete(row.id);
-    });
+    return this.execute(row, text.replace(suffix, ""), file, at, accepted, run.signal).finally(
+      () => {
+        deadline.cancel();
+        this.checks.delete(row.id);
+      },
+    );
   }
 
   private async execute(
@@ -468,6 +475,7 @@ export class ProjectGrants {
     text: string,
     file: string,
     at: number,
+    accepted?: () => void,
     signal?: AbortSignal,
   ) {
     const { opts, clock } = this.ctx;
@@ -510,6 +518,7 @@ export class ProjectGrants {
       return stopped;
     if (signal) {
       if (!check || !plan.edit) return stopped;
+      accepted?.();
       let result: Awaited<ReturnType<NonNullable<GrantPlan["edit"]>>> | undefined;
       try {
         result = await plan.edit(signal);
@@ -529,6 +538,7 @@ export class ProjectGrants {
         return result.summary + "\n受限测试结果未确认，未自动重试。";
       }
     }
+    accepted?.();
     // The Host checks allowed() again immediately before spawning its single native mutation.
     // Once started, that operation finishes its own identity checks and reports its outcome.
     try {
