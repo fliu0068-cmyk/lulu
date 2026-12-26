@@ -1,4 +1,5 @@
 import { findLessons } from "./lulu-class.ts";
+import { prepareFileGrant } from "./scoped-files.ts";
 import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
@@ -1138,8 +1139,14 @@ export class Host implements HostApi {
     }
   }
 
-  async stop(): Promise<void> {
+  /** Called before waiting for sockets or workers. Never exposed over the local API. */
+  beginShutdown(): void {
     this.stopped = true;
+    this.herd?.stopFileGrants();
+  }
+
+  async stop(): Promise<void> {
+    this.beginShutdown();
     this.agentList.stop();
     this.socialList.stop();
     this.westockCli.stop();
@@ -1157,6 +1164,7 @@ export class Host implements HostApi {
 
   private async stopHerd(): Promise<void> {
     const herd = this.herd;
+    herd?.stopFileGrants();
     this.herd = undefined;
     this.connected = false;
     const worker = this.memoryWorker;
@@ -1206,7 +1214,9 @@ export class Host implements HostApi {
       ),
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
-      ...(weixin?.live ? { bindingCurrent: () => weixin.live?.() === true } : {}),
+      ...(weixin?.live
+        ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
+        : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
       requireOriginalSession: config.channel.channelId === LOCAL,
@@ -1825,6 +1835,18 @@ export class Host implements HostApi {
   }
 
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
+    if (
+      !paths.length &&
+      /^撤销授权(?:\s|$)/u.test(text.trim()) &&
+      this.herd &&
+      this.opts.createWeixin &&
+      this.config().channel?.channelId === LOCAL
+    ) {
+      // Let the owner stop work before any conversational lookup or budget check.
+      // The paired input handler still verifies sender, binding and exact reference.
+      await this.petFeed.say(text);
+      return this.pet();
+    }
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     if (isSharedCommand(text) || isTopic(text))
       return { ...this.pet(), goalReply: "这条旧版指令已停用，未发送给模型。" };

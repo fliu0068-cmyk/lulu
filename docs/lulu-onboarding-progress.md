@@ -1,3 +1,5 @@
+> 历史档案。以下只覆盖 1.0.0 样例。旧组件与附件限制不适用于 1.0.4。[架构演进](lulu-architecture.md) · [使用指南](README.md)
+
 # Lulu 1.0.0 日常场景验收
 
 [安装指南](lulu-install.md) · [自动化场景](../scripts/lulu-v2/setup/models.test.mjs) · [档案与微信绑定](../scripts/lulu-v2/setup/profile.test.mjs)

@@ -3,16 +3,35 @@
 // The question travels as an RPC `extension_ui_request` (`select`) whose title carries the
 // call as JSON after GATE_PREFIX. Anything but "allow" blocks the call.
 
-import { readFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
 export const GATE_PREFIX = "agentherd-gate:";
 export const ALLOW = "allow";
+export const CREATE_PAGE = "lulu_create_html";
 export const DENY = "deny";
 /** Tools that only read; they run without asking when they stay inside the session folder. */
 export const READ_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
 const MCP_ENV = "AGENTHERD_PI_MCP";
-const BUILTIN_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const BUILTIN_TOOLS: readonly string[] = [
+  CREATE_PAGE,
+  "read",
+  "bash",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+];
 
 export interface GateQuestion {
   toolCallId: string;
@@ -97,38 +116,152 @@ export function runsWithoutAsking(
   return READ_TOOLS.includes(toolName) && inside(cwd, input.path);
 }
 
+interface PageApi extends GateApi {
+  getActiveTools(): string[];
+  setActiveTools(names: string[]): void;
+  registerTool(tool: {
+    name: string;
+    label: string;
+    description: string;
+    parameters: Record<string, unknown>;
+    execute(
+      id: string,
+      args: Record<string, unknown>,
+      signal: AbortSignal | undefined,
+      update: unknown,
+      context: { abort(): void },
+    ): Promise<{ content: { type: "text"; text: string }[]; details: Record<string, never> }>;
+  }): void;
+  on: GateApi["on"] & ((event: "session_start" | "agent_end", handler: () => void) => void);
+}
+
+type Identity = { dev: bigint; ino: bigint };
+
+function same(a: Identity, b: Identity) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+// The filename is a single component in the Pi process's own scratch cwd.
+// Exclusive open decides the winner, including when the other file is a link.
+// Read back through the same descriptor. Never open a competing file to inspect it.
+function createPage(page: string, content: string, root: Identity) {
+  if (!same(root, lstatSync(".", { bigint: true }))) throw Error("Task folder changed");
+  const fd = openSync(page, "wx+", 0o600);
+  try {
+    const bytes = Buffer.from(content);
+    writeFileSync(fd, bytes);
+    const check = Buffer.alloc(bytes.length);
+    const file = fstatSync(fd, { bigint: true });
+    if (
+      !file.isFile() ||
+      file.nlink !== 1n ||
+      file.size !== BigInt(bytes.length) ||
+      readSync(fd, check, 0, check.length, 0) !== check.length ||
+      !bytes.equals(check) ||
+      !same(file, lstatSync(page, { bigint: true }))
+    )
+      throw Error("Page verification failed");
+    return check.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export default function gate(pi: GateApi): void {
   const trusted = trustedMcpTools(process.env);
   const page = process.env.AGENTHERD_PI_NEW_PAGE;
   delete process.env.AGENTHERD_PI_NEW_PAGE;
   let restricted = false;
+  let canCreate = false;
+  let spent = false;
+  let approved: { id: string; content: string } | undefined;
   if (page && /^[a-z0-9_-][a-z0-9_.-]{0,79}\.html$/i.test(page)) {
-    const lifecycle = pi as GateApi & {
-      getActiveTools(): string[];
-      setActiveTools(names: string[]): void;
-      on(event: "session_start" | "agent_end", handler: () => void): void;
-    };
+    const lifecycle = pi as PageApi;
+    const cwd = process.cwd();
+    const root = lstatSync(".", { bigint: true });
     let previous: string[] = [];
+    lifecycle.registerTool({
+      name: CREATE_PAGE,
+      label: "Create and verify a new HTML page",
+      description:
+        "Create the requested new HTML page once and read it back. Never replace a file.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "content"],
+        properties: {
+          path: { type: "string", const: page },
+          content: { type: "string", minLength: 1 },
+        },
+      },
+      async execute(id, args, signal, _update, context) {
+        const grant = approved;
+        approved = undefined;
+        signal?.throwIfAborted();
+        if (
+          !restricted ||
+          !grant ||
+          grant.id !== id ||
+          args.path !== page ||
+          args.content !== grant.content ||
+          Object.keys(args).length !== 2 ||
+          !same(root, lstatSync(cwd, { bigint: true }))
+        )
+          throw Error("No matching page approval");
+        try {
+          const text = createPage(page, grant.content, root);
+          return { content: [{ type: "text", text }], details: {} };
+        } catch {
+          context.abort();
+          throw Error("Could not create and verify the new page.");
+        }
+      },
+    });
     lifecycle.on("session_start", () => {
-      previous = lifecycle.getActiveTools();
-      if (!previous.includes("write") || !previous.includes("read")) return;
+      previous = lifecycle.getActiveTools().filter((name) => name !== CREATE_PAGE);
+      // Never add a capability to a profile that could not both read and write.
       restricted = true;
-      lifecycle.setActiveTools(["write", "read"]);
+      canCreate = previous.includes("write") && previous.includes("read");
+      lifecycle.setActiveTools(canCreate ? [CREATE_PAGE] : []);
     });
     lifecycle.on("agent_end", () => {
       if (!restricted) return;
-      lifecycle.setActiveTools(previous);
+      approved = undefined;
       restricted = false;
+      lifecycle.setActiveTools(previous);
     });
   }
   pi.on("tool_call", async (event, ctx) => {
-    if (
-      restricted &&
-      page &&
-      (!["write", "read"].includes(event.toolName) ||
-        (event.input.path !== page && event.input.path !== resolve(ctx.cwd, page)))
-    )
-      return { block: true, reason: "Use write or read on " + page + " in the current folder." };
+    if (restricted || event.toolName === CREATE_PAGE) {
+      const { path, content } = event.input;
+      if (
+        !restricted ||
+        event.toolName !== CREATE_PAGE ||
+        !canCreate ||
+        spent ||
+        !ctx.hasUI ||
+        path !== page ||
+        typeof content !== "string" ||
+        !content ||
+        Object.keys(event.input).length !== 2 ||
+        realpathSync(ctx.cwd) !== process.cwd()
+      )
+        return { block: true, reason: "Only the requested new page can be created once." };
+      // Reserve before asking. Neither a concurrent call nor a late reply can reuse the card.
+      spent = true;
+      const answer = await ctx.ui.select(
+        encodeQuestion({
+          toolCallId: event.toolCallId,
+          toolName: CREATE_PAGE,
+          input: { path, content },
+        }),
+        [ALLOW, DENY],
+      );
+      if (answer !== ALLOW || !restricted)
+        return { block: true, reason: "The owner did not allow this in AgentHerd." };
+      approved = { id: event.toolCallId, content };
+      return undefined;
+    }
     if (runsWithoutAsking(event.toolName, event.input, ctx.cwd, trusted)) return undefined;
     if (!ctx.hasUI) return { block: true, reason: "AgentHerd could not ask the owner." };
     const answer = await ctx.ui.select(
