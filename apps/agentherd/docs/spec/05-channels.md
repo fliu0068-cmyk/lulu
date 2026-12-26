@@ -401,3 +401,21 @@ the live page to the digest for the same current report. A pending report
 can use its existing proof. An uncertain send, restart after acceptance,
 changed version or superseded report supplies no exception. No digest
 authorizes pickup, a task choice or a write.
+
+## One Mac window on paired Weixin
+
+Follow [ADR 0157](../adr/0157-lulu-single-window.md). An original owner
+message can propose an application. Quotes, mixed input and old or
+unverified messages cannot open the private picker. At most nine
+distinguishable windows can be shown. A choice is followed by a new
+confirmation. The owner can decide by text or transcribed voice after
+the server identifies the card. Multiple operations require a selection
+or a full quote. Each confirmation covers only the current paired
+recipient and one image of the window at capture time. The original
+request expires after five minutes.
+
+Only the private adapter receives the image. Use the image wire type,
+at most 2048 pixels per side and 8 MiB. A binding or window change,
+uncertain lock state, missing permission or malformed image stops
+delivery. No general upload path, task replay, retry or receipt claim.
+Neither the desktop pet nor the model receives window content.

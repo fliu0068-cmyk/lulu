@@ -10,6 +10,7 @@ import { searchPath } from "./profiles.ts";
 import { applySystemProxy } from "./proxy.ts";
 import { type ApiServer, serveApi, socketPath } from "./server.ts";
 import { titleQuery } from "./visible-titles.ts";
+import { windowCapture } from "./window-capture.ts";
 
 export interface RunHostOptions {
   home: string;
@@ -58,6 +59,7 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
         pages,
         batchAnswer: parseBatchAnswer,
         titleQuery: titleQuery(),
+        windowCapture: windowCapture(),
       });
   }
   const host = new Host({

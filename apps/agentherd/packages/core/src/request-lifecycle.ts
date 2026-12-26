@@ -88,9 +88,11 @@ export class OwnerRequest {
   readonly #approved = new Set<string>();
   readonly #completed = new Set<string>();
 
+  readonly windowRequest?: ReturnType<NonNullable<HerdContext["opts"]["windowRequest"]>>;
   readonly pagePickup?: ReturnType<NonNullable<HerdContext["opts"]["pagePickup"]>>;
 
   constructor(ctx: HerdContext, surface: OwnerSurface, inbound?: object) {
+    if (surface === "weixin" && inbound) this.windowRequest = ctx.opts.windowRequest?.(inbound);
     if (surface === "weixin" && inbound) this.pagePickup = ctx.opts.pagePickup?.(inbound);
     this.#ctx = ctx;
     this.surface = surface;

@@ -15,6 +15,7 @@ import { ownerPageRequest, pageChoice } from "../../../apps/agentherd/packages/h
 import { download, imageExt, uploadPage } from "./media.mjs";
 import { SpokenDecisions, spokenChoice, spokenIntent } from "./spoken-decisions.mjs";
 import { nativeTransport } from "./transport.mjs";
+import { WindowRequests } from "./window-request.mjs";
 import {
   MessageItemType as Type,
   MessageState,
@@ -134,6 +135,10 @@ export class WeixinChannel {
   capabilities = ["free-text", "files"];
   pending = new Map();
   speech = new SpokenDecisions();
+  windows = new WindowRequests(this);
+  windowRequest(message) {
+    return this.windows.proposals.get(message);
+  }
   // Trusted metadata stays off the public message contract and cannot be
   // reconstructed by a model, a relay or a quoted instruction.
   sentAt = new WeakMap();
@@ -171,6 +176,7 @@ export class WeixinChannel {
     pages,
     batchAnswer,
     titleQuery,
+    windowCapture,
   }) {
     Object.assign(this, {
       open,
@@ -180,6 +186,7 @@ export class WeixinChannel {
       now,
       batchAnswer,
       titleQuery,
+      windowCapture,
       overBudget,
       traceProgress,
       pages,
@@ -207,6 +214,7 @@ export class WeixinChannel {
   async stop() {
     this.controller?.abort();
     this.speech.interrupt();
+    this.windows.clear();
     this.pending.clear();
     this.messages.clear();
     this.pickups.clear();
@@ -218,6 +226,7 @@ export class WeixinChannel {
     this.finishedTools.clear();
     this.context = undefined;
     await this.running;
+    await this.windows.settled();
     this.status("stopped");
   }
   async listen(signal) {
@@ -359,9 +368,18 @@ export class WeixinChannel {
     const voice = item.type === Type.VOICE;
     const raw = voice ? item.voice_item?.text : input.text;
     const text = typeof raw === "string" ? raw.trim() : "";
+    const standalone = (voice || item.type === Type.TEXT) &&
+      !Object.keys(item).some((key) => key.endsWith("_item") && key !== (voice ? "voice_item" : "text_item"));
     if ((voice || item.type === Type.TEXT) &&
         Object.keys(item).some((key) => key.endsWith("_item") && key !== (voice ? "voice_item" : "text_item")))
       return this.note("请单独发送一段文字或语音，未执行混合请求。");
+    const verified = standalone && !!serverId(m.message_id) && typeof m.context_token === "string" &&
+      !!m.context_token.trim() && input.at >= this.started && input.at <= this.now() &&
+      this.now() - input.at < 60000 && (m.message_state === undefined || m.message_state === MessageState.FINISH) &&
+      (!hasQuote || (!!quoted && !Object.hasOwn(quote, "partial_text")));
+    if (this.windowCapture && await this.windows.answer({
+      text, previous, verified, quoted, hasQuote, at: input.at, intent: spokenIntent(raw, grantWords),
+    })) return;
     if (voice && (!text || text.length > 3000))
       return this.note("没有听清，未执行。请再说一次，或用文字回复。");
     if (voice) {
@@ -478,6 +496,10 @@ export class WeixinChannel {
       const used = new Set(open.map((p) => p.code));
       for (const p of open) {
         if (this.pending.get(p.target) !== p) continue;
+        if (p.window) {
+          await this.note("请引用原单窗确认消息回复，或重新指定窗口。");
+          continue;
+        }
         let code;
         do {
           code = randomBytes(4).toString("hex").toUpperCase();
@@ -520,6 +542,7 @@ export class WeixinChannel {
       const action = p.grant
         ? grantWords.get(answer[1])
         : answer[1] === "同意" ? "allow" : answer[1] === "拒绝" ? "deny" : undefined;
+      if (p.window) return this.note(expired);
       if (!action || !p.actions.includes(action))
         return this.note(p.grant ? grantHint(p, undefined, "原审批消息") : expired);
       return this.decide(p, action);
@@ -547,6 +570,8 @@ export class WeixinChannel {
     }
     if (item.type === Type.TEXT && !hasQuote && input.at >= this.started && input.at <= this.now())
       this.sentAt.set(message, input.at);
+    if (this.windowCapture && verified && !hasQuote && arrival === this.context)
+      this.windows.attach(message, text, input.at);
     if (this.pages && this.followUps && topic && !hasQuote && !open.length &&
         this.context === arrival && this.pageEpoch === epoch &&
         (item.type === Type.TEXT || voice) && typeof arrival?.token === "string" && arrival.token.trim() &&
@@ -972,12 +997,15 @@ export class WeixinChannel {
       );
     }
   }
-  decide(p, action) {
+  decide(p, action, confirmedWindow) {
+    // A generic decision, code or stale quote cannot skip the private checks.
+    if (p.window && confirmedWindow !== p.window) return this.note(expired);
     if (!this.live() || !this.current(p) || !p.actions.includes(action)) return;
     // Consume synchronously before the shared Host can answer or start another turn.
     this.pending.delete(p.target);
     this.speech.interrupt();
     limited(this.closed, p.target, "answered");
+    if (p.window) return this.windows.finish(p, action);
     return this.sink({ kind: "action", from: this.owner, target: p.target, action });
   }
   speechQuestion(text, open, selected, numbered = false) {
@@ -1029,7 +1057,8 @@ export class WeixinChannel {
       await this.note("没有批准原范围。请说明修改后的要求，核对新方案后再决定。");
   }
   current(p) {
-    return this.pending.get(p.target) === p && p.until > this.now();
+    return this.pending.get(p.target) === p && p.until > this.now() &&
+      (!p.window || this.windows.current(p.window));
   }
   offer(p) {
     if (p.queued || !this.current(p) || !this.context || !this.live()) return;
@@ -1037,7 +1066,9 @@ export class WeixinChannel {
     p.queued = true;
     const epoch = this.speech.epoch + 1;
     void this.enqueue(
-      textItem("待审批 · " + p.summary + "\n" + (p.grant ? grantHint(p) : quoteInstructions)),
+      textItem("待审批 · " + p.summary + "\n" + (p.window ?
+        "五分钟内回复「同意」或「拒绝」，也可用语音。多项待批时请引用本条。" :
+        p.grant ? grantHint(p) : quoteInstructions)),
       this.context,
       () => {
         if (!this.current(p)) return false;
@@ -1254,6 +1285,7 @@ export function createNativeChannel({
   pages,
   batchAnswer,
   titleQuery,
+  windowCapture,
 }) {
   const root = dirname(home);
   const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
@@ -1265,6 +1297,7 @@ export function createNativeChannel({
         : undefined,
     batchAnswer,
     titleQuery,
+    windowCapture,
     overBudget,
     pages,
     status(state) {
