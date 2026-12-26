@@ -81,6 +81,7 @@ export class OwnerRequest {
   }
 
   #end?: RequestEnd;
+  readonly #stop = new AbortController();
   readonly #currentBinding: () => boolean;
   readonly #ctx: HerdContext;
   readonly surface: OwnerSurface;
@@ -117,6 +118,23 @@ export class OwnerRequest {
 
   get reason(): RequestEnd | undefined {
     return this.#end;
+  }
+
+  /** The Herder can still be running when the worker or the owner closes this request. */
+  get interrupted(): boolean {
+    if (!this.#currentBinding()) {
+      this.close("binding");
+      return true;
+    }
+    return this.#stop.signal.aborted;
+  }
+
+  /** Retire a pending message even if a model response never arrives. */
+  onInterrupt(retire: () => void): () => void {
+    const signal = this.#stop.signal;
+    if (this.interrupted) retire();
+    else signal.addEventListener("abort", retire, { once: true });
+    return () => signal.removeEventListener("abort", retire);
   }
 
   /** A reopen can outlive the original pairing or an owner's cancellation. */
@@ -180,6 +198,8 @@ export class OwnerRequest {
     if (this.#end) return;
     // This assignment must precede any callback into the worker or the channel.
     this.#end = reason;
+    // Normal completion and failed admission still need their own reports.
+    if (reason !== "finished" && reason !== "failed") this.#stop.abort();
     const f = this.#task;
     if (!f) return;
     const ctx = this.#ctx;
