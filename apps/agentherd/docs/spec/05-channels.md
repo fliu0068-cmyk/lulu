@@ -332,6 +332,16 @@ still uses its own one-request card. Listing permissions shows whether
 the test inputs still match. Revocation from either surface invalidates
 the current revision even if a new choice follows immediately.
 
+## Lulu visible titles
+
+Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
+visible Doubao conversation names has a surface-local answer. On the
+paired channel require current owner text, an intact reply context and
+a new message ID. Reject quotes, stale or compound requests and changes
+of binding. Never echo results, attach a task, retry a private reply or
+offer it for later pickup. The focused desktop pet clears the answer on
+dismissal, loss of focus, leaving chat, another submission or 60 seconds.
+
 ### One edit and an account-wide command
 
 The paired owner can explicitly request one literal edit and either
@@ -351,13 +361,3 @@ single-use code. A stale code, generic approval, test-only choice or
 account-wide answer must leave the pending decision unchanged.
 If the answer is missing its quote, direct the owner to the original
 card or the fresh code list. A help message cannot become an approval.
-
-## Lulu visible titles
-
-Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
-visible Doubao conversation names has a surface-local answer. On the
-paired channel require current owner text, an intact reply context and
-a new message ID. Reject quotes, stale or compound requests and changes
-of binding. Never echo results, attach a task, retry a private reply or
-offer it for later pickup. The focused desktop pet clears the answer on
-dismissal, loss of focus, leaving chat, another submission or 60 seconds.
