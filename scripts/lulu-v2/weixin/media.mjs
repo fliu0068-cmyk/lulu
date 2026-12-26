@@ -54,3 +54,43 @@ export function imageExt(buf) {
 		return ".webp";
 	throw Error();
 }
+
+// Use the SDK's wire format with an in-memory, already verified payload.
+// Never reopen a model-provided path, follow a redirect, or retry a write.
+import { createHash, randomBytes } from "node:crypto";
+import { encryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js";
+import { buildCdnUploadUrl } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/cdn-url.js";
+import { MessageItemType, UploadMediaType } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/api/types.js";
+
+export async function uploadPage({api, account, name, data, current, signal}) {
+  const key = randomBytes(16);
+  const filekey = randomBytes(16).toString("hex");
+  const encrypted = encryptAesEcb(data, key);
+  const ticket = await api.getUploadUrl({
+    baseUrl: account.baseUrl, token: account.token, timeoutMs: 7000,
+    filekey, media_type: UploadMediaType.FILE, to_user_id: account.owner,
+    rawsize: data.length, rawfilemd5: createHash("md5").update(data).digest("hex"),
+    filesize: encrypted.length, no_need_thumb: true, aeskey: key.toString("hex"),
+  });
+  if (!current() || !ticket || ticket.ret || ticket.errcode || ticket.error ||
+      (!ticket.upload_full_url && !ticket.upload_param)) throw Error("upload unavailable");
+  const url = new URL(ticket.upload_full_url || buildCdnUploadUrl({
+    cdnBaseUrl: cdn, uploadParam: ticket.upload_param, filekey,
+  }));
+  if (url.origin !== new URL(cdn).origin || url.pathname !== "/c2c/upload" ||
+      url.username || url.password || url.hash) throw Error("invalid upload target");
+  const response = await (api.uploadFetch ?? fetch)(url, {
+    method: "POST", redirect: "error", headers: {"Content-Type":"application/octet-stream"},
+    signal: AbortSignal.any([signal, AbortSignal.timeout(18000)]), body: encrypted,
+  });
+  const param = response.headers.get("x-encrypted-param");
+  await response.body?.cancel();
+  if (response.status !== 200 || !param || !current()) throw Error("upload unconfirmed");
+  return {
+    type: MessageItemType.FILE,
+    file_item: {
+      media: { encrypt_query_param: param, aes_key: Buffer.from(key.toString("hex")).toString("base64"), encrypt_type: 1 },
+      file_name: name, len: String(data.length),
+    },
+  };
+}

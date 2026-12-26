@@ -26,6 +26,7 @@ export interface Recorded {
     model?: string;
     images?: string[];
     allowed?: string[];
+    initialPage?: string;
   }[];
   prompted: { taskId: string; text: string; images?: string[]; ownerAuthorized?: boolean }[];
   renamed: { taskId: string; name: string }[];
@@ -191,8 +192,9 @@ export function fakeHost(
     apps: () => opts.apps ?? [],
     checkModel: async (ref) =>
       opts.failing?.includes(ref) ? { ok: false, message: "down" } : { ok: true },
-    startTask: async (profileId, cwd, title, prompt, model, images, allowed) => {
+    startTask: async (profileId, cwd, title, prompt, model, images, allowed, initialPage) => {
       rec.started.push({
+        ...(initialPage ? { initialPage } : {}),
         ...(allowed === undefined ? {} : { allowed: [...allowed] }),
         profileId,
         cwd,

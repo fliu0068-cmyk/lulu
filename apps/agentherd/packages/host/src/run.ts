@@ -1,10 +1,10 @@
 // Start one desktop host with the selected native channel.
 
 import { existsSync } from "node:fs";
-import { parseBatchAnswer } from "@agentherd/core";
 import { FeishuChannel } from "@agentherd/channel-feishu";
+import { parseBatchAnswer } from "@agentherd/core";
 import { feishuSecrets, secretFile } from "./config.ts";
-import { Host } from "./host.ts";
+import { Host, type HostOptions } from "./host.ts";
 import { mcpSocketPath, serveMcp } from "./mcp-socket.ts";
 import { searchPath } from "./profiles.ts";
 import { applySystemProxy } from "./proxy.ts";
@@ -33,7 +33,7 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
   // No plugin path, credentials or arbitrary code are accepted from a profile.
   const selection = process.env.LULU_NATIVE_WEIXIN;
   delete process.env.LULU_NATIVE_WEIXIN;
-  let createWeixin;
+  let createWeixin: HostOptions["createWeixin"];
   if (selection) {
     const { binding, prior, session, home } = JSON.parse(selection);
     if (home !== opts.home || !/^[a-f0-9]{64}$/.test(binding))
@@ -47,8 +47,16 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
       import.meta.url,
     );
     const { createNativeChannel } = await import((existsSync(entry) ? entry : source).href);
-    createWeixin = (overBudget: () => boolean) =>
-      createNativeChannel({ home, binding, prior, session, overBudget, batchAnswer: parseBatchAnswer });
+    createWeixin = (overBudget, pages) =>
+      createNativeChannel({
+        home,
+        binding,
+        prior,
+        session,
+        overBudget,
+        pages,
+        batchAnswer: parseBatchAnswer,
+      });
   }
   const host = new Host({
     ...(createWeixin ? { createWeixin } : {}),

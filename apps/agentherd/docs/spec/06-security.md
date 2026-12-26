@@ -61,3 +61,12 @@ Track Pi children from spawn through exit. Revoke MCP before retirement.
 Persist the launch gate and private group. A timeout or ambiguous process
 probe cannot prove exit. Keep failed shutdown reservations for desktop
 review. See ADRs 0131–0133 and [0135](../adr/0135-retire-phone-runtime.md).
+
+
+### Paired request lifetime
+
+[ADR 0138](../adr/0138-lulu-owner-request.md) binds a direct instruction
+to one paired owner and one task turn. Close it on refusal, expiry,
+cancellation or binding loss before answering pending calls. A task
+can resume later without inheriting any previous approval. A file
+pickup has an independent proof of origin and a single-use reference.
