@@ -32,7 +32,14 @@ export interface GrantPlan {
   detail: string;
   roots: readonly { path: string; use: string; recursive: boolean; file?: boolean }[];
   modes: readonly GrantMode[];
-  task?: "restricted" | "machine";
+  task?: "restricted" | "machine" | "edit-machine";
+  /** A one-use snapshot. Never stored as a project permission. */
+  machineInputs?: {
+    root: string;
+    identity: string;
+    install: boolean;
+    current: () => Promise<boolean>;
+  };
   /** These two files are for one read. Neither is a durable grant root. */
   comparison?: { target: string; reference: string };
   /** Evidence from the restricted launcher with its cache at the project root. */
@@ -86,7 +93,22 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
       throw Error("Expected one project and a separate read-only comparison");
   } else if (project && (modes.length !== 1 || plan.roots.length !== 1 || plan.revise))
     throw Error("A project decision must stand alone");
-  if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
+  if (plan.task === "edit-machine") {
+    if (
+      modes.length !== 2 ||
+      modes[0] !== "step" ||
+      modes[1] !== "machine" ||
+      plan.revise ||
+      plan.project ||
+      plan.roots.length !== 2 ||
+      !plan.roots[0]?.file ||
+      plan.roots[0].recursive ||
+      !plan.roots[1]?.recursive ||
+      plan.roots[1].file ||
+      !plan.roots[0].path.startsWith(plan.roots[1].path + "/")
+    )
+      throw Error("A combined decision requires one project edit and an explicit machine choice");
+  } else if (modes.some((m) => m === "machine" || m === "restricted") || plan.task) {
     if (
       !plan.task ||
       modes.length !== 1 ||
@@ -154,7 +176,7 @@ function describe(plan: GrantPlan, id: string, secrets?: Record<string, string>)
     itemId: id,
     title: plan.title,
     body,
-    risk: project || plan.task === "machine" ? "high" : "medium",
+    risk: project || modes.includes("machine") ? "high" : "medium",
     options: [
       ...modes.map((mode) => ({ action: "grant-" + mode, label: labels[mode] })),
       { action: "deny", label: "拒绝" },
