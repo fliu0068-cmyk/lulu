@@ -14,6 +14,34 @@
 | [#18 提醒与续办](https://github.com/fliu0068-cmyk/lulu/issues/18) | 依次核对桌宠展示、微信服务回执、本人手机可见、引用或补充后的实际任务和差异 | 轮询在线、工具进度和消息编号都不能证明手机已看到。查明同名目标前不改文件 |
 | [#20 附件交付](https://github.com/fliu0068-cmyk/lulu/issues/20) | 本人明确索取后，分别记上传、附件消息受理、手机收到、能否打开、标题和版本是否匹配 | 本机解密比对和浏览器渲染只证明样本内容。没有回执时记结果未知，不自动重发 |
 
+## 主动发现与接续
+
+[使用入口与隐私选择](lulu-install.md#主动发现) · [验收单 #107](https://github.com/fliu0068-cmyk/lulu/issues/107) · [跨端测试](../scripts/lulu-v2/weixin/discovery-journey.test.mjs)
+
+2026 年 12 月 26 日，复核截至 [#106 合入的源码](https://github.com/fliu0068-cmyk/lulu/commit/b0979f6987557083ee88a02f0bc9af0b522c650a)。实际运行 macOS 上的隔离 Electron 窗口和配置好的模型。本人近况、课程和导师通知均为测试样例。没有安装、发布、投递或代回消息。1.0.4 不含这批功能。
+
+| 场景 | 实际观察 | 证据边界 |
+| --- | --- | --- |
+| 求职 | 模拟求职近况触发公开招聘详情读取。桌面点「现在汇总」后按同一腾讯岗位编号重读，追问条件，再点引用并解决。另核实了 Cloudflare 实习详情。 | 岗位当时公开，匹配理由由模型生成。资格、年限和截止时间仍要本人核对。 |
+| 科研 | 读到 arXiv 指定版本的摘要。实读一篇仍为当前版本，另一篇已更新，摘要复核拦下了旧版。 | 未复现实验。遇到过连接超时和匿名 GitHub 请求返回 403，读取失败时无法判断是否有新进展。 |
+| 升学 | 东南大学研招网的报名通知已过截止时间，另一篇考核安排有材料要求。没有申请意向的样例未提醒。 | 只查支持的官网栏目，没有确认本人资格或院系安排。 |
+| 课业 | 真实模型在模拟通知中找出报告和数据说明两份材料。实窗可追问、引用、解决。补充本次有效回执后停止提醒，撤回后移除相关记录。 | 回执由本人确认。未连教务系统，不能靠缺文件判定未交。 |
+| 导师通知 | 用两版模拟通知对照会议时间与新增材料。模型曾把延后写成提前，已对可解析的明确日期加入比较和回归。 | 只读取主动提供的脱敏原文。转发不算本人任务，未连接群聊。 |
+
+**失败与重试。** 真实模型曾漏字段，早期同时引用本人关系和通知也会被拒绝。校验调整后，课业与导师样例复测通过。样本不足以估算长期命中率。没有原文、证据不匹配或本人条件变化时，检查记录与实际提醒要分开核对。
+
+**手机未验收。** 真实 Host 和原生微信适配器配合模拟收发，覆盖编号通知、引用、重连、本人身份校验、多条澄清、撤回、无上下文和无服务端编号。另一次单独的 SDK 测试没有运行中会话的上下文，接口返回 `ret=-2`，未取得成功回执，未重发。原因未确认。真实手机可见、引用及回到同一发现仍需用本人设备另验。
+
+**如何复验。** 在已备妥仓库依赖的开发环境执行以下针对性检查。查看原始通知和本人关系是否按预期保留在本地，检查主动微信通知不带正文。明确追问才可返回依据。用「任务列表」核对原任务通路，旧引用、非本人回复和过期消息不能改新记录。
+
+```sh
+node --test scripts/lulu-v2/weixin/discovery-journey.test.mjs
+node --test --test-name-pattern='approval snapshots|batch approvals fail closed|owner-only, direct|contradictory Weixin receipt|discovery requires|successful Weixin response without' scripts/lulu-v2/weixin/native-channel.test.mjs
+(cd apps/agentherd && pnpm exec vitest run --maxWorkers=1 packages/host/test/discovery*.test.ts packages/host/test/follow-up.test.ts packages/host/test/mailbox-sources.test.ts)
+```
+
+**停止或回退。** 逐项撤回不再保留的试用资料，再关闭微信同步、对话提醒或整个主动发现。关闭功能保留历史。已发给模型或微信的内容无法撤回。回到旧构建前关闭开关，保留原档案，不清空配对和数据库。
+
 ## 开发源码的接单回执
 
 [#72](https://github.com/fliu0068-cmyk/lulu/issues/72) 的 [E2E-LULU-ADMISSION](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-admission) 对照任务队列、审批、保存的回答和两端提示。执行器确实接收后才报接单。任务重开超时后再恢复、配对变化、需要桌面恢复均不得补交。普通咨询仍由模型回答。脚本回复覆盖没有调用工具、全部失败和部分接单。真实模型的自由表达和手机实收留待单独核验。

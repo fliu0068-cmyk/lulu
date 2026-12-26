@@ -16,6 +16,8 @@
 
 [#98](https://github.com/fliu0068-cmyk/lulu/issues/98) 覆盖[桌面本地审阅](docs/lulu-install.md#主动发现)，先核实公开项目更新，验证选题、分拣、暂停、去重和档案隔离。真实模型效果与[桌面场景](apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-local-discovery)分别验收。[#101](https://github.com/fliu0068-cmyk/lulu/issues/101) 加入求职与科研，按[岗位和论文场景](apps/agentherd/docs/spec/07-delivery.md#lulu-opportunity-check)核实限定来源与关联。[#103](https://github.com/fliu0068-cmyk/lulu/issues/103) 增加[院校公告与本人提供的原文](apps/agentherd/docs/spec/07-delivery.md#lulu-academic-check)，处理课业回执与导师安排变更。[#105](https://github.com/fliu0068-cmyk/lulu/issues/105) 加入[桌宠主动对话、摘要和按编号接续](apps/agentherd/docs/spec/07-delivery.md#lulu-discovery-conversation)。微信同步需另行开启，手机实收单独验收。1.0.4 不含此功能。
 
+[#107 跨端验收](https://github.com/fliu0068-cmyk/lulu/issues/107) 记录了[五类来源的实测、失败样例和回退方法](docs/lulu-weixin-acceptance.md#主动发现与接续)。已在隔离桌面走过岗位摘要和课程追问。微信通过模拟收发验证，手机接收和引用仍未验收。
+
 ## 还缺哪些证据
 
 | 场景 | 已有依据 | 下一步与限制 |

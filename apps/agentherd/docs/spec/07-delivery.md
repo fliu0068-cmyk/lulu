@@ -803,6 +803,14 @@ Record real model, public source and desktop results separately.
    and an uncertain response. Do not treat a successful service call as
    evidence of the owner reading a message. Test a real device separately.
 
+5. Exercise the [Host and native adapter together](../../../../scripts/lulu-v2/weixin/discovery-journey.test.mjs)
+   with a disposable profile, scripted model and simulated transport. Check
+   the task list before and after the discovery. A late quote cannot resolve
+   a revised notice or disclose a withdrawn one. A changed owner constraint
+   stops a pending digest on both surfaces. On reconnect, do not replay a
+   notice withheld for lack of live contact. A response without a server ID cannot
+   bind a quote. The owner can still use the explicit discovery code.
+
 [Desktop and paired tests](../../packages/host/test/discovery-conversation.test.ts) ·
 [Adapter tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) ·
 [ADR 0163](../adr/0163-lulu-discovery-conversation.md)
