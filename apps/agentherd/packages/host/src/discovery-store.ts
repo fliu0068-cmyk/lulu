@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Store } from "@agentherd/core";
 import type { DiscoveryCheck, DiscoveryItem, DiscoveryView } from "./api.ts";
 
-type Journal = Pick<DiscoveryView, "enabled" | "nextAt" | "paused" | "items" | "last">;
+type Journal = Pick<DiscoveryView, "enabled" | "nextAt" | "paused" | "items" | "last" | "studies">;
 const ACTIVE = "lulu.discovery.v1.active";
 const KEEP = 64;
 
@@ -29,6 +29,7 @@ export class DiscoveryStore {
     if (
       saved !== undefined &&
       (!Array.isArray(saved?.items) ||
+        (saved.studies !== undefined && !Array.isArray(saved.studies)) ||
         !Array.isArray(saved?.paused) ||
         !saved.items.every(
           (item) => item && typeof item.id === "string" && Array.isArray(item.basis),

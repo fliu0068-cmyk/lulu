@@ -216,5 +216,8 @@ Settings reads `discovery()` and calls `changeDiscovery(session, change)` on
 the local Host API. A `discovery` event carries no personal data. Refresh the
 view on an event or reconnect. A different running profile rejects the old
 session. The Host owns the timer, cancellation, read-only lookup and scoped
-journal in `herd.db`. It has no dependency on phone delivery. See
+journal in `herd.db`. A study update names the current document revision.
+Keep edits and evidence revisions distinct so a forward cannot supersede
+a notice. A study check and a pending mailbox event share the worker.
+See [ADR 0162](../adr/0162-lulu-academic-originals.md). It has no dependency on phone delivery. See
 [ADR 0160](../adr/0160-lulu-local-discovery.md).

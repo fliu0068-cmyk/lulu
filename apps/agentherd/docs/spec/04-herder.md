@@ -952,6 +952,17 @@ the cited basis. Suppress applications already reported, incompatible
 conditions, mere topic overlap and previously known material. These
 judgments depend on the model. Explicit resolution and pause are hard stops.
 
+An [academic check](../adr/0162-lulu-academic-originals.md) can also start when
+the owner shares an original or an inventory of current work. Choose the
+matching personal reference. Quote the current original separately from
+prior requirements and existing work. Newer originals take precedence.
+Do not infer non-submission from absence. The owner can mark a successful
+receipt for this version. Never use an unconfirmed forward as evidence.
+For admissions, choose a supported university column only for an explicit
+goal. Match the original and cite the audience and materials. Where a date
+is recognized, suppress expired recommendations on the next view. An
+unverified admission deadline cannot justify immediate interruption.
+
 Match the record and require a verbatim excerpt. Recheck binding, corrections,
 pauses, resolution and validity after awaiting work. Show a local suggestion
 (`now`, `digest` or `noted`) with source, uncertainty, time and reason. Quiet

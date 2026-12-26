@@ -165,3 +165,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0159](0159-lulu-tool-pairs.md) | Reserve both Weixin progress messages for one tool call | Local implementation |
 | [0160](0160-lulu-local-discovery.md) | Check one public original for local review without an owner instruction | Local implementation |
 | [0161](0161-lulu-opportunities.md) | Verify one public job or paper without sending the owner's search text | Local implementation |
+| [0162](0162-lulu-academic-originals.md) | Compare owner-shared study originals and verify official admission rounds | Local implementation |
