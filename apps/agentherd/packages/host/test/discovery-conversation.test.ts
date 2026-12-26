@@ -7,8 +7,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DiscoveryChange } from "../src/api.ts";
 import { writeConfig } from "../src/config.ts";
 import type { DiscoverySend } from "../src/discovery-conversation.ts";
+import { DiscoveryWorker } from "../src/discovery-worker.ts";
 import { Host } from "../src/host.ts";
 import { withLocalBinding } from "../src/local-channel.ts";
+import { jobDemo } from "./job-demo.ts";
+import { post, replayJob, seedJob } from "./job-replay.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -278,4 +281,186 @@ it("returns a visible local rejection when an owner submits a reference after di
   expect(view.goalReply).toContain("已关闭");
   expect(h.host.discovery().items[0].resolved).toBe(false);
   expect(h.history()).toHaveLength(1);
+});
+
+it("shows the scheduled invitation in the offline pet and keeps its reference across restart", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 1, 8));
+  const { host, home, comparisons, enable, chat } = jobDemo("武汉也可以");
+  cleanup.push(async () => {
+    vi.useRealTimers();
+    await host.stop();
+    rmSync(home, { recursive: true, force: true });
+  });
+  await host.start();
+  enable();
+  expect(host.discovery().paired).toBe(false);
+  expect(() =>
+    host.changeDiscovery(host.discovery().session, { kind: "weixin", enabled: true }),
+  ).toThrow();
+  expect(host.pet().last).toBeUndefined();
+  expect(host.pet().history).toEqual([]);
+  for (const [text, reply] of chat) {
+    await host.petSay(text);
+    await vi.waitFor(() => expect(host.pet().last?.text).toBe(reply));
+  }
+  expect(host.pet().history.map((line) => line.text)).toEqual(chat.flat());
+  vi.setSystemTime(new Date(2026, 11, 1, 14));
+  await host.reconnect();
+  await vi.waitFor(() => expect(host.discovery().last?.outcome).toBe("verified"));
+  const item = host.discovery().items[0];
+  expect(comparisons).toMatchObject([{ kind: "match", id: item.id, version: item.version }]);
+  expect(host.pet().last?.discoveryCodes).toEqual([item.messageId]);
+  const answer = (await host.petSay("哪个岗位？")).history.at(-1);
+  expect(answer?.text).toContain(post.RecruitPostName);
+  expect(answer?.discoveryCodes).toEqual([item.messageId]);
+  await host.reconnect();
+  expect(host.pet().history.at(-1)).toEqual(answer);
+  expect(host.discovery().items[0].messageId).toBe(item.messageId);
+  const db = Store.open(join(home, "herd.db"));
+  try {
+    expect(db.herderTurns(50).map((line) => line.text)).toEqual(chat.flat());
+  } finally {
+    db.close();
+  }
+});
+
+async function withCourse(courseRank: "now" | "digest") {
+  vi.useFakeTimers();
+  // Post the job at 04:00 on the course's digest day. Accidentally marking
+  // the entire day complete would now swallow the 08:00 course digest.
+  vi.setSystemTime(new Date(2026, 11, 1, 22));
+  const db = Store.open(":memory:");
+  seedJob(db, "武汉也可以");
+  const replay = replayJob();
+  const worker = new DiscoveryWorker({
+    db,
+    identity: "offline",
+    live: () => true,
+    quiet: () => false,
+    overBudget: () => false,
+    show: () => {},
+    changed: () => {},
+    read: replay.read,
+    jobDemo: { compared: () => {} },
+    complete: async (system, raw, signal) => {
+      const data = JSON.parse(raw);
+      if (data.academic)
+        return JSON.stringify({
+          decision: courseRank,
+          fact,
+          relevance: relation,
+          reason,
+          unknown,
+          timing: "",
+        });
+      if (data.sources?.length === 1 && data.sources[0].personal)
+        return JSON.stringify({
+          index: 0,
+          refs: [data.sources[0].personal.ref],
+          question: "课程需要带什么？",
+          validUntil: new Date(Date.now() + 2 * 86400000).toISOString(),
+        });
+      return replay.complete(system, raw, signal);
+    },
+  });
+  cleanup.push(async () => {
+    worker.stop();
+    db.close();
+    vi.useRealTimers();
+  });
+  const change = (action: DiscoveryChange) => worker.change(worker.view().session, action);
+  change({ kind: "enable", enabled: true });
+  change({ kind: "conversation", enabled: true });
+  change(entry("课程汇报"));
+  await vi.advanceTimersByTimeAsync(0);
+  const course = worker.view().items[0];
+  expect(course.academic?.title).toBe("课程汇报");
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  const job = worker.view().items[0];
+  expect(job.opportunity?.title).toBe(post.RecruitPostName);
+  expect(job.messageId).toBeTruthy();
+  const history = () => worker.conversation.history();
+  return { worker, change, job, course, history, db, replay };
+}
+
+it("binds only the immediate read-only job question, even with an older course", async () => {
+  const { worker, course, job, history } = await withCourse("now");
+  const chat = worker.conversation;
+  expect(history()).toHaveLength(2);
+  expect(chat.reply("哪个岗位？", true)).toBe(false);
+  expect(chat.reply("哪个岗位？")).toBe(true);
+  const answer = history().at(-1)!;
+  expect(answer.discoveryCodes).toEqual([job.messageId]);
+  expect(answer.text).toContain(post.Responsibility);
+  expect(answer.text).not.toContain(course.messageId!);
+  expect(chat.reply("哪个岗位？")).toBe(false);
+  expect(chat.reply("已投过")).toBe(true);
+  expect(history().at(-1)?.text).toContain("哪一条");
+  expect(worker.view().items.every((item) => !item.resolved)).toBe(true);
+  expect(chat.reply("发现 " + job.messageId + " 已投过")).toBe(true);
+  expect(worker.view().items.find((i) => i.id === job.id)?.resolved).toBe(true);
+  expect(worker.view().items.find((i) => i.id === course.id)?.resolved).toBe(false);
+});
+
+it.each(["manual", "morning"])(
+  "keeps the other course in the %s digest exactly once",
+  async (kind) => {
+    const { change, job, history, worker, replay } = await withCourse("digest");
+    expect(history()).toHaveLength(1);
+    if (kind === "manual") change({ kind: "digest" });
+    else vi.setSystemTime(new Date(2026, 11, 2, 8));
+    await vi.advanceTimersByTimeAsync(2 * 60000);
+    expect(history()).toHaveLength(2);
+    expect(history()[1].text).toContain("课程汇报");
+    expect(history()[1].text).not.toContain(job.messageId!);
+    expect(history()[1].text).not.toContain(post.Responsibility);
+    expect(worker.view().items.find((item) => item.id === job.id)?.messageId).toBe(job.messageId);
+    change({ kind: "digest" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history()).toHaveLength(2);
+    expect(replay.requests.filter((r) => r.endsWith("/ByPostId"))).toHaveLength(1);
+  },
+);
+
+it.each(["topic", "resolved", "paused", "expired", "command"] as const)(
+  "never falls back to the earlier course after a %s change",
+  async (changeType) => {
+    const { job, worker, change, history, db } = await withCourse("now");
+    if (changeType === "topic") db.addHerderTurn("herder", "我们说说晚饭吧。");
+    if (changeType === "command") worker.conversation.otherPetInput();
+    if (changeType === "resolved")
+      change({ kind: "resolve", id: job.id, version: job.version, resolved: true });
+    if (changeType === "paused") change({ kind: "pause", topic: job.topic, paused: true });
+    if (changeType === "expired") vi.setSystemTime(Date.now() + 86400001);
+    const before = history().length;
+    worker.conversation.reply("哪个岗位？");
+    for (const line of history().slice(before)) {
+      expect(line.text).toContain("失效");
+      expect(line.discoveryCodes).toEqual([]);
+    }
+  },
+);
+
+it("rejects a demo mixed with a channel factory, personal home or missing fixture before startup", () => {
+  const blocked = vi.fn((): never => {
+    throw Error("unexpected external operation");
+  });
+  const opts = {
+    home: "fixture",
+    userHome: "fixture",
+    secrets: { get: blocked, set: blocked, delete: blocked },
+    createChannel: blocked,
+    discoveryComplete: blocked,
+    discoveryRead: blocked,
+    discoveryJobDemo: { owner: "fixture", compared: blocked, herder: blocked },
+  };
+  for (const invalid of [
+    { createWeixin: blocked },
+    { userHome: "another" },
+    { discoveryRead: undefined },
+    { discoveryComplete: undefined },
+  ])
+    expect(() => new Host({ ...opts, ...invalid })).toThrow("offline fixtures");
+  expect(blocked).not.toHaveBeenCalled();
 });

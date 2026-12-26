@@ -14,6 +14,8 @@ export interface DiscoveryPost {
   text: string;
   refs: DiscoveryRef[];
   serverId?: string;
+  /** Last main conversation turn at the time of an offline job invitation. */
+  invitationTurn?: number;
 }
 type Journal = Pick<
   DiscoveryView,

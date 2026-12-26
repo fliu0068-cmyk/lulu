@@ -5,6 +5,7 @@ import { publicSources, type Source } from "../src/discovery-context.ts";
 import { opportunitySources } from "../src/discovery-opportunities.ts";
 import * as readers from "../src/discovery-source.ts";
 import { DiscoveryWorker } from "../src/discovery-worker.ts";
+import { intent, post, replayJob } from "./job-replay.ts";
 
 const job = "腾讯招聘 · 后端开发";
 const paper = "arXiv · inference serving";
@@ -420,4 +421,87 @@ it("rejects mismatched stored IDs, paths and providers before any digest request
     expect(await read({ ...source, saved: { id, url } }, signal)).toBe("unavailable");
   }
   expect(request).not.toHaveBeenCalled();
+});
+
+it("requires a checked duty, current search intent and compatible terms before inviting", async () => {
+  vi.useFakeTimers();
+  try {
+    const cases = [
+      { name: "invented duty", answer: { fact: "用 Java 优化大模型推理服务" }, outcome: "model" },
+      {
+        name: "invented condition",
+        answer: { requirement: "每周需到岗五天以上。" },
+        outcome: "model",
+      },
+      {
+        name: "invented owner quote",
+        answer: { relevance: "我想找软件开发实习" },
+        outcome: "model",
+      },
+      {
+        name: "unquoted hard condition",
+        detail: { Requirement: post.Requirement + "，需三年全职经验" },
+        outcome: "empty",
+      },
+      { name: "withdrawn", detail: { IsClosed: true }, outcome: "expired" },
+      { name: "applied", newer: "我已经投过这个岗位了", outcome: "empty" },
+      { name: "stale preference", newer: "我不再找实习了", outcome: "empty" },
+      { name: "ambiguous city", newer: "地点还没想好", outcome: "verified" },
+      {
+        name: "topic only",
+        detail: { Responsibility: "整理 Java 和 Agent 工具调用的宣传资料" },
+        answer: { fact: "整理 Java 和 Agent 工具调用的宣传资料" },
+        outcome: "verified",
+      },
+      {
+        name: "no explicit search",
+        owner: "课程笔记里有 Java 后端实习和 Agent 工具调用",
+        answer: { relevance: "Java 后端实习" },
+        outcome: "verified",
+      },
+      {
+        name: "an optional city does not exclude other cities",
+        detail: { LocationName: "上海" },
+        outcome: "verified",
+      },
+    ];
+    for (const trial of cases) {
+      const db = Store.open(":memory:");
+      db.addHerderTurn("owner", "我在课程项目里做过 Java 接口。");
+      db.addHerderTurn("owner", trial.owner ?? intent);
+      db.addHerderTurn("owner", "武汉也可以");
+      if (trial.newer) db.addHerderTurn("owner", trial.newer);
+      // Leave the chat eligible so silence must come from the evidence check.
+      db.addHerderTurn("herder", "明白，我会留意具体职责。");
+      const { read, complete } = replayJob(trial.detail, trial.answer, trial.owner);
+      const show = vi.fn(),
+        compared = vi.fn();
+      const worker = new DiscoveryWorker({
+        db,
+        identity: "test",
+        live: () => true,
+        quiet: () => false,
+        overBudget: () => false,
+        changed: () => {},
+        show,
+        read,
+        complete,
+        jobDemo: { compared },
+      });
+      try {
+        const { session } = worker.view();
+        worker.change(session, { kind: "enable", enabled: true });
+        worker.change(session, { kind: "conversation", enabled: true });
+        await vi.advanceTimersByTimeAsync(6 * 3600_000);
+        expect(worker.view().last?.outcome, trial.name).toBe(trial.outcome);
+        expect(show, trial.name).not.toHaveBeenCalled();
+        if (trial.outcome === "model") expect(compared, trial.name).not.toHaveBeenCalled();
+      } finally {
+        worker.stop();
+        db.close();
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

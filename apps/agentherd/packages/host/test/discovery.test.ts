@@ -4,7 +4,9 @@ import { eventSource, ownerClues, publicSources } from "../src/discovery-context
 import { planDiscovery } from "../src/discovery-planner.ts";
 import { assessDiscovery } from "../src/discovery-policy.ts";
 import { githubOriginal, type Original, type ReadOriginal } from "../src/discovery-source.ts";
+import { DiscoveryStore } from "../src/discovery-store.ts";
 import { DiscoveryWorker } from "../src/discovery-worker.ts";
+import { post, replayJob, seedJob } from "./job-replay.ts";
 
 const topic = "github:vllm-project/vllm";
 const url = "https://github.com/vllm-project/vllm/releases/tag/v1.0";
@@ -857,4 +859,405 @@ it("reviews the saved GitHub release even if latest now points at a different re
   ]);
   expect(show).toHaveBeenCalledOnce();
   expect(h.worker.view().items[0].messageId).toBeTruthy();
+});
+
+it("keeps a scheduled non-urgent internship for the ordinary desktop digest", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 8));
+  const db = Store.open(":memory:");
+  cleanups.push(() => db.close());
+  seedJob(db, "武汉也可以");
+  const replay = replayJob();
+  const show = vi.fn();
+  const h = setup(db, { read: replay.read, complete: replay.complete, show });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  const view = h.worker.view();
+  expect(view.last).toMatchObject({ trigger: "due", outcome: "verified" });
+  expect(view.items[0]).toMatchObject({
+    id: "jobs:tencent:" + post.PostId,
+    decision: "digest",
+    messageId: null,
+    fact: post.Responsibility,
+  });
+  expect(replay.replies).toHaveLength(2);
+  expect(show).not.toHaveBeenCalled();
+  h.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenCalledOnce();
+  expect(show.mock.calls[0][0].text).toContain("发现摘要");
+});
+
+it("offers one scheduled internship in the isolated demo and rejects only the changed city", async () => {
+  vi.useFakeTimers();
+  const replies: string[][] = [];
+  const ids: string[] = [];
+  const cases = [
+    ["武汉也可以", "武汉", "match"],
+    ["只看南京", "南京", "conflict"],
+  ] as const;
+  for (const [location, requested, kind] of cases) {
+    vi.setSystemTime(new Date(2026, 11, 1, 8));
+    const db = Store.open(":memory:");
+    cleanups.push(() => db.close());
+    seedJob(db, location);
+    const replay = replayJob();
+    const show = vi.fn();
+    const jobDemo = vi.fn();
+    const h = setup(db, {
+      read: replay.read,
+      complete: replay.complete,
+      show,
+      jobDemo: { compared: jobDemo },
+    });
+    h.enable();
+    h.change({ kind: "conversation", enabled: true });
+    await vi.advanceTimersByTimeAsync(6 * 3600_000);
+    const view = h.worker.view();
+    expect(view.last?.trigger).toBe("due");
+    expect(replay.requests).toEqual([
+      "/tencentcareer/api/post/Query",
+      "/tencentcareer/api/post/ByPostId",
+    ]);
+    expect(replay.replies).toHaveLength(2);
+    replies.push(replay.replies);
+    expect(show).toHaveBeenCalledTimes(kind === "match" ? 1 : 0);
+    expect(jobDemo).toHaveBeenCalledOnce();
+    expect(jobDemo.mock.calls[0][0]).toMatchObject({
+      kind,
+      requested,
+      location: "武汉",
+      id: "jobs:tencent:" + post.PostId,
+    });
+    ids.push(jobDemo.mock.calls[0][0].version);
+    if (kind === "match") {
+      expect(view.last?.outcome).toBe("verified");
+      expect(view.items[0].decision).toBe("digest");
+      expect(show.mock.calls[0][0].discoveryCodes).toEqual([view.items[0].messageId]);
+      for (const part of ["武汉", "Java", "后端实习", "Agent", "做工具调用", "想看看吗"])
+        expect(show.mock.calls[0][0].text).toContain(part);
+      expect(h.worker.conversation.reply("哪个岗位？")).toBe(true);
+      const answer = h.worker.conversation.history().at(-1)!;
+      for (const part of [
+        post.RecruitPostName,
+        post.Responsibility,
+        post.Requirement,
+        "模拟",
+        view.items[0].messageId!,
+      ])
+        expect(answer.text).toContain(part);
+    } else {
+      expect(view.last?.outcome).toBe("empty");
+      expect(view.items).toEqual([]);
+      expect(h.worker.conversation.history()).toEqual([]);
+    }
+    h.worker.stop();
+  }
+  expect(replies[0]).toEqual(replies[1]);
+  expect(ids[0]).toBeTruthy();
+  expect(ids[1]).toEqual(ids[0]);
+});
+
+function scheduledJob(
+  options: Partial<ConstructorParameters<typeof DiscoveryWorker>[0]> = {},
+  rank = "digest",
+) {
+  const db = Store.open(":memory:");
+  cleanups.push(() => db.close());
+  seedJob(db, "武汉也可以");
+  const { read, complete, requests } = replayJob({}, { decision: rank });
+  const show = vi.fn(),
+    compared = vi.fn();
+  const ports = { read, complete, show, jobDemo: { compared }, ...options };
+  const h = setup(db, ports);
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  return {
+    ...h,
+    show,
+    compared,
+    requests,
+    restart: () => {
+      h.worker.stop();
+      return setup(db, ports);
+    },
+  };
+}
+
+async function recentJob(options: Parameters<typeof scheduledJob>[0] = {}, answered = true) {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 8));
+  const h = scheduledJob(options);
+  await vi.advanceTimersByTimeAsync(357 * 60_000);
+  h.db.addHerderTurn("owner", "武汉也可以去");
+  await vi.advanceTimersByTimeAsync(60_000);
+  if (answered) h.db.addHerderTurn("herder", "好，两个城市都看看。");
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  expect(h.worker.view().last).toMatchObject({ trigger: "due", outcome: "verified" });
+  expect(h.worker.view().items[0].messageId).toBeNull();
+  expect(h.show).not.toHaveBeenCalled();
+  return h;
+}
+
+it("holds the verified job through a draft and waits ten full minutes after clearing it", async () => {
+  let draft = { active: false, at: 0 };
+  const h = await recentJob({ jobDemo: { compared: vi.fn(), draft: () => draft } });
+  await vi.advanceTimersByTimeAsync(7 * 60_000);
+  draft = { active: true, at: Date.now() };
+  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  expect(h.show).not.toHaveBeenCalled();
+  draft = { active: false, at: Date.now() };
+  await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+  expect(h.show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.show).toHaveBeenCalledOnce();
+  expect(h.worker.view().items[0].messageId).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.show).toHaveBeenCalledOnce();
+  expect(h.requests).toHaveLength(2);
+});
+
+it("counts from the last reply and leaves an unanswered turn alone", async () => {
+  const h = await recentJob();
+  await vi.advanceTimersByTimeAsync(8 * 60_000 - 1);
+  expect(h.show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.show).toHaveBeenCalledOnce();
+  h.worker.stop();
+  const unanswered = await recentJob({}, false);
+  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  expect(unanswered.show).not.toHaveBeenCalled();
+});
+
+it.each(["turn", "command", "quiet", "busy", "pause", "toggle", "restart", "timeout"] as const)(
+  "does not catch up after %s interrupts the idle wait",
+  async (reason) => {
+    let blocked = false;
+    let draft = { active: false, at: 0 };
+    const h = await recentJob({
+      quiet: () => reason === "quiet" && blocked,
+      busy: () => reason === "busy" && blocked,
+      jobDemo: { compared: vi.fn(), draft: () => draft },
+    });
+    blocked = true;
+    if (reason === "turn") {
+      h.db.addHerderTurn("owner", "改天再聊吧");
+      h.db.addHerderTurn("herder", "好。");
+    }
+    if (reason === "command") h.worker.conversation.otherPetInput();
+    if (reason === "pause") {
+      h.change({ kind: "pause", topic: "jobs:tencent", paused: true });
+      h.change({ kind: "pause", topic: "jobs:tencent", paused: false });
+    }
+    if (reason === "toggle") {
+      h.change({ kind: "conversation", enabled: false });
+      h.change({ kind: "conversation", enabled: true });
+    }
+    const current = reason === "restart" ? h.restart() : h;
+    if (reason === "timeout") draft = { active: true, at: Date.now() };
+    await vi.advanceTimersByTimeAsync((reason === "timeout" ? 21 : 1) * 60_000);
+    blocked = false;
+    if (reason === "timeout") draft = { active: false, at: Date.now() };
+    await vi.advanceTimersByTimeAsync(32 * 60_000);
+    expect(h.show).not.toHaveBeenCalled();
+    expect(current.worker.view().items[0]).toMatchObject({ decision: "digest", messageId: null });
+  },
+);
+
+it("keeps the scheduler running if the delayed invitation cannot be saved", async () => {
+  const h = await recentJob();
+  const saving = vi.spyOn(DiscoveryStore.prototype, "save").mockImplementationOnce(() => {
+    throw Error("journal write failed");
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(saving).toHaveBeenCalledWith(expect.objectContaining({ posts: expect.any(Array) }));
+  } finally {
+    saving.mockRestore();
+  }
+  expect(h.worker.view().enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  expect(h.worker.view().last?.outcome).toBe("unchanged");
+  expect(h.show).not.toHaveBeenCalled();
+  h.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.show.mock.calls[0][0].text).toContain("发现摘要");
+});
+
+it("never invites on a manual check, a note, or a paired profile", async () => {
+  vi.useFakeTimers();
+  const local = scheduledJob();
+  local.check();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(local.worker.view().last?.trigger).toBe("manual");
+  expect(local.worker.view().items[0].messageId).toBeNull();
+  const send = vi.fn(async (_text: string) => ({ status: "accepted" as const }));
+  const paired = scheduledJob({ send });
+  paired.change({ kind: "weixin", enabled: true });
+  const note = scheduledJob({}, "noted");
+  const off = scheduledJob();
+  off.change({ kind: "conversation", enabled: false });
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  for (const h of [local, paired, note, off]) {
+    expect(h.worker.view().last?.trigger).toBe("due");
+    expect(h.show).not.toHaveBeenCalled();
+    expect(h.worker.view().items[0].messageId).toBeNull();
+  }
+  expect(local.worker.view().last?.outcome).toBe("unchanged");
+  expect(note.worker.view().items[0].decision).toBe("noted");
+  expect(paired.compared).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  paired.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).not.toContain("武汉");
+});
+
+it("leaves a busy or quiet check for the digest without catching up when idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 7));
+  let busy = true;
+  const jobs = [
+    scheduledJob({ busy: () => busy }),
+    scheduledJob({ quiet: () => busy }),
+    scheduledJob({ busy: () => busy }, "now"),
+  ];
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  expect(jobs[2].compared).not.toHaveBeenCalled();
+  busy = false;
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  for (const h of jobs) {
+    expect(h.worker.view().last?.outcome).toBe("unchanged");
+    expect(h.worker.view().items[0]).toMatchObject({ decision: "digest", messageId: null });
+    expect(h.show).not.toHaveBeenCalled();
+    h.change({ kind: "digest" });
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  for (const h of jobs) expect(h.show.mock.calls[0][0].text).toContain("发现摘要");
+});
+
+it.each(["owner", "reply", "pet", "toggle", "pause", "profile", "quiet", "busy"] as const)(
+  "retires the in-flight invitation on %s activity",
+  async (change) => {
+    vi.useFakeTimers();
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const replay = replayJob();
+    let live = true,
+      busy = false,
+      quiet = false;
+    const h = scheduledJob({
+      live: () => live,
+      quiet: () => quiet,
+      busy: () => busy,
+      complete: async (system, raw, signal) => {
+        const answer = await replay.complete(system, raw, signal);
+        if (JSON.parse(raw).original) await gate;
+        return answer;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(6 * 3600_000);
+    expect(replay.replies).toHaveLength(2);
+    expect(h.worker.view().running).toBe(true);
+    if (change === "owner") h.db.addHerderTurn("owner", "晚饭吃什么？");
+    if (change === "reply") h.db.addHerderTurn("herder", "我来看看。");
+    if (change === "pet") h.worker.conversation.otherPetInput();
+    if (change === "toggle") {
+      h.change({ kind: "conversation", enabled: false });
+      h.change({ kind: "conversation", enabled: true });
+    }
+    if (change === "pause") h.change({ kind: "pause", topic: "jobs:tencent", paused: true });
+    if (change === "profile") live = false;
+    if (change === "quiet") quiet = true;
+    if (change === "busy") busy = true;
+    resume();
+    await vi.advanceTimersByTimeAsync(1);
+    live = true;
+    expect(h.show).not.toHaveBeenCalled();
+    expect(h.worker.conversation.history()).toEqual([]);
+    const view = h.worker.view();
+    expect(view.running).toBe(false);
+    if (change === "owner" || change === "profile" || change === "pause")
+      expect(view.items).toHaveLength(0);
+    else expect(view.items[0]).toMatchObject({ decision: "digest", messageId: null });
+  },
+);
+
+it.each(["before save", "after save"] as const)(
+  "recovers a failed invitation %s without losing or duplicating the job",
+  async (failure) => {
+    vi.useFakeTimers();
+    const h = scheduledJob();
+    const originalSave = DiscoveryStore.prototype.save;
+    let failed = false;
+    const saving = vi.spyOn(DiscoveryStore.prototype, "save").mockImplementation(function (
+      this: DiscoveryStore,
+      patch,
+    ) {
+      if (failure === "before save" && patch.posts && !failed) {
+        failed = true;
+        throw Error("journal write failed");
+      }
+      originalSave.call(this, patch);
+    });
+    if (failure === "after save")
+      h.show.mockImplementationOnce(() => {
+        failed = true;
+        throw Error("window unavailable");
+      });
+    try {
+      await vi.advanceTimersByTimeAsync(6 * 3600_000);
+    } finally {
+      saving.mockRestore();
+    }
+    expect(failed).toBe(true);
+    const saved = failure === "after save";
+    const restarted = h.restart();
+    await vi.advanceTimersByTimeAsync(0);
+    const item = restarted.worker.view().items[0];
+    expect(item.status).toBe("verified");
+    expect(Boolean(item.messageId)).toBe(saved);
+    expect(restarted.worker.conversation.history()).toHaveLength(saved ? 1 : 0);
+    h.show.mockClear();
+    restarted.change({ kind: "digest" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.show).toHaveBeenCalledTimes(saved ? 0 : 1);
+    const history = restarted.worker.conversation.history();
+    expect(history).toHaveLength(1);
+    expect(history[0].text.includes("发现摘要")).toBe(!saved);
+    expect(history[0].discoveryCodes).toEqual([restarted.worker.view().items[0].messageId]);
+    await vi.advanceTimersByTimeAsync(6 * 3600_000);
+    expect(restarted.worker.view().last?.outcome).toBe("unchanged");
+    expect(restarted.worker.conversation.history()).toEqual(history);
+  },
+);
+
+it("offers a new job version once and recognizes an earlier version when it returns", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 5));
+  const fields = { Requirement: post.Requirement };
+  const answer = { requirement: post.Requirement };
+  const { read, complete } = replayJob(fields, answer);
+  const h = scheduledJob({ read, complete });
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  const first = h.worker.view().items[0];
+  fields.Requirement = answer.requirement = "要求连续实习四个月";
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  const second = h.worker.view().items[0];
+  expect(second.version).not.toBe(first.version);
+  expect(second.messageId).not.toBe(first.messageId);
+  fields.Requirement = answer.requirement = post.Requirement;
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  h.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.show).toHaveBeenCalledTimes(2);
+  expect(h.worker.view().items[0]).toMatchObject({
+    version: first.version,
+    messageId: first.messageId,
+  });
+  expect(h.worker.conversation.reply("哪个岗位？")).toBe(true);
+  expect(h.worker.conversation.history().at(-1)?.text).toContain("引用已失效");
 });

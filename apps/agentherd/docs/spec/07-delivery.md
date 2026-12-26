@@ -814,3 +814,45 @@ Record real model, public source and desktop results separately.
 [Desktop and paired tests](../../packages/host/test/discovery-conversation.test.ts) ·
 [Adapter tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) ·
 [ADR 0163](../adr/0163-lulu-discovery-conversation.md)
+
+## Lulu internship demo
+
+In an ordinary local profile, enable discovery and conversation. Advance
+the scheduler six hours with a synthetic internship, exact duty and
+qualification quotes, and current search intent. A verified digest item
+stays in Settings without a message ID. Request a digest and expect one
+post after the saved original has been checked again.
+
+[Scheduled control](../../packages/host/test/discovery.test.ts) ·
+[Offline job fixture](../../packages/host/test/job-replay.ts)
+
+In the [offline desktop replay](../../../../scripts/lulu-v2/job-demo.mjs),
+start with an empty history in each of three disposable profiles. Use the
+real input and send button for three exchanges with a scripted Herder.
+Verify six alternating main turns. Advance the test clock through the
+scheduled check at 14:00. Never click Check or Digest.
+
+1. Permit Wuhan. Verify the job without posting. Type at 14:07 and keep the
+   draft past the initial idle threshold. Clear it at 14:09 and close chat.
+   Expect no post at 14:18:59. At 14:19 the pet opens once. Ask “哪个岗位？”
+   in the renderer. Match the title, original, conditions and code to the
+   journal. In the Host test, reconnect and verify both lines.
+2. Change only the city to Nanjing. Observe the identical selection, response, version
+   and validated quotes at the city comparison. Require a conflict, no
+   recommendation and no pet event. A timeout or failed lookup must fail.
+3. Permit Wuhan again. Send the new résumé question instead of clearing it.
+   Observe its reply and zero invitations even after another idle interval.
+4. Reject invented evidence, full-time conflicts and closed positions.
+   Test an unanswered turn, a draft held beyond ten minutes and the
+   thirty-minute cutoff. Interrupt with a pet command, pause, profile change,
+   restart, quiet time or pending decision. Do not catch up on idle.
+5. Fail once before journal commit and once after commit during display.
+   A failed delayed write must leave the next scheduled check running.
+   Only the former remains in the digest. Keep an unrelated course in
+   both digest paths. Preserve references across restart and a version
+   reversal. A changed topic, expired item or quoted command cannot borrow
+   the invitation.
+
+[Evidence tests](../../packages/host/test/discovery-opportunities.test.ts) ·
+[Conversation tests](../../packages/host/test/discovery-conversation.test.ts) ·
+[Decision](../adr/0164-lulu-offline-job-invitation.md)

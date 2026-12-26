@@ -1,6 +1,7 @@
 import type { Completer } from "@agentherd/core";
 import type { DiscoveryItem } from "./api.ts";
 import { academicDeadline, scheduleChange } from "./discovery-academic.ts";
+import { type JobDemo, matchDemoJob } from "./discovery-job-demo.ts";
 import { type Candidate, line, record } from "./discovery-planner.ts";
 import type { Original } from "./discovery-source.ts";
 
@@ -47,7 +48,8 @@ export async function assessDiscovery(
   now: number,
   signal: AbortSignal,
   context?: Candidate["basis"],
-): Promise<Assessment | undefined> {
+  jobDemo?: JobDemo,
+): Promise<(Assessment & { invitation?: string }) | undefined> {
   if (candidate.validUntil <= now) return;
   if (original.expired && original.academic?.kind === "admission") {
     const { kind, title, timing, deadline } = original.academic;
@@ -158,7 +160,14 @@ export async function assessDiscovery(
       }
     : undefined;
   const expired = answer.decision === "expired" || (!!deadline && Date.parse(deadline) <= now);
+  // Only after all three quotes validate, and before any busy-time downgrade.
+  const match =
+    jobDemo && job && context && answer.decision === "digest"
+      ? matchDemoJob(jobDemo, candidate, original, context, String(answer.relevance), answer.fact)
+      : undefined;
+  if (match === "conflict") return;
   return {
+    ...match,
     status: expired ? "expired" : "verified",
     decision:
       expired || answer.decision === "expired"
