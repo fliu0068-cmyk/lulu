@@ -80,6 +80,7 @@ export interface TurnContext {
   surface?: OwnerSurface;
   request?: OwnerRequest;
   admission?: Admission;
+  pickupHandled?: boolean;
   /** The owner's images this turn; tasks started or messaged for the owner get them. */
   images: OwnerImage[];
   asked: boolean;
@@ -1310,6 +1311,35 @@ export function herderTools(
     },
   ];
   const all = tools.map((t) => t as unknown as AgentTool);
+  if (host.followUp)
+    all.push({
+      name: "request_page",
+      label: "Request a verified page",
+      description:
+        "Propose pickup only when the owner asks for the page in this Weixin message. Use alone. For a named page or a reply choosing one, copy only the distinctive words or ordinal into targetWords. Omit it for the current page. Never supply a path, recipient or ID. The Host handles the result.",
+      parameters: obj({ targetWords: opt(str()) }),
+      execute: async (_id: string, args: { targetWords?: string }) => {
+        const t = turn();
+        const request = t.request;
+        if (
+          t.kind !== "owner" ||
+          t.surface !== "weixin" ||
+          t.resumed ||
+          t.images.length ||
+          t.pickupHandled ||
+          !request?.pagePickup ||
+          t.follow?.quoted ||
+          t.follow?.relay
+        )
+          throw Error("No fresh owner request. No page sent.");
+        request.checkBinding();
+        t.pickupHandled = true;
+        const outcome = await request.pagePickup.propose(args.targetWords);
+        // The channel gives the owner the exact result. A free-form model
+        // conclusion cannot upgrade acceptance to receipt or trigger a retry.
+        return { ...ok(outcome), terminate: true };
+      },
+    } as unknown as AgentTool);
   if (host.followUp)
     all.push({
       name: "follow_up",

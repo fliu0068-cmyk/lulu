@@ -66,11 +66,12 @@ const headingCases = [
   "heading", "changed", "rejected-heading", "extra", "insert", "semantic", "blue",
   "unchanged", "another", "ambiguous", "no-call", "nested", "style", "duplicate", "main-text", "main-body",
 ];
-for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCases]) {
+for (const scenario of ["create", "deny", "withheld", "reconnect", "direct", "recovered-direct", ...headingCases]) {
   const deny = scenario === "deny" || scenario === "withheld";
-  const offline = scenario === "reconnect";
+  const offline = scenario === "reconnect" || scenario === "recovered-direct";
+  const direct = scenario === "direct" || scenario === "recovered-direct";
   const heading = headingCases.includes(scenario);
-  test(heading ? "verified heading edit: " + scenario : scenario === "withheld"
+  test(direct ? "verified natural page pickup: " + scenario : heading ? "verified heading edit: " + scenario : scenario === "withheld"
     ? "refusal seals the Pi turn even when the session cancellation is withheld"
     : deny
     ? "refusal closes the page request without a write or pickup"
@@ -106,6 +107,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCas
     const worker = await scriptedPi(t, steps, original, proposed[scenario] ?? (heading ? newHeading : undefined));
     const fake = registerFauxProvider();
     const feed = new PetFeed({ changed() {} });
+    let herder;
     const herd = new Herd({
       home: f.home,
       userHome: f.home,
@@ -114,6 +116,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCas
       locale: "zh-CN",
       mode: "observe",
       followUpScope: "test-link",
+      pagePickup: (message) => f.channel.pagePickup(message),
       bindingCurrent: () => f.channel.live(),
       toolProgress: (e) => f.channel.progress(e),
       profiles: [
@@ -140,7 +143,7 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCas
         launchFor: () => ({ env: worker.env }),
       },
       herder: (host) =>
-        new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false }),
+        (herder = new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false })),
     });
     f.channel.followUps = herd.followUps;
     f.channel.pages = (taskId) => weixinPages(herd, f.home, binding.ownerId, Date.now(), taskId);
@@ -232,8 +235,23 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCas
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       const [first] = reports();
       assert.equal(uploads.length, 0);
-      await f.say("直接给我文件", first.id);
-      await f.say("发给我", first.id);
+      const collect = async (text) => {
+        await herder.idle();
+        await f.channel.queue;
+        fake.setResponses([
+          reply([tool("request_page", {})], { stopReason: "toolUse" }),
+          reply("已在手机上打开"),
+        ]);
+        await f.say(text);
+        await herder.idle();
+        await f.channel.queue;
+        assert.ok(!f.sent.some((m) => m.text?.includes("已在手机上打开")));
+      };
+      if (direct) await collect("发我看看");
+      else {
+        await f.say("直接给我文件", first.id);
+        await f.say("发给我", first.id);
+      }
       assert.deepEqual(uploads, [Buffer.from(original)]);
       if (offline) {
         assert.ok(pageMark(first.text));
@@ -319,12 +337,15 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", ...headingCas
       );
       assert.equal(readFileSync(file, "utf8"), heading && scenario !== "blue" ? larger : blue);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
-      await f.say("发给我", first.id);
+      if (!direct) await f.say("发给我", first.id);
       assert.equal(uploads.length, 1);
       const originalMark = pageMark(first.text);
       const revisedMark = pageMark(reports()[1].text);
       assert.ok(originalMark && revisedMark && originalMark !== revisedMark);
-      await f.say("发给我html文件", reports()[1].id);
+      if (direct) {
+        await collect("给我刚改好的那份");
+        await f.say("发给我", first.id);
+      } else await f.say("发给我html文件", reports()[1].id);
       assert.deepEqual(uploads, [Buffer.from(original), Buffer.from(heading && scenario !== "blue" ? larger : blue)]);
       assert.deepEqual(
         f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),

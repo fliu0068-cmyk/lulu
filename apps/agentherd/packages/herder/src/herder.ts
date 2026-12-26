@@ -257,7 +257,16 @@ export class Herder implements HerderPort {
       streamFn: opts.streamFn,
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
-      beforeToolCall: async ({ toolCall, args }) => {
+      beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
+        const calls = assistantMessage.content.filter((c) => c.type === "toolCall");
+        const mixed = calls.length > 1 && calls.some((c) => c.name === "request_page");
+        const pickup = this.turn.request?.pagePickup;
+        if (mixed || (pickup?.expected && toolCall.name !== "request_page"))
+          return {
+            block: true,
+            reason: "A page request cannot be combined with other work.",
+            terminate: true,
+          };
         const result = await this.check(toolCall.name, args);
         if (this.host.toolProgress && result?.block) blockedTools.add(toolCall.id);
         return result;
@@ -651,6 +660,16 @@ export class Herder implements HerderPort {
       prompt = ownerMessagePrompt(job.text, images, this.host.texts);
       // Keep presentation guidance out of the verbatim request and tool authorization.
       if (job.surface === "weixin") {
+        const pickup = fresh && job.ownerRequest?.pagePickup;
+        if (pickup) {
+          const choice = pickup.choosing
+            ? "The phone just asked which page to send. A clear choice continues that request. "
+            : "";
+          prompt =
+            choice +
+            "For an explicit request to get the page here, use request_page alone, even for indirect wording. Never call it on advice, reported speech, refusal, a screenshot or a request to send elsewhere. Do not claim delivery yourself.\n" +
+            prompt;
+        }
         prompt =
           "[Current surface: Weixin] The channel can send eligible standalone HTML files. This capability overrides remembered delivery advice. Local paths and desktop cards do not deliver attachments. The owner can quote the completion report and reply 直接给我文件 or send 取文件 to choose a verified result. Do not paste source, reopen a task to transfer it, or infer channel capabilities from memory. Never claim receipt.\n" +
           prompt;
@@ -794,6 +813,15 @@ export class Herder implements HerderPort {
       done = await this.runWithRetries(job, prompt, images);
     } finally {
       this.activeTurnMemory = "";
+    }
+    if (done && this.turn.request?.pagePickup?.expected && !this.turn.pickupHandled) {
+      // A reply without a verified proposal is not evidence of an attachment.
+      const messages = this.agent.state.messages;
+      const last = messages.at(-1);
+      const text = "没有发送网页。请引用对应的完成报告回复「发给我」，或发「取文件」选择。";
+      if (last?.role === "assistant")
+        messages[messages.length - 1] = { ...last, content: [{ type: "text", text }] };
+      else await this.host.say(text);
     }
     if (done && this.turn.admission && !this.turn.asked) {
       const evidence = this.turn.admission;

@@ -17,6 +17,14 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+On a fresh owner message in paired Weixin, the Herder can propose
+`request_page` alone. It may name only words used by the owner. A quoted
+task, a relay, a held turn, a scheduled job or desktop input cannot carry
+a natural pickup grant. The adapter checks the original request, context,
+report and bytes, then gives the result directly to the owner. Do not
+reopen a task, paste the file or claim that the phone received it.
+See [0156](../adr/0156-lulu-owner-page-request.md).
+
 In a paired Lulu profile, handle typed file commands directly in the Host
 ([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
 archive of up to eight named source folders into one destination or replace
