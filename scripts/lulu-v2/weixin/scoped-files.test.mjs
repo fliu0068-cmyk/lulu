@@ -510,6 +510,10 @@ test("a literal edit needs its own one-step approval and never delegates to a wo
     await f.say("仅允许本步");
     assert.equal(readFileSync(file, "utf8"), content);
     await feed.press(card.target, "deny");
+    f.later(1000);
+    const tooLate = f.packet("");
+    tooLate.item_list = [{ type: 3, voice_item: { text: "可以" }, ref_msg: { svr_id: quote.id } }];
+    await f.channel.receive(tooLate);
     await f.say("仅允许本步", quote.id);
     assert.equal(readFileSync(file, "utf8"), content);
     await feed.say(request);
@@ -617,7 +621,12 @@ test("a fresh Weixin edit survives a Host restart but never a replacement root o
     await first.f.channel.receive(voice);
     await first.f.say("始终允许这个项目");
     assert.equal(first.feed.pending().length, 1);
-    await first.feed.press(offer.target, "grant-project");
+    first.f.later(1000);
+    const decision = first.f.packet("");
+    decision.item_list = [{ type: 3, voice_item: { text: "始终允许这个项目" }, ref_msg: { svr_id: quoted.id } }];
+    await first.f.channel.receive(decision);
+    await first.f.channel.receive(decision);
+    await assert.rejects(first.feed.press(offer.target, "grant-project"));
     await outcome(first.f, /已授权项目/u);
     await first.f.say(request(other));
     stale = first.feed.pending()[0].target;

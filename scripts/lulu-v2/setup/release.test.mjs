@@ -68,7 +68,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
   const modules = readdirSync(channel)
     .filter((n) => n.endsWith(".mjs"))
     .sort();
-  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "transport.mjs"]);
+  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs"]);
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
   }

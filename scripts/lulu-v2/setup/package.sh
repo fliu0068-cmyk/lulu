@@ -60,7 +60,7 @@ codesign --force --sign - "$runtime/LuluTitles"
 codesign --verify --strict "$runtime/LuluTitles"
 ln -s ../../host "$runtime/apps/agentherd"
 mkdir -p "$runtime/scripts/lulu-v2/"{weixin,setup}
-cp scripts/lulu-v2/weixin/{native-channel,bridge,media,transport}.mjs "$runtime/scripts/lulu-v2/weixin/"
+cp scripts/lulu-v2/weixin/{native-channel,bridge,media,spoken-decisions,transport}.mjs "$runtime/scripts/lulu-v2/weixin/"
 cp scripts/lulu-v2/setup/{access,models,profile,worker}.mjs "$runtime/scripts/lulu-v2/setup/"
 ditto scripts/lulu-v2/weixin/node_modules "$runtime/scripts/lulu-v2/weixin/node_modules"
 mkdir -p "$res/host/packages/cli"

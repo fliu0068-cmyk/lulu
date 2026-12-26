@@ -66,12 +66,14 @@ const headingCases = [
   "heading", "changed", "rejected-heading", "extra", "insert", "semantic", "blue",
   "unchanged", "another", "ambiguous", "no-call", "nested", "style", "duplicate", "main-text", "main-body",
 ];
-for (const scenario of ["create", "deny", "withheld", "reconnect", "direct", "recovered-direct", ...headingCases]) {
-  const deny = scenario === "deny" || scenario === "withheld";
+for (const scenario of ["create", "deny", "withheld", "reconnect", "direct", "recovered-direct", "spoken", "spoken-deny", ...headingCases]) {
+  const deny = scenario === "deny" || scenario === "withheld" || scenario === "spoken-deny";
   const offline = scenario === "reconnect" || scenario === "recovered-direct";
   const direct = scenario === "direct" || scenario === "recovered-direct";
   const heading = headingCases.includes(scenario);
-  test(direct ? "verified natural page pickup: " + scenario : heading ? "verified heading edit: " + scenario : scenario === "withheld"
+  test(scenario.startsWith("spoken")
+    ? "a fresh owner voice decision reaches the real page gate exactly once: " + scenario
+    : direct ? "verified natural page pickup: " + scenario : heading ? "verified heading edit: " + scenario : scenario === "withheld"
     ? "refusal seals the Pi turn even when the session cancellation is withheld"
     : deny
     ? "refusal closes the page request without a write or pickup"
@@ -207,6 +209,13 @@ for (const scenario of ["create", "deny", "withheld", "reconnect", "direct", "re
         await f.say("任务列表");
         await f.channel.recovery;
         await f.channel.queue;
+      } else if (scenario.startsWith("spoken")) {
+        f.later(1000);
+        const msg = f.packet("");
+        msg.item_list = [{ type: 3, voice_item: { text: deny ? "不同意" : "行，就这么做" } }];
+        await f.channel.receive(msg);
+        await f.channel.receive(msg);
+        await f.say("同意", initial.server);
       } else await f.say(deny ? "拒绝" : "同意", initial.server);
       if (deny) {
         await until(() => herd.tasks()[0].stage === "failed", "refusal did not stop the task");
