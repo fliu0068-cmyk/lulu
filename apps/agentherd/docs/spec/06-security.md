@@ -71,6 +71,85 @@ cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
 
+### Scoped file operations
+
+[ADR 0139](../adr/0139-lulu-scoped-files.md) limits one paired decision to
+one in-memory plan. Reject incomplete or redacted cards, unknown modes,
+unverified roots, overlapping directories and repeated choices. Fail closed
+when a custom guard or deny rule is present. A model, shortcut for ordinary
+approvals, saved rule or quoted command cannot grant this access.
+
+Check the live binding, policy and cancellation before dispatch and at
+operation boundaries. Allow five minutes to choose and five minutes to
+start the requested operations. An operation in progress can finish.
+Never persist a one-time decision across restarts. Neither a refusal nor a scope
+change executes the plan.
+
+Desktop notifications for these requests show only a prompt to open the
+complete card. Do not display paths or replacement text, and do not attach
+actions to a shortened notification. A paired owner may revoke without
+spending conversational budget. Retire authority synchronously on shutdown
+or reconnect before draining sockets, background jobs or other services.
+
+Archive only top-level PDF, DOCX, XLSX and PPTX names starting with a
+valid YYYY-MM month followed by a space, hyphen, underscore or extension.
+Inventory at most 10,000 entries and 200 matching names in total before
+moving anything. Skip unsafe links, changed identities, cross-volume moves
+and existing destinations. The first explicit step may create one named
+month folder before inventory.
+
+Limit a one-step edit to an owned regular non-executable UTF-8 Markdown
+or text file up to 1 MiB. Reject hidden components, known agent instruction
+files, links, concurrent changes, ambiguous matches and oversized results.
+Pass replacement text through a pipe. Do not read the file body before
+approval or include unrelated content in the result.
+
+### Project edit decisions
+
+[ADR 0140](../adr/0140-lulu-project-edits.md) covers a separate owner
+choice. Use only signed-helper operations with the same file limits as a
+one-step edit. Require an owned, verified project directory, including
+its device and birth identity. A system location, a home directory, an app
+profile, overlapping roots or a symlink cannot supply a project scope.
+Reject likely credential and instruction filenames. Continue to apply
+guards, secret redaction and deny rules before each mutation.
+
+Match the live installation, owner, binding, database row and local receipt.
+Evaluate incoming owner instructions independently. Recheck at dispatch,
+including after restart. Unverified authority never starts an edit. An
+earlier request cannot inherit a re-grant. Revoking stops new operations
+before replying. An already-dispatched edit may finish. This decision
+grants no command, archive, network or delivery capability.
+
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.
+
+## One owner-authorized project test
+
+[ADR 0141](../adr/0141-lulu-project-tests.md) defines two disjoint
+one-request decisions. Require the current linked owner and a complete
+card, even in automatic mode. Reject requests under custom guards, deny
+rules, blocked locations and profile overlap. Recheck before dispatch,
+between steps and during execution. Do not expose the runner through
+a worker tool, prompt, PR event, persisted rule or saved project choice.
+
+An approved restricted test can use the original directory, selected
+CommonJS inputs, Node, system runtime files and one temporary cache
+descriptor. Deny ordinary file reads and writes, other executables and
+network access to the test and its descendants. A separate high-risk
+machine choice can access account files and the network. Never infer
+this choice, retry automatically or carry it to a new request.
+
+A project controls its output and can hide a denied operation. Keep raw
+output private. Report the project name, observed exits and unstarted
+steps. A zero exit does not verify that the assertions ran or passed.
+
 ## Terminal refusal in a paired owner turn
 
 A closed request rejects pending and late tool calls. For a terminal

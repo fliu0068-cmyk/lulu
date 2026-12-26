@@ -32,6 +32,11 @@ res="$app/Contents/Resources"
 # A stale preview host would silently boot without the native Weixin transport.
 grep -q LULU_NATIVE_WEIXIN "$res/host/packages/host/src/run.ts" &&
 test -f "$res/host/packages/host/src/weixin-pages.ts" &&
+grep -q prepareFileGrant "$res/host/packages/host/src/host.ts" &&
+test -f "$res/host/packages/host/src/scoped-files.ts" &&
+test -f "$res/host/packages/host/src/task-exec.ts" &&
+test -f "$res/host/packages/host/src/macos-exec.ts" &&
+test -f "$res/host/packages/core/src/request-grants.ts" &&
 test -f "$res/host/packages/core/src/request-lifecycle.ts" || {
   echo "请先用当前源码重新构建桌面 Host。" >&2
   exit 1
@@ -41,6 +46,12 @@ for retired in "$res/trial" "$res/Helpers" "$res/host/packages/host/src/weixin-d
 done
 runtime="$res/trial"
 mkdir -p "$runtime/scripts/lulu-v2" "$runtime/apps" "$res/app/setup"
+xcrun swiftc -target arm64-apple-macosx14.0 -O "$desktop/native/LuluFiles.swift" -o "$runtime/LuluFiles"
+codesign --force --sign - "$runtime/LuluFiles"
+codesign --verify --strict "$runtime/LuluFiles"
+xcrun swiftc -target arm64-apple-macosx14.0 -O "$desktop/native/LuluTasks.swift" -o "$runtime/LuluTasks"
+codesign --force --sign - "$runtime/LuluTasks"
+codesign --verify --strict "$runtime/LuluTasks"
 ln -s ../../host "$runtime/apps/agentherd"
 mkdir -p "$runtime/scripts/lulu-v2/"{weixin,setup}
 cp scripts/lulu-v2/weixin/{native-channel,bridge,media,transport}.mjs "$runtime/scripts/lulu-v2/weixin/"
@@ -80,7 +91,9 @@ mkdir "$temp/clean"
  grep -q deepseek-flash "$temp/models"
 )
 HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" LULU_TEST_CANDIDATE="$app" \
-  "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs scripts/lulu-v2/weixin/page-journey.test.mjs
+  "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs \
+    scripts/lulu-v2/weixin/page-journey.test.mjs scripts/lulu-v2/weixin/scoped-files.test.mjs \
+    scripts/lulu-v2/weixin/project-tests.test.mjs
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$stage/Applications"
 dmg="$output/Lulu-arm64.dmg"

@@ -1,5 +1,7 @@
 # ADR 0119. Private Weixin replies on the resident Herder
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Status: Accepted for the local Lulu preview. Rollout paused.
 
 The desktop view mixes asynchronous events, reports and owner replies. Reading its last line could send unrelated content to Weixin. The listener passes a bounded text history through the local host API. A job in the existing Herder queue owns the reply promise. The resident agent temporarily uses a private message list, session ID and a restricted tool set. The job restores desktop state in a finally block. Keep the queue serial.

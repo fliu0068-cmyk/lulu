@@ -38,7 +38,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | ID | Scenario | Milestone | Test |
 | --- | --- | --- | --- |
 | E2E-LULU-PROJECT | Start a new page with 0, 1 or 2 dirty namesakes. With scripted replies and installed Pi, allow one write by quote and check the read-back and unchanged original files and indexes. Pick an existing folder with spaces from the other surface in both directions. Reject a wrong folder and a replay. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/herder/test/tools.test.ts`, `packages/herder/test/herder.test.ts` |
-| E2E-LULU-CHECKED-FIXTURE | Test only. Offer installed Pi one fixed-page tool, quote one approval, and verify exclusive creation and read-back. Reject an occupied target, links, cancellation, a replaced directory, extra input and reuse. Do not register this fixture for owner tasks. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [negative tests](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs) |
+| E2E-LULU-EXCLUSIVE-PAGE | Run the production gate with a temporary task folder. Save another file during approval on Weixin or the paired pet. Include both different and identical bytes. Preserve it, stop the task and offer no pickup. Verify one approved create and readback, cancellation, links, a replaced folder, changed input, late decisions and reuse. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [negative tests](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs) |
 | E2E-LULU-PAGE-PICKUP | Switch between Weixin and pet, keep the current surface separate from owner text, restrict the first Pi turn, and verify the file bytes via a fake CDN. Reject ambiguous identity, links, changes, replay, expired requests and partial quotes. | Lulu | [Native tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [gate](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs), `packages/herder/test/herder.test.ts`, `packages/herder/test/tools.test.ts` |
 | E2E-LULU-REPORT-REPLY | Start two tasks reporting the same filename. A quote of the first report continues the first task, even after its worker exits. An unknown quote reaches neither task. No file is transferred by this test. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) |
 | E2E-LULU-REVIEW | Keep a multiline command intact through Pi and grouped approvals. Verify duplicate removal, stale quotes, desktop fallback and the distinction between permission and completion. Pair concurrent progress, simulate a stalled send and distinguish acceptance from unknown delivery. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/pi-acp/test/unit.test.ts` |
@@ -95,7 +95,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | E2E-PET-CARDS | A task's report card is kept in herd.db with its task and shown by the pet as Feishu shows it, herd-ui blocks in a report drawn as components; the owner stops a working task from the pet and its report says it was stopped, not failed; an unknown task is refused (ADR 0072); the pet's 任务 page lists running tasks (waiting ones first) and those ended in the last day, its 卡片 page the cards that wait and then recent ones (ADR 0078) | M2 | `packages/host/test/pet.test.ts`, `packages/core/test/store.test.ts`, `apps/desktop/test/pet-state.test.ts` |
 | E2E-PET-CHAT | The pet draws the Herder's replies as Markdown, folds long ones, offers 打开 only for files the Herder puts in a herd-ui `file` item, not for paths in its words (an article in the docs folder opens on the 文档 page, other documents open in their app, anything else is only shown in Finder; a file that is gone or that no app opens says so on its item instead of doing nothing), shows task events as quiet rows; a reply never shows a context ref tag (ADR 0073, ADR 0108) | M2 | `apps/desktop/test/pet-state.test.ts`, `apps/desktop/test/open-file.test.ts`, `apps/desktop/test/herd-ui-state.test.ts`, `apps/desktop/test/docs.test.ts`, `packages/herder/test/context.test.ts`, `packages/host/test/pet.test.ts` |
 | E2E-PET-NOTIFY | What is new in the pet (a card that waits, a task's report) becomes one system notification, once, with sound only for approvals, questions and failed or stalled tasks; quiet hours (also across midnight) and snoozes keep it silent and keep the panel closed; the menu bar says how many tasks run, what waits and until when it is quiet, and opens the pet on a page (ADR 0079) | M2 | `apps/desktop/test/pet-notify.test.ts`, `packages/host/test/host.test.ts` |
-| E2E-LULU-SETTINGS | Skip the figure picker during setup. Open Settings, check both host approval choices and separate read-only Weixin guidance. Verify a legacy figure renders Lulu at both edges. A multi-root search in the Weixin workspace still requires review in both modes. | M5 | |
+| E2E-LULU-SETTINGS | A paired profile shows Weixin guidance, how to find the Dock status and how to handle one approval. Rendering the settings must not imply an active connection. Check that setup skips the figure picker and a legacy figure renders Lulu at both edges. The private Weixin workspace check retired with [ADR 0135](../adr/0135-retire-phone-runtime.md). | M5 | [Paired UI](../../apps/desktop/test/native-weixin.test.ts) |
 | E2E-PET-DRAG | On macOS and Windows the whole pet (figure, dot or open panel) stays within the work area of the display under the pointer while dragged and on release: it slides along an edge, moves inward at once on reversal and can cross to another display; pushing on past the left or right edge by a third of the figure and dropping tucks it there (ADR 0080). Every unfolded figure slides into an edge grip in 300 ms (Claude with its own art, the others with their idle frame tilted). Leaving and entering reveals the full figure. Leaving for 600 ms returns to the grip, and entering sooner cancels the timer. The panel shows the full figure. Restart restores the grip directly. Transparent margins pass clicks through in both poses; on macOS only while gripping an edge. Task dots and the pending badge stay visible and accept clicks while docked. Crossing displays keeps the pet on the display under the pointer. A folded pet shows its usual strip | M2 | `apps/desktop/test/pet-edge.test.ts`, `apps/desktop/test/pet-grip.test.ts`, `apps/desktop/test/pet-dock-controls.test.ts` |
 | E2E-WINDOWS-ICON | The Windows installer stamps `AgentHerd.exe` with an ICO made from the app icon (16–256 px) and the name AgentHerd, so the taskbar, Task Manager and Start menu show AgentHerd rather than Electron; the Start menu shortcut carries the app's AppUserModelID and the setup program uses the same icon | M2 | `apps/desktop/test/windows-icon.test.ts`, `scripts/windows-candidate-smoke.ps1` |
 | E2E-PET-TALK | The talk shortcut opens the conversation from another pet page and focuses the input; pressing again closes only the panel without taking focus, and reopening restores the draft and focus; opening the conversation from the menu or a notification does not close it | M2 | `apps/desktop/test/pet-talk.test.ts` |
@@ -184,8 +184,9 @@ The expanded Lulu chat header opens a local gallery with the 15 recent additions
 
 Lulu card scenario (lulu-memory.test.ts): repeat a preference, correct it, forget it and verify a manual field survives.
 
-Lulu owner memory scenario (scripts/lulu-v2/weixin/supervisor.test.mjs in the parent project):
-set style and project on the phone, query and correct on desktop, verify a phone
+Historical owner memory scenario for the [retired phone supervisor](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin/supervisor.test.mjs).
+For the native channel use [E2E-LULU-SINGLE-HOST](#e2e-lulu-single-host).
+The earlier check was to set style and project on the phone, query and correct on desktop, verify a phone
 prompt omits identity and project, restart the Host, update the phase, clear
 both entries, rotate the binding and reject stale edits.
 
@@ -251,6 +252,15 @@ active use, after silence, before first contact after restart and following
 reconnection. The local tests provide no evidence of phone visibility.
 
 
+## E2E-LULU-EXIT-STATUS
+
+Run `scripts/lulu-v2/setup/exit-status.test.mjs` from the outer repository.
+Exercise the startup listeners with a fake Electron app and a temporary
+paired profile. Simulate repeated quit requests, a stopped Host, missing
+final heartbeat, expired login, changed binding and another process taking
+over the status file. No exited session can still claim a live connection.
+Verify the saved startup choice is unchanged.
+
 ## E2E-LULU-REQUEST-STOP
 
 Run `packages/core/test/e2e/request-stop.e2e.test.ts` with an isolated
@@ -264,8 +274,121 @@ to exercise a new page and a separate edit on the same task. Check that
 two existing namesake projects stay unchanged. Request the file by
 quoting the report. Decrypt and compare the simulated upload. Replay
 the quote and try a stale approval. Check that both have no effect.
+Without quote support, present two verified pages with identical names,
+titles and byte counts. Let the codes expire, reverse the list and
+request new codes. Match each version label to its original report.
+A label alone cannot select a file. Redeem the new codes and verify the
+exact bytes once each. A separately approved edit gets a different label.
 Run against the signed application with its own Node before making the
 disk image. A scripted transport cannot establish phone receipt.
+
+## E2E-LULU-FILE-SCOPE
+
+Run `scripts/lulu-v2/weixin/scoped-files.test.mjs` from the outer repository.
+Use an isolated profile and the simulated Weixin transport. Verify that the
+card offers only its explicit choices. Try a generic approval, an unquoted
+choice, a voice reply and a wider permission. None may decide the card.
+Change the scope and try the original quote and code. Only the new quote
+can select the revised scope, and a replay cannot submit a second decision.
+
+Use the paired Host and temporary files for the following cases. Decline
+an archive, revoke a second request and approve a third with a fresh code.
+Send a standalone revocation with two pending requests. Both must remain.
+Revoke one by reference, then revoke the other without a reference. Replay
+the same packet after a new offer and check that it stays pending.
+Change the source list from both surfaces. Only files from the final list
+may move. A one-step choice can create its exact month directory without
+moving any file. For an edit, reject an earlier request, approve a new one
+and verify the unchanged surrounding bytes. Replace the target between
+offer and decision. The newer content must survive.
+
+Run `packages/core/test/request-grants.test.ts` and
+`packages/host/test/scoped-files.test.ts` for expiry, binding changes,
+revocation during close and execution, conflicting names, links, concurrent
+edits and limits. Exercise a second inbound message while an operation is
+still running. Verify no subsequent move starts after cancellation.
+Run the paired scenario again with the signed app's Node, Host, Weixin
+adapter and bundled helper. The transport is still simulated.
+
+In `apps/desktop/test/pet-notify.test.ts`, verify that long folder scopes
+and text edits have no sensitive preview or direct notification buttons.
+Ordinary approvals keep their actions. In
+`packages/host/test/grant-lifecycle.test.ts`, exhaust the conversation
+budget and revoke a running request from the pet. Hold a socket or worker
+open during shutdown and reconnect. Neither a later operation nor a pending
+choice may then start.
+
+## E2E-LULU-PROJECT-EDITS
+
+Run `packages/core/test/e2e/project-grants.e2e.test.ts` and
+`packages/core/test/store.test.ts`. Check upgrade from schema 22, an empty
+initial ledger, restarts, two same-named projects, wrong owners and pairing
+generations, profile copies, corrupted or restored rows, stale inputs,
+changed rules and timeout. Pause metadata checks, revoke from the other
+surface and explicitly re-grant. The paused request must stay stopped in
+both directions. An already-started operation can report its result.
+
+Run `packages/host/test/scoped-files.test.ts` on macOS. Move a verified
+parent and unchanged file into a replacement project root and confirm the
+helper refuses the swap. Check a direct child, links and sensitive names.
+In `scripts/lulu-v2/weixin/scoped-files.test.mjs` in the outer repository,
+request a project from the pet, choose the explicit option in simulated
+Weixin, modify a real file without a second card and revoke. The next
+request must again need confirmation. Repeat with the signed app's own
+Node, Host, adapter and helper. A simulated transport does not prove phone
+receipt.
+
+After building the desktop app, run
+`pnpm exec electron test/lulu-project-settings.cjs` from `apps/desktop`.
+Use its synthetic picker and Host with the real preload and renderer.
+Check cancellation, a separate full confirmation, removal of stale status
+when disconnected, updates from Weixin, a long path and revocation.
+The signed scenario in `scoped-files.test.mjs` also exercises the actual
+Host socket and a simulated Weixin transport in both directions. Verify
+the change event reveals no directory or decision code.
+
+## E2E-LULU-UPGRADE-COPY
+
+Run the core upgrade-copy and store tests. Repeat a migration at one fixed
+instant after changing restored data. Verify both prior states independently.
+Fail creation, flushing, validation, publication and migration. The previous
+reader must retain the original data. A current or new store creates no copy.
+
+Run the outer stage-rollback suite and grants-install scenario. For the latter,
+set LULU_TEST_PREVIOUS to the released 1.0.4 app, LULU_TEST_CANDIDATE to
+a distinct signed candidate and run its bundled Node. Use disposable data,
+a simulated paired channel and both real stores. Exercise failure, retry,
+restart, an expired pending decision, a verified write and revocation.
+Restore a later database without its receipt and require a fresh decision.
+Stage a verified 22 backup, open it with the previous reader and repeat the
+upgrade. Verify the project file independently. A profile rehearsal does
+not establish a production upgrade or delivery to a phone.
+
+## E2E-LULU-PROJECT-TESTS
+
+Run the outer repository's `scripts/lulu-v2/weixin/project-tests.test.mjs`
+on a Mac with the test runtime. Repeat it with the signed app's own Node,
+Host, channel and native helper. Use disposable projects and a synthetic
+paired transport. No production chat or user workspace is needed.
+
+- Confirm only the matching owner action works once. Reject general
+  approvals, old references, injected messages and a decision after restart.
+- In the original directory, load the selected module and use the cache.
+  Check file and network denials in the test and a Node child, including
+  pre-existing links. Verify a changed cache retires the original decision.
+- Serve a small dependency on loopback. Check its request count, installed
+  content and the test's independent marker. Run a restricted test at the
+  same time as a download. The network choice must stay with the install.
+- Check offline installation, failed assertions, revoked download, changed
+  policy, expired execution, normal shutdown and a killed disposable Host.
+  Preserve an unrelated process. Confirm no follow-up step runs on failure.
+- Run `packages/host/test/task-exec.test.ts` and
+  `packages/core/test/request-grants.test.ts` for dispatch and decision races.
+- Let a restricted script catch a denied out-of-scope write, print a
+  synthetic success claim and exit zero. Check the target is absent.
+  The reply must report the exit, omit project output and make no
+  assertion of success. Distinguish installation failure, a skipped test,
+  a nonzero test exit and loss of the final result.
 
 ## Paired page refusal with cancellation withheld
 

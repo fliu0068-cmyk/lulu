@@ -110,6 +110,30 @@ describe("what is worth a notification (ADR 0079)", () => {
     expect(watch.next(view([], [report("a", "done"), report("b", "failed")]))).toEqual([]);
   });
 
+  it.each(["folders", "step"])(
+    "opens the full %s scope without exposing or approving it in a notification",
+    (mode) => {
+      const watch = new NoticeWatch();
+      watch.next(view());
+      const card: PetPending = {
+        target: "grant:example",
+        title: "private title",
+        body: mode === "step" ? "private wording" : "private path ".repeat(30),
+        options: [
+          { action: "grant-step", label: "仅允许本步" },
+          ...(mode === "folders" ? [{ action: "grant-folders", label: "按目录允许" }] : []),
+          { action: "deny", label: "拒绝" },
+        ],
+      };
+      const notice = watch.next(view([card]))[0];
+      expect(notice).toMatchObject({ kind: "waiting", tab: "cards", ring: true });
+      expect(notice?.options).toBeUndefined();
+      expect(notice?.target).toBeUndefined();
+      expect(JSON.stringify(notice)).not.toContain("private");
+      expect(watch.next(view([card]))).toEqual([]);
+    },
+  );
+
   it("tells an approval first, with its buttons, and a done task without sound", () => {
     const watch = new NoticeWatch();
     watch.next(view());
