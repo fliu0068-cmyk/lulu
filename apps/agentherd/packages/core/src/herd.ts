@@ -933,6 +933,16 @@ export class Herd {
     });
   }
 
+  /** Read and revoke only. New project permissions always need a fresh owner card. */
+  async projectPermissions() {
+    if (!this.owner.projects) throw Error("项目授权需要有效的微信配对");
+    return this.owner.projects.list();
+  }
+
+  revokeProjectPermission(code: string) {
+    return typeof code === "string" && this.owner.projects?.revoke(code) === true;
+  }
+
   /** End file authority synchronously, even if the Host still has work to drain. */
   stopFileGrants(): void {
     this.owner.stopGrants();

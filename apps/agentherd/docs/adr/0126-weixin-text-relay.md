@@ -1,5 +1,7 @@
 # ADR 0126. Invite one desktop task for a Weixin report or text turn
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for the isolated Lulu preview, 2026-12-18.
 
 The desktop runner can hold permissions that the phone never received.

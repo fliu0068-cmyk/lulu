@@ -10,6 +10,7 @@ export type RequestEnd =
   | "cancel"
   | "finished"
   | "failed"
+  | "page-failed"
   | "delivery"
   | "rule"
   | "binding";
@@ -17,6 +18,7 @@ export class OwnerRequest {
   readonly id = randomUUID();
   #task?: Following;
   #reserved = false;
+  #newPage = false;
 
   #end?: RequestEnd;
   readonly #owner: string;
@@ -71,6 +73,19 @@ export class OwnerRequest {
     return !this.#end && !!this.#task && !this.#task.ended && this.#task.request === this;
   }
 
+  expectNewPage(): void {
+    this.#newPage = true;
+  }
+  failTool(toolCallId: string): void {
+    if (
+      this.#newPage &&
+      this.active &&
+      this.#approved.has(toolCallId) &&
+      !this.#completed.has(toolCallId)
+    )
+      this.close("page-failed");
+  }
+
   allow(toolCallId: string): void {
     if (this.active) this.#approved.add(toolCallId);
   }
@@ -119,6 +134,10 @@ export class OwnerRequest {
   summary(): string | undefined {
     if (!this.#end || this.#end === "finished" || this.#end === "failed") return;
     const en = this.#ctx.opts.locale === "en";
+    if (this.#end === "page-failed")
+      return en
+        ? "Could not create and verify the new page. Check for an existing file with the same name. No pickup is available."
+        : "未能创建并核对新网页。请检查是否已有同名文件。本次没有可取的文件。";
     const label = {
       deny: en ? "You declined" : "你已拒绝",
       skip: en ? "You skipped this step" : "你已跳过这一步",

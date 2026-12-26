@@ -22,6 +22,13 @@ import {
 class InvalidBinding extends Error {}
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
+// The owner can match a fresh list to an earlier report even when the
+// order changes. This display label is never parsed as a pickup code.
+function pageLabel(page) {
+  const id = digest(JSON.stringify([page.taskId, page.version])).slice(0, 12).toUpperCase();
+  const mark = id.slice(0, 4) + "-" + id.slice(4, 8) + "-" + id.slice(8);
+  return page.name + " · " + page.size + " 字节 · 版本 " + mark;
+}
 const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
 // These are explicit requests for a file. A bare verb, a filename, a
 // negation or a request to send to someone else cannot select a version.
@@ -52,6 +59,7 @@ function quoteId(ref) {
 const grantWords = new Map([
   ["仅允许本步", "grant-step"],
   ["按目录允许", "grant-folders"],
+  ["始终允许这个项目", "grant-project"],
   ["本次整机全权", "grant-machine"],
   ["仅运行受限测试", "grant-restricted"],
   ["拒绝", "deny"],
@@ -119,6 +127,12 @@ export class WeixinChannel {
   id = "weixin";
   capabilities = ["free-text", "files"];
   pending = new Map();
+  // Trusted metadata stays off the public message contract and cannot be
+  // reconstructed by a model, a relay or a quoted instruction.
+  sentAt = new WeakMap();
+  ownerSentAt(message) {
+    return this.sentAt.get(message);
+  }
   messages = new Map();
   pickups = new Map();
   tools = new Map();
@@ -302,13 +316,13 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const answer = /^(同意|拒绝|仅允许本步|按目录允许|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
-    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权)/u.test(text) &&
+    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (
       !answer &&
-      !text.startsWith("撤销授权") &&
+      !/^(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)/u.test(text) &&
       !["待审批", "任务列表", "/status", "status", "/end", "/help"].includes(
         text,
       ) &&
@@ -421,6 +435,8 @@ export class WeixinChannel {
       if (linked.approval) return this.note(instructions);
       message.replyTo = linked.ref;
     }
+    if (item.type === Type.TEXT && !hasQuote && input.at >= this.started && input.at <= this.now())
+      this.sentAt.set(message, input.at);
     if (this.live()) await this.sink(message);
   }
   // Diagnostics are opt-in. Only the random wire pair ID, relative time and
@@ -599,21 +615,10 @@ export class WeixinChannel {
       const lines = pages.map((page) => {
         const p = this.offerPage(page);
         const title = page.title.replace(/[\p{C}]/gu, " ").slice(0, 45);
-        return (
-          title +
-          " · " +
-          page.taskId.slice(0, 8) +
-          "\n" +
-          page.name +
-          " · " +
-          page.size +
-          " 字节　回复「取件 " +
-          p.code +
-          "」"
-        );
+        return [title, pageLabel(page), "回复「取件 " + p.code + "」"].join("\n");
       });
       return this.note(
-        "选择要发到本人微信的网页，编号 5 分钟内有效。\n\n" +
+        "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
           lines.join("\n\n"),
       );
     }
@@ -774,7 +779,7 @@ export class WeixinChannel {
           page = this.offerPage(file);
           text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
           text = [
-            file.name + " · " + file.size + " 字节",
+            pageLabel(file),
             "5 分钟内引用本条回复「发给我」，或回复「取件 " +
               page.code +
               "」，即可把原件发到本人微信。过期后发「取文件」。",

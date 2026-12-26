@@ -1,7 +1,7 @@
 // Run the same scenario in the workspace and with a staged app's own Node,
 // Host, channel, ACP bridge and Pi. Only the model and transport are fixtures.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -49,6 +49,8 @@ const blue = html.replace("text-align:center", "text-align:center;color:blue");
 const request =
   "新建一个测试项目，创建 hello.html，页面中央显示 Hello Lulu，请勿修改已有项目。";
 
+const pageMark = (text) => text.match(/版本 ([A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4})/u)?.[1];
+
 async function until(check, reason) {
   for (let i = 0; i < 500; i++) {
     if (check()) return;
@@ -69,7 +71,7 @@ for (const deny of [false, true]) {
     const uploads = captureUploads(f, decryptAesEcb);
     const worker = await scriptedPi(
       t,
-      deny ? ["write"] : ["write", "read", null, "write", "read"],
+      deny ? ["lulu_create_html"] : ["lulu_create_html", null, "write", "read"],
       html,
     );
     const fake = registerFauxProvider();
@@ -143,8 +145,7 @@ for (const deny of [false, true]) {
       assert.equal(herd.store.getItem(initial.target).cwd, dir);
       assert.ok(initial.summary.includes(file));
       assert.deepEqual(worker.requests[0].tools.map((t) => t.function.name).sort(), [
-        "read",
-        "write",
+        "lulu_create_html",
       ]);
       assert.equal(existsSync(file), false);
       await f.say(deny ? "拒绝" : "同意", initial.server);
@@ -168,8 +169,8 @@ for (const deny of [false, true]) {
       await until(() => reports().length === 1, "missing first pickup report");
       assert.equal(herd.tasks()[0].stage, "done");
       assert.equal(cards().length, 1);
-      assert.equal(worker.requests.length, 3);
-      assert.match(JSON.stringify(worker.requests[2].messages.at(-1)), /Hello Lulu/);
+      assert.equal(worker.requests.length, 2);
+      assert.match(JSON.stringify(worker.requests[1].messages.at(-1)), /Hello Lulu/);
       assert.equal(readFileSync(file, "utf8"), html);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       const [first] = reports();
@@ -196,7 +197,7 @@ for (const deny of [false, true]) {
       await until(() => reports().length === 2, "missing updated pickup report");
       await f.channel.queue;
       assert.equal(cards().length, 2);
-      assert.equal(worker.requests.length, 6);
+      assert.equal(worker.requests.length, 5);
       assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /color:blue/);
       assert.equal(herd.tasks()[0].stage, "done");
       assert.deepEqual(
@@ -212,6 +213,9 @@ for (const deny of [false, true]) {
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       await f.say("发给我", first.id);
       assert.equal(uploads.length, 1);
+      const originalMark = pageMark(first.text);
+      const revisedMark = pageMark(reports()[1].text);
+      assert.ok(originalMark && revisedMark && originalMark !== revisedMark);
       await f.say("发给我html文件", reports()[1].id);
       assert.deepEqual(uploads, [Buffer.from(html), Buffer.from(blue)]);
       assert.deepEqual(
@@ -227,3 +231,82 @@ for (const deny of [false, true]) {
     }
   });
 }
+
+test("an expired report still identifies the right namesake in a reordered pickup list", async (t) => {
+  const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer }, true);
+  await f.init();
+  const uploads = captureUploads(f, decryptAesEcb);
+  const name = "hello.html";
+  const items = new Map();
+  const decisions = [];
+  const tasks = [];
+  for (const suffix of ["a", "b"]) {
+    const id = suffix.repeat(8) + "-1234-4567-8901-123456789012";
+    const cwd = join(f.home, "tasks", id.slice(0, 8));
+    mkdirSync(cwd, { recursive: true });
+    const file = join(cwd, name);
+    const content = "<h1>" + suffix + "</h1>";
+    writeFileSync(file, content);
+    const itemId = "private-action-" + suffix;
+    tasks.push({
+      id, cwd, title: "创建网页", profileId: "pi", stage: "done", workspace: { kind: "scratch" },
+    });
+    decisions.push({
+      ownerId: binding.ownerId, action: "allow", source: "human", itemId,
+      createdAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    items.set(itemId, {
+      cwd, sessionId: id, profileId: "pi", kind: "permission", state: "decided",
+      toolCall: { kind: "edit", title: "Write " + file, paths: [file], rawInput: { path: name, content } },
+    });
+  }
+  const herd = {
+    tasks: () => tasks,
+    store: {
+      task: (id) => tasks.find((row) => row.id === id),
+      getItem: (id) => items.get(id),
+      recentDecisions: () => decisions,
+      transcript: (id) => [{
+        role: "tool", status: "completed", text: "Write " + join(f.home, "tasks", id.slice(0, 8), name),
+      }],
+    },
+  };
+  f.channel.pages = (id) => weixinPages(herd, f.home, binding.ownerId, Date.now(), id);
+  assert.equal(f.channel.pages().length, 2);
+  for (const { id } of tasks)
+    await f.channel.send({ kind: "report", result: "done", taskId: id, title: "网页完成", body: "已创建" });
+  await f.channel.queue;
+  const [a, b] = f.sent;
+  const first = pageMark(a.text);
+  const second = pageMark(b.text);
+  assert.ok(first && second && first !== second, "namesakes need distinct marks on their reports");
+  const expired = a.text.match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(expired);
+  f.later(300000);
+  decisions.reverse();
+  await f.say(expired);
+  await f.say("取文件");
+  const list = f.sent.at(-1).text;
+  const rows = list.split("\n\n").slice(1);
+  assert.deepEqual(rows.map(pageMark), [second, first]);
+  for (const text of [a.text, b.text, list]) {
+    assert.ok(!text.includes(f.home));
+    assert.doesNotMatch(text, /private-action-/u);
+  }
+  await f.say("取件 " + first);
+  assert.equal(uploads.length, 0);
+  const claim = rows[1].match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(claim);
+  await f.say(claim);
+  await f.say(claim);
+  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>")]);
+  const other = rows[0].match(/取件 [A-F0-9]{8}/u)?.[0];
+  assert.ok(other);
+  await f.say(other);
+  assert.deepEqual(uploads, [Buffer.from("<h1>a</h1>"), Buffer.from("<h1>b</h1>")]);
+  assert.deepEqual(
+    f.sent.filter((m) => m.item.type === 4).map((m) => m.item.file_item.file_name),
+    [name, name],
+  );
+  assert.deepEqual(f.received, []);
+});

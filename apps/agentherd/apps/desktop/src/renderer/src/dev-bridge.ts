@@ -942,6 +942,8 @@ function installFakeBridge(): void {
     pet: () => delay(pet),
     goalReminder: async () => undefined,
     voiceReply: async () => "预览模式未连接语音模型。",
+    projectPermissions: async () => [],
+    revokeProjectPermission: async () => false,
     petSay: (text, paths = []) => {
       if (!pet.connected) return Promise.reject(new Error("噜噜还未连接，先在 App 里设置好"));
       const files = paths.map((p) => `[主人拖来文件「${p.split("/").at(-1)}」：${p}]`);
