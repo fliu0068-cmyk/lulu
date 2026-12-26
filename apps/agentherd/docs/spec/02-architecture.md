@@ -127,7 +127,10 @@ Rules:
 
 For Pi approvals, tasks may include a display-only operation field when the redacted body matches the command or one declared file path. Never copy raw tool inputs to the task summary. The hint does not authorize an operation.
 
-The local weixinContinue call takes a task ID, the reviewed updatedAt value and owner text. It accepts only an unchanged Pi task in the private Weixin workspace on a connected, bound local observe host. It returns queued after the original session accepts the follow-up, changed for a stale or ineligible task, or unavailable if the session cannot be restored. It does not create a session.
+Lulu retired the private Weixin workspace and the `weixinContinue` RPC in
+[ADR 0135](../adr/0135-retire-phone-runtime.md). A paired owner continues work
+through the [shared Host and Herder](#lulu-desktop-and-weixin). The native
+channel checks the sender and routes replies to the shared conversation.
 
 ## 5. Storage
 

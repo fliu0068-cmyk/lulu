@@ -1,5 +1,7 @@
 # ADR 0124. Scoped work memory and cross-channel follow-ups
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for Lulu's bound local preview. Extends ADRs 0119, 0122 and 0123.
 
 The desktop and owner-only phone share a separate database per owner and bot.
