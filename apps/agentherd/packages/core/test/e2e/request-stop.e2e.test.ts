@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { approveAppCalls } from "../../src/app-calls.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { Herd } from "../../src/herd.ts";
+import { OwnerRequest } from "../../src/request-lifecycle.ts";
 import { onPermission } from "../../src/permission.ts";
 import { Store } from "../../src/store.ts";
 
@@ -262,4 +263,99 @@ it("does not dispatch a second agent for a token already bound to a task", async
   expect(herd.tasks()).toHaveLength(1);
   await channel.tap(id, "deny");
   await first.turn;
+});
+
+// E2E-LULU-ADMISSION. An owner may still be looking at the first permission card.
+it("rejects Herder admission while stopping or waiting for desktop recovery", async () => {
+  const { herd, ctx, launch, current } = await start();
+  const run = await launch("one page");
+  await current(run.taskId, "step 0");
+  const host = herd["herderHost"]();
+  const f = ctx.following.get(run.taskId)!;
+  f.piShutdownUnrecorded = true;
+  await expect(Promise.resolve(host.promptTask(run.taskId, "later"))).rejects.toThrow(
+    /desktop owner/,
+  );
+  delete f.piShutdownUnrecorded;
+  herd["runner"].stopDispatch();
+  await expect(Promise.resolve(host.promptTask(run.taskId, "later"))).rejects.toThrow(/stopping/);
+  expect(f.queue).toHaveLength(0);
+});
+
+it("acknowledges the specific queued turn without waiting for approval or completion", async () => {
+  const { herd, ctx, launch, current } = await start();
+  const run = await launch("one page");
+  await current(run.taskId, "step 0");
+  const host = herd["herderHost"]();
+  const request = new OwnerRequest(ctx, "weixin");
+  const receipt = await host.promptTask(run.taskId, "later", [], false, request);
+  expect(receipt).toEqual({ taskId: run.taskId, status: "accepted" });
+  expect(ctx.following.get(run.taskId)?.queue.map((q) => q.text)).toEqual(["later"]);
+  await expect(host.promptTask(run.taskId, "duplicate", [], false, request)).rejects.toThrow(
+    /current/,
+  );
+  expect(ctx.following.get(run.taskId)?.queue).toHaveLength(1);
+  await herd.endTask(run.taskId, "cancelled by owner");
+  expect(request.reason).toBe("cancel");
+});
+
+it("does not acknowledge a failed reopen even if the request has bound to a task", async () => {
+  const { herd, ctx, launch, current } = await start();
+  const run = await launch("one page");
+  await current(run.taskId, "step 0");
+  const f = ctx.following.get(run.taskId)!;
+  let fail!: (error: Error) => void;
+  f.reopening = new Promise<void>((_, reject) => {
+    fail = reject;
+  });
+  const request = new OwnerRequest(ctx, "weixin");
+  let settled = false;
+  const pending = Promise.resolve(
+    herd["herderHost"]().promptTask(run.taskId, "again", [], false, request),
+  ).finally(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  const premature = settled;
+  fail(Error("reopen failed"));
+  await expect(pending).rejects.toThrow(/reopen failed/);
+  expect(premature).toBe(false);
+  expect(f.queue).toHaveLength(0);
+  expect(request.reason).toBe("failed");
+  delete f.reopening;
+});
+
+it("a late reopen cannot admit a timed out prompt or one for a changed pairing", async () => {
+  const { herd, ctx, launch, current, clock } = await start();
+  const run = await launch("one page");
+  await current(run.taskId, "step 0");
+  const f = ctx.following.get(run.taskId)!;
+  const host = herd["herderHost"]();
+  for (const reason of ["timeout", "binding"] as const) {
+    const request = new OwnerRequest(ctx, "weixin");
+    let resume!: () => void;
+    f.reopening = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const pending = host.promptTask(run.taskId, "again", [], false, request);
+    const rejected = expect(pending).rejects.toThrow(
+      reason === "timeout" ? /timed out/ : /current/,
+    );
+    if (reason === "timeout") await clock.advance(10_000);
+    else ctx.opts.binding.ownerId = "another";
+    resume();
+    await rejected;
+    await Promise.resolve();
+    expect(f.queue).toHaveLength(0);
+    expect(request.reason).toBe(reason === "timeout" ? "failed" : "binding");
+    delete f.reopening;
+  }
+});
+
+it("a normal first turn records admission before the owner responds", async () => {
+  const { herd, current, store } = await start();
+  const id = await herd["herderHost"]().startTask("mock", undefined, "new page", "create the page");
+  await current(id, "step 0");
+  expect(store.auditRows("task.admitted")).toHaveLength(1);
+  expect(store.openItems()).toHaveLength(1);
 });

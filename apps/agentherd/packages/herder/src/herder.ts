@@ -20,6 +20,7 @@ import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@agenth
 import { checkHerdUi, herdUiChoices } from "@agentherd/protocol/herd-ui";
 import { guardCheck } from "@agentherd/rules";
 import { type Api, isContextOverflow, type Model } from "@earendil-works/pi-ai";
+import { admissionReply } from "./admission.ts";
 import { CATALOG_TOOL_NAMES, catalogTools } from "./catalog-tools.ts";
 import {
   CONTEXT_STATE_KEY,
@@ -36,7 +37,7 @@ import { type FollowTurn, followPrompt, snapshot } from "./continuity.ts";
 import { errorKind, HELD_RETRY_MS, RETRY_DELAYS_MS, shortError } from "./errors.ts";
 import { herdUiFixPrompt, herdUiPrompt } from "./herd-ui-prompt.ts";
 import { LOOKUP_TOOL_NAMES, type LookupOptions, lookupTools } from "./lookup.ts";
-import { memoryTools, RecallCarry, TURN_MEMORY_HEADING, turnMemory } from "./memory.ts";
+import { memoryStop, memoryTools, RecallCarry, TURN_MEMORY_HEADING, turnMemory } from "./memory.ts";
 import type { TierPlacement } from "./model-guide.ts";
 import {
   accountsPrompt,
@@ -115,6 +116,7 @@ type Job = (
   | { kind: "voice"; request: VoiceRequest; done: (words: string | undefined) => void }
 ) & {
   ownerRequest?: OwnerRequest;
+  detachStop?: () => void;
   recorded?: boolean;
   /** The owner's message or answer kept in herd.db until its turn ran (ADR 0062). */
   pendingId?: string;
@@ -145,7 +147,12 @@ export type PendingMessage = { id: string; at: string; recorded?: boolean } & (
   | { kind: "answer"; question: string; answer: string; ownerText: string }
 );
 
-type Attempt = { ok: true } | { ok: false; message: string; acted: boolean; overflow: boolean };
+// Held jobs keep cancellation, never the original permission or pickup capability.
+type RequestStop = Pick<OwnerRequest, "interrupted" | "onInterrupt">;
+
+type Attempt =
+  | { ok: true }
+  | { ok: false; message: string; acted: boolean; overflow: boolean; connection: boolean };
 
 /**
  * The conversation is reviewed for things worth keeping once this many tokens of it have come in
@@ -169,6 +176,7 @@ export class Herder implements HerderPort {
   private running: Promise<void> | undefined;
   private stopped = false;
   private followQuestion: TurnContext["question"];
+  private stopSignal?: RequestStop;
   private turn: TurnContext = {
     kind: "owner",
     ownerText: "",
@@ -231,7 +239,19 @@ export class Herder implements HerderPort {
     this.fallbacks = opts.fallbacks ?? (() => []);
     this.delays = opts.retryDelaysMs ?? RETRY_DELAYS_MS;
     this.heldRetryMs = opts.heldRetryMs ?? HELD_RETRY_MS;
-    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.sleep =
+      opts.sleep ??
+      ((ms) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            detach?.();
+            resolve();
+          }, ms);
+          const detach = this.stopSignal?.onInterrupt(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }));
     const ownKey = opts.getApiKey;
     this.streamFn = opts.streamFn;
     this.ownKey = ownKey;
@@ -253,10 +273,20 @@ export class Herder implements HerderPort {
     );
     const blockedTools = new Set<string>();
     this.agent = new Agent({
-      streamFn: opts.streamFn,
+      streamFn: (...args) => {
+        // Context projection and key lookup can yield after the turn-end check.
+        if (this.stopSignal?.interrupted) throw Error("Owner request stopped");
+        return opts.streamFn(...args);
+      },
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
+      finishTurn: () =>
+        this.stopSignal?.interrupted || memoryStop(this.turn) ? { action: "end" } : undefined,
       beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
+        if (this.stopSignal?.interrupted) {
+          if (this.host.toolProgress) blockedTools.add(toolCall.id);
+          return { block: true, reason: "Owner request stopped", terminate: true };
+        }
         const calls = assistantMessage.content.filter((c) => c.type === "toolCall");
         if (this.turn.request?.windowRequest?.adviceOnly) {
           this.turn.windowBlocked = true;
@@ -273,6 +303,14 @@ export class Herder implements HerderPort {
           return {
             block: true,
             reason: "A window proposal must be the only action.",
+            terminate: true,
+          };
+        const mixed = calls.length > 1 && calls.some((c) => c.name === "request_page");
+        const pickup = this.turn.request?.pagePickup;
+        if (mixed || (pickup?.expected && toolCall.name !== "request_page"))
+          return {
+            block: true,
+            reason: "A page request cannot be combined with other work.",
             terminate: true,
           };
         const result = await this.check(toolCall.name, args);
@@ -304,11 +342,19 @@ export class Herder implements HerderPort {
               : memoryTools(this.host.memory, () => this.turn, this.host.embedder)),
             ...(opts.lookup === false ? [] : lookupTools(opts.lookup)),
             ...catalogTools(this.host),
-          ].map(withoutMarksInArgs),
+          ].map((tool) => ownerTool(withoutMarksInArgs(tool), () => this.stopSignal)),
           ...this.context.tools(),
         ],
         messages: log,
       },
+    });
+    this.agent.subscribe((event) => {
+      const e = this.turn.admission;
+      if (event.type !== "tool_execution_end" || !e) return;
+      if (event.toolName === "session_prompt" || event.toolName === "session_start") {
+        if (event.isError) e.failed++;
+        else e.accepted++;
+      }
     });
     if (this.host.toolProgress) {
       this.agent.subscribe((event) => {
@@ -526,7 +572,9 @@ export class Herder implements HerderPort {
     this.stopped = true;
     if (this.reviewTimer !== undefined) clearTimeout(this.reviewTimer);
     if (this.heldTimer !== undefined) clearTimeout(this.heldTimer);
+    this.held?.detachStop?.();
     for (const job of this.jobs) {
+      job.detachStop?.();
       if (job.kind === "voice") job.done(undefined);
     }
     this.jobs.length = 0;
@@ -545,6 +593,19 @@ export class Herder implements HerderPort {
 
   private enqueue(job: Job): void {
     if (this.stopped) return;
+    const id = job.pendingId;
+    if (id && job.ownerRequest) {
+      job.detachStop = job.ownerRequest.onInterrupt(() => {
+        if (this.stopSignal === job.ownerRequest) this.agent.abort();
+        // A restart must not recover work already refused while the worker was waiting.
+        try {
+          this.settle(id);
+        } catch {
+          // The request is still closed. Drain will retry storage once the turn ends.
+          this.host.audit("herder.pending.retire-error", { kind: job.kind });
+        }
+      });
+    }
     this.jobs.push(job);
     // A new message is a good moment to try the held one again; it keeps its place first.
     if (this.held !== undefined) {
@@ -568,6 +629,7 @@ export class Herder implements HerderPort {
   private async drain(): Promise<void> {
     for (let job = this.jobs.shift(); job !== undefined && !this.stopped; job = this.jobs.shift()) {
       await this.runJob(job);
+      if (this.held !== job) job.detachStop?.();
       // Handled, or given up on with the owner told: no longer waiting (ADR 0062). A held message,
       // or one a stop cut off, stays for the next try or the next start.
       if (job.pendingId !== undefined && this.held !== job && !this.stopped) {
@@ -594,11 +656,12 @@ export class Herder implements HerderPort {
   }
 
   private settle(id: string): void {
-    this.queuedPending.delete(id);
+    if (!this.queuedPending.has(id)) return;
     this.host.setState(
       PENDING_STATE_KEY,
       this.pending().filter((p) => p.id !== id),
     );
+    this.queuedPending.delete(id);
   }
 
   /** The owner's words are in the conversation record: a resumed turn must not add them again. */
@@ -611,6 +674,8 @@ export class Herder implements HerderPort {
 
   private async runJob(job: Job): Promise<void> {
     this.dropSuggestion();
+    this.stopSignal = job.ownerRequest;
+    if (this.stopSignal?.interrupted) return;
     let prompt: string;
     let images: OwnerImage[] = [];
     // Only the immediately following job may consume the last turn's matching confirmation.
@@ -664,6 +729,16 @@ export class Herder implements HerderPort {
           prompt =
             "The paired phone can propose one Mac window for a separate private confirmation. Use request_window alone when the owner wants a current image, including indirect wording. If no app is named ask which one. Never dispatch a screenshot to a task, read chat bodies or promise delivery. Answer how-to questions and web previews as such. Full-screen capture is unavailable.\n" +
             prompt;
+        const pickup = fresh && job.ownerRequest?.pagePickup;
+        if (pickup) {
+          const choice = pickup.choosing
+            ? "The phone just asked which page to send. A clear choice continues that request. "
+            : "";
+          prompt =
+            choice +
+            "For an explicit request to get the page here, use request_page alone, even for indirect wording. Never call it on advice, reported speech, refusal, a screenshot or a request to send elsewhere. Do not claim delivery yourself.\n" +
+            prompt;
+        }
         prompt =
           "[Current surface: Weixin] The channel can send eligible standalone HTML files. This capability overrides remembered delivery advice. Local paths and desktop cards do not deliver attachments. The owner can quote the completion report and reply 直接给我文件 or send 取文件 to choose a verified result. Do not paste source, reopen a task to transfer it, or infer channel capabilities from memory. Never claim receipt.\n" +
           prompt;
@@ -774,6 +849,12 @@ export class Herder implements HerderPort {
         job.answer.trim() === otherOption(this.host.locale),
       );
     }
+    if (
+      (job.kind === "owner" || job.kind === "answer") &&
+      (this.turn.surface || job.ownerRequest || this.host.followUp)
+    ) {
+      this.turn.admission = { accepted: 0, failed: 0 };
+    }
     if (job.ownerRequest && !this.turn.resumed) this.turn.request = job.ownerRequest;
     if (this.turn.follow && (job.kind === "owner" || job.kind === "answer"))
       prompt = followPrompt(this.turn.follow) + "\n" + prompt;
@@ -802,6 +883,9 @@ export class Herder implements HerderPort {
     } finally {
       this.activeTurnMemory = "";
     }
+    // The worker already reports completed and unconfirmed actions. Never send an
+    // admission claim, a new question or a stale reply after a terminal stop.
+    if (this.stopSignal?.interrupted) return;
     const windowRequest = this.turn.request?.windowRequest;
     if (done && (this.turn.windowHandled || this.turn.windowBlocked || windowRequest?.expected)) {
       // Only the private adapter can report a window outcome. Do not relay a
@@ -816,12 +900,39 @@ export class Herder implements HerderPort {
           content: [{ type: "text", text: "No window captured." }],
         };
     }
+    if (done && !this.turn.asked && this.turn.request?.pagePickup?.expected && !this.turn.pickupHandled) {
+      // A reply without a verified proposal is not evidence of an attachment.
+      const messages = this.agent.state.messages;
+      const last = messages.at(-1);
+      const text = "没有发送网页。请引用对应的完成报告回复「发给我」，或发「取文件」选择。";
+      if (last?.role === "assistant")
+        messages[messages.length - 1] = { ...last, content: [{ type: "text", text }] };
+      else await this.host.say(text);
+    }
+    if (done && this.turn.admission && !this.turn.asked) {
+      const evidence = this.turn.admission;
+      const grounded = admissionReply(evidence, this.lastReply(), this.host.locale === "en");
+      if (grounded) {
+        const log = this.agent.state.messages;
+        const last = log.at(-1);
+        if (last?.role === "assistant") {
+          // Save the same statement the owner sees, before review and future context reuse.
+          log[log.length - 1] = { ...last, content: [{ type: "text", text: grounded }] };
+          this.host.audit("herder.admission", {
+            accepted: evidence.accepted,
+            failed: evidence.failed,
+            reason: evidence.reason ?? null,
+          });
+        }
+      }
+    }
     this.countForReview(prompt, done && !this.turn.windowHandled ? this.lastReply() : "");
     if (!done) {
       if (job.kind === "voice") job.done(undefined);
       return;
     }
-    const raw = this.turn.asked ? "" : this.lastReply();
+    const raw =
+      memoryStop(this.turn, this.host.locale === "en") ?? (this.turn.asked ? "" : this.lastReply());
     // Links the conversation showed before this reply; taken now, before a herd-ui rewrite adds
     // the reply itself to the conversation (ADR 0116).
     const seen = seenLinks(this.agent.state.messages);
@@ -877,6 +988,7 @@ export class Herder implements HerderPort {
       this.save();
       return;
     }
+    if (this.stopSignal?.interrupted) return;
     if (job.kind === "voice" && quietReply(text)) {
       this.save();
       job.done("");
@@ -955,6 +1067,8 @@ export class Herder implements HerderPort {
     if (replies < 2 || last === undefined || messages.length !== last.input + 1) return;
     const answer = messages.at(-1);
     if (answer?.role !== "assistant") return;
+    const stop = this.stopSignal;
+    if (stop?.interrupted) return;
     const seq = ++this.suggestSeq;
     const abort = new AbortController();
     this.suggestAbort = abort;
@@ -964,6 +1078,7 @@ export class Herder implements HerderPort {
       const model = this.current.model;
       const apiKey = this.current.apiKey ?? (await this.ownKey?.(model.provider));
       const input = await this.agent.convertToLlm([...last.view, answer]);
+      if (stop?.interrupted || abort.signal.aborted) return;
       const text = await sampleSuggestion({
         streamFn: this.streamFn,
         model,
@@ -974,7 +1089,10 @@ export class Herder implements HerderPort {
         signal: abort.signal,
       });
       const stale =
-        seq !== this.suggestSeq || this.stopped || this.agent.state.messages.length !== length;
+        seq !== this.suggestSeq ||
+        this.stopped ||
+        stop?.interrupted ||
+        this.agent.state.messages.length !== length;
       this.host.audit("herder.suggestion", {
         shown: text !== undefined && !stale,
         stale,
@@ -1032,12 +1150,15 @@ export class Herder implements HerderPort {
    * @returns whether the turn finished.
    */
   private async runWithRetries(job: Job, prompt: string, images: OwnerImage[]): Promise<boolean> {
+    if (this.stopSignal?.interrupted) return false;
     let result = await this.attempt(prompt, images);
+    if (this.stopSignal?.interrupted) return false;
     // Too long for the model after all (the count is an estimate): fold old turns, try once more.
     if (!result.ok && result.overflow && !result.acted && this.context.foldForOverflow()) {
       this.host.audit("herder.context.overflow", { message: result.message });
       result = await this.attempt(prompt, images);
     }
+    if (this.stopSignal?.interrupted) return false;
     if (result.ok) return true;
     const first = result.message;
     if (!result.acted && errorKind(first) === "transient") {
@@ -1045,18 +1166,24 @@ export class Herder implements HerderPort {
         if (this.stopped) return false;
         this.host.audit("herder.retry", { kind: job.kind, message: result.message, delay });
         await this.sleep(delay);
-        if (this.stopped) return false;
+        if (this.stopped || this.stopSignal?.interrupted) return false;
         result = await this.attempt(prompt, images);
+        if (this.stopSignal?.interrupted) return false;
         if (result.ok || result.acted || errorKind(result.message) === "fatal") break;
       }
     }
     if (!result.ok && !result.acted) {
       for (const next of this.fallbacks().filter((m) => m.ref !== this.current.ref)) {
-        if (this.stopped) return false;
+        if (this.stopped || this.stopSignal?.interrupted) return false;
         const from = this.current;
         this.current = next;
         this.agent.state.model = next.model;
         result = await this.attempt(prompt, images);
+        if (this.stopSignal?.interrupted) {
+          this.current = from;
+          this.agent.state.model = from.model;
+          return false;
+        }
         if (result.ok) {
           this.host.audit("herder.model-switched", { from: from.ref, to: next.ref, why: first });
           await this.host.alert(
@@ -1079,7 +1206,12 @@ export class Herder implements HerderPort {
     // A task result goes out without the Herder's words; the owner is not told the Herder failed.
     if (this.stopped || job.kind === "voice") return false;
     if (result.acted || errorKind(result.message) === "fatal") {
-      await this.host.alert(this.host.texts.herderFailed(shortError(result.message)), false);
+      const text = result.connection
+        ? this.host.locale === "en"
+          ? "The model stopped responding. A connection request may already be in progress. I did not retry. Check the question or the connection in Settings before asking again."
+          : "模型未能继续回复。连接申请可能已发出或正在办理，未自动重试。请先核对刚才的提问或设置里的「应用连接」状态。"
+        : this.host.texts.herderFailed(shortError(result.message));
+      await this.host.alert(text, false);
       return false;
     }
     this.held = job;
@@ -1223,6 +1355,7 @@ export class Herder implements HerderPort {
     } catch (error) {
       message = (error as Error).message;
     }
+    if (this.stopSignal?.interrupted) message = "Owner request stopped";
     this.recordRequests(
       this.agent.state.messages.slice(before),
       before - lead,
@@ -1230,22 +1363,25 @@ export class Herder implements HerderPort {
     );
     if (message === undefined) return { ok: true };
     const added = this.agent.state.messages.slice(before);
-    // Folding or reading the conversation changed nothing outside it, so the turn may run again.
-    // Folding the conversation or looking something up changes nothing outside.
-    const acted = added.some(
-      (m) =>
-        m.role === "toolResult" &&
-        !CONTEXT_TOOL_NAMES.has(m.toolName) &&
-        !LOOKUP_TOOL_NAMES.has(m.toolName) &&
-        // The Herder's catalog tools read only; connection_open asks and changes nothing itself.
-        !CATALOG_TOOL_NAMES.has(m.toolName) &&
-        m.toolName !== "WESTOCK_QUOTE" &&
-        m.toolName !== "DANJUAN_HOLDINGS",
+    // A connection question or an app launch can precede a lost response.
+    const connection = added.some(
+      (m) => m.role === "toolResult" && m.toolName === "connection_open",
     );
+    const acted =
+      connection ||
+      added.some(
+        (m) =>
+          m.role === "toolResult" &&
+          !CONTEXT_TOOL_NAMES.has(m.toolName) &&
+          !LOOKUP_TOOL_NAMES.has(m.toolName) &&
+          !CATALOG_TOOL_NAMES.has(m.toolName) &&
+          m.toolName !== "WESTOCK_QUOTE" &&
+          m.toolName !== "DANJUAN_HOLDINGS",
+      );
     this.agent.state.messages = this.agent.state.messages.slice(0, before);
     this.context.rollback(before - lead);
     this.save();
-    return { ok: false, message, acted, overflow };
+    return { ok: false, message, acted, overflow, connection };
   }
 
   /**
@@ -1349,6 +1485,36 @@ export class Herder implements HerderPort {
       this.context.changedFolds(this.saved),
     );
   }
+}
+
+// Only independent reads may overlap on a paired request. Unknown tools are actions.
+// The loop checks executionMode for each batch, so unpaired jobs keep their usual policy.
+const parallelReads = new Set([
+  ...LOOKUP_TOOL_NAMES,
+  "session_list",
+  "task_search",
+  "task_read",
+  "decisions_list",
+  "project_find",
+  "memory_search",
+  "tool_search",
+  "tool_show",
+  "tool_call",
+  "mailbox_list",
+]);
+
+function ownerTool(tool: AgentTool, request: () => RequestStop | undefined): AgentTool {
+  return {
+    ...tool,
+    get executionMode() {
+      return request() && !parallelReads.has(tool.name) ? "sequential" : tool.executionMode;
+    },
+    execute: (...args) => {
+      // A paired request can close while its guard or another tool is waiting.
+      if (request()?.interrupted) throw Error("Owner request stopped");
+      return tool.execute(...args);
+    },
+  };
 }
 
 /** Ref tags the model copied into a tool's arguments are removed before the tool sees them. */

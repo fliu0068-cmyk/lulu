@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DEFAULT_NOTICE_LEVELS, type MailboxSource, Store } from "@agentherd/core";
 import { describe, expect, it } from "vitest";
+import { followPrompt } from "../src/continuity.ts";
 import { placeModels, type TierPlacement } from "../src/model-guide.ts";
 import { CONTEXT_LABEL, composeTaskPrompt, OWNER_LABEL, quoteAgent } from "../src/prompt.ts";
 import {
@@ -49,7 +50,7 @@ function tools(
     const result = await tool.execute("id", args as never);
     return result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
   };
-  return { call, rec, ctx, names: [...byName.keys()] };
+  return { call, rec, ctx, host, names: [...byName.keys()] };
 }
 
 describe("isVerbatim", () => {
@@ -1518,6 +1519,150 @@ describe("paired follow-up safeguards", () => {
   const review = { id: "pr:acme/app#3", label: url, key: "v3" };
   const start = (f: ReturnType<typeof setupFollow>, ownerText = f.turn.typedText) =>
     f.call("session_start", { newTopic: true, name: "新任务", ownerText });
+  function offered(f: ReturnType<typeof setupFollow>, id = "task:a") {
+    const prompt = followPrompt(f.turn.follow!);
+    const menu = JSON.parse(prompt.split("\n")[1]!) as { items: { id: string; ref?: string }[] };
+    const ref = menu.items.find((item) => item.id === id)?.ref;
+    expect(ref).toMatch(/^@/);
+    return ref!;
+  }
+  it.each([
+    "别碰正文，只把报名网页的标题调大",
+    "报名网页，正文还是原样，标题改蓝",
+    "报名网页标题再大点，正文字一个都不要改",
+    "回到报名网页，千万不要动正文，只放大标题",
+    "报名网页标题改蓝，正文一个标点都别碰",
+    "报名网页标题改蓝，别动正文，别碰布局",
+  ])("keeps page limits in any clause without changing the destination: %s", async (text) => {
+    const f = setupFollow(text, pages.slice(0, 1));
+    await f.call("session_prompt", { task: "a", text });
+    expect(f.rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n" + text }]);
+  });
+  it.each([
+    "怎么检查",
+    "能截图吗",
+    "能不能先不做？",
+    "先别动，告诉我怎么检查",
+    "给电脑截个图",
+    "帮我看看豆包现在的窗口，截一张发我",
+    "怎么把标题改大？",
+    "先不改了",
+    "帮我拟个 PR 回复",
+    "只查这一次",
+    "先别动正文",
+    "正文还是原样",
+  ])(
+    "never dispatches a question, different capability, restriction or cancellation: %s",
+    async (text) => {
+      const f = setupFollow(text, pages.slice(0, 1));
+      await expect(f.call("session_prompt", { task: "a", text })).rejects.toThrow();
+      await expect(start(f)).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+      expect(f.rec.started).toEqual([]);
+    },
+  );
+  it("binds the offered reference to this turn and the current report, retaining every word", async () => {
+    const words = "刚才报名页标题再大点，正文字一个都不要改";
+    const f = setupFollow(words, [review, ...pages]);
+    const ref = offered(f);
+    await f.call("session_prompt", { task: ref, targetWords: "报名页" });
+    expect(f.rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n" + words }]);
+    expect(f.rec.asked).toEqual([]);
+    expect(f.watched).toEqual([]);
+    await expect(f.call("session_prompt", { task: ref, targetWords: "报名页" })).rejects.toThrow();
+    const g = setupFollow(words, [review, ...pages]);
+    const fresh = offered(g);
+    expect(fresh).not.toBe(ref);
+    await expect(g.call("session_prompt", { task: ref, targetWords: "报名页" })).rejects.toThrow();
+    await expect(
+      g.call("session_prompt", { task: fresh, text: "只改标题", targetWords: "报名" }),
+    ).rejects.toThrow();
+    g.turn.follow!.items.find((item) => item.id === "task:a")!.key = "expired";
+    await expect(
+      g.call("session_prompt", { task: fresh, targetWords: "报名页" }),
+    ).rejects.toThrow();
+    expect(g.rec.prompted).toEqual([]);
+  });
+  it("keeps the original edit and a free-form choice, not the model's rewording", async () => {
+    const f = setupFollow("报名那份，别碰正文", [review, ...pages]);
+    f.turn.follow!.original = "标题蓝一点";
+    await f.call("session_prompt", { task: offered(f), targetWords: "报名那份" });
+    expect(f.rec.prompted).toEqual([
+      { taskId: "a", text: "[Owner's message]\n标题蓝一点\n报名那份，别碰正文" },
+    ]);
+  });
+  it("does not let a quote override another page even when the owner shortens its name", async () => {
+    for (const task of ["a", "b"]) {
+      const f = setupFollow("刚才报名页标题大点", [review, ...pages]);
+      f.turn.follow!.quoted = "task:b";
+      await expect(f.call("session_prompt", { task, text: f.turn.typedText })).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+    }
+  });
+  it("cannot use a selected task without any edit or a superseded clarification", async () => {
+    for (const text of ["报名那份", "报名页", "报名那份，先不改了", "报名那份，还是取消吧"]) {
+      const f = setupFollow(text, pages);
+      if (text.includes("，")) f.turn.follow!.original = "把标题改蓝";
+      await expect(
+        f.call("session_prompt", { task: offered(f), targetWords: text.split("，")[0] }),
+      ).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+    }
+  });
+  it("does not turn a ref into permission to modify another page with the same display prefix", async () => {
+    const f = setupFollow("标题蓝一点", [
+      { id: "task:01234567a", label: "hello.html", key: "a" },
+      { id: "task:01234567b", label: "hello.html", key: "b" },
+    ]);
+    f.host.tasks = () => [task("01234567a", "hello.html"), task("01234567b", "hello.html")];
+    const ref = offered(f, "task:01234567a");
+    await expect(f.call("session_prompt", { task: ref })).rejects.toThrow();
+    await expect(
+      f.call("session_prompt", { task: "01234567", text: f.turn.typedText }),
+    ).rejects.toThrow();
+    f.turn.follow!.quoted = "task:01234567b";
+    await expect(f.call("session_prompt", { task: ref })).rejects.toThrow();
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("can still request a heading change about screenshots without taking one", async () => {
+    const words = "把报名网页标题改成「截图说明」";
+    const f = setupFollow(words);
+    await f.call("session_prompt", { task: offered(f), targetWords: "报名网页" });
+    expect(f.rec.prompted).toEqual([{ taskId: "a", text: "[Owner's message]\n" + words }]);
+  });
+  it.each([
+    "报名网页，别动正文",
+    "回到刚才的报名页，正文还是原样",
+    "报名那份，别改标题",
+    "报名页，改一下",
+  ])("a subject and a restriction do not supply the missing change: %s", async (text) => {
+    const f = setupFollow(text, pages.slice(0, 1));
+    await expect(
+      f.call("session_prompt", {
+        task: offered(f),
+        targetWords: text.includes("那份") ? "报名那份" : undefined,
+      }),
+    ).rejects.toThrow();
+    expect(f.rec.prompted).toEqual([]);
+  });
+  it("a reference alone cannot choose between two pages or change the folder", async () => {
+    for (const text of [
+      "标题改蓝",
+      "报名网页标题大点，别动正文，把结果写到新项目里",
+      "别改旧项目，报名网页改个标题",
+      "报名网页标题调大，不要动正文，别用旧目录",
+    ]) {
+      const f = setupFollow(text, [review, ...pages]);
+      const ref = offered(f);
+      await expect(
+        f.call("session_prompt", {
+          task: ref,
+          ...(text.includes("报名") ? { targetWords: "报名" } : {}),
+        }),
+      ).rejects.toThrow();
+      expect(f.rec.prompted).toEqual([]);
+    }
+  });
   it.each(["改一下", "那就改一下。", "Go ahead and change it", "帮我改一下这个 PR"])(
     "a model's newTopic claim cannot start a worker for an incomplete review reply: %s",
     async (words) => {
@@ -1816,5 +1961,41 @@ describe("paired follow-up safeguards", () => {
     await h.call("follow_up", { action: "watch", url, evidence: "帮我盯着" });
     expect(h.watched).toEqual([url]);
     expect(h.rec.started).toHaveLength(0);
+  });
+});
+
+describe("task receipt identity", () => {
+  it("does not rename a task on refusal, or accept another task's receipt", async () => {
+    const { host, call, rec } = tools(
+      { ownerText: "只改标题" },
+      { tasks: [task("aaaa1111", "报名页")] },
+    );
+    const send = () =>
+      call("session_prompt", { task: "aaaa1111", text: "只改标题", name: "新标题" });
+    host.promptTask = async () => {
+      throw Error("Lulu is stopping");
+    };
+    await expect(send()).rejects.toThrow("stopping");
+    host.promptTask = async () => ({ taskId: "elsewhere", status: "accepted" });
+    await expect(send()).rejects.toThrow(/could not be verified/);
+    expect(rec.renamed).toHaveLength(0);
+  });
+
+  it("does not replay an admitted request if the display name could not change", async () => {
+    const { host, call, rec } = tools(
+      { ownerText: "只改标题" },
+      { tasks: [task("aaaa1111", "报名页")] },
+    );
+    host.renameTask = () => {
+      throw Error("display unavailable");
+    };
+    await expect(
+      call("session_prompt", {
+        task: "aaaa1111",
+        text: "只改标题",
+        name: "新标题",
+      }),
+    ).resolves.toContain("accepted by aaaa1111");
+    expect(rec.prompted).toHaveLength(1);
   });
 });

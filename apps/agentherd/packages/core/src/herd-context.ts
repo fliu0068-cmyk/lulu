@@ -55,6 +55,14 @@ export interface HerdOptions {
   ) =>
     | { expected: boolean; adviceOnly: boolean; propose: (app?: string) => Promise<void> }
     | undefined;
+  /** Only the adapter can attach a one-turn proposal to its original inbound object. */
+  pagePickup?: (message: object) =>
+    | {
+        choosing: boolean;
+        expected: boolean;
+        propose: (targetWords?: string) => Promise<string>;
+      }
+    | undefined;
   /** Invalidate the local settings view without broadcasting project paths. */
   projectPermissionsChanged?: () => void;
   /** Only a direct owner message can enter a host-supplied, bounded executor. */

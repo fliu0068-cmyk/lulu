@@ -328,7 +328,7 @@ export class TaskRunner {
       if (f.ended) throw error;
       if (!uncertain && retired && (await this.switchModel(f, message, signal))) {
         this.started(f, model);
-        return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from, request) };
+        return this.firstPrompt(f, prompt, images, from, request);
       }
       signal.throwIfAborted();
       setReport(ctx, f, ctx.texts.couldNotStart(message));
@@ -339,7 +339,7 @@ export class TaskRunner {
     }
     this.listen(f, f.connection, f.agentSessionId);
     this.started(f, model);
-    return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from, request) };
+    return this.firstPrompt(f, prompt, images, from, request);
   }
 
   /** A failed preparation can leave a Pi child even before newSession returns. */
@@ -372,18 +372,32 @@ export class TaskRunner {
     }
   }
 
-  private firstPrompt(
+  private async firstPrompt(
     f: Following,
     prompt: string,
     images: OwnerImage[],
     from: PromptFrom,
     request?: OwnerRequest,
-  ): Promise<RunResult> {
-    // Enqueue the initial request ahead of follow-ups without letting either run yet.
-    const turn = this.promptTask(f.task.id, prompt, images, from, true, false, request);
-    delete f.starting;
-    void this.pump(f);
-    return turn;
+  ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
+    try {
+      // Install the first prompt ahead of follow-ups before unlocking the pump.
+      const accepted = await this.admitPrompt(
+        f.task.id,
+        prompt,
+        images,
+        from,
+        true,
+        false,
+        request,
+      );
+      return { taskId: f.task.id, ...accepted };
+    } catch (error) {
+      if (!f.ended) await this.ops.endTask(f.task.id, this.ctx.texts.agentCouldNotStart);
+      throw error;
+    } finally {
+      delete f.starting;
+      void this.pump(f);
+    }
   }
 
   /** Hosts with a model list never launch an agent with its native defaults. */
@@ -554,7 +568,12 @@ export class TaskRunner {
    * @param from who sends it (ADR 0061). A pull request's prompt is AgentHerd's own: it does not
    *   take the owner's latest message as the one to acknowledge.
    */
-  promptTask(
+  promptTask(...args: Parameters<TaskRunner["admitPrompt"]>): Promise<RunResult> {
+    return this.admitPrompt(...args).then(({ turn }) => turn);
+  }
+
+  /** Settle on queue insertion or confirmed steering. The worker's turn may still need approval. */
+  async admitPrompt(
     taskId: string,
     text: string,
     images: OwnerImage[] = [],
@@ -562,16 +581,16 @@ export class TaskRunner {
     first = false,
     ownerAuthorized = false,
     request?: OwnerRequest,
-  ): Promise<RunResult> {
-    if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
+  ): Promise<{ turn: Promise<RunResult> }> {
+    if (this.stopping) throw new Error("Lulu is stopping");
     const f = this.ctx.following.get(taskId);
-    if (f === undefined) return Promise.reject(new Error(`unknown task ${taskId}`));
+    if (f === undefined) throw new Error(`unknown task ${taskId}`);
     if (
       !first &&
       from !== "owner" &&
       (f.piShutdownUnrecorded || requiresDesktopOwner(this.ctx.store, taskId))
     )
-      return Promise.reject(new Error("desktop owner must resume the task after a remote turn"));
+      throw new Error("desktop owner must resume the task after a remote turn");
     if (
       !first &&
       f.ended &&
@@ -582,32 +601,19 @@ export class TaskRunner {
       this.ctx.store.recoverPiTransfers(taskId);
     }
     if (!first && f.ended && this.ambiguousPi(f))
-      return Promise.reject(new Error("Pi session ownership is ambiguous"));
-    if (first && f.ended)
-      return Promise.reject(new Error(f.endedWhy ?? "task ended during startup"));
+      throw new Error("Pi session ownership is ambiguous");
+    if (first && f.ended) throw new Error(f.endedWhy ?? "task ended during startup");
     if (!first && f.profile.id === ZCODE_PROFILE && from !== "owner" && !ownerAuthorized) {
-      return Promise.reject(new Error("continuing a ZCode task requires the owner's message"));
+      throw new Error("continuing a ZCode task requires the owner's message");
     }
     if (this.ctx.opts.channel.id === "weixin" && from === "owner")
       request ??= new OwnerRequest(this.ctx, "desktop");
     if (request) {
-      try {
-        if (!first) request.reserve(this.ctx);
-        request.bind(this.ctx, f);
-      } catch (error) {
-        return Promise.reject(error);
-      }
+      if (!first) request.reserve(this.ctx);
+      request.bind(this.ctx, f);
     }
     const forOwner = from !== "pull-request";
     const trigger = forOwner ? this.takeOwnerMessage() : undefined;
-    if (forOwner) this.ctx.github()?.handed(taskId, text);
-    // Pull request news that waited for the owner goes along with their message (ADR 0062).
-    const held = forOwner ? this.ctx.github()?.ownerWrote(taskId) : undefined;
-    // Steps nobody saw end go along once, so the task checks before doing them again (ADR 0115).
-    const unsure = this.untoldUnsure(taskId);
-    const prompt = [text, held, unsure.length === 0 ? undefined : unsureNote(unsure)]
-      .filter((part) => part !== undefined)
-      .join("\n\n");
     // An ended task (also one from before a restart) is started again (ADR 0039).
     if (f.ended && f.reopening === undefined) {
       const abort = new AbortController();
@@ -618,12 +624,37 @@ export class TaskRunner {
       f.reopening = reopening;
       this.reopening.set(abort, reopening);
     }
-    const queue = (): Promise<RunResult> => {
-      if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
-      if (f.ended) return Promise.reject(new Error(`task ${taskId} is not open`));
+    try {
+      if (f.reopening && from === "herder") {
+        // Stop waiting for this prompt only. Another owner may be using the same reopen.
+        const reopening = f.reopening;
+        await new Promise<void>((resolve, reject) => {
+          const timer = this.ctx.clock.after(10_000, () => reject(Error("Task reopen timed out")));
+          void reopening.then(resolve, reject).finally(() => timer.cancel());
+        });
+      } else if (f.reopening) await f.reopening;
+      if (this.stopping) throw new Error("Lulu is stopping");
+      if (f.ended || this.ctx.following.get(taskId) !== f)
+        throw new Error("The selected task is no longer open");
+      request?.checkBinding();
+      if (
+        !first &&
+        from !== "owner" &&
+        (f.piShutdownUnrecorded || requiresDesktopOwner(this.ctx.store, taskId))
+      )
+        throw new Error("desktop owner must resume the task after a remote turn");
+      if (forOwner) this.ctx.github()?.handed(taskId, text);
+      // Pull request news that waited for the owner goes along with their message (ADR 0062).
+      const held = forOwner ? this.ctx.github()?.ownerWrote(taskId) : undefined;
+      // Steps nobody saw end go along once, so the task checks before doing them again (ADR 0115).
+      const unsure = this.untoldUnsure(taskId);
+      const prompt = [text, held, unsure.length === 0 ? undefined : unsureNote(unsure)]
+        .filter((part) => part !== undefined)
+        .join("\n\n");
       this.toldUnsure(taskId, unsure);
-      return new Promise<RunResult>((resolve, reject) => {
-        const entry: QueuedPrompt = {
+      let entry!: QueuedPrompt;
+      const turn = new Promise<RunResult>((resolve, reject) => {
+        entry = {
           ...(request ? { request } : {}),
           text: prompt,
           images,
@@ -632,13 +663,26 @@ export class TaskRunner {
           reject,
           ...(trigger === undefined ? {} : { trigger }),
         };
-        // While a turn runs, an agent that takes it reads the message at its next step (ADR 0063).
-        if (first) f.queue.unshift(entry);
-        else if (!request && steerable(f, from)) this.steer(f, entry);
-        else this.enqueue(f, entry);
       });
-    };
-    return f.reopening === undefined ? queue() : f.reopening.then(queue);
+      if (first) f.queue.unshift(entry);
+      else if (!request && steerable(f, from)) await this.steer(f, entry);
+      else this.enqueue(f, entry);
+      // Admission is irrevocable at this point. A failed audit write must not cause a replay.
+      try {
+        this.ctx.store.audit("task.admitted", {
+          taskId,
+          from,
+          first,
+          ...(request ? { requestId: request.id } : {}),
+        });
+      } catch {
+        // The in-memory receipt still describes the actual queue.
+      }
+      return { turn };
+    } catch (error) {
+      request?.close("failed");
+      throw error;
+    }
   }
 
   private enqueue(f: Following, entry: QueuedPrompt): void {
@@ -651,7 +695,7 @@ export class TaskRunner {
    * it is part of it and settles when the turn ends. Not read (the turn ended first), it goes first
    * in the queue, or back like any unread message when the task ended meanwhile.
    */
-  private steer(f: Following, entry: QueuedPrompt): void {
+  private steer(f: Following, entry: QueuedPrompt): Promise<void> | void {
     const { ctx } = this;
     const { connection, agentSessionId } = f;
     if (connection === undefined || agentSessionId === undefined) {
@@ -659,10 +703,7 @@ export class TaskRunner {
       return;
     }
     const blocked = this.sendError(f, connection, agentSessionId);
-    if (blocked !== undefined) {
-      entry.reject(blocked);
-      return;
-    }
+    if (blocked !== undefined) throw blocked;
     const taskId = f.task.id;
     const from = entry.from ?? "owner";
     // An agent that takes no images gets where they are saved instead, as with a prompt.
@@ -675,9 +716,8 @@ export class TaskRunner {
         ctx.store.audit("task.steer-missed", { taskId, from });
         if (f.ended) {
           const why = f.endedWhy ?? ctx.texts.agentherdStopped;
-          entry.reject(new Error(`the task ended: ${why}`));
           await this.handBack(f, [entry], why);
-          return;
+          throw new Error(`the task ended: ${why}`);
         }
         // It came before what waits in the queue, after the earlier ones the turn missed too.
         const at = f.queue.findIndex((q) => q.late !== true);
@@ -709,12 +749,10 @@ export class TaskRunner {
     const pending = this.steering.get(f) ?? new Set<Promise<void>>();
     pending.add(handled);
     this.steering.set(f, pending);
-    void handled
-      .catch((error: Error) => entry.reject(error))
-      .finally(() => {
-        pending.delete(handled);
-        if (pending.size === 0) this.steering.delete(f);
-      });
+    return handled.finally(() => {
+      pending.delete(handled);
+      if (pending.size === 0) this.steering.delete(f);
+    });
   }
 
   /**
@@ -986,7 +1024,14 @@ export class TaskRunner {
           profile = withModel(base, ctx.opts.agentModels.launchFor(base.id, model));
         }
         signal.throwIfAborted();
-        connection = await startAgent(profile, {
+        const existing =
+          ctx.opts.channel.id === "weixin" && f.workspace?.kind === "scratch" && profile.id === "pi"
+            ? ctx.store.pageBase(taskId)?.name
+            : undefined;
+        const launch = existing
+          ? { ...profile, env: { ...profile.env, AGENTHERD_PI_EXISTING_PAGE: existing } }
+          : profile;
+        connection = await startAgent(launch, {
           cwd: f.cwd,
           signal,
           ...(transfer && profile.id === "pi" ? ctx.store.piLaunch(taskId, transfer) : {}),
@@ -1840,13 +1885,15 @@ export class TaskRunner {
           ? ctx.store.desktopReturnGuard(sessionId)
           : undefined;
       if (f.request && !f.request.active) throw Error("Owner request stopped");
+      const revision = f.request?.prepareRevision(text) ?? "";
       const { stopReason } = await connection.prompt(
         agentSessionId,
-        prompt,
+        revision + prompt,
         images.map((i) => ({ data: i.data, mimeType: i.mimeType })),
       );
       settleTools();
       ctx.watchdog.turnEnded(sessionId);
+      f.request?.checkRevision();
       f.finished = !f.request?.reason && stopReason === "end_turn";
       // Close the dispatch window before sync-out or delivery can yield.
       f.request?.close("finished");
