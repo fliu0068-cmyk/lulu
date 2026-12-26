@@ -19,6 +19,13 @@ const reasons: Record<string, string> = {
   missing: "文件或目录不存在",
   rule: "权限或规则已变化",
 };
+function protectedText(file: string) {
+  return (
+    /(?:^|[/._ -])(?:passwords?|secrets?|credentials?|tokens?|private[-_ ]?key|api[-_ ]?key|id_rsa|passwd|instructions)(?:[/._ -]|$)/iu.test(
+      file,
+    ) || /(?:密码|密钥|口令|凭据|令牌)/u.test(file)
+  );
+}
 function root(path: string | undefined): string {
   if (
     !path?.startsWith("/") ||
@@ -88,6 +95,11 @@ export function filePlanner(helper: string): PrepareGrant {
     if (input !== undefined) request.child.stdin?.on("error", () => {}).end(input);
     return (await request).stdout.trim();
   }
+  async function textInfo(dir: string, name: string) {
+    const info = await invoke(["edit-info", dir, name]);
+    if (!/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info)) throw Error("Cannot verify text file");
+    return info;
+  }
   async function prepareEdit(
     text: string,
     check: ScopeCheck,
@@ -105,10 +117,7 @@ export function filePlanner(helper: string): PrepareGrant {
       project &&
       (!file.startsWith(root(project.root) + "/") ||
         !/^-?\d+:\d+:\d+:\d+$/.test(project.identity) ||
-        /(?:^|[/._ -])(?:passwords?|secrets?|credentials?|tokens?|private[-_ ]?key|api[-_ ]?key|id_rsa|passwd|instructions)(?:[/._ -]|$)/iu.test(
-          file,
-        ) ||
-        /(?:密码|密钥|口令|凭据|令牌)/u.test(file))
+        protectedText(file))
     )
       throw Error("Ineligible project file");
     if (
@@ -125,10 +134,9 @@ export function filePlanner(helper: string): PrepareGrant {
       !check(paths)
     )
       throw Error("Use a single explicit text replacement");
-    const info = await invoke(["edit-info", dir, name]);
+    const info = await textInfo(dir, name);
     const [parent, version] = info.split("|");
-    if (!parent || !version || !/^-?\d+:\d+:\d+:\d+\|-?\d+(?::\d+){8}$/.test(info) || !check(paths))
-      throw Error("Cannot verify edit target");
+    if (!parent || !version || !check(paths)) throw Error("Cannot verify edit target");
     const unchanged = (summary: string) => ({ changed: false, summary });
     const edit = async (signal: AbortSignal) => {
       if (signal.aborted || !check(paths) || signal.aborted)
@@ -322,6 +330,36 @@ export function filePlanner(helper: string): PrepareGrant {
     const value = await invoke(["project-id", root(path)]);
     if (!/^-?\d+:\d+:\d+:\d+$/.test(value)) throw Error("Unverified project");
     return value;
+  };
+  planner.compareText = async (project, target, reference, check) => {
+    const base = root(project.root);
+    const file = root(target);
+    const draft = root(reference);
+    const paths = [base, dirname(file), file, dirname(draft), draft];
+    if (
+      !file.startsWith(base + "/") ||
+      draft === base ||
+      draft.startsWith(base + "/") ||
+      !/^-?\d+:\d+:\d+:\d+$/.test(project.identity) ||
+      [file, draft].some((path) => protectedText(path) || redact(path) !== path) ||
+      !check(paths)
+    )
+      throw Error("Ineligible comparison");
+    const args = ["compare-text", base, project.identity];
+    for (const path of [file, draft]) {
+      const dir = dirname(path),
+        name = basename(path);
+      const info = await textInfo(dir, name);
+      if (!check(paths)) throw Error("The comparison scope changed");
+      args.push(dir, name, info);
+    }
+    return async (signal) => {
+      if (signal.aborted || !check(paths)) throw Error("Expired comparison");
+      const result = await invoke(args, signal);
+      if (signal.aborted || !check(paths) || (result !== "same" && result !== "different"))
+        throw Error("Cannot verify the comparison");
+      return result;
+    };
   };
   return planner;
 }

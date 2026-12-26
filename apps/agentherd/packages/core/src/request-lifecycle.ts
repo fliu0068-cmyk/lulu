@@ -3,6 +3,23 @@ import { randomUUID } from "node:crypto";
 import type { Following, HerdContext } from "./herd-context.ts";
 import type { OwnerSurface } from "./herder-port.ts";
 
+/** Remember the pairing that was live when this request or Herder was created. */
+export function captureBinding(ctx: HerdContext) {
+  const owner = ctx.opts.binding.ownerId;
+  const generation = ctx.opts.followUpScope;
+  return () => {
+    try {
+      return (
+        (!ctx.opts.bindingCurrent || ctx.opts.bindingCurrent() === true) &&
+        ctx.opts.binding.ownerId === owner &&
+        ctx.opts.followUpScope === generation
+      );
+    } catch {
+      return false;
+    }
+  };
+}
+
 export type RequestEnd =
   | "deny"
   | "skip"
@@ -10,6 +27,7 @@ export type RequestEnd =
   | "cancel"
   | "finished"
   | "failed"
+  | "page-failed"
   | "delivery"
   | "rule"
   | "binding";
@@ -17,10 +35,10 @@ export class OwnerRequest {
   readonly id = randomUUID();
   #task?: Following;
   #reserved = false;
+  #newPage = false;
 
   #end?: RequestEnd;
-  readonly #owner: string;
-  readonly #generation: string | undefined;
+  readonly #currentBinding: () => boolean;
   readonly #ctx: HerdContext;
   readonly surface: OwnerSurface;
   readonly #approved = new Set<string>();
@@ -29,18 +47,17 @@ export class OwnerRequest {
   constructor(ctx: HerdContext, surface: OwnerSurface) {
     this.#ctx = ctx;
     this.surface = surface;
-    this.#owner = ctx.opts.binding.ownerId;
-    this.#generation = ctx.opts.followUpScope;
+    this.#currentBinding = captureBinding(ctx);
   }
 
   reserve(ctx: HerdContext): void {
-    if (ctx !== this.#ctx || this.#reserved || this.#end || !this.currentBinding())
+    if (ctx !== this.#ctx || this.#reserved || this.#end || !this.#currentBinding())
       throw Error("This owner request is no longer current");
     this.#reserved = true;
   }
 
   bind(ctx: HerdContext, task: Following): void {
-    if (ctx !== this.#ctx || this.#task || this.#end || !this.currentBinding())
+    if (ctx !== this.#ctx || this.#task || this.#end || !this.#currentBinding())
       throw Error("This owner request is no longer current");
     this.#task = task;
     ctx.store.audit("request.started", {
@@ -50,25 +67,26 @@ export class OwnerRequest {
     });
   }
 
-  private currentBinding(): boolean {
-    try {
-      return (
-        (!this.#ctx.opts.bindingCurrent || this.#ctx.opts.bindingCurrent() === true) &&
-        this.#ctx.opts.binding.ownerId === this.#owner &&
-        this.#ctx.opts.followUpScope === this.#generation
-      );
-    } catch {
-      return false;
-    }
-  }
-
   get reason(): RequestEnd | undefined {
     return this.#end;
   }
 
   get active(): boolean {
-    if (!this.#end && !this.currentBinding()) this.close("binding");
+    if (!this.#end && !this.#currentBinding()) this.close("binding");
     return !this.#end && !!this.#task && !this.#task.ended && this.#task.request === this;
+  }
+
+  expectNewPage(): void {
+    this.#newPage = true;
+  }
+  failTool(toolCallId: string): void {
+    if (
+      this.#newPage &&
+      this.active &&
+      this.#approved.has(toolCallId) &&
+      !this.#completed.has(toolCallId)
+    )
+      this.close("page-failed");
   }
 
   allow(toolCallId: string): void {
@@ -119,6 +137,10 @@ export class OwnerRequest {
   summary(): string | undefined {
     if (!this.#end || this.#end === "finished" || this.#end === "failed") return;
     const en = this.#ctx.opts.locale === "en";
+    if (this.#end === "page-failed")
+      return en
+        ? "Could not create and verify the new page. Check for an existing file with the same name. No pickup is available."
+        : "未能创建并核对新网页。请检查是否已有同名文件。本次没有可取的文件。";
     const label = {
       deny: en ? "You declined" : "你已拒绝",
       skip: en ? "You skipped this step" : "你已跳过这一步",

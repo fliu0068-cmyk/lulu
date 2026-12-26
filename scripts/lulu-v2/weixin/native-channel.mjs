@@ -22,6 +22,16 @@ import {
 class InvalidBinding extends Error {}
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
+function pageVersion(page) {
+  return digest(JSON.stringify([page.taskId, page.version]));
+}
+// The owner can match a fresh list to an earlier report even when the
+// order changes. This display label is never parsed as a pickup code.
+function pageLabel(page) {
+  const id = pageVersion(page).slice(0, 12).toUpperCase();
+  const mark = id.slice(0, 4) + "-" + id.slice(4, 8) + "-" + id.slice(8);
+  return page.name + " · " + page.size + " 字节 · 版本 " + mark;
+}
 const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
 // These are explicit requests for a file. A bare verb, a filename, a
 // negation or a request to send to someone else cannot select a version.
@@ -142,6 +152,7 @@ export class WeixinChannel {
     traceProgress,
     pages,
     batchAnswer,
+    titleQuery,
   }) {
     Object.assign(this, {
       open,
@@ -150,6 +161,7 @@ export class WeixinChannel {
       status,
       now,
       batchAnswer,
+      titleQuery,
       overBudget,
       traceProgress,
       pages,
@@ -165,6 +177,13 @@ export class WeixinChannel {
     this.sink = sink;
     this.controller = new AbortController();
     this.started = this.now();
+    if (this.followUps) {
+      this.followUps.pageVersionFor = (id) => {
+        if (!this.pages || !this.live()) return;
+        const pages = this.pageList(id);
+        return pages.length === 1 ? pageVersion(pages[0]) : undefined;
+      };
+    }
     this.running = this.listen(this.controller.signal);
   }
   async stop() {
@@ -277,10 +296,11 @@ export class WeixinChannel {
         if (this.followUps && this.live() && this.context?.token) {
           const context = this.context;
           this.recovery = this.followUps
-            .recover(({ key, summary }) => {
+            .recover((update) => {
+              const { key, summary } = update;
               if (!this.live() || context !== this.context) return;
               const ref = { channelId: this.id, id: digest(key) };
-              this.render(ref, { kind: "text", text: summary }, key);
+              this.render(ref, { kind: "text", text: summary }, update);
             })
             .catch(() => this.status("send-error"));
         }
@@ -300,6 +320,20 @@ export class WeixinChannel {
     const text = (voice ? item.voice_item?.text : input.text)?.trim() ?? "";
     if (voice && (!text || text.length > 3000))
       return this.note("未取得有效语音转写，请用文字发送。");
+    if (this.live() && this.titleQuery && text) {
+      const context = this.context;
+      const addressed = typeof context?.token === "string" && !!context.token.trim();
+      const direct = addressed && !hasQuote && item.type === Type.TEXT &&
+        input.at >= this.started && input.at <= this.now() + 2000 &&
+        this.now() - input.at < 60000 && m.item_list.length === 1;
+      const reply = await this.titleQuery(text, direct);
+      if (reply !== undefined) {
+        // No recovery entry, quote target, task history, shared echo or retry.
+        if (addressed)
+          return this.enqueue(textItem(reply), context, () => context === this.context);
+        return;
+      }
+    }
     if (isSharedCommand(text) || (/^[/／]/u.test(text) && isTopic(text)))
       return this.note("这条旧版指令在微信共享会话中不可用，未发送给模型。");
     if (this.pages) {
@@ -310,7 +344,7 @@ export class WeixinChannel {
         return this.requestPage(words, item, hasQuote, quoted);
     }
     const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
-    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
+    if (/^(?:调整目录|调整缓存|调整测试|按月份?归档|(?:修改文案|核对文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (
@@ -568,7 +602,7 @@ export class WeixinChannel {
       return [];
     }
   }
-  offerPage(page) {
+  offerPage(page, followKey) {
     for (const [key, value] of this.pickups)
       if (value.until <= this.now()) this.pickups.delete(key);
     let code;
@@ -578,6 +612,7 @@ export class WeixinChannel {
     const entry = {
       version: page.version,
       taskId: page.taskId,
+      ...(followKey ? { followKey } : {}),
       name: page.name,
       code,
       until: this.now() + 300000,
@@ -608,21 +643,10 @@ export class WeixinChannel {
       const lines = pages.map((page) => {
         const p = this.offerPage(page);
         const title = page.title.replace(/[\p{C}]/gu, " ").slice(0, 45);
-        return (
-          title +
-          " · " +
-          page.taskId.slice(0, 8) +
-          "\n" +
-          page.name +
-          " · " +
-          page.size +
-          " 字节　回复「取件 " +
-          p.code +
-          "」"
-        );
+        return [title, pageLabel(page), "回复「取件 " + p.code + "」"].join("\n");
       });
       return this.note(
-        "选择要发到本人微信的网页，编号 5 分钟内有效。\n\n" +
+        "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
           lines.join("\n\n"),
       );
     }
@@ -632,11 +656,20 @@ export class WeixinChannel {
       this.now() >= pick.until
     )
       return this.note("取件已失效，请重新发「取文件」。");
-    // Consume all outstanding offers for this version before any await.
+    const currentOffer = () =>
+      !pick.followKey ||
+      (!!pick.attempt && this.followUps?.current().some((u) =>
+        u.key === pick.followKey && u.taskId === pick.taskId &&
+        u.status === "accepted" && u.attempt === pick.attempt,
+      ));
+    if (!currentOffer())
+      return this.note("取件已失效，请重新发「取文件」。");
+    // Consume only this task's accepted version before any await.
     for (const [key, value] of this.pickups)
-      if (value.version === pick.version) this.pickups.delete(key);
+      if (value.taskId === pick.taskId && value.version === pick.version)
+        this.pickups.delete(key);
     const currentPage = () =>
-      this.pageList(pick.taskId).find(
+      currentOffer() && this.pageList(pick.taskId).find(
         (p) => p.version === pick.version && p.name === pick.name,
       );
     const page = currentPage();
@@ -764,40 +797,50 @@ export class WeixinChannel {
   // not hold up the desktop card, its timeout or the next decision in the inbox.
   finishDelivery(batch, status) {
     this.followUps?.settle(batch.key, batch.attempt, status);
+    if (batch.page) {
+      if (status === "accepted") batch.page.attempt = batch.attempt;
+      else if (this.pickups.get(batch.page.code) === batch.page)
+        this.pickups.delete(batch.page.code);
+    }
     batch.done = true;
   }
-  render(ref, view, key) {
+  render(ref, view, update) {
+    const key = update?.key;
     if (view.kind !== "item") {
       let text = describe(view);
       if (!text) return;
       let page;
-      if (
-        this.pages &&
-        view.kind === "report" &&
-        view.result === "done" &&
-        view.taskId
-      ) {
-        const pages = this.pageList(view.taskId);
-        if (pages.length === 1) {
+      // Recovery passes a short summary. It can offer only the version
+      // captured with this turn, even after a failed send or a restart.
+      const taskId = view.kind === "report" && view.result === "done"
+        ? view.taskId
+        : update?.change === "done" ? update.taskId : undefined;
+      if (this.pages && taskId) {
+        const pages = this.pageList(taskId);
+        if (pages.length === 1 && (!update || (
+          update.taskId === taskId && update.pageVersion === pageVersion(pages[0])
+        ))) {
           const file = pages[0];
-          page = this.offerPage(file);
+          page = this.offerPage(file, key);
           text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
           text = [
-            file.name + " · " + file.size + " 字节",
+            pageLabel(file),
             "5 分钟内引用本条回复「发给我」，或回复「取件 " +
               page.code +
               "」，即可把原件发到本人微信。过期后发「取文件」。",
             "",
             text,
           ].join("\n");
-        } else if (pages.length > 1)
+        } else if (update && (pages.length || update.pageVersion))
+          text += "\n无法核对原报告的唯一版本。发「取文件」查看当前可取的网页。";
+        else if (pages.length > 1)
           text += "\n发「取文件」选择要发到本人微信的网页。";
       }
       const parts = text.match(/[\s\S]{1,3000}/gu) ?? [];
       if (key && parts.length > 4)
         parts[3] =
           [...parts[3]].slice(0, 2970).join("") + "\n其余内容请在桌面查看。";
-      const batch = key ? { key, count: Math.min(4, parts.length) } : undefined;
+      const batch = key ? { key, page, count: Math.min(4, parts.length) } : undefined;
       for (const [index, part] of parts.slice(0, 4).entries()) {
         void this.enqueue(
           textItem(part),
@@ -888,7 +931,7 @@ export class WeixinChannel {
     if (opts.key?.startsWith("follow:")) {
       const update = this.followUps?.current().find((u) => u.key === opts.key);
       if (update?.status === "pending" && this.live() && this.context)
-        this.render(ref, view, opts.key);
+        this.render(ref, view, update);
       return ref;
     }
     if ((!this.live() || !this.context) && view.kind !== "item") return ref;
@@ -919,6 +962,7 @@ export function createNativeChannel({
   overBudget,
   pages,
   batchAnswer,
+  titleQuery,
 }) {
   const root = dirname(home);
   const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
@@ -929,6 +973,7 @@ export function createNativeChannel({
         ? (event) => console.error("[weixin-progress]", JSON.stringify(event))
         : undefined,
     batchAnswer,
+    titleQuery,
     overBudget,
     pages,
     status(state) {

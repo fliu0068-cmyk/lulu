@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { binding, pairedFixture } from "./fixtures/paired.mjs";
@@ -646,6 +647,40 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     await api.petSay(`修改文案「${file}」把「First」改为「Second」`);
     await outcome(f, /已修改 1 处/u);
     assert.equal(readFileSync(file, "utf8"), "Second title");
+    // Exercise both pending branches in one signed Host. The project
+    // decision only covered the preceding edit. It cannot run Node or npm.
+    const testFile = join(project, "logic.test.cjs");
+    const started = join(project, "ran");
+    writeFileSync(testFile, 'require("node:assert/strict").equal(6 * 7, 42);');
+    writeFileSync(join(project, ".npmrc"), "offline=true\naudit=false\nfund=false\n");
+    writeFileSync(join(project, "package.json"), JSON.stringify({
+      name: "isolated-joint-project", version: "0.0.1", private: true,
+      scripts: { test: "node run.cjs" },
+    }));
+    writeFileSync(join(project, "run.cjs"), 'require("node:fs").appendFileSync("ran", "once")');
+    const limited = await api.petSay("运行受限测试「" + testFile + "」");
+    const scoped = limited.pending.find((p) => p.options.some((o) => o.action === "grant-restricted"));
+    assert.ok(scoped);
+    assert.deepEqual(scoped.options.map((o) => o.action), ["grant-restricted", "deny"]);
+    await api.petPress(scoped.target, "grant-restricted");
+    await outcome(f, /受限测试正常退出（退出码 0）/u);
+    await f.say("整机运行测试「" + project + "」");
+    await f.channel.queue;
+    const machine = f.sent.findLast((m) => m.text?.includes("本次整机全权") && m.text.includes(project));
+    assert.ok(machine);
+    await f.say("始终允许这个项目", machine.id);
+    await f.say("同意", machine.id);
+    assert.equal(existsSync(started), false);
+    await f.say("本次整机全权", machine.id);
+    await outcome(f, /项目测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(started, "utf8"), "once");
+    const repeat = await api.petSay("整机运行测试「" + project + "」");
+    const separate = repeat.pending.find((p) => p.options.some((o) => o.action === "grant-machine"));
+    assert.ok(separate);
+    await api.petPress(separate.target, "deny");
+    assert.equal(readFileSync(started, "utf8"), "once");
+    assert.deepEqual(await api.projectPermissions(), [entry]);
+    assert.deepEqual(events, [null]);
     await f.say("撤销项目授权 " + entry.code);
     await outcome(f, /已撤销项目授权/u);
     assert.deepEqual(await api.projectPermissions(), []);
@@ -691,9 +726,159 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     await f.say("撤销项目授权 " + decision.code);
     assert.deepEqual(await api.projectPermissions(), []);
     assert.deepEqual(events, [null, null, null, null, null, null]);
+
+    // Use the installed Host through its socket and only a synthetic project.
+    // No dependencies, user npm configuration or registry are required.
+    const proof = join(project, "ran-sequence");
+    writeFileSync(join(project, ".npmrc"), "offline=true\naudit=false\nfund=false\n");
+    writeFileSync(join(project, "package.json"), JSON.stringify({
+      name: "test-sequence", private: true, scripts: { test: "node verify.cjs" },
+    }));
+    writeFileSync(join(project, "verify.cjs"), [
+      'const fs = require("node:fs");',
+      'require("node:assert/strict").equal(fs.readFileSync("title.md", "utf8"), "Fourth title");',
+      'fs.appendFileSync("ran-sequence", "once");',
+    ].join("\n"));
+    const single = await api.petSay(
+      "修改文案「" + file + "」把「Third」改为「Fourth」，然后整机运行测试「" + project + "」",
+    );
+    const proposed = single.pending.find((p) => p.options.some((o) => o.action === "grant-machine"));
+    assert.deepEqual(proposed.options.map((o) => o.action), ["grant-step", "grant-machine", "deny"]);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    assert.equal(existsSync(proof), false);
+    const start = f.sent.length;
+    await api.petPress(proposed.target, "grant-machine");
+    await outcome(f, /已修改 1 处[\s\S]*项目测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(file, "utf8"), "Fourth title");
+    assert.equal(readFileSync(proof, "utf8"), "once");
+    assert.equal(f.sent.slice(start).filter((m) => /已修改 1 处|项目测试正常退出/u.test(m.text)).length, 1);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null, null, null]);
   } finally {
     client?.close();
     await server?.close();
     await service.stop();
+  }
+});
+
+function referencePair(t) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "lulu-reference-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "Project");
+  const target = join(root, "docs", "title.md");
+  const folder = join(base, "Design drafts");
+  const reference = join(folder, "title.txt");
+  mkdirSync(join(root, "docs"), { recursive: true });
+  mkdirSync(folder);
+  const contents = "private fixture title 49";
+  writeFileSync(target, contents);
+  writeFileSync(reference, contents);
+  const request = (file = reference) =>
+    "授权项目「" + root + "」并核对文案「" + target + "」与参考稿「" + file + "」";
+  return { root, folder, target, reference, contents, request };
+}
+
+test("a reference is read once and never becomes a project permission after restart", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const first = await scopedFileFixture(t);
+  const { root, folder, target, reference, contents, request } = referencePair(t);
+  try {
+    await first.f.say(request());
+    await first.f.channel.queue;
+    const [offer] = first.feed.pending();
+    assert.ok(offer, "missing one-time comparison and project choice");
+    assert.deepEqual(offer.options.map((o) => o.action), ["grant-step", "grant-project", "deny"]);
+    assert.ok([root, target, reference].every((path) => offer.body.includes(path)));
+    assert.match(offer.body, /仅本次只读/u);
+    const quote = first.f.sent.findLast((m) => m.text?.includes(offer.body));
+    assert.ok(quote);
+    await first.f.say("同意", quote.id);
+    assert.equal(first.feed.pending().length, 1);
+    assert.deepEqual(await first.herd.projectPermissions(), []);
+    const approve = first.f.packet("始终允许这个项目", quote.id);
+    await first.f.channel.receive(approve);
+    await first.f.channel.receive(approve);
+    await outcome(first.f, /已授权项目/u);
+    assert.equal(first.f.sent.filter((m) => m.text?.includes("两份文案一致")).length, 1);
+    assert.ok(first.f.sent.every((m) => !m.text?.includes(contents)));
+    assert.deepEqual(first.feed.pending(), []);
+    assert.deepEqual((await first.herd.projectPermissions()).map((row) => row.root), [root]);
+    assert.equal(readFileSync(target, "utf8"), contents);
+    assert.equal(readFileSync(reference, "utf8"), contents);
+  } finally {
+    await first.herd.stop();
+  }
+  const db = new DatabaseSync(join(first.f.home, "herd.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT * FROM project_grants").all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].root, root);
+    assert.equal(rows[0].action, "edit-v1");
+    assert.ok(!JSON.stringify(rows).includes(folder));
+  } finally {
+    db.close();
+  }
+  await delay(10);
+  const planner = res ? prepareFileGrant : filePlanner(join(first.base, "LuluFiles"));
+  const { herd, feed, f } = await ownerFixture(t, planner, fixture(t), first.f.home);
+  try {
+    const edit = (file) => "修改文案「" + file + "」把「49」改为「50」";
+    await f.say(edit(target));
+    await outcome(f, /已修改 1 处/u);
+    assert.deepEqual(feed.pending(), []);
+    assert.equal(readFileSync(target, "utf8"), contents.replace("49", "50"));
+    const recheck = request().slice(request().indexOf("核对文案"));
+    await f.say(recheck, "90071992547400000");
+    assert.deepEqual(feed.pending(), []);
+    await f.say(recheck);
+    const [again] = feed.pending();
+    assert.ok(again, "even a saved project requires fresh consent for the reference");
+    assert.deepEqual(again.options.map((o) => o.action), ["grant-step", "deny"]);
+    await feed.press(again.target, "grant-step");
+    await outcome(f, /两份文案不同/u);
+    assert.equal((await herd.projectPermissions()).length, 1);
+    await f.say(edit(reference));
+    const [pending] = feed.pending();
+    assert.deepEqual(pending.options.map((o) => o.action), ["grant-step", "deny"]);
+    await feed.press(pending.target, "deny");
+    assert.equal(readFileSync(reference, "utf8"), contents);
+    const [entry] = await herd.projectPermissions();
+    assert.equal(herd.revokeProjectPermission(entry.code), true);
+    assert.deepEqual(await herd.projectPermissions(), []);
+  } finally {
+    await herd.stop();
+  }
+});
+
+test("a comparison never stores permissions after a step, denial, or a replaced reference", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const { f, feed, herd } = await scopedFileFixture(t);
+  const { target, reference, contents, request } = referencePair(t);
+  try {
+    await f.say(request());
+    const [denied] = feed.pending();
+    await feed.press(denied.target, "deny");
+    await assert.rejects(feed.press(denied.target, "grant-project"));
+    await f.say(request());
+    const [once] = feed.pending();
+    await feed.press(once.target, "grant-step");
+    await outcome(f, /仅核对这一次/u);
+    assert.deepEqual(await herd.projectPermissions(), []);
+    await feed.say(request());
+    const [changed] = feed.pending();
+    renameSync(reference, reference + "-old");
+    writeFileSync(reference, contents);
+    await feed.press(changed.target, "grant-project");
+    await outcome(f, /未完成核对/u);
+    assert.deepEqual(await herd.projectPermissions(), []);
+    assert.deepEqual(feed.pending(), []);
+    assert.ok(f.sent.every((m) => !m.text?.includes(contents)));
+    for (const file of [target, reference, reference + "-old"])
+      assert.equal(readFileSync(file, "utf8"), contents);
+    assert.deepEqual(herd.tasks(), []);
+  } finally {
+    await herd.stop();
   }
 });
