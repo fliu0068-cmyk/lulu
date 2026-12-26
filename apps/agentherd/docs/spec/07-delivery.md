@@ -521,3 +521,19 @@ journeys with the signed Mac application and its own helper.
   denied access to the draft. Ask to compare again and require a new
   one-use decision. Revoke and regrant before answering the old card.
   Confirm both files and the recorded project permissions directly.
+
+### E2E-LULU-ONE-TIME-CHECK
+
+Run the edit-and-test core tests and the project-tests WeChat suite.
+Use a temporary project with a literal edit, a named check and a module.
+Require a single decision, a confirmed edit and one observed exit.
+Compare refusal, an edit-only choice, a stale or mismatched code, changed
+inputs before and after the edit, missing enforcement and revocation.
+Verify that the check cannot read the document. Preserve the completed
+edit when the test exits 23. Require a fresh choice on the next request.
+
+With the signed candidate run the scoped-files Host socket case. Request
+the pair through the desktop API, reject an attempted machine choice
+and accept the paired WeChat answer. Expect exit 46, one result, an
+unchanged npm marker and no stored permission. Use synthetic transport.
+Verify phone receipt separately.

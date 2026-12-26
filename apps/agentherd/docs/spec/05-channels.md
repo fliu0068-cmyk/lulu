@@ -341,3 +341,13 @@ sequence on one high-risk card. “仅允许本步” permits the edit only.
 Accept a current quote or one fresh code on the phone. Neither a
 generic yes nor any remembered choice can select a command. Consume the
 choice across both surfaces before dispatch and send one final report.
+
+### One edit and a restricted check
+
+Show one complete temporary card on both surfaces. The owner may choose
+“仅允许本步” for the edit alone, “修改并运行受限测试” for both effects,
+or “拒绝” to stop. Require the current card, a full quote or its fresh
+single-use code. A stale code, generic approval, test-only choice or
+account-wide answer must leave the pending decision unchanged.
+If the answer is missing its quote, direct the owner to the original
+card or the fresh code list. A help message cannot become an approval.

@@ -239,3 +239,12 @@ project choice. Invalidate the pending read if the owner revokes, the
 pairing changes or a newer project offer supersedes it. Recheck the
 project and any test inputs before saving. A later comparison requires
 its own one-use card even for the same two files.
+
+## One edit with a restricted check
+
+[ADR 0150](../adr/0150-lulu-one-time-check.md) combines one verified edit
+with a fixed project-local test. Require the same root identity, the
+selected script and modules, the project-local scratch file and a live
+launcher preflight before the full choice can write. Keep the script
+outside the document. Recheck the original inputs when launching. Never
+reuse this choice for another action, a machine command or a later task.

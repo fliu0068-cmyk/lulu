@@ -418,3 +418,8 @@ even when the named replacement fails validation. Show each final path,
 explain that modules can run code, and ask for a fresh decision. Allow
 clearing all optional modules. Keep the original test and the one-run
 limit. A saved project action cannot be edited through this request.
+
+An explicit one-time edit followed by a named restricted check also
+stays outside the model. The owner chooses the two steps together or the
+edit alone. Report the confirmed write even if the script fails or
+cannot start. Avoid claims that the script inspected the changed text.
