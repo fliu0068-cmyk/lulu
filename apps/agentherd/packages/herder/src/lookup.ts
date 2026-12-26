@@ -5,11 +5,13 @@
 
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { isRepost, REPOST_NOTE } from "./sources.ts";
 
 export const LOOKUP_TIMEOUT_MS = 15_000;
+const PAGE_RETRY_MS = 250;
 /** Bytes read from one response at most; the rest is ignored. */
 export const LOOKUP_MAX_BYTES = 2_000_000;
 /** Characters of a page the Herder gets by default, and at most. */
@@ -133,7 +135,21 @@ const PAGE_HEADERS = {
   "Sec-Fetch-Site": "none",
 };
 
+// A failed GET may be repeated once before any response body was consumed.
+// Keep search fan-out, API requests and model retries on their own policies.
+function resetBeforeResponse(error: unknown): boolean {
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    (cause.code === "ECONNRESET" || cause.code === "UND_ERR_SOCKET")
+  );
+}
+
 interface GetOptions {
+  /** Only a direct page read supplies a deadline shared by redirects and backoff. */
+  pageSignal?: AbortSignal;
   fetch: Fetch;
   resolve: Resolve;
   /** Sent as a bearer token to api.github.com only, also after a redirect. */
@@ -146,21 +162,40 @@ async function get(
   headers: Record<string, string> = {},
 ): Promise<Got> {
   let url = new URL(link);
-  for (let hop = 0; ; hop++) {
+  let retried = false;
+  let hop = 0;
+  for (;;) {
+    opts.pageSignal?.throwIfAborted();
     await checkPublic(url, opts.resolve);
+    const signal = opts.pageSignal ?? AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+    signal.throwIfAborted();
+    const api = url.origin === "https://api.github.com";
     const auth: Record<string, string> =
-      opts.github !== undefined && url.origin === "https://api.github.com"
-        ? { Authorization: `Bearer ${opts.github}` }
-        : {};
-    const res = await opts.fetch(url, {
-      method: "GET",
-      redirect: "manual",
-      headers: { "User-Agent": UA, ...PAGE_HEADERS, ...headers, ...auth },
-      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
-    });
+      opts.github !== undefined && api ? { Authorization: `Bearer ${opts.github}` } : {};
+    const mayRetry = !!opts.pageSignal && !retried && !api;
+    let res: Response;
+    try {
+      res = await opts.fetch(url, {
+        method: "GET",
+        redirect: "manual",
+        headers: { "User-Agent": UA, ...PAGE_HEADERS, ...headers, ...auth },
+        signal,
+      });
+    } catch (error) {
+      if (!mayRetry || !resetBeforeResponse(error)) throw error;
+      retried = true;
+      await delay(PAGE_RETRY_MS, undefined, { signal });
+      continue;
+    }
+    if (mayRetry && [502, 503, 504].includes(res.status) && !res.headers.has("retry-after")) {
+      await res.body?.cancel();
+      retried = true;
+      await delay(PAGE_RETRY_MS, undefined, { signal });
+      continue;
+    }
     const location = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && location !== null) {
-      if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
+      if (hop++ >= MAX_REDIRECTS) throw new Error("too many redirects");
       await res.body?.cancel();
       url = new URL(location, url);
       continue;
@@ -775,7 +810,8 @@ export class Lookup {
     return `${head}\n${lines.join("\n")}`;
   }
 
-  async read(link: string, max: number): Promise<string> {
+  async read(link: string, max: number, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     let url: URL;
     try {
       url = new URL(link.trim());
@@ -809,11 +845,12 @@ export class Lookup {
       const facts = await this.repo(repo).catch(() => undefined);
       if (facts !== undefined) return clip(facts, chars);
     }
-    return this.page(url, chars);
+    const deadline = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+    return this.page(url, chars, signal ? AbortSignal.any([signal, deadline]) : deadline);
   }
 
-  private async page(url: URL, chars: number): Promise<string> {
-    const got = await get(url.toString(), await this.opts());
+  private async page(url: URL, chars: number, pageSignal?: AbortSignal): Promise<string> {
+    const got = await get(url.toString(), { ...(await this.opts()), pageSignal });
     if (got.status >= 400) throw new Error(`the site answered ${got.status}`);
     const type = got.type.toLowerCase();
     if (type.includes("html") || (type === "" && /<html|<body/i.test(got.text.slice(0, 2000)))) {
@@ -967,8 +1004,8 @@ export function lookupTools(opts: LookupOptions = {}): AgentTool[] {
     description:
       "Reads a page as text using GET without cookies. GitHub reads use the configured GitHub account when available. A repository link gives stars, forks, last push, license, latest release and the start of the README. A GitHub pull request link includes its merge status from the GitHub API and the page text. Never reads this computer or the local network.",
     parameters: readSchema,
-    execute: async (_id: string, args: { url: string; maxChars?: number }) =>
-      ok(await lookup.read(args.url, args.maxChars ?? READ_CHARS)),
+    execute: async (_id: string, args: { url: string; maxChars?: number }, signal?: AbortSignal) =>
+      ok(await lookup.read(args.url, args.maxChars ?? READ_CHARS, signal)),
   };
   return [search, read] as unknown as AgentTool[];
 }

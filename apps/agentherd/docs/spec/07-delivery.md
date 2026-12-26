@@ -1,5 +1,13 @@
 # 07. Delivery
 
+### E2E-LULU-READ-RETRY
+
+In `packages/herder/test/page-retry.test.ts`, use scripted GET responses
+and address resolution. Recover once from a transient outage, then vary
+the redirect, destination, error status, Retry-After, deadline and tool
+cancellation. Check actual fetch counts and the shared deadline. Keep
+the existing GitHub and search controls in `lookup.test.ts`.
+
 ## 1. Milestones
 
 | ID | Name | Result | Exit criteria |

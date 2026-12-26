@@ -255,6 +255,10 @@ Each kind of message looks different, the same in Feishu and in the app:
 
 ## 5. Errors
 
+A direct public page read can wait briefly and repeat one GET before
+returning its result. The table below describes model failures. It does
+not authorize replaying an external action when a response is missing.
+
 | Error | Handling | Owner sees |
 | --- | --- | --- |
 | Network, timeout, 429, 5xx | Retry 3× after 2 s, 10 s, 30 s | Nothing if a retry works |
