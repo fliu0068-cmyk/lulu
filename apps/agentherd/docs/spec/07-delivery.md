@@ -252,6 +252,15 @@ active use, after silence, before first contact after restart and following
 reconnection. The local tests provide no evidence of phone visibility.
 
 
+## E2E-LULU-EXIT-STATUS
+
+Run `scripts/lulu-v2/setup/exit-status.test.mjs` from the outer repository.
+Exercise the startup listeners with a fake Electron app and a temporary
+paired profile. Simulate repeated quit requests, a stopped Host, missing
+final heartbeat, expired login, changed binding and another process taking
+over the status file. No exited session can still claim a live connection.
+Verify the saved startup choice is unchanged.
+
 ## E2E-LULU-REQUEST-STOP
 
 Run `packages/core/test/e2e/request-stop.e2e.test.ts` with an isolated

@@ -32,6 +32,12 @@ remedy for either terminal state. Opening setup once preserves the old startup
 selection until the user completes the wizard. Reusing a profile cannot renew
 a revoked login. The desktop remains usable.
 
+On ordinary app quit, retire the desktop's connected snapshot after Host
+shutdown. Preserve a verified terminal reason from the same session. With
+no final heartbeat, report an unconfirmed connection. An older process
+must not replace a newer process's snapshot. An abrupt process exit may
+skip the final event. Check the process and current heartbeat separately.
+
 Each pending operation has its own message. Quote the full message and reply
 `同意` or `拒绝`. Resolve its exact server ID against one live item in this run.
 Reject ambiguous, stale, partial, voice and batch answers. For clients without a
