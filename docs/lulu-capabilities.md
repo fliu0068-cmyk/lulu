@@ -16,7 +16,7 @@
 桌面与入口 | 个人微信文字监听 | 新增 | 在线 | 现场 | 单实例持有状态库，既往本人收发成功 | 新版真机收发留到 W1 | scripts/lulu-v2/weixin/main.mjs
 桌面与入口 | 飞书与 Lark 对话渠道 | 原生 | 未选用 | 代码 | 当前只选本机渠道，不能据此判断飞书可登录 | 有需求再独立验证 | 渠道
 桌面与入口 | 主管聊天与状态 | 适配 | 在线 | 现场 | DeepSeek Flash 已启用；未在此次盘点发起新请求 | 检查失败提示与重试成本 | apps/agentherd/packages/host/src/host.ts
-桌面与入口 | 桌宠与动作图鉴 | 适配 | 在线 | 实测 | 38 段可点播，4 段仅点播，现场点过蓝发弹琴 | 补全逐段显示检查 | apps/agentherd/apps/desktop/src/renderer/src/pet/LuluGallery.tsx
+桌面与入口 | 桌宠与动作图鉴 | 适配 | 在线 | 实测 | 普通构建 38 段，4 段仅点播。自备两段的[本地预览](plans/2026-12-27-0256-feat-lulu-resting-poses-plan.md)已实测 40 段列表和两个新增点播 | 未逐段目测所有旧片，候选未随包分发 | apps/agentherd/apps/desktop/src/renderer/src/pet/LuluGallery.tsx
 桌面与入口 | 互动与闲逛 | 适配 | 已开 | 部分 | 漫游开启，点击、摸头、闲置调度与频率偏好有实现 | 验证边缘停靠与多屏拖动 | apps/agentherd/apps/desktop/src/renderer/src/pet/Pet.tsx
 桌面与入口 | 系统通知与静默 | 原生 | 已开 | 部分 | 通知开，未设固定免打扰或临时静音；曾拦截通知做逻辑验证 | 核实 macOS 横幅与睡眠后去重 | T8
 桌面与入口 | 对话与审批快捷键 | 原生 | 已开 | 现场 | 两组快捷键均有配置，未触发实际批准 | 检查热键冲突，不拿真审批试键 | apps/agentherd/packages/host/src/api.ts

@@ -1,18 +1,25 @@
 # Lulu 常驻待机动作扩充
 
-2026-12-27 · [#111](https://github.com/fliu0068-cmyk/lulu/issues/111) · 规划中 · [路线图](../../ROADMAP.md) · [协作约定](../../AGENTS.md)
+2026-12-27 · [#111](https://github.com/fliu0068-cmyk/lulu/issues/111) · 本地预览已验证 · [路线图](../../ROADMAP.md) · [协作约定](../../AGENTS.md)
 
 **首个可体验的结果**　打开桌宠的「动作图鉴」，点「慢慢仰头」或「背手发呆」。收起面板后，噜噜做完一次小动作，再自然换到另一种站姿。切换前后脸型、比例和脚底位置要对得上。此时有任务或审批，先显示任务状态。
 
-这份计划不增加素材或改变播放行为。按 [主线 1fd95d7](https://github.com/fliu0068-cmyk/lulu/tree/1fd95d75e08c3d342b429785251c605b8ef4f206) 盘点，二代桌宠有 38 段动作，其中 4 段常驻待机，4 段仅点播。以[待机轮换](../../apps/agentherd/docs/spec/07-delivery.md#lulu-resting-pose-rotation)和[动作图鉴](../../apps/agentherd/docs/spec/07-delivery.md#local-lulu-motion-gallery)为回归基线。旧版动画档案、旧版桌宠及已发布版本的记录保持原样。
+普通构建不增加候选素材。按 [主线 1fd95d7](https://github.com/fliu0068-cmyk/lulu/tree/1fd95d75e08c3d342b429785251c605b8ef4f206) 盘点，二代桌宠有 38 段动作，其中 4 段常驻待机，4 段仅点播。以[待机轮换](../../apps/agentherd/docs/spec/07-delivery.md#lulu-resting-pose-rotation)和[动作图鉴](../../apps/agentherd/docs/spec/07-delivery.md#local-lulu-motion-gallery)为回归基线。旧版动画档案、旧版桌宠及已发布版本的记录保持原样。
 
-**开工记录**　已核对开放的 #111，仓库 Issue 预检通过。先在独立构建里验证自备素材。普通构建不包含这些候选。素材许可未核实前，只提交兼容逻辑、测试和说明。
+## 本地预览进度
+
+[#112](https://github.com/fliu0068-cmyk/lulu/pull/112) 建立计划。#111 的 Issue 预检通过。U1–U4 的双片路径已在本机走通。下方清单另列未验完的反例。U5 仅交付接入逻辑、测试与说明。原片、成品和截图保留在本机。分发许可仍待核实，未发布或安装。
+
+- 在 `apps/agentherd` 使用锁定的 pnpm。按[素材要求](../../apps/agentherd/apps/desktop/src/renderer/src/pet/figures/NOTICE.md#optional-resting-poses)准备一段或两段文件，设置 `LULU_REST_PREVIEW_DIR` 为其所在目录的绝对路径，运行 `pnpm --filter @agentherd/desktop build:rest-preview`。普通 `build` 恢复原目录和轮换，保留偏好。
+- macOS arm64 本机从旧实现的 4 个失败用例开始，定向测试 86 项通过，桌面类型检查通过。单片两种组合由单测覆盖。普通构建与双片预览构建分别得到 38 和 40 段。两段成品共 73 帧，逐帧核对透明通道、时长及脚线，脚线变化最多 1 像素。
+- Electron 44.7.0 使用模拟 Host 验证逐片自动初始姿势、图鉴点播、工作与审批优先、旧偏好、坏图回退和减弱动态效果。第一次工作状态测试缺少模拟任务字段，已补齐。隐藏窗口曾在完成合成前抓帧失败，改为等待绘制后再测，中点四通道均为 255。
+- 另用隔离的真实本地 Host 跑两轮自然切换。依次为 11940、熊猫装、12024、探头、慢慢仰头，观察到 50 个过渡帧。背手发呆由指定选择与点播覆盖。未逐段目测全部旧片，未验证素材分发或安装包。
 
 ## 第一批怎么选
 
-19 段候选中，4 段已有透明底。先试两段全身站姿，各自验收。通过一段即可单独交付，另一段保留原因。下表是建议参数，编码结果待验。
+19 段候选中，4 段已有透明底。先试两段全身站姿，各自验收。通过一段即可单独交付，另一段保留原因。下表为本机样片的编码参数。
 
-| 候选 | 原片 | 建议首帧和总时长 | 首要检查 |
+| 候选 | 原片 | 实测首帧和总时长 | 首要检查 |
 | --- | --- | --- | --- |
 | 13 慢慢仰头 | 450 × 450，42 帧，4.20 秒 | 3.00 + 4.10 = 7.10 秒 | 上方留白多。按整段轮廓定位，仰头时头顶不裁切，脚底不漂 |
 | 14 背手发呆 | 155 × 155，31 帧，1.24 秒 | 4.00 + 1.20 = 5.20 秒 | 原片较小。看耳缘、口鼻和眼睛有无锯齿、糊边，保留原有轻晃 |
@@ -38,15 +45,15 @@ U1、U2、桌面依赖准备和许可核实可独立推进。文档 PR 只交付
 
 1. **同一只噜噜。** 用 [静态头像](../../desktop/renderer/lulu.png) 和现有 11940、12033、12024、11994 作参照。并排检查首帧、四分之一、中帧、四分之三、尾帧和首尾连播。核对耳形、眼距、宽口鼻、头顶橘子、体色和头身比例，再查每帧透明边。浅色、深色、棋盘底和实际图鉴尺寸都要看。按整段轮廓并集等比缩放到 192 × 192，脚线对齐 188/192。每段只用一组定位，不逐帧拉伸或消掉原有动作。
 2. **保持原速。** 在 `src/renderer/src/pet/figures/lulu/` 使用跨两个素材目录均唯一的 `resting-*.webp`。首帧应适合长停。只替换首帧时长，其余帧逐帧与原片比对。读回 WebP 的 ANMF 帧记录，首帧至少 3000 ms，其余每帧不超过 150 ms，总长至少 5000 ms，循环连续，`hold` 等于帧时长之和。
-3. **名称跟随片段。** [lulu-clips.ts](../../apps/agentherd/apps/desktop/src/renderer/src/pet/lulu-clips.ts) 当前把末两项移到前面并按位置命名。直接追加会错配「坐着等候」和「抬头眨眼」。用原始文件名或显式 ID 绑定名称、组别、批次与排序，避免依赖构建哈希和数组下标。不要改外层 `manifest.json`。测试拒绝同名文件、缺少 URL、重名和重复条目。
-4. **计数可核对。** 建议「新增」只显示本批入选片，旧 15 段仍可从「全部」点播，旧条目彼此顺序不变。若本批入选 0、1、2 段，「全部 / 待机 / 新增」分别为 38 / 4 / 15、39 / 5 / 1、40 / 6 / 2。仅点播始终为 4。检查 [LuluGallery.tsx](../../apps/agentherd/apps/desktop/src/renderer/src/pet/LuluGallery.tsx) 的首选项、筛选、重播、秒数和忙碌提示。
+3. **名称跟随片段。** [lulu-clips.ts](../../apps/agentherd/apps/desktop/src/renderer/src/pet/lulu-clips.ts) 原先把末两项移到前面并按位置命名。直接追加会错配「坐着等候」和「抬头眨眼」。用原始文件名或显式 ID 绑定名称、组别、批次与排序，避免依赖构建哈希和数组下标。不要改外层 `manifest.json`。测试拒绝同名文件、缺少 URL、重名和重复条目。
+4. **计数可核对。** 「新增」只显示本批入选片，旧 15 段仍可从「全部」点播，旧条目彼此顺序不变。若本批入选 0、1、2 段，「全部 / 待机 / 新增」分别为 38 / 4 / 15、39 / 5 / 1、40 / 6 / 2。仅点播始终为 4。检查 [LuluGallery.tsx](../../apps/agentherd/apps/desktop/src/renderer/src/pet/LuluGallery.tsx) 的首选项、筛选、重播、秒数和忙碌提示。
 5. **沿用现有时钟。** [Pet.tsx](../../apps/agentherd/apps/desktop/src/renderer/src/pet/Pet.tsx) 控制闲置间隔和小动作结束后的换姿。待机片自行循环。保留最近两段去重、取消不推进、全部手势静音后仍能换姿。17 段日常动作中仅 15 段能自动播放。翻滚、泡沫、泡澡和吃东西继续仅点播。保留 `lulu.idle.v1` 的节奏与禁用列表，不给常驻待机添加手势开关。
 6. **状态优先。** [LuluFigure.tsx](../../apps/agentherd/apps/desktop/src/renderer/src/pet/LuluFigure.tsx) 等新图加载后再淡入。工作、审批及其他任务状态不被预览覆盖。图像损坏时回退到原头像并清除偏移。减弱动态效果时桌宠保持静态、图鉴不播。点播不发消息、不改任务或审批。
 
 ## 如何验收与回退
 
-- [ ] 在 [pet-figures.test.ts](../../apps/agentherd/apps/desktop/test/pet-figures.test.ts) 保留原断言强度。以独立预期核对每个 ID 与名称、分组、时长和 0 / 1 / 2 段三种组合。固定选择输入覆盖每个新片及最近两段排除，不能只改计数。
-- [ ] 在 [lulu-motion.cjs](../../apps/agentherd/apps/desktop/test/lulu-motion.cjs) 同步更新原有四个待机 ID 的精确匹配。保留打包文件名边界，拒绝随机未知文件和仅点播动作。新增确定性用例强制命中每段，另按[交付规格](../../apps/agentherd/docs/spec/07-delivery.md#lulu-resting-pose-rotation)跑淡入中点和两轮自然切换，记录实际五步序列与画面。随机没抽到新片不能代替逐片验收。
+- [x] 在 [pet-figures.test.ts](../../apps/agentherd/apps/desktop/test/pet-figures.test.ts) 保留原断言强度。[预览测试](../../apps/agentherd/apps/desktop/test/lulu-rest-preview.test.ts)以独立预期核对每个 ID 与名称、分组、时长和 0 / 1 / 2 段三种组合。固定选择输入覆盖每个新片及最近两段排除，不能只改计数。
+- [x] 在 [lulu-motion.cjs](../../apps/agentherd/apps/desktop/test/lulu-motion.cjs) 同步更新原有四个待机 ID 的精确匹配。保留打包文件名边界，拒绝随机未知文件和仅点播动作。[图鉴测试](../../apps/agentherd/apps/desktop/test/lulu-gallery.cjs)强制命中每段，另按[交付规格](../../apps/agentherd/docs/spec/07-delivery.md#lulu-resting-pose-rotation)跑淡入中点和两轮自然切换，记录实际五步序列与画面。随机没抽到新片不能代替逐片验收。
 - [ ] 用旧偏好重启。核对活泼 10–25 秒、标准 20–60 秒、安静 60–120 秒。中断一次小动作，制造一次解码失败，再切换工作、审批和静态模式，核对前述边界。对照旧版，记录画面异常、失败和未测项。
 - [ ] 行为落地时同步[素材说明](../../apps/agentherd/apps/desktop/src/renderer/src/pet/figures/NOTICE.md)、允许公开的来源清单、两节交付规格及其测试、[能力表](../lulu-capabilities.md)与本计划。按实际结果区分源码、桌面实测和已发布版本。素材许可单独核验，不借用代码许可。
 - [ ] 形象、许可或运行时验收不通过时，撤出受影响条目及其文件、注册和相关预期。重核剩余集合。若状态抢占、旧名称或偏好出现回归，整批退回原来的 38 段和 4 段待机，保留旧偏好与原片。合入、安装和发布分别处理。

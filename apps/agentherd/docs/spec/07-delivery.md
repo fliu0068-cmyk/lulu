@@ -238,13 +238,17 @@ After an idle activity finishes, avoid the two most recent resting clips when at
 
 The upper image adds its premultiplied color to the lower image inside an isolated group. This keeps the shared silhouette opaque at the midpoint without blending with the desktop. In apps/desktop run `node_modules/.bin/electron test/lulu-fade.cjs` to verify the midpoint. After building, run `node scripts/lulu-v2/desktop-test.mjs --motion` from the outer repository root to sample two complete idle cycles with roaming disabled.
 
-The local preview has four quiet resting clips with a longer first frame and unchanged subsequent frame timing. The wave, panda, nightcap and snack clips use the existing occasional activity timer. The static portrait and task-driven moods are unchanged. The outer legacy desktop continues to use its original clips.
+The default build has four quiet resting clips with a longer first frame and unchanged subsequent frame timing. The wave, panda, nightcap and snack clips use the existing occasional activity timer. The static portrait and task-driven moods are unchanged. The outer legacy desktop continues to use its original clips.
 
 Idle transitions use a fixed per-clip offset and uniform scale around the source foot line (188/192). Apply placement to the incoming layer only and clear it for static or fallback portraits. Retain bath and eat in the local library but skip them during automatic selection because of jumps at their boundaries.
 
 ### Local Lulu motion gallery
 
-The expanded Lulu chat header opens a local gallery with the 15 recent additions first and all 38 clips available. Selecting a clip previews it in the panel and on an idle pet. Working and approval states retain priority. Reduced motion keeps the portrait still. The panel can adjust idle intervals (10–25, 20–60 or 60–120 seconds) and exclude individual gestures from automatic idle selection. Preferences persist locally. Manual previews neither send messages nor alter task state. Roll, foam, bath and eat are manual only.
+The default build opens a local gallery from the expanded chat header with the 15 recent additions first and all 38 clips available. Selecting a clip previews it in the panel and on an idle pet. Working and approval states retain priority. Reduced motion keeps the portrait still. The panel can adjust idle intervals (10–25, 20–60 or 60–120 seconds) and exclude individual gestures from automatic idle selection. Preferences persist locally. Manual previews neither send messages nor alter task state. Roll, foam, bath and eat are manual only.
+
+An explicit [local resting preview](../../apps/desktop/src/renderer/src/pet/figures/NOTICE.md#optional-resting-poses) accepts one or both owner-supplied files. The default build must ignore the preview directory even if its environment variable is set. With one or two files the gallery has 39 or 40 items, of which 5 or 6 are resting poses. Only the added items are marked new. Preserve the original 38 name-to-file pairs, grouping, relative order and saved preferences. Reject empty, malformed or mistimed inputs. If image loading fails, reset the incoming layer to the static portrait without its placement transform.
+
+In `apps/desktop`, run `node_modules/.bin/electron test/lulu-gallery.cjs --expect=0` after a standard build. For an opt-in build, replace 0 with the number of supplied files. The test uses the real renderer and a synthetic host. It selects each added pose at startup with controlled randomness, then checks both preview surfaces, working and approval priority, old names, preferences and a failed image request. Also run with `--force-prefers-reduced-motion` before the script name. The independent `--motion` test above still samples the real idle clock. Do not infer per-pose coverage from that random sample.
 
 Lulu card scenario (lulu-memory.test.ts): repeat a preference, correct it, forget it and verify a manual field survives.
 

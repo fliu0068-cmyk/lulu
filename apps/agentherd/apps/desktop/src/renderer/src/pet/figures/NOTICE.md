@@ -21,3 +21,30 @@ unchanged, in order: side, sway, greet, jump, step, rose, shades, guitar,
 tilt, spoon, tongue, roll and foam (activity-NAME.webp). Each source URL is
 recorded in the outer docs/lulu-assets/batch-03.json. These clips are also
 local previews, outside the upstream MIT license.
+
+## Optional resting poses
+
+The repository contains no artwork for the two additional poses. Use only
+local files that you are allowed to process. Keep the inputs and resulting
+preview outside public branches, review attachments and release packages.
+This project grants no rights to redistribute third-party artwork.
+
+Supply one or both of these transparent looping 192 × 192 animated WebP
+files in a separate local directory. Align the foot line to 188 of 192.
+The first frame carries the pause. Keep each later frame at its original speed.
+
+| File | Frames | First frame | Each later frame | Total |
+| --- | ---: | ---: | ---: | ---: |
+| `resting-slow-look-up.webp` | 42 | 3000 ms | 100 ms | 7100 ms |
+| `resting-hands-back.webp` | 31 | 4000 ms | 40 ms | 5200 ms |
+
+From `apps/agentherd`, set `LULU_REST_PREVIEW_DIR` to that directory's
+absolute path and run `pnpm --filter @agentherd/desktop build:rest-preview`.
+Only the two named files are considered. Each must be a regular file of at
+most 8 MiB. The build checks the animation container and frame clock.
+Verify the actual decoded images and the character in the desktop window
+as described in the [gallery scenario](../../../../../../../docs/spec/07-delivery.md#local-lulu-motion-gallery).
+
+Use `pnpm --filter @agentherd/desktop build` to return to the original
+catalog. The standard build neither reads the directory nor carries over
+the optional assets. The outer legacy desktop is unchanged.

@@ -1,6 +1,7 @@
 // Lulu's transparent clips already contain timed frames. Only choose the *action*
 // here; the host still owns task state, the fidget timer and the walking path.
 import manifest from "../../../../../../../../desktop/renderer/poses/manifest.json";
+import { localRests, previewAsset } from "./local-rests";
 import type { Mood } from "./pet-state";
 
 const sources = import.meta.glob<string>(
@@ -15,7 +16,17 @@ const sources = import.meta.glob<string>(
     eager: true,
   },
 );
-const urls = new Map(Object.entries(sources).map(([path, url]) => [path.split("/").at(-1), url]));
+const urls = new Map<string, string>();
+for (const [path, url] of Object.entries(sources)) {
+  const file = path.slice(path.lastIndexOf("/") + 1);
+  if (urls.has(file) || !url) throw new Error(`Duplicate or empty Lulu asset: ${file}`);
+  urls.set(file, url);
+}
+function source(file: string) {
+  const src = urls.get(file);
+  if (!src) throw new Error(`Missing Lulu asset: ${file}`);
+  return { file, src };
+}
 
 // Props and gestures play once on the existing activity clock.
 const occasional = new Map([
@@ -45,19 +56,40 @@ const additions = [
   { mood: "preview", src: "activity-roll.webp", hold: 2700, label: "roll" },
   { mood: "preview", src: "activity-foam.webp", hold: 1300, label: "foam" },
 ];
-export const clips = [
-  ...additions.map((item) => ({ ...item, src: urls.get(item.src) })),
+const stock = [
+  ...additions.map((item) => ({ ...item, ...source(item.src) })),
   ...manifest.items
     .filter((item) => item.state !== "resting" || occasional.has(item.file))
     .map((item) => ({
       mood: occasional.has(item.file) ? "activities" : item.state,
-      src: urls.get(item.file),
+      ...source(item.file),
       hold: item.hold_ms,
       label: occasional.get(item.file) ?? item.label,
     })),
-  ...calm.map(([file, hold]) => ({ mood: "resting", src: urls.get(file), hold, label: null })),
+  ...calm.map(([file, hold]) => ({ mood: "resting", ...source(file), hold, label: null })),
 ];
-export type LuluClip = (typeof clips)[number];
+export type LuluClip = (typeof stock)[number];
+
+declare const __LULU_LOCAL_RESTS__: string[];
+const requested = typeof __LULU_LOCAL_RESTS__ === "undefined" ? [] : __LULU_LOCAL_RESTS__;
+const selected = localRests.filter((pose) => requested.includes(pose.file));
+if (selected.length !== requested.length) throw new Error("Unknown or duplicate preview pose");
+const preview = selected.map(({ file, name, frames, first, step }) => ({
+  clip: {
+    ...sourceForPreview(file),
+    mood: "resting",
+    hold: first + (frames - 1) * step,
+    label: null,
+  },
+  name,
+  fresh: true,
+  group: "待机",
+}));
+function sourceForPreview(file: string) {
+  if (urls.has(file)) throw new Error(`Duplicate preview asset: ${file}`);
+  return { file, src: `./${previewAsset(file)}` };
+}
+export const clips: LuluClip[] = [...stock, ...preview.map((row) => row.clip)];
 
 // Entry/exit silhouettes measured on the 192px source canvas. Keep the
 // original motion inside each clip and correct only its placement as a whole.
@@ -129,37 +161,47 @@ const names: Record<string, string> = {
   snack: "零食",
   nightcap: "睡帽",
 };
-const batchNames = [
-  "坐着等候",
-  "抬头眨眼",
-  "皱眉侧看",
-  "左右摇摆",
-  "举手招呼",
-  "张臂蹦跳",
-  "原地踏步",
-  "墨镜送花",
-  "墨镜吃零食",
-  "蓝发弹琴",
-  "紫发歪头",
-  "举勺挥手",
-  "吐舌头",
-  "翻滚起身",
-  "泡沫发呆",
-];
+// These names belong to specific files. New poses must never steal an old name or number.
+const recent = new Map([
+  ["resting-12024.webp", "坐着等候"],
+  ["resting-11994.webp", "抬头眨眼"],
+  ["activity-side.webp", "皱眉侧看"],
+  ["activity-sway.webp", "左右摇摆"],
+  ["activity-greet.webp", "举手招呼"],
+  ["activity-jump.webp", "张臂蹦跳"],
+  ["activity-step.webp", "原地踏步"],
+  ["activity-rose.webp", "墨镜送花"],
+  ["activity-shades.webp", "墨镜吃零食"],
+  ["activity-guitar.webp", "蓝发弹琴"],
+  ["activity-tilt.webp", "紫发歪头"],
+  ["activity-spoon.webp", "举勺挥手"],
+  ["activity-tongue.webp", "吐舌头"],
+  ["activity-roll.webp", "翻滚起身"],
+  ["activity-foam.webp", "泡沫发呆"],
+]);
+const byFile = new Map(stock.map((clip) => [clip.file, clip]));
 const ordered = [
-  ...clips.slice(-2),
-  ...clips.slice(0, additions.length),
-  ...clips.slice(additions.length, -2),
+  ...Array.from(recent.keys(), (file) => {
+    const clip = byFile.get(file);
+    if (!clip) throw new Error(`Missing gallery item: ${file}`);
+    return clip;
+  }),
+  ...stock.filter((clip) => !recent.has(clip.file)),
 ];
-export const gallery = ordered.map((clip, i) => ({
-  clip,
-  name:
-    batchNames[i] ??
-    names[clip.label ?? ""] ??
-    groups[clip.mood] + " " + (1 + ordered.slice(0, i).filter((c) => c.mood === clip.mood).length),
-  fresh: i < batchNames.length,
-  group: manualOnly(clip) ? "仅点播" : groups[clip.mood],
-}));
+export const gallery = [
+  ...preview,
+  ...ordered.map((clip, i) => ({
+    clip,
+    name:
+      recent.get(clip.file) ??
+      names[clip.label ?? ""] ??
+      groups[clip.mood] +
+        " " +
+        (1 + ordered.slice(0, i).filter((c) => c.mood === clip.mood).length),
+    fresh: !preview.length && recent.has(clip.file),
+    group: manualOnly(clip) ? "仅点播" : groups[clip.mood],
+  })),
+];
 
 export type IdleOptions = { pace: "quiet" | "normal" | "active"; muted: string[] };
 export const idleKey = "lulu.idle.v1";
