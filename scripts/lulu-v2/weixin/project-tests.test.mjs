@@ -828,6 +828,45 @@ test("a remembered restricted check can follow one explicit edit after restart",
   }
 });
 
+test("a one-time reference is absent from a remembered check after restart", mac, async (t) => {
+  const w = projectCheck(t);
+  const folder = join(w.base, "Design drafts");
+  mkdirSync(folder);
+  const draft = join(folder, "title.txt");
+  writeFileSync(draft, "before");
+  writeFileSync(w.entry, [
+    'const assert = require("node:assert/strict");',
+    'assert.equal(require("./math.cjs")(21), 42);',
+    'assert.throws(() => require("node:fs").readFileSync(' + JSON.stringify(draft) + '),',
+    '  (e) => ["EPERM", "EACCES"].includes(e.code));',
+  ].join("\n"));
+  const first = await owner(t, w);
+  try {
+    await first.f.say(w.grant + "并核对文案「" + w.file + "」与参考稿「" + draft + "」");
+    const [card] = first.feed.pending();
+    assert.ok(card?.body.includes(draft));
+    assert.match(card.body, /math\.test\.cjs.*math\.cjs/su);
+    await first.feed.press(card.target, "grant-project");
+    await first.result(/两份文案一致[\s\S]*已授权项目/u);
+    assert.ok(!first.f.sent.some((m) => m.text?.includes("退出码")));
+    assert.equal(readFileSync(w.file, "utf8"), "before");
+  } finally {
+    await first.herd.stop();
+  }
+  const next = await owner(t, w, () => true, first.f.home);
+  try {
+    await next.f.say("任务列表");
+    await next.feed.say(w.edit);
+    await next.result(/已修改 1 处[\s\S]*受限测试正常退出（退出码 0）/u);
+    assert.equal(next.feed.pending().length, 0);
+    assert.equal(readFileSync(w.file, "utf8"), "after");
+    assert.equal(readFileSync(draft, "utf8"), "before");
+    assert.ok(next.f.sent.every((m) => !m.text?.includes(folder)));
+  } finally {
+    await next.herd.stop();
+  }
+});
+
 async function grantCheck(o, w) {
   await o.f.say("任务列表");
   await o.feed.say(w.grant);

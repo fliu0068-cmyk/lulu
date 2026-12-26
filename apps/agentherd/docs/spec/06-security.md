@@ -217,3 +217,19 @@ permissions. The file helper and launcher must agree on the directory.
 Check the command inputs before starting the full sequence and at launch.
 A changed root, incomplete edit or lost authorization stops later work.
 The machine choice has the same risks and limits as a standalone run.
+
+## A one-time reference for a project
+
+[ADR 0148](../adr/0148-lulu-project-reference.md) keeps both reads out
+of the saved action. Accept a decision only from the paired channel or
+its pet. A direct invocation cannot approve a file step. Require a single
+project, one file beneath it, and a separate reference outside it and
+the profile. Check deny rules and reject hidden paths, links, changed
+metadata and invalid text. Use the helper with both descriptors held.
+Keep file contents local and report only equality or a stopped check.
+
+A valid difference is a completed comparison. It may precede an explicit
+project choice. Invalidate the pending read if the owner revokes, the
+pairing changes or a newer project offer supersedes it. Recheck the
+project and any test inputs before saving. A later comparison requires
+its own one-use card even for the same two files.

@@ -489,3 +489,23 @@ during download and after the write. Verify no account-wide authority
 survives. For the signed app, also exercise the actual Host socket from
 the outer scoped-files suite. Run a local test that observes the edit.
 Record handset receipt separately from simulated delivery.
+
+## E2E-LULU-PROJECT-REFERENCE
+
+Run the Core decision and project suites, the native scoped file suite,
+and the Weixin scoped file and project test journeys. Use the same
+journeys with the signed Mac application and its own helper.
+
+- Combine a project offer with a reference in a folder containing spaces.
+  Verify the full card, no read before approval, and no permission on
+  refusal or a single step. Deliver a duplicate answer from the other
+  surface. Expect one comparison and no edit or test.
+- Change the project root, the draft, its parent, or its type. Try
+  hidden inputs, links, invalid UTF-8 and a denial. Hold a read across
+  cancellation, expiry, a replacement offer, and loss of pairing.
+  No failed comparison may save a new project action.
+- Inspect the project table after confirmation and restart. Edit in the
+  project and run the named restricted check. Verify that the test is
+  denied access to the draft. Ask to compare again and require a new
+  one-use decision. Revoke and regrant before answering the old card.
+  Confirm both files and the recorded project permissions directly.
