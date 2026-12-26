@@ -2,9 +2,9 @@
 
 **住在你 Mac 里的 AI 个人助手。** 帮你查资料、写代码、跟进任务。出门在外，也能从微信交代事情。
 
-**[下载 Lulu for Mac ↓](https://github.com/fliu0068-cmyk/lulu/releases/latest/download/Lulu-arm64.dmg)**　·　[安装指南](docs/lulu-install.md)　·　[English](README.en.md)
+**[从源码验证 Lulu](docs/lulu-install.md#从源码验证)**　·　[设置指南](docs/lulu-install.md)　·　[English](README.en.md)
 
-适用于 Apple Silicon Mac，建议 macOS 14 或更高版本。安装包未经 Apple 公证，系统可能阻止打开。
+Lulu 只提供源码。本地构建需要 Apple Silicon Mac，建议使用 macOS 14 或更高版本。已有安装请保留个人档案，只运行一个版本。1.0.4 [可能覆盖审批期间新出现的同名文件](https://github.com/fliu0068-cmyk/lulu/issues/64)。发现重名请拒绝写入。
 
 <p align="center">
   <img src="docs/lulu-onboarding.png" width="720" alt="噜噜在 Mac 上向你打招呼">
@@ -28,7 +28,7 @@
 
 ## 第一次使用
 
-1. 打开 DMG，将「噜噜」拖入「应用程序」，启动后点「开始设置」。
+1. 打开本地构建或已有的「噜噜」，首次使用点「开始设置」。
 2. 选择模型服务，填写模型和密钥。支持 DeepSeek、OpenAI、Claude、Gemini 等服务，也能接入兼容接口和本地模型。测试和使用可能产生费用。
 3. 想在手机上使用就用本人微信扫码，也可以点「只用桌面」。
 4. 离开 Mac 前，在「开始体验」点「检查远程权限…」→「逐项检查」，按系统提示授权。以后可右键点击程序坞中的噜噜复查。
