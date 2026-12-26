@@ -234,3 +234,37 @@ it("keeps noted findings quiet and refuses action text as discovery authority", 
   expect(h.host.discovery().items[0].resolved).toBe(false);
   expect(h.host.pet().pending).toHaveLength(0);
 });
+
+it("drops queued evidence after a correction and does not restore a cancelled send on re-enable", async () => {
+  const guards: (() => boolean)[] = [];
+  const send = vi.fn<DiscoverySend>(async (_text, current) => {
+    guards.push(current);
+    return { status: "accepted", serverId: String(guards.length) };
+  });
+  const h = await setup("now", send);
+  h.change({ kind: "conversation", enabled: true });
+  h.change({ kind: "weixin", enabled: true });
+  const item = await h.add("当前资料");
+  h.phone("我还差什么", "1");
+  expect(guards[1]()).toBe(true);
+  await h.host.petSay("发现 " + item.messageId + " 纠正：我已不负责附件");
+  expect(guards[1]()).toBe(false);
+  await h.add("另一条通知");
+  const pending = guards.at(-1);
+  expect(pending?.()).toBe(true);
+  h.change({ kind: "weixin", enabled: false });
+  h.change({ kind: "weixin", enabled: true });
+  expect(pending?.()).toBe(false);
+});
+
+it("does not treat a request to submit as completion or shift a repeated completion to another finding", async () => {
+  const h = await setup();
+  h.change({ kind: "conversation", enabled: true });
+  const a = await h.add("项目一");
+  await h.host.petSay("发现 " + a.messageId + " 提交");
+  expect(h.host.discovery().items[0].resolved).toBe(false);
+  const b = await h.add("项目二");
+  await h.host.petSay("发现 " + b.messageId + " 已解决");
+  await h.host.petSay("已解决");
+  expect(h.host.discovery().items.find((i) => i.id === a.id)?.resolved).toBe(false);
+});

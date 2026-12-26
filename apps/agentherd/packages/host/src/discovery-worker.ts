@@ -323,6 +323,7 @@ export class DiscoveryWorker {
           (action.kind === "weixin" && (!this.opts.send || state.conversation !== true))
         )
           throw Error("请先确认当前档案和提醒方式。");
+        this.conversation.invalidate();
         if (action.kind === "conversation") {
           this.cancelDigest();
           this.journal.save({ conversation: action.enabled, weixin: false });
@@ -335,6 +336,7 @@ export class DiscoveryWorker {
       case "enable": {
         if (typeof action.enabled !== "boolean") throw Error("开关无效。");
         if (action.enabled === state.enabled) break;
+        this.conversation.invalidate();
         this.journal.save({
           enabled: action.enabled,
           conversation: false,
@@ -649,7 +651,14 @@ export class DiscoveryWorker {
       prior.status !== "unavailable" &&
       (prior.status !== "expired" || original.expired)
     )
-      return this.finish(run, "unchanged", { ...prior, checkedAt });
+      return this.finish(run, "unchanged", {
+        ...prior,
+        checkedAt,
+        eligibility:
+          prior.eligibility && prior.eligibility.context === this.context()
+            ? { ...prior.eligibility, until: plan.validUntil }
+            : prior.eligibility,
+      });
     run.rechecking = prior?.id;
     const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal, clues);
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");

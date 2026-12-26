@@ -24,7 +24,7 @@ export interface ConversationOptions {
 
 const codePattern = /^发现\s*[#＃]?([0-9a-f]{8})(?:[\s，,：:]+|$)/iu;
 const done =
-  /^(?:我)?(?:已经|已)?(?:解决|处理|完成|提交|投递|投过|交过|做完|搞定)(?:好了|过了|了)?$/u;
+  /^(?:我)?(?:(?:已经|已)(?:解决|处理|完成|提交|投递|投过|交过|做完|搞定)(?:好了|过了|了)?|(?:解决|处理|完成|提交|投递|投过|交过|做完|搞定)(?:好了|过了|了)|投过|交过|搞定)$/u;
 const stop =
   /^(?:(?:这家(?:公司)?|这个来源|这个方向|这门课|这条|这个|它)(?:我)?(?:不用|别|不要|不再)(?:再)?(?:看|跟|查|关注|提醒|推送)(?:我)?了?|(?:暂停|停止)(?:这个)?(?:来源|提醒|关注)|别再提醒我了)$/u;
 const question =
@@ -72,6 +72,10 @@ function answer(i: DiscoveryItem, words: string) {
 export class DiscoveryConversation {
   private readonly journal: DiscoveryStore;
   private readonly opts: ConversationOptions;
+  private generation = 0;
+  invalidate() {
+    this.generation++;
+  }
   constructor(journal: DiscoveryStore, opts: ConversationOptions) {
     this.journal = journal;
     this.opts = opts;
@@ -152,19 +156,20 @@ export class DiscoveryConversation {
     if (paired) this.forward(post, true);
   }
 
-  private forward(post: DiscoveryPost, proactive: boolean) {
+  private forward(post: DiscoveryPost, proactive: boolean, evidence = false) {
+    const generation = this.generation;
     const send = this.opts.send;
     const current = () =>
+      generation === this.generation &&
       this.active() &&
       this.journal.state.weixin === true &&
       this.posts.some((p) => p.seq === post.seq) &&
-      (!proactive ||
-        (!this.opts.quiet() &&
-          !this.opts.busy() &&
-          post.refs.every((ref) => {
-            const i = this.journal.item(ref.id);
-            return i && matches(ref, i) && this.opts.valid(i, true);
-          })));
+      (!proactive || (!this.opts.quiet() && !this.opts.busy())) &&
+      (!(proactive || evidence) ||
+        post.refs.every((ref) => {
+          const i = this.journal.item(ref.id);
+          return i && matches(ref, i) && this.opts.valid(i, proactive);
+        }));
     if (!send || !current()) return;
     // Phone notices never include private excerpts, titles, links or model text.
     const text = proactive
@@ -224,9 +229,9 @@ export class DiscoveryConversation {
       )
         return false;
     }
-    const respond = (refs: DiscoveryRef[], text: string, owner?: string) => {
+    const respond = (refs: DiscoveryRef[], text: string, owner?: string, evidence = false) => {
       const post = this.append(refs, text, owner);
-      if (phone) this.forward(post, false);
+      if (phone) this.forward(post, false, evidence);
       return true;
     };
     const options = s.items
@@ -249,7 +254,13 @@ export class DiscoveryConversation {
             .map((r) => label(r) + (phone ? "" : " · " + title(this.journal.item(r.id)!)))
             .join("\n"),
       );
-    const item = this.journal.item(refs[0].id)!;
+    const item = this.journal.item(refs[0].id);
+    if (!item) return false;
+    // Never reinterpret a repeated completion as acting on a different item.
+    if (!direct && !this.posts.at(-1)?.refs.some((ref) => matches(ref, item)))
+      return respond(refs, "上一条发现已失效。请注明要处理的发现编号。");
+    if (words.startsWith("这家公司") && item.opportunity?.kind !== "job")
+      return respond(refs, "这条发现不是招聘岗位，请指定要暂停的公司对应的发现编号。");
     if (!this.opts.safe(msg)) return respond(refs, "请去掉敏感内容后再说，未记录这条回复。");
     if (stop.test(words)) {
       this.opts.act(item, "stop");
@@ -272,6 +283,6 @@ export class DiscoveryConversation {
       /提交|投递|发给|联系|发送|发邮件|执行|同意|批准|授权|拒绝|删除|转发|运行/u.test(words)
     )
       return respond(refs, "这里只能核对发现，未执行任务或审批。如需实际操作，请另发独立指令。");
-    return respond(refs, label(refs[0]) + "\n" + answer(item, words), msg);
+    return respond(refs, label(refs[0]) + "\n" + answer(item, words), msg, true);
   }
 }
