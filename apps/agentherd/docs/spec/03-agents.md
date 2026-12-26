@@ -111,11 +111,15 @@ Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd'
 `pi --mode rpc --no-session -e extension/gate.ts` (plus `-e extension/mcp.ts` when stdio
 `mcpServers` offer tools) for each ACP session:
 
-- For an explicit new single-page HTML task from the paired Weixin owner, the
-  Herder can narrow a scratch Pi worker's first turn to write and read for
-  the requested filename. Block other tool calls on that turn, restore the
-  normal tools at agent end, and keep the ordinary write decision. A long
-  HTML write carries a bridge-computed digest alongside the shortened preview.
+- For an explicit new single-page HTML task from Weixin or its paired desktop pet,
+  the Herder narrows the first scratch Pi turn to `lulu_create_html`
+  ([0152](../adr/0152-lulu-exclusive-page-creation.md)). It needs both
+  ordinary read and write tools. Ask once for the requested name and
+  content. Reserve one attempt before asking. Create exclusively and verify
+  through the same descriptor. A conflict stops the request without reading
+  the other file. Restore the prior tool list at agent end. A later edit
+  needs a separate decision. The bridge computes a digest for long HTML
+  content even if the approval card shows a shortened preview.
 - The Pi bridge keeps the full command for the guard list, rules and the owner's review.
   The title can be a short first line. Large file contents still use the argument preview limit.
 - The gate asks before every tool except `read`, `grep`, `find`, `ls` inside the session

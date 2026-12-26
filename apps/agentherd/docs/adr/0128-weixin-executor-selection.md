@@ -1,5 +1,7 @@
 # ADR 0128. Bind Weixin dispatch to a configured executor and model
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for the isolated Lulu preview, 2026-12-18.
 
 A Pi default can hide a usable service or silently change the model an

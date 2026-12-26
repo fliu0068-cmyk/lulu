@@ -40,7 +40,7 @@ cd lulu
 ```
 
 3. 首次绑定本人微信时运行 `scripts/lulu-v2/weixin/绑定微信.command` 并扫码。确认没有其他监听、退出已有预览桌宠后，在根目录运行 `scripts/lulu-v2/weixin/启用微信电脑控制.command`。此命令关联桌面后直接启动当前主管。已有正常绑定的用户无需重新扫码。
-4. 如需操作应用，阅读并运行 `scripts/lulu-v2/weixin-supervisor/build-computer.command`，在 macOS 辅助功能中授权 Lulu Computer Plus。已有该组件时保留现有签名。网页读取和旧版界面工具各有独立组件，见[组件目录](../scripts/lulu-v2/weixin-supervisor/)。
+4. 如需操作应用，阅读并运行 `scripts/lulu-v2/weixin-supervisor/build-computer.command`，在 macOS 辅助功能中授权 Lulu Computer Plus。已有该组件时保留现有签名。网页读取和旧版界面工具各有独立组件，见[组件目录](https://github.com/fliu0068-cmyk/lulu/tree/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin-supervisor/)。
 
 ## 启动与升级
 
