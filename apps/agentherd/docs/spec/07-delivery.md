@@ -771,7 +771,9 @@ Record real model, public source and desktop results separately.
 3. Compare two advisor notices. Show what changed and distinguish a new
    assignee or a forwarded notice from a confirmed owner responsibility.
    Check that reversing the time direction cannot override explicit dates.
-4. Pause, withdraw while ranking, try a stale edit and switch profiles.
+4. Queue distinct originals and revise one while the first check runs. Each
+   record gets one turn with the latest version. Pause, withdraw while ranking,
+   try a stale edit and switch profiles.
    A late response cannot restore a withdrawn item or expose it elsewhere.
 5. With explicit admission intent check the [official index](https://yzb.seu.edu.cn/6677/list.htm)
    and a matching article. An old registration window, a wrong title, an

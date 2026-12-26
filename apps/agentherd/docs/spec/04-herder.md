@@ -934,8 +934,8 @@ Settings, every six hours while the Host runs, or when a GitHub source in
 sort mode keeps fresh letters. The first poll, tests of sources and digest
 replay do not count. Manual and scheduled checks can revisit letters from
 the past 30 days. Recheck the source, record type and current keyword filter
-before reading and recording a result. Coalesce clicks and keep at most one
-pending event.
+before reading and recording a result. Coalesce clicks and keep at most one pending mailbox event. Keep one pending
+check per shared study. Edits to a queued record use the latest version.
 Stop a check after one minute, on disable or when the Host shuts down.
 
 Take a bounded sample of recent owner turns and active, owner-backed notes.

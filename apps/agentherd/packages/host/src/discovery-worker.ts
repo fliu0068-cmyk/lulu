@@ -69,7 +69,8 @@ export class DiscoveryWorker {
   private timer?: NodeJS.Timeout;
   private active?: Run;
   private pending?: StoredLetter;
-  private pendingStudy?: string;
+  // Bounded by the profile limit. Keep one pending check per shared record.
+  private readonly pendingStudies = new Set<string>();
   private stopped = false;
 
   constructor(opts: Options) {
@@ -141,7 +142,7 @@ export class DiscoveryWorker {
   stop() {
     this.stopped = true;
     this.pending = undefined;
-    this.pendingStudy = undefined;
+    this.pendingStudies.clear();
     clearInterval(this.timer);
     this.cancel();
   }
@@ -159,7 +160,7 @@ export class DiscoveryWorker {
         });
         if (!action.enabled) {
           this.pending = undefined;
-          this.pendingStudy = undefined;
+          this.pendingStudies.clear();
           this.cancel();
         }
         this.schedule();
@@ -188,8 +189,9 @@ export class DiscoveryWorker {
         });
         if (!refresh) break;
         if (this.active?.study === record.id || this.active?.source?.topic === topic) this.cancel();
+        if (record.receipt) this.pendingStudies.delete(record.id);
         if (!record.receipt && !this.journal.paused(topic)) {
-          if (this.active) this.pendingStudy = record.id;
+          if (this.active) this.pendingStudies.add(record.id);
           else this.start("study", undefined, record.id);
         }
         if (!this.active) this.drain();
@@ -199,7 +201,7 @@ export class DiscoveryWorker {
         const record = state.studies?.find((s) => s.id === action.id);
         if (!record || record.revision !== action.revision) throw Error("资料已经更新，请刷新。");
         const topic = studyTopic(record.id);
-        if (this.pendingStudy === record.id) this.pendingStudy = undefined;
+        this.pendingStudies.delete(record.id);
         // A manual planner might still be using this record's short excerpt.
         const cancel =
           this.active &&
@@ -324,9 +326,8 @@ export class DiscoveryWorker {
   }
 
   private drain() {
-    if (this.pendingStudy) {
-      const id = this.pendingStudy;
-      this.pendingStudy = undefined;
+    for (const id of this.pendingStudies) {
+      this.pendingStudies.delete(id);
       this.start("study", undefined, id);
       return;
     }

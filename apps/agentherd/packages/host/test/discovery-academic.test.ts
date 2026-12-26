@@ -278,3 +278,29 @@ it("does not run on a forward, use an unrelated receipt or accept an invented co
   h.change(append(h.current(), "material", material));
   expect((await h.done()).items[0]).toMatchObject({ status: "unavailable", decision: "noted" });
 });
+
+it("keeps distinct pending originals and coalesces two edits to the same study", async () => {
+  const h = setup();
+  let release!: (s: string) => void;
+  h.rank.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  h.change(fresh());
+  await vi.waitFor(() => expect(h.rank).toHaveBeenCalledOnce(), { interval: 2 });
+  const start = fresh();
+  if (start.kind !== "shareStudy" || !("title" in start)) throw Error("fixture");
+  h.change({ ...start, title: "第二份报告" });
+  const second = h.current();
+  h.change(append(second, "notice", prior, ago(1)));
+  h.change({ ...start, title: "第三份报告" });
+  h.rank.mockResolvedValueOnce(JSON.stringify({ ...base, fact: prior, previous: details }));
+  release(JSON.stringify(base));
+  const result = await h.done();
+  expect(result.items.map((i) => i.academic?.title).sort()).toEqual(
+    ["实验汇报", "第二份报告", "第三份报告"].sort(),
+  );
+  expect(h.rank).toHaveBeenCalledTimes(3);
+});
