@@ -266,6 +266,13 @@ not authorize replaying an external action when a response is missing.
 | Every model fails | The owner's message stays queued and runs when a model works; a timer or letter waits and is tried again quietly | Red card with the error, the start of the owner's words and 「重试」, once; closed when what it held ran, or as out of date after a restart (ADR 0037) |
 | 401, no balance, 400 | No retry | Red card naming what to change |
 
+These retries apply to work that can still run. A paired refusal, skip,
+timeout or cancellation ends the request, including a held retry. The task
+report accounts for completed and unconfirmed steps. A connection request
+may already have asked the owner or started opening an app. Do not replay
+it after a model error. Ask the owner to check the pending question or the
+connection in Settings. An unrelated pending message still resumes.
+
 The owner's message is never dropped silently: it is handled, or the owner is told why not.
 
 ## 6. The 主管 page and its action log
@@ -403,11 +410,6 @@ State when installation or testing never started. Report observed exits
 without exposing script output. If a helper disconnects, keep verified
 progress and describe the remaining uncertainty.
 
-An explicit one-time edit followed by a named restricted check also
-stays outside the model. The owner chooses the two steps together or the
-edit alone. Report the confirmed write even if the script fails or
-cannot start. Avoid claims that the script inspected the changed text.
-
 ## Compare a project document with a temporary draft
 
 A standalone paired message can name two existing documents while the
@@ -427,3 +429,8 @@ even when the named replacement fails validation. Show each final path,
 explain that modules can run code, and ask for a fresh decision. Allow
 clearing all optional modules. Keep the original test and the one-run
 limit. A saved project action cannot be edited through this request.
+
+An explicit one-time edit followed by a named restricted check also
+stays outside the model. The owner chooses the two steps together or the
+edit alone. Report the confirmed write even if the script fails or
+cannot start. Avoid claims that the script inspected the changed text.

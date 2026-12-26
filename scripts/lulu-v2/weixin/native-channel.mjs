@@ -11,6 +11,7 @@ import { herdUiPlain } from "../../../apps/agentherd/packages/protocol/src/herd-
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { inbound, openState } from "./bridge.mjs";
+import { ownerPageRequest, pageChoice } from "../../../apps/agentherd/packages/host/src/page-pickup.ts";
 import { download, imageExt, uploadPage } from "./media.mjs";
 import { nativeTransport } from "./transport.mjs";
 import {
@@ -139,6 +140,20 @@ export class WeixinChannel {
   }
   messages = new Map();
   pickups = new Map();
+  pageRequests = new WeakMap();
+  pageReports = new Map();
+  attachmentReceipts = new Map();
+  pageTopic = { reports: [] };
+  pageEpoch = 0;
+  pagePickup(message) {
+    const grant = this.pageRequests.get(message);
+    this.pageRequests.delete(message);
+    return grant;
+  }
+  resetPageTopic(competing = false) {
+    this.pageTopic = { reports: [], competing };
+    this.pageEpoch++;
+  }
   tools = new Map();
   finishedTools = new Map();
   closed = new Map();
@@ -192,6 +207,10 @@ export class WeixinChannel {
     this.pending.clear();
     this.messages.clear();
     this.pickups.clear();
+    this.pageReports.clear();
+    this.attachmentReceipts.clear();
+    this.resetPageTopic();
+    this.pageCursor = undefined;
     this.tools.clear();
     this.finishedTools.clear();
     this.context = undefined;
@@ -285,6 +304,8 @@ export class WeixinChannel {
         store.receipt(input.id, "ignored");
         return;
       }
+      const topic = this.pageTopic;
+      this.resetPageTopic();
       this.context = { token: m.context_token, run: randomUUID() };
       if (input.tooLong)
         await this.note("消息超过 3000 字，未执行，请分段发送。");
@@ -292,7 +313,7 @@ export class WeixinChannel {
         // Only unresolved approvals can cross the first contact boundary.
         // Never replay old desktop conversation, reports or closed decisions.
         for (const request of this.pending.values()) this.offer(request);
-        await this.route(m, input);
+        await this.route(m, input, topic);
         // Let this input settle before adding candidates. Do not block incoming approvals.
         if (this.followUps && this.live() && this.context?.token) {
           const context = this.context;
@@ -312,23 +333,57 @@ export class WeixinChannel {
       await this.note("这条消息处理未完成，请先在桌面核对任务状态。");
     }
   }
-  async route(m, input) {
+  async route(m, input, topic) {
     const item = m.item_list[0],
       quote = item.ref_msg;
     const hasQuote = Object.hasOwn(item, "ref_msg");
     const quoted = quoteId(quote);
+    const arrival = this.context;
+    const epoch = this.pageEpoch;
     const voice = item.type === Type.VOICE;
     const text = (voice ? item.voice_item?.text : input.text)?.trim() ?? "";
+    if ((voice || item.type === Type.TEXT) &&
+        Object.keys(item).some((key) => key.endsWith("_item") && key !== (voice ? "voice_item" : "text_item")))
+      return this.note("请单独发送一段文字或语音，未执行混合请求。");
     if (voice && (!text || text.length > 3000))
       return this.note("未取得有效语音转写，请用文字发送。");
+    // The transport can attest acceptance only. Owner feedback must quote
+    // the actual file, never a completion report or a previous attempt.
+    if (item.type === Type.TEXT && quoted && !Object.hasOwn(quote, "partial_text") &&
+        input.at >= this.started && input.at <= this.now() + 2000 && this.now() - input.at < 60000 &&
+        this.attachmentReceipts.has(quoted)) {
+      const { version, at } = this.attachmentReceipts.get(quoted);
+      const feedback = /^(?:我)?(?:已经|已)?(?:正常|成功)?打开(?:了|啦)[。.!！]?$/u.test(text)
+        ? "opened" : /^(?:我)?(?:已经|已)?收到(?:了|啦)[。.!！]?$/u.test(text) ? "received" : undefined;
+      const state = this.io.store.pageAttempt(version);
+      if (feedback && input.at >= at && this.now() - at < 86400000 &&
+          ["accepted", "received", "opened"].includes(state)) {
+        if (state !== "opened" && state !== feedback)
+          this.io.store.recordPage(version, this.now(), feedback);
+        return this.note(state === "opened" || feedback === "opened"
+          ? "已记下你确认打开了这份网页。" : "已记下你确认收到这份网页，打开情况还未确认。");
+      }
+    }
     if (this.live() && this.titleQuery && text) {
       const context = this.context;
       const addressed = typeof context?.token === "string" && !!context.token.trim();
       const direct = addressed && !hasQuote && item.type === Type.TEXT &&
         input.at >= this.started && input.at <= this.now() + 2000 &&
         this.now() - input.at < 60000 && m.item_list.length === 1;
-      const reply = await this.titleQuery(text, direct);
+      const reply = await this.titleQuery(text, direct, () => {
+        if (!addressed || item.type !== Type.TEXT || m.item_list.length !== 1 ||
+            input.at < this.started || input.at > this.now() + 2000 || this.now() - input.at >= 60000)
+          return;
+        const linked = quoted && this.messages.get(quoted);
+        if (hasQuote && (!linked?.followKey || linked.approval || Object.hasOwn(quote, "partial_text")))
+          return;
+        return {
+          updates: this.followUps?.pageEvidence(hasQuote ? linked.followKey : undefined) ?? [],
+          ...(hasQuote ? { quotedKey: linked.followKey } : {}),
+        };
+      });
       if (reply !== undefined) {
+        this.resetPageTopic(true);
         // No recovery entry, quote target, task history, shared echo or retry.
         if (addressed)
           return this.enqueue(textItem(reply), context, () => context === this.context);
@@ -339,9 +394,9 @@ export class WeixinChannel {
       return this.note("这条旧版指令在微信共享会话中不可用，未发送给模型。");
     if (this.pages) {
       const words = text.replace(/[。！!]$/u, "");
-      if (fileRequest.test(words))
+      if (fileRequest.test(words) && (hasQuote || !this.followUps || !topic?.reports.length))
         return this.requestPage("发给我", item, hasQuote, quoted);
-      if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
+      if (/^(?:取文件|文件列表|取件下一页|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
     // A keyboard may end a refusal with a period. Keep positive choices exact.
@@ -472,6 +527,11 @@ export class WeixinChannel {
     }
     if (item.type === Type.TEXT && !hasQuote && input.at >= this.started && input.at <= this.now())
       this.sentAt.set(message, input.at);
+    if (this.pages && this.followUps && topic && !hasQuote && !open.length &&
+        this.context === arrival && this.pageEpoch === epoch &&
+        (item.type === Type.TEXT || voice) && typeof arrival?.token === "string" && arrival.token.trim() &&
+        input.at >= this.started && input.at <= this.now() + 2000 && this.now() - input.at < 60000)
+      this.pageRequests.set(message, this.pageProposal(text, input.at, topic));
     if (this.live()) await this.sink(message);
   }
   // Diagnostics are opt-in. Only the random wire pair ID, relative time and
@@ -575,11 +635,14 @@ export class WeixinChannel {
         if (delivery.index === batch.count - 1)
           this.finishDelivery(batch, "accepted");
       }
+      if ((server || r.ret === 0 || r.errcode === 0) &&
+          [r.ret, r.errcode].every((n) => n === undefined || n === 0))
+        delivery?.accepted?.();
       if (server && current()) receipt?.(server);
       return server;
     });
     this.queue = work.catch((error) => {
-      if (delivery?.batch.attempt && !delivery.batch.done) {
+      if (delivery?.batch?.attempt && !delivery.batch.done) {
         try {
           this.finishDelivery(delivery.batch, "unknown");
         } catch {
@@ -628,6 +691,88 @@ export class WeixinChannel {
     limited(this.pickups, code, entry);
     return entry;
   }
+  currentPageOffer(pick) {
+    return !pick.followKey ||
+      (!!pick.attempt && this.followUps?.current().some((u) =>
+        u.key === pick.followKey && u.taskId === pick.taskId &&
+        u.status === "accepted" && u.attempt === pick.attempt,
+      ));
+  }
+  // Capture the previous topic before routing this owner message. A different
+  // inbound object, a replacement report or another topic retires this proposal.
+  pageProposal(text, at, topic) {
+    const ctx = this.context;
+    const epoch = this.pageEpoch;
+    const question = topic.question;
+    const choosing = !!question && question.until > this.now() && at >= question.at;
+    let used = false;
+    const current = () => this.live() && this.context === ctx && this.pageEpoch === epoch &&
+      this.now() - at < 60000 && ![...this.pending.values()].some((p) => this.current(p));
+    return {
+      choosing,
+      expected: !!ownerPageRequest(text, false),
+      propose: async (targetWords) => {
+        if (used || !current()) return "No current request. No attachment sent.";
+        used = true;
+        const intent = ownerPageRequest(text, choosing, targetWords);
+        if (!intent) {
+          await this.note("没有发送网页。如需原件，请说明要发给自己的网页。");
+          return "No verified request. No attachment sent.";
+        }
+        // A redelivery may carry a different message ID. The same paired
+        // utterance at the same source timestamp is still one owner turn.
+        const account = this.io.store.get();
+        const envelope = digest(JSON.stringify(["pickup", account.bot, account.owner, account.since, at, text]));
+        if (!this.io.store.reserveNative(envelope, this.now())) {
+          this.pageTopic = topic;
+          return "Already handled. No second attachment.";
+        }
+        const pages = new Map(this.pageList().map((page) => [pageVersion(page), page]));
+        const resolve = (key) => {
+          const pick = this.pageReports.get(key);
+          const page = pages.get(key);
+          if (!pick || !page || at < pick.at || !this.currentPageOffer(pick)) return;
+          return { key, pick, title: page.title.replace(/[\p{C}]/gu, " ").slice(0, 45), page };
+        };
+        const keys = choosing ? question.keys : topic.reports;
+        const options = keys.map(resolve);
+        // Keep positions stable. Never narrow a stale list down to the survivor.
+        if (options.some((p) => !p) || (choosing && this.now() >= question.until)) {
+          await this.note("这次要的网页已变化或失效，未发送。请发「取文件」重新选择。");
+          return "Stale report. Nothing sent.";
+        }
+        const index = targetWords
+          ? pageChoice(options, targetWords, choosing)
+          : !choosing && !topic.competing && options.length === 1 ? 0 : undefined;
+        if (index !== undefined && (!choosing || index < 5) && options[index]) {
+          const { pick, key } = options[index];
+          // An explicit new request can outlive the report's single-use code.
+          // It can never outlive its own inbound turn or replace the old version.
+          const result = await this.sendPage({ ...pick, until: at + 60000 }, undefined, current);
+          if (current() && this.currentPageOffer(pick)) this.pageTopic.reports = [key];
+          return result;
+        }
+        const candidates = options.length ? options : [...pages.keys()].map(resolve).filter(Boolean);
+        if (!candidates.length) {
+          await this.note("没有可关联的完成报告，未发送网页。请发「取文件」检查当前可取版本。");
+          return "No verified current report.";
+        }
+        const shown = candidates.slice(0, 5);
+        const lines = shown.map(({ title, page }, i) => (i + 1) + ". " + title + " · " + pageLabel(page));
+        let accepted = false;
+        await this.enqueue(textItem(
+          "你要哪份网页？回复标题中能区分它的词，或说第几个。五分钟内有效。\n" +
+          lines.join("\n") + (candidates.length > 5 ? "\n还有其他版本，发「取文件」可逐页查看。" : ""),
+        ), ctx, current, undefined, { accepted: () => { accepted = true; } });
+        if (accepted && current()) this.pageTopic.question = {
+          // The visible slice cannot establish uniqueness. Keep all keys in
+          // their original order and allow ordinals only for the shown rows.
+          keys: candidates.map((p) => p.key), at: this.now(), until: this.now() + 300000,
+        };
+        return accepted ? "Asked the owner to select a page." : "Choice delivery unknown.";
+      },
+    };
+  }
   async requestPage(text, item, hasQuote, quoted) {
     if (item.type !== Type.TEXT)
       return this.note("取文件请用文字回复，语音不会发送文件。");
@@ -641,9 +786,20 @@ export class WeixinChannel {
       return this.note("这条引用无法取件。请单独发「取文件」查看可取的网页。");
     const pick = hasQuote ? linked.page : code && this.pickups.get(code);
     if (!hasQuote && !code) {
-      if (text.startsWith("取件"))
+      const more = text === "取件下一页";
+      if (!more && text.startsWith("取件"))
         return this.note("请发「取文件」获取新编号。");
-      const pages = this.pageList();
+      const cursor = this.pageCursor;
+      this.pageCursor = undefined;
+      if (more && (!cursor || cursor.until <= this.now()))
+        return this.note("这份列表已结束或过期。请发「取文件」刷新。");
+      // Keep only version fingerprints between pages. Check each offer again.
+      // New or reordered reports cannot slip into an existing selection.
+      const current = new Map(this.pageList().map(page => [pageVersion(page), page]));
+      const keys = more ? cursor.keys.filter(key => current.has(key)) : [...current.keys()];
+      const pages = keys.slice(0, 5).map(key => current.get(key));
+      if (keys.length > 5)
+        this.pageCursor = { keys: keys.slice(5), until: more ? cursor.until : this.now() + 300000 };
       if (!pages.length)
         return this.note(
           "暂时没有可核对的网页。仅支持最近 24 小时在独立任务中新写入、内容未变的 HTML 文件。",
@@ -655,7 +811,8 @@ export class WeixinChannel {
       });
       return this.note(
         "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
-          lines.join("\n\n"),
+          lines.join("\n\n") +
+          (this.pageCursor ? "\n还有其他版本，回复「取件下一页」继续查看。" : ""),
       );
     }
     if (
@@ -664,12 +821,10 @@ export class WeixinChannel {
       this.now() >= pick.until
     )
       return this.note("取件已失效，请重新发「取文件」。");
-    const currentOffer = () =>
-      !pick.followKey ||
-      (!!pick.attempt && this.followUps?.current().some((u) =>
-        u.key === pick.followKey && u.taskId === pick.taskId &&
-        u.status === "accepted" && u.attempt === pick.attempt,
-      ));
+    return this.sendPage(pick, linked);
+  }
+  async sendPage(pick, linked, current = () => true) {
+    const currentOffer = () => current() && this.currentPageOffer(pick);
     if (!currentOffer())
       return this.note("取件已失效，请重新发「取文件」。");
     // Consume only this task's accepted version before any await.
@@ -684,13 +839,25 @@ export class WeixinChannel {
     if (!page)
       return this.note("文件已变化或不可用，未发送。请发「取文件」重新选择。");
     const ctx = this.context;
-    const account = this.io.store.get();
+    const store = this.io.store;
+    const account = store.get();
+    const version = digest(JSON.stringify([account.bot, account.owner, account.since, pageVersion(page)]));
+    const previous = store.pageAttempt(version);
+    if (previous === "sending") {
+      await this.note("该网页正在发送中，请稍等。");
+      return "Already sending.";
+    }
     const valid = () =>
       this.live() &&
       this.now() < pick.until &&
       this.io.store.get()?.owner === account.owner &&
       !!currentPage();
+    for (const [server, prior] of this.attachmentReceipts)
+      if (prior.version === version) this.attachmentReceipts.delete(server);
+    store.recordPage(version, this.now(), "sending");
     try {
+      if (previous === "unknown")
+        await this.note("上次发送结果未知。这次按你的新要求重新核对并发送，可能会收到两份。");
       const data = page.read();
       if (!valid()) throw Error("expired");
       const attachment = await uploadPage({
@@ -701,19 +868,22 @@ export class WeixinChannel {
         current: valid,
         signal: this.controller.signal,
       });
-      const id = await this.enqueue(attachment, ctx, valid, (server) => {
+      let accepted = false;
+      await this.enqueue(attachment, ctx, valid, (server) => {
+        limited(this.attachmentReceipts, server, { version, at: this.now() });
         if (linked?.ref) limited(this.messages, server, { ref: linked.ref });
-      });
-      if (!id && this.live())
-        await this.note(
-          "没有拿到附件回执，请检查微信。若没收到，可发「取文件」重新取件。",
-        );
+      }, { accepted: () => { accepted = true; } });
+      if (!this.live()) return "Attachment result unknown.";
+      store.recordPage(version, this.now(), accepted ? "accepted" : "unknown");
+      if (accepted) return "Service accepted the attachment. Phone receipt and opening unverified.";
+      await this.note("没有拿到附件回执，结果未知。请检查微信。若没收到，可重新索取。");
     } catch {
-      if (this.live())
-        await this.note(
-          "网页附件发送未完成，原文件已保留。请发「取文件」重试。",
-        );
+      if (this.live()) {
+        store.recordPage(version, this.now(), "unknown");
+        await this.note("网页附件发送未完成，结果未知，原文件已保留。需要时请重新索取。");
+      }
     }
+    return "Attachment result unknown. No automatic retry.";
   }
   sendProgress(item, context) {
     this.trace(item, "observed");
@@ -806,9 +976,25 @@ export class WeixinChannel {
   finishDelivery(batch, status) {
     this.followUps?.settle(batch.key, batch.attempt, status);
     if (batch.page) {
-      if (status === "accepted") batch.page.attempt = batch.attempt;
-      else if (this.pickups.get(batch.page.code) === batch.page)
-        this.pickups.delete(batch.page.code);
+      if (status === "accepted") {
+        batch.page.attempt = batch.attempt;
+        const { taskId, name, version, followKey, attempt } = batch.page;
+        const key = pageVersion(batch.page);
+        if (this.currentPageOffer(batch.page)) {
+          limited(this.pageReports, key, { taskId, name, version, followKey, attempt, at: this.now() });
+          if (batch.topic === this.pageTopic) {
+            this.pageTopic.reports = this.pageTopic.reports.filter((id) =>
+              this.pageReports.get(id)?.taskId !== taskId);
+            this.pageTopic.reports.push(key);
+          }
+        }
+      } else {
+        // A newer completion may be visible even if its receipt was lost.
+        // It must never turn an earlier page into the apparent sole result.
+        if (batch.topic === this.pageTopic) this.resetPageTopic(true);
+        if (this.pickups.get(batch.page.code) === batch.page)
+          this.pickups.delete(batch.page.code);
+      }
     }
     batch.done = true;
   }
@@ -833,6 +1019,7 @@ export class WeixinChannel {
           text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
           text = [
             pageLabel(file),
+            ...(key ? ["要这份网页，可以直接说「发我看看」。"] : []),
             "5 分钟内引用本条回复「发给我」，或回复「取件 " +
               page.code +
               "」，即可把原件发到本人微信。过期后发「取文件」。",
@@ -848,7 +1035,11 @@ export class WeixinChannel {
       if (key && parts.length > 4)
         parts[3] =
           [...parts[3]].slice(0, 2970).join("") + "\n其余内容请在桌面查看。";
-      const batch = key ? { key, page, count: Math.min(4, parts.length) } : undefined;
+      if (key && page) {
+        if (this.pageTopic.question) this.resetPageTopic(true);
+        else this.pageEpoch++;
+      } else this.resetPageTopic();
+      const batch = key ? { key, page, topic: this.pageTopic, count: Math.min(4, parts.length) } : undefined;
       for (const [index, part] of parts.slice(0, 4).entries()) {
         void this.enqueue(
           textItem(part),
@@ -866,6 +1057,7 @@ export class WeixinChannel {
       if (parts.length > 4 && !batch) void this.note("其余内容请在桌面查看。");
       return;
     }
+    this.resetPageTopic();
     for (const line of view.lines ?? [view]) {
       const target = line.itemId,
         prev = this.pending.get(target);

@@ -120,6 +120,15 @@ Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd'
   the other file. Restore the prior tool list at agent end. A later edit
   needs a separate decision. The bridge computes a digest for long HTML
   content even if the approval card shows a shortened preview.
+- A later heading-only turn for that verified page exposes just
+  `lulu_edit_heading` when the original Pi profile can read and write.
+  Apply one replacement of the plain h1 on the approved version. Preserve
+  every byte outside it. A whole page made of a single plain main may
+  change color or size while retaining the original text bytes. Reject a
+  replaced directory, link, stale file,
+  repeated call, extra argument or failed readback. Restore ordinary tools
+  at the end of this turn. See [0154](../adr/0154-lulu-heading-revision.md).
+
 - The Pi bridge keeps the full command for the guard list, rules and the owner's review.
   The title can be a short first line. Large file contents still use the argument preview limit.
 - The gate asks before every tool except `read`, `grep`, `find`, `ls` inside the session

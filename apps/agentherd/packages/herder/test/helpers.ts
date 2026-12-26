@@ -205,13 +205,15 @@ export function fakeHost(
       });
       return `task-${rec.started.length}-0000-0000`;
     },
-    promptTask: (taskId, text, images, ownerAuthorized) =>
-      void rec.prompted.push({
+    promptTask: async (taskId, text, images, ownerAuthorized) => {
+      rec.prompted.push({
         taskId,
         text,
         ...(ownerAuthorized === undefined ? {} : { ownerAuthorized }),
         ...(images === undefined ? {} : { images: images.map((i) => i.path) }),
-      }),
+      });
+      return { taskId, status: "accepted" };
+    },
     renameTask: (taskId, name) => void rec.renamed.push({ taskId, name }),
     cancelTurn: async (taskId) => void rec.cancelled.push(taskId),
     endTask: async (taskId) => void rec.ended.push(taskId),

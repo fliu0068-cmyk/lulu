@@ -24,6 +24,27 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
+The Herder uses the same request stop as the worker for a paired owner
+turn. A batch containing an action runs in order. Independent read-only
+batches can still overlap. Recheck the request at execution, after any
+preparation that can yield, and before another model call. A terminal
+decision stops the remaining actions. Normal admission and ordinary task
+completion keep their reports. See [0138](../adr/0138-lulu-owner-request.md)
+and [0144](../adr/0144-lulu-terminal-denial.md).
+
+On a fresh owner message in paired Weixin, the Herder can propose
+`request_page` alone. It may name only words used by the owner. A quoted
+task, a relay, a held turn, a scheduled job or desktop input cannot carry
+a natural pickup grant. The adapter checks the original request, context,
+report and bytes, then gives the result directly to the owner. Do not
+reopen a task, paste the file or claim that the phone received it.
+See [0156](../adr/0156-lulu-owner-page-request.md).
+
 In a paired Lulu profile, handle typed file commands directly in the Host
 ([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
 archive of up to eight named source folders into one destination or replace
@@ -50,10 +71,20 @@ on either surface to see each path, category, source and status.
 Both revocation commands accept a single final `。`, `.`, `！` or `!`.
 The same reference and ambiguity checks apply on both surfaces.
 
-If the initial approved page creation fails, close that owner request and
-report the failure directly. A model summary cannot override it. The next
-owner instruction gets a fresh decision. See
-[0152](../adr/0152-lulu-exclusive-page-creation.md).
+For a paired scratch page, `session_prompt.headingOnly` can narrow an
+implicit request. Preserve the owner's full words. Bind the request to the
+completed item at admission. Before a heading write, verify the original
+page, one changed h1 or a style-only change to a solitary main, the
+exact new digest and the live pairing. Show
+the version and both headings. Ask the owner once. Failures and missing
+completion override a model's success claim. No new version is available
+after an unverified write. See [0154](../adr/0154-lulu-heading-revision.md).
+
+Before releasing an approved scratch page write to Pi, invalidate the
+previous receipt for that task and filename. Complete only the exact
+active request and call. Keep an unsuccessful attempt ineligible even
+when its bytes match another write. See
+[0155](../adr/0155-lulu-page-receipts.md).
 
 AgentHerd has three roles:
 
@@ -892,6 +923,21 @@ agent events, using the same reply and summary for coverage and follow-up.
 
 ## Paired Lulu follow-ups
 
+On paired turns, let the Herder choose between an answer, clarification,
+new work and a continuation. Show a short random reference for each
+displayed task. A reference is local to this menu. Resolve it against
+the same subject, label, report key and relay at dispatch. A bare task ID
+prefix cannot stand in for this reference. The existing exact ID path
+still requires the full owner text. Neither path grants permission.
+
+For a reference, the model can omit the text. Recover it from the owner
+turn and any matching clarification, never from a tool paraphrase. Do
+not dispatch a mere selection, limit, cancellation, advice question or
+capture request to a page. Test complete content restrictions separately
+from folder choices, without removing any words from the actual request.
+Treat conflicting names and quotes as unresolved. A new PR alert does
+not invalidate a named page. Check task admission separately.
+
 In a paired profile, a task completion, a decision, a blocker or a failure
 can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
@@ -929,3 +975,19 @@ checks and changes of open, closed or merged state can trigger an update.
 The Watches list supports pause, resume and removal. A read-only watch
 cannot assign work to a task or post a review. Previously delegated tasks
 keep their existing rules. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+### Admission and completion in paired Lulu
+
+A request binding records intent. Only the runner can confirm that the specific
+prompt entered its queue or that a running agent took it. Recheck the task,
+pairing and desktop recovery rule after reopening. A Herder prompt that waited
+ten seconds for a reopen fails without entering the queue, even if the reopen
+finishes later. Existing owner and PR callers can still await the full turn.
+Admission never resolves an approval, grants access or proves completion.
+
+The Herder waits for this receipt before renaming a task. Report accepted,
+failed and mixed dispatches separately from the worker's eventual report.
+Keep the same outcome in the visible conversation and the saved reply. Do
+not send a second progress claim through notify. Free-form answers to ordinary
+questions are still generated by the model. The additional prose check for
+unsupported hand-offs without a tool call is a limited backstop.

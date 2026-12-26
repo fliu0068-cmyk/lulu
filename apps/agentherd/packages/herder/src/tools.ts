@@ -21,14 +21,17 @@ import type { AgentTool, AgentToolResult } from "@agentherd/herder-loop";
 import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { type Admission, admissionReply, dispatchError } from "./admission.ts";
 import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
 import {
+  destinationWords,
   type FollowArgs,
   type FollowTurn,
   followAction,
   followCancelled,
   followInstruction,
   independentWork,
+  noWorkerRequest,
   requireAction,
   verified,
 } from "./continuity.ts";
@@ -76,6 +79,8 @@ export interface TurnContext {
   typedText: string;
   surface?: OwnerSurface;
   request?: OwnerRequest;
+  admission?: Admission;
+  pickupHandled?: boolean;
   /** The owner's images this turn; tasks started or messaged for the owner get them. */
   images: OwnerImage[];
   asked: boolean;
@@ -148,16 +153,18 @@ function targetPolicy(t: TurnContext): "scratch" | "stop" | "confirm" | "existin
   return inside ? "existing" : "normal";
 }
 
-/** A limit on a page edit describes content, not a change of working directory.
- * Only the destination check ignores the trailing limit. Dispatch keeps every word. */
 function continuationPolicy(t: TurnContext) {
   if (!t.follow || t.destinationRequest) return targetPolicy(t);
   for (const text of [t.typedText, t.follow.original]) {
     if (!text) continue;
-    const scope =
-      /[，,。；;]\s*(?:(?:请)?(?:别|不要)(?:动|修改|改|碰)(?:别的|其他(?:地方|内容|部分)?|其它(?:地方|内容|部分)?|正文|标题|布局|样式|颜色|文案)|(?:do not|don't) (?:change|touch|edit) (?:anything else|the body|the layout))[。！.!]?$/iu;
-    const destination = text.trim().replace(scope, "").trim();
-    if (!destination) return "stop";
+    const destination = destinationWords(text);
+    if (!destination || noWorkerRequest(text)) return "stop";
+    if (
+      /(?:写|放|存|搬|换|移动|保存)(?:在|到|进|至|去|成)(?:另一个|另外的?|新|其他|别的|不同的?)(?:项目|仓库|工程|目录|文件夹)/u.test(
+        destination,
+      )
+    )
+      return "confirm";
     const policy = targetPolicy({ ...t, typedText: destination });
     if (policy !== "normal") return policy;
   }
@@ -613,18 +620,41 @@ const sessionStartSchema = obj({
   ),
 });
 const taskSchema = obj({ task: str({ description: "Task id prefix or words of its title" }) });
-const promptSchema = obj({
-  targetWords: opt(
-    str({ description: "Exact words naming the target in the current owner reply." }),
-  ),
-  task: str({ description: "Task id prefix or words of its title" }),
-  text: str({
-    description: "Text for the agent; the owner's words copied exactly if they are theirs",
-  }),
-  name: opt(
-    str({ description: "A new short name for the task, only when this changes what it works on" }),
-  ),
-});
+const promptSchema = (paired: boolean) =>
+  obj({
+    ...(paired
+      ? {
+          headingOnly: opt(
+            bool({
+              description:
+                "True when only the main heading of a created HTML page should change, including implicit requests to preserve everything else. This narrows the edit and cannot grant approval.",
+            }),
+          ),
+        }
+      : {}),
+    targetWords: opt(
+      str({ description: "Exact words naming the target in the current owner reply." }),
+    ),
+    task: str({
+      description: paired
+        ? "Use this turn's @ref for a current task. Otherwise use the exact full task ID, never a prefix."
+        : "Task id prefix or words of its title",
+    }),
+    text: paired
+      ? opt(
+          str({
+            description: "Omit for @ref. With a full ID copy the complete owner instruction.",
+          }),
+        )
+      : str({
+          description: "Text for the agent; the owner's words copied exactly if they are theirs",
+        }),
+    name: opt(
+      str({
+        description: "A new short name for the task, only when this changes what it works on",
+      }),
+    ),
+  });
 const askSchema = obj({
   question: str(),
   options: arr(str(), { minItems: 1, maxItems: 4 }),
@@ -749,6 +779,7 @@ export function herderTools(
         if (
           f &&
           (f.used ||
+            noWorkerRequest(t.typedText) ||
             followCancelled(f, t.typedText) ||
             f.quoted ||
             f.relay ||
@@ -935,7 +966,7 @@ export function herderTools(
           ? ""
           : [
               policy === "scratch"
-                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
+                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. Use one plain h1 for the main heading when a title is requested. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
                 : "",
               taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
@@ -973,17 +1004,27 @@ export function herderTools(
           !t.images.length
             ? singleNewPage(t.destinationRequest ?? t.typedText)
             : undefined;
-        const taskId = await host.startTask(
-          profile,
-          cwd,
-          title,
-          prompt,
-          model,
-          t.images.length === 0 ? undefined : t.images,
-          allowed.length ? allowed : undefined,
-          initialPage,
-          t.request,
-        );
+        t.request?.checkBinding();
+        const taskId = await host
+          .startTask(
+            profile,
+            cwd,
+            title,
+            prompt,
+            model,
+            t.images.length === 0 ? undefined : t.images,
+            allowed.length ? allowed : undefined,
+            initialPage,
+            t.request,
+          )
+          .catch((error: unknown) => {
+            dispatchError(t.admission, error);
+            throw error;
+          });
+        if (!taskId) {
+          if (t.admission) t.admission.reason = "unknown";
+          throw Error("Task acceptance could not be verified. Check its status before retrying.");
+        }
         const switched =
           picked?.switched === undefined
             ? ""
@@ -1006,18 +1047,37 @@ export function herderTools(
       label: "Message a task",
       description:
         "Sends text to a task. The owner's words go unchanged; other text is labeled as yours. An ended task (also one from before a restart) is started again in its folder with its model, then gets the text.",
-      parameters: promptSchema,
+      parameters: promptSchema(!!host.followUp),
       execute: async (
         _id: string,
-        args: { task: string; text: string; name?: string; targetWords?: string },
+        input: {
+          task: string;
+          text?: string;
+          name?: string;
+          targetWords?: string;
+          headingOnly?: boolean;
+        },
       ) => {
         const t = turn();
+        const byRef = !!host.followUp && input.task.startsWith("@");
+        const resolved = byRef ? t.follow?.refs?.get(input.task) : undefined;
+        if (byRef && !resolved?.startsWith("task:"))
+          throw Error("Expired task reference. Use only the current turn's menu.");
+        if (!byRef && !input.text?.trim()) throw Error("Missing task instruction.");
+        let args = {
+          ...input,
+          task: resolved?.slice(5) ?? input.task,
+          text: input.text ?? t.typedText,
+        };
         if (t.kind === "event" || t.kind === "letters")
           throw new Error("only the owner can message tasks; use notify");
         const policy = continuationPolicy(t);
         if (policy !== "normal" || t.selectedDir || t.needsProject || t.asked)
           throw new Error("Do not reuse a previous task for this destination.");
-        const task = anyTask(host, args.task);
+        const task = byRef
+          ? host.tasks().find((item) => item.id === args.task)
+          : anyTask(host, args.task);
+        if (!task) throw Error("The referenced task is no longer available.");
         const follow = t.follow;
         if (host.followUp && t.resumed) throw Error("Do not dispatch a recovered reply.");
         if (follow) {
@@ -1066,27 +1126,38 @@ export function herderTools(
         const verbatim =
           profile === ZCODE_PROFILE || !!follow?.original || isVerbatim(args.text, t.ownerText);
         const name = args.name?.trim();
-        if (name !== undefined && name !== "") host.renameTask(task.id, name);
         const text = verbatim
           ? `${"[Owner's message]"}\n${args.text.trim()}`
           : `${HERDER_LABEL}\n${args.text.trim()}`;
-        if (t.request)
-          host.promptTask(
+        const ended = !host.openTasks().some((o) => o.id === task.id);
+        if (host.followUp && input.headingOnly === true) t.request?.limitToHeading();
+        const receipt = await host
+          .promptTask(
             task.id,
             text,
             t.images.length ? t.images : undefined,
-            profile === ZCODE_PROFILE,
+            profile === ZCODE_PROFILE ? true : t.request ? false : undefined,
             t.request,
-          );
-        else if (profile === ZCODE_PROFILE) {
-          host.promptTask(task.id, text, t.images.length === 0 ? undefined : t.images, true);
-        } else if (t.images.length === 0) host.promptTask(task.id, text);
-        else host.promptTask(task.id, text, t.images);
-        const reopened = host.openTasks().some((o) => o.id === task.id)
-          ? ""
-          : " (it had ended; Lulu starts its agent again first)";
+          )
+          .catch((error: unknown) => {
+            dispatchError(t.admission, error);
+            throw error;
+          });
+        if (receipt?.status !== "accepted" || receipt.taskId !== task.id) {
+          if (t.admission) t.admission.reason = "unknown";
+          throw Error("Task acceptance could not be verified. Check its status before retrying.");
+        }
+        if (name !== undefined && name !== "" && !t.request?.interrupted) {
+          try {
+            host.renameTask(task.id, name);
+          } catch {
+            // A presentation failure cannot undo admission or justify replaying the prompt.
+            host.audit("task.rename-failed", { taskId: task.id });
+          }
+        }
+        const reopened = ended ? " (it had ended; reopened before acceptance)" : "";
         return ok(
-          `sent to ${task.id.slice(0, 8)}${verbatim ? "" : " (labeled as from the Herder)"}${reopened}`,
+          `accepted by ${task.id.slice(0, 8)}${verbatim ? "" : " (labeled as from the Herder)"}${reopened}; completion is pending`,
         );
       },
     },
@@ -1231,6 +1302,9 @@ export function herderTools(
       parameters: notifySchema,
       execute: async (_id: string, args: { text: string }) => {
         if (turn().kind === "event") throw new Error(SPEAK_IN_REPLY);
+        const evidence = turn().admission;
+        if (evidence && admissionReply(evidence, args.text, host.locale === "en"))
+          throw Error("Task admission is reported in the final reply. Do not notify separately.");
         await host.say(args.text);
         turn().notified = true;
         return ok("sent");
@@ -1238,6 +1312,35 @@ export function herderTools(
     },
   ];
   const all = tools.map((t) => t as unknown as AgentTool);
+  if (host.followUp)
+    all.push({
+      name: "request_page",
+      label: "Request a verified page",
+      description:
+        "Propose pickup only when the owner asks for the page in this Weixin message. Use alone. For a named page or a reply choosing one, copy only the distinctive words or ordinal into targetWords. Omit it for the current page. Never supply a path, recipient or ID. The Host handles the result.",
+      parameters: obj({ targetWords: opt(str()) }),
+      execute: async (_id: string, args: { targetWords?: string }) => {
+        const t = turn();
+        const request = t.request;
+        if (
+          t.kind !== "owner" ||
+          t.surface !== "weixin" ||
+          t.resumed ||
+          t.images.length ||
+          t.pickupHandled ||
+          !request?.pagePickup ||
+          t.follow?.quoted ||
+          t.follow?.relay
+        )
+          throw Error("No fresh owner request. No page sent.");
+        request.checkBinding();
+        t.pickupHandled = true;
+        const outcome = await request.pagePickup.propose(args.targetWords);
+        // The channel gives the owner the exact result. A free-form model
+        // conclusion cannot upgrade acceptance to receipt or trigger a retry.
+        return { ...ok(outcome), terminate: true };
+      },
+    } as unknown as AgentTool);
   if (host.followUp)
     all.push({
       name: "follow_up",

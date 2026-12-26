@@ -494,6 +494,7 @@ export class OwnerCommands {
         replyTask,
         surface,
         quoted,
+        inbound,
       );
     } catch (error) {
       ctx.store.audit("inbound.error", { message: (error as Error).message });
@@ -657,9 +658,10 @@ export class OwnerCommands {
     replyTask?: string,
     surface?: OwnerSurface,
     quoted?: string,
+    inbound?: object,
   ): Promise<void> {
     const { ctx } = this;
-    const request = surface ? new OwnerRequest(ctx, surface) : undefined;
+    const request = surface ? new OwnerRequest(ctx, surface, inbound) : undefined;
     const command = parseCommand(text);
     const relay = this.relay.current();
     if (relay !== undefined) this.relay.touch();

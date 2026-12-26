@@ -20,13 +20,17 @@
 3. 主管使用已有工具或创建任务。手机和桌面操作同一审批项。微信只接受对应引用或有效的一次性编号。
 4. 手机首次来信后，新桌面输入可能随回复发送到本人微信。首次联系前的输入不会倒发。只用桌面时保留独立的本地档案。
 
+### 开发分支的网页标题改稿
+
+[ADR 0154](../apps/agentherd/docs/adr/0154-lulu-heading-revision.md) 将标题改稿限定在同一配对、同一任务、同一个已核实版本。Core 通过 parse5 读取主标题在源码中的位置，保留其余字节，独立校验替换范围和摘要。Pi 只在这次指令开放标题工具，审批后在同一文件描述符上核对、写入和读回。磁盘故障或并发写入可能留下部分结果，核对失败时不承诺回滚，也不提供新版。
+
 ## 删除的边界
 
 旧脚本、私人话题同步、微信任务接管、界面辅助程序、固定文件回传和旧桌面应用退出发行包。保留形象与署名、绑定校验、历史记录保护、通用 Pi 进程恢复及独立的 MiniHarness 工作台。旧数据库原地保留，不导入旧对话，不执行旧任务。Git 历史保留设计依据，旧指南仅供查阅。
 
 ## 正式版如何确认任务和文件
 
-以下链接固定到 [v1.0.4](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。默认分支 `caab665` 尚无这批实现。Lulu 使用仓库内的 [AgentHerd 适配版](../apps/agentherd/)，个人微信由 [Host](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/host/src/run.ts) 加载仓库外层的[原生通道](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/weixin/native-channel.mjs)。未配对的桌面档案、飞书以及上游 AgentHerd 各有自己的入口和验收范围。独立的 [MiniHarness 工作台](../WORKBENCH.md)不参与这条链路。
+以下链接固定到 [v1.0.4](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。历史提交 `caab665` 尚无这批实现。Lulu 使用仓库内的 [AgentHerd 适配版](../apps/agentherd/)，个人微信由 [Host](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/packages/host/src/run.ts) 加载仓库外层的[原生通道](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/weixin/native-channel.mjs)。未配对的桌面档案、飞书以及上游 AgentHerd 各有自己的入口和验收范围。独立的 [MiniHarness 工作台](../WORKBENCH.md)不参与这条链路。
 
 | 决策 | 实现和约束 | 从哪里验证 |
 | --- | --- | --- |
@@ -40,7 +44,7 @@
 - 对比[主线快照](https://github.com/fliu0068-cmyk/lulu/blob/caab66524b9c83158436f3c3f7c69a1d39d4567e/scripts/lulu-v2/setup/package.sh)与[发布版脚本](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/setup/package.sh)。1.0.4 隔离 Host 源文件，校验版本、签名和包内资源，运行[发布测试](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/scripts/lulu-v2/setup/release.test.mjs)。应用采用临时签名，未经 Apple 公证。常规源码测试会跳过需要签名候选包的检查。
 - 冻结安装依赖后，[1.0.4 的部署步骤](https://github.com/fliu0068-cmyk/lulu/blob/v1.0.4/apps/agentherd/apps/desktop/scripts/package-mac.ts)仍使用 `pnpm deploy --legacy`，可能重新解析版本。[#26](https://github.com/fliu0068-cmyk/lulu/issues/26) 记录了偏差。[#28](https://github.com/fliu0068-cmyk/lulu/pull/28) 在草稿中校验清单、共享锁及离线缺包，尚不能据此称发布包可复现。
 - [#33](https://github.com/fliu0068-cmyk/lulu/pull/33) 的项目许可引入数据库版本 23，1.0.4 无法直接打开这种数据库。[#46](https://github.com/fliu0068-cmyk/lulu/pull/46) 修复重复升级丢失最近回退副本的问题。预览验收使用隔离档案，验证升级、回退、写入后再升级。退回旧程序不会撤回已执行的文件操作。
-- 在 `caab665`，根目录的 [CI](../.github/workflows/ci.yml) 验证 Python 工作台。内嵌项目的工作流不会自动成为外层仓库的 Mac 检查。[#23 的发布清单](https://github.com/fliu0068-cmyk/lulu/blob/7b64dbf7140caf91418e61097fc45a73387f941f/docs/lulu-release.md)尚未合入。Linux、指定提交的本机 Mac、托管 Mac 和真实手机证据分别记录。
+- [#23](https://github.com/fliu0068-cmyk/lulu/pull/23) 已合入 `900f090`。根目录的 [CI](../.github/workflows/ci.yml) 验证 Python 工作台，[Lulu 工作流](../.github/workflows/lulu.yml) 核对发布规则和 Mac 应用。托管 Mac 按设置跳过时，需按[发布清单](lulu-release.md)分别保留 PR 与主线提交的本机验证记录。手机收件另验。
 
 ## 可重复验证
 
