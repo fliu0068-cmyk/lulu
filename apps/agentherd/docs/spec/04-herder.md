@@ -1,5 +1,11 @@
 # 04. Herder and approvals
 
+In this Lulu fork the Herder can end a turn after the same deterministic
+memory error recurs. Check the [memory rules](08-herder-interaction.md#repeated-memory-failures)
+before another provider request. Keep the worker watchdog and approval
+pipeline separate. A lookup, a new target and a new owner request have
+different effects on the check.
+
 Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0007](../adr/0007-tiered-decisions-fail-open-to-human.md),
 [0008](../adr/0008-observe-first-rollout.md), [0012](../adr/0012-channel-is-the-only-decision-surface.md),
 [0018](../adr/0018-one-herder-as-secretary-separate-approvals.md), [0019](../adr/0019-relay-verbatim-board-and-reports.md),
