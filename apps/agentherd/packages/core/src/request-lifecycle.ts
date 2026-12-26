@@ -71,6 +71,12 @@ export class OwnerRequest {
     return this.#end;
   }
 
+  /** A reopen can outlive the original pairing or an owner's cancellation. */
+  checkBinding(): void {
+    if (!this.#end && !this.#currentBinding()) this.close("binding");
+    if (this.#end) throw Error("This owner request is no longer current");
+  }
+
   get active(): boolean {
     if (!this.#end && !this.#currentBinding()) this.close("binding");
     return !this.#end && !!this.#task && !this.#task.ended && this.#task.request === this;

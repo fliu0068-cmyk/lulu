@@ -20,6 +20,7 @@ import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@agenth
 import { checkHerdUi, herdUiChoices } from "@agentherd/protocol/herd-ui";
 import { guardCheck } from "@agentherd/rules";
 import { type Api, isContextOverflow, type Model } from "@earendil-works/pi-ai";
+import { admissionReply } from "./admission.ts";
 import { CATALOG_TOOL_NAMES, catalogTools } from "./catalog-tools.ts";
 import {
   CONTEXT_STATE_KEY,
@@ -291,6 +292,14 @@ export class Herder implements HerderPort {
         ],
         messages: log,
       },
+    });
+    this.agent.subscribe((event) => {
+      const e = this.turn.admission;
+      if (event.type !== "tool_execution_end" || !e) return;
+      if (event.toolName === "session_prompt" || event.toolName === "session_start") {
+        if (event.isError) e.failed++;
+        else e.accepted++;
+      }
     });
     if (this.host.toolProgress) {
       this.agent.subscribe((event) => {
@@ -752,6 +761,12 @@ export class Herder implements HerderPort {
         job.answer.trim() === otherOption(this.host.locale),
       );
     }
+    if (
+      (job.kind === "owner" || job.kind === "answer") &&
+      (this.turn.surface || job.ownerRequest || this.host.followUp)
+    ) {
+      this.turn.admission = { accepted: 0, failed: 0 };
+    }
     if (job.ownerRequest && !this.turn.resumed) this.turn.request = job.ownerRequest;
     if (this.turn.follow && (job.kind === "owner" || job.kind === "answer"))
       prompt = followPrompt(this.turn.follow) + "\n" + prompt;
@@ -779,6 +794,23 @@ export class Herder implements HerderPort {
       done = await this.runWithRetries(job, prompt, images);
     } finally {
       this.activeTurnMemory = "";
+    }
+    if (done && this.turn.admission && !this.turn.asked) {
+      const evidence = this.turn.admission;
+      const grounded = admissionReply(evidence, this.lastReply(), this.host.locale === "en");
+      if (grounded) {
+        const log = this.agent.state.messages;
+        const last = log.at(-1);
+        if (last?.role === "assistant") {
+          // Save the same statement the owner sees, before review and future context reuse.
+          log[log.length - 1] = { ...last, content: [{ type: "text", text: grounded }] };
+          this.host.audit("herder.admission", {
+            accepted: evidence.accepted,
+            failed: evidence.failed,
+            reason: evidence.reason ?? null,
+          });
+        }
+      }
     }
     this.countForReview(prompt, done ? this.lastReply() : "");
     if (!done) {
