@@ -17,6 +17,35 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+If the initial approved page creation fails, close that owner request and
+report the failure directly. A model summary cannot override it. The next
+owner instruction gets a fresh decision. See
+[0152](../adr/0152-lulu-exclusive-page-creation.md).
+
+In a paired Lulu profile, handle typed file commands directly in the Host
+([0139](../adr/0139-lulu-scoped-files.md)). The owner can request a monthly
+archive of up to eight named source folders into one destination or replace
+one literal occurrence in one existing text file. Show all paths, uses,
+limits and the exact first step. One step counts candidates or creates a
+named month folder. Only the folder choice moves matching reports. A text
+edit has no folder choice. No model or worker chooses the scope.
+
+For a revision, replace the complete folder list and request a new decision.
+For a revocation, stop the matching pending or running request. An unknown
+or ambiguous identifier cannot affect another task. Report what completed,
+what was skipped and any uncertainty. A one-time decision never covers
+the next request.
+
+For paired Lulu, `授权项目「/absolute/project」` requests an independent
+decision ([0140](../adr/0140-lulu-project-edits.md)). Only the explicit
+`始终允许这个项目` option remembers exact text edits below that root.
+Confirmation writes no project files. Later direct owner instructions of
+the form `修改文案「/absolute/project/intro.md」把「old」改为「new」`
+can use the current permission without another card. Use `查看项目授权`
+on either surface to see each path, category, source and status.
+`撤销项目授权 1234abcd` revokes just the displayed revision. Ordinary
+`撤销授权` still controls a pending or running one-time request.
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |
@@ -858,6 +887,24 @@ In a paired profile, a task completion, a decision, a blocker or a failure
 can reach the owner on Weixin. Progress and repeated reports stay quiet.
 A new turn supersedes the earlier reminder. A task report audit entry
 marked `local-channel` records local acceptance only.
+
+A reply to a live follow-up question keeps the original request and the
+owner's free-form answer in order. An exact generated target option selects
+a task without contributing instructions. Keep the quote if the question
+asks only for the missing action. Require the same live candidate version
+and relay. Stop on cancellation or a conflicting target. The worker still
+needs the usual approval for its actions.
+
+A model-supplied `newTopic` flag cannot make a partial answer into
+an independent task. When reminders are active, keep the complete
+new owner instruction. A target option, an incomplete request to edit
+or a watch answer alone cannot launch work. With an open question,
+recognize an explicit switch to separate work. Ordinary unrelated tasks
+can still start next to a reminder without a special prefix.
+
+If the owner selected a page but gave no edit, ask only what should
+change. Preserve the verified target through that question. A newer
+unrelated review cannot redirect the edit.
 
 Use `follow_up` for a PR mentioned in conversation. Offer a watch once
 and require an affirmative answer to the live offer or a direct request

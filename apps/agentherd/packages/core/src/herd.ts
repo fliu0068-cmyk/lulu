@@ -45,7 +45,7 @@ import { type OutsideAction, shortTitle, UNSURE_SHOWN } from "./outside-actions.
 import { OwnerCommands } from "./owner-commands.ts";
 import { Registry } from "./registry.ts";
 import { Relay, type RelayState } from "./relay.ts";
-import type { OwnerRequest } from "./request-lifecycle.ts";
+import { captureBinding, type OwnerRequest } from "./request-lifecycle.ts";
 import type { SocialPlatform } from "./social-watch.ts";
 import { SourceHealth, type SourceState } from "./source-health.ts";
 import {
@@ -309,6 +309,7 @@ export class Herd {
   }
 
   private herderHost(): HerderHost {
+    const currentBinding = captureBinding(this.ctx);
     return {
       locale: this.opts.locale ?? DEFAULT_LOCALE,
       texts: this.texts,
@@ -362,7 +363,10 @@ export class Herd {
               },
               read: async (id: string) => {
                 if (!this.readOnlyPrs) throw Error("GitHub is unavailable.");
-                return this.readOnlyPrs.review(id);
+                if (!currentBinding()) throw Error("Pairing changed. Discard this draft.");
+                const feedback = await this.readOnlyPrs.review(id);
+                if (!currentBinding()) throw Error("Pairing changed. Discard this draft.");
+                return feedback;
               },
               dismiss: (id: string, key: string) => this.ctx.followUps?.resolve(id, key),
             },
@@ -563,7 +567,7 @@ export class Herd {
     // The pet wrapper marks its local injections; the channel adapters only pass the inbound.
     await this.opts.channel.start(
       this.opts.binding,
-      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source),
+      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source, true),
     );
     this.store.audit("herd.started", { mode: this.mode, channel: this.opts.channel.id });
     // A 「重试」 card from the last run waits on nothing: what it held is taken up again below.
@@ -933,7 +937,23 @@ export class Herd {
     });
   }
 
+  /** Read and revoke only. New project permissions always need a fresh owner card. */
+  async projectPermissions() {
+    if (!this.owner.projects) throw Error("项目授权需要有效的微信配对");
+    return this.owner.projects.list();
+  }
+
+  revokeProjectPermission(code: string) {
+    return typeof code === "string" && this.owner.projects?.revoke(code) === true;
+  }
+
+  /** End file authority synchronously, even if the Host still has work to drain. */
+  stopFileGrants(): void {
+    this.owner.stopGrants();
+  }
+
   async stop(): Promise<void> {
+    this.stopFileGrants();
     this.ctx.followUps?.stop();
     this.stopPiScan = true;
     this.piScan?.cancel();

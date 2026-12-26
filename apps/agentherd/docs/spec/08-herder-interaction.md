@@ -211,6 +211,9 @@ Code checks (a rejected write is logged to `memory_log` with the reason):
 - `memory_search` and the lessons for a new task use hybrid search: 0.7 × local vector cosine +
   0.3 × FTS (trigram) score. When the Herder starts
   a new task, the top 10 are reranked by the fast model. If the vector model is missing, FTS alone.
+  On macOS the Host verifies the model files before starting local inference in a worker
+  thread. Final Host shutdown ends the worker before exiting. Reconnecting a channel
+  keeps the worker. Unavailable vectors still fall back to keyword search.
   Measured on 105 items / 40 queries: FTS R@3 0.60, vectors 0.73, hybrid 0.75, hybrid + rerank 0.86.
 - The vector model (bge-small-zh-v1.5 q8, 24 MB, onnxruntime) is downloaded once into `<home>/models` from ModelScope, then huggingface.co or hf-mirror.com if needed. The host checks SHA-256 for all four files, replaces only missing or damaged files, and loads ONNX from disk. If all sources fail, it retries after 10 minutes on the next request. There is no installer yet; ship it in the installer once there is one. Until it loads, hybrid search is keyword-only and a turn's memory has only the profile and the rules. A vector-only hybrid hit needs cosine ≥ 0.5.
 - When a task starts, hybrid search over experience gives ≤10 candidates; the memory model (8 s timeout) keeps ≤3 that apply, which go into the task prompt's added context and the session_start result. Model failure keeps the search order; any memory failure never blocks the task.
@@ -339,6 +342,17 @@ strolls off; 「减少动态效果」 in the system stops them too. Waiting for 
 a reaction.
 
 Lulu preview: standalone owner requests for a name or explicit role edit the desktop card. A fixed vocabulary of reply styles may be shared. Preserve manual styles.
+
+### Lulu project permissions
+
+In a paired profile, Settings → 项目授权 displays the full directory,
+active status, edit category, confirmation surface and date. Choosing a
+directory only prepares a confirmation. The owner may also decide on the
+same open card in the pet or Weixin. Show long paths in full. Hide stale
+status on disconnection and allow revoking an unavailable project.
+See [ADR 0140](../adr/0140-lulu-project-edits.md).
+
+![The paired settings panel with a sample project](../images/lulu-project-permissions.png)
 
 ### Lulu settings and voice
 

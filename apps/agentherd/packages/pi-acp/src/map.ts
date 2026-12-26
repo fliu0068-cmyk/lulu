@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import type { ToolCallLocation, ToolKind } from "@agentclientprotocol/sdk";
 
+import { CREATE_PAGE } from "../extension/gate.ts";
+
 export interface PiToolCall {
   toolCallId: string;
   title: string;
@@ -17,6 +19,7 @@ const KINDS: Record<string, ToolKind> = {
   powershell: "execute",
   edit: "edit",
   write: "edit",
+  [CREATE_PAGE]: "edit",
   read: "read",
   ls: "read",
   grep: "search",
@@ -26,6 +29,7 @@ const KINDS: Record<string, ToolKind> = {
 const VERBS: Record<string, string> = {
   edit: "Edit",
   write: "Write",
+  [CREATE_PAGE]: "Create",
   read: "Read",
   ls: "List",
   grep: "Search",
@@ -78,7 +82,7 @@ export function toolCallOf(
   // even when the HTML content is cut for the card.
   delete rawInput.pageDigest;
   if (
-    toolName === "write" &&
+    (toolName === "write" || toolName === CREATE_PAGE) &&
     path?.toLowerCase().endsWith(".html") &&
     typeof args.content === "string" &&
     args.content.length > MAX_ARG_CHARS

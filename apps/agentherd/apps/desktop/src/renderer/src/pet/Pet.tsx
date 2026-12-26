@@ -251,6 +251,28 @@ export function Pet() {
   /** New lines that came while another page was shown. */
   const [chatUnread, setChatUnread] = useState(0);
   const tabRef = useRef(tab);
+  // Private replies only live in this focused conversation. Invalidate even
+  // a reply still in flight if the owner switched windows or closed the pet.
+  const privateEpoch = useRef(0);
+  const [privateReply, setPrivateReply] = useState<string>();
+  useEffect(() => {
+    const clear = () => {
+      privateEpoch.current++;
+      setPrivateReply(undefined);
+    };
+    if (!open || collapsed || tab !== "chat") clear();
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", clear);
+    };
+  }, [open, collapsed, tab]);
+  useEffect(() => {
+    if (privateReply === undefined) return;
+    const timer = setTimeout(() => setPrivateReply(undefined), 60_000);
+    return () => clearTimeout(timer);
+  }, [privateReply]);
   tabRef.current = tab;
   const openRef = useRef(open);
   openRef.current = open;
@@ -895,6 +917,8 @@ export function Pet() {
     // What the owner says shows in the conversation.
     setTab("chat");
     const id = nextSayId.current--;
+    const epoch = ++privateEpoch.current;
+    setPrivateReply(undefined);
     const afterId = view.history.at(-1)?.id ?? 0;
     const prevLastId = view.last?.id;
     const shown = [text, ...sending.map((d) => `${d.picture ? "🖼️" : "📎"} ${d.name}`)]
@@ -919,6 +943,15 @@ export function Pet() {
             text,
             sending.map((d) => d.path),
           );
+      if (next.privateReply !== undefined) {
+        setPendingSays((prev) => prev.filter((p) => p.id !== id));
+        if (nextSayId.current === id - 1) {
+          setNote(undefined);
+          if (privateEpoch.current === epoch && document.hasFocus() && !document.hidden)
+            setPrivateReply(next.privateReply);
+        }
+        return;
+      }
       if (next.goalReply !== undefined) {
         const at = new Date().toISOString();
         const pair: Entry[] = [
@@ -1237,6 +1270,17 @@ export function Pet() {
       {arm?.kind !== "arm" && waiting}
       {offline && <div className="pet-note">暂时无法连接本机服务，请打开设置查看连接状态。</div>}
       {note !== undefined && <div className="pet-note">{note}</div>}
+      {privateReply !== undefined && (
+        <div className="pet-private">
+          <div>
+            <span>仅此处显示 · 离开窗口后清除</span>
+            <button type="button" onClick={() => setPrivateReply(undefined)}>
+              关闭
+            </button>
+          </div>
+          <p role="status">{privateReply}</p>
+        </div>
+      )}
       {drops.length > 0 && (
         <div className="pet-drops">
           {drops.map((d) => (

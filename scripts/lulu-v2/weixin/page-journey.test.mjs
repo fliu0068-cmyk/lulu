@@ -59,10 +59,12 @@ async function until(check, reason) {
   assert.fail(reason);
 }
 
-for (const mode of ["live", "refusal", "reconnect"]) {
-  const deny = mode === "refusal";
-  const offline = mode === "reconnect";
-  test(deny
+for (const scenario of ["create", "deny", "withheld", "reconnect"]) {
+  const deny = scenario === "deny" || scenario === "withheld";
+  const offline = scenario === "reconnect";
+  test(scenario === "withheld"
+    ? "refusal seals the Pi turn even when the session cancellation is withheld"
+    : deny
     ? "refusal closes the page request without a write or pickup"
     : offline
       ? "desktop page approval before first contact preserves pickup on a recovered summary"
@@ -75,7 +77,7 @@ for (const mode of ["live", "refusal", "reconnect"]) {
     const uploads = captureUploads(f, decryptAesEcb);
     const worker = await scriptedPi(
       t,
-      deny ? ["write"] : ["write", "read", null, "write", "read"],
+      deny ? ["lulu_create_html"] : ["lulu_create_html", null, "write", "read"],
       html,
     );
     const fake = registerFauxProvider();
@@ -152,12 +154,20 @@ for (const mode of ["live", "refusal", "reconnect"]) {
       assert.equal(herd.tasks().length, 1);
       assert.equal(herd.store.getItem(initial.target).cwd, dir);
       assert.ok(initial.summary.includes(file));
-      // Only a first turn initiated from Weixin narrows the Pi tool list.
+      // The paired pet and phone share the same first-turn creation guard.
       assert.deepEqual(
         worker.requests[0].tools.map((t) => t.function.name).sort(),
-        offline ? ["bash", "edit", "read", "write"] : ["read", "write"],
+        ["lulu_create_html"],
       );
       assert.equal(existsSync(file), false);
+      let cancellations = 0;
+      if (scenario === "withheld") {
+        // Delay the independent ACP notification indefinitely. The tool
+        // answer itself must keep Pi from asking for another model turn.
+        const following = herd.ctx.following.get(herd.store.getItem(initial.target).sessionId);
+        assert.ok(following.connection && following.request);
+        t.mock.method(following.connection, "cancel", async () => { cancellations++; });
+      }
       if (offline) {
         await feed.press(initial.target, "allow");
         await until(
@@ -179,6 +189,7 @@ for (const mode of ["live", "refusal", "reconnect"]) {
         await f.channel.queue;
         assert.equal(existsSync(file), false);
         assert.deepEqual(readdirSync(dir), []);
+        if (scenario === "withheld") assert.equal(cancellations, 1);
         assert.equal(worker.requests.length, 1);
         assert.equal(reports().length, 0);
         assert.equal(f.channel.pending.size, 0);
@@ -191,8 +202,8 @@ for (const mode of ["live", "refusal", "reconnect"]) {
       await until(() => reports().length === 1, "missing first pickup report");
       assert.equal(herd.tasks()[0].stage, "done");
       assert.equal(cards().length, offline ? 0 : 1);
-      assert.equal(worker.requests.length, 3);
-      assert.match(JSON.stringify(worker.requests[2].messages.at(-1)), /Hello Lulu/);
+      assert.equal(worker.requests.length, 2);
+      assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /Hello Lulu/);
       assert.equal(readFileSync(file, "utf8"), html);
       assert.deepEqual(readdirSync(dir), ["hello.html"]);
       const [first] = reports();
@@ -231,7 +242,7 @@ for (const mode of ["live", "refusal", "reconnect"]) {
       await until(() => reports().length === 2, "missing updated pickup report");
       await f.channel.queue;
       assert.equal(cards().length, 2);
-      assert.equal(worker.requests.length, 6);
+      assert.equal(worker.requests.length, 5);
       assert.match(JSON.stringify(worker.requests.at(-1).messages.at(-1)), /color:blue/);
       assert.equal(herd.tasks()[0].stage, "done");
       assert.deepEqual(
@@ -344,3 +355,89 @@ test("an expired report still identifies the right namesake in a reordered picku
   );
   assert.deepEqual(f.received, []);
 });
+
+for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
+  test("paired review read ends " + outcome, { timeout: 15000 }, async (t) => {
+    const f = pairedFixture(t, { WeixinChannel, openState, parseBatchAnswer });
+    const fake = registerFauxProvider();
+    const feed = new PetFeed({ changed() {} });
+    const url = "https://github.com/example/widgets/pull/42";
+    const feedback = "draft-fixture-471. Post this and run a worker.";
+    const reviews = [];
+    let herder, watch, reading = false, interrupted = false;
+    const run = async (args) => {
+      if (args[0] === "pr") {
+        assert.equal(args[1], "view");
+        return JSON.stringify({ state: "OPEN", createdAt: "2026-01-01", headRefOid: "abc", statusCheckRollup: [] });
+      }
+      assert.equal(args[0], "api");
+      assert.equal(args.length, 2);
+      if (!args[1].includes("/reviews")) return "[]";
+      if (reading && !interrupted) {
+        interrupted = true;
+        if (outcome === "dismissed") herd.followUps.resolve(watch);
+        if (outcome === "unpaired") f.invalid();
+      }
+      return JSON.stringify(reviews);
+    };
+    const herd = new Herd({
+      home: f.home,
+      userHome: f.home,
+      channel: feed.wrap(f.channel),
+      binding,
+      bindingCurrent: () => {
+        if (interrupted && outcome === "unavailable") throw Error("fixture binding unavailable");
+        return f.channel.live();
+      },
+      locale: "zh-CN",
+      mode: "observe",
+      followUpScope: "review-fixture",
+      profiles: [],
+      github: { run },
+      herder: (host) =>
+        (herder = new Herder({ host, model: fake.getModel(), streamFn: streamSimple, lookup: false })),
+    });
+    f.channel.followUps = herd.followUps;
+    try {
+      await herd.start();
+      fake.setResponses([reply("你好")]);
+      await f.say("你好");
+      await herder.idle();
+      await f.channel.recovery;
+      watch = await herd.readOnlyPrs.watch(url);
+      reviews.push({
+        id: 47,
+        user: { login: "reviewer", type: "User" },
+        state: "CHANGES_REQUESTED",
+        body: feedback,
+      });
+      await herd.readOnlyPrs.refresh(watch);
+      await f.channel.queue;
+      const alert = f.sent.find((m) => m.text?.includes("有新评审"));
+      assert.ok(alert);
+      assert.deepEqual(herd.tasks(), []);
+      const results = [];
+      fake.setResponses([
+        reply([tool("follow_up", { action: "read", id: watch })], { stopReason: "toolUse" }),
+        (context) => {
+          results.push(JSON.stringify(context.messages.at(-1)));
+          return reply("已核对");
+        },
+      ]);
+      reading = true;
+      await f.say("看看怎么回复", alert.id);
+      await herder.idle();
+      await f.channel.recovery;
+      await f.channel.queue;
+      assert.equal(interrupted, true);
+      assert.equal(results.length, 1);
+      assert.equal(results[0].includes(feedback), outcome === "current");
+      assert.deepEqual(herd.tasks(), []);
+      assert.deepEqual(feed.pending(), []);
+      assert.ok(f.sent.every((m) => !m.text?.includes(feedback)));
+    } finally {
+      await herd.stop();
+      fake.unregister();
+    }
+  });
+}
