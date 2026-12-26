@@ -12,6 +12,10 @@
 | [1.0.4 · 04b982b](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4) | 已发布。区分新建与已有项目，支持 Pi 独立网页、本人按需取件、原任务续改和只读 PR 关注 | 比 `caab665` 多 [4 个提交](https://github.com/fliu0068-cmyk/lulu/compare/caab66524b9c83158436f3c3f7c69a1d39d4567e...04b982b87e4a6992c4287c1545bf7fd9b735399f)。[#22](https://github.com/fliu0068-cmyk/lulu/pull/22) 记录发布后的源码补录与复核进度 |
 | 开放的产品草稿 | 单次文件授权、项目许可、受限测试、权限复查和补发摘要取件已有分支实现 | 仅有分支与本机联测证据，不随 1.0.4 提供。见[授权任务书](docs/plans/2026-12-24-1224-feat-lulu-task-project-permissions-plan.md)与[取件记录](docs/lulu-results-exploration.md) |
 
+## 桌宠待机动作
+
+[待机动作扩充计划](docs/plans/2026-12-27-0256-feat-lulu-resting-poses-plan.md)先核对两段全身站姿与现有噜噜的形象、图鉴名称和任务切换。当前仍为 38 段动作、4 段常驻待机。候选仅供本地评估，接入、桌面验收与分发许可均待确认。
+
 ## 主动发现
 
 [#98](https://github.com/fliu0068-cmyk/lulu/issues/98) 覆盖[桌面本地审阅](docs/lulu-install.md#主动发现)，先核实公开项目更新，验证选题、分拣、暂停、去重和档案隔离。真实模型效果与[桌面场景](apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-local-discovery)分别验收。[#101](https://github.com/fliu0068-cmyk/lulu/issues/101) 加入求职与科研，按[岗位和论文场景](apps/agentherd/docs/spec/07-delivery.md#lulu-opportunity-check)核实限定来源与关联。[#103](https://github.com/fliu0068-cmyk/lulu/issues/103) 增加[院校公告与本人提供的原文](apps/agentherd/docs/spec/07-delivery.md#lulu-academic-check)，处理课业回执与导师安排变更。[#105](https://github.com/fliu0068-cmyk/lulu/issues/105) 加入[桌宠主动对话、摘要和按编号接续](apps/agentherd/docs/spec/07-delivery.md#lulu-discovery-conversation)。微信同步需另行开启，手机实收单独验收。1.0.4 不含此功能。
