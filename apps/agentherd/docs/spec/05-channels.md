@@ -282,6 +282,15 @@ A poll, a different profile or an expired quote cannot restore an old
 conversation. Ordinary messages and previous approval decisions stay out of
 recovery. File pickup continues to require its own valid request.
 
+A pending completion for one approved standalone page can carry an opaque
+version reference ([ADR 0151](../adr/0151-recovered-page-pickup.md)).
+A recovered summary offers a new code only for that exact, still eligible
+write. A full quote is usable only with a matching server reference. The
+attempt must have been accepted and the task change must still be current.
+Without proof, direct the owner to the current file list. Never attach a
+later version to an older completion. A rejected attempt cannot lend its
+code to a later successful one.
+
 
 ### Requesting a page in Weixin
 
