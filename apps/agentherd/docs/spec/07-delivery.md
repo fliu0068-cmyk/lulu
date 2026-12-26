@@ -38,7 +38,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | ID | Scenario | Milestone | Test |
 | --- | --- | --- | --- |
 | E2E-LULU-PROJECT | Start a new page with 0, 1 or 2 dirty namesakes. With scripted replies and installed Pi, allow one write by quote and check the read-back and unchanged original files and indexes. Pick an existing folder with spaces from the other surface in both directions. Reject a wrong folder and a replay. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/herder/test/tools.test.ts`, `packages/herder/test/herder.test.ts` |
-| E2E-LULU-CHECKED-FIXTURE | Test only. Offer installed Pi one fixed-page tool, quote one approval, and verify exclusive creation and read-back. Reject an occupied target, links, cancellation, a replaced directory, extra input and reuse. Do not register this fixture for owner tasks. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [negative tests](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs) |
+| E2E-LULU-EXCLUSIVE-PAGE | Run the production gate with a temporary task folder. Save another file during approval on Weixin or the paired pet. Include both different and identical bytes. Preserve it, stop the task and offer no pickup. Verify one approved create and readback, cancellation, links, a replaced folder, changed input, late decisions and reuse. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [negative tests](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs) |
 | E2E-LULU-PAGE-PICKUP | Switch between Weixin and pet, keep the current surface separate from owner text, restrict the first Pi turn, and verify the file bytes via a fake CDN. Reject ambiguous identity, links, changes, replay, expired requests and partial quotes. | Lulu | [Native tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [gate](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs), `packages/herder/test/herder.test.ts`, `packages/herder/test/tools.test.ts` |
 | E2E-LULU-REPORT-REPLY | Start two tasks reporting the same filename. A quote of the first report continues the first task, even after its worker exits. An unknown quote reaches neither task. No file is transferred by this test. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) |
 | E2E-LULU-REVIEW | Keep a multiline command intact through Pi and grouped approvals. Verify duplicate removal, stale quotes, desktop fallback and the distinction between permission and completion. Pair concurrent progress, simulate a stalled send and distinguish acceptance from unknown delivery. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/pi-acp/test/unit.test.ts` |
@@ -95,7 +95,7 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 | E2E-PET-CARDS | A task's report card is kept in herd.db with its task and shown by the pet as Feishu shows it, herd-ui blocks in a report drawn as components; the owner stops a working task from the pet and its report says it was stopped, not failed; an unknown task is refused (ADR 0072); the pet's 任务 page lists running tasks (waiting ones first) and those ended in the last day, its 卡片 page the cards that wait and then recent ones (ADR 0078) | M2 | `packages/host/test/pet.test.ts`, `packages/core/test/store.test.ts`, `apps/desktop/test/pet-state.test.ts` |
 | E2E-PET-CHAT | The pet draws the Herder's replies as Markdown, folds long ones, offers 打开 only for files the Herder puts in a herd-ui `file` item, not for paths in its words (an article in the docs folder opens on the 文档 page, other documents open in their app, anything else is only shown in Finder; a file that is gone or that no app opens says so on its item instead of doing nothing), shows task events as quiet rows; a reply never shows a context ref tag (ADR 0073, ADR 0108) | M2 | `apps/desktop/test/pet-state.test.ts`, `apps/desktop/test/open-file.test.ts`, `apps/desktop/test/herd-ui-state.test.ts`, `apps/desktop/test/docs.test.ts`, `packages/herder/test/context.test.ts`, `packages/host/test/pet.test.ts` |
 | E2E-PET-NOTIFY | What is new in the pet (a card that waits, a task's report) becomes one system notification, once, with sound only for approvals, questions and failed or stalled tasks; quiet hours (also across midnight) and snoozes keep it silent and keep the panel closed; the menu bar says how many tasks run, what waits and until when it is quiet, and opens the pet on a page (ADR 0079) | M2 | `apps/desktop/test/pet-notify.test.ts`, `packages/host/test/host.test.ts` |
-| E2E-LULU-SETTINGS | Skip the figure picker during setup. Open Settings, check both host approval choices and separate read-only Weixin guidance. Verify a legacy figure renders Lulu at both edges. A multi-root search in the Weixin workspace still requires review in both modes. | M5 | |
+| E2E-LULU-SETTINGS | A paired profile shows Weixin guidance, how to find the Dock status and how to handle one approval. Rendering the settings must not imply an active connection. Check that setup skips the figure picker and a legacy figure renders Lulu at both edges. The private Weixin workspace check retired with [ADR 0135](../adr/0135-retire-phone-runtime.md). | M5 | [Paired UI](../../apps/desktop/test/native-weixin.test.ts) |
 | E2E-PET-DRAG | On macOS and Windows the whole pet (figure, dot or open panel) stays within the work area of the display under the pointer while dragged and on release: it slides along an edge, moves inward at once on reversal and can cross to another display; pushing on past the left or right edge by a third of the figure and dropping tucks it there (ADR 0080). Every unfolded figure slides into an edge grip in 300 ms (Claude with its own art, the others with their idle frame tilted). Leaving and entering reveals the full figure. Leaving for 600 ms returns to the grip, and entering sooner cancels the timer. The panel shows the full figure. Restart restores the grip directly. Transparent margins pass clicks through in both poses; on macOS only while gripping an edge. Task dots and the pending badge stay visible and accept clicks while docked. Crossing displays keeps the pet on the display under the pointer. A folded pet shows its usual strip | M2 | `apps/desktop/test/pet-edge.test.ts`, `apps/desktop/test/pet-grip.test.ts`, `apps/desktop/test/pet-dock-controls.test.ts` |
 | E2E-WINDOWS-ICON | The Windows installer stamps `AgentHerd.exe` with an ICO made from the app icon (16–256 px) and the name AgentHerd, so the taskbar, Task Manager and Start menu show AgentHerd rather than Electron; the Start menu shortcut carries the app's AppUserModelID and the setup program uses the same icon | M2 | `apps/desktop/test/windows-icon.test.ts`, `scripts/windows-candidate-smoke.ps1` |
 | E2E-PET-TALK | The talk shortcut opens the conversation from another pet page and focuses the input; pressing again closes only the panel without taking focus, and reopening restores the draft and focus; opening the conversation from the menu or a notification does not close it | M2 | `apps/desktop/test/pet-talk.test.ts` |
@@ -184,8 +184,9 @@ The expanded Lulu chat header opens a local gallery with the 15 recent additions
 
 Lulu card scenario (lulu-memory.test.ts): repeat a preference, correct it, forget it and verify a manual field survives.
 
-Lulu owner memory scenario (scripts/lulu-v2/weixin/supervisor.test.mjs in the parent project):
-set style and project on the phone, query and correct on desktop, verify a phone
+Historical owner memory scenario for the [retired phone supervisor](https://github.com/fliu0068-cmyk/lulu/blob/f1d15db42d04a6c7767c9d297b31cc7ae8cfa346/scripts/lulu-v2/weixin/supervisor.test.mjs).
+For the native channel use [E2E-LULU-SINGLE-HOST](#e2e-lulu-single-host).
+The earlier check was to set style and project on the phone, query and correct on desktop, verify a phone
 prompt omits identity and project, restart the Host, update the phase, clear
 both entries, rotate the binding and reject stale edits.
 
@@ -250,6 +251,15 @@ Separately verify real model decisions and physical phone receipt during
 active use, after silence, before first contact after restart and following
 reconnection. The local tests provide no evidence of phone visibility.
 
+
+## E2E-LULU-EXIT-STATUS
+
+Run `scripts/lulu-v2/setup/exit-status.test.mjs` from the outer repository.
+Exercise the startup listeners with a fake Electron app and a temporary
+paired profile. Simulate repeated quit requests, a stopped Host, missing
+final heartbeat, expired login, changed binding and another process taking
+over the status file. No exited session can still claim a live connection.
+Verify the saved startup choice is unchanged.
 
 ## E2E-LULU-REQUEST-STOP
 

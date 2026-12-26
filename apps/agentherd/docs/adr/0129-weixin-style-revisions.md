@@ -1,5 +1,7 @@
 # ADR 0129. Compare Weixin reply style revisions at write time
 
+> Superseded by [ADR 0135](0135-retire-phone-runtime.md). The original preview decision follows.
+
 Accepted for the isolated Lulu preview, 2026-12-18. Extends ADR 0122.
 
 A phone can read an old style just before the desktop changes or removes
