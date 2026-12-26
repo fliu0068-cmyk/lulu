@@ -389,3 +389,13 @@ paired transport. No production chat or user workspace is needed.
   The reply must report the exit, omit project output and make no
   assertion of success. Distinguish installation failure, a skipped test,
   a nonzero test exit and loss of the final result.
+
+## Paired page refusal with cancellation withheld
+
+Run the page journey with real Pi, a loopback model and a synthetic paired
+transport. Withhold the independent session cancellation. Refuse the
+write, replay the previous approval and ask for the file. Expect one
+worker model request, one closed card, a failed task, an empty task
+folder and no upload. Repeat with normal cancellation and a signed app.
+The Pi bridge tests cover a later independent prompt, a nonterminal tool
+rejection and a queued message when both stop signals arrive together.

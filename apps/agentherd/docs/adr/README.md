@@ -145,5 +145,6 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0139](0139-lulu-scoped-files.md) | Bind one file operation to one owner decision | Local implementation |
 | [0140](0140-lulu-project-edits.md) | Remember one bounded edit category for a verified Lulu project | Local implementation |
 | [0141](0141-lulu-project-tests.md) | Run each owner-selected project test in its original directory | Local implementation |
+| [0144](0144-lulu-terminal-denial.md) | Stop the Pi turn before releasing a refused owner tool | Local implementation |
 | [0147](0147-lulu-upgrade-copy.md) | Verify and publish a distinct rollback copy before each upgrade | Local implementation |
 | [0152](0152-lulu-exclusive-page-creation.md) | Create a new Weixin page without replacing another writer's file | Local implementation |

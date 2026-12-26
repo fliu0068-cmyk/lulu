@@ -59,8 +59,11 @@ async function until(check, reason) {
   assert.fail(reason);
 }
 
-for (const deny of [false, true]) {
-  test(deny
+for (const scenario of ["create", "deny", "withheld"]) {
+  const deny = scenario !== "create";
+  test(scenario === "withheld"
+    ? "refusal seals the Pi turn even when the session cancellation is withheld"
+    : deny
     ? "refusal closes the page request without a write or pickup"
     : "Weixin page creation, pickup and a separately approved edit on one task", {
     timeout: 45000,
@@ -148,6 +151,14 @@ for (const deny of [false, true]) {
         "lulu_create_html",
       ]);
       assert.equal(existsSync(file), false);
+      let cancellations = 0;
+      if (scenario === "withheld") {
+        // Delay the independent ACP notification indefinitely. The tool
+        // answer itself must keep Pi from asking for another model turn.
+        const following = herd.ctx.following.get(herd.store.getItem(initial.target).sessionId);
+        assert.ok(following.connection && following.request);
+        t.mock.method(following.connection, "cancel", async () => { cancellations++; });
+      }
       await f.say(deny ? "拒绝" : "同意", initial.server);
       if (deny) {
         await until(() => herd.tasks()[0].stage === "failed", "refusal did not stop the task");
@@ -157,6 +168,7 @@ for (const deny of [false, true]) {
         await f.channel.queue;
         assert.equal(existsSync(file), false);
         assert.deepEqual(readdirSync(dir), []);
+        if (scenario === "withheld") assert.equal(cancellations, 1);
         assert.equal(worker.requests.length, 1);
         assert.equal(reports().length, 0);
         assert.equal(f.channel.pending.size, 0);

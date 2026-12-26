@@ -149,3 +149,13 @@ this choice, retry automatically or carry it to a new request.
 A project controls its output and can hide a denied operation. Keep raw
 output private. Report the project name, observed exits and unstarted
 steps. A zero exit does not verify that the assertions ran or passed.
+
+## Terminal refusal in a paired owner turn
+
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
