@@ -1,5 +1,19 @@
 # 07. Delivery
 
+### E2E-LULU-MEMORY-PROGRESS
+
+Run `packages/herder/test/memory-progress.test.ts` with the real Herder
+loop, in-memory SQLite and a scripted provider. Remove one entry. Reject
+a save without owner evidence, search, then repeat the missing removal
+fifteen times before the scripted final reply. The original script has
+nineteen provider requests. Stop after five, with one owner-facing account
+of the completed removal and failed save. Do not expose a raw identifier.
+
+Verify a changed target, replacement, restored entry, new evidence, blank
+identifier, a new owner turn and unrelated reads. A failed operation in
+an atomic batch writes nothing. Once stopped, no further memory tool call
+in the same batch can write.
+
 ## 1. Milestones
 
 | ID | Name | Result | Exit criteria |

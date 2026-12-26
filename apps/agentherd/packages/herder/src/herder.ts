@@ -36,7 +36,7 @@ import { type FollowTurn, followPrompt, snapshot } from "./continuity.ts";
 import { errorKind, HELD_RETRY_MS, RETRY_DELAYS_MS, shortError } from "./errors.ts";
 import { herdUiFixPrompt, herdUiPrompt } from "./herd-ui-prompt.ts";
 import { LOOKUP_TOOL_NAMES, type LookupOptions, lookupTools } from "./lookup.ts";
-import { memoryTools, RecallCarry, TURN_MEMORY_HEADING, turnMemory } from "./memory.ts";
+import { memoryStop, memoryTools, RecallCarry, TURN_MEMORY_HEADING, turnMemory } from "./memory.ts";
 import type { TierPlacement } from "./model-guide.ts";
 import {
   accountsPrompt,
@@ -256,6 +256,8 @@ export class Herder implements HerderPort {
       streamFn: opts.streamFn,
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
+      // A deterministic repeated memory failure needs no further model call.
+      finishTurn: () => (memoryStop(this.turn) ? { action: "end" } : undefined),
       beforeToolCall: async ({ toolCall, args }) => {
         const result = await this.check(toolCall.name, args);
         if (this.host.toolProgress && result?.block) blockedTools.add(toolCall.id);
@@ -785,7 +787,8 @@ export class Herder implements HerderPort {
       if (job.kind === "voice") job.done(undefined);
       return;
     }
-    const raw = this.turn.asked ? "" : this.lastReply();
+    const raw =
+      memoryStop(this.turn, this.host.locale === "en") ?? (this.turn.asked ? "" : this.lastReply());
     // Links the conversation showed before this reply; taken now, before a herd-ui rewrite adds
     // the reply itself to the conversation (ADR 0116).
     const seen = seenLinks(this.agent.state.messages);
