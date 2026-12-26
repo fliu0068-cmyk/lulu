@@ -27,7 +27,7 @@ const hooks = registerHooks({
 const { startWeixinLoginWithQr, waitForWeixinLogin } = await import(
 	new URL("auth/login-qr.js", base)
 );
-const { sendMessage, apiPostFetch, buildBaseInfo, parseWeixinApiJson } =
+const { sendMessage, getUploadUrl, apiPostFetch, buildBaseInfo, parseWeixinApiJson } =
 	await import(new URL("api/api.js", base));
 hooks.deregister();
 // getUpdates in SDK 2.4.10 turns a client AbortError into a successful empty
@@ -50,6 +50,7 @@ export const nativeTransport = {
 		return parseWeixinApiJson(raw);
 	},
 	sendMessage,
+	getUploadUrl,
 };
 export async function login(showQr) {
 	const deadline = setTimeout(() => {

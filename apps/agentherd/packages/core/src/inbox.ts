@@ -19,6 +19,7 @@ import type {
 import { redact } from "@agentherd/rules";
 import type { Clock, Timer } from "./clock.ts";
 import { TASK_COPY_PUSH } from "./pipeline.ts";
+import type { OwnerRequest } from "./request-lifecycle.ts";
 import type { Store } from "./store.ts";
 import { CORE_TEXTS, type CoreTexts } from "./texts.ts";
 
@@ -41,6 +42,7 @@ export const SKIP_ALL = "skip-all";
 
 /** The agent side of an item: answering it, once. */
 export interface Answerable {
+  request?: OwnerRequest;
   /** Returns false when the agent no longer waits (it was cancelled or exited). */
   answer(answer: OwnerAnswer): boolean | Promise<boolean | { answered: boolean; final?: string }>;
 }
@@ -220,6 +222,14 @@ export class Inbox {
     approval: boolean | "separate-card" = false,
     detail?: string,
   ): Promise<void> {
+    if (target.request && !target.request.active) {
+      this.opts.store.updateItem(item.id, {
+        state: "expired",
+        decidedAt: this.opts.clock.now().toISOString(),
+      });
+      await target.answer("deny");
+      return;
+    }
     const queue = this.queues.get(item.sessionId) ?? [];
     this.queues.set(item.sessionId, queue);
     const entry: Entry = {
@@ -303,6 +313,28 @@ export class Inbox {
     return true;
   }
 
+  /** Detach every sibling before waking even one worker. A later turn owns its own queue. */
+  async expireRequest(sessionId: string, request: OwnerRequest): Promise<void> {
+    const queue = this.queues.get(sessionId);
+    if (!queue) return;
+    const expired = queue.filter((e) => e.target.request === request && !e.closing);
+    if (!expired.length) return;
+    const kept = queue.filter((e) => !expired.includes(e));
+    if (kept.length) this.queues.set(sessionId, kept);
+    else this.queues.delete(sessionId);
+    for (const e of expired) {
+      e.closing = true;
+      for (const timer of e.timers) timer.cancel();
+    }
+    await Promise.all(
+      expired.map(async (e) => {
+        const finished = this.finish(e, "expired", this.texts.expired(this.texts.turnEnded));
+        await e.target.answer("deny");
+        await finished;
+      }),
+    );
+  }
+
   /** The agent stopped waiting (exit, cancel, end of turn): its open items expire. */
   async expireSession(sessionId: string, why: string): Promise<void> {
     const queue = this.queues.get(sessionId);
@@ -356,13 +388,14 @@ export class Inbox {
     try {
       ref = await channel.send(this.cardView(card));
     } catch (error) {
-      if (!entry.separateCard) throw error;
+      if (!entry.separateCard && !entry.target.request) throw error;
       store.audit("channel.error", { op: "send", itemId: entry.item.id });
       if (!entry.closing) {
         entry.closing = true;
+        entry.target.request?.close("delivery");
         await entry.target.answer("deny");
         await this.finish(entry, "expired", this.texts.expired("approval card could not be sent"));
-        await this.next(entry.item.sessionId);
+        await this.next(entry);
       }
       return;
     }
@@ -382,7 +415,7 @@ export class Inbox {
     if (this.remindMs < this.timeoutMs) {
       entry.timers.push(
         clock.after(this.remindMs, () => {
-          if (entry.closing) return;
+          if (entry.closing || (entry.target.request && !entry.target.request.active)) return;
           const { channel, store, secrets } = this.opts;
           const text = this.texts.stillWaiting(redact(entry.item.title, secrets));
           void channel
@@ -443,11 +476,20 @@ export class Inbox {
     if (entry.closing) return;
     entry.closing = true;
     const { store, clock } = this.opts;
+    const request = entry.target.request;
+    if (request && !request.active) {
+      await entry.target.answer("deny");
+      await this.finish(entry, "expired", this.texts.expired(this.texts.turnEnded));
+      await this.next(entry);
+      return;
+    }
+    if (answer === "deny")
+      request?.close(by.source === "timeout" ? "timeout" : by.skipped ? "skip" : "deny");
     const result = entry.target.answer(answer);
     const outcome = typeof result === "boolean" ? result : await result;
     if (!(typeof outcome === "boolean" ? outcome : outcome.answered)) {
       await this.finish(entry, "expired", this.texts.expired(this.texts.agentStoppedWaiting));
-      await this.next(entry.item.sessionId);
+      await this.next(entry);
       return;
     }
     const decision: Decision = {
@@ -475,7 +517,7 @@ export class Inbox {
       "decided",
       typeof outcome === "boolean" ? final : (outcome.final ?? final),
     );
-    await this.next(entry.item.sessionId);
+    await this.next(entry);
   }
 
   private async finish(entry: Entry, state: "decided" | "expired", final: string): Promise<void> {
@@ -513,11 +555,15 @@ export class Inbox {
     const [first] = card.entries as [Entry];
     const withDetail = (entry: Entry, body: string) =>
       entry.detail === undefined ? body : redact(`${entry.detail}\n${body}`, secrets);
+    // Weixin sends each operation separately and refuses oversized messages. A line
+    // limit here would hide the tail of a short script or invalidate a grouped card.
+    const maxLines = (fallback: number) =>
+      this.opts.channel.id === "weixin" ? Number.POSITIVE_INFINITY : fallback;
     const showArgs = (e: Entry) => e.channelApproval || this.opts.channel.id === "weixin";
     if (card.entries.length === 1) {
       const view = itemView(first.item, first.reason, secrets, texts);
       if (showArgs(first))
-        view.body = itemBody(first.item, secrets, texts, BODY_MAX_LINES, true);
+        view.body = itemBody(first.item, secrets, texts, maxLines(BODY_MAX_LINES), true);
       view.body = withDetail(first, view.body);
       if (first.taskLabel !== undefined) view.taskLabel = first.taskLabel;
       if (first.final !== undefined) return { ...view, options: [], final: first.final };
@@ -530,7 +576,7 @@ export class Inbox {
         title: redact(e.item.title, secrets),
         body: withDetail(
           e,
-          itemBody(e.item, secrets, texts, LINE_BODY_MAX_LINES, showArgs(e)),
+          itemBody(e.item, secrets, texts, maxLines(LINE_BODY_MAX_LINES), showArgs(e)),
         ),
         risk: e.item.risk,
         reason: redact(reasonText(e.reason, texts), secrets),
@@ -563,9 +609,10 @@ export class Inbox {
     return view;
   }
 
-  private async next(sessionId: string): Promise<void> {
+  private async next(entry: Entry): Promise<void> {
+    const { sessionId } = entry.item;
     const queue = this.queues.get(sessionId);
-    if (queue === undefined) return;
+    if (queue?.[0] !== entry) return;
     queue.shift();
     const head = queue[0];
     if (head === undefined) {

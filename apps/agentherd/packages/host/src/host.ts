@@ -1,4 +1,5 @@
 import { findLessons } from "./lulu-class.ts";
+import { type WeixinPage, weixinPages } from "./weixin-pages.ts";
 // The AgentHerd host: owns the config, the Herd, the Herder and the channel, and answers the local
 // API (./api.ts). `agentherd start` and the desktop app both run one host; only one per home.
 
@@ -239,8 +240,14 @@ export interface HostOptions {
   /** Builds the chat channel. The desktop app and the CLI pass the Feishu channel. */
   createChannel: (locale: Locale) => Channel;
   /** The paired Lulu profile uses a real Channel in place of the local transport. */
-  createWeixin?: (overBudget: () => boolean) => Channel & {
+  createWeixin?: (
+    overBudget: () => boolean,
+    pages: (taskId?: string) => WeixinPage[],
+  ) => Channel & {
     progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
+    followUpScope?: string;
+    live?: () => boolean;
+    followUps?: NonNullable<Herd["followUps"]>;
   };
   env?: Record<string, string>;
   /** Also offer the mock profile with this script. */
@@ -1174,7 +1181,17 @@ export class Host implements HostApi {
     const herder = this.herderFactory();
     const weixin =
       config.channel.channelId === LOCAL
-        ? this.opts.createWeixin?.(() => this.overBudget())
+        ? this.opts.createWeixin?.(
+            () => this.overBudget(),
+            (taskId) =>
+              weixinPages(
+                this.herd,
+                this.opts.home,
+                config.channel?.ownerId ?? "",
+                Date.now(),
+                taskId,
+              ),
+          )
         : undefined;
     const herd = new Herd({
       home: this.opts.home,
@@ -1186,6 +1203,8 @@ export class Host implements HostApi {
             : this.opts.createChannel(locale)),
       ),
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
+      ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
+      ...(weixin?.live ? { bindingCurrent: () => weixin.live?.() === true } : {}),
       ...(weixin ? { toolProgress: (event) => weixin.progress(event) } : {}),
       serializeLocalFolders: config.channel.channelId === LOCAL,
       requireOriginalSession: config.channel.channelId === LOCAL,
@@ -1303,6 +1322,7 @@ export class Host implements HostApi {
     });
     herd.registry.onChange(() => this.emitTasks());
     try {
+      if (weixin && herd.followUps) weixin.followUps = herd.followUps;
       await herd.start();
       this.herd = herd;
       this.writeWaitingProfile();

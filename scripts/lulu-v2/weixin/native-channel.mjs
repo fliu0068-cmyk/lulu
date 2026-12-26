@@ -11,7 +11,7 @@ import { herdUiPlain } from "../../../apps/agentherd/packages/protocol/src/herd-
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
 import { inbound, openState } from "./bridge.mjs";
-import { download, imageExt } from "./media.mjs";
+import { download, imageExt, uploadPage } from "./media.mjs";
 import { nativeTransport } from "./transport.mjs";
 import {
   MessageItemType as Type,
@@ -23,6 +23,10 @@ class InvalidBinding extends Error {}
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
+// These are explicit requests for a file. A bare verb, a filename, a
+// negation or a request to send to someone else cannot select a version.
+const fileRequest =
+  /^(?:请[ \t]*)?(?:直接[ \t]*)?(?:发给我|(?:发给我|给我|发我|发送)[ \t]*(?:html[ \t]*)?(?:文件|原件)|把[ \t]*(?:html[ \t]*)?文件发给我)$/iu;
 const serverId = (x) =>
   typeof x === "string" && /^[1-9]\d{0,19}$/.test(x)
     ? x
@@ -32,7 +36,8 @@ const serverId = (x) =>
 // The SDK may supply either ID or both. An explicit invalid value cannot be
 // dropped in favour of a different field when deciding an approval.
 function quoteId(ref) {
-  const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const record = (v) =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
   if (!record(ref)) return;
   const item = ref.message_item;
   if (Object.hasOwn(ref, "message_item") && !record(item)) return;
@@ -45,8 +50,24 @@ function quoteId(ref) {
 }
 const instructions =
   "请引用对应的审批消息回复「同意」或「拒绝」。不能引用时，发送「待审批」查看应急编号。";
+const quoteInstructions =
+  "请引用本条回复「同意」或「拒绝」。无法引用时，发送「待审批」获取编号。";
+
+// Keep the whole body verbatim. Pi uses the first command line as the title,
+// or repeats the full path after a verb. Never deduplicate lines inside a script.
+function operation(title, body) {
+  if (!body) return title;
+  if (!title || body === title || body.startsWith(title + "\n")) return body;
+  const verbs = { Write: "写入", Edit: "编辑", Read: "读取", List: "列出目录" };
+  for (const [verb, label] of Object.entries(verbs)) {
+    if (!body.includes("\n") && title === verb + " " + body)
+      return label + " " + body;
+  }
+  return title + "\n" + body;
+}
+
 const expired =
-  "这条审批已失效或无法核对，未执行。发送「待审批」查看当前请求。";
+  "这条审批已失效或无法核对，本次回复未生效。发送「待审批」查看当前请求。";
 function limited(map, key, value) {
   map.set(key, value);
   if (map.size > 512) map.delete(map.keys().next().value);
@@ -82,19 +103,33 @@ export class WeixinChannel {
   capabilities = ["free-text", "files"];
   pending = new Map();
   messages = new Map();
+  pickups = new Map();
   tools = new Map();
   finishedTools = new Map();
   closed = new Map();
   queue = Promise.resolve();
   constructor({
     open,
+    followUpScope,
     api = nativeTransport,
     status = () => {},
     now = Date.now,
     overBudget = () => false,
+    traceProgress,
+    pages,
     batchAnswer,
   }) {
-    Object.assign(this, { open, api, status, now, batchAnswer, overBudget });
+    Object.assign(this, {
+      open,
+      followUpScope,
+      api,
+      status,
+      now,
+      batchAnswer,
+      overBudget,
+      traceProgress,
+      pages,
+    });
   }
   async setup() {
     throw Error("请在噜噜设置中绑定本人微信");
@@ -112,6 +147,7 @@ export class WeixinChannel {
     this.controller?.abort();
     this.pending.clear();
     this.messages.clear();
+    this.pickups.clear();
     this.tools.clear();
     this.finishedTools.clear();
     this.context = undefined;
@@ -213,6 +249,17 @@ export class WeixinChannel {
         // Never replay old desktop conversation, reports or closed decisions.
         for (const request of this.pending.values()) this.offer(request);
         await this.route(m, input);
+        // Let this input settle before adding candidates. Do not block incoming approvals.
+        if (this.followUps && this.live() && this.context?.token) {
+          const context = this.context;
+          this.recovery = this.followUps
+            .recover(({ key, summary }) => {
+              if (!this.live() || context !== this.context) return;
+              const ref = { channelId: this.id, id: digest(key) };
+              this.render(ref, { kind: "text", text: summary }, key);
+            })
+            .catch(() => this.status("send-error"));
+        }
       }
       store.receipt(input.id, "handled");
     } catch {
@@ -231,6 +278,13 @@ export class WeixinChannel {
       return this.note("未取得有效语音转写，请用文字发送。");
     if (isSharedCommand(text) || (/^[/／]/u.test(text) && isTopic(text)))
       return this.note("这条旧版指令在微信共享会话中不可用，未发送给模型。");
+    if (this.pages) {
+      const words = text.replace(/[。！!]$/u, "");
+      if (fileRequest.test(words))
+        return this.requestPage("发给我", item, hasQuote, quoted);
+      if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
+        return this.requestPage(words, item, hasQuote, quoted);
+    }
     const answer = /^(同意|拒绝)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
     if (
       !answer &&
@@ -331,18 +385,63 @@ export class WeixinChannel {
       return this.note(instructions);
     if (hasQuote) {
       const linked = quoted && this.messages.get(quoted);
-      if (!linked) return this.note("引用已失效，请重新指定任务。");
+      if (
+        !linked ||
+        (linked.followKey &&
+          !this.followUps
+            ?.current()
+            .some((update) => update.key === linked.followKey))
+      )
+        return this.note("引用已失效，请重新指定任务。");
       if (linked.approval) return this.note(instructions);
       message.replyTo = linked.ref;
     }
     if (this.live()) await this.sink(message);
   }
+  // Diagnostics are opt-in. Only the random wire pair ID, relative time and
+  // bounded status fields may leave the adapter, never task IDs or arguments.
+  trace(item, state) {
+    if (!this.traceProgress) return;
+    const start = item.tool_call_start_item;
+    const part = start ?? item.tool_call_result_item;
+    if (!part) return;
+    try {
+      this.traceProgress({
+        pair: part.tool_call_id,
+        phase: start ? "start" : "end",
+        outcome: start ? "pending" : part.status,
+        state,
+        ms: Math.max(0, this.now() - this.started),
+      });
+    } catch {
+      // Diagnostics must not change delivery, decisions or task execution.
+    }
+  }
   // Serialize only network writes. No tool arguments, paths or results go into progress events.
-  enqueue(item, context = this.context, current = () => true, receipt) {
+  enqueue(
+    item,
+    context = this.context,
+    current = () => true,
+    receipt,
+    delivery,
+  ) {
     if (!context || !this.live()) return Promise.resolve();
+    this.trace(item, "queued");
     const work = this.queue.then(async () => {
-      if (!this.live() || !current()) return;
+      if (!this.live() || !current()) return this.trace(item, "skipped");
       const a = this.io.store.get();
+      const batch = delivery?.batch;
+      if (batch) {
+        if (batch.done || !context.token || context !== this.context) {
+          if (batch.attempt && !batch.done)
+            this.finishDelivery(batch, "unknown");
+          return;
+        }
+        if (delivery.index === 0)
+          batch.attempt = this.followUps?.claim(batch.key);
+        if (!batch.attempt || !this.followUps?.owns(batch.key, batch.attempt))
+          return;
+      }
       const r = await this.api.sendMessage({
         baseUrl: a.baseUrl,
         token: a.token,
@@ -360,6 +459,16 @@ export class WeixinChannel {
           },
         },
       });
+      if (
+        batch &&
+        delivery.index === 0 &&
+        !serverId(r?.message_id) &&
+        [r?.ret, r?.errcode].some((v) => Number.isInteger(v) && v !== 0) &&
+        [r?.ret, r?.errcode].every(
+          (v) => v === undefined || (Number.isInteger(v) && v !== 0),
+        )
+      )
+        this.finishDelivery(batch, "pending");
       if (r?.ret === -14 || r?.errcode === -14)
         throw Error("sendMessage ret=-14");
       if (
@@ -375,10 +484,33 @@ export class WeixinChannel {
         throw Error("rejected");
       this.sendUnconfirmed = false;
       const server = serverId(r.message_id);
+      this.trace(
+        item,
+        server || r.ret === 0 || r.errcode === 0 ? "accepted" : "unconfirmed",
+      );
+      if (batch) {
+        const ok =
+          (server || r.ret === 0 || r.errcode === 0) &&
+          [r.ret, r.errcode].every((n) => n === undefined || n === 0);
+        if (!ok) {
+          this.finishDelivery(batch, "unknown");
+          return;
+        }
+        if (delivery.index === batch.count - 1)
+          this.finishDelivery(batch, "accepted");
+      }
       if (server && current()) receipt?.(server);
       return server;
     });
     this.queue = work.catch((error) => {
+      if (delivery?.batch.attempt && !delivery.batch.done) {
+        try {
+          this.finishDelivery(delivery.batch, "unknown");
+        } catch {
+          /* Restart fences an uncommitted receipt. */
+        }
+      }
+      this.trace(item, "unconfirmed");
       if (!this.live()) return;
       if (/^sendMessage ret=-14(?:\s|$)/u.test(error?.message)) {
         this.controller.abort();
@@ -392,6 +524,125 @@ export class WeixinChannel {
   }
   note(text) {
     return this.enqueue(textItem(text));
+  }
+  // A file is sent only on an explicit owner request bound to a specific
+  // result. Names, paths and model-written text are never used for routing.
+  pageList(taskId) {
+    try {
+      return this.pages(taskId).filter((p) => !taskId || p.taskId === taskId);
+    } catch {
+      return [];
+    }
+  }
+  offerPage(page) {
+    for (const [key, value] of this.pickups)
+      if (value.until <= this.now()) this.pickups.delete(key);
+    let code;
+    do {
+      code = randomBytes(4).toString("hex").toUpperCase();
+    } while (this.pickups.has(code));
+    const entry = {
+      version: page.version,
+      taskId: page.taskId,
+      name: page.name,
+      code,
+      until: this.now() + 300000,
+    };
+    limited(this.pickups, code, entry);
+    return entry;
+  }
+  async requestPage(text, item, hasQuote, quoted) {
+    if (item.type !== Type.TEXT)
+      return this.note("取文件请用文字回复，语音不会发送文件。");
+    const code = /^取件\s+([A-F0-9]{8})$/i.exec(text)?.[1]?.toUpperCase();
+    const linked =
+      hasQuote &&
+      quoted &&
+      !Object.hasOwn(item.ref_msg, "partial_text") &&
+      this.messages.get(quoted);
+    if (hasQuote && (!linked?.page || text !== "发给我"))
+      return this.note("这条引用无法取件。请单独发「取文件」查看可取的网页。");
+    const pick = hasQuote ? linked.page : code && this.pickups.get(code);
+    if (!hasQuote && !code) {
+      if (text.startsWith("取件"))
+        return this.note("请发「取文件」获取新编号。");
+      const pages = this.pageList();
+      if (!pages.length)
+        return this.note(
+          "暂时没有可核对的网页。仅支持最近 24 小时在独立任务中新写入、内容未变的 HTML 文件。",
+        );
+      const lines = pages.map((page) => {
+        const p = this.offerPage(page);
+        const title = page.title.replace(/[\p{C}]/gu, " ").slice(0, 45);
+        return (
+          title +
+          " · " +
+          page.taskId.slice(0, 8) +
+          "\n" +
+          page.name +
+          " · " +
+          page.size +
+          " 字节　回复「取件 " +
+          p.code +
+          "」"
+        );
+      });
+      return this.note(
+        "选择要发到本人微信的网页，编号 5 分钟内有效。\n\n" +
+          lines.join("\n\n"),
+      );
+    }
+    if (
+      !pick ||
+      this.pickups.get(pick.code) !== pick ||
+      this.now() >= pick.until
+    )
+      return this.note("取件已失效，请重新发「取文件」。");
+    // Consume all outstanding offers for this version before any await.
+    for (const [key, value] of this.pickups)
+      if (value.version === pick.version) this.pickups.delete(key);
+    const currentPage = () =>
+      this.pageList(pick.taskId).find(
+        (p) => p.version === pick.version && p.name === pick.name,
+      );
+    const page = currentPage();
+    if (!page)
+      return this.note("文件已变化或不可用，未发送。请发「取文件」重新选择。");
+    const ctx = this.context;
+    const account = this.io.store.get();
+    const valid = () =>
+      this.live() &&
+      this.now() < pick.until &&
+      this.io.store.get()?.owner === account.owner &&
+      !!currentPage();
+    try {
+      const data = page.read();
+      if (!valid()) throw Error("expired");
+      const attachment = await uploadPage({
+        api: this.api,
+        account,
+        name: page.name,
+        data,
+        current: valid,
+        signal: this.controller.signal,
+      });
+      const id = await this.enqueue(attachment, ctx, valid, (server) => {
+        if (linked?.ref) limited(this.messages, server, { ref: linked.ref });
+      });
+      if (!id && this.live())
+        await this.note(
+          "没有拿到附件回执，请检查微信。若没收到，可发「取文件」重新取件。",
+        );
+    } catch {
+      if (this.live())
+        await this.note(
+          "网页附件发送未完成，原文件已保留。请发「取文件」重试。",
+        );
+    }
+  }
+  sendProgress(item, context) {
+    this.trace(item, "observed");
+    void this.enqueue(item, context);
   }
   progress({ scope, id, name, phase, status }) {
     if (!this.context || !this.live()) return;
@@ -412,25 +663,33 @@ export class WeixinChannel {
     }
     const key = JSON.stringify([scope, id]);
     if (phase === "start") {
-      if (this.tools.has(key) || this.finishedTools.has(key) || this.tools.size >= 512) return;
+      if (
+        this.tools.has(key) ||
+        this.finishedTools.has(key) ||
+        this.tools.size >= 512
+      )
+        return;
       const call = {
         tool_name: /^[a-zA-Z0-9_.-]{1,64}$/.test(name ?? "") ? name : "tool",
         tool_call_id: randomUUID(),
       };
       this.tools.set(key, { scope, id, call, context: this.context });
-      void this.enqueue({
-        type: Type.TOOL_CALL_START,
-        create_time_ms: this.now(),
-        is_completed: false,
-        tool_call_start_item: call,
-      });
+      this.sendProgress(
+        {
+          type: Type.TOOL_CALL_START,
+          create_time_ms: this.now(),
+          is_completed: false,
+          tool_call_start_item: call,
+        },
+        this.context,
+      );
     } else {
       const tool = this.tools.get(key);
       if (!tool) return;
       this.tools.delete(key);
       // A duplicate ACP notification must not overwrite a permission decision.
       limited(this.finishedTools, key, scope);
-      void this.enqueue(
+      this.sendProgress(
         {
           type: Type.TOOL_CALL_RESULT,
           create_time_ms: this.now(),
@@ -454,7 +713,7 @@ export class WeixinChannel {
     // Reserve before queueing. Missing receipts never trigger a second write.
     p.queued = true;
     void this.enqueue(
-      textItem("待审批 · " + p.summary + "\n" + instructions),
+      textItem("待审批 · " + p.summary + "\n" + quoteInstructions),
       this.context,
       () => {
         if (!this.current(p)) return false;
@@ -469,17 +728,57 @@ export class WeixinChannel {
   }
   // Return the local reference to PetFeed immediately. A slow phone transport must
   // not hold up the desktop card, its timeout or the next decision in the inbox.
-  render(ref, view) {
+  finishDelivery(batch, status) {
+    this.followUps?.settle(batch.key, batch.attempt, status);
+    batch.done = true;
+  }
+  render(ref, view, key) {
     if (view.kind !== "item") {
-      const text = describe(view);
+      let text = describe(view);
       if (!text) return;
+      let page;
+      if (
+        this.pages &&
+        view.kind === "report" &&
+        view.result === "done" &&
+        view.taskId
+      ) {
+        const pages = this.pageList(view.taskId);
+        if (pages.length === 1) {
+          const file = pages[0];
+          page = this.offerPage(file);
+          text = text.replace(/^📄 [^\n]*\.html\s*$/gimu, "").trimEnd();
+          text = [
+            file.name + " · " + file.size + " 字节",
+            "5 分钟内引用本条回复「发给我」，或回复「取件 " +
+              page.code +
+              "」，即可把原件发到本人微信。过期后发「取文件」。",
+            "",
+            text,
+          ].join("\n");
+        } else if (pages.length > 1)
+          text += "\n发「取文件」选择要发到本人微信的网页。";
+      }
       const parts = text.match(/[\s\S]{1,3000}/gu) ?? [];
-      for (const part of parts.slice(0, 4)) {
-        void this.enqueue(textItem(part), this.context, undefined, (server) =>
-          limited(this.messages, server, { ref }),
+      if (key && parts.length > 4)
+        parts[3] =
+          [...parts[3]].slice(0, 2970).join("") + "\n其余内容请在桌面查看。";
+      const batch = key ? { key, count: Math.min(4, parts.length) } : undefined;
+      for (const [index, part] of parts.slice(0, 4).entries()) {
+        void this.enqueue(
+          textItem(part),
+          this.context,
+          undefined,
+          (server) =>
+            limited(this.messages, server, {
+              ref,
+              ...(key ? { followKey: key } : {}),
+              ...(page && index === 0 ? { page } : {}),
+            }),
+          batch ? { batch, index } : undefined,
         );
       }
-      if (parts.length > 4) void this.note("其余内容请在桌面查看。");
+      if (parts.length > 4 && !batch) void this.note("其余内容请在桌面查看。");
       return;
     }
     for (const line of view.lines ?? [view]) {
@@ -490,11 +789,12 @@ export class WeixinChannel {
         (!line.final && this.closed.has(target))
       )
         continue;
-      const actions = line.options.map((o) => o.action);
+      const actions = line.options
+        .map((o) => o.action)
+        .filter((a) => a === "allow" || a === "deny");
       const summary = [
         line.taskLabel,
-        line.title,
-        line.body,
+        operation(line.title, line.body),
         line.reason,
         { high: "高风险", medium: "中等风险", low: "低风险" }[line.risk],
       ]
@@ -514,13 +814,32 @@ export class WeixinChannel {
         } else void this.note(summary + "\n请在桌面处理。");
         continue;
       }
-      if (prev?.summary === summary && prev.until > this.now()) continue;
+      // Presentation can collapse different source fields into the same text.
+      // A changed operation must retire its old quote and one-use code.
+      const version = digest(
+        JSON.stringify([
+          line.taskLabel,
+          line.title,
+          line.body,
+          line.reason,
+          line.risk,
+          actions,
+        ]),
+      );
+      if (prev?.version === version && prev.until > this.now()) continue;
       this.pending.delete(target);
       if (summary.length > 2800 || /… \d+ more lines/.test(summary)) {
         void this.note("审批内容过长，请在桌面核对完整操作。");
         continue;
       }
-      const p = { target, summary, actions, ref, until: this.now() + 3600000 };
+      const p = {
+        target,
+        version,
+        summary,
+        actions,
+        ref,
+        until: this.now() + 3600000,
+      };
       this.pending.set(target, p);
       this.offer(p);
     }
@@ -530,6 +849,12 @@ export class WeixinChannel {
       channelId: this.id,
       id: opts.key ? digest(opts.key) : randomUUID(),
     };
+    if (opts.key?.startsWith("follow:")) {
+      const update = this.followUps?.current().find((u) => u.key === opts.key);
+      if (update?.status === "pending" && this.live() && this.context)
+        this.render(ref, view, opts.key);
+      return ref;
+    }
     if ((!this.live() || !this.context) && view.kind !== "item") return ref;
     if (opts.key && this.io && !this.io.store.reserveNative(ref.id, this.now()))
       return ref;
@@ -556,13 +881,20 @@ export function createNativeChannel({
   prior,
   session,
   overBudget,
+  pages,
   batchAnswer,
 }) {
   const root = dirname(home);
   const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
   return new WeixinChannel({
+    followUpScope: binding,
+    traceProgress:
+      process.env.LULU_WEIXIN_PROGRESS_TRACE === "1"
+        ? (event) => console.error("[weixin-progress]", JSON.stringify(event))
+        : undefined,
     batchAnswer,
     overBudget,
+    pages,
     status(state) {
       try {
         const path = join(root, "native-weixin.json");

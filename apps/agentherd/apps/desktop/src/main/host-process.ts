@@ -2,12 +2,12 @@
 // (e.g. `agentherd start` in a terminal). Node in Electron strips TypeScript types, so the host
 // runs from its sources like the CLI does.
 
-import {appendHostLog} from "./recovery.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isHostRunning } from "@agentherd/host/server";
 import { app, type UtilityProcess, utilityProcess } from "electron";
 import { runsPackaged } from "./packaged.ts";
+import { appendHostLog } from "./recovery.ts";
 
 let child: UtilityProcess | undefined;
 

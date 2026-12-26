@@ -916,6 +916,17 @@ export class Store {
       .run(messageId, taskId, at.toISOString());
   }
 
+  /** Serialize a follow-up cursor, its current change and its prepared outbox row. */
+  followTransaction(change: () => void): void {
+    this.transaction(change, true);
+  }
+
+  followSummary(text: string): string {
+    return redact(text, this.secrets)
+      .replace(/[\r\n]+/g, " ")
+      .slice(0, 240);
+  }
+
   /** Keeps a message for the owner until the channel took it. */
   addOutbox(row: OutboxRow): void {
     this.db
