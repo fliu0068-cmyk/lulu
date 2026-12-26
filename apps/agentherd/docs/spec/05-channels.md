@@ -4,9 +4,11 @@ Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](..
 [0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 
 A **channel** is the chat app through which AgentHerd reaches the owner. The core does not
-know which chat app is in use. v1 ships one channel: **Feishu** (the same code serves Lark,
-the international brand). Later channels: Slack, Telegram, Discord, DingTalk, WeCom, a
-plain push service (Bark/ntfy).
+know which chat app is in use. The original AgentHerd v1 baseline names
+**Feishu** (also Lark). Lulu adds a personal Weixin adapter for paired
+profiles in this repository. Verify Feishu and Weixin separately. A test
+of one channel says nothing about delivery on the other. Slack, Telegram,
+Discord, DingTalk, WeCom and simple push services remain separate proposals.
 
 ## Personal Weixin in Lulu
 

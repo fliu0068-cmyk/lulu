@@ -25,7 +25,7 @@ import {
   type SteerParams,
   type SteerResponse,
 } from "@agentherd/acp-client";
-import { ALLOW, DENY, decodeQuestion } from "../extension/gate.ts";
+import { ALLOW, CREATE_PAGE, DENY, decodeQuestion } from "../extension/gate.ts";
 import { discoverMcpTools, MCP_ENV } from "../extension/mcp.ts";
 import { LOGIN_FIELD, modelFromEnv, PI_PROVIDER } from "../extension/model.ts";
 import { toolCallOf } from "./map.ts";
@@ -243,6 +243,9 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
         return;
       }
       case "tool_execution_end":
+        // A model's final message cannot turn a failed exclusive create into a completed task.
+        if (r.toolName === CREATE_PAGE && r.isError === true && s.turn)
+          s.turn.error = "Page creation failed. Check whether the file already exists.";
         update(s, {
           sessionUpdate: "tool_call_update",
           toolCallId: String(r.toolCallId),
