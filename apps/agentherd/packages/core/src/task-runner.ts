@@ -27,6 +27,7 @@ import type { OwnerImage } from "./herder-port.ts";
 import { LESSON_JOB } from "./memory-store.ts";
 import { noteToolCall, type OutsideAction, unsureNote } from "./outside-actions.ts";
 import { ACK_WORDS_MAX, tooLong } from "./owner-text.ts";
+import { pageKey } from "./page-revision.ts";
 import { onPermission } from "./permission.ts";
 import type { Relay } from "./relay.ts";
 import { REPLY_HINT_CHARS, replyHint } from "./report.ts";
@@ -1024,7 +1025,14 @@ export class TaskRunner {
           profile = withModel(base, ctx.opts.agentModels.launchFor(base.id, model));
         }
         signal.throwIfAborted();
-        connection = await startAgent(profile, {
+        const existing =
+          ctx.opts.channel.id === "weixin" && f.workspace?.kind === "scratch" && profile.id === "pi"
+            ? ctx.store.getState<{ name: string }>(pageKey(taskId))?.name
+            : undefined;
+        const launch = existing
+          ? { ...profile, env: { ...profile.env, AGENTHERD_PI_EXISTING_PAGE: existing } }
+          : profile;
+        connection = await startAgent(launch, {
           cwd: f.cwd,
           signal,
           ...(transfer && profile.id === "pi" ? ctx.store.piLaunch(taskId, transfer) : {}),
@@ -1878,13 +1886,15 @@ export class TaskRunner {
           ? ctx.store.desktopReturnGuard(sessionId)
           : undefined;
       if (f.request && !f.request.active) throw Error("Owner request stopped");
+      const revision = f.request?.prepareRevision(text) ?? "";
       const { stopReason } = await connection.prompt(
         agentSessionId,
-        prompt,
+        revision + prompt,
         images.map((i) => ({ data: i.data, mimeType: i.mimeType })),
       );
       settleTools();
       ctx.watchdog.turnEnded(sessionId);
+      f.request?.checkRevision();
       f.finished = !f.request?.reason && stopReason === "end_turn";
       // Close the dispatch window before sync-out or delivery can yield.
       f.request?.close("finished");

@@ -621,6 +621,16 @@ const sessionStartSchema = obj({
 const taskSchema = obj({ task: str({ description: "Task id prefix or words of its title" }) });
 const promptSchema = (paired: boolean) =>
   obj({
+    ...(paired
+      ? {
+          headingOnly: opt(
+            bool({
+              description:
+                "True when only the main heading of a created HTML page should change, including implicit requests to preserve everything else. This narrows the edit and cannot grant approval.",
+            }),
+          ),
+        }
+      : {}),
     targetWords: opt(
       str({ description: "Exact words naming the target in the current owner reply." }),
     ),
@@ -955,7 +965,7 @@ export function herderTools(
           ? ""
           : [
               policy === "scratch"
-                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
+                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page use lulu_create_html when offered. Use one plain h1 for the main heading when a title is requested. It creates and checks the file in one call. Otherwise use write, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
                 : "",
               taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
@@ -1038,7 +1048,13 @@ export function herderTools(
       parameters: promptSchema(!!host.followUp),
       execute: async (
         _id: string,
-        input: { task: string; text?: string; name?: string; targetWords?: string },
+        input: {
+          task: string;
+          text?: string;
+          name?: string;
+          targetWords?: string;
+          headingOnly?: boolean;
+        },
       ) => {
         const t = turn();
         const byRef = !!host.followUp && input.task.startsWith("@");
@@ -1112,6 +1128,7 @@ export function herderTools(
           ? `${"[Owner's message]"}\n${args.text.trim()}`
           : `${HERDER_LABEL}\n${args.text.trim()}`;
         const ended = !host.openTasks().some((o) => o.id === task.id);
+        if (host.followUp && input.headingOnly === true) t.request?.limitToHeading();
         const receipt = await host
           .promptTask(
             task.id,

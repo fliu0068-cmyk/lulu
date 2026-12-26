@@ -13,7 +13,8 @@
   "dependencies": {
     "@agentherd/protocol": "workspace:*",
     "@agentherd/rules": "workspace:*",
-    "@agentherd/acp-client": "workspace:*"
+    "@agentherd/acp-client": "workspace:*",
+    "parse5": "7.3.0"
   },
   "devDependencies": {
     "@agentherd/mock-agent": "workspace:*",
