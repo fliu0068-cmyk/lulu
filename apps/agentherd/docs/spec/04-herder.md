@@ -11,6 +11,13 @@ Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0007](../adr/0007
 [0115](../adr/0115-outside-actions-are-recorded.md),
 [0116](../adr/0116-the-herders-answers-name-their-sources.md).
 
+A direct `web_read` page GET may recover once from a connection reset
+before headers or HTTP 502, 503 or 504 without Retry-After. Wait 250 ms,
+check the public address again and keep the original 15-second deadline
+and redirect budget. Cancellation ends the wait. This does not retry a
+GitHub API operation, a search source, a write or the whole model turn.
+See [0071](../adr/0071-look-things-up-and-keep-the-board-short.md).
+
 In a paired Lulu profile, each direct owner message carries the surface
 (Weixin or desktop) separately from the owner's words, including while queued.
 The surface informs presentation. Only the original request supplies the
