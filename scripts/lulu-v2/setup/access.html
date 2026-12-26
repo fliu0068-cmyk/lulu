@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="style.css"><title>噜噜 · 检查 Mac 权限</title>
 </head><body class="access">
 <main><section>
-<h1>检查文件夹权限</h1>
+<h1>检查 Mac 权限</h1>
 <p>只看任务进度时，保持连接即可。可跳过以下检查，之后从程序坞重新打开。</p>
 <table aria-label="文件夹访问检查">
   <thead><tr><th scope="col">文件夹</th><th scope="col">列目录</th><th scope="col">临时试写</th></tr></thead>
@@ -31,6 +31,14 @@
   <p><b>列目录</b>只检查能否列出文件，不读取文件内容，也不保存文件名。</p>
   <p><b>临时试写</b>只在点选的文件夹新建并清理一个临时文件。编辑已有文件仍需单独核验。</p>
 </div>
+<div class="ax-probe">
+  <div>
+    <h2>辅助功能 <span id="title-status" role="status">未检查</span></h2>
+    <p>授权可读取和控制界面。这里只查授权状态，<br>不读会话，不需要录屏。</p>
+  </div>
+  <button id="title-settings" class="back">辅助功能设置…</button>
+  <button id="titles" class="subtle">复查</button>
+</div>
 <p id="hint" role="status">点击表格中的按钮逐项检查，按需处理 macOS 提示。检查结果不会自动批准任务。</p>
-<div class="actions"><button id="settings" class="back">系统设置…</button><button id="all" class="subtle">检查全部（只读）</button><button id="close">完成</button></div>
+<div class="actions"><button id="settings" class="back">文件夹设置…</button><button id="all" class="subtle">检查三个目录</button><button id="close">完成</button></div>
 </section></main><script src="access.js"></script></body></html>

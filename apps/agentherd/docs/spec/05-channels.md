@@ -302,3 +302,13 @@ A normal yes, a file choice, voice input or a previous quote cannot
 select either action. A replacement cache needs a new restricted card.
 The owner can revoke the current choice from either surface. Keep
 script output and credentials out of both surfaces.
+
+## Lulu visible titles
+
+Follow [ADR 0143](../adr/0143-lulu-private-titles.md). A direct request for
+visible Doubao conversation names has a surface-local answer. On the
+paired channel require current owner text, an intact reply context and
+a new message ID. Reject quotes, stale or compound requests and changes
+of binding. Never echo results, attach a task, retry a private reply or
+offer it for later pickup. The focused desktop pet clears the answer on
+dismissal, loss of focus, leaving chat, another submission or 60 seconds.

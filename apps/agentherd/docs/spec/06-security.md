@@ -174,3 +174,14 @@ a supplied path. Check all listings without writing. Report unavailable,
 unverified and cleanup outcomes separately. A check grants no authority
 to a task. Revalidate actual operations independently. Closing a panel cancels
 its folder probe. Each panel owns its busy state.
+## Passive sidebar access
+
+Only the fixed Accessibility status action is exposed to setup. Do not
+prompt or inspect a window during that check. The direct owner route in
+[ADR 0143](../adr/0143-lulu-private-titles.md) can invoke one packaged
+read-only helper with no supplied target, command or selector. Check
+the session, foreground process signature, supported version, window,
+sidebar shape and visible link before reporting the separate title.
+Reject malformed, mixed, truncated or unverified rows as a whole. Never
+treat a failed read as an empty list. Do not request file access, use a
+screenshot, inspect local records or fall through to a general agent.

@@ -149,6 +149,7 @@ export class WeixinChannel {
     traceProgress,
     pages,
     batchAnswer,
+    titleQuery,
   }) {
     Object.assign(this, {
       open,
@@ -157,6 +158,7 @@ export class WeixinChannel {
       status,
       now,
       batchAnswer,
+      titleQuery,
       overBudget,
       traceProgress,
       pages,
@@ -307,6 +309,20 @@ export class WeixinChannel {
     const text = (voice ? item.voice_item?.text : input.text)?.trim() ?? "";
     if (voice && (!text || text.length > 3000))
       return this.note("未取得有效语音转写，请用文字发送。");
+    if (this.live() && this.titleQuery && text) {
+      const context = this.context;
+      const addressed = typeof context?.token === "string" && !!context.token.trim();
+      const direct = addressed && !hasQuote && item.type === Type.TEXT &&
+        input.at >= this.started && input.at <= this.now() + 2000 &&
+        this.now() - input.at < 60000 && m.item_list.length === 1;
+      const reply = await this.titleQuery(text, direct);
+      if (reply !== undefined) {
+        // No recovery entry, quote target, task history, shared echo or retry.
+        if (addressed)
+          return this.enqueue(textItem(reply), context, () => context === this.context);
+        return;
+      }
+    }
     if (isSharedCommand(text) || (/^[/／]/u.test(text) && isTopic(text)))
       return this.note("这条旧版指令在微信共享会话中不可用，未发送给模型。");
     if (this.pages) {
@@ -915,6 +931,7 @@ export function createNativeChannel({
   overBudget,
   pages,
   batchAnswer,
+  titleQuery,
 }) {
   const root = dirname(home);
   const dir = join(root, "Library/Application Support/MiniHarness-Lulu-Weixin");
@@ -925,6 +942,7 @@ export function createNativeChannel({
         ? (event) => console.error("[weixin-progress]", JSON.stringify(event))
         : undefined,
     batchAnswer,
+    titleQuery,
     overBudget,
     pages,
     status(state) {

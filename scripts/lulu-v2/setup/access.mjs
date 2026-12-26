@@ -27,3 +27,19 @@ export async function probe(key, home, helper, signal) {
   }
   return "error";
 }
+
+// This fixed probe runs in the same executable that would read the sidebar.
+// No renderer input becomes a command, a path or a request to read titles.
+export async function checkTitles(helper) {
+  if (typeof helper !== "string" || !isAbsolute(helper)) return "error";
+  try {
+    const { stdout } = await run(helper, ["check"], {
+      timeout: 5000, maxBuffer: 64, env: { PATH: "/usr/bin:/bin" },
+    });
+    if (stdout === "trusted\n") return "trusted";
+    if (stdout === "denied\n") return "denied";
+  } catch {
+    // A timeout or unexpected output is not evidence of access.
+  }
+  return "error";
+}
