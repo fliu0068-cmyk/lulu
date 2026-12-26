@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Completer, Store, StoredLetter } from "@agentherd/core";
 import type {
   DiscoveryChange,
@@ -32,6 +33,7 @@ interface Run {
   trigger: DiscoveryTrigger;
   letter?: StoredLetter;
   source?: Source;
+  rechecking?: string;
 }
 
 export const offlineDiscovery = (): DiscoveryView => ({
@@ -207,6 +209,13 @@ export class DiscoveryWorker {
     this.active = undefined;
     if (!this.live() || !this.journal.state.enabled) return;
     const source = run.source;
+    // A failed reassessment cannot refresh the old claim. Keep the last
+    // verified excerpt and time as history, without its recommendation.
+    if (!item && run.rechecking && outcome !== "stale") {
+      const previous = this.journal.item(run.rechecking);
+      if (previous && !previous.resolved)
+        item = { ...previous, status: "unavailable", decision: "noted" };
+    }
     this.journal.finish(
       {
         trigger: run.trigger,
@@ -280,17 +289,25 @@ export class DiscoveryWorker {
     if (typeof original === "string") {
       // A missing "latest" endpoint cannot prove a particular release was withdrawn.
       const previous = this.journal.state.items.find((i) => i.url === source.url && !i.resolved);
-      return this.finish(run, original, previous && { ...previous, status: original });
+      return this.finish(
+        run,
+        original,
+        previous && { ...previous, status: original, decision: "noted" },
+      );
     }
     const prior = this.journal.item(original.id);
     if (prior?.resolved) return this.finish(run, "stale");
     const checkedAt = new Date().toISOString();
+    const basis = plan.basis.map(({ ref, at, role }) => ({ ref, at, role }));
     if (
       prior?.version === original.version &&
+      prior.question === plan.question &&
+      isDeepStrictEqual(prior.basis, basis) &&
       prior.status !== "unavailable" &&
       (prior.status !== "expired" || original.expired)
     )
       return this.finish(run, "unchanged", { ...prior, checkedAt });
+    run.rechecking = prior?.id;
     const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal);
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
     if (!assessment) return this.finish(run, "unavailable");
@@ -304,7 +321,7 @@ export class DiscoveryWorker {
       version: original.version,
       checkedAt,
       question: plan.question,
-      basis: plan.basis.map(({ ref, at, role }) => ({ ref, at, role })),
+      basis,
       resolved: false,
       messageId: null,
     });

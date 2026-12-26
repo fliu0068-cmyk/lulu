@@ -598,3 +598,120 @@ it("matches encoded LangChain release tags in the catalog and mailbox without ac
   ])
     expect(await read(event, change)).toBe("unavailable");
 });
+
+it("reassesses the same release when the owner's question or evidence changes", async () => {
+  const db = profile();
+  const next = "Quantization now works on the same hardware.";
+  const nextQuestion = "量化支持改进了吗？";
+  let questionNow = question;
+  let ref = "turn:1";
+  const assess = vi.fn((q: string) =>
+    q === nextQuestion
+      ? { ...rank, fact: next, decision: "digest", reason: "可以比较量化表现。" }
+      : rank,
+  );
+  const h = setup(db, {
+    read: async () => ({ ...original, text: `${text} ${next}` }),
+    complete: async (_, user) => {
+      const input = JSON.parse(user);
+      return JSON.stringify(
+        "original" in input
+          ? assess(input.question)
+          : { ...plan(), question: questionNow, refs: [ref] },
+      );
+    },
+  });
+  h.enable();
+  h.check();
+  expect((await h.finish()).items[0].question).toBe(question);
+  db.addHerderTurn("owner", "The scheduler issue is resolved. I need to check quantization now.");
+  questionNow = nextQuestion;
+  ref = "turn:2";
+  h.check();
+  const changed = await h.finish();
+  expect(changed.items).toHaveLength(1);
+  expect(changed.items[0]).toMatchObject({
+    question: nextQuestion,
+    fact: next,
+    decision: "digest",
+    basis: [{ ref: "turn:2" }],
+  });
+  db.addHerderTurn("owner", "The target hardware for quantization has changed.");
+  ref = "turn:3";
+  h.check();
+  expect((await h.finish()).items[0].basis[0].ref).toBe("turn:3");
+  questionNow = "新设备支持量化吗？";
+  h.check();
+  expect((await h.finish()).items[0].question).toBe(questionNow);
+  h.check();
+  expect((await h.finish()).last?.outcome).toBe("unchanged");
+  expect(assess).toHaveBeenCalledTimes(4);
+});
+
+it.each(["null", "invalid"])(
+  "retires a recommendation when revised evidence yields %s",
+  async (answer) => {
+    let changed = false;
+    const h = setup(profile(), {
+      read: async () =>
+        changed ? { ...original, version: "withdrawn", text: "The fix was removed." } : original,
+      complete: async (system, user, signal) =>
+        changed && "original" in JSON.parse(user) ? answer : complete(system, user, signal),
+    });
+    h.enable();
+    h.check();
+    const initial = (await h.finish()).items[0];
+    expect(initial.status).toBe("verified");
+    changed = true;
+    h.check();
+    const after = await h.finish();
+    expect(after.last?.outcome).toBe(answer === "null" ? "unavailable" : "model");
+    expect(after.items).toHaveLength(1);
+    expect(after.items[0]).toMatchObject({
+      status: "unavailable",
+      decision: "noted",
+      checkedAt: initial.checkedAt,
+      messageId: null,
+    });
+    changed = false;
+    h.check();
+    expect((await h.finish()).items[0]).toMatchObject({ status: "verified", decision: "now" });
+  },
+);
+
+it("keeps the last verification time after a ranking timeout and respects a concurrent resolution", async () => {
+  vi.useFakeTimers();
+  for (const resolved of [false, true]) {
+    let revision = "one";
+    const h = setup(profile(), {
+      read: async () => ({ ...original, version: revision }),
+      complete: async (system, user, signal) => {
+        if (revision === "two" && "original" in JSON.parse(user))
+          return new Promise<string>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("timeout")), { once: true }),
+          );
+        return complete(system, user, signal);
+      },
+    });
+    h.enable();
+    h.check();
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = h.worker.view().items[0];
+    revision = "two";
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.check();
+    await vi.advanceTimersByTimeAsync(0);
+    if (resolved)
+      h.change({ kind: "resolve", id: initial.id, version: initial.version, resolved: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const after = h.worker.view();
+    expect(after.last?.outcome).toBe("timeout");
+    expect(after.items).toHaveLength(1);
+    expect(after.items[0]).toMatchObject({
+      resolved,
+      checkedAt: initial.checkedAt,
+      status: resolved ? "verified" : "unavailable",
+    });
+    h.worker.stop();
+  }
+});

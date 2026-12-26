@@ -912,7 +912,10 @@ Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
 budget and invalid model output. No messages, new watches or tasks.
 
 Use repository plus stable record ID, then a version of status and body.
-Duplicates refresh the check time. A changed fact updates the same item.
+Refresh only the check time when the question, cited clues and original
+version still match. A change to any of them requires a new assessment of
+the same item. If that fails, retain the old excerpt and verification time
+as history. The old recommendation no longer applies.
 Keep up to 64 recent unresolved records and explicit resolutions. Retain
 references instead of copying owner messages. Message IDs remain null.
 See [ADR 0160](../adr/0160-lulu-local-discovery.md).

@@ -389,7 +389,10 @@ the change event reveals no directory or decision code.
    Confirm the switch is off. Enable it and click 检查一次 without typing a query.
    Review the original excerpt, question, reason, uncertainty, time and basis.
 2. Repeat, restart and check again. One unchanged record has no message ID.
-   Change a material fact, resolve the item and try a stale resolution.
+   Change the question or cited clue without editing the release. Verify the
+   new assessment replaces the old one. Withdraw the supporting passage and
+   check that a failed assessment leaves only dated history, even on timeout.
+   Resolve the item and try a stale resolution.
 3. Leave a lookup pending. Send an ordinary pet message, pause one project
    or disable discovery. The message reaches the Herder and late results
    cannot create a finding. Verify isolation across profiles.

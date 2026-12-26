@@ -58,6 +58,7 @@ function Finding({
   first: boolean;
   busy: boolean;
 }) {
+  const historical = item.status === "unavailable";
   const label = item.resolved
     ? "已解决"
     : paused
@@ -72,15 +73,18 @@ function Finding({
       <summary className="cursor-pointer text-ink">
         <span className="ml-1 mr-2 font-medium">{item.source}</span>
         <Badge tone={label === ranks.now ? "blue" : "gray"}>{label}</Badge>
-        <span className="ml-2 text-ink-muted">{when(item.checkedAt)} 核实</span>
+        <span className="ml-2 text-ink-muted">
+          {historical ? "上次核实" : "核实于"} {when(item.checkedAt)}
+        </span>
       </summary>
       <div className="mt-2 flex flex-col gap-2 break-words text-ink-2">
         <div className="font-medium text-ink">{item.question}</div>
-        <p>{item.reason}</p>
+        <p>{historical ? "本次未能核实之前的结论。以下摘录仅作历史参考。" : item.reason}</p>
         <blockquote className="border-line-strong border-l-2 pl-3 text-ink-muted">
-          <span className="mr-1 font-medium">原文摘录</span> {item.fact}
+          <span className="mr-1 font-medium">{historical ? "上次原文摘录" : "原文摘录"}</span>{" "}
+          {item.fact}
         </blockquote>
-        <p>尚未确认 · {item.unknown}</p>
+        {!historical && <p>尚未确认 · {item.unknown}</p>}
         <details>
           <summary className="cursor-pointer text-ink-muted">查看选题依据</summary>
           {item.basis.map((b) => (
