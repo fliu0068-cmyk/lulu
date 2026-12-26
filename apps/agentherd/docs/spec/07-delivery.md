@@ -590,3 +590,19 @@ windows are targets. Check four markers at the fake recipient, no capture
 before consent and no capture after a same-position replacement. Never
 use an actual chat window as a fixture. Test installed permissions and
 human receipt separately.
+
+## E2E-LULU-OUTGOING-PRIORITY
+
+Use the real Weixin adapter with a fake paired owner and transport in
+`scripts/lulu-v2/weixin/outgoing-priority.test.mjs`. Start the first write,
+queue the remaining updates for 600 sequential tools and offer a card.
+The card starts second. Verify all 1,200 progress items in order and pair
+each result with its start. Keep a split report together. Check the final
+millisecond of a grant, expiry, revision, cancellation and a changed link.
+Answer during a blocked write, then replay the answer. Only the current
+operation can take effect once.
+
+Hold a page upload separately from sending its file. Replenish urgent
+messages during writes and check replies, progress, receipts and final
+drain. A delayed reply after a choice requires a full quote. Keep failed
+transports separate from decisions. This test makes no phone latency claim.

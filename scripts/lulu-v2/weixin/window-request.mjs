@@ -72,7 +72,7 @@ export class WindowRequests {
         if (windows.length === 1) return this.offer(request, windows[0]);
         const rows = windows.map((item, i) => (i + 1) + ". " + item.label);
         const epoch = c.speech.epoch + 1;
-        return c.enqueue(textItem(["「" + app + "」有多个窗口。请先选第几个，选择不会截图。", ...rows].join("\n")),
+        return c.question(textItem(["「" + app + "」有多个窗口。请先选第几个，选择不会截图。", ...rows].join("\n")),
           context, () => c.context === context && this.current(request), (server) => {
             if (c.speech.epoch === epoch && !c.messages.has(server))
               this.choice = { request, windows: [...windows], server, at: c.now(), epoch };
@@ -98,8 +98,7 @@ export class WindowRequests {
       voiceReady: true, actions: ["allow", "deny"], until: request.until,
     };
     c.pending.set(target, p);
-    c.offer(p);
-    return c.queue;
+    return c.offer(p);
   }
   async answer({ text, previous, verified, quoted, hasQuote, at, intent }) {
     const c = this.channel;

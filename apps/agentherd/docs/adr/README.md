@@ -158,3 +158,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0152](0152-lulu-exclusive-page-creation.md) | Create a new Weixin page without replacing another writer's file | Local implementation |
 | [0153](0153-lulu-spoken-decisions.md) | Bind spoken decisions to a displayed Weixin operation | Local implementation |
 | [0157](0157-lulu-single-window.md) | Confirm one Mac window on the paired phone | Local implementation |
+| [0158](0158-lulu-weixin-priority.md) | Let owner decisions pass queued Weixin progress | Local implementation |
