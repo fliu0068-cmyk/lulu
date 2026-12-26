@@ -681,3 +681,59 @@ See the Host and Weixin `visible-titles` tests. Task selection and write
 approval are separate checks. Repeat with a real follow-up journal and an
 accepted recovery message. Verify that replacing the page or reopening the
 store cannot reuse the in-memory evidence.
+
+### E2E-LULU-SPOKEN-DECISION
+
+Use the real paired inbox, a scripted Pi worker and simulated voice
+transcripts. A decision after a single acknowledged create card writes
+one page. Replay the message and try a late approval. A refusal leaves
+the directory empty. Verify a scoped project grant and its revocation
+in an isolated home. Test a replaced card, a quote of the scope question,
+a desktop refusal, a budget stop, an uncertain receipt, a changed topic,
+and a second envelope for the same audio. Let the last card expire without
+a closing update. Unquoted “好” and “可以” reach chat. Quoting the expired
+card rejects the reply. Check that a selection alone does nothing. A local test for an outside action records the chosen
+action only. It must not call a real recipient. Device recognition and
+delivery require separate evidence.
+
+### E2E-LULU-PRIVATE-WINDOW
+
+Use [the owner journey](../../../../scripts/lulu-v2/weixin/window-request.test.mjs)
+with a scripted provider, synthetic PNGs and an in-memory receiver. Verify
+the later decision, a second outstanding operation, a changed request,
+delayed delivery, cancellation, no transcript or image leakage from the
+private response, exact uploaded bytes and zero retries after uncertainty.
+Preserve the visible-title boundary and check ordinary chat afterwards.
+
+On an already authorized Mac, opt into [the local AppKit fixture](../../../../scripts/lulu-v2/setup/window-capture.test.mjs)
+with `LULU_TEST_WINDOW_PAIR=1`. Only two newly created same-title
+windows are targets. Check four markers at the fake recipient, no capture
+before consent and no capture after a same-position replacement. Never
+use an actual chat window as a fixture. Test installed permissions and
+human receipt separately.
+
+## E2E-LULU-OUTGOING-PRIORITY
+
+Use the real Weixin adapter with a fake paired owner and transport in
+`scripts/lulu-v2/weixin/outgoing-priority.test.mjs`. Start the first write,
+queue the remaining updates for 600 sequential tools and offer a card.
+The card starts second. Verify all 1,200 progress items in order and pair
+each result with its start. Keep a split report together. Check the final
+millisecond of a grant, expiry, revision, cancellation and a changed link.
+Answer during a blocked write, then replay the answer. Only the current
+operation can take effect once.
+
+Hold a page upload separately from sending its file. Replenish urgent
+messages during writes and check replies, progress, receipts and final
+drain. A delayed reply after a choice requires a full quote. Keep failed
+transports separate from decisions. This test makes no phone latency claim.
+
+## E2E-LULU-PROGRESS-PAIRS
+
+Run `scripts/lulu-v2/weixin/progress-pairs.test.mjs` on a fake pairing.
+For 511, 512, 513 and 600 calls, finish them serially and then repeat
+with all starts first. Replay the first blocked call after other tasks'
+updates. Check one outcome per start, ID reuse in the next turn, missing
+server IDs, unknown results and malformed hints. Hold the writer through
+several turns. Assert bounded progress, one pending notice, a prompt
+question, and successful recovery after the backlog drains.

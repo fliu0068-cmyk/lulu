@@ -79,7 +79,7 @@ test("approval snapshots keep one copy of the operation, including line breaks a
   const f = fixture(t);
   await f.init();
   const instruction =
-    "请引用本条回复「同意」或「拒绝」。无法引用时，发送「待审批」获取编号。";
+    "请引用本条回复「同意」或「拒绝」。如仅有这一项，可直接用语音决定。无法引用时，发送「待审批」获取编号。";
   const commands = [
     "pwd && ls -la",
     "cat > hello.html <<'HTML'\n<p>Hello Lulu</p>\n<p>Hello Lulu</p>\nHTML",
@@ -344,7 +344,7 @@ test("quotes select one pending item across batch updates, never the most recent
   );
 });
 
-test("closed, changed, unknown, expired, unquoted, voice and batch approvals fail closed", async (t) => {
+test("closed, changed, unknown, expired, unquoted text, pre-display voice and batch approvals fail closed", async (t) => {
   const f = fixture(t);
   await f.init();
   const ref = await f.channel.send(card("one"));

@@ -62,13 +62,24 @@ import { encryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/di
 import { buildCdnUploadUrl } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/cdn-url.js";
 import { MessageItemType, UploadMediaType } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/api/types.js";
 
-export async function uploadPage({api, account, name, data, current, signal}) {
+export function uploadPage(options) {
+  return upload(options, UploadMediaType.FILE);
+}
+
+export function uploadWindow(options) {
+  if (!Buffer.isBuffer(options.data) || options.data.length > maxFile || imageExt(options.data) !== ".png")
+    throw Error("invalid image");
+  return upload(options, UploadMediaType.IMAGE);
+}
+
+async function upload({api, account, name, data, current, signal}, type) {
+  if (!current() || signal.aborted) throw Error("delivery expired");
   const key = randomBytes(16);
   const filekey = randomBytes(16).toString("hex");
   const encrypted = encryptAesEcb(data, key);
   const ticket = await api.getUploadUrl({
     baseUrl: account.baseUrl, token: account.token, timeoutMs: 7000,
-    filekey, media_type: UploadMediaType.FILE, to_user_id: account.owner,
+    filekey, media_type: type, to_user_id: account.owner,
     rawsize: data.length, rawfilemd5: createHash("md5").update(data).digest("hex"),
     filesize: encrypted.length, no_need_thumb: true, aeskey: key.toString("hex"),
   });
@@ -86,10 +97,13 @@ export async function uploadPage({api, account, name, data, current, signal}) {
   const param = response.headers.get("x-encrypted-param");
   await response.body?.cancel();
   if (response.status !== 200 || !param || !current()) throw Error("upload unconfirmed");
+  const media = { encrypt_query_param: param, aes_key: Buffer.from(key.toString("hex")).toString("base64"), encrypt_type: 1 };
+  if (type === UploadMediaType.IMAGE)
+    return { type: MessageItemType.IMAGE, image_item: { media, mid_size: encrypted.length } };
   return {
     type: MessageItemType.FILE,
     file_item: {
-      media: { encrypt_query_param: param, aes_key: Buffer.from(key.toString("hex")).toString("base64"), encrypt_type: 1 },
+      media,
       file_name: name, len: String(data.length),
     },
   };

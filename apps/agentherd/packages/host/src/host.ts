@@ -258,6 +258,7 @@ export interface HostOptions {
     progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
     followUpScope?: string;
     ownerSentAt?: (message: object) => number | undefined;
+    windowRequest?: NonNullable<import("@agentherd/core").HerdOptions["windowRequest"]>;
     pagePickup?: NonNullable<import("@agentherd/core").HerdOptions["pagePickup"]>;
     live?: () => boolean;
     followUps?: NonNullable<Herd["followUps"]>;
@@ -1241,6 +1242,7 @@ export class Host implements HostApi {
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
       ...(weixin?.ownerSentAt ? { ownerSentAt: (m: object) => weixin.ownerSentAt?.(m) } : {}),
+      ...(weixin?.windowRequest ? { windowRequest: (m: object) => weixin.windowRequest?.(m) } : {}),
       ...(weixin?.pagePickup ? { pagePickup: (m: object) => weixin.pagePickup?.(m) } : {}),
       ...(weixin?.live
         ? {

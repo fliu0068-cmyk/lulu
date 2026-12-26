@@ -49,6 +49,12 @@ export interface HerdOptions {
   bindingCurrent?: () => boolean;
   /** Native adapter timestamp for the original, standalone owner text only. */
   ownerSentAt?: (message: object) => number | undefined;
+  /** In-memory proposal only. The adapter owns the private display and decision. */
+  windowRequest?: (
+    message: object,
+  ) =>
+    | { expected: boolean; adviceOnly: boolean; propose: (app?: string) => Promise<void> }
+    | undefined;
   /** Only the adapter can attach a one-turn proposal to its original inbound object. */
   pagePickup?: (message: object) =>
     | {

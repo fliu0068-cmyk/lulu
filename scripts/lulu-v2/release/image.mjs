@@ -37,7 +37,7 @@ export function verifyMacImage(image, tag, source = process.cwd(), run = macTool
     if (info.CFBundleIdentifier !== "local.lulu.trial") throw Error("Wrong app identifier");
     if (![info.CFBundleShortVersionString, info.CFBundleVersion, pkg.version].every(v => v === tag.slice(1)))
       throw Error("The packaged app version does not match " + tag);
-    for (const name of ["bridge", "media", "native-channel", "transport"]) {
+    for (const name of ["bridge", "media", "native-channel", "spoken-decisions", "transport", "window-request"]) {
       const path = join("scripts/lulu-v2/weixin", name + ".mjs");
       const shipped = readFileSync(regular(join(resources, "trial", path)));
       if (!shipped.equals(readFileSync(join(source, path)))) throw Error("Stale packaged module: " + path);

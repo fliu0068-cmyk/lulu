@@ -280,13 +280,31 @@ export class Herder implements HerderPort {
       },
       sessionId: this.sessionId,
       getApiKey: async (provider) => this.current.apiKey ?? (await ownKey?.(provider)),
-      finishTurn: () => (this.stopSignal?.interrupted || memoryStop(this.turn) ? { action: "end" } : undefined),
+      finishTurn: () =>
+        this.stopSignal?.interrupted || memoryStop(this.turn) ? { action: "end" } : undefined,
       beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
         if (this.stopSignal?.interrupted) {
           if (this.host.toolProgress) blockedTools.add(toolCall.id);
           return { block: true, reason: "Owner request stopped", terminate: true };
         }
         const calls = assistantMessage.content.filter((c) => c.type === "toolCall");
+        if (this.turn.request?.windowRequest?.adviceOnly) {
+          this.turn.windowBlocked = true;
+          return {
+            block: true,
+            reason: "Only answer the question. No operation.",
+            terminate: true,
+          };
+        }
+        if (
+          (calls.length > 1 && calls.some((c) => c.name === "request_window")) ||
+          (this.turn.request?.windowRequest?.expected && toolCall.name !== "request_window")
+        )
+          return {
+            block: true,
+            reason: "A window proposal must be the only action.",
+            terminate: true,
+          };
         const mixed = calls.length > 1 && calls.some((c) => c.name === "request_page");
         const pickup = this.turn.request?.pagePickup;
         if (mixed || (pickup?.expected && toolCall.name !== "request_page"))
@@ -707,6 +725,10 @@ export class Herder implements HerderPort {
       prompt = ownerMessagePrompt(job.text, images, this.host.texts);
       // Keep presentation guidance out of the verbatim request and tool authorization.
       if (job.surface === "weixin") {
+        if (fresh && job.ownerRequest?.windowRequest)
+          prompt =
+            "The paired phone can propose one Mac window for a separate private confirmation. Use request_window alone when the owner wants a current image, including indirect wording. If no app is named ask which one. Never dispatch a screenshot to a task, read chat bodies or promise delivery. Answer how-to questions and web previews as such. Full-screen capture is unavailable.\n" +
+            prompt;
         const pickup = fresh && job.ownerRequest?.pagePickup;
         if (pickup) {
           const choice = pickup.choosing
@@ -864,7 +886,21 @@ export class Herder implements HerderPort {
     // The worker already reports completed and unconfirmed actions. Never send an
     // admission claim, a new question or a stale reply after a terminal stop.
     if (this.stopSignal?.interrupted) return;
-    if (done && this.turn.request?.pagePickup?.expected && !this.turn.pickupHandled) {
+    const windowRequest = this.turn.request?.windowRequest;
+    if (done && (this.turn.windowHandled || this.turn.windowBlocked || windowRequest?.expected)) {
+      // Only the private adapter can report a window outcome. Do not relay a
+      // speculative assistant sentence alongside a proposal or a blocked call.
+      if (!this.turn.windowHandled) await windowRequest?.propose();
+      this.turn.asked = true;
+      const messages = this.agent.state.messages;
+      const last = messages.at(-1);
+      if (last?.role === "assistant")
+        messages[messages.length - 1] = {
+          ...last,
+          content: [{ type: "text", text: "No window captured." }],
+        };
+    }
+    if (done && !this.turn.asked && this.turn.request?.pagePickup?.expected && !this.turn.pickupHandled) {
       // A reply without a verified proposal is not evidence of an attachment.
       const messages = this.agent.state.messages;
       const last = messages.at(-1);
@@ -890,7 +926,7 @@ export class Herder implements HerderPort {
         }
       }
     }
-    this.countForReview(prompt, done ? this.lastReply() : "");
+    this.countForReview(prompt, done && !this.turn.windowHandled ? this.lastReply() : "");
     if (!done) {
       if (job.kind === "voice") job.done(undefined);
       return;

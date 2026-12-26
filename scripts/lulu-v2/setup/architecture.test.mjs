@@ -9,7 +9,7 @@ import { openState } from "../weixin/bridge.mjs";
 test("the only Weixin runtime belongs to the desktop Host", () => {
   const modules = readdirSync(new URL("../weixin/", import.meta.url))
     .filter(name => name.endsWith(".mjs") && !name.endsWith(".test.mjs")).sort();
-  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "transport.mjs"]);
+  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs", "window-request.mjs"]);
   for (const path of ["../weixin-supervisor/listener.mjs", "../../../desktop/main.cjs",
     "../../../src/mini_harness/lulu/service.py"]) {
     assert.equal(existsSync(new URL(path, import.meta.url)), false, path);
