@@ -1,24 +1,29 @@
-import {lstat,opendir,realpath} from "node:fs/promises";
-import {join} from "node:path";
+import { execFile } from "node:child_process";
+import { isAbsolute, join, resolve } from "node:path";
+import { promisify } from "node:util";
 
-export async function probe(key,home) {
-  if (["Documents","Desktop","Downloads"].includes(key)) {
-    const path=join(home,key);
-    try {
-      if (!(await lstat(path)).isDirectory() || await realpath(path)!==path) return "unsupported";
-      // Exercise directory enumeration like the listener. Never return or persist names.
-      const dir=await opendir(path,{bufferSize:1});
-      try { await dir.read(); } finally { await dir.close(); }
-      return "ready";
-    } catch(e) {
-      if(e.code==="ENOENT") return "missing";
-      return ["EACCES","EPERM"].includes(e.code)?"denied":"error";
-    }
+const run = promisify(execFile);
+const directories = ["Documents", "Desktop", "Downloads"];
+const actions = new Map(directories.flatMap((folder) => [
+  [folder, ["list", folder]],
+  [folder + ":write", ["write-probe", folder]],
+]));
+
+export async function probe(key, home, helper, signal) {
+  const action = actions.get(key);
+  if (!action) throw Error("Unknown permission check");
+  if (typeof home !== "string" || typeof helper !== "string" || !isAbsolute(home) || resolve(home) !== home || home === "/" || !isAbsolute(helper))
+    return "error";
+  const [verb, folder] = action;
+  try {
+    const { stdout } = await run(helper, [verb, join(home, folder)], {
+      signal, timeout: 90000, maxBuffer: 128, env: { PATH: "/usr/bin:/bin" },
+    });
+    const value = stdout.trim();
+    const valid = verb === "list" ? ["listed"] : ["writable", "cleanup"];
+    if ([...valid, "denied", "missing", "unsupported"].includes(value)) return value;
+  } catch {
+    // A missing helper, timeout or unreadable result proves no capability.
   }
-  throw Error("unknown permission");
+  return "error";
 }
-if(process.send) process.once("message",async key=>{
-  let result="error";
-  try {result=await probe(key,process.env.LULU_FILES_HOME);} catch {}
-  process.send(result,()=>process.disconnect());
-});

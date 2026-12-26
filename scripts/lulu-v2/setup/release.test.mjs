@@ -30,6 +30,8 @@ test("the Mac installer uses the release version and tests the signed page journ
   assert.ok(source.indexOf('codesign --verify --strict "$runtime/LuluTasks"') > launcher);
   const project = source.indexOf("weixin/project-tests.test.mjs");
   assert.ok(project > sign && project < source.indexOf("hdiutil create"));
+  const access = source.indexOf("setup/access.test.mjs");
+  assert.ok(access > sign && access < source.indexOf("hdiutil create"));
 });
 
 test("signed Mac package matches its sources and has no shared Host files", {
@@ -62,6 +64,11 @@ test("signed Mac package matches its sources and has no shared Host files", {
   assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "transport.mjs"]);
   for (const name of modules) {
     assert.equal(readFileSync(join(channel, name), "utf8"), read("scripts/lulu-v2/weixin/" + name));
+  }
+  for (const name of ["access.html", "access.js", "access.cjs", "access-preload.cjs",
+      "index.html", "entry.mjs", "view.js", "style.css", "access.mjs"]) {
+    const base = name === "access.mjs" ? "trial/scripts/lulu-v2/setup" : "app/setup";
+    assert.equal(readFileSync(join(res, base, name), "utf8"), read("scripts/lulu-v2/setup/" + name));
   }
   for (const name of ["LuluFiles", "LuluTasks"]) {
     const helper = join(res, "trial", name);

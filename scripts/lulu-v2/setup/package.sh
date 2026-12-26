@@ -91,7 +91,7 @@ mkdir "$temp/clean"
  grep -q deepseek-flash "$temp/models"
 )
 HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" LULU_TEST_CANDIDATE="$app" \
-  "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs \
+  "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs scripts/lulu-v2/setup/access.test.mjs \
     scripts/lulu-v2/weixin/page-journey.test.mjs scripts/lulu-v2/weixin/scoped-files.test.mjs \
     scripts/lulu-v2/weixin/project-tests.test.mjs
 codesign --verify --deep --strict "$app"

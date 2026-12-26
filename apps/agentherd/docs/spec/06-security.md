@@ -164,3 +164,13 @@ For a draft from a watched PR, check the live pairing before and after
 the read. Match the reminder version and relay again before returning
 feedback to the model. A failed check discards the feedback. Reading it
 ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+## Mac folder checks
+
+Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and
+optional. Accept only the panel's current main frame. The renderer selects
+a standard folder and either listing or temporary creation. Never accept
+a supplied path. Check all listings without writing. Report unavailable,
+unverified and cleanup outcomes separately. A check grants no authority
+to a task. Revalidate actual operations independently. Closing a panel cancels
+its folder probe. Each panel owns its busy state.
