@@ -68,6 +68,9 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/host/src/weixin-pages.ts",
     "packages/host/src/host.ts",
     "packages/host/src/scoped-files.ts",
+    "packages/core/src/store.ts",
+    "packages/core/src/store-schema.ts",
+    "packages/core/src/upgrade-copy.ts",
     "packages/core/src/request-grants.ts",
     "packages/core/src/owner-commands.ts",
   ]) {

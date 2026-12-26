@@ -120,3 +120,12 @@ including after restart. Unverified authority never starts an edit. An
 earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
+
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.
