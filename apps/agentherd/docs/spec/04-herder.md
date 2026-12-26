@@ -888,7 +888,10 @@ agent events, using the same reply and summary for coverage and follow-up.
 Off by default for each desktop profile. After opt-in, check once from
 Settings, every six hours while the Host runs, or when a GitHub source in
 sort mode keeps fresh letters. The first poll, tests of sources and digest
-replay do not count. Manual and scheduled checks can revisit recent letters from still-active sources to catch status changes within 30 days. Coalesce clicks and keep at most one pending event.
+replay do not count. Manual and scheduled checks can revisit letters from
+the past 30 days. Recheck the source, record type and current keyword filter
+before reading and recording a result. Coalesce clicks and keep at most one
+pending event.
 Stop a check after one minute, on disable or when the Host shuts down.
 
 Take a bounded sample of recent owner turns and active, owner-backed notes.
@@ -901,7 +904,10 @@ authorized GitHub issue, pull request or release may be read.
 Match the record and require a verbatim excerpt. Recheck binding, corrections,
 pauses, resolution and validity after awaiting work. Show a local suggestion
 (`now`, `digest` or `noted`) with source, uncertainty, time and reason. Quiet
-hours lower an immediate suggestion to digest. A closed issue is expired.
+hours lower an immediate suggestion to digest. A matching closed issue or
+pull request is expired even if its description is empty. An empty open
+record or release cannot support a finding. Match release tags to their
+GitHub paths, including the encoded equals signs in LangChain tags.
 Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
 budget and invalid model output. No messages, new watches or tasks.
 

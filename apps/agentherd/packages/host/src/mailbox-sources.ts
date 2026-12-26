@@ -56,14 +56,17 @@ function cut(value: string, max = LETTER_TEXT): string {
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
-function wordsOf(config: Record<string, unknown>): string[] {
+export function wordsOf(config: Record<string, unknown>): string[] {
   const raw = config.words;
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,，、]/) : [];
   return list.map((w) => String(w).trim().toLowerCase()).filter((w) => w !== "");
 }
 
 /** Keeps letters that mention one of the words (all of them when there are none). */
-export function withWords(letters: Letter[], words: readonly string[]): Letter[] {
+export function withWords<T extends Pick<Letter, "title" | "body">>(
+  letters: T[],
+  words: readonly string[],
+): T[] {
   if (words.length === 0) return letters;
   return letters.filter((l) => {
     const hay = `${l.title}\n${l.body ?? ""}`.toLowerCase();

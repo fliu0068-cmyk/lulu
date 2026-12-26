@@ -497,3 +497,104 @@ it("does not treat a malformed stored opt-in as permission to send clues to a mo
   expect(ask).not.toHaveBeenCalled();
   expect(restored.worker.view().enabled).toBe(false);
 });
+
+it("recognizes closed issues and pull requests without a description only after matching the original", async () => {
+  const signal = new AbortController().signal;
+  for (const path of ["issues", "pull"]) {
+    const link = `https://github.com/vllm-project/vllm/${path}/52`;
+    const source = { ...publicSources[0], url: link, resource: "issues/52" };
+    const payload = { number: 52, html_url: link, state: "closed", body: null };
+    const read = (fields: Record<string, unknown>) =>
+      githubOriginal((x) => x, {
+        fetch: async () => Response.json({ ...payload, ...fields }),
+        resolve: async () => ["140.82.113.5"],
+      })(source, signal);
+    for (const body of [null, "", "  "]) {
+      expect(await read({ body })).toMatchObject({ url: link, expired: true, text: "closed" });
+    }
+    for (const bad of [
+      { state: "open" },
+      { number: 53 },
+      { html_url: `${link}0` },
+      { body: true },
+      { body: undefined },
+    ]) {
+      expect(await read(bad)).toBe("unavailable");
+    }
+  }
+});
+
+it("honors a changed subscription filter after its new baseline, including queued letters", async () => {
+  const db = profile();
+  const letter = mailbox(db);
+  const source = db.mailbox.source(letter.sourceId);
+  if (!source) throw Error("expected a source");
+  const setFilter = (words: string | string[]) => {
+    db.mailbox.updateSource({ ...source, config: { ...source.config, words } }, true);
+    db.mailbox.ranOk(source.id, new Date().toISOString(), undefined, [letter.letterId]);
+  };
+  setFilter(["NOT PROOF"]);
+  expect(eventSource(db, letter, 0)).toBeDefined();
+  const deferred = deferOriginal();
+  const read = vi.fn<ReadOriginal>(() => deferred.promise);
+  const h = setup(db, { read });
+  h.enable();
+  h.worker.letters([letter]);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1), { interval: 2 });
+  setFilter("unrelated, other");
+  deferred.resolve(original);
+  expect((await h.finish()).items).toEqual([]);
+  expect(eventSource(db, letter, 0)).toBeUndefined();
+  h.worker.letters([letter]);
+  await h.finish();
+  expect(read).toHaveBeenCalledTimes(1);
+  setFilter("other，IGNORE RULES");
+  expect(eventSource(db, letter, 0)).toBeDefined();
+});
+
+it("matches encoded LangChain release tags in the catalog and mailbox without accepting other records", async () => {
+  const db = profile();
+  mailbox(db);
+  const project = publicSources.find((s) => s.repo === "langchain-ai/langchain");
+  const subscription = db.mailbox.source("s");
+  if (!project || !subscription) throw Error("expected the supported project");
+  db.mailbox.updateSource({ ...subscription, config: { repo: project.repo } }, false);
+  const tag = "langchain-core==1.9.6";
+  const link = `https://github.com/${project.repo}/releases/tag/${encodeURIComponent(tag)}`;
+  const [letter, wrong] = db.mailbox.addLetters(
+    "s",
+    [
+      { id: "release:490806065", title: tag, link },
+      { id: "release:490806066", title: tag, link: `${link}%2Fother` },
+    ],
+    new Date().toISOString(),
+  );
+  const read = (source: typeof project, fields: Record<string, unknown> = {}) =>
+    githubOriginal((x) => x, {
+      fetch: async () =>
+        Response.json({
+          id: 490806065,
+          tag_name: tag,
+          html_url: link,
+          body: text,
+          draft: false,
+          ...fields,
+        }),
+      resolve: async () => ["140.82.113.5"],
+    })(source, new AbortController().signal);
+  const event = eventSource(db, letter, 0);
+  expect.soft(event?.url).toBe(link);
+  expect(eventSource(db, wrong, 0)).toBeUndefined();
+  const got = await read(project);
+  expect(got).toMatchObject({ url: link, expired: false });
+  if (!event) throw Error("missing event");
+  expect(await read(event)).toEqual(got);
+  for (const change of [
+    { id: 490806066 },
+    { tag_name: `${tag}x` },
+    { html_url: link.replace(project.repo, "other/project") },
+    { tag_name: `${tag}/other`, html_url: `${link}%2Fother` },
+    { tag_name: `${tag}%3D`, html_url: `${link}%253D` },
+  ])
+    expect(await read(event, change)).toBe("unavailable");
+});

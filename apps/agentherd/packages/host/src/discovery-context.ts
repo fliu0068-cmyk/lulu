@@ -2,6 +2,7 @@
 // cannot stand in for a personal reason to check it.
 import type { Store, StoredLetter } from "@agentherd/core";
 import type { DiscoveryItem } from "./api.ts";
+import { withWords, wordsOf } from "./mailbox-sources.ts";
 
 export type Clue = DiscoveryItem["basis"][number] & { text: string };
 
@@ -66,6 +67,15 @@ function project(repo: string): Source {
 
 export const publicSources = PROJECTS.map(project);
 
+/** GitHub percent-encodes punctuation in release links. Accept only the
+ * supported tag characters, never an encoded path segment or query. */
+export function releaseTag(repo: string, pathname: string): string | undefined {
+  const prefix = `/${repo}/releases/tag/`;
+  if (!pathname.toLowerCase().startsWith(prefix.toLowerCase())) return;
+  const tag = pathname.slice(prefix.length).replace(/%3d/gi, "=").replace(/%2b/gi, "+");
+  return /^[\w.+=-]{1,100}$/.test(tag) ? tag : undefined;
+}
+
 /** Only a fresh letter of a still-enabled GitHub source supplies a numeric
  * resource ID. Never follow a link or instruction supplied in its text. */
 export function eventSource(db: Store, letter: StoredLetter, since: number): Source | undefined {
@@ -105,22 +115,19 @@ export function eventSource(db: Store, letter: StoredLetter, since: number): Sou
   const [, kind, id] = match;
   const selected =
     Array.isArray(s.config.what) && s.config.what.length ? s.config.what : ["issues", "releases"];
-  if (!selected.includes(`${kind}s`)) return;
+  // A subscription edit starts a new baseline but keeps its old letters.
+  if (!selected.includes(`${kind}s`) || !withWords([original], wordsOf(s.config)).length) return;
   if (!letter.link || !URL.canParse(letter.link)) return;
   const url = new URL(letter.link);
-  const path = `/${repo}/${kind === "release" ? "releases/tag/" : (kind === "pr" ? "pull/" : "issues/") + id}`;
-  if (
-    !url.pathname.toLowerCase().startsWith(path.toLowerCase()) ||
-    db.memory.redact(url.pathname) !== url.pathname
-  )
-    return;
+  const path = `/${repo}/${kind === "pr" ? "pull" : "issues"}/${id}`;
   if (
     url.username ||
     url.password ||
     url.origin !== "https://github.com" ||
+    db.memory.redact(url.pathname) !== url.pathname ||
     (kind === "release"
-      ? !/^[\w.+-]+$/.test(url.pathname.slice(path.length))
-      : url.pathname.length !== path.length)
+      ? !releaseTag(repo, url.pathname)
+      : url.pathname.toLowerCase() !== path.toLowerCase())
   )
     return;
   return {

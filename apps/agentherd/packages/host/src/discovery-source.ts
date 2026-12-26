@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type LookupOptions, readPublicOriginal } from "@agentherd/herder";
-import type { Source } from "./discovery-context.ts";
+import { releaseTag, type Source } from "./discovery-context.ts";
 
 export interface Original {
   id: string;
@@ -38,8 +38,7 @@ export function githubOriginal(
       !("body" in data) ||
       !("html_url" in data) ||
       typeof data.html_url !== "string" ||
-      typeof data.body !== "string" ||
-      !data.body.trim()
+      (data.body !== null && typeof data.body !== "string")
     )
       return "unavailable";
     const url = new URL(data.html_url);
@@ -75,17 +74,20 @@ export function githubOriginal(
         data.draft !== false ||
         !("tag_name" in data) ||
         typeof data.tag_name !== "string" ||
-        !/^[\w.+-]{1,100}$/.test(data.tag_name) ||
-        originalUrl.toLowerCase() !==
-          `https://github.com/${repo}/releases/tag/${data.tag_name}`.toLowerCase() ||
+        releaseTag(repo, url.pathname) !== data.tag_name ||
         (resource !== "releases/latest" && resource !== `releases/${data.id}`)
       )
         return "unavailable";
       id = `${topic}:releases/${data.id}`;
       state = data.tag_name;
     }
-    const body = redact(data.body).replace(/\s+/g, " ").trim();
-    if (!body || body === "«redacted»") return "unavailable";
+    // GitHub can report a closed issue or PR with no description. The
+    // matched state proves closure, but an empty body proves nothing else.
+    const expired = issue && state === "closed";
+    const body = redact(data.body ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!expired && (!body || body === "«redacted»")) return "unavailable";
     // Keep title and tracking changes out of identity and material version.
     const version = createHash("sha256")
       .update(
@@ -96,8 +98,8 @@ export function githubOriginal(
       id,
       version,
       url: originalUrl,
-      expired: issue && state === "closed",
-      text: `${state} — ${body}`.slice(0, 8_000),
+      expired,
+      text: expired ? "closed" : `${state} — ${body}`.slice(0, 8_000),
     };
   };
 }
