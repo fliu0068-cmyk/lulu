@@ -1362,9 +1362,10 @@ for (const { matches, continuing, collision } of [
       const worker = await scriptedPi(
         t,
         continuing
-          ? ["lulu_create_html", null, "write", "read"]
+          ? ["lulu_create_html", null, "lulu_edit_heading"]
           : ["lulu_create_html"],
         html,
+        continuing ? html.replace("text-align:center", "text-align:center;color:blue") : undefined,
       );
       const fake = registerFauxProvider();
       const feed = new PetFeed({ changed() {} });
@@ -1533,10 +1534,12 @@ for (const { matches, continuing, collision } of [
           );
           assert.equal(readFileSync(file, "utf8"), html);
           assert.equal(herd.store.getItem(next.target).cwd, cwd);
+          assert.match(next.summary, /只改单行样式，文字不变/);
+          assert.deepEqual(worker.requests[2].tools.map(t => t.function.name), ["lulu_edit_heading"]);
           await f.say("同意", next.server);
-          for (let i = 0; i < 400 && worker.requests.length < 5; i++)
+          for (let i = 0; i < 400 && worker.requests.length < 4; i++)
             await sleep(20);
-          assert.equal(worker.requests.length, 5);
+          assert.equal(worker.requests.length, 4);
           assert.equal(
             readFileSync(file, "utf8"),
             html.replace("text-align:center", "text-align:center;color:blue"),

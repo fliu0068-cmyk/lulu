@@ -48,6 +48,15 @@ report the failure directly. A model summary cannot override it. The next
 owner instruction gets a fresh decision. See
 [0152](../adr/0152-lulu-exclusive-page-creation.md).
 
+For a paired scratch page, `session_prompt.headingOnly` can narrow an
+implicit request. Preserve the owner's full words. Bind the request to the
+completed item at admission. Before a heading write, verify the original
+page, one changed h1 or a style-only change to a solitary main, the
+exact new digest and the live pairing. Show
+the version and both headings. Ask the owner once. Failures and missing
+completion override a model's success claim. No new version is available
+after an unverified write. See [0154](../adr/0154-lulu-heading-revision.md).
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |

@@ -38,7 +38,7 @@ export function dirtyProject(home, name) {
 
 export const html = '<main style="text-align:center">Hello Lulu</main>';
 
-export async function scriptedPi(t, steps = ["write", "read"], page = html) {
+export async function scriptedPi(t, steps = ["write", "read"], page = html, revision) {
   const requests = [];
   const server = createServer(async (req, res) => {
     if (
@@ -64,9 +64,11 @@ export async function scriptedPi(t, steps = ["write", "read"], page = html) {
                   path: "hello.html",
                   ...(index === 0
                     ? { content: page }
+                    : name === "lulu_edit_heading"
+                      ? { heading: revision }
                     : name === "write"
                       ? {
-                          content: page.replace(
+                          content: revision ?? page.replace(
                             "text-align:center",
                             "text-align:center;color:blue",
                           ),

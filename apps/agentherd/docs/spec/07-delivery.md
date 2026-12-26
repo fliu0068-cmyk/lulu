@@ -1,5 +1,20 @@
 # 07. Delivery
 
+### E2E-LULU-HEADING-REVISION
+
+Create a page containing a plain heading, CRLF, non-ASCII prose and an
+entity. Ask for a larger or blue heading after picking up the original.
+Compare the version and both headings on the second card. Approve once.
+Compare all bytes in the file and the second attachment. Repeat with an
+implicit request, a refusal, two headings, a changed file, a whole-page
+write, an extra paragraph and an event handler. Require no unverified
+update. Preserve the paired desktop to voice flow for a page made of a
+single main. Reject changed text there or a main next to other prose.
+Exercise late answers, link and directory replacement, disk and
+readback failures separately. See `page-journey.test.mjs`,
+`checked-heading.test.mjs` and `checked-page.test.mjs` in the Lulu Weixin
+adapter. They use a scripted model or callbacks and a simulated transport.
+
 ## 1. Milestones
 
 | ID | Name | Result | Exit criteria |

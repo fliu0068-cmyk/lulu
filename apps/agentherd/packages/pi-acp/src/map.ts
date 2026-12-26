@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import type { ToolCallLocation, ToolKind } from "@agentclientprotocol/sdk";
 
-import { CREATE_PAGE } from "../extension/gate.ts";
+import { CREATE_PAGE, EDIT_HEADING } from "../extension/gate.ts";
 
 export interface PiToolCall {
   toolCallId: string;
@@ -20,6 +20,7 @@ const KINDS: Record<string, ToolKind> = {
   edit: "edit",
   write: "edit",
   [CREATE_PAGE]: "edit",
+  [EDIT_HEADING]: "edit",
   read: "read",
   ls: "read",
   grep: "search",
@@ -30,6 +31,7 @@ const VERBS: Record<string, string> = {
   edit: "Edit",
   write: "Write",
   [CREATE_PAGE]: "Create",
+  [EDIT_HEADING]: "Write",
   read: "Read",
   ls: "List",
   grep: "Search",
@@ -81,13 +83,17 @@ export function toolCallOf(
   // Never accept a model-supplied digest. Keep the approved version verifiable
   // even when the HTML content is cut for the card.
   delete rawInput.pageDigest;
+  if (toolName !== EDIT_HEADING) delete rawInput.headingBase;
   if (
-    (toolName === "write" || toolName === CREATE_PAGE) &&
+    (toolName === "write" || toolName === CREATE_PAGE || toolName === EDIT_HEADING) &&
     path?.toLowerCase().endsWith(".html") &&
     typeof args.content === "string" &&
-    args.content.length > MAX_ARG_CHARS
+    (toolName === EDIT_HEADING || args.content.length > MAX_ARG_CHARS)
   )
     rawInput.pageDigest = createHash("sha256").update(args.content).digest("hex");
+  // A revision card needs the proposed heading and the digest, never a new copy of the body.
+  if (toolName === EDIT_HEADING && typeof args.heading === "string")
+    rawInput.content = args.heading;
   return {
     toolCallId,
     title,

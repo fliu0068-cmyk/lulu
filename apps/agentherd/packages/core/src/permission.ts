@@ -74,6 +74,16 @@ export async function onPermission(
     body: request.toolCall.command ?? request.toolCall.paths.join("\n"),
     risk: "medium",
   };
+  if (owner?.revision) {
+    try {
+      item.title = owner.revision.review(request.toolCall, opts.locale === "en");
+    } catch {
+      owner.close("revision-failed");
+      answerTool("deny");
+      finish("blocked");
+      return;
+    }
+  }
   const result = decide(item, {
     mode: ctx.mode(),
     // The shared Herder can delegate into any project in a paired profile.
@@ -120,7 +130,7 @@ export async function onPermission(
     });
     return;
   }
-  if (result.apply && (!copyPush || result.decision.action === "deny")) {
+  if (result.apply && ((!copyPush && !owner?.revision) || result.decision.action === "deny")) {
     const action = result.decision.action;
     if (action === "deny") owner?.close("rule");
     const answered = (action === "allow" || action === "deny") && answerTool(action);
@@ -198,7 +208,7 @@ export async function onPermission(
   ) => {
     if (answer === "allow" && stale()) answer = "deny";
     const ok = answerTool(answer);
-    if (ok && answer === "allow") owner?.allow(request.toolCallId);
+    if (ok && answer === "allow") owner?.allow(request.toolCallId, item);
     if (ok && answer === "deny") finish(status);
     if (ok && (!owner || owner.active) && following?.request === owner && !following?.ended)
       ctx.registry.set(sessionId, "working");
