@@ -942,8 +942,15 @@ Take a bounded sample of recent owner turns and active, owner-backed notes.
 Keep each role, time and local reference separate. No access counters change.
 Use the configured background model chain and the reported daily cost cap.
 Pick at most one question with existing owner references and a valid expiry.
-A letter alone is insufficient. Only a selected public release or an
-authorized GitHub issue, pull request or release may be read.
+A letter alone is insufficient. Read a selected project release, an
+authorized GitHub record or a fixed public job or paper category.
+For [opportunities](../adr/0161-lulu-opportunities.md), select one unresolved
+record from the first page. Verify the original before ranking. Require
+an exact owner passage as well as a paper abstract quote or separate job
+duty and qualification quotes. Recheck newer constraints even outside
+the cited basis. Suppress applications already reported, incompatible
+conditions, mere topic overlap and previously known material. These
+judgments depend on the model. Explicit resolution and pause are hard stops.
 
 Match the record and require a verbatim excerpt. Recheck binding, corrections,
 pauses, resolution and validity after awaiting work. Show a local suggestion
@@ -955,11 +962,11 @@ GitHub paths, including the encoded equals signs in LangChain tags.
 Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
 budget and invalid model output. No messages, new watches or tasks.
 
-Use repository plus stable record ID, then a version of status and body.
+Use the source and stable record ID, then a version of status and evidence.
 Refresh only the check time when the question, cited clues and original
-version still match. A change to any of them requires a new assessment of
+version still match. A job title is part of the facts. A change to any of them requires a new assessment of
 the same item. If that fails, retain the old excerpt and verification time
-as history. The old recommendation no longer applies.
+as history. A failed detail lookup invalidates only the selected record. A list failure cannot identify a record. The old recommendation no longer applies.
 Keep up to 64 recent unresolved records and explicit resolutions. Retain
 references instead of copying owner messages. Message IDs remain null.
 See [ADR 0160](../adr/0160-lulu-local-discovery.md).

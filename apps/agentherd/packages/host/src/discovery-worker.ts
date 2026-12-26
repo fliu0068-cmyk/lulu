@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Completer, Store, StoredLetter } from "@agentherd/core";
 import type {
@@ -9,6 +9,7 @@ import type {
   DiscoveryView,
 } from "./api.ts";
 import { eventSource, ownerClues, publicSources, type Source } from "./discovery-context.ts";
+import { opportunitySources } from "./discovery-opportunities.ts";
 import { planDiscovery } from "./discovery-planner.ts";
 import { assessDiscovery } from "./discovery-policy.ts";
 import type { ReadOriginal } from "./discovery-source.ts";
@@ -252,6 +253,8 @@ export class DiscoveryWorker {
       sources.push(source);
       if (sources.length >= 16) break;
     }
+    if (!run.letter)
+      sources.push(...opportunitySources.filter((s) => !this.journal.paused(s.topic)));
     const latestOwner = () => db.herderTurns(48).findLast((t) => t.role === "owner")?.id;
     const ownerAtStart = latestOwner();
     const clues = ownerClues(db, since, Date.now());
@@ -284,8 +287,16 @@ export class DiscoveryWorker {
     if (!current()) return this.finish(run, "stale");
     run.source = source;
     this.opts.changed();
-    const original = await this.opts.read(source, signal).catch(() => "unavailable" as const);
+    const skip = new Set(this.journal.state.items.filter((i) => i.resolved).map((i) => i.id));
+    const original = await (source.kind
+      ? this.opts.read(source, signal, skip, (id) => {
+          // A failed detail read (including a timeout) invalidates just this record.
+          run.rechecking = this.journal.item(id)?.id;
+        })
+      : this.opts.read(source, signal)
+    ).catch(() => "unavailable" as const);
     if (!current()) return this.finish(run, "stale");
+    if (original === "empty") return this.finish(run, "empty");
     if (typeof original === "string") {
       // A missing "latest" endpoint cannot prove a particular release was withdrawn.
       const previous = this.journal.state.items.find((i) => i.url === source.url && !i.resolved);
@@ -299,8 +310,12 @@ export class DiscoveryWorker {
     if (prior?.resolved) return this.finish(run, "stale");
     const checkedAt = new Date().toISOString();
     const basis = plan.basis.map(({ ref, at, role }) => ({ ref, at, role }));
+    const contextVersion = original.opportunity
+      ? createHash("sha256").update(JSON.stringify(clues)).digest("hex")
+      : undefined;
     if (
       prior?.version === original.version &&
+      prior.contextVersion === contextVersion &&
       prior.question === plan.question &&
       isDeepStrictEqual(prior.basis, basis) &&
       prior.status !== "unavailable" &&
@@ -308,12 +323,13 @@ export class DiscoveryWorker {
     )
       return this.finish(run, "unchanged", { ...prior, checkedAt });
     run.rechecking = prior?.id;
-    const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal);
+    const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal, clues);
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
-    if (!assessment) return this.finish(run, "unavailable");
+    if (!assessment) return this.finish(run, original.opportunity ? "empty" : "unavailable");
     if (assessment.decision === "now" && this.opts.quiet()) assessment.decision = "digest";
     this.finish(run, assessment.status, {
       ...assessment,
+      contextVersion,
       id: original.id,
       topic: source.topic,
       source: source.source,

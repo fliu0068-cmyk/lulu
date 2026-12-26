@@ -59,6 +59,7 @@ export {
 } from "./logins.ts";
 export {
   checkPublic,
+  decodeEntities,
   githubIssueOf,
   htmlToText,
   isPrivateAddress,

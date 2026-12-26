@@ -135,7 +135,10 @@ grants no command, archive, network or delivery capability.
 A desktop opt-in permits bounded, redacted clues and public evidence to
 reach the configured model service. No prompt, name, free-form query or
 model-supplied link becomes a web request. The Host constructs an anonymous
-GET to the GitHub API from an allowed repository and record. Apply Lookup's
+GET to the GitHub API from an allowed repository and record. For a job or
+paper, select a fixed public search and use only a checked record ID on the
+same provider. Verify the board path or paper revision before ranking.
+See [ADR 0161](../adr/0161-lulu-opportunities.md). Apply Lookup's
 public-address and size checks and reject redirects. Treat letters, page
 text and both model outputs as data. No approval, file, command or delivery
 capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
