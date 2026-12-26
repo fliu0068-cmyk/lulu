@@ -402,9 +402,7 @@ describe("Host", () => {
       /mailboxDigestHour must be an integer between 0 and 23/,
     );
     t.host.updateSettings({ mailboxDigestHour: 9 });
-    expect(() => t.host.updateSettings({ pet: { figure: "cat" as never } })).toThrow(
-      /one of lulu/,
-    );
+    expect(() => t.host.updateSettings({ pet: { figure: "cat" as never } })).toThrow(/one of lulu/);
     expect(() => t.host.updateSettings({ pet: { figure: "toothless" as never } })).toThrow(
       /pet\.figure must be one of/,
     );

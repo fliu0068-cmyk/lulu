@@ -1,13 +1,13 @@
+import { randomUUID } from "node:crypto";
 import {
-  mkdirSync,
   lstatSync,
-  readFileSync,
-  writeFileSync,
+  mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 
 type Note = {
   course: string;
@@ -102,9 +102,7 @@ function notes(home: string) {
         Number.isFinite(row.at)
       )
         rows.push(row);
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   return rows;
 }

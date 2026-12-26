@@ -51,16 +51,18 @@ function profile(script: string): AgentProfile {
   };
 }
 
-async function setup(p: AgentProfile) {
+async function setup(p: AgentProfile, paired = false) {
   const tokens: string[] = [];
   const channel = new FakeChannel("owner");
+  if (paired) Object.defineProperty(channel, "id", { value: "weixin" });
   const clock = new FakeClock();
   const store = Store.open(":memory:");
   const herd = new Herd({
     home: dir,
     userHome: "/Users/me",
     channel,
-    binding: { channelId: "fake", ownerId: "owner", data: {} },
+    binding: { channelId: channel.id, ownerId: "owner", data: {} },
+    ...(paired ? { followUpScope: "paired" } : {}),
     mode: "assist",
     locale: "en",
     profiles: [p],
@@ -94,6 +96,22 @@ const texts = (channel: FakeChannel) =>
   channel.messages.filter((m) => m.view.kind === "text").map((m) => (m.view as TextView).text);
 
 describe("E2E-NOTIFY", () => {
+  it("keeps progress quiet and coalesces a repeated blocker with the final report", async () => {
+    const { herd, tokens, channel } = await setup(profile(SLOW), true);
+    const { turn } = await herd.startTask("mock", dir, "Signup page");
+    await until(() => tokens.length > 0);
+    const report = (state: string) =>
+      herd.mcp(tokens[0]!, call("herd_report", { state, summary: "Check workspace" }));
+    await report("progress");
+    await report("progress");
+    expect(herd.followUps?.current()).toEqual([]);
+    await report("blocked");
+    await report("blocked");
+    await turn;
+    expect(herd.followUps?.pending()).toHaveLength(1);
+    expect(channel.messages.filter((m) => m.key?.startsWith("follow:"))).toHaveLength(1);
+    expect(herd.followUps?.pending()[0]?.summary).not.toContain("Check workspace");
+  });
   it("work left running in the background holds the report until the agent is done", async () => {
     const { herd, tokens, channel, clock } = await setup(profile(BACKGROUND));
     const { taskId, turn } = await herd.startTask("mock", dir, "Build it");

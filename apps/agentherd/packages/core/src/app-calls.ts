@@ -186,6 +186,8 @@ export async function approveAppCalls(
   taskId: string,
   calls: readonly AppCall[],
 ): Promise<boolean> {
+  const request = ctx.following.get(taskId)?.request;
+  if (request && !request.active) return false;
   if (calls.length === 0) return true;
   const { store, clock } = ctx;
   const item = itemFor(ctx, taskId, calls);
@@ -211,6 +213,7 @@ export async function approveAppCalls(
     });
     store.updateItem(item.id, { state: "decided", decidedAt: now() });
     const allowed = decision.action === "allow";
+    if (!allowed) request?.close("rule");
     const f = ctx.following.get(taskId);
     if (f !== undefined) {
       if (strictest.ruleId !== undefined) {
@@ -234,10 +237,11 @@ export async function approveAppCalls(
     void ctx.inbox.add(
       item,
       {
+        ...(request ? { request } : {}),
         answer: (answer) => {
           if (done) return false;
           done = true;
-          ctx.registry.set(taskId, "working");
+          if (!request || request.active) ctx.registry.set(taskId, "working");
           resolve(answer === "allow");
           return true;
         },
@@ -249,7 +253,7 @@ export async function approveAppCalls(
         : officeCalls.length > 0,
     );
   });
-  if (!allowed) return false;
+  if (!allowed || (request && !request.active)) return false;
 
   if (officeCalls.length === 0) return true;
 
@@ -277,6 +281,7 @@ export async function approveAppCalls(
       slug: call.slug,
       ruleId,
     });
+    request?.close("rule");
     // Throw so the gateway reports a rule block, not that the owner refused the call.
     throw new Error(`${officeProvider(call)} call blocked by rule ${ruleId}`);
   }

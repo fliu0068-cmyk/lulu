@@ -33,12 +33,18 @@ export async function onPermission(
   request: PermissionRequest,
 ): Promise<void> {
   const { opts, store, clock } = ctx;
+  const following = ctx.following.get(sessionId);
+  const owner = following?.request;
+  const stale = () => following?.ended || following?.request !== owner || (owner && !owner.active);
+  if (stale()) {
+    request.respond({ kind: "deny" });
+    return;
+  }
   // Some clients send request_permission before (or instead of) tool_call.
   const tool = { scope: sessionId, id: request.toolCallId, name: request.toolCall.kind };
   opts.toolProgress?.({ ...tool, phase: "start" });
   const finish = (status: "blocked" | "completed" | "failed") =>
     opts.toolProgress?.({ ...tool, phase: "end", status });
-  const following = ctx.following.get(sessionId);
   const workspace = following?.workspace;
   const command = request.toolCall.command;
   const pathContext = { cwd, home: opts.userHome };
@@ -112,9 +118,11 @@ export async function onPermission(
   }
   if (result.apply && (!copyPush || result.decision.action === "deny")) {
     const action = result.decision.action;
+    if (action === "deny") owner?.close("rule");
     const answered = (action === "allow" || action === "deny") && request.respond({ kind: action });
     if (answered) {
       if (action === "deny") finish("blocked");
+      else owner?.allow(request.toolCallId);
       store.insertDecision(result.decision, {
         ...(result.ruleId === undefined ? {} : { ruleId: result.ruleId }),
         createdAt: now(),
@@ -166,7 +174,7 @@ export async function onPermission(
     } catch {
       withoutTarget = { kind: "failed", message: "git" };
     }
-    if (request.answered || following?.ended) {
+    if (request.answered || stale()) {
       request.respond({ kind: "deny" });
       store.updateItem(item.id, { state: "expired", decidedAt: now() });
       return;
@@ -184,17 +192,21 @@ export async function onPermission(
     answer: "allow" | "deny",
     status: "blocked" | "completed" | "failed" = "blocked",
   ) => {
+    if (answer === "allow" && stale()) answer = "deny";
     const ok = request.respond({ kind: answer });
+    if (ok && answer === "allow") owner?.allow(request.toolCallId);
     if (ok && answer === "deny") finish(status);
-    if (ok) ctx.registry.set(sessionId, "working");
+    if (ok && (!owner || owner.active) && following?.request === owner && !following?.ended)
+      ctx.registry.set(sessionId, "working");
     return ok;
   };
   await ctx.inbox.add(
     item,
     {
+      ...(owner ? { request: owner } : {}),
       answer: (answer) => {
         if (!copyPush || following === undefined || workspace === undefined) return respond(answer);
-        if (answer !== "allow" || request.answered) return respond("deny");
+        if (answer !== "allow" || request.answered || stale()) return respond("deny");
         return (async () => {
           const taskId = following.task.id;
           const auditTarget =
@@ -214,7 +226,7 @@ export async function onPermission(
                     taskId,
                     taskTitle: redact(following.task.title, opts.secrets),
                     beforePush: () => {
-                      if (request.answered || following.ended) return "cancelled";
+                      if (request.answered || stale()) return "cancelled";
                       if (
                         ctx.mode() !== "observe" &&
                         matchRules(store.listRules(), item, opts.userHome)?.action === "deny"
@@ -229,7 +241,7 @@ export async function onPermission(
           recorded?.(published.kind === "pushed" ? "done" : "failed");
           if (
             published.kind !== "pushed" &&
-            (published.kind === "cancelled" || request.answered || following.ended)
+            (published.kind === "cancelled" || request.answered || stale())
           ) {
             respond("deny");
             return { answered: false };

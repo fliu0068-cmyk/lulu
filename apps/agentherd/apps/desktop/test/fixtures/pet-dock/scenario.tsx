@@ -182,7 +182,9 @@ Object.assign(window, {
     if (button("新建话题")) throw Error("retired topic control");
     button("安排15分钟")?.click();
     await until(
-      () => document.querySelector<HTMLInputElement>(".pet-chat input")?.value === "我只有15分钟，先做什么",
+      () =>
+        document.querySelector<HTMLInputElement>(".pet-chat input")?.value ===
+        "我只有15分钟，先做什么",
       "time planning draft",
     );
     button("助手")?.click();

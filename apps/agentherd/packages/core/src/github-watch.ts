@@ -11,6 +11,7 @@ import { headTail } from "./cut-text.ts";
 import { type HerdContext, say } from "./herd-context.ts";
 import type { NoticeLevel } from "./notices.ts";
 import type { PipelineContext } from "./pipeline.ts";
+import { ReadOnlyPrs, watchId } from "./read-only-pr.ts";
 import type { PrWatch } from "./store.ts";
 import { notice, setReport } from "./task-report.ts";
 
@@ -164,6 +165,24 @@ const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACT
 /** Reads a pull request with `gh`: its state, checks, comments and reviews. */
 export async function readPr(gh: GhRun, repo: string, number: number): Promise<PrView> {
   const json = async <T>(args: string[]): Promise<T> => JSON.parse(await gh(args)) as T;
+  const pages = async <T extends { id: number }>(path: string): Promise<T[]> => {
+    const rows: T[] = [];
+    const seen = new Set<number>();
+    for (let page = 1; ; page++) {
+      const more = await json<T[]>([
+        "api",
+        path + "?per_page=100" + (page === 1 ? "" : "&page=" + page),
+      ]);
+      if (!Array.isArray(more)) throw Error("Incomplete GitHub response");
+      for (const row of more) {
+        if (!Number.isSafeInteger(row.id) || seen.has(row.id))
+          throw Error("Inconsistent GitHub page");
+        seen.add(row.id);
+        rows.push(row);
+      }
+      if (more.length < 100) return rows;
+    }
+  };
   const [view, comments, reviews, inline] = await Promise.all([
     json<{
       state: PrView["state"];
@@ -187,18 +206,13 @@ export async function readPr(gh: GhRun, repo: string, number: number): Promise<P
       "--json",
       "state,author,createdAt,headRefOid,headRefName,statusCheckRollup",
     ]),
-    json<{ id: number; user?: GhUser; body?: string }[]>([
-      "api",
-      `repos/${repo}/issues/${number}/comments?per_page=100`,
-    ]),
-    json<{ id: number; user?: GhUser; body?: string; state?: string }[]>([
-      "api",
-      `repos/${repo}/pulls/${number}/reviews?per_page=100`,
-    ]),
-    json<{ id: number; user?: GhUser; body?: string; path?: string; line?: number | null }[]>([
-      "api",
-      `repos/${repo}/pulls/${number}/comments?per_page=100`,
-    ]),
+    pages<{ id: number; user?: GhUser; body?: string }>(`repos/${repo}/issues/${number}/comments`),
+    pages<{ id: number; user?: GhUser; body?: string; state?: string }>(
+      `repos/${repo}/pulls/${number}/reviews`,
+    ),
+    pages<{ id: number; user?: GhUser; body?: string; path?: string; line?: number | null }>(
+      `repos/${repo}/pulls/${number}/comments`,
+    ),
   ]);
   const checks = view.statusCheckRollup ?? [];
   const activity: PrActivity[] = [
@@ -259,6 +273,7 @@ export interface WatchTask {
 }
 
 export class GitHubWatch {
+  readonly readOnly?: ReadOnlyPrs;
   private readonly ctx: HerdContext;
   private readonly gh: GhRun;
   private readonly clock: Clock;
@@ -277,6 +292,14 @@ export class GitHubWatch {
     this.clock = ctx.clock;
     this.pollMs = (options.pollMinutes ?? GITHUB_POLL_MINUTES) * 60_000;
     this.tasks = tasks;
+    if (ctx.followUps && ctx.opts.followUpScope)
+      this.readOnly = new ReadOnlyPrs(
+        ctx.opts.followUpScope,
+        ctx.store,
+        ctx.followUps,
+        ctx.clock,
+        (r, n) => this.read(r, n),
+      );
   }
 
   start(): void {
@@ -286,6 +309,7 @@ export class GitHubWatch {
 
   stop(): void {
     this.running = false;
+    this.readOnly?.stop();
     this.timer?.cancel();
     this.timer = undefined;
   }
@@ -336,6 +360,7 @@ export class GitHubWatch {
    * whoever opened them and whatever their state (ADR 0051).
    */
   handed(taskId: string, text: string): void {
+    if (this.readOnly) return; // A pasted link alone never delegates future PR work in a paired profile.
     const links = prLinks(text);
     if (links.length === 0) return;
     this.enqueue(async () => {
@@ -413,7 +438,11 @@ export class GitHubWatch {
     const f = this.ctx.following.get(taskId);
     const watches = store.prWatches();
     const known = new Set(watches.map((w) => `${w.repo.toLowerCase()}#${w.number}`));
-    const links = prLinks(text).filter((l) => !known.has(`${l.repo.toLowerCase()}#${l.number}`));
+    const links = prLinks(text).filter(
+      (l) =>
+        !this.readOnly?.list().some((w) => w.id === watchId(l)) &&
+        !known.has(`${l.repo.toLowerCase()}#${l.number}`),
+    );
     const mine = watches.filter((w) => w.taskId === taskId);
     if (links.length === 0 && mine.length === 0) return;
     const self = await this.login();
@@ -454,6 +483,20 @@ export class GitHubWatch {
   private async pollAll(): Promise<void> {
     const { store } = this.ctx;
     const now = this.clock.now().getTime();
+    const reads = new Map<string, Promise<PrView>>();
+    const read = (repo: string, number: number) => {
+      const key = watchId({ repo, number });
+      const response = reads.get(key) ?? this.read(repo, number);
+      reads.set(key, response);
+      return response;
+    };
+    for (const w of this.readOnly?.list() ?? []) {
+      try {
+        await this.readOnly?.refresh(w.id, read);
+      } catch (error) {
+        this.failed(error as Error);
+      }
+    }
     for (const watch of store.prWatches()) {
       if (now - Date.parse(watch.activeAt) > GITHUB_WATCH_DAYS * 24 * 60 * 60 * 1000) {
         store.deletePrWatch(watch);
@@ -467,7 +510,7 @@ export class GitHubWatch {
         continue;
       }
       try {
-        await this.check(watch, await this.read(watch.repo, watch.number));
+        await this.check(watch, await read(watch.repo, watch.number));
       } catch (error) {
         this.failed(error as Error);
       }
@@ -481,8 +524,11 @@ export class GitHubWatch {
     const { store, texts } = ctx;
     const f = ctx.following.get(watch.taskId);
     const label = f?.task.title;
+    const alreadyAnnounced = this.readOnly?.active(watchId(watch)) ?? false;
     const tell = (text: string, tone?: "alarm"): Promise<void> =>
-      say(ctx, text, label, tone, f === undefined ? undefined : watch.taskId);
+      alreadyAnnounced
+        ? Promise.resolve()
+        : say(ctx, text, label, tone, f === undefined ? undefined : watch.taskId);
     const event = (text: string, level: NoticeLevel): void => {
       if (f === undefined) return;
       ctx.herder()?.event({
@@ -503,14 +549,16 @@ export class GitHubWatch {
       watch = { ...watch, closed, activeAt: this.clock.now().toISOString() };
       store.savePrWatch(watch);
       store.audit("github.closed", { taskId: watch.taskId, url: watch.url, state: pr.state });
-      const level = await notice(ctx, closed === "merged" ? "pr-merged" : "pr-closed", f, text);
+      const level = await notice(ctx, closed === "merged" ? "pr-merged" : "pr-closed", f, text, {
+        alreadyAnnounced,
+      });
       event(`${text} ${watch.url}`, level);
     } else if (closed === undefined && watch.closed !== undefined) {
       const { closed: _was, ...open } = watch;
       watch = { ...open, activeAt: this.clock.now().toISOString() };
       store.savePrWatch(watch);
       store.audit("github.reopened", { taskId: watch.taskId, url: watch.url });
-      await notice(ctx, "pr-reopened", f, texts.prReopened(watch.number));
+      await notice(ctx, "pr-reopened", f, texts.prReopened(watch.number), { alreadyAnnounced });
     }
 
     const fresh = pr.activity.filter((a) => !watch.seen.includes(a.id));
@@ -623,7 +671,9 @@ export class GitHubWatch {
       pushed = true;
     }
     for (const a of approvals) {
-      const level = await notice(ctx, "pr-approved", f, texts.prApproved(watch.number, a.login));
+      const level = await notice(ctx, "pr-approved", f, texts.prApproved(watch.number, a.login), {
+        alreadyAnnounced,
+      });
       if (level === "push") pushed = true;
       if (level === "board") boarded = true;
     }

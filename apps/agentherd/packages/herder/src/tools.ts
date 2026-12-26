@@ -12,6 +12,8 @@ import {
   type NoticeKind,
   type NoticeLevel,
   type OwnerImage,
+  type OwnerRequest,
+  type OwnerSurface,
   type Task,
   type TranscriptEntry,
 } from "@agentherd/core";
@@ -20,6 +22,7 @@ import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
+import { type FollowArgs, type FollowTurn, followAction, verified } from "./continuity.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
 import {
   decisionsText,
@@ -31,6 +34,23 @@ import {
 import { placeModels, TIERS, type TierPlacement, tiersText } from "./model-guide.ts";
 import { findProjects, foundText, nameKey } from "./project-find.ts";
 import { composeTaskPrompt, HERDER_LABEL, quoteAgent } from "./prompt.ts";
+
+/** A narrow tool selection hint, never authority to execute anything. */
+function singleNewPage(owner: string): string | undefined {
+  if (
+    !/(?:创建|新建|生成|写|create|make)/iu.test(owner) ||
+    /(?:命令|终端|运行|安装|脚本文件|目录结构|列出|多个文件|\b(?:bash|shell|pwd|ls|npm|git|python|node|run|install)\b|\.(?:css|js|ts|json|md|txt)\b)/iu.test(
+      owner,
+    )
+  )
+    return;
+  const pages = [
+    ...owner.matchAll(
+      /(?:^|[\s\x60"'“「，,])([a-z0-9_-][a-z0-9_.-]{0,79}\.html)(?=$|[\s\x60"'”」，,。！？])/giu,
+    ),
+  ];
+  return pages.length === 1 ? pages[0]?.[1] : undefined;
+}
 
 /** What the current Herder turn is about. */
 export interface TurnContext {
@@ -45,6 +65,8 @@ export interface TurnContext {
    * button is not their words). Memory evidence must come from it (ADR 0038).
    */
   typedText: string;
+  surface?: OwnerSurface;
+  request?: OwnerRequest;
   /** The owner's images this turn; tasks started or messaged for the owner get them. */
   images: OwnerImage[];
   asked: boolean;
@@ -57,6 +79,15 @@ export interface TurnContext {
    * (ADR 0035): a folder from earlier turns or the Herder's own guess is never used.
    */
   pickedDirs: string[];
+  /** A search for an existing target is not permission to fall back to scratch work. */
+  needsProject?: boolean;
+  follow?: FollowTurn;
+  question?: { id: string; options: string[]; needsProject: boolean; follow?: FollowTurn };
+  selectedDir?: string;
+  /** The full request when the owner typed a folder in reply to a live question. */
+  destinationRequest?: string;
+  /** Reserved before the host call, including parallel tool invocations. */
+  destinationDispatched?: boolean;
   /** New work from a watch on its trial run: session_start starts nothing (ADR 0064). */
   trial?: boolean;
   /** Letters this turn filed (ADR 0099). */
@@ -72,13 +103,82 @@ export interface TurnContext {
   };
 }
 
-/** The answer that lets the owner type their own (ADR 0035). */
+// Inspect the complete owner turn, never the model's (possibly shortened) task text.
+// These are conservative vetoes on implicit selection, not grants of filesystem access.
+function targetPolicy(t: TurnContext): "scratch" | "stop" | "confirm" | "existing" | "normal" {
+  if (t.kind !== "owner" && t.kind !== "answer") return "normal";
+  const text = (t.destinationRequest ?? t.typedText).trim();
+  if (
+    /^(?:取消|算了|不做了|停止|cancel|stop)[。！.!]?$/i.test(text) ||
+    (t.kind === "answer" &&
+      /\n(?:其他|取消|算了|不做了|停止|other|cancel|stop)$/i.test(t.ownerText))
+  )
+    return "stop";
+  const negative =
+    /(?:不要|别|禁止|不许|不得|无需|不能)\s*(?:再|去)?(?:在|对|改|动|碰|写|用|修改|操作|新建|创建|删除)|\b(?:do not|don't|never)\b/i;
+  if (
+    negative.test(text) &&
+    !/[，,。；;\n]/.test(text.replace(/[。！.!]+$/, "")) &&
+    /^(?:请|帮我)?(?:不要|别|禁止|不许|不得|无需|不能|do not|don't|never)/i.test(text)
+  )
+    return "stop";
+  // Compare the enclosing workspace with the object being created. A new page in
+  // an existing workspace must not be mistaken for a new workspace.
+  const inside = existingFolder(text);
+  const fresh =
+    /(?:在|用|一个|^)(?:新项目|新仓库|新工程)|(?:新建|创建)(?:一个)?独立(?:的)?(?:页面|网页|文件夹)|(?:新建|创建|建一个|新的|全新|独立)(?:一个)?(?:新的)?[^，。；,;\n里中内]{0,18}(?:项目|仓库|工程)|另做一份|\b(?:new|fresh|separate) (?:project|repo(?:sitory)?)\b/i;
+
+  if (
+    fresh.test(text) &&
+    !/在\s*(?:已有|现有|原来)/.test(text) &&
+    (!inside || fresh.test(inside)) &&
+    !/(?:不要|别|禁止)(?:新建|创建)/.test(text)
+  )
+    return "scratch";
+  if (negative.test(text) || /参考|仅供|只读|\breference only\b/i.test(text)) return "confirm";
+  return inside ? "existing" : "normal";
+}
+
+/** A limit on a page edit describes content, not a change of working directory.
+ * Only the destination check ignores the trailing limit. Dispatch keeps every word. */
+function continuationPolicy(t: TurnContext) {
+  if (!t.follow || t.destinationRequest) return targetPolicy(t);
+  for (const text of [t.typedText, t.follow.original]) {
+    if (!text) continue;
+    const scope =
+      /[，,。；;]\s*(?:(?:请)?(?:别|不要)(?:动|修改|改|碰)(?:别的|其他(?:地方|内容|部分)?|其它(?:地方|内容|部分)?|正文|标题|布局|样式|颜色|文案)|(?:do not|don't) (?:change|touch|edit) (?:anything else|the body|the layout))[。！.!]?$/iu;
+    const destination = text.trim().replace(scope, "").trim();
+    if (!destination) return "stop";
+    const policy = targetPolicy({ ...t, typedText: destination });
+    if (policy !== "normal") return policy;
+  }
+  return "normal";
+}
+
+/** In "在 A 里新建 B", only A can select a repository. */
+function existingFolder(text: string): string | undefined {
+  return (
+    /在\s*(?:已有|现有|原来)的?\s*([^，。；,;\n]+?)(?:里|中|内)/.exec(text)?.[1] ??
+    /在\s*([^，。；,;\n]+?)(?:里|中|内)(?=\s*(?:新建|新增|创建))/.exec(text)?.[1]
+  );
+}
+
+function namesDestination(t: TurnContext, name: string): boolean {
+  if (t.kind !== "owner" && t.kind !== "answer") return namedBy(t.typedText, name);
+  const folder = existingFolder(t.typedText);
+  if (!folder) return namedBy(t.typedText, name);
+  const key = nameKey(name.trim().replace(/^.*[\\/]/, ""));
+  const target = nameKey(folder.replace(/[「」“”"']/g, ""));
+  return key !== "" && (key === target || key === target.replace(/(?:项目|工程|仓库)$/, ""));
+}
+
 /** Whether the owner's words name the project (case, `-`, `_` and spaces ignored). */
 export function namedBy(typed: string, name: string): boolean {
   const key = nameKey(name.trim().replace(/^.*[\\/]/, ""));
   return key !== "" && nameKey(typed).includes(key);
 }
 
+/** The answer that lets the owner type their own (ADR 0035). */
 export function otherOption(locale: string): string {
   return locale === "en" ? "Other" : "其他";
 }
@@ -95,7 +195,7 @@ function isWinPath(s: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\[^\\/]/.test(s) || s.includes("\\");
 }
 
-function resolveDirPath(raw: string, home: string): string | undefined {
+export function resolveDirPath(raw: string, home: string): string | undefined {
   const p = isWinPath(home) || isWinPath(raw) ? win32 : posix;
   if (homePath(raw)) return p.resolve(p.join(home, raw.slice(1)));
   return p.isAbsolute(raw) ? p.resolve(raw) : undefined;
@@ -456,6 +556,7 @@ export function taskReadText(task: Task, replies: readonly TaskReply[]): string 
 }
 
 const sessionStartSchema = obj({
+  newTopic: opt(bool({ description: "True only for explicitly independent new work." })),
   project: opt(
     str({
       description:
@@ -504,6 +605,9 @@ const sessionStartSchema = obj({
 });
 const taskSchema = obj({ task: str({ description: "Task id prefix or words of its title" }) });
 const promptSchema = obj({
+  targetWords: opt(
+    str({ description: "Exact words naming the target in the current owner reply." }),
+  ),
   task: str({ description: "Task id prefix or words of its title" }),
   text: str({
     description: "Text for the agent; the owner's words copied exactly if they are theirs",
@@ -612,12 +716,14 @@ export function herderTools(
     {
       name: "session_start",
       label: "Start a task",
-      description: "Starts an agent session in a project with the owner's request.",
+      description:
+        "Starts a task. Omit project for new independent work and model for automatic selection.",
       parameters: sessionStartSchema,
       execute: async (
         _id: string,
         args: {
           project?: string;
+          newTopic?: boolean;
           name: string;
           profile?: string;
           ownerText: string;
@@ -628,6 +734,24 @@ export function herderTools(
         },
       ) => {
         const t = turn();
+        const f = t.follow;
+        if (host.followUp && t.resumed)
+          throw Error("Ask for fresh confirmation before dispatching restored work.");
+        if (
+          f &&
+          (f.used ||
+            (f.offer &&
+              !(
+                args.newTopic &&
+                t.kind === "owner" &&
+                args.ownerText === t.typedText &&
+                !t.typedText.includes(f.offer)
+              )) ||
+            f.quoted ||
+            f.relay ||
+            ((f.original || f.items.length) && !args.newTopic))
+        )
+          throw Error("Clarify or continue the existing task. Do not start a duplicate.");
         if (t.kind === "event" || t.kind === "letters")
           throw new Error("tasks start only when the owner asks; offer it with ask");
         const hard = args.hard ?? complexCode(args.ownerText);
@@ -734,6 +858,22 @@ export function herderTools(
           };
         }
         const given = args.project?.trim() || undefined;
+        const policy = targetPolicy(t);
+        if (t.asked) throw new Error("Wait for the owner's answer before starting work.");
+        if (policy === "stop") throw new Error("No task requested. Do not start work.");
+        if (policy === "scratch" && given !== undefined)
+          throw new Error("New work needs an independent folder. Omit project.");
+        if (
+          policy === "confirm" &&
+          (!t.selectedDir ||
+            pathsIn(t.destinationRequest ?? t.typedText, host.userHome).some((p) =>
+              samePath(p, t.selectedDir ?? ""),
+            ) ||
+            namedBy(t.destinationRequest ?? t.typedText, t.selectedDir))
+        )
+          throw new Error("Excluded or reference folder. Ask for an explicit destination.");
+        if (!given && (policy === "existing" || t.needsProject || t.selectedDir))
+          throw new Error("An existing project is required. Ask for its folder.");
         const cwd = given === undefined ? undefined : resolveProject(host, given);
         if (request?.folder !== undefined && cwd !== request.folder) {
           throw new Error("ZCode requires the folder selected for this request");
@@ -789,6 +929,9 @@ export function herderTools(
         const added = zcode
           ? ""
           : [
+              policy === "scratch"
+                ? "The current working directory is already the new project root. Work here. Do not inspect parent or sibling directories. Use relative paths. For a single new HTML page call write directly, then read that file if needed. Do not run pwd, ls, shell or other preflight commands for a new page."
+                : "",
               taskChecklist(args.ownerText),
               args.addedContext?.trim() ?? "",
               ownerPrefsText(host.memory),
@@ -799,6 +942,14 @@ export function herderTools(
               .filter((s) => s !== "")
               .join("\n\n");
         const prompt = composeTaskPrompt(args.ownerText.trim(), added === "" ? undefined : added);
+        // Recheck after memory retrieval: another tool may have asked in the meantime.
+        if (t.asked) throw new Error("Wait for the owner's answer before starting work.");
+        if (f?.used) throw Error("Already handled this request.");
+        if (f) f.used = true;
+        if (policy === "scratch" || t.selectedDir) {
+          if (t.destinationDispatched) throw new Error("This destination was already dispatched.");
+          t.destinationDispatched = true;
+        }
         // The account choice and the worker model are the owner's decision (ADR 0112); record
         // them so a later review can tell an explicit pick from a default.
         host.audit("task.profile-picked", {
@@ -809,20 +960,25 @@ export function herderTools(
           ownModels: own,
         });
         if (zcode) t.zcodeDispatched = true;
-        const taskId =
-          allowed.length > 0
-            ? await host.startTask(
-                profile,
-                cwd,
-                title,
-                prompt,
-                model,
-                t.images.length === 0 ? undefined : t.images,
-                allowed,
-              )
-            : t.images.length === 0
-              ? await host.startTask(profile, cwd, title, prompt, model)
-              : await host.startTask(profile, cwd, title, prompt, model, t.images);
+        const initialPage =
+          policy === "scratch" &&
+          t.surface === "weixin" &&
+          !t.resumed &&
+          profile === "pi" &&
+          !t.images.length
+            ? singleNewPage(t.destinationRequest ?? t.typedText)
+            : undefined;
+        const taskId = await host.startTask(
+          profile,
+          cwd,
+          title,
+          prompt,
+          model,
+          t.images.length === 0 ? undefined : t.images,
+          allowed.length ? allowed : undefined,
+          initialPage,
+          t.request,
+        );
         const switched =
           picked?.switched === undefined
             ? ""
@@ -846,11 +1002,47 @@ export function herderTools(
       description:
         "Sends text to a task. The owner's words go unchanged; other text is labeled as yours. An ended task (also one from before a restart) is started again in its folder with its model, then gets the text.",
       parameters: promptSchema,
-      execute: async (_id: string, args: { task: string; text: string; name?: string }) => {
+      execute: async (
+        _id: string,
+        args: { task: string; text: string; name?: string; targetWords?: string },
+      ) => {
         const t = turn();
         if (t.kind === "event" || t.kind === "letters")
           throw new Error("only the owner can message tasks; use notify");
+        const policy = continuationPolicy(t);
+        if (policy !== "normal" || t.selectedDir || t.needsProject || t.asked)
+          throw new Error("Do not reuse a previous task for this destination.");
         const task = anyTask(host, args.task);
+        const follow = t.follow;
+        if (host.followUp && t.resumed) throw Error("Do not dispatch a recovered reply.");
+        if (follow) {
+          if (args.name) throw Error("Continuing a task does not rename it.");
+          const id = "task:" + task.id;
+          if (
+            !follow.items.some((item) => item.id === id) &&
+            !follow.original &&
+            !follow.offer &&
+            !follow.used &&
+            !follow.quoted &&
+            !follow.relay &&
+            namesTask(t.typedText, task, host.tasks())
+          ) {
+            // A named pre-upgrade task can be reached through task_search without inferring a watch.
+            if (host.followUp?.candidates().some((item) => item.id === id))
+              throw Error("Task changed. Ask again.");
+          } else verified(host, t, id, args.targetWords);
+          const original = follow.original?.trim();
+          const reply = t.typedText.trim();
+          const combined = original ? original + "\n" + reply : reply;
+          if (args.task !== task.id || ![original, reply, combined].includes(args.text.trim()))
+            throw Error("Use the exact task and owner's full instruction.");
+          args = {
+            ...args,
+            text:
+              follow.needsAction || args.text.trim() === combined ? combined : (original ?? reply),
+          };
+          follow.used = true;
+        }
         const profile = host.taskProfileId?.(task.id);
         if (profile === undefined) throw new Error("cannot verify the task's saved agent profile");
         if (profile === ZCODE_PROFILE) {
@@ -869,13 +1061,22 @@ export function herderTools(
           }
           t.zcodeDispatched = true;
         }
-        const verbatim = profile === ZCODE_PROFILE || isVerbatim(args.text, t.ownerText);
+        const verbatim =
+          profile === ZCODE_PROFILE || !!follow?.original || isVerbatim(args.text, t.ownerText);
         const name = args.name?.trim();
         if (name !== undefined && name !== "") host.renameTask(task.id, name);
         const text = verbatim
           ? `${"[Owner's message]"}\n${args.text.trim()}`
           : `${HERDER_LABEL}\n${args.text.trim()}`;
-        if (profile === ZCODE_PROFILE) {
+        if (t.request)
+          host.promptTask(
+            task.id,
+            text,
+            t.images.length ? t.images : undefined,
+            profile === ZCODE_PROFILE,
+            t.request,
+          );
+        else if (profile === ZCODE_PROFILE) {
           host.promptTask(task.id, text, t.images.length === 0 ? undefined : t.images, true);
         } else if (t.images.length === 0) host.promptTask(task.id, text);
         else host.promptTask(task.id, text, t.images);
@@ -941,18 +1142,33 @@ export function herderTools(
       name: "project_find",
       label: "Find a project",
       description:
-        "Finds project folders (git repositories under the owner's home) by name. One project with the name the owner used: start there. Otherwise ask the owner to pick; never pick yourself.",
+        "Find an existing project by name only when it is the intended destination. For new independent work omit project and skip this search. Follow the returned selection instructions.",
       parameters: findSchema,
       execute: async (_id: string, args: { name: string }) => {
-        const found = findProjects(host.userHome, args.name);
         const t = turn();
+        const policy = targetPolicy(t);
+        if (policy === "scratch")
+          return ok(
+            "New independent work: omit project in session_start. Do not ask for a folder.",
+          );
+        if (policy === "stop") return ok("No task requested. Do not start work.");
+        if (policy === "confirm")
+          return ok("Do not use a reference or excluded folder. Ask for the destination.");
+        if (t.selectedDir)
+          return ok(`Use the folder already selected by the owner: ${t.selectedDir}`);
+        const found = findProjects(host.userHome, args.name);
+        if ((t.kind === "owner" || t.kind === "answer") && namedBy(t.typedText, args.name))
+          t.needsProject = true;
         const only = found.exact.length === 1 ? found.exact[0] : undefined;
         // Only a name the owner typed this turn picks a folder by itself (ADR 0043).
         const unique =
-          only !== undefined && t.kind !== "event" && namedBy(t.typedText, args.name)
+          only !== undefined &&
+          t.kind !== "event" &&
+          namesDestination(t, args.name) &&
+          t.pickedDirs.every((dir) => samePath(dir, only))
             ? only
             : undefined;
-        if (unique !== undefined) t.pickedDirs.push(unique);
+        if (unique !== undefined && !t.pickedDirs.includes(unique)) t.pickedDirs.push(unique);
         return ok(foundText(args.name, found, unique));
       },
     },
@@ -969,7 +1185,8 @@ export function herderTools(
         const t = turn();
         if (t.kind === "event") throw new Error(SPEAK_IN_REPLY);
         const request = t.kind === "owner" && !t.zcodeDispatched ? t.zcode : undefined;
-        if (request !== undefined && t.asked) throw new Error("this turn already asked the owner");
+        if (t.asked || t.destinationDispatched)
+          throw new Error("This turn already asked the owner or started the selected task.");
         const other = otherOption(host.locale);
         const options = args.options.map((o) => o.trim()).filter((o) => o !== "" && o !== other);
         const all = [...options.slice(0, 4), other];
@@ -994,13 +1211,14 @@ export function herderTools(
               : "刚才指定用 ZCode 的任务，要在哪个目录运行？";
         }
         // Reserve the question before awaiting the host, including parallel tool calls.
-        if (request !== undefined) t.asked = true;
+        t.asked = true;
         host.recordTurn("ask", `${question}\n${all.map((o) => `- ${o}`).join("\n")}`);
         const id = await host.ask(question, all);
+        if (id !== undefined)
+          t.question = { id, options: all, needsProject: t.needsProject === true };
         if (id !== undefined && request !== undefined && folders.size > 0) {
           t.zcodeConfirmation = { id, folders, request };
         }
-        t.asked = true;
         return ok("asked; the answer comes as a new message");
       },
     },
@@ -1018,6 +1236,27 @@ export function herderTools(
     },
   ];
   const all = tools.map((t) => t as unknown as AgentTool);
+  if (host.followUp)
+    all.push({
+      name: "follow_up",
+      label: "Follow up",
+      description:
+        "Offer a read-only PR watch, watch with consent, read review data for a draft, clarify a task or dismiss a resolved reminder. Supply the owner's exact watch words as evidence.",
+      parameters: obj({
+        action: oneOf(["offer", "watch", "clarify", "read", "dismiss"] as const),
+        url: opt(str()),
+        id: opt(str()),
+        question: opt(str()),
+        needsAction: opt(
+          bool({
+            description: "The owner needs to specify the edit itself, beyond selecting a target.",
+          }),
+        ),
+        evidence: opt(str()),
+        targetWords: opt(str()),
+      }),
+      execute: async (_id: string, args: FollowArgs) => ok(await followAction(host, turn(), args)),
+    } as unknown as AgentTool);
   const transcript = host.transcript;
   if (transcript !== undefined) {
     const readTool = {

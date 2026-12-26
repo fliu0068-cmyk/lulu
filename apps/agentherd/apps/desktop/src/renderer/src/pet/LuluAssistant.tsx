@@ -301,11 +301,7 @@ export function LuluAssistant({
       {limit > 0 && usage && <progress value={usage.requests} max={limit} />}
       <b>时间安排与用量</b>
       <div className="la-tools">
-        {[
-          "我只有15分钟，先做什么",
-          "今日用量",
-          "权限与决策",
-        ].map((cmd) => (
+        {["我只有15分钟，先做什么", "今日用量", "权限与决策"].map((cmd) => (
           <button type="button" disabled={!!draft} key={cmd} onClick={() => fill(cmd)}>
             {cmd.replace("/", "").replace("我只有15分钟，先做什么", "安排15分钟")}
           </button>

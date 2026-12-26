@@ -23,7 +23,21 @@ Rules:
   `OneDrive`, `$Recycle.Bin`, `System Volume Information`, `Saved Games`, `Contacts`, `Searches`,
   `Links`; depth 4; result cached 60 s, case-insensitive on Windows). Matching is
   case-, `-`/`_`- and space-insensitive, stripping `/` and `\` prefixes.
-- One exact match whose name is in the owner's own words this turn: the Herder starts there
+- New independent projects skip lookup and start without `project`, even when an old
+  repository has the same name. Check the full owner message again at task start.
+  A prohibition alone starts nothing. Reference and excluded mentions do not select a folder.
+  Creating a file inside an existing project retains that target. A missing named target
+  must not silently turn into a scratch task.
+- In a request like “在 A 里新建 B”, only the enclosing project A may match implicitly.
+  A lookup cannot replace a different explicit path. Once a question is open, wait for the
+  answer before starting work. Consume a folder choice or independent start once per turn,
+  even when tools run in parallel.
+- A folder button must match the current question ID and an offered option. A typed path
+  is an owner message. Only an exact option on one live question can carry the original
+  request with it, including paths with spaces. No such link survives a restart. A typed
+  path cannot carry a ZCode grant or approve a tool. The core's own restart question
+  remains answerable without a Herder folder selection.
+- For existing work, one exact match named as the destination this turn: the Herder starts there
   without asking (ADR 0043); `project_find` adds it to `TurnContext.pickedDirs`. Otherwise the
   Herder lets the owner pick with buttons. The owner never has to type a path, except after 「其他」.
 - Work that needs no project starts without one, in an empty folder of its own.
@@ -334,3 +348,18 @@ phone. Show the same Lulu figure for every saved figure ID. Voice replay
 and context reset stay local. Budget queries and task counts are excluded
 from subsequent voice prompts. The desktop decision shortcut reads the
 current mode and redacted decisions without changing rules or permissions.
+
+## Continue a paired task
+
+Snapshot candidate IDs and versions when the owner speaks. Keep their words
+separate from untrusted task titles and review text. Show at most twelve
+candidates to the model and mark truncation. A quote must still be current.
+Do not infer a unique target from recency or a truncated list. If two pages
+share a filename, ask once which page to change. Recheck the chosen version
+before dispatching the initial request with its restrictions. An expired
+answer cannot consume a new question. Independent work uses a new topic.
+
+When a newer PR alert arrives, an explicit reference to the page still
+selects the page. For a review draft, read the feedback and answer in chat.
+Further tool calls are blocked for that draft. Approval and file pickup
+remain separate, including when the owner sends transcribed voice input.

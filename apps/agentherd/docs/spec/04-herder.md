@@ -11,6 +11,12 @@ Applied ADRs: [0003](../adr/0003-herder-on-pi-agent-core.md), [0007](../adr/0007
 [0115](../adr/0115-outside-actions-are-recorded.md),
 [0116](../adr/0116-the-herders-answers-name-their-sources.md).
 
+In a paired Lulu profile, each direct owner message carries the surface
+(Weixin or desktop) separately from the owner's words, including while queued.
+The surface informs presentation. Only the original request supplies the
+initial page name. A model's added context, report or file card grants no
+permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |
@@ -119,8 +125,11 @@ The Herder may add, never rewrite.
   ```
 
 - If the Herder cannot tell which task the owner means, it asks with buttons. It does not guess.
-- Projects: the Herder finds folders with `project_find` and the owner always picks one with a
-  button; `session_start` runs only in a folder the owner typed or picked in that message
+- Independent new work omits `project`. Its working directory is already the new project
+  root. Tell the agent to work there and avoid parent and sibling folders. This is guidance,
+  with individual tool approvals still in force. Do not use `session_prompt` to redirect it
+  to an earlier task. Existing work uses a folder the owner typed, selected on the current
+  question, or named as a unique destination
   ([ADR 0035](../adr/0035-herder-finds-projects-owner-picks.md), spec 08 §1).
 
 ### Relay
@@ -842,3 +851,19 @@ close. A numbering gap does not change the stage or grant any action.
 
 Read the final report summary from the live session after asynchronous
 agent events, using the same reply and summary for coverage and follow-up.
+
+## Paired Lulu follow-ups
+
+In a paired profile, a task completion, a decision, a blocker or a failure
+can reach the owner on Weixin. Progress and repeated reports stay quiet.
+A new turn supersedes the earlier reminder. A task report audit entry
+marked `local-channel` records local acceptance only.
+
+Use `follow_up` for a PR mentioned in conversation. Offer a watch once
+and require an affirmative answer to the live offer or a direct request
+with the owner's exact link. A single lookup, a refusal and silence create
+no watch. The first read establishes a baseline. Human feedback, failed
+checks and changes of open, closed or merged state can trigger an update.
+The Watches list supports pause, resume and removal. A read-only watch
+cannot assign work to a task or post a review. Previously delegated tasks
+keep their existing rules. See [ADR 0137](../adr/0137-lulu-follow-up.md).

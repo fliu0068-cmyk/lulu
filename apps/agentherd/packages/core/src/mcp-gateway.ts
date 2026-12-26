@@ -174,7 +174,9 @@ export interface AppTools {
 /** The one tool of a source that stays listed by name (docs/spec/09-agent-tools.md §1b). */
 export const DOCS_CHECK_TOOL = "DOCS_CHECK";
 
+import type { OwnerRequest } from "./request-lifecycle.ts";
 export interface GatewayOptions {
+  currentRequest?: (taskId: string) => OwnerRequest | undefined;
   /** The connected apps now, if any. */
   apps?: () => AppTools | undefined;
   /** The catalog every connection's tools are read from (ADR 0110); absent → no entry tools. */
@@ -285,11 +287,16 @@ export class McpGateway {
     if (taskId === undefined) throw new UnknownTokenError();
     const ready = this.readiness.get(token);
     if (msg.method !== "tools/call") return this.answer(taskId, msg);
+    const request = this.opts.currentRequest?.(taskId);
     this.calls.set(taskId, (this.calls.get(taskId) ?? 0) + 1);
     return this.answer(
       taskId,
       msg,
-      () => this.tasks.get(token) === taskId && (ready === undefined || ready()),
+      () =>
+        this.tasks.get(token) === taskId &&
+        this.opts.currentRequest?.(taskId) === request &&
+        (!request || request.active) &&
+        (ready === undefined || ready()),
     ).finally(() => {
       const remaining = (this.calls.get(taskId) ?? 1) - 1;
       if (remaining) this.calls.set(taskId, remaining);

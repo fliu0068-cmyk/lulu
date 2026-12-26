@@ -50,7 +50,9 @@ async function boot(
       : {
           herder: () => ({
             ownerMessage: () => {},
-            ownerAnswer: (q: string, a: string) => {
+            ownerAnswer: (q: string, a: string, questionId?: string) => {
+              // A restart question has no corresponding Herder tool call.
+              expect(questionId).toBeUndefined();
               answers.push([q, a]);
             },
             event: () => {},

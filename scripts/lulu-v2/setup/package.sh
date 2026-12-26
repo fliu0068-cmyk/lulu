@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 root=$PWD
+version=1.0.4
 desktop="$root/apps/agentherd/apps/desktop"
 candidate="${1:-$desktop/release/mac-arm64-preview-candidate/噜噜预览.app}"
 output="${2:-$root/dist}"
@@ -12,10 +13,26 @@ trap 'rm -rf "$temp"' EXIT
 stage="$temp/image"
 mkdir -p "$stage"
 app="$stage/噜噜.app"
+# Check the original deployment before ditto can hide shared inodes.
+codesign --verify --deep --strict "$candidate"
+host="$candidate/Contents/Resources/host"
+shared=$(find "$host" -type f -links +1 -print -quit)
+if [[ -n "$shared" ]]; then
+  echo "候选 Host 仍有硬链接，请重新构建：$shared" >&2
+  exit 1
+fi
+for package in "$host/packages/"*; do
+  diff -qr "$root/apps/agentherd/packages/${package##*/}/src" "$package/src" || {
+    echo "候选 Host 与当前源码不一致，请重新构建。" >&2
+    exit 1
+  }
+done
 ditto "$candidate" "$app"
 res="$app/Contents/Resources"
 # A stale preview host would silently boot without the native Weixin transport.
-grep -q LULU_NATIVE_WEIXIN "$res/host/packages/host/src/run.ts" || {
+grep -q LULU_NATIVE_WEIXIN "$res/host/packages/host/src/run.ts" &&
+test -f "$res/host/packages/host/src/weixin-pages.ts" &&
+test -f "$res/host/packages/core/src/request-lifecycle.ts" || {
   echo "请先用当前源码重新构建桌面 Host。" >&2
   exit 1
 }
@@ -42,13 +59,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$res/icon.icns" "$temp/lulu.iconset"
 cp "$desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" "$res/app/setup/greet.webp"
-node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version="1.0.3"; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json"
+node -e 'const fs=require("node:fs"),file=process.argv[1],p=JSON.parse(fs.readFileSync(file)); p.main="setup/entry.mjs"; p.productName="噜噜"; p.version=process.argv[2]; fs.writeFileSync(file,JSON.stringify(p))' "$res/app/package.json" "$version"
 mv "$app/Contents/MacOS/噜噜预览" "$app/Contents/MacOS/噜噜"
 for field in CFBundleExecutable CFBundleName CFBundleDisplayName; do
   plutil -replace "$field" -string 噜噜 "$app/Contents/Info.plist"
 done
-plutil -replace CFBundleVersion -string 1.0.3 "$app/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string 1.0.3 "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string local.lulu.trial "$app/Contents/Info.plist"
 lipo "$(node -p 'process.execPath')" -thin arm64 -output "$res/trial/node" 2>/dev/null || cp "$(node -p 'process.execPath')" "$res/trial/node"
 chmod +x "$runtime/node"
@@ -62,6 +79,9 @@ mkdir "$temp/clean"
  HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" ./node apps/agentherd/packages/cli/bin/agentherd.ts model providers > "$temp/models"
  grep -q deepseek-flash "$temp/models"
 )
+HOME="$temp/clean" AGENTHERD_HOME="$temp/clean/test" LULU_TEST_CANDIDATE="$app" \
+  "$runtime/node" --test scripts/lulu-v2/setup/release.test.mjs scripts/lulu-v2/weixin/page-journey.test.mjs
+codesign --verify --deep --strict "$app"
 ln -s /Applications "$stage/Applications"
 dmg="$output/Lulu-arm64.dmg"
 if [ -e "$dmg" ]; then echo "目标文件已存在，请移走旧镜像后重试。"; exit 1; fi
