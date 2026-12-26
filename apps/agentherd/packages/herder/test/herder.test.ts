@@ -1407,3 +1407,58 @@ describe("paired task continuity", () => {
     await herder.stop();
   });
 });
+
+describe("Lulu admission evidence", () => {
+  const dispatch = (taskId: string) =>
+    fauxAssistantMessage([fauxToolCall("session_prompt", { task: taskId, text: "检查页面" })], {
+      stopReason: "toolUse",
+    });
+  it.each(["desktop", "weixin"] as const)(
+    "keeps a failed dispatch out of %s replies and history",
+    async (surface) => {
+      const { herder, rec, faux } = setup({ tasks: [task("aaaaaaaa", "页面")] });
+      faux.setResponses([
+        dispatch("unknown"),
+        fauxAssistantMessage("已交办，等我消息。"),
+        fauxAssistantMessage("刚才确实已经安排好了。"),
+        fauxAssistantMessage("可以先在浏览器打开网页，看看标题。"),
+      ]);
+      herder.ownerMessage("检查页面", [], false, undefined, surface);
+      herder.ownerMessage("刚才那步做了吗", [], false, undefined, surface);
+      herder.ownerMessage("我自己怎么检查", [], false, undefined, surface);
+      await herder.idle();
+      expect(rec.prompted).toHaveLength(0);
+      expect(rec.said[0]).toContain("未接单");
+      expect(rec.said[1]).toContain("未接单");
+      expect(rec.said[2]).toContain("在浏览器打开网页");
+      expect(JSON.stringify(rec.log)).not.toMatch(/已交办|已经安排好了/);
+      expect(rec.said).toHaveLength(3);
+    },
+  );
+
+  it("does not treat a task that existed before this turn as a new hand-off", async () => {
+    const { herder, rec, faux } = setup({ tasks: [task("aaaaaaaa", "页面")] });
+    faux.setResponses([fauxAssistantMessage("我已经让执行器去做了。")]);
+    herder.ownerMessage("截个窗口给我", [], false, undefined, "weixin");
+    await herder.idle();
+    expect(rec.said[0]).toContain("未接单");
+    expect(rec.said).toHaveLength(1);
+    expect(rec.prompted).toHaveLength(0);
+    expect(JSON.stringify(rec.log)).not.toContain("让执行器去做了");
+  });
+
+  it("reports only the accepted part and never upgrades a receipt to a completed edit", async () => {
+    const { herder, rec, faux } = setup({ tasks: [task("aaaaaaaa", "页面")] });
+    faux.setResponses([
+      dispatch("aaaaaaaa"),
+      dispatch("unknown"),
+      fauxAssistantMessage("全部修改完成，两个页面都好了。"),
+    ]);
+    herder.ownerMessage("检查页面", [], false, undefined, "desktop");
+    await herder.idle();
+    expect(rec.prompted).toHaveLength(1);
+    expect(rec.said).toHaveLength(1);
+    expect(rec.said[0]).toMatch(/部分.*接单/);
+    expect(JSON.stringify(rec.log)).not.toContain("全部修改完成");
+  });
+});

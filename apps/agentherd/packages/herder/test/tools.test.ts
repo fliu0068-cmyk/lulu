@@ -49,7 +49,7 @@ function tools(
     const result = await tool.execute("id", args as never);
     return result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
   };
-  return { call, rec, ctx, names: [...byName.keys()] };
+  return { call, rec, ctx, host, names: [...byName.keys()] };
 }
 
 describe("isVerbatim", () => {
@@ -1816,5 +1816,41 @@ describe("paired follow-up safeguards", () => {
     await h.call("follow_up", { action: "watch", url, evidence: "帮我盯着" });
     expect(h.watched).toEqual([url]);
     expect(h.rec.started).toHaveLength(0);
+  });
+});
+
+describe("task receipt identity", () => {
+  it("does not rename a task on refusal, or accept another task's receipt", async () => {
+    const { host, call, rec } = tools(
+      { ownerText: "只改标题" },
+      { tasks: [task("aaaa1111", "报名页")] },
+    );
+    const send = () =>
+      call("session_prompt", { task: "aaaa1111", text: "只改标题", name: "新标题" });
+    host.promptTask = async () => {
+      throw Error("Lulu is stopping");
+    };
+    await expect(send()).rejects.toThrow("stopping");
+    host.promptTask = async () => ({ taskId: "elsewhere", status: "accepted" });
+    await expect(send()).rejects.toThrow(/could not be verified/);
+    expect(rec.renamed).toHaveLength(0);
+  });
+
+  it("does not replay an admitted request if the display name could not change", async () => {
+    const { host, call, rec } = tools(
+      { ownerText: "只改标题" },
+      { tasks: [task("aaaa1111", "报名页")] },
+    );
+    host.renameTask = () => {
+      throw Error("display unavailable");
+    };
+    await expect(
+      call("session_prompt", {
+        task: "aaaa1111",
+        text: "只改标题",
+        name: "新标题",
+      }),
+    ).resolves.toContain("accepted by aaaa1111");
+    expect(rec.prompted).toHaveLength(1);
   });
 });
