@@ -1,6 +1,7 @@
 import { Store } from "@agentherd/core";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DiscoveryChange, DiscoveryStudy } from "../src/api.ts";
+import { academicDeadline } from "../src/discovery-academic.ts";
 import { discoveryOriginal } from "../src/discovery-source.ts";
 import { DiscoveryWorker } from "../src/discovery-worker.ts";
 
@@ -303,4 +304,26 @@ it("keeps distinct pending originals and coalesces two edits to the same study",
     ["实验汇报", "第二份报告", "第三份报告"].sort(),
   );
   expect(h.rank).toHaveBeenCalledTimes(3);
+});
+
+it("uses the end of short date ranges and rejects unclear endpoints", () => {
+  expect(academicDeadline("2027年3月1日至15日")).toBe("2027-03-15T15:59:00.000Z");
+  expect(academicDeadline("2027年3月1日9时—15日 17:30")).toBe("2027-03-15T09:30:00.000Z");
+  expect(academicDeadline("2027年3月1日至4月5日")).toBe("2027-04-05T15:59:00.000Z");
+  expect(academicDeadline("2027年2月1日至30日")).toBeUndefined();
+  expect(academicDeadline("2027年3月1日至另行通知")).toBeUndefined();
+  expect(academicDeadline("2027年3月15日")).toBe("2027-03-15T15:59:00.000Z");
+});
+
+it("refuses a stale resolve while assessing the new notice", async () => {
+  const h = setup();
+  h.change(fresh());
+  const { id, version } = (await h.done()).items[0];
+  h.rank.mockResolvedValueOnce(JSON.stringify({ ...base, fact: prior, previous: details }));
+  h.change(append(h.current(), "notice", prior));
+  expect(() => h.change({ kind: "resolve", id, version, resolved: true })).toThrow();
+  const latest = (await h.done()).items[0];
+  expect(latest).toMatchObject({ fact: prior, resolved: false });
+  h.change({ kind: "resolve", id, version: latest.version, resolved: true });
+  expect(h.worker.view().items[0].resolved).toBe(true);
 });

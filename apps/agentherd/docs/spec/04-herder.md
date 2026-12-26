@@ -957,11 +957,13 @@ the owner shares an original or an inventory of current work. Choose the
 matching personal reference. Quote the current original separately from
 prior requirements and existing work. Newer originals take precedence.
 Do not infer non-submission from absence. The owner can mark a successful
-receipt for this version. Never use an unconfirmed forward as evidence.
+receipt for this version. Never use an unconfirmed forward as evidence. Reject controls from an older notice
+while checking its replacement.
 For admissions, choose a supported university column only for an explicit
 goal. Match the original and cite the audience and materials. Where a date
 is recognized, suppress expired recommendations on the next view. An
-unverified admission deadline cannot justify immediate interruption.
+unverified admission deadline cannot justify immediate interruption. Use the
+closing day of a date range even when it omits the month and year.
 
 Match the record and require a verbatim excerpt. Recheck binding, corrections,
 pauses, resolution and validity after awaiting work. Show a local suggestion

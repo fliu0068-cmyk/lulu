@@ -159,12 +159,20 @@ export function academicDeadline(value: string): string | undefined {
   ];
   if (!times.length || !times[0][1]) return;
   const last = times[times.length - 1];
+  const tail = value.slice(last.index + last[0].length).trimStart();
+  const range = /^(?:至|到|[-~～—–]+)\s*/.exec(tail);
+  const endpoint = range
+    ? /^(\d{1,2})日(?:\s*(\d{1,2})[时:：](\d{1,2})?分?)?/.exec(tail.slice(range[0].length))
+    : undefined;
+  // Never borrow the opening day or hour if the closing date is unclear.
+  if (range && (!endpoint || Number(endpoint[1]) < Number(last[3]))) return;
+  const clock = endpoint ? endpoint[2] : last[4];
   const [year, month, day, hour, minute] = [
     last[1] ?? times[0][1],
     last[2],
-    last[3],
-    last[4] ?? 23,
-    last[5] ?? (last[4] ? "0" : 59),
+    endpoint?.[1] ?? last[3],
+    clock ?? 23,
+    (endpoint ? endpoint[3] : last[5]) ?? (clock ? "0" : 59),
   ].map(Number);
   const wall = new Date(Date.UTC(year, month - 1, day, hour, minute));
   if (

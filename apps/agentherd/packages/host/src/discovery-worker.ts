@@ -178,9 +178,11 @@ export class DiscoveryWorker {
           studies: [record, ...studies.filter((s) => s.id !== record.id)],
           items: state.items.map((item) => {
             if (!refresh || item.topic !== topic) return item;
-            if (record.receipt) return { ...item, resolved: true, decision: "noted" as const };
+            // Invalidate controls from both the old result and the interim view.
+            const history = { ...item, version: randomUUID() };
+            if (record.receipt) return { ...history, resolved: true, decision: "noted" as const };
             return {
-              ...item,
+              ...history,
               status: "unavailable" as const,
               decision: "noted" as const,
               resolved: action.entry.kind === "notice" ? false : item.resolved,
