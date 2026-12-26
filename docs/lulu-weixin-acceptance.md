@@ -16,7 +16,7 @@
 
 ## 私密标题与网页续改
 
-[#74](https://github.com/fliu0068-cmyk/lulu/issues/74) 使用合成会话名、已核验网页的完成记录和模拟微信。检查[原话与引用转交](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-private-page)，并拒绝索取消息正文、残缺引用与证据失效。此项仅验证进入正常任务选择的边界，不代表改稿或真机查询已完成。
+[#74](https://github.com/fliu0068-cmyk/lulu/issues/74) 使用合成会话名、已核验网页的完成记录和模拟微信。检查[原话与引用转交](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-private-page)，并拒绝索取消息正文、残缺引用与证据失效。另用实际任务记录重放断线恢复，核对报告被接口受理后仍可续改，换版和重启后不复用旧证据。此项仅验证进入正常任务选择的边界，不代表改稿或真机查询已完成。
 
 ## 2026-12-25 证据
 

@@ -558,4 +558,6 @@ for message content (including an implicit “read the previous one”), stale
 updates, partial references, compound lines and lost page proof.
 Only one title read is allowed. No returned title reaches the shared feed.
 See the Host and Weixin `visible-titles` tests. Task selection and write
-approval are separate checks.
+approval are separate checks. Repeat with a real follow-up journal and an
+accepted recovery message. Verify that replacing the page or reopening the
+store cannot reuse the in-memory evidence.

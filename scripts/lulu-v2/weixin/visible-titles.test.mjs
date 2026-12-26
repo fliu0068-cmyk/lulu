@@ -146,7 +146,7 @@ test("a verified page edit preserves the body without reopening a private conver
     pageVersion: "a".repeat(64),
   };
   const current = [update];
-  f.channel.followUps = { current: () => current, pending: () => [] };
+  f.channel.followUps = { current: () => current, pending: () => [], pageEvidence: () => current };
   f.channel.messages.set("8101", { ref: report, followKey: update.key });
   f.channel.messages.set("8102", { ref: report, followKey: "old" });
   await f.say(query);

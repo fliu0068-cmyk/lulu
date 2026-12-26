@@ -335,7 +335,7 @@ export class WeixinChannel {
         if (hasQuote && (!linked?.followKey || linked.approval || Object.hasOwn(quote, "partial_text")))
           return;
         return {
-          updates: this.followUps?.current() ?? [],
+          updates: this.followUps?.pageEvidence(hasQuote ? linked.followKey : undefined) ?? [],
           ...(hasQuote ? { quotedKey: linked.followKey } : {}),
         };
       });
