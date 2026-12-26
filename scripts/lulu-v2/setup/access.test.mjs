@@ -215,6 +215,7 @@ test("closing the panel aborts its probe without blocking the next panel", async
   checks[1].resolve("listed");
   assert.equal(await fresh, "listed");
   current.close();
+});
 
 test("accessibility status stays separate from files and never claims a successful read", async () => {
   const answers = ["trusted", "opened", "denied", "private text", "listed"];
