@@ -2,7 +2,7 @@
 
 [版本与待验项](../ROADMAP.md) · [用户操作](README.md) · [验收记录](lulu-weixin-acceptance.md)
 
-2026-12-25 复核。原计划从 `caab665` 开始。以下按实际交付更新各阶段。1.0.4 已发布，源码补录 [#22](https://github.com/fliu0068-cmyk/lulu/pull/22) 仍为草稿。后续功能开发暂停，未定下个版本。
+原计划从 `caab665` 开始。1.0.4 已发布，源码补录见 [#22](https://github.com/fliu0068-cmyk/lulu/pull/22)。下表区分历史版本和开发分支，分支验收不代表已发布。
 
 ## 一次完整的使用
 

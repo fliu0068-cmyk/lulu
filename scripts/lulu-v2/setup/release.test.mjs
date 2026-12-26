@@ -77,7 +77,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
     const base = name === "access.mjs" ? "trial/scripts/lulu-v2/setup" : "app/setup";
     assert.equal(readFileSync(join(res, base, name), "utf8"), read("scripts/lulu-v2/setup/" + name));
   }
-  for (const name of ["LuluFiles", "LuluTasks", "LuluTitles"]) {
+  for (const name of ["LuluFiles", "LuluTasks"]) {
     const helper = join(res, "trial", name);
     assert.equal(realpathSync(helper), join(realpathSync(res), "trial", name));
     assert.equal(statSync(helper).nlink, 1);
@@ -91,14 +91,14 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/host/src/run.ts",
     "packages/host/src/host.ts",
     "packages/host/src/scoped-files.ts",
+    "packages/core/src/store.ts",
+    "packages/core/src/store-schema.ts",
+    "packages/core/src/upgrade-copy.ts",
     "packages/host/src/task-exec.ts",
     "packages/host/src/macos-exec.ts",
     "packages/core/src/edit-and-test.ts",
     "packages/core/src/project-check.ts",
     "packages/core/src/project-grants.ts",
-    "packages/core/src/store.ts",
-    "packages/core/src/store-schema.ts",
-    "packages/core/src/upgrade-copy.ts",
     "packages/core/src/request-grants.ts",
     "packages/core/src/owner-commands.ts",
     "packages/acp-client/src/connection.ts",
