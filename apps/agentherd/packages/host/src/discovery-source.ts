@@ -25,6 +25,7 @@ export type ReadOriginal = (
   source: Source,
   signal: AbortSignal,
   skip?: Set<string>,
+  selected?: (id: string) => void,
 ) => Promise<Original | "expired" | "unavailable" | "empty">;
 
 export function discoveryOriginal(
@@ -33,8 +34,8 @@ export function discoveryOriginal(
 ): ReadOriginal {
   const opportunity = readOpportunity(redact, network);
   const github = githubOriginal(redact, network);
-  return (source, signal, skip) =>
-    source.kind ? opportunity(source, signal, skip) : github(source, signal);
+  return (source, signal, skip, selected) =>
+    source.kind ? opportunity(source, signal, skip, selected) : github(source, signal);
 }
 
 /** Get the first-party record itself. Do not accept snippets, search results,

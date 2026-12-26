@@ -964,9 +964,9 @@ budget and invalid model output. No messages, new watches or tasks.
 
 Use the source and stable record ID, then a version of status and evidence.
 Refresh only the check time when the question, cited clues and original
-version still match. A change to any of them requires a new assessment of
+version still match. A job title is part of the facts. A change to any of them requires a new assessment of
 the same item. If that fails, retain the old excerpt and verification time
-as history. The old recommendation no longer applies.
+as history. A failed detail lookup invalidates only the selected record. A list failure cannot identify a record. The old recommendation no longer applies.
 Keep up to 64 recent unresolved records and explicit resolutions. Retain
 references instead of copying owner messages. Message IDs remain null.
 See [ADR 0160](../adr/0160-lulu-local-discovery.md).

@@ -49,6 +49,7 @@ function version(fields: unknown[]) {
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
+type Selected = (id: string) => void;
 type Get = (url: string) => ReturnType<typeof readPublicOriginal>;
 async function json(get: Get, url: string) {
   const r = await get(url);
@@ -73,12 +74,18 @@ function job(
     url,
     expired,
     text,
-    version: version([location, duties, requirements, deadline, expired]),
+    version: version([title, location, duties, requirements, deadline, expired]),
     opportunity: { kind: "job", title, location, deadline, duties, requirements },
   };
 }
 
-async function tencent(get: Get, term: string, clean: (x: unknown) => string, skip: Set<string>) {
+async function tencent(
+  get: Get,
+  term: string,
+  clean: (x: unknown) => string,
+  skip: Set<string>,
+  selected?: Selected,
+) {
   const query = `${TENCENT}Query?pageIndex=1&pageSize=5&language=zh-cn&keyword=${encodeURIComponent(term)}`;
   const list = await json(get, query);
   if (list.Code !== 200) return "unavailable";
@@ -90,6 +97,7 @@ async function tencent(get: Get, term: string, clean: (x: unknown) => string, sk
     if (typeof PostId !== "string" || !/^[1-9]\d{0,20}$/.test(PostId)) return "unavailable";
     const id = `jobs:tencent:${PostId}`;
     if (skip.has(id)) continue;
+    selected?.(id);
     const detail = await json(get, `${TENCENT}ByPostId?postId=${PostId}&language=zh-cn`);
     if (detail.Code !== 200) return "unavailable";
     const data = row(detail.Data);
@@ -115,6 +123,7 @@ async function greenhouse(
   board: string,
   clean: (x: unknown) => string,
   skip: Set<string>,
+  selected?: Selected,
 ) {
   const url = `${GREENHOUSE + board}/jobs`;
   const { jobs } = await json(get, url);
@@ -127,6 +136,7 @@ async function greenhouse(
   if (!entry) return "empty";
   const id = entry.id;
   if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) return "unavailable";
+  selected?.(`jobs:${board}:${id}`);
   const detail = await json(get, `${url}/${id}`);
   const absolute = new URL(required(detail.absolute_url));
   if (
@@ -167,7 +177,13 @@ async function greenhouse(
   );
 }
 
-async function paper(get: Get, term: string, clean: (x: unknown) => string, skip: Set<string>) {
+async function paper(
+  get: Get,
+  term: string,
+  clean: (x: unknown) => string,
+  skip: Set<string>,
+  selected?: Selected,
+) {
   const query =
     ARXIV +
     "?search_query=" +
@@ -191,6 +207,7 @@ async function paper(get: Get, term: string, clean: (x: unknown) => string, skip
     const [, base, revision] = m;
     const id = `arxiv:${base}`;
     if (skip.has(id)) continue;
+    selected?.(id);
     const url = `https://arxiv.org/abs/${base}${revision}`;
     const page = await get(url);
     if (page.status !== 200 || !/text\/html\b/i.test(page.type)) return "unavailable";
@@ -221,7 +238,7 @@ export function readOpportunity(
   redact: (text: string) => string,
   network: Pick<LookupOptions, "fetch" | "resolve">,
 ): ReadOriginal {
-  return async (source, signal, skip = new Set()) => {
+  return async (source, signal, skip = new Set(), selected) => {
     const known = opportunitySources.find(
       (s) => s.topic === source.topic && s.resource === source.resource,
     );
@@ -232,9 +249,10 @@ export function readOpportunity(
     };
     const clean = (value: unknown) => required(redact(required(value)));
     try {
-      if (known.kind === "paper") return await paper(get, known.resource, clean, skip);
-      if (known.topic === "jobs:tencent") return await tencent(get, known.resource, clean, skip);
-      return await greenhouse(get, known.resource, clean, skip);
+      if (known.kind === "paper") return await paper(get, known.resource, clean, skip, selected);
+      if (known.topic === "jobs:tencent")
+        return await tencent(get, known.resource, clean, skip, selected);
+      return await greenhouse(get, known.resource, clean, skip, selected);
     } catch {
       return "unavailable";
     }

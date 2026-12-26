@@ -289,7 +289,10 @@ export class DiscoveryWorker {
     this.opts.changed();
     const skip = new Set(this.journal.state.items.filter((i) => i.resolved).map((i) => i.id));
     const original = await (source.kind
-      ? this.opts.read(source, signal, skip)
+      ? this.opts.read(source, signal, skip, (id) => {
+          // A failed detail read (including a timeout) invalidates just this record.
+          run.rechecking = this.journal.item(id)?.id;
+        })
       : this.opts.read(source, signal)
     ).catch(() => "unavailable" as const);
     if (!current()) return this.finish(run, "stale");

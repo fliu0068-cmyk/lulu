@@ -286,3 +286,47 @@ it("never promotes an index to evidence or turns a model string into a public re
   expect((await h.check()).last?.outcome).toBe("unavailable");
   expect(h.rank).not.toHaveBeenCalled();
 });
+
+it("demotes only the selected item on a failed reread and restores it after verification", async () => {
+  const h = setup(job, [
+    list(),
+    detail(),
+    list(),
+    new Response("denied", { status: 403 }),
+    list(),
+    detail(),
+  ]);
+  const previous = (await h.check()).items[0];
+  const failed = await h.check();
+  expect(failed.last?.outcome).toBe("unavailable");
+  expect(failed.items[0]).toMatchObject({
+    status: "unavailable",
+    decision: "noted",
+    checkedAt: previous.checkedAt,
+    fact: previous.fact,
+  });
+  expect((await h.check()).items[0].status).toBe("verified");
+  expect(h.rank).toHaveBeenCalledTimes(2);
+  const research = setup(paper, [
+    feed(),
+    page(),
+    feed("2612.99999"),
+    page(),
+    feed(),
+    page("2612.99999"),
+  ]);
+  expect((await research.check()).items[0].status).toBe("verified");
+  expect((await research.check()).items[0].status).toBe("verified");
+  expect((await research.check()).items[0].status).toBe("unavailable");
+});
+
+it("reassesses a renamed position under the same stable ID", async () => {
+  const title = "高级 Java 后端开发";
+  const h = setup(job, [list(), detail(), list(), detail({ RecruitPostName: title })]);
+  const first = (await h.check()).items[0];
+  const current = (await h.check()).items;
+  expect(current).toHaveLength(1);
+  expect(current[0]).toMatchObject({ id: first.id, opportunity: { title } });
+  expect(current[0].version).not.toBe(first.version);
+  expect(h.rank).toHaveBeenCalledTimes(2);
+});

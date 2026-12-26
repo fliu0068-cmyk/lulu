@@ -748,6 +748,8 @@ check again, resolve and pause. Check that another role at the same company
 stays paused. A different company remains available. With a new correction,
 reconsider the same opening even if the planner cites older context.
 
+Rename a role under the same ID and verify the new title is assessed. Fail the next detail read. Only that record loses its recommendation. Retry and verify recovery.
+
 A malformed ID, an unrelated page, a failed lookup and a fabricated quote
 cannot produce a verified item. An empty list, an expired deadline and a
 personally irrelevant paper are distinct from transport failures. A private
