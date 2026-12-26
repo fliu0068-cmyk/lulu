@@ -85,6 +85,7 @@ export async function runHost(opts: RunHostOptions): Promise<RunningHost> {
     host,
     server,
     async stop() {
+      host.beginShutdown();
       await server.close();
       await mcp.close();
       await host.stop();

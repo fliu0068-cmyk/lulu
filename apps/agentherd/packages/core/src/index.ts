@@ -257,6 +257,7 @@ export {
   summaryPrompt,
   withFiles,
 } from "./report.ts";
+export type { GrantMode, GrantPlan, PrepareGrant, ScopeCheck } from "./request-grants.ts";
 export type { OwnerRequest } from "./request-lifecycle.ts";
 export type { Schedule, ScheduleWhen } from "./schedules.ts";
 export { checkWhen, describeWhen, EVERY_HOURS_MAX, EVERY_HOURS_MIN, nextRun } from "./schedules.ts";
