@@ -111,11 +111,15 @@ Pi has no native ACP or MCP client and never asks before a tool call. AgentHerd'
 `pi --mode rpc --no-session -e extension/gate.ts` (plus `-e extension/mcp.ts` when stdio
 `mcpServers` offer tools) for each ACP session:
 
-- For an explicit new single-page HTML task from the paired Weixin owner, the
-  Herder can narrow a scratch Pi worker's first turn to write and read for
-  the requested filename. Block other tool calls on that turn, restore the
-  normal tools at agent end, and keep the ordinary write decision. A long
-  HTML write carries a bridge-computed digest alongside the shortened preview.
+- For an explicit new single-page HTML task from Weixin or its paired desktop pet,
+  the Herder narrows the first scratch Pi turn to `lulu_create_html`
+  ([0152](../adr/0152-lulu-exclusive-page-creation.md)). It needs both
+  ordinary read and write tools. Ask once for the requested name and
+  content. Reserve one attempt before asking. Create exclusively and verify
+  through the same descriptor. A conflict stops the request without reading
+  the other file. Restore the prior tool list at agent end. A later edit
+  needs a separate decision. The bridge computes a digest for long HTML
+  content even if the approval card shows a shortened preview.
 - The Pi bridge keeps the full command for the guard list, rules and the owner's review.
   The title can be a short first line. Large file contents still use the argument preview limit.
 - The gate asks before every tool except `read`, `grep`, `find`, `ls` inside the session
@@ -164,6 +168,11 @@ digest checked; an npm install that skipped the platform CLI fails) into
 architecture, signed ad hoc until M5). The desktop main process passes that folder to the host as
 `AGENTHERD_AGENTS`; in development `pnpm --filter @agentherd/desktop fetch-agents` fills
 `apps/desktop/agents/`, which the dev app reads.
+
+The Mac build checks all workspace manifests against the frozen lock before staging the
+Host. It deploys the production graph from that lock into a separate directory. A missing
+lock, stale manifest or unavailable locked package stops the build. The signed copy keeps
+the original Host manifest and omits local install state and deployment locks.
 
 The app downloads nothing on its own and updates nothing: no download at start, no 更新 button. A
 new Pi or Codex version comes with a new app; Claude Code is the one exception below. Lookup: `AGENTHERD_<ID>`, the copy inside the app, a copy an older

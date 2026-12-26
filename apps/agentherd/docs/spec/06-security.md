@@ -121,6 +121,15 @@ earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
 
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.
+
 ## One owner-authorized project test
 
 [ADR 0141](../adr/0141-lulu-project-tests.md) defines two disjoint
@@ -155,3 +164,44 @@ Do not run a test on a failed, ambiguous or unconfirmed edit. Keep the
 confirmed edit in the result after cancellation or a test failure.
 Revocation blocks pending steps and stops the active restricted group.
 No test can inherit the document, install, network or machine access.
+
+## Terminal refusal in a paired owner turn
+
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
+
+For a draft from a watched PR, check the live pairing before and after
+the read. Match the reminder version and relay again before returning
+feedback to the model. A failed check discards the feedback. Reading it
+ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+## Mac folder checks
+
+Follow [ADR 0142](../adr/0142-lulu-folder-checks.md). Keep checks local and
+optional. Accept only the panel's current main frame. The renderer selects
+a standard folder and either listing or temporary creation. Never accept
+a supplied path. Check all listings without writing. Report unavailable,
+unverified and cleanup outcomes separately. A check grants no authority
+to a task. Revalidate actual operations independently. Closing a panel cancels
+its folder probe. Each panel owns its busy state.
+## Passive sidebar access
+
+Only the fixed Accessibility status action is exposed to setup. Do not
+prompt or inspect a window during that check. The direct owner route in
+[ADR 0143](../adr/0143-lulu-private-titles.md) can invoke one packaged
+read-only helper with no supplied target, command or selector. Check
+the session, foreground process signature, supported version, window,
+sidebar shape and visible link before reporting the separate title.
+Reject malformed, mixed, truncated or unverified rows as a whole. Never
+treat a failed read as an empty list. Do not request file access, use a
+screenshot, inspect local records or fall through to a general agent.
+
+The model's new-topic choice does not confer permission. With a pending
+follow-up, validate the complete owner message before starting separate
+work. A target choice alone cannot start a worker. Recheck any target
+retained while asking for a missing edit against the live version.

@@ -17,6 +17,7 @@ export interface Update extends Change {
   at: number;
   status: "pending" | "sending" | "accepted" | "unknown" | "resolved";
   attempt?: string;
+  pageVersion?: string;
 }
 interface Journal {
   turns: Record<string, string>;
@@ -35,7 +36,10 @@ export class FollowUps {
     if (!binding) throw Error("Missing follow-up binding");
     this.slot = "lulu.follow.v1:" + binding;
     this.write((j) => {
-      for (const u of Object.values(j.updates)) if (u.status === "sending") u.status = "unknown";
+      for (const u of Object.values(j.updates)) {
+        if (u.status === "sending") u.status = "unknown";
+        if (u.status !== "pending") delete u.pageVersion;
+      }
     });
   }
   private read(): Journal {
@@ -78,6 +82,7 @@ export class FollowUps {
       if (u && (!key || u.key === key)) {
         u.status = "resolved";
         u.summary = "";
+        delete u.pageVersion;
       }
     });
   }
@@ -98,6 +103,9 @@ export class FollowUps {
     );
     return pending.filter((u) => !queued.has(u.key));
   }
+  // The paired adapter can bind one approved write to a completion. Do not
+  // keep page contents, paths, transport credentials or a redeemable code.
+  pageVersionFor?: (taskId: string) => string | undefined;
   async publish(
     change: Change,
     view: View,
@@ -115,10 +123,27 @@ export class FollowUps {
         previous.change === change.change
       )
         return;
+      let version: string | undefined;
+      if (
+        view.kind === "report" &&
+        view.result === "done" &&
+        change.change === "done" &&
+        change.taskId &&
+        change.taskId === view.taskId &&
+        change.id === `task:${change.taskId}`
+      ) {
+        try {
+          const proof = this.pageVersionFor?.(change.taskId);
+          if (typeof proof === "string" && /^[a-f0-9]{64}$/.test(proof)) version = proof;
+        } catch {
+          // A missing or unreadable artifact must not discard the task result.
+        }
+      }
       row = this.outbox.prepare(view, change.taskId);
       row.id = "follow:" + row.id;
       j.updates[change.id] = {
         ...change,
+        ...(version ? { pageVersion: version } : {}),
         summary: this.store.followSummary(change.summary),
         key: row.id,
         status: "pending",
@@ -159,6 +184,7 @@ export class FollowUps {
         return;
       u.status = status;
       if (status === "accepted") u.summary = "";
+      if (status !== "pending") delete u.pageVersion;
       if (status === "pending") delete u.attempt;
     });
   }
@@ -183,5 +209,6 @@ export class FollowUps {
   }
   stop() {
     this.stopped = true;
+    delete this.pageVersionFor;
   }
 }
