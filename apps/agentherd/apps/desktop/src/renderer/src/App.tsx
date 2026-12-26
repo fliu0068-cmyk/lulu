@@ -67,7 +67,7 @@ const HEADERS: Record<Page, { title: string; hint: string }> = {
   },
   models: { title: "模型", hint: "模型服务、Key 和订阅登录，噜噜和各档任务用哪个模型" },
   agents: { title: "Agent", hint: "替你干活的编程 Agent；噜噜开任务时按模型自动挑" },
-  settings: { title: "设置", hint: "消息渠道、本机与微信审批、外观、桌宠、电源和数据目录" },
+  settings: { title: "设置", hint: "消息渠道、审批、主动发现、外观、桌宠和数据目录" },
 };
 
 function Sidebar() {

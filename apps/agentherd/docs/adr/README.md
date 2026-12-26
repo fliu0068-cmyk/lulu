@@ -163,3 +163,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0157](0157-lulu-single-window.md) | Confirm one Mac window on the paired phone | Local implementation |
 | [0158](0158-lulu-weixin-priority.md) | Let owner decisions pass queued Weixin progress | Local implementation |
 | [0159](0159-lulu-tool-pairs.md) | Reserve both Weixin progress messages for one tool call | Local implementation |
+| [0160](0160-lulu-local-discovery.md) | Check one public original for local review without an owner instruction | Local implementation |

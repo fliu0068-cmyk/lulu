@@ -1056,6 +1056,10 @@ function installFakeBridge(): void {
       });
     },
     danjuan: () => delay(structuredClone(danjuan)),
+    discovery: () => delay({ session: "", enabled: false, running: false, items: [], paused: [] }),
+    changeDiscovery: async () => {
+      throw Error("请在已连接的桌面档案中检查。");
+    },
     mailbox: () => delay(structuredClone(mailbox)),
     mailboxAdd: (draft) =>
       setMailbox({

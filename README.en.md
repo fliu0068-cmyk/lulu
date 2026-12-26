@@ -2,7 +2,7 @@
 
 **A personal AI assistant on your Mac.** Find files, organize notes and pick up yesterday’s work. When you’re out, you can reach Lulu through Weixin.
 
-**[Verify Lulu from source](docs/lulu-install.md#从源码验证)** · [Setup guide (Chinese)](docs/lulu-install.md) · [中文](README.md)
+**[Verify Lulu from source](docs/lulu-install.md#从源码验证)** · [Local discovery (off by default)](docs/lulu-install.md#主动发现) · [Setup guide (Chinese)](docs/lulu-install.md) · [中文](README.md)
 
 Lulu is distributed as source only. Local builds require an Apple Silicon Mac. We recommend macOS 14 or later. Keep your existing profile and run only one copy. On 1.0.4, [approving a new page can overwrite a file saved while the card was open](https://github.com/fliu0068-cmyk/lulu/issues/64). Reject the write if the name is already taken.
 

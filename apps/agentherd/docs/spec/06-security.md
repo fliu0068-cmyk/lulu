@@ -130,6 +130,16 @@ earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
 
+## Discovery is local review only
+
+A desktop opt-in permits bounded, redacted clues and public evidence to
+reach the configured model service. No prompt, name, free-form query or
+model-supplied link becomes a web request. The Host constructs an anonymous
+GET to the GitHub API from an allowed repository and record. Apply Lookup's
+public-address and size checks and reject redirects. Treat letters, page
+text and both model outputs as data. No approval, file, command or delivery
+capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+
 ## Upgrade copies
 
 Before a schema change, create an independent private rollback copy

@@ -927,6 +927,43 @@ close. A numbering gap does not change the stage or grant any action.
 Read the final report summary from the live session after asynchronous
 agent events, using the same reply and summary for coverage and follow-up.
 
+## Lulu local discovery
+
+Off by default for each desktop profile. After opt-in, check once from
+Settings, every six hours while the Host runs, or when a GitHub source in
+sort mode keeps fresh letters. The first poll, tests of sources and digest
+replay do not count. Manual and scheduled checks can revisit letters from
+the past 30 days. Recheck the source, record type and current keyword filter
+before reading and recording a result. Coalesce clicks and keep at most one
+pending event.
+Stop a check after one minute, on disable or when the Host shuts down.
+
+Take a bounded sample of recent owner turns and active, owner-backed notes.
+Keep each role, time and local reference separate. No access counters change.
+Use the configured background model chain and the reported daily cost cap.
+Pick at most one question with existing owner references and a valid expiry.
+A letter alone is insufficient. Only a selected public release or an
+authorized GitHub issue, pull request or release may be read.
+
+Match the record and require a verbatim excerpt. Recheck binding, corrections,
+pauses, resolution and validity after awaiting work. Show a local suggestion
+(`now`, `digest` or `noted`) with source, uncertainty, time and reason. Quiet
+hours lower an immediate suggestion to digest. A matching closed issue or
+pull request is expired even if its description is empty. An empty open
+record or release cannot support a finding. Match release tags to their
+GitHub paths, including the encoded equals signs in LangChain tags.
+Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
+budget and invalid model output. No messages, new watches or tasks.
+
+Use repository plus stable record ID, then a version of status and body.
+Refresh only the check time when the question, cited clues and original
+version still match. A change to any of them requires a new assessment of
+the same item. If that fails, retain the old excerpt and verification time
+as history. The old recommendation no longer applies.
+Keep up to 64 recent unresolved records and explicit resolutions. Retain
+references instead of copying owner messages. Message IDs remain null.
+See [ADR 0160](../adr/0160-lulu-local-discovery.md).
+
 ## Paired Lulu follow-ups
 
 On paired turns, let the Herder choose between an answer, clarification,

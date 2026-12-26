@@ -209,3 +209,12 @@ Rules:
 
 The desktop Host owns the only phone transport and routes it through the
 same Herder and PetFeed. Setup handles pairing. See [ADR 0135](../adr/0135-retire-phone-runtime.md).
+
+### Local discovery in Lulu
+
+Settings reads `discovery()` and calls `changeDiscovery(session, change)` on
+the local Host API. A `discovery` event carries no personal data. Refresh the
+view on an event or reconnect. A different running profile rejects the old
+session. The Host owns the timer, cancellation, read-only lookup and scoped
+journal in `herd.db`. It has no dependency on phone delivery. See
+[ADR 0160](../adr/0160-lulu-local-discovery.md).

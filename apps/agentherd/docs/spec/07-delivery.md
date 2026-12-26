@@ -447,6 +447,32 @@ The signed scenario in `scoped-files.test.mjs` also exercises the actual
 Host socket and a simulated Weixin transport in both directions. Verify
 the change event reveals no directory or decision code.
 
+## E2E-LULU-LOCAL-DISCOVERY
+
+1. In a test profile with a relevant owner turn, open Settings → 主动发现.
+   Confirm the switch is off. Enable it and click 检查一次 without typing a query.
+   Review the original excerpt, question, reason, uncertainty, time and basis.
+2. Repeat, restart and check again. One unchanged record has no message ID.
+   Change the question or cited clue without editing the release. Verify the
+   new assessment replaces the old one. Withdraw the supporting passage and
+   check that a failed assessment leaves only dated history, even on timeout.
+   Resolve the item and try a stale resolution.
+3. Leave a lookup pending. Send an ordinary pet message, pause one project
+   or disable discovery. The message reaches the Herder and late results
+   cannot create a finding. Verify isolation across profiles.
+4. Poll an existing GitHub subscription twice. The baseline stays silent.
+   A fresh record can trigger one check. Revisit an issue or pull request
+   closed without a description. Narrow the subscription's keywords or
+   pause it and verify an excluded letter cannot create a finding. Match
+   an encoded LangChain release from both a letter and the public catalog.
+   A malicious title or a page without evidence cannot cause a task,
+   approval, subscription or notification.
+5. Record the real desktop, public source and model observations separately.
+
+[Host and mailbox test](../../packages/host/test/discovery-host.test.ts) ·
+[Decision, lookup and lifecycle tests](../../packages/host/test/discovery.test.ts) ·
+[ADR 0160](../adr/0160-lulu-local-discovery.md)
+
 ## E2E-LULU-UPGRADE-COPY
 
 Run the core upgrade-copy and store tests. Repeat a migration at one fixed
