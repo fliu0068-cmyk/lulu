@@ -7,15 +7,14 @@ import { join } from "node:path";
 import type { Embedder } from "@agentherd/core";
 
 import { EMBED_MODEL, ensureEmbeddingFiles } from "./embedding-files.ts";
+import { loadPipeline } from "./vector-pipeline.ts";
+import { VectorThread } from "./vector-thread.ts";
 
 export { EMBED_MODEL };
 /** After a failed load, wait this long before trying again. */
 export const RETRY_LOAD_MS = 10 * 60_000;
 
-type Extract = (
-  texts: string[],
-  opts: { pooling: "mean"; normalize: boolean },
-) => Promise<{ tolist(): number[][] }>;
+type Extract = (texts: string[]) => Promise<Float32Array[] | undefined>;
 
 export class LocalEmbedder implements Embedder {
   readonly model = EMBED_MODEL;
@@ -24,6 +23,8 @@ export class LocalEmbedder implements Embedder {
   private extract: Extract | undefined;
   private loading: Promise<void> | undefined;
   private failedAt = 0;
+  private thread: VectorThread | undefined;
+  private readonly shutdown = new AbortController();
 
   constructor(home: string, log: (line: string) => void = () => {}) {
     this.dir = join(home, "models");
@@ -36,16 +37,28 @@ export class LocalEmbedder implements Embedder {
   }
 
   async embed(texts: readonly string[]): Promise<Float32Array[] | undefined> {
+    if (this.shutdown.signal.aborted) return undefined;
     if (texts.length === 0) return [];
     await this.load();
     const extract = this.extract;
     if (extract === undefined) return undefined;
-    const out = await extract([...texts], { pooling: "mean", normalize: true });
-    return out.tolist().map((v) => Float32Array.from(v));
+    const out = await extract([...texts]);
+    if (!out && !this.shutdown.signal.aborted && this.extract === extract) {
+      this.extract = undefined;
+      this.fail("Local vector inference stopped. Memory search uses keywords only");
+      await this.thread?.close();
+    }
+    return this.shutdown.signal.aborted ? undefined : out;
+  }
+
+  async close(): Promise<void> {
+    this.shutdown.abort();
+    this.extract = undefined;
+    await this.thread?.close();
   }
 
   private load(): Promise<void> {
-    if (this.extract !== undefined) return Promise.resolve();
+    if (this.shutdown.signal.aborted || this.extract !== undefined) return Promise.resolve();
     if (this.loading !== undefined) return this.loading;
     if (this.failedAt !== 0 && Date.now() - this.failedAt < RETRY_LOAD_MS) return Promise.resolve();
     this.loading = this.tryLoad().finally(() => {
@@ -55,26 +68,26 @@ export class LocalEmbedder implements Embedder {
   }
 
   private async tryLoad(): Promise<void> {
-    let lib: typeof import("@huggingface/transformers");
-    try {
-      lib = await import("@huggingface/transformers");
-    } catch (error) {
-      this.fail(`cannot load the vector library: ${(error as Error).message}`);
-      return;
-    }
     try {
       const started = Date.now();
       const dir = join(this.dir, EMBED_MODEL);
-      await ensureEmbeddingFiles(dir, this.log);
-      const pipe = await lib.pipeline("feature-extraction", dir, {
-        dtype: "q8",
-        local_files_only: true,
-        cache_dir: this.dir,
-      });
-      this.extract = pipe as unknown as Extract;
+      await ensureEmbeddingFiles(dir, this.log, fetch, this.shutdown.signal);
+      if (this.shutdown.signal.aborted) return;
+      if (process.platform === "darwin") {
+        const thread = new VectorThread(dir, this.dir);
+        this.thread = thread;
+        await thread.ready;
+        if (this.shutdown.signal.aborted) return;
+        this.extract = (texts) => thread.embed(texts);
+      } else {
+        const extract = await loadPipeline(dir, this.dir);
+        if (this.shutdown.signal.aborted) return;
+        this.extract = extract;
+      }
       this.failedAt = 0;
       this.log(`[memory] vector model ready in ${Date.now() - started} ms`);
     } catch (error) {
+      if (this.shutdown.signal.aborted) return;
       this.fail(`${(error as Error).message}. Memory search uses keywords only`);
     }
   }

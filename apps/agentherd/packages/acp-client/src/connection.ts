@@ -471,7 +471,12 @@ export async function startAgent(
           if (answered) return false;
           answered = true;
           open.delete(requestId);
-          resolve({ outcome: toAcpOutcome(answer, acpOptions) });
+          resolve({
+            outcome: toAcpOutcome(answer, acpOptions),
+            ...(answer.kind === "deny" && answer.endTurn
+              ? { _meta: { agentherd: { endTurn: true } } }
+              : {}),
+          });
           return true;
         };
         const request = {

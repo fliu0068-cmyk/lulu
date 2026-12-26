@@ -1,4 +1,5 @@
 const { join } = require("node:path");
+const assert = require("node:assert/strict");
 const { app, BrowserWindow, ipcMain } = require("electron");
 
 const out = process.argv[2];
@@ -7,7 +8,23 @@ app.setPath("userData", join(out, "profile"));
 
 // Leave the real window, preload and renderer in place. Only replace the host.
 ipcMain.handle("host:connected", () => true);
-ipcMain.handle("host:call", (_e, method) => {
+let release;
+let asked = 0;
+ipcMain.handle("host:call", async (_e, method) => {
+  if (method === "petSay") {
+    asked++;
+    if (asked === 3)
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    return {
+      connected: true,
+      pending: [],
+      history: [],
+      cards: [],
+      privateReply: "合成标题 · 临时课表",
+    };
+  }
   if (method === "pet") return { connected: true, pending: [], history: [], cards: [] };
   if (method === "status") return {};
   if (method === "tasks") return { tasks: [] };
@@ -67,6 +84,62 @@ app.whenReady().then(async () => {
     await js('document.querySelector(".pet-input").blur()');
     pet.show("chat");
     await until("the input to refocus without closing", focused);
+    const askPrivate = async () => {
+      await js(`(() => {
+        const input = document.querySelector(".pet-input");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "列出豆包会话名");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await until("the title query", '!document.querySelector(".pet-send").disabled');
+      await js('document.querySelector(".pet-send").click()');
+    };
+    const cleared =
+      '!document.body.innerText.includes("临时课表") && !document.body.innerText.includes("列出豆包会话名")';
+    // CI may have no active desktop. Simulate the focus predicate only;
+    // submissions, blur events, pending replies and DOM updates are real.
+    await js(
+      'void Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false })',
+    );
+    await askPrivate();
+    await until(
+      "the unfocused request to finish",
+      '!document.querySelector(".pet-note") && !document.querySelector(".pet-input").value',
+    );
+    assert.equal(asked, 1);
+    assert.equal(await js(cleared), true);
+    await js(
+      'void Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true })',
+    );
+    await askPrivate();
+    await until(
+      "a temporary title",
+      'document.querySelector(".pet-private p")?.innerText.includes("临时课表")',
+    );
+    assert.equal(await js('JSON.stringify(localStorage).includes("临时课表")'), false);
+    await js('window.dispatchEvent(new Event("blur"))');
+    await until("a cleared reply", cleared);
+    await askPrivate();
+    await until(
+      "the pending private request",
+      'document.body.innerText.includes("列出豆包会话名")',
+    );
+    await js('window.dispatchEvent(new Event("blur"))');
+    assert.equal(asked, 3);
+    assert.equal(typeof release, "function");
+    release();
+    await until("the late result to be discarded", cleared);
+    await askPrivate();
+    await until("the next direct answer", 'document.querySelector(".pet-private button")');
+    await js('document.querySelector(".pet-private button").click()');
+    await until("a dismissed answer", cleared);
+    await askPrivate();
+    await until("an answer before switching tabs", '!!document.querySelector(".pet-private")');
+    pet.show("cards");
+    await until("the cards view", 'document.querySelector(".pet-tab.on")?.textContent === "卡片"');
+    pet.show("chat");
+    await until("the conversation again", focused);
+    assert.equal(await js(cleared), true);
+    await js("delete document.hasFocus");
     console.log(`SEARCH_RESULT ${JSON.stringify({ figureVisible, draft })}`);
     app.exit(0);
   } catch (error) {

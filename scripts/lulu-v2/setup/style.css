@@ -161,25 +161,45 @@ input:hover, select:hover { background: var(--surface) }
 #permissions { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 13px; color: var(--muted) }
 #access { padding: 6px 12px }
 footer { padding: 6px 28px; color: #d0d0d0; font-size: 14px; text-align: center }
-body.access { grid-template-rows: 1fr; padding-top: 20px }
-.access .box { padding: 18px 0 0 }
-.access small { display: block; margin: 4px 0 14px }
-.access [data-key] {
-  display: flex;
-  justify-content: space-between;
+body.access { grid-template-rows: 1fr; padding: 34px 0 20px }
+.access h1 { font-size: 26px; font-weight: 580 }
+.access table {
   width: 100%;
-  background: transparent;
-  color: #eee;
-  border-radius: 0;
-  padding: 14px 0;
-  border-top-color: var(--line);
-  font-size: 14px;
+  margin-top: 22px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  -webkit-app-region: no-drag;
 }
-.access [data-key]:hover { background: #292929 }
-.access [data-key] span { color: var(--muted) }
-.access [data-status=ready] span { color: #81e4b0 }
-.access [data-status=denied] span { color: #ffcb85 }
-#hint { margin-top: 18px; min-height: 46px; text-align: left }
+.access th, .access td { padding: 10px 0; text-align: center; font-size: 14px }
+.access th { font-weight: 500 }
+.access th:first-child { text-align: left; width: 29% }
+.access thead th { color: #b8b8bf; font-size: 13px; padding: 0 0 9px }
+.access tbody tr { border-top: 1px solid #343436 }
+.access tbody tr:last-child { border-bottom: 1px solid #343436 }
+.access th svg { width: 19px; height: 19px; vertical-align: -4px; margin-right: 10px; color: #82b9fa }
+.access [data-key] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 150px;
+  border-radius: 9px;
+  padding: 8px 13px;
+  border: 1px solid #404043;
+  color: #dedee2;
+  background: #262628;
+  font-size: 14px;
+  font-weight: 450;
+}
+.access [data-key] svg { flex: none; width: 14px; height: 14px; opacity: .8 }
+.access [data-key]:hover:enabled { background: #35353a; border-color: #68686e }
+.access :is([data-status=listed], [data-status=writable]) { color: #8be6b7; background: #1b3028; border-color: #315947 }
+.access :is([data-status=denied], [data-status=cleanup], [data-status=error], [data-status=missing], [data-status=unsupported]) { color: #ffd39b; background: #33291e; border-color: #5b452b }
+.access .probe-help { margin-top: 19px }
+.access .probe-help p { margin: 5px 0; font-size: 13px; line-height: 1.65; color: #b5b5bc }
+.access .probe-help b { margin-right: 9px; font-weight: 500; color: #eee }
+.access .actions { margin-top: 18px }
+.access .actions button { padding: 9px 18px; font-size: 14px }
+#hint { margin-top: 16px; min-height: 44px; text-align: left; color: #ceced4 }
 @media (max-height: 610px) {
   body { grid-template-rows: 70px 1fr 48px }
   .box, .pair, .actions { margin-top: 16px }
@@ -188,3 +208,20 @@ body.access { grid-template-rows: 1fr; padding-top: 20px }
 @media (prefers-reduced-motion: reduce) {
   .hero img { content: url("lulu.png") }
 }
+
+.access .ax-probe {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 17px 0;
+  padding: 15px 0;
+  border-block: 1px solid #343436;
+  -webkit-app-region: no-drag;
+}
+.ax-probe div { flex: 1 }
+.ax-probe h2 { font-size: 15px; margin: 0 0 5px; font-weight: 550 }
+.access .ax-probe p { margin: 0; font-size: 13px; line-height: 1.6 }
+.ax-probe button { padding: 7px 12px; font-size: 13px }
+#title-status { display: inline-block; padding: 2px 7px; border-radius: 5px; margin-left: 5px; font: 12px -apple-system, sans-serif }
+#title-status:not([data-status]), #title-status[data-status=""] { color: #b8b8bf; background: #303034 }
+#title-status[data-status=trusted] { color: #8be6b7; background: #1b3028 }

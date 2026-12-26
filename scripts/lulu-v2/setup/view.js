@@ -66,7 +66,7 @@ function show(n) {
   }
   if(n===3) {
     $("summary").textContent = chosen+(phone?" · 已选择微信档案，启动后检查连接":" · 仅使用桌面");
-    $("permissions").hidden=!phone;
+    $("permissions").hidden=false;
     $("example").textContent = phone ? "任务列表" : "帮我整理一下今天的工作计划。";
     $("followup").textContent = phone ? "在微信里发出这句话，就能查看任务进度。" : "也可以发一个 GitHub PR 链接，问问是否已经合并。";
     $("start").textContent = phone ? "关联并启动微信与桌宠" : "打开桌宠";

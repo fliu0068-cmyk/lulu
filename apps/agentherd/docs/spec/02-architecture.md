@@ -127,7 +127,10 @@ Rules:
 
 For Pi approvals, tasks may include a display-only operation field when the redacted body matches the command or one declared file path. Never copy raw tool inputs to the task summary. The hint does not authorize an operation.
 
-The local weixinContinue call takes a task ID, the reviewed updatedAt value and owner text. It accepts only an unchanged Pi task in the private Weixin workspace on a connected, bound local observe host. It returns queued after the original session accepts the follow-up, changed for a stale or ineligible task, or unavailable if the session cannot be restored. It does not create a session.
+Lulu retired the private Weixin workspace and the `weixinContinue` RPC in
+[ADR 0135](../adr/0135-retire-phone-runtime.md). A paired owner continues work
+through the [shared Host and Herder](#lulu-desktop-and-weixin). The native
+channel checks the sender and routes replies to the shared conversation.
 
 ## 5. Storage
 
@@ -139,6 +142,7 @@ All state is under `~/.agentherd/` (overridable by `AGENTHERD_HOME`):
 | `plugins/` | Installed plugins, one folder each, and the official library cache (ADR 0094) |
 | `docs/` | Documents the owner reads: Markdown articles agents write, a Git repository the host commits to (ADR 0108) |
 | `herd.db` | SQLite: sessions, tasks, items, decisions, rules, memory, the Herder's whole conversation (`herder_messages` with `herder_rounds`, ADR 0095), the cards sent to the owner (`owner_cards`, ADR 0072), each Herder request's token use (`herder_requests`), its folds (`herder_folds`), events and system prompts (ADR 0095), the mailbox's sources and letters (`mailbox_sources`, `mailbox_letters`, ADR 0099) |
+| `herd.db.v<schema>-<timestamp>-<uuid>.bak` | A private SQLite copy checked before each upgrade. See [ADR 0147](../adr/0147-lulu-upgrade-copy.md). |
 | `run/herd.sock` | Local API socket (not on Windows, see §4) |
 | `logs/` | Rotated logs. Secrets redacted. |
 | `backups/` | Copies of agent config files before each export |
