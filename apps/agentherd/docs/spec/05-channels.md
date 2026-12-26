@@ -419,3 +419,18 @@ at most 2048 pixels per side and 8 MiB. A binding or window change,
 uncertain lock state, missing permission or malformed image stops
 delivery. No general upload path, task replay, retry or receipt claim.
 Neither the desktop pet nor the model receives window content.
+
+## Weixin owner messages under load
+
+Follow [ADR 0158](../adr/0158-lulu-weixin-priority.md). One writer finishes
+the current send and any remaining parts of that view. At the boundary it
+can offer a new decision or question before older background updates.
+Failed, blocked and stopped reports, alerts, errors and closing notices
+share this priority. A requested attachment or ordinary reply gets a turn
+after eight urgent groups. Waiting tool updates get a turn after 24 other
+groups. Neither an upload nor the owner's decision holds the writer.
+
+Check the pairing, current card and expiry when writing. A late reply
+that changes the topic removes focus for a bare spoken answer or window
+number. A valid full quote may still identify the original card.
+A send receipt cannot approve an operation or prove the phone showed it.
