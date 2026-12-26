@@ -60,6 +60,8 @@ const grantWords = new Map([
   ["仅允许本步", "grant-step"],
   ["按目录允许", "grant-folders"],
   ["始终允许这个项目", "grant-project"],
+  ["本次整机全权", "grant-machine"],
+  ["仅运行受限测试", "grant-restricted"],
   ["拒绝", "deny"],
 ]);
 function grantHint(p, code) {
@@ -314,8 +316,8 @@ export class WeixinChannel {
       if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
-    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
-    if (/^(?:调整目录|按月份?归档|修改文案\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
+    const answer = /^(同意|拒绝|仅允许本步|按目录允许|始终允许这个项目|本次整机全权|仅运行受限测试)(?:\s+([A-F0-9]{8}))?$/i.exec(text);
+    if (/^(?:调整目录|调整缓存|按月份?归档|(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|撤销授权|授权项目|查看项目授权|撤销项目授权)/u.test(text) &&
         (item.type !== Type.TEXT || hasQuote))
       return this.note("请单独发送文字指令，未执行文件操作。");
     if (
@@ -413,7 +415,7 @@ export class WeixinChannel {
       });
     }
     if (
-      /^(?:仅允许本步|按目录允许|本次整机全权|始终允许这个项目)(?:\s|[!！。.，,]|$)/u.test(text) ||
+      /^(?:仅允许本步|按目录允许|本次整机全权|仅运行受限测试|始终允许这个项目)(?:\s|[!！。.，,]|$)/u.test(text) ||
       this.batchAnswer(text) ||
       /^(?:同意|拒绝|批准|批|允许|allow|deny|approve)(?:\s|[!！。.，,]|$)/i.test(
         text,

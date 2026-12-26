@@ -363,3 +363,29 @@ Restore a later database without its receipt and require a fresh decision.
 Stage a verified 22 backup, open it with the previous reader and repeat the
 upgrade. Verify the project file independently. A profile rehearsal does
 not establish a production upgrade or delivery to a phone.
+
+## E2E-LULU-PROJECT-TESTS
+
+Run the outer repository's `scripts/lulu-v2/weixin/project-tests.test.mjs`
+on a Mac with the test runtime. Repeat it with the signed app's own Node,
+Host, channel and native helper. Use disposable projects and a synthetic
+paired transport. No production chat or user workspace is needed.
+
+- Confirm only the matching owner action works once. Reject general
+  approvals, old references, injected messages and a decision after restart.
+- In the original directory, load the selected module and use the cache.
+  Check file and network denials in the test and a Node child, including
+  pre-existing links. Verify a changed cache retires the original decision.
+- Serve a small dependency on loopback. Check its request count, installed
+  content and the test's independent marker. Run a restricted test at the
+  same time as a download. The network choice must stay with the install.
+- Check offline installation, failed assertions, revoked download, changed
+  policy, expired execution, normal shutdown and a killed disposable Host.
+  Preserve an unrelated process. Confirm no follow-up step runs on failure.
+- Run `packages/host/test/task-exec.test.ts` and
+  `packages/core/test/request-grants.test.ts` for dispatch and decision races.
+- Let a restricted script catch a denied out-of-scope write, print a
+  synthetic success claim and exit zero. Check the target is absent.
+  The reply must report the exit, omit project output and make no
+  assertion of success. Distinguish installation failure, a skipped test,
+  a nonzero test exit and loss of the final result.

@@ -411,8 +411,10 @@ export class PetFeed {
     const { sink, ownerId } = this.inbound();
     if (
       this.opts.echo !== undefined &&
-      !(this.inner?.id === "weixin" && /^(?:调整目录|按月份?归档|撤销授权)/u.test(t)) &&
-      !/^(?:修改文案\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(t) &&
+      !(this.inner?.id === "weixin" && /^(?:调整目录|调整缓存|按月份?归档|撤销授权)/u.test(t)) &&
+      !/^(?:(?:修改文案|安装依赖并测试|整机运行测试|运行受限测试)\s*「|授权项目|查看项目授权|撤销项目授权)/u.test(
+        t,
+      ) &&
       this.inner !== undefined &&
       this.inner.id !== "local" &&
       (this.inner.canEcho?.() ?? true)
