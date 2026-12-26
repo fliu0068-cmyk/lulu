@@ -5,6 +5,7 @@ import { planDiscovery } from "../src/discovery-planner.ts";
 import { assessDiscovery } from "../src/discovery-policy.ts";
 import { githubOriginal, type Original, type ReadOriginal } from "../src/discovery-source.ts";
 import { DiscoveryWorker } from "../src/discovery-worker.ts";
+import { post, replayJob, seedJob } from "./job-replay.ts";
 
 const topic = "github:vllm-project/vllm";
 const url = "https://github.com/vllm-project/vllm/releases/tag/v1.0";
@@ -857,4 +858,32 @@ it("reviews the saved GitHub release even if latest now points at a different re
   ]);
   expect(show).toHaveBeenCalledOnce();
   expect(h.worker.view().items[0].messageId).toBeTruthy();
+});
+
+it("keeps a scheduled non-urgent internship for the ordinary desktop digest", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 1, 8));
+  const db = Store.open(":memory:");
+  cleanups.push(() => db.close());
+  seedJob(db, "武汉也可以");
+  const replay = replayJob();
+  const show = vi.fn();
+  const h = setup(db, { read: replay.read, complete: replay.complete, show });
+  h.enable();
+  h.change({ kind: "conversation", enabled: true });
+  await vi.advanceTimersByTimeAsync(6 * 3600_000);
+  const view = h.worker.view();
+  expect(view.last).toMatchObject({ trigger: "due", outcome: "verified" });
+  expect(view.items[0]).toMatchObject({
+    id: "jobs:tencent:" + post.PostId,
+    decision: "digest",
+    messageId: null,
+    fact: post.Responsibility,
+  });
+  expect(replay.replies).toHaveLength(2);
+  expect(show).not.toHaveBeenCalled();
+  h.change({ kind: "digest" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenCalledOnce();
+  expect(show.mock.calls[0][0].text).toContain("发现摘要");
 });

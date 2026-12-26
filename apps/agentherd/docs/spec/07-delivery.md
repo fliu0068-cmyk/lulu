@@ -814,3 +814,14 @@ Record real model, public source and desktop results separately.
 [Desktop and paired tests](../../packages/host/test/discovery-conversation.test.ts) ·
 [Adapter tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) ·
 [ADR 0163](../adr/0163-lulu-discovery-conversation.md)
+
+## Lulu internship demo
+
+In an ordinary local profile, enable discovery and conversation. Advance
+the scheduler six hours with a synthetic internship, exact duty and
+qualification quotes, and current search intent. A verified digest item
+stays in Settings without a message ID. Request a digest and expect one
+post after the saved original has been checked again.
+
+[Scheduled control](../../packages/host/test/discovery.test.ts) ·
+[Offline job fixture](../../packages/host/test/job-replay.ts)
