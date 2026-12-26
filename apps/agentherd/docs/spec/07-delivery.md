@@ -383,6 +383,23 @@ The signed scenario in `scoped-files.test.mjs` also exercises the actual
 Host socket and a simulated Weixin transport in both directions. Verify
 the change event reveals no directory or decision code.
 
+## E2E-LULU-UPGRADE-COPY
+
+Run the core upgrade-copy and store tests. Repeat a migration at one fixed
+instant after changing restored data. Verify both prior states independently.
+Fail creation, flushing, validation, publication and migration. The previous
+reader must retain the original data. A current or new store creates no copy.
+
+Run the outer stage-rollback suite and grants-install scenario. For the latter,
+set LULU_TEST_PREVIOUS to the released 1.0.4 app, LULU_TEST_CANDIDATE to
+a distinct signed candidate and run its bundled Node. Use disposable data,
+a simulated paired channel and both real stores. Exercise failure, retry,
+restart, an expired pending decision, a verified write and revocation.
+Restore a later database without its receipt and require a fresh decision.
+Stage a verified 22 backup, open it with the previous reader and repeat the
+upgrade. Verify the project file independently. A profile rehearsal does
+not establish a production upgrade or delivery to a phone.
+
 ## E2E-LULU-PROJECT-TESTS
 
 Run the outer repository's `scripts/lulu-v2/weixin/project-tests.test.mjs`
@@ -442,38 +459,15 @@ Set `LULU_TEST_CANDIDATE` to the signed app to load its preload and renderer.
 Check the default-off option, required entry, optional modules, stale
 inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).
 
-### E2E-LULU-EDIT-AND-TEST
+## Paired page refusal with cancellation withheld
 
-Use the core edit-and-test suite and the outer project-tests suite.
-Start with an existing restricted permission and an explicit owner
-instruction to edit a file and install a loopback dependency. Require
-one new high-risk choice. Try a generic yes, stale quote, unpaired input,
-two competing surfaces, a replaced directory and an edited manifest.
-The single-step choice must make no network request.
-
-Select the full sequence in a real temporary project. Verify the literal
-write, one download, one test marker and one final outcome. Compare a
-failed download, exit 27, a lost response, denial, shutdown and revocation
-during download and after the write. Verify no account-wide authority
-survives. For the signed app, also exercise the actual Host socket from
-the outer scoped-files suite. Run a local test that observes the edit.
-Record handset receipt separately from simulated delivery.
-
-### E2E-LULU-ONE-TIME-CHECK
-
-Run the edit-and-test core tests and the project-tests WeChat suite.
-Use a temporary project with a literal edit, a named check and a module.
-Require a single decision, a confirmed edit and one observed exit.
-Compare refusal, an edit-only choice, a stale or mismatched code, changed
-inputs before and after the edit, missing enforcement and revocation.
-Verify that the check cannot read the document. Preserve the completed
-edit when the test exits 23. Require a fresh choice on the next request.
-
-With the signed candidate run the scoped-files Host socket case. Request
-the pair through the desktop API, reject an attempted machine choice
-and accept the paired WeChat answer. Expect exit 46, one result, an
-unchanged npm marker and no stored permission. Use synthetic transport.
-Verify phone receipt separately.
+Run the page journey with real Pi, a loopback model and a synthetic paired
+transport. Withhold the independent session cancellation. Refuse the
+write, replay the previous approval and ask for the file. Expect one
+worker model request, one closed card, a failed task, an empty task
+folder and no upload. Repeat with normal cancellation and a signed app.
+The Pi bridge tests cover a later independent prompt, a nonterminal tool
+rejection and a queued message when both stop signals arrive together.
 
 ## E2E-LULU-FOLDER-CHECKS
 
@@ -482,7 +476,9 @@ both source and signed candidates. Use temporary folders only. Confirm
 listing on a read-only folder and failure of exclusive creation there.
 Allow creation, retest, revoke write access and retest again. The original
 file must remain intact. Check symlinks, missing directories, unexpected
-helper responses and uncertain cleanup.
+helper responses and uncertain cleanup. Close during a pending probe
+and reopen immediately. The next panel can start its own check, and late
+completion of the old probe cannot clear the new busy state.
 
 Run `scripts/lulu-v2/setup/fixtures/access-panel.cjs` with Electron on a Mac.
 Exercise both the setup sheet and independent window. Check that opening,
@@ -502,32 +498,22 @@ answer resurfaces. Exercise the separate status check in the Mac panel.
 The signed app must reject fixture commands. Do not perform a live title
 read in automated acceptance. Record live compatibility separately.
 
-## Paired page refusal with cancellation withheld
+### E2E-LULU-EDIT-AND-TEST
 
-Run the page journey with real Pi, a loopback model and a synthetic paired
-transport. Withhold the independent session cancellation. Refuse the
-write, replay the previous approval and ask for the file. Expect one
-worker model request, one closed card, a failed task, an empty task
-folder and no upload. Repeat with normal cancellation and a signed app.
-The Pi bridge tests cover a later independent prompt, a nonterminal tool
-rejection and a queued message when both stop signals arrive together.
+Use the core edit-and-test suite and the outer project-tests suite.
+Start with an existing restricted permission and an explicit owner
+instruction to edit a file and install a loopback dependency. Require
+one new high-risk choice. Try a generic yes, stale quote, unpaired input,
+two competing surfaces, a replaced directory and an edited manifest.
+The single-step choice must make no network request.
 
-## E2E-LULU-UPGRADE-COPY
-
-Run the core upgrade-copy and store tests. Repeat a migration at one fixed
-instant after changing restored data. Verify both prior states independently.
-Fail creation, flushing, validation, publication and migration. The previous
-reader must retain the original data. A current or new store creates no copy.
-
-Run the outer stage-rollback suite and grants-install scenario. For the latter,
-set LULU_TEST_PREVIOUS to the released 1.0.4 app, LULU_TEST_CANDIDATE to
-a distinct signed candidate and run its bundled Node. Use disposable data,
-a simulated paired channel and both real stores. Exercise failure, retry,
-restart, an expired pending decision, a verified write and revocation.
-Restore a later database without its receipt and require a fresh decision.
-Stage a verified 22 backup, open it with the previous reader and repeat the
-upgrade. Verify the project file independently. A profile rehearsal does
-not establish a production upgrade or delivery to a phone.
+Select the full sequence in a real temporary project. Verify the literal
+write, one download, one test marker and one final outcome. Compare a
+failed download, exit 27, a lost response, denial, shutdown and revocation
+during download and after the write. Verify no account-wide authority
+survives. For the signed app, also exercise the actual Host socket from
+the outer scoped-files suite. Run a local test that observes the edit.
+Record handset receipt separately from simulated delivery.
 
 ## E2E-LULU-PROJECT-REFERENCE
 
@@ -548,6 +534,22 @@ journeys with the signed Mac application and its own helper.
   denied access to the draft. Ask to compare again and require a new
   one-use decision. Revoke and regrant before answering the old card.
   Confirm both files and the recorded project permissions directly.
+
+### E2E-LULU-ONE-TIME-CHECK
+
+Run the edit-and-test core tests and the project-tests WeChat suite.
+Use a temporary project with a literal edit, a named check and a module.
+Require a single decision, a confirmed edit and one observed exit.
+Compare refusal, an edit-only choice, a stale or mismatched code, changed
+inputs before and after the edit, missing enforcement and revocation.
+Verify that the check cannot read the document. Preserve the completed
+edit when the test exits 23. Require a fresh choice on the next request.
+
+With the signed candidate run the scoped-files Host socket case. Request
+the pair through the desktop API, reject an attempted machine choice
+and accept the paired WeChat answer. Expect exit 46, one result, an
+unchanged npm marker and no stored permission. Use synthetic transport.
+Verify phone receipt separately.
 
 ### E2E-LULU-ADMISSION
 

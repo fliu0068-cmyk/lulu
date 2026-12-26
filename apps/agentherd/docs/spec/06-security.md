@@ -71,16 +71,6 @@ cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
 
-For a draft from a watched PR, check the live pairing before and after
-the read. Match the reminder version and relay again before returning
-feedback to the model. A failed check discards the feedback. Reading it
-ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
-
-The model's new-topic choice does not confer permission. With a pending
-follow-up, validate the complete owner message before starting separate
-work. A target choice alone cannot start a worker. Recheck any target
-retained while asking for a missing edit against the live version.
-
 ### Scoped file operations
 
 [ADR 0139](../adr/0139-lulu-scoped-files.md) limits one paired decision to
@@ -133,6 +123,15 @@ earlier request cannot inherit a re-grant. Revoking stops new operations
 before replying. An already-dispatched edit may finish. This decision
 grants no command, archive, network or delivery capability.
 
+## Upgrade copies
+
+Before a schema change, create an independent private rollback copy
+([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
+its timestamp matches. Check the copy and publish without replacing any
+other file. Treat failure as a reason to stop before migration. The copy
+contains private plaintext data. Recovery to an earlier version requires
+a separate, new directory and must never import later permission receipts.
+
 ## One owner-authorized project test
 
 [ADR 0141](../adr/0141-lulu-project-tests.md) defines two disjoint
@@ -159,6 +158,7 @@ persist an external module in a project action.
 A project controls its output and can hide a denied operation. Keep raw
 output private. Report the project name, observed exits and unstarted
 steps. A zero exit does not verify that the assertions ran or passed.
+
 ## A fixed check after a verified edit
 
 [ADR 0145](../adr/0145-lulu-project-check.md) adds a separately selected
@@ -173,26 +173,20 @@ confirmed edit in the result after cancellation or a test failure.
 Revocation blocks pending steps and stops the active restricted group.
 No test can inherit the document, install, network or machine access.
 
-## One edit with an explicit machine choice
+## Terminal refusal in a paired owner turn
 
-[ADR 0146](../adr/0146-lulu-edit-and-test.md) permits exactly one
-additional card shape. It has one verified edit path, its named project
-and the two distinct choices to edit only or run the full sequence.
-Exclude revisions, persistence, external roots and restricted modes.
-Accept only a fresh owner instruction, before resolving standing
-permissions. The file helper and launcher must agree on the directory.
-Check the command inputs before starting the full sequence and at launch.
-A changed root, incomplete edit or lost authorization stops later work.
-The machine choice has the same risks and limits as a standalone run.
+A closed request rejects pending and late tool calls. For a terminal
+permission denial, include the end-of-turn signal in the ACP response
+as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
+Pi bridge clears queued messages and orders the abort before releasing
+the denied call. A missing or delayed session cancellation cannot permit
+a fresh model request from the refusal. Keep ordinary tool denials local
+to the call. A new owner instruction has its own lifetime.
 
-## One edit with a restricted check
-
-[ADR 0150](../adr/0150-lulu-one-time-check.md) combines one verified edit
-with a fixed project-local test. Require the same root identity, the
-selected script and modules, the project-local scratch file and a live
-launcher preflight before the full choice can write. Keep the script
-outside the document. Recheck the original inputs when launching. Never
-reuse this choice for another action, a machine command or a later task.
+For a draft from a watched PR, check the live pairing before and after
+the read. Match the reminder version and relay again before returning
+feedback to the model. A failed check discards the feedback. Reading it
+ends tool use for the turn, even if the read fails. See [ADR 0137](../adr/0137-lulu-follow-up.md).
 
 ## Mac folder checks
 
@@ -201,7 +195,8 @@ optional. Accept only the panel's current main frame. The renderer selects
 a standard folder and either listing or temporary creation. Never accept
 a supplied path. Check all listings without writing. Report unavailable,
 unverified and cleanup outcomes separately. A check grants no authority
-to a task. Revalidate actual operations independently.
+to a task. Revalidate actual operations independently. Closing a panel cancels
+its folder probe. Each panel owns its busy state.
 ## Passive sidebar access
 
 Only the fixed Accessibility status action is exposed to setup. Do not
@@ -214,24 +209,22 @@ Reject malformed, mixed, truncated or unverified rows as a whole. Never
 treat a failed read as an empty list. Do not request file access, use a
 screenshot, inspect local records or fall through to a general agent.
 
-## Terminal refusal in a paired owner turn
+The model's new-topic choice does not confer permission. With a pending
+follow-up, validate the complete owner message before starting separate
+work. A target choice alone cannot start a worker. Recheck any target
+retained while asking for a missing edit against the live version.
 
-A closed request rejects pending and late tool calls. For a terminal
-permission denial, include the end-of-turn signal in the ACP response
-as specified by [ADR 0144](../adr/0144-lulu-terminal-denial.md). The
-Pi bridge clears queued messages and orders the abort before releasing
-the denied call. A missing or delayed session cancellation cannot permit
-a fresh model request from the refusal. Keep ordinary tool denials local
-to the call. A new owner instruction has its own lifetime.
+## One edit with an explicit machine choice
 
-## Upgrade copies
-
-Before a schema change, create an independent private rollback copy
-([ADR 0147](../adr/0147-lulu-upgrade-copy.md)). Never reuse a file because
-its timestamp matches. Check the copy and publish without replacing any
-other file. Treat failure as a reason to stop before migration. The copy
-contains private plaintext data. Recovery to an earlier version requires
-a separate, new directory and must never import later permission receipts.
+[ADR 0146](../adr/0146-lulu-edit-and-test.md) permits exactly one
+additional card shape. It has one verified edit path, its named project
+and the two distinct choices to edit only or run the full sequence.
+Exclude revisions, persistence, external roots and restricted modes.
+Accept only a fresh owner instruction, before resolving standing
+permissions. The file helper and launcher must agree on the directory.
+Check the command inputs before starting the full sequence and at launch.
+A changed root, incomplete edit or lost authorization stops later work.
+The machine choice has the same risks and limits as a standalone run.
 
 ## A one-time reference for a project
 
@@ -248,3 +241,12 @@ project choice. Invalidate the pending read if the owner revokes, the
 pairing changes or a newer project offer supersedes it. Recheck the
 project and any test inputs before saving. A later comparison requires
 its own one-use card even for the same two files.
+
+## One edit with a restricted check
+
+[ADR 0150](../adr/0150-lulu-one-time-check.md) combines one verified edit
+with a fixed project-local test. Require the same root identity, the
+selected script and modules, the project-local scratch file and a live
+launcher preflight before the full choice can write. Keep the script
+outside the document. Recheck the original inputs when launching. Never
+reuse this choice for another action, a machine command or a later task.

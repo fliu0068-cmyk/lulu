@@ -10,9 +10,9 @@ Lulu is distributed as source only. Local builds require an Apple Silicon Mac. W
   <img src="docs/lulu-onboarding.png" width="720" alt="Lulu welcoming you on Mac">
 </p>
 
-**[Historical release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The default branch at `caab665` still builds as 1.0.3.
+**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The 1.0.3 build at `caab665` does not support HTML pickup. [Compare versions](ROADMAP.md).
 
-This branch checks for name conflicts when creating a new page. Receipt and opening the attachment on a phone still need verification.
+**Check the filename before approving.** If another program saves a file there while approval is pending, 1.0.4 can overwrite it. Refuse that write and choose a different name. Receipt and opening the file on a phone remain unverified.
 
 ## Try asking
 
@@ -47,6 +47,8 @@ until you ask. Otherwise, use 取文件 to make a new selection.
 2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.
 3. Scan with your own Weixin account or choose 只用桌面 for desktop only.
 4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. In 1.0.4, “可用” confirms listing only. Repeat checks from the Dock menu. The [development preview](docs/lulu-install.md#离开-mac-前检查权限) adds an optional temporary write check.
+
+Folder checks are optional. “可用” confirms that Lulu can list a folder. Write access is checked when you try to save a file.
 
 Setup closes automatically. Keep Lulu running and your Mac awake and online for Weixin. Right-click Lulu in the Dock to check the connection. Your model provider may receive task text and relevant file excerpts. Never send API keys in chat.
 
