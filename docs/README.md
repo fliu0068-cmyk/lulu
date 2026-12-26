@@ -1,8 +1,10 @@
 # Lulu 使用与开发
 
-[安装与升级](lulu-install.md) · [路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
+[路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
 
-以下操作对应 [Mac 正式版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。从默认分支 `caab665` 构建的应用仍标 1.0.3，没有网页取件入口。
+Lulu 只提供源码。先[验证源码](lulu-install.md#从源码验证)，已有安装可直接查看[设置指南](lulu-install.md#连接模型)。打开「噜噜」即可配置模型、微信和可选权限。
+
+下方标有 1.0.4 的操作适用于[历史安装](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。开发版功能需要核对源码提交，不会自动出现在旧安装中。
 
 ## 个人微信原生通道
 
@@ -44,7 +46,7 @@
 - [从 Issue 到发布的检查清单](lulu-release.md)
 - [从 MiniHarness 到 Lulu](evolution.md) 解释代码维护工作台和桌面助手为什么并存，以及各自如何判断任务完成。
 - [当前架构与演进记录](lulu-architecture.md)
-- [安装、升级和源码构建](lulu-install.md)
+- [源码验证、构建与已有安装](lulu-install.md)
 - [旧版本研究和验收档案](lulu-archive.md) 仅用于追溯决策，旧脚本和旧安装命令已停用。
 - [独立的 MiniHarness 工作台](../WORKBENCH.md)
 

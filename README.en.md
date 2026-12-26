@@ -2,17 +2,17 @@
 
 **A personal AI assistant on your Mac.** Find files, organize notes and pick up yesterday’s work. When you’re out, you can reach Lulu through Weixin.
 
-**[Download Lulu for Mac ↓](https://github.com/fliu0068-cmyk/lulu/releases/latest/download/Lulu-arm64.dmg)** · [Setup guide (Chinese)](docs/lulu-install.md) · [中文](README.md)
+**[Verify Lulu from source](docs/lulu-install.md#从源码验证)** · [Setup guide (Chinese)](docs/lulu-install.md) · [中文](README.md)
 
-For Apple Silicon Macs. macOS 14 or newer recommended. Apple has not notarized the app, so macOS may block it.
+Lulu is distributed as source only. Local builds require an Apple Silicon Mac. We recommend macOS 14 or later. Keep your existing profile and run only one copy. On 1.0.4, [approving a new page can overwrite a file saved while the card was open](https://github.com/fliu0068-cmyk/lulu/issues/64). Reject the write if the name is already taken.
 
 <p align="center">
   <img src="docs/lulu-onboarding.png" width="720" alt="Lulu welcoming you on Mac">
 </p>
 
-**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The default branch at `caab665` still builds as 1.0.3.
+**[Historical release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The default branch at `caab665` still builds as 1.0.3.
 
-**Check the filename before approving.** If another program saves a file there while approval is pending, 1.0.4 can overwrite it. Refuse that write and choose a different name. Receipt and opening the file on a phone remain unverified.
+This branch checks for name conflicts when creating a new page. Receipt and opening the attachment on a phone still need verification.
 
 ## Try asking
 
@@ -43,9 +43,7 @@ until you ask. Otherwise, use 取文件 to make a new selection.
 
 ## Get started
 
-Folder checks are optional. “可用” confirms that Lulu can list a folder. Write access is checked when you try to save a file.
-
-1. Open the DMG, drag 噜噜 to Applications, launch it and select 开始设置.
+1. Launch a local build or an existing copy of 噜噜 and select 开始设置.
 2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.
 3. Scan with your own Weixin account or choose 只用桌面 for desktop only.
 4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. In 1.0.4, “可用” confirms listing only. Repeat checks from the Dock menu. The [development preview](docs/lulu-install.md#离开-mac-前检查权限) adds an optional temporary write check.

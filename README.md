@@ -2,17 +2,17 @@
 
 **住在你 Mac 里的 AI 个人助手。** 帮你查资料、写代码、跟进任务。出门在外，也能从微信交代事情。
 
-**[下载 Lulu for Mac ↓](https://github.com/fliu0068-cmyk/lulu/releases/latest/download/Lulu-arm64.dmg)**　·　[安装指南](docs/lulu-install.md)　·　[English](README.en.md)
+**[从源码验证 Lulu](docs/lulu-install.md#从源码验证)**　·　[设置指南](docs/lulu-install.md)　·　[English](README.en.md)
 
-适用于 Apple Silicon Mac，建议 macOS 14 或更高版本。安装包未经 Apple 公证，系统可能阻止打开。
+Lulu 只提供源码。本地构建需要 Apple Silicon Mac，建议使用 macOS 14 或更高版本。已有安装请保留个人档案，只运行一个版本。1.0.4 [可能覆盖审批期间新出现的同名文件](https://github.com/fliu0068-cmyk/lulu/issues/64)。发现重名请拒绝写入。
 
 <p align="center">
   <img src="docs/lulu-onboarding.png" width="720" alt="噜噜在 Mac 上向你打招呼">
 </p>
 
-**[1.0.4 正式版](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)**　可以在微信新建独立网页，接着修改，再[按需取回 HTML 原件](docs/README.md#在微信取回网页)（最大 1 MiB）。默认分支在 `caab665` 仍构建为 1.0.3，[查看版本差异](ROADMAP.md)。
+**[历史版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)**　可以在微信新建独立网页，接着修改，再[按需取回 HTML 原件](docs/README.md#在微信取回网页)（最大 1 MiB）。默认分支在 `caab665` 仍构建为 1.0.3，[查看版本差异](ROADMAP.md)。
 
-**批准前请核对文件名。** 等待审批时如果已有其他程序保存了同名文件，1.0.4 可能覆盖它。请拒绝这次写入，换名再试。真实手机收件与打开仍待验证。
+本分支会在新建网页时检查重名冲突。真实手机收件与打开仍待验证。
 
 ## 直接说你想做的事
 
@@ -38,9 +38,7 @@
 
 ## 第一次使用
 
-检查文件夹是可选步骤。「可用」只表示能列出目录，写入要在实际操作时确认。
-
-1. 打开 DMG，将「噜噜」拖入「应用程序」，启动后点「开始设置」。
+1. 打开本地构建或已有的「噜噜」，首次使用点「开始设置」。
 2. 选择模型服务，填写模型和密钥。支持 DeepSeek、OpenAI、Claude、Gemini 等服务，也能接入兼容接口和本地模型。测试和使用可能产生费用。
 3. 想在手机上使用就用本人微信扫码，也可以点「只用桌面」。
 4. 离开 Mac 前，在「开始体验」点「检查远程权限…」→「逐项检查」，按需处理系统提示。1.0.4 的「可用」仅表示能列目录。以后可右键点击程序坞中的噜噜复查。[开发预览的试写检查](docs/lulu-install.md#离开-mac-前检查权限)需另行点选。
