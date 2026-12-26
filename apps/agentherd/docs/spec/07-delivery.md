@@ -701,3 +701,13 @@ Hold a page upload separately from sending its file. Replenish urgent
 messages during writes and check replies, progress, receipts and final
 drain. A delayed reply after a choice requires a full quote. Keep failed
 transports separate from decisions. This test makes no phone latency claim.
+
+## E2E-LULU-PROGRESS-PAIRS
+
+Run `scripts/lulu-v2/weixin/progress-pairs.test.mjs` on a fake pairing.
+For 511, 512, 513 and 600 calls, finish them serially and then repeat
+with all starts first. Replay the first blocked call after other tasks'
+updates. Check one outcome per start, ID reuse in the next turn, missing
+server IDs, unknown results and malformed hints. Hold the writer through
+several turns. Assert bounded progress, one pending notice, a prompt
+question, and successful recovery after the backlog drains.

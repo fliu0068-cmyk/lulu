@@ -434,3 +434,15 @@ Check the pairing, current card and expiry when writing. A late reply
 that changes the topic removes focus for a bare spoken answer or window
 number. A valid full quote may still identify the original card.
 A send receipt cannot approve an operation or prove the phone showed it.
+
+## Weixin progress under concurrency
+
+Pair each visible start with one terminal event using its original run
+and random wire ID. The first outcome stands until the task turn settles,
+including a blocked permission followed by a late tool update. Close open
+pairs as unknown on settlement. Another task can use the same call ID.
+
+Use the limits in [ADR 0159](../adr/0159-lulu-tool-pairs.md). Reserve both
+halves before showing a start. At capacity, indicate that some progress
+was omitted. Keep accepting the results of previously admitted calls.
+This does not cancel tools, create new decisions or promise delivery.

@@ -132,6 +132,9 @@ function describe(v) {
 // There is one writer. A group consists of the consecutively enqueued
 // fragments of one view. Choose another lane only at a group boundary.
 const decisionLane = 0, replyLane = 1, progressLane = 2;
+// These limits apply only to optional tool hints. Card and message
+// reservations are independent. Reserve both halves before showing a start.
+const maxTurns = 32, maxCallsPerTurn = 1024, maxOutstandingPairs = 2048;
 class Outgoing {
   lanes = [[], [], []];
   idle = Promise.resolve();
@@ -199,6 +202,10 @@ export class WeixinChannel {
   }
   messages = new Map();
   pickups = new Map();
+  progressTurns = new Map();
+  outstandingPairs = 0;
+  scopeLimitReported = false;
+  progressNotice = false;
   pageRequests = new WeakMap();
   pageReports = new Map();
   attachmentReceipts = new Map();
@@ -213,8 +220,6 @@ export class WeixinChannel {
     this.pageTopic = { reports: [], competing };
     this.pageEpoch++;
   }
-  tools = new Map();
-  finishedTools = new Map();
   closed = new Map();
   outgoing = new Outgoing();
   get queue() { return this.outgoing.idle; }
@@ -271,12 +276,11 @@ export class WeixinChannel {
     this.pending.clear();
     this.messages.clear();
     this.pickups.clear();
+    this.progressTurns.clear();
     this.pageReports.clear();
     this.attachmentReceipts.clear();
     this.resetPageTopic();
     this.pageCursor = undefined;
-    this.tools.clear();
-    this.finishedTools.clear();
     this.context = undefined;
     await this.running;
     await this.windows.settled();
@@ -995,68 +999,78 @@ export class WeixinChannel {
   }
   sendProgress(item, context) {
     this.trace(item, "observed");
-    void this.enqueue(item, context, undefined, undefined, { lane: progressLane });
+    return this.enqueue(item, context, undefined, undefined, { lane: progressLane });
+  }
+  limitedProgress() {
+    if (this.progressNotice) return;
+    this.progressNotice = true;
+    // One shared notice while the writer is behind. Never guess how many
+    // distinct calls were omitted once we stop retaining their identifiers.
+    void this.enqueue(textItem("进度较多，部分工具提示未逐条显示。执行结果请以任务报告为准。"))
+      .finally(() => { this.progressNotice = false; });
+  }
+  finishProgress(tool, status) {
+    void this.sendProgress({
+      type: Type.TOOL_CALL_RESULT,
+      create_time_ms: this.now(),
+      is_completed: true,
+      tool_call_result_item: {
+        ...tool.call,
+        status: ["completed", "failed", "blocked"].includes(status) ? status : "unknown",
+      },
+    }, tool.context).finally(() => { this.outstandingPairs--; });
   }
   progress({ scope, id, name, phase, status }) {
     if (!this.context || !this.live()) return;
+    if (typeof scope !== "string" || (phase !== "settle" && typeof id !== "string")) return;
+    const owner = digest(scope);
+    let turn = this.progressTurns.get(owner);
     if (phase === "settle") {
-      for (const tool of this.tools.values()) {
-        if (tool.scope === scope)
-          this.progress({
-            scope,
-            id: tool.id,
-            phase: "end",
-            status: "unknown",
-          });
-      }
-      for (const [key, owner] of this.finishedTools) {
-        if (owner === scope) this.finishedTools.delete(key);
-      }
+      if (!turn) return;
+      this.progressTurns.delete(owner);
+      this.scopeLimitReported = false;
+      for (const tool of turn.calls.values())
+        if (tool) this.finishProgress(tool, "unknown");
       return;
     }
-    const key = JSON.stringify([scope, id]);
-    if (phase === "start") {
-      if (
-        this.tools.has(key) ||
-        this.finishedTools.has(key) ||
-        this.tools.size >= 512
-      )
-        return;
-      const call = {
-        tool_name: /^[a-zA-Z0-9_.-]{1,64}$/.test(name ?? "") ? name : "tool",
-        tool_call_id: randomUUID(),
-      };
-      this.tools.set(key, { scope, id, call, context: this.context });
-      this.sendProgress(
-        {
-          type: Type.TOOL_CALL_START,
-          create_time_ms: this.now(),
-          is_completed: false,
-          tool_call_start_item: call,
-        },
-        this.context,
-      );
-    } else {
-      const tool = this.tools.get(key);
+
+    const key = digest(id);
+    if (phase === "end") {
+      const tool = turn?.calls.get(key);
       if (!tool) return;
-      this.tools.delete(key);
-      // A duplicate ACP notification must not overwrite a permission decision.
-      limited(this.finishedTools, key, scope);
-      this.sendProgress(
-        {
-          type: Type.TOOL_CALL_RESULT,
-          create_time_ms: this.now(),
-          is_completed: true,
-          tool_call_result_item: {
-            ...tool.call,
-            status: ["completed", "failed", "blocked"].includes(status)
-              ? status
-              : "unknown",
-          },
-        },
-        tool.context,
-      );
+      // A tombstone lives until this turn settles. A later ACP replay
+      // cannot overwrite an earlier permission outcome or start a new pair.
+      turn.calls.set(key, null);
+      this.finishProgress(tool, status);
+      return;
     }
+    if (phase !== "start" || turn?.limited || turn?.calls.has(key)) return;
+    if (!turn) {
+      if (this.progressTurns.size >= maxTurns) {
+        if (!this.scopeLimitReported) this.limitedProgress();
+        this.scopeLimitReported = true;
+        return;
+      }
+      turn = { calls: new Map(), limited: false };
+      this.progressTurns.set(owner, turn);
+    }
+    if (turn.calls.size >= maxCallsPerTurn || this.outstandingPairs >= maxOutstandingPairs) {
+      turn.limited = true;
+      this.limitedProgress();
+      return;
+    }
+    const call = {
+      tool_name: /^[a-zA-Z0-9_.-]{1,64}$/.test(name ?? "") ? name : "tool",
+      tool_call_id: randomUUID(),
+    };
+    this.outstandingPairs++;
+    turn.calls.set(key, { call, context: this.context });
+    void this.sendProgress({
+      type: Type.TOOL_CALL_START,
+      create_time_ms: this.now(),
+      is_completed: false,
+      tool_call_start_item: call,
+    }, this.context);
   }
   decide(p, action, confirmedWindow) {
     // A generic decision, code or stale quote cannot skip the private checks.
