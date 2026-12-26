@@ -286,6 +286,19 @@ card or a changed binding, close the request before waking the worker.
 Late answers and retries cannot reopen it. A fresh instruction gets a
 new request. Test both desktop and phone replies.
 
+In the outer `native-channel.test.mjs` and `scoped-files.test.mjs`, add a
+period or exclamation mark to a quoted refusal, coded refusal and standalone
+revocation. Deliver a late approval and verify the document is unchanged.
+Check a single request at the daily limit, multiple requests, an incomplete
+reference, a partial quote and a voice reply. Revoke saved access on either
+surface and verify that a fresh edit requires a new owner decision.
+
+At the Host boundary, run `packages/host/test/grant-lifecycle.test.ts`.
+Spend the daily budget after a paired pet opens one request. Revoke it
+without a code using each supported final mark. A late press must fail
+without running a step. Extra text, repeated marks and an unpaired pet
+must not bypass the conversation limit.
+
 Use `scripts/lulu-v2/weixin/page-journey.test.mjs` in the outer repository
 to exercise a new page and a separate edit on the same task. Check that
 two existing namesake projects stay unchanged. Request the file by
