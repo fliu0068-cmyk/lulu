@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Item } from "@agentherd/protocol";
 import type { Following, HerdContext } from "./herd-context.ts";
 import type { OwnerSurface } from "./herder-port.ts";
-import { approvedPage, HeadingRevision, type PageWrite, pageKey } from "./page-revision.ts";
+import { approvedPage, HeadingRevision, type PageWrite } from "./page-revision.ts";
 
 /** Remember the pairing that was live when this request or Herder was created. */
 export function captureBinding(ctx: HerdContext) {
@@ -42,7 +42,7 @@ export class OwnerRequest {
   #newPage = false;
   #headingOnly = false;
   #baseItem?: string;
-  #write?: PageWrite;
+  readonly #writes = new Map<string, PageWrite>();
   revision?: HeadingRevision;
 
   /** A semantic hint can only narrow an owner turn. The permission path still checks the diff. */
@@ -60,7 +60,7 @@ export class OwnerRequest {
       f.profile.id !== "pi"
     )
       return "";
-    const page = this.#ctx.store.getState<PageWrite>(pageKey(f.task.id));
+    const page = this.#ctx.store.pageBase(f.task.id);
     // The Herder can narrow implicit requests. A missing hint cannot turn
     // an explicit heading edit into a whole-page write.
     const mentionsHeading = /标题|题头|\b(?:head(?:ing|line)|title|h1)\b/iu.test(words);
@@ -76,7 +76,8 @@ export class OwnerRequest {
   }
 
   checkRevision(): void {
-    if (this.revision && !this.#write?.completed) this.close("revision-failed");
+    if (this.revision && ![...this.#writes.values()].some((write) => write.completed))
+      this.close("revision-failed");
   }
 
   #end?: RequestEnd;
@@ -102,7 +103,7 @@ export class OwnerRequest {
     if (ctx !== this.#ctx || this.#task || this.#end || !this.#currentBinding())
       throw Error("This owner request is no longer current");
     this.#task = task;
-    const base = ctx.store.getState<PageWrite>(pageKey(task.task.id));
+    const base = ctx.store.pageBase(task.task.id);
     if (base?.completed) this.#baseItem = base.itemId;
     ctx.store.audit("request.started", {
       requestId: this.id,
@@ -130,6 +131,9 @@ export class OwnerRequest {
     this.#newPage = true;
   }
   failTool(toolCallId: string): void {
+    // Leave the durable record pending. A late completed event for this
+    // failed call cannot turn it into a downloadable version.
+    this.#writes.delete(toolCallId);
     if (
       (this.#newPage || this.revision) &&
       this.active &&
@@ -139,21 +143,33 @@ export class OwnerRequest {
       this.close(this.revision ? "revision-failed" : "page-failed");
   }
 
-  allow(toolCallId: string, item?: Item): void {
-    if (!this.active) return;
-    this.#approved.add(toolCallId);
-    if (!item || !this.#task) return;
+  /** Invalidate the previous receipt before releasing the permission to Pi. */
+  beginWrite(toolCallId: string, item: Item): boolean {
+    if (!this.active || !this.#task) return false;
     const page = approvedPage(this.#ctx, this.#task, item, this.id, toolCallId);
-    if (!page) return;
-    this.#write = page;
-    this.#ctx.store.setState(pageKey(item.sessionId), page);
+    if (!page) return !this.revision;
+    if (this.#writes.has(toolCallId) || this.#approved.has(toolCallId)) return false;
+    this.#ctx.store.recordPage(item.sessionId, page);
+    this.#writes.set(toolCallId, page);
+    return true;
   }
+
+  allow(toolCallId: string): void {
+    if (this.active) this.#approved.add(toolCallId);
+  }
+
   complete(toolCallId: string): void {
-    if (!this.active || !this.#approved.has(toolCallId)) return;
+    if (!this.active || !this.#approved.has(toolCallId) || this.#completed.has(toolCallId)) return;
     this.#completed.add(toolCallId);
-    if (this.#task && this.#write?.call === toolCallId && !this.#write.completed) {
-      this.#write.completed = true;
-      this.#ctx.store.setState(pageKey(this.#task.task.id), this.#write);
+    const write = this.#writes.get(toolCallId);
+    if (!this.#task || !write) return;
+    try {
+      write.completed = this.#ctx.store.recordPage(this.#task.task.id, {
+        ...write,
+        completed: true,
+      });
+    } catch {
+      this.#ctx.store.audit("page.receipt-failed", { itemId: write.itemId });
     }
   }
 

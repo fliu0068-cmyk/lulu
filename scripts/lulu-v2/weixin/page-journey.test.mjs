@@ -1,6 +1,7 @@
 // Run the same scenario in the workspace and with a staged app's own Node,
 // Host, channel, ACP bridge and Pi. Only the model and transport are fixtures.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import test from "node:test";
@@ -455,13 +456,18 @@ test("an expired report still identifies the right namesake in a reordered picku
   }
   const herd = {
     tasks: () => tasks,
+    completedPages: (owner, _at, taskId) => decisions.flatMap((d) => {
+      const item = items.get(d.itemId);
+      if (d.ownerId !== owner || (taskId && item.sessionId !== taskId)) return [];
+      return [{
+        ...d, taskId: item.sessionId, requestId: "request-" + d.itemId, call: "call-" + d.itemId,
+        completed: true, name,
+        digest: createHash("sha256").update(item.toolCall.rawInput.content).digest("hex"),
+      }];
+    }),
     store: {
       task: (id) => tasks.find((row) => row.id === id),
       getItem: (id) => items.get(id),
-      recentDecisions: () => decisions,
-      transcript: (id) => [{
-        role: "tool", status: "completed", text: "Write " + join(f.home, "tasks", id.slice(0, 8), name),
-      }],
     },
   };
   f.channel.pages = (id) => weixinPages(herd, f.home, binding.ownerId, Date.now(), id);

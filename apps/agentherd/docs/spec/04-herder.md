@@ -57,6 +57,12 @@ the version and both headings. Ask the owner once. Failures and missing
 completion override a model's success claim. No new version is available
 after an unverified write. See [0154](../adr/0154-lulu-heading-revision.md).
 
+Before releasing an approved scratch page write to Pi, invalidate the
+previous receipt for that task and filename. Complete only the exact
+active request and call. Keep an unsuccessful attempt ineligible even
+when its bytes match another write. See
+[0155](../adr/0155-lulu-page-receipts.md).
+
 AgentHerd has three roles:
 
 | Role | What it does | Model |

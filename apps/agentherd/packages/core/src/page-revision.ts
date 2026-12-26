@@ -16,7 +16,6 @@ import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type { Following, HerdContext } from "./herd-context.ts";
 
 const hash = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
-export const pageKey = (id: string) => "lulu.page:" + id;
 export const pageScope = (ctx: HerdContext) =>
   hash(JSON.stringify([ctx.opts.binding.ownerId, ctx.opts.followUpScope]));
 export interface PageWrite {
@@ -62,8 +61,6 @@ export function approvedPage(
     return;
   const digest = typeof raw.pageDigest === "string" ? raw.pageDigest : hash(raw.content);
   if (!/^[a-f0-9]{64}$/.test(digest)) return;
-  const previous = ctx.store.getState<PageWrite>(pageKey(item.sessionId));
-  const ambiguous = previous && (previous.ambiguous || previous.name !== name);
   return {
     name,
     digest,
@@ -72,7 +69,6 @@ export function approvedPage(
     itemId: item.id,
     scope: pageScope(ctx),
     completed: false,
-    ...(ambiguous ? { ambiguous: true } : {}),
   };
 }
 

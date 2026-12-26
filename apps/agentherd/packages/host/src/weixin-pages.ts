@@ -61,30 +61,21 @@ export function weixinPages(
   taskId?: string,
 ): WeixinPage[] {
   if (!herd || !owner) return [];
-  const done = new Map(
-    herd
-      .tasks()
-      .filter((t) => t.stage === "done" && (!taskId || t.id === taskId))
-      .map((t) => [t.id, t.title]),
-  );
+  const started = Date.now();
+  const live = new Map(herd.tasks().map((t) => [t.id, t]));
   const pages: WeixinPage[] = [];
   const seen = new Set<string>();
-  for (const d of herd.store.recentDecisions(100)) {
+  for (const d of herd.completedPages(owner, now, taskId)) {
     const age = now - Date.parse(d.createdAt);
-    if (
-      !(age >= 0 && age < 86400000) ||
-      d.ownerId !== owner ||
-      d.action !== "allow" ||
-      d.source !== "human"
-    )
-      continue;
+    if (!(age >= 0 && age < 86400000) || !d.completed || !d.requestId || !d.call) continue;
     const item = herd.store.getItem(d.itemId);
     if (item?.profileId !== "pi" || item.kind !== "permission" || item.state !== "decided")
       continue;
     const t = item.toolCall;
     const id = item.sessionId;
     if (
-      !done.has(id) ||
+      id !== d.taskId ||
+      (taskId !== undefined && id !== taskId) ||
       !/^[a-f0-9]{8}-[a-f0-9-]{27}$/.test(id) ||
       t?.kind !== "edit" ||
       t.command !== undefined ||
@@ -93,7 +84,7 @@ export function weixinPages(
       continue;
     const dir = join(home, "tasks", id.slice(0, 8));
     const name = basename(t.paths[0]);
-    if (seen.has(`${id}/${name}`)) continue;
+    if (seen.has(`${id}/${name}`) || name !== d.name) continue;
     seen.add(`${id}/${name}`);
     if (
       !/^[a-z0-9_-][a-z0-9_.-]{0,79}\.html$/i.test(name) ||
@@ -103,27 +94,48 @@ export function weixinPages(
     )
       continue;
     const saved = herd.store.task(id);
-    if (saved?.workspace?.kind !== "scratch" || saved.cwd !== dir || saved.profileId !== "pi")
-      continue;
+    const task = live.get(id) ?? saved?.task;
     if (
-      !herd.store
-        .transcript(id)
-        .some((e) => e.role === "tool" && e.status === "completed" && e.text === t.title)
+      task?.stage !== "done" ||
+      saved?.workspace?.kind !== "scratch" ||
+      saved.cwd !== dir ||
+      saved.profileId !== "pi"
     )
       continue;
     const raw = t.rawInput as Record<string, unknown> | undefined;
     if (!raw || typeof raw.content !== "string" || (raw.path !== name && raw.path !== t.paths[0]))
       continue;
     const expected = typeof raw.pageDigest === "string" ? raw.pageDigest : hash(raw.content);
-    if (!/^[a-f0-9]{64}$/.test(expected)) continue;
-    const read = () => readPage(home, id, name, expected);
+    if (!/^[a-f0-9]{64}$/.test(expected) || expected !== d.digest) continue;
+    const read = () => {
+      const current = herd.store.task(id);
+      const stage = herd.tasks().find((t) => t.id === id)?.stage ?? current?.task.stage;
+      const time = now + Date.now() - started;
+      if (
+        stage !== "done" ||
+        current?.workspace?.kind !== "scratch" ||
+        current.cwd !== dir ||
+        current.profileId !== "pi" ||
+        !herd
+          .completedPages(owner, time, id)
+          .some(
+            (v) =>
+              v.itemId === d.itemId &&
+              v.name === name &&
+              v.digest === expected &&
+              v.requestId === d.requestId &&
+              v.call === d.call,
+          )
+      )
+        throw Error("Page approval is no longer current");
+      return readPage(home, id, name, expected);
+    };
     try {
-      const size = read().length;
-      pages.push({ taskId: id, name, title: done.get(id) ?? name, version: d.itemId, size, read });
+      const size = readPage(home, id, name, expected).length;
+      pages.push({ taskId: id, name, title: task.title, version: d.itemId, size, read });
     } catch {
       // Changed, moved, oversized and unavailable files must not be offered.
     }
-    if (pages.length === 5) break;
   }
   return pages;
 }
