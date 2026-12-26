@@ -25,7 +25,7 @@ import { createRequire } from "node:module";
 import { arch } from "node:os";
 import { dirname, join } from "node:path";
 import { fetchAgents } from "./fetch-agents.ts";
-import { stageHost } from "./stage-host.ts";
+import { deployHost, stageHost } from "./stage-host.ts";
 
 const local = process.argv.includes("--local-preview");
 const NAME = local ? "噜噜预览" : "噜噜";
@@ -78,29 +78,8 @@ function makeIcns(png: string, icns: string): void {
 function packHost(dest: string): void {
   const staging = join(out, "host-deploy");
   rmSync(staging, { recursive: true, force: true });
-  // `pnpm deploy --prod` records its settings as the workspace's install state, after which every
-  // pnpm command wants to reinstall the workspace with --prod. Put the state back afterwards.
-  const state = join(repo, "node_modules", ".pnpm-workspace-state-v1.json");
-  const saved = existsSync(state) ? readFileSync(state) : undefined;
-  try {
-    run(
-      "pnpm",
-      [
-        "--filter",
-        "@agentherd/host",
-        "deploy",
-        "--legacy",
-        "--prod",
-        "--config.node-linker=hoisted",
-        "--prefer-offline",
-        staging,
-      ],
-      repo,
-    );
-  } finally {
-    if (saved !== undefined) writeFileSync(state, saved);
-  }
-  stageHost(staging, dest);
+  deployHost(repo, staging, run);
+  stageHost(staging, dest, readFileSync(join(repo, "packages", "host", "package.json")));
   const packages = join(dest, "packages");
   // Tests are not shipped; neither are onnxruntime builds for other systems (about 140 MB).
   for (const name of readdirSync(packages)) {

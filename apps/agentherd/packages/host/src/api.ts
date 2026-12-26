@@ -18,6 +18,7 @@ import type {
   ModelRole,
   ModelService,
   ModelSettings,
+  ProjectPermission,
   ScheduleWhen,
   Task,
   TranscriptEntry,
@@ -44,6 +45,7 @@ export type {
   MailboxAct,
   MailboxKind,
   MailboxSource,
+  ProjectPermission,
   ScheduleWhen,
 } from "@agentherd/core";
 
@@ -1392,6 +1394,9 @@ export interface HostApi {
    */
   voiceReply(text: string, history: string[]): Promise<string>;
   petSay(text: string, paths?: string[]): Promise<PetView>;
+  /** Settings uses the same permission ledger as the paired channel. */
+  projectPermissions(): Promise<ProjectPermission[]>;
+  revokeProjectPermission(code: string): boolean;
   /** Claim the local daily goal reminder once, after checking notification settings. */
   goalReminder(): Promise<string | undefined>;
   /** The owner pressed a button on a card in the pet's bubble. */
@@ -1539,6 +1544,8 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "goalReminder",
   "voiceReply",
   "petSay",
+  "projectPermissions",
+  "revokeProjectPermission",
   "petPress",
   "stopTask",
   "pluginCatalog",
@@ -1587,6 +1594,7 @@ export type HostEvent =
   | { topic: "danjuan"; data: DanjuanView }
   | { topic: "login"; data: LoginView }
   | { topic: "pet"; data: PetView }
+  | { topic: "project-permissions"; data: null }
   | { topic: "plugins"; data: PluginView[] }
   | { topic: "mailbox"; data: MailboxView }
   | { topic: "docs"; data: DocsTree };

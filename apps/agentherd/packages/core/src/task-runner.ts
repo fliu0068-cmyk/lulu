@@ -289,6 +289,7 @@ export class TaskRunner {
         from === "herder"
           ? initialPage
           : undefined;
+      if (page) request?.expectNewPage();
       const launchProfile = page
         ? { ...profile, env: { ...profile.env, AGENTHERD_PI_NEW_PAGE: page } }
         : profile;
@@ -1340,6 +1341,7 @@ export class TaskRunner {
         }
         if (u.type === "tool_call_update" && u.toolCallId !== undefined && u.status !== undefined) {
           if (u.status === "completed") f.request?.complete(u.toolCallId);
+          if (u.status === "failed") f.request?.failTool(u.toolCallId);
           ctx.store.setToolStatus(sessionId, u.toolCallId, u.status);
         }
         if (

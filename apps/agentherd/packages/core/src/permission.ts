@@ -35,9 +35,13 @@ export async function onPermission(
   const { opts, store, clock } = ctx;
   const following = ctx.following.get(sessionId);
   const owner = following?.request;
+  // A terminal owner decision must reach the worker in the permission
+  // response itself. The separate cancellation can arrive later.
+  const answerTool = (kind: "allow" | "deny") =>
+    request.respond(kind === "deny" && owner?.reason ? { kind, endTurn: true } : { kind });
   const stale = () => following?.ended || following?.request !== owner || (owner && !owner.active);
   if (stale()) {
-    request.respond({ kind: "deny" });
+    answerTool("deny");
     return;
   }
   // Some clients send request_permission before (or instead of) tool_call.
@@ -119,7 +123,7 @@ export async function onPermission(
   if (result.apply && (!copyPush || result.decision.action === "deny")) {
     const action = result.decision.action;
     if (action === "deny") owner?.close("rule");
-    const answered = (action === "allow" || action === "deny") && request.respond({ kind: action });
+    const answered = (action === "allow" || action === "deny") && answerTool(action);
     if (answered) {
       if (action === "deny") finish("blocked");
       else owner?.allow(request.toolCallId);
@@ -175,7 +179,7 @@ export async function onPermission(
       withoutTarget = { kind: "failed", message: "git" };
     }
     if (request.answered || stale()) {
-      request.respond({ kind: "deny" });
+      answerTool("deny");
       store.updateItem(item.id, { state: "expired", decidedAt: now() });
       return;
     }
@@ -193,7 +197,7 @@ export async function onPermission(
     status: "blocked" | "completed" | "failed" = "blocked",
   ) => {
     if (answer === "allow" && stale()) answer = "deny";
-    const ok = request.respond({ kind: answer });
+    const ok = answerTool(answer);
     if (ok && answer === "allow") owner?.allow(request.toolCallId);
     if (ok && answer === "deny") finish(status);
     if (ok && (!owner || owner.active) && following?.request === owner && !following?.ended)

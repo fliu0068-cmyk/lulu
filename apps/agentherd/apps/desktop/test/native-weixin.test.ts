@@ -68,6 +68,9 @@ it("describes the paired profile without inferring transport health from the Hos
   expect(settings).toContain("桌宠中输入的内容");
   expect(settings).toContain("程序坞");
   expect(settings).toContain("待审批");
+  expect(settings).toContain("选择项目");
+  expect(settings).toContain("查看项目授权");
+  expect(settings).not.toContain("始终允许这个项目");
   expect(settings).not.toMatch(/飞书|微信直连|本机任务审批|微信已连接|type="radio"/);
   const setup = renderToStaticMarkup(createElement(SetupStep));
   expect(setup).toContain("个人微信已绑定");
@@ -108,6 +111,7 @@ it("keeps local and Feishu onboarding without legacy phone invitations", () => {
   channel = { bound: true, connected: true, local: true };
   expect(renderToStaticMarkup(createElement(SetupStep))).toContain("切换到飞书");
   expect(renderToStaticMarkup(createElement(SettingsPage))).toContain("本机任务审批");
+  expect(renderToStaticMarkup(createElement(SettingsPage))).not.toContain("项目授权");
   expect(renderToStaticMarkup(createElement(SettingsPage))).not.toMatch(/微信直连|微信工作目录/);
   expect(taskDetail()).not.toMatch(/微信申请|收回微信授权/);
   channel = { bound: true, connected: true, appId: "example" };
