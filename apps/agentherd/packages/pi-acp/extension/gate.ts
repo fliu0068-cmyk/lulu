@@ -99,7 +99,36 @@ export function runsWithoutAsking(
 
 export default function gate(pi: GateApi): void {
   const trusted = trustedMcpTools(process.env);
+  const page = process.env.AGENTHERD_PI_NEW_PAGE;
+  delete process.env.AGENTHERD_PI_NEW_PAGE;
+  let restricted = false;
+  if (page && /^[a-z0-9_-][a-z0-9_.-]{0,79}\.html$/i.test(page)) {
+    const lifecycle = pi as GateApi & {
+      getActiveTools(): string[];
+      setActiveTools(names: string[]): void;
+      on(event: "session_start" | "agent_end", handler: () => void): void;
+    };
+    let previous: string[] = [];
+    lifecycle.on("session_start", () => {
+      previous = lifecycle.getActiveTools();
+      if (!previous.includes("write") || !previous.includes("read")) return;
+      restricted = true;
+      lifecycle.setActiveTools(["write", "read"]);
+    });
+    lifecycle.on("agent_end", () => {
+      if (!restricted) return;
+      lifecycle.setActiveTools(previous);
+      restricted = false;
+    });
+  }
   pi.on("tool_call", async (event, ctx) => {
+    if (
+      restricted &&
+      page &&
+      (!["write", "read"].includes(event.toolName) ||
+        (event.input.path !== page && event.input.path !== resolve(ctx.cwd, page)))
+    )
+      return { block: true, reason: "Use write or read on " + page + " in the current folder." };
     if (runsWithoutAsking(event.toolName, event.input, ctx.cwd, trusted)) return undefined;
     if (!ctx.hasUI) return { block: true, reason: "AgentHerd could not ask the owner." };
     const answer = await ctx.ui.select(

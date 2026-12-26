@@ -139,7 +139,12 @@ describe("toolCallOf", () => {
     });
   });
 
-  it("cuts long arguments", () => {
+  it("keeps the complete command for rules and review", () => {
+    const command = `echo ${"a".repeat(MAX_ARG_CHARS)}\ngit push`;
+    expect(toolCallOf("1", "bash", { command }, "/p").rawInput.command).toBe(command);
+  });
+
+  it("cuts long file contents", () => {
     const call = toolCallOf("1", "write", { path: "a", content: "x".repeat(5000) }, "/p");
     expect(String(call.rawInput.content)).toHaveLength(MAX_ARG_CHARS + " (5000 chars)".length + 1);
   });

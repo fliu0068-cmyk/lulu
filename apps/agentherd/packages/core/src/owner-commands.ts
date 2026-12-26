@@ -15,12 +15,13 @@ import { HERD_UI_TARGET, herdUiChoices, herdUiPlain } from "@agentherd/protocol/
 import type { Timer } from "./clock.ts";
 import { parseCommand } from "./commands.ts";
 import { type HerdContext, openTasks, say, steerable, type TaskOps } from "./herd-context.ts";
-import type { OwnerImage } from "./herder-port.ts";
+import type { OwnerImage, OwnerSurface } from "./herder-port.ts";
 import { HERDER_RETRY_TARGET } from "./herder-port.ts";
 import { DEFAULT_TIMEOUT_MINUTES, type OwnerInputSource } from "./inbox.ts";
 import { MAILBOX_TARGET } from "./mailbox.ts";
 import { forgetMemory, memoryListText, restoreMemory } from "./memory-commands.ts";
 import type { Relay } from "./relay.ts";
+import { OwnerRequest } from "./request-lifecycle.ts";
 import { WORKSPACE_TARGET } from "./task-runner.ts";
 import type { Task } from "./tasks.ts";
 import { taskTitle } from "./tasks.ts";
@@ -40,7 +41,10 @@ interface OpenChoices {
 
 export class OwnerCommands {
   /** Open questions from the Herder, by ask id. */
-  private readonly asks = new Map<string, { ref: MessageRef; view: AskView; timer: Timer }>();
+  private readonly asks = new Map<
+    string,
+    { ref: MessageRef; view: AskView; timer: Timer; resume: boolean; follow: boolean }
+  >();
   /** Herder replies whose herd-ui choices can still be picked, by target (ADR 0074). */
   private readonly choices = new Map<string, OpenChoices>();
 
@@ -65,7 +69,7 @@ export class OwnerCommands {
       }
       if (inbound.kind === "action") {
         if (this.asks.has(inbound.target))
-          return await this.onAskAnswer(inbound.target, inbound.action);
+          return await this.onAskAnswer(inbound.target, inbound.action, source);
         if (inbound.target === HERDER_RETRY_TARGET) return ctx.herder()?.retry?.();
         if (inbound.target.startsWith(HERD_UI_TARGET)) {
           return await this.onChoice(inbound.target, inbound.action);
@@ -103,24 +107,34 @@ export class OwnerCommands {
       // A reply to a task's message goes to that task (ADR 0043).
       const replyTask =
         inbound.replyTo === undefined ? undefined : ctx.outbox.taskOfReply(inbound.replyTo);
+      const quoted = inbound.replyTo ? ctx.followUps?.reference(inbound.replyTo.id) : undefined;
       // A quote of a closed task must never steer a different, active relay.
       if (
         source === "channel" &&
         ctx.opts.channel.id === "weixin" &&
         inbound.replyTo &&
+        !quoted &&
         (replyTask ? !ctx.following.has(replyTask) : this.relay.current() !== undefined)
       ) {
         await say(ctx, "引用没有对应的活动任务，请指定要继续的任务。");
         return;
       }
-      await this.onOwnerMessage(text, this.saveImages(inbound.images ?? []), replyTask);
+      const surface =
+        ctx.opts.channel.id !== "weixin" ? undefined : source === "channel" ? "weixin" : "desktop";
+      await this.onOwnerMessage(
+        text,
+        this.saveImages(inbound.images ?? []),
+        replyTask,
+        surface,
+        quoted,
+      );
     } catch (error) {
       ctx.store.audit("inbound.error", { message: (error as Error).message });
     }
   }
 
   /** Sends a question with buttons; the answer goes to the Herder. */
-  async ask(text: string, options: string[]): Promise<string> {
+  async ask(text: string, options: string[], resume = false, follow = false): Promise<string> {
     const askId = `ask-${randomUUID()}`;
     const view: AskView = {
       kind: "ask",
@@ -137,7 +151,7 @@ export class OwnerCommands {
         audit: "herder.ask.timed-out",
       });
     });
-    this.asks.set(askId, { ref, view, timer });
+    this.asks.set(askId, { ref, view, timer, resume, follow });
     return askId;
   }
 
@@ -256,8 +270,11 @@ export class OwnerCommands {
     text: string,
     images: OwnerImage[] = [],
     replyTask?: string,
+    surface?: OwnerSurface,
+    quoted?: string,
   ): Promise<void> {
     const { ctx } = this;
+    const request = surface ? new OwnerRequest(ctx, surface) : undefined;
     const command = parseCommand(text);
     const relay = this.relay.current();
     if (relay !== undefined) this.relay.touch();
@@ -272,7 +289,7 @@ export class OwnerCommands {
         await say(ctx, ctx.texts.usage(command.usage));
         return;
       case "run":
-        await this.runCommand(command.agent, command.dir, command.text, images);
+        await this.runCommand(command.agent, command.dir, command.text, images, request);
         return;
       case "relay": {
         const matches = this.findTasks(command.query);
@@ -296,10 +313,12 @@ export class OwnerCommands {
           return;
         }
         ctx.store.audit("relay.interrupt", { taskId: relay.taskId });
-        void this.tasks.interruptTask(relay.taskId, command.text, images).catch(() => {});
+        void this.tasks
+          .interruptTask(relay.taskId, command.text, images, "owner", request)
+          .catch(() => {});
         return;
       case "herder":
-        await this.toHerder(command.text, images);
+        await this.toHerder(command.text, images, surface, undefined, request);
         return;
       case "memory":
         await say(ctx, memoryListText(ctx.store.memory, command.query, ctx.texts));
@@ -311,10 +330,19 @@ export class OwnerCommands {
         await say(ctx, restoreMemory(ctx.store.memory, command.target, ctx.texts));
         return;
       case "text": {
+        if (ctx.followUps && ctx.herder()) {
+          const target = quoted ?? (replyTask ? "task:" + replyTask : undefined);
+          if (target && relay && target !== "task:" + relay.taskId) {
+            await say(ctx, "当前在转接另一个任务，请先结束转接，再指定要继续的任务。");
+            return;
+          }
+          await this.toHerder(command.text, images, surface, target, request);
+          return;
+        }
         const taskId =
           replyTask !== undefined && ctx.following.has(replyTask) ? replyTask : relay?.taskId;
         if (taskId === undefined) {
-          await this.toHerder(command.text, images);
+          await this.toHerder(command.text, images, surface, undefined, request);
           return;
         }
         const f = ctx.following.get(taskId);
@@ -322,14 +350,29 @@ export class OwnerCommands {
         // An agent that takes it reads the message at its next step; others at the turn's end.
         if (f?.busy === true)
           await say(ctx, steerable(f, "owner") ? ctx.texts.steered : ctx.texts.queued);
-        void this.tasks.promptTask(taskId, command.text, images).catch(() => {});
+        void this.tasks.promptTask(taskId, command.text, images, "owner", request).catch(() => {});
         return;
       }
     }
   }
 
-  private async toHerder(text: string, images: OwnerImage[] = []): Promise<void> {
-    // The owner wrote instead of tapping: open questions close; the message may be the answer.
+  private async toHerder(
+    text: string,
+    images: OwnerImage[] = [],
+    surface?: OwnerSurface,
+    quoted?: string,
+    request?: OwnerRequest,
+  ): Promise<void> {
+    // Keep typed input as a message. Only an exact option from one live question
+    // can relate a path (including spaces) to the work that prompted the question.
+    const only = this.asks.size === 1 ? this.asks.values().next().value : undefined;
+    const questionId =
+      only &&
+      !only.resume &&
+      !images.length &&
+      (only.follow || only.view.options.some((o) => o.label === text))
+        ? only.view.askId
+        : undefined;
     for (const askId of [...this.asks.keys()]) {
       await this.closeAsk(askId, this.ctx.texts.answeredInChat, {
         why: "the owner wrote in the chat instead of picking. Their message below may be the answer; do not ask it again.",
@@ -338,11 +381,18 @@ export class OwnerCommands {
     }
     const herder = this.ctx.herder();
     if (herder === undefined) await say(this.ctx, this.ctx.texts.noHerder);
+    else if (request)
+      herder.ownerMessage(text, images, false, questionId, surface, quoted, request);
+    else if (surface || questionId) herder.ownerMessage(text, images, false, questionId, surface);
     else if (images.length === 0) herder.ownerMessage(text);
     else herder.ownerMessage(text, images);
   }
 
-  private async onAskAnswer(askId: string, action: string): Promise<void> {
+  private async onAskAnswer(
+    askId: string,
+    action: string,
+    source: OwnerInputSource,
+  ): Promise<void> {
     const { ctx } = this;
     const ask = this.asks.get(askId);
     const option = ask?.view.options.find((o) => o.action === action);
@@ -355,7 +405,18 @@ export class OwnerCommands {
     } catch (error) {
       ctx.store.audit("send.error", { kind: "ask", message: (error as Error).message });
     }
-    ctx.herder()?.ownerAnswer(ask.view.text, option.label, askId);
+    // Restart prompts originate in the core, outside a Herder turn. They do not pick folders.
+    const id = ask.resume ? undefined : askId;
+    if (ctx.opts.channel.id === "weixin")
+      ctx
+        .herder()
+        ?.ownerAnswer(
+          ask.view.text,
+          option.label,
+          id,
+          new OwnerRequest(ctx, source === "channel" ? "weixin" : "desktop"),
+        );
+    else ctx.herder()?.ownerAnswer(ask.view.text, option.label, id);
   }
 
   private async runCommand(
@@ -363,6 +424,7 @@ export class OwnerCommands {
     dir: string,
     text: string,
     images: OwnerImage[],
+    request?: OwnerRequest,
   ): Promise<void> {
     const { ctx } = this;
     const { profiles, userHome } = ctx.opts;
@@ -382,7 +444,18 @@ export class OwnerCommands {
     }
     await say(ctx, ctx.texts.runAccepted(taskTitle(text)));
     try {
-      const { turn } = await this.tasks.startTask(agent, cwd, text, text, undefined, images);
+      const { turn } = await this.tasks.startTask(
+        agent,
+        cwd,
+        text,
+        text,
+        undefined,
+        images,
+        undefined,
+        "owner",
+        undefined,
+        request,
+      );
       turn.catch(() => {});
     } catch {
       // startTask already sent a report.

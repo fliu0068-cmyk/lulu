@@ -1,6 +1,6 @@
 # Lulu 使用与开发
 
-从[Mac 安装指南](lulu-install.md)开始。打开「噜噜」即可配置模型、微信和可选权限。
+Lulu 只提供源码。先[验证源码](lulu-install.md#从源码验证)，已有安装可直接查看[设置指南](lulu-install.md#连接模型)。打开「噜噜」即可配置模型、微信和可选权限。
 
 ## 个人微信原生通道
 
@@ -44,8 +44,9 @@
 ## 开发与历史
 
 - [从 Issue 到发布的检查清单](lulu-release.md)
+- [从 MiniHarness 到 Lulu](evolution.md) 解释代码维护工作台和桌面助手为什么并存，以及各自如何判断任务完成。
 - [当前架构与演进记录](lulu-architecture.md)
-- [安装、升级和源码构建](lulu-install.md)
+- [源码验证、构建与已有安装](lulu-install.md)
 - [旧版本研究和验收档案](lulu-archive.md) 仅用于追溯决策，旧脚本和旧安装命令已停用。
 - [独立的 MiniHarness 工作台](../WORKBENCH.md)
 

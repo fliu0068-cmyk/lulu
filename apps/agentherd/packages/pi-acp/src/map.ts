@@ -1,5 +1,6 @@
 // Pi tool calls → ACP tool calls (kind, title, locations, rawInput).
 
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import type { ToolCallLocation, ToolKind } from "@agentclientprotocol/sdk";
 
@@ -45,7 +46,8 @@ function shortValues(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
     out[key] =
-      typeof value === "string" && value.length > MAX_ARG_CHARS
+      // Rules and the owner must see the same command that Pi will execute.
+      key !== "command" && typeof value === "string" && value.length > MAX_ARG_CHARS
         ? `${value.slice(0, MAX_ARG_CHARS)}… (${value.length} chars)`
         : value;
   }
@@ -71,11 +73,22 @@ export function toolCallOf(
     const target = path ?? (typeof args.pattern === "string" ? args.pattern : cwd);
     title = `${VERBS[toolName]} ${short(target)}`;
   } else title = toolName;
+  const rawInput = shortValues(args);
+  // Never accept a model-supplied digest. Keep the approved version verifiable
+  // even when the HTML content is cut for the card.
+  delete rawInput.pageDigest;
+  if (
+    toolName === "write" &&
+    path?.toLowerCase().endsWith(".html") &&
+    typeof args.content === "string" &&
+    args.content.length > MAX_ARG_CHARS
+  )
+    rawInput.pageDigest = createHash("sha256").update(args.content).digest("hex");
   return {
     toolCallId,
     title,
     kind: KINDS[toolName] ?? "other",
-    rawInput: shortValues(args),
+    rawInput,
     locations: path === undefined ? [] : [{ path }],
   };
 }

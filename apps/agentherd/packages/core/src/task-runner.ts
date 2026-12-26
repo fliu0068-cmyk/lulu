@@ -30,6 +30,7 @@ import { ACK_WORDS_MAX, tooLong } from "./owner-text.ts";
 import { onPermission } from "./permission.ts";
 import type { Relay } from "./relay.ts";
 import { REPLY_HINT_CHARS, replyHint } from "./report.ts";
+import { OwnerRequest } from "./request-lifecycle.ts";
 import type { StoredTask, TranscriptEntry } from "./store.ts";
 import { askSummary, flushReply, notice, sendReport, setReport } from "./task-report.ts";
 import { projectName, taskTitle } from "./tasks.ts";
@@ -37,6 +38,7 @@ import type { CoreTexts } from "./texts.ts";
 import type { TaskWorkspace } from "./workspace.ts";
 
 export const SESSION_IDLE_MINUTES = 60;
+
 /** Minutes between checks on work an agent left running in the background. */
 export const BACKGROUND_CHECK_MINUTES = 5;
 /** Checks before the task is reported anyway (about half an hour). */
@@ -151,8 +153,17 @@ export class TaskRunner {
     images: OwnerImage[] = [],
     allowed: readonly OutboundStep[] = [],
     from: PromptFrom = "owner",
+    initialPage?: string,
+    request?: OwnerRequest,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
+    if (this.ctx.opts.channel.id === "weixin" && from === "owner")
+      request ??= new OwnerRequest(this.ctx, "desktop");
+    try {
+      request?.reserve(this.ctx);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const abort = new AbortController();
     const pending = this.startFresh(
       profileId,
@@ -164,6 +175,8 @@ export class TaskRunner {
       allowed,
       from,
       abort,
+      initialPage,
+      request,
     ).finally(() => {
       if (launch.task !== undefined) this.startingTasks.delete(launch.task);
       this.starting.delete(abort);
@@ -183,6 +196,8 @@ export class TaskRunner {
     allowed: readonly OutboundStep[],
     from: PromptFrom,
     abort: AbortController,
+    initialPage?: string,
+    request?: OwnerRequest,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }> {
     const { signal } = abort;
     signal.throwIfAborted();
@@ -265,7 +280,19 @@ export class TaskRunner {
     }
 
     try {
-      const connection = await startAgent(profile, {
+      // Restrict only the initial Pi turn for a new, standalone Weixin page.
+      // Do not persist the restriction on the profile or apply it to a resumed task.
+      const page =
+        ctx.opts.channel.id === "weixin" &&
+        workspace.kind === "scratch" &&
+        profile.id === "pi" &&
+        from === "herder"
+          ? initialPage
+          : undefined;
+      const launchProfile = page
+        ? { ...profile, env: { ...profile.env, AGENTHERD_PI_NEW_PAGE: page } }
+        : profile;
+      const connection = await startAgent(launchProfile, {
         cwd: f.cwd,
         signal,
         ...(f.piTransfer ? ctx.store.piLaunch(sessionId, f.piTransfer) : {}),
@@ -300,7 +327,7 @@ export class TaskRunner {
       if (f.ended) throw error;
       if (!uncertain && retired && (await this.switchModel(f, message, signal))) {
         this.started(f, model);
-        return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from) };
+        return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from, request) };
       }
       signal.throwIfAborted();
       setReport(ctx, f, ctx.texts.couldNotStart(message));
@@ -311,7 +338,7 @@ export class TaskRunner {
     }
     this.listen(f, f.connection, f.agentSessionId);
     this.started(f, model);
-    return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from) };
+    return { taskId: sessionId, turn: this.firstPrompt(f, prompt, images, from, request) };
   }
 
   /** A failed preparation can leave a Pi child even before newSession returns. */
@@ -349,9 +376,10 @@ export class TaskRunner {
     prompt: string,
     images: OwnerImage[],
     from: PromptFrom,
+    request?: OwnerRequest,
   ): Promise<RunResult> {
     // Enqueue the initial request ahead of follow-ups without letting either run yet.
-    const turn = this.promptTask(f.task.id, prompt, images, from, true);
+    const turn = this.promptTask(f.task.id, prompt, images, from, true, false, request);
     delete f.starting;
     void this.pump(f);
     return turn;
@@ -532,6 +560,7 @@ export class TaskRunner {
     from: PromptFrom = "owner",
     first = false,
     ownerAuthorized = false,
+    request?: OwnerRequest,
   ): Promise<RunResult> {
     if (this.stopping) return Promise.reject(new Error("Lulu is stopping"));
     const f = this.ctx.following.get(taskId);
@@ -557,6 +586,16 @@ export class TaskRunner {
       return Promise.reject(new Error(f.endedWhy ?? "task ended during startup"));
     if (!first && f.profile.id === ZCODE_PROFILE && from !== "owner" && !ownerAuthorized) {
       return Promise.reject(new Error("continuing a ZCode task requires the owner's message"));
+    }
+    if (this.ctx.opts.channel.id === "weixin" && from === "owner")
+      request ??= new OwnerRequest(this.ctx, "desktop");
+    if (request) {
+      try {
+        if (!first) request.reserve(this.ctx);
+        request.bind(this.ctx, f);
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
     const forOwner = from !== "pull-request";
     const trigger = forOwner ? this.takeOwnerMessage() : undefined;
@@ -584,6 +623,7 @@ export class TaskRunner {
       this.toldUnsure(taskId, unsure);
       return new Promise<RunResult>((resolve, reject) => {
         const entry: QueuedPrompt = {
+          ...(request ? { request } : {}),
           text: prompt,
           images,
           from,
@@ -593,7 +633,7 @@ export class TaskRunner {
         };
         // While a turn runs, an agent that takes it reads the message at its next step (ADR 0063).
         if (first) f.queue.unshift(entry);
-        else if (steerable(f, from)) this.steer(f, entry);
+        else if (!request && steerable(f, from)) this.steer(f, entry);
         else this.enqueue(f, entry);
       });
     };
@@ -1062,11 +1102,13 @@ export class TaskRunner {
     text: string,
     images?: OwnerImage[],
     from: PromptFrom = "owner",
+    request?: OwnerRequest,
   ): Promise<RunResult> {
     const f = this.ctx.following.get(taskId);
     if (f === undefined) throw new Error(`unknown task ${taskId}`);
-    const next = this.ops.promptTask(taskId, text, images, from);
+    const next = this.ops.promptTask(taskId, text, images, from, request);
     if (f.busy && f.connection !== undefined && f.agentSessionId !== undefined) {
+      f.request?.close("cancel");
       await f.connection.cancel(f.agentSessionId);
     }
     return next;
@@ -1077,6 +1119,7 @@ export class TaskRunner {
     const f = this.ctx.following.get(taskId);
     if (f === undefined || f.ended) throw new Error(`task ${taskId} is not open`);
     if (f.busy && f.connection !== undefined && f.agentSessionId !== undefined) {
+      f.request?.close("cancel");
       await f.connection.cancel(f.agentSessionId);
     }
   }
@@ -1119,8 +1162,10 @@ export class TaskRunner {
         f.piShutdownUnrecorded = true;
       }
     }
+    f.request?.close("cancel");
     f.ended = true;
     f.endedWhy = why;
+    if (why === ctx.texts.endedByOwner) ctx.followUps?.cancel(taskId);
     if (f.piShutdownUnrecorded) delete f.endedAt;
     else f.endedAt = ctx.clock.now().toISOString();
     f.idleTimer?.cancel();
@@ -1132,7 +1177,10 @@ export class TaskRunner {
     const cancelled = !f.busy && this.folders.has(f) && why === ctx.texts.endedByOwner;
     if (!f.busy) this.releaseFolder(f);
     const unread = f.queue.splice(0);
-    for (const queued of unread) queued.reject(new Error(`the task ended: ${why}`));
+    for (const queued of unread) {
+      queued.request?.close("cancel");
+      queued.reject(new Error(`the task ended: ${why}`));
+    }
     delete f.connection;
     delete f.modeConfirmed;
     ctx.mcp.revoke(taskId);
@@ -1267,6 +1315,10 @@ export class TaskRunner {
     f.offs = [
       connection.on("permission", (request) => {
         if (request.sessionId !== agentSessionId) return;
+        if (f.connection !== connection || f.ended || (f.request && !f.request.active)) {
+          request.respond({ kind: "deny" });
+          return;
+        }
         ctx.watchdog.event(sessionId);
         void onPermission(ctx, sessionId, f.profile, f.cwd, request).catch((error: Error) => {
           // Never leave the agent without an answer it can act on: cancel, never allow.
@@ -1275,12 +1327,19 @@ export class TaskRunner {
         });
       }),
       connection.on("update", (u) => {
-        if (u.sessionId !== agentSessionId) return;
+        if (
+          u.sessionId !== agentSessionId ||
+          f.connection !== connection ||
+          f.ended ||
+          f.request?.summary()
+        )
+          return;
         if (u.type === "message") {
           f.turn.text += u.text ?? "";
           f.pending = (f.pending ?? "") + (u.text ?? "");
         }
         if (u.type === "tool_call_update" && u.toolCallId !== undefined && u.status !== undefined) {
+          if (u.status === "completed") f.request?.complete(u.toolCallId);
           ctx.store.setToolStatus(sessionId, u.toolCallId, u.status);
         }
         if (
@@ -1400,6 +1459,7 @@ export class TaskRunner {
 
   stopDispatch(): void {
     this.stopping = true;
+    for (const f of this.ctx.following.values()) f.request?.close("cancel");
     for (const abort of this.reopening.keys()) abort.abort(new Error("Lulu is stopping"));
     for (const abort of this.starting.keys()) abort.abort(new Error("Lulu is stopping"));
   }
@@ -1444,6 +1504,8 @@ export class TaskRunner {
     // AgentHerd's own prompts (background checks, pull request activity) are not the owner's asks.
     if (next.wake !== true && next.from !== "pull-request") f.ownerTurns = (f.ownerTurns ?? 0) + 1;
     f.steered = [];
+    if (next.request) f.request = next.request;
+    else delete f.request;
     const turn = this.runTurn(
       f,
       next.text,
@@ -1462,6 +1524,7 @@ export class TaskRunner {
       next.reject(error as Error);
       for (const read of f.steered.splice(0)) read.reject(error as Error);
     } finally {
+      next.request?.close("finished");
       this.turns.delete(f);
       f.busy = false;
       this.releaseFolder(f);
@@ -1725,6 +1788,7 @@ export class TaskRunner {
     if (connection === undefined || agentSessionId === undefined) {
       throw new Error(`task ${sessionId} has no session`);
     }
+    if (ctx.followUps) f.followTurn = ctx.followUps.begin(sessionId);
     await this.syncIn(f);
     // The owner's prompt ends the wait for background work; a check keeps the count.
     if (!wake) this.stopBackground(f);
@@ -1773,6 +1837,7 @@ export class TaskRunner {
         !wake && from === "owner" && f.profile.id === "pi"
           ? ctx.store.desktopReturnGuard(sessionId)
           : undefined;
+      if (f.request && !f.request.active) throw Error("Owner request stopped");
       const { stopReason } = await connection.prompt(
         agentSessionId,
         prompt,
@@ -1780,7 +1845,9 @@ export class TaskRunner {
       );
       settleTools();
       ctx.watchdog.turnEnded(sessionId);
-      f.finished = stopReason === "end_turn";
+      f.finished = !f.request?.reason && stopReason === "end_turn";
+      // Close the dispatch window before sync-out or delivery can yield.
+      f.request?.close("finished");
       f.turnsEnded = (f.turnsEnded ?? 0) + 1;
       flushReply(ctx, f);
       ctx.store.audit("turn.ended", { sessionId, stopReason });
@@ -1789,6 +1856,13 @@ export class TaskRunner {
       ctx.registry.set(sessionId, "idle");
       await ctx.inbox.expireSession(sessionId, ctx.texts.turnEnded);
       const reply = f.turn.text;
+      const stopped = f.request?.summary();
+      if (stopped) {
+        this.stopBackground(f);
+        delete f.report;
+        await sendReport(ctx, f, stopped, null);
+        return { sessionId, stopReason };
+      }
       if (this.relay.current()?.taskId === sessionId) {
         setReport(ctx, f, ctx.texts.relayed(firstLine(reply)));
         await say(ctx, reply.trim() === "" ? ctx.texts.noReply : reply, f.task.title);
@@ -1871,6 +1945,7 @@ export class TaskRunner {
       // Losing a reply does not prove that the worker never made a change.
       // Startup failures before dispatch still use the normal selection logic.
       if (
+        !f.request?.reason &&
         !ctx.opts.requireOriginalSession &&
         !requiresDesktopOwner(ctx.store, sessionId) &&
         (await this.switchModel(f, message))
@@ -1880,6 +1955,7 @@ export class TaskRunner {
         f.queue.unshift(...read);
         return this.runTurn(f, text, images, wake, trigger, from);
       }
+      f.request?.close("failed");
       const conflicts = await this.syncOut(f);
       // The owner ended it mid-turn: stopped, not failed (ADR 0072).
       const stopped = f.ended && f.endedWhy === ctx.texts.endedByOwner;
@@ -1889,7 +1965,8 @@ export class TaskRunner {
       await sendReport(
         ctx,
         f,
-        stopped ? ctx.texts.stoppedByOwner : ctx.texts.failedBody(message),
+        f.request?.summary() ??
+          (stopped ? ctx.texts.stoppedByOwner : ctx.texts.failedBody(message)),
         null,
       );
       await this.tellConflicts(f, conflicts);

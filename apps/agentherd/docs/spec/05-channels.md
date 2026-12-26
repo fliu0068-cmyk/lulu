@@ -39,8 +39,34 @@ usable quote, `待审批` gives a separate one-use code for each live request. R
 with the decision and that code within five minutes. A new code replaces the old one.
 The desktop can decide the same item. The channel does not edit or pin messages.
 
+Weixin shows the complete redacted command, including repeated lines and all paths, even
+when several requests share a desktop card. Omit the title if the body already starts
+with that exact line. A file verb and a repeated path can share one line. A change to the
+underlying fields still invalidates the old quote and code. Above 2,800 UTF-16 code units
+in the summary or on a cut body, direct the owner to the desktop without offering approval.
+A decision acknowledges permission. The task's report carries the outcome.
+
+A quoted completion report identifies its task, even if another task reports
+the same filename. A follow-up can restart the worker of a task still on the
+board. The quote selects a task, not a historical file version, and grants no
+file transfer permission. The adapter rejects unknown or expired references.
+
+For a verified standalone HTML page, the native adapter can add an explicit
+pickup offer to a completed report ([0136](../adr/0136-lulu-weixin-page-pickup.md)).
+Quote the complete offer and reply `发给我`, or send `取文件` and use one
+`取件 <code>` within five minutes. A bare request lists candidates. A quote
+or code selects the exact approved version. Consume outstanding offers for
+that version before upload. The Host checks the paired owner, scratch root,
+finished Pi write, current bytes, single hard link and 1 MiB cap. List at
+most five verified results from the last 100 decisions within 24 hours.
+Only upload the checked bytes to the Weixin CDN. Send the attachment only
+to the bound owner. Missing receipts never trigger an automatic resend.
+
 Tool progress uses SDK items 11 and 12 with the same run and call IDs. Send the
 tool name and outcome only. A failed progress write cannot authorize or rerun a tool.
+With `LULU_WEIXIN_PROGRESS_TRACE=1`, the adapter logs a random pair ID, start or end,
+outcome, transport state and milliseconds since startup to stderr. The states distinguish
+observed, queued, skipped, accepted and unconfirmed. Client visibility needs a phone check.
 
 ## 1. Channel interface
 
@@ -222,3 +248,28 @@ goes to the host log. A Markdown image on the web becomes a link.
 A new channel is a package `channel-<id>` that implements the interface, plus a setup page
 in the desktop app. It must pass the shared channel contract tests (send, update, owner
 check, duplicate action, reply mapping).
+
+## Paired Weixin delivery receipts
+
+PetFeed can accept a message while the phone is unreachable. For changes
+tracked under [ADR 0137](../adr/0137-lulu-follow-up.md), the adapter claims
+one attempt per current version. Check every part of a long message.
+A successful response without a server message ID cannot support a quote.
+Unknown results, including partial writes, never trigger automatic retries.
+An accepted response does not establish that a phone displayed anything.
+
+Only a fresh, deduplicated message from the linked owner provides a recovery
+context. After handling that message, send only current, pending summaries.
+A poll, a different profile or an expired quote cannot restore an old
+conversation. Ordinary messages and previous approval decisions stay out of
+recovery. File pickup continues to require its own valid request.
+
+
+### Requesting a page in Weixin
+
+The paired adapter handles explicit file requests before the model.
+For example, a complete quote with “直接给我文件” or “发给我 HTML 文件”
+requests that report's verified HTML file. Without a quote, offer
+single-use choices. A filename, partial quote or bare verb grants no
+access. An unknown upload outcome must not trigger an automatic retry.
+Remembered text about sending source code cannot override these rules.

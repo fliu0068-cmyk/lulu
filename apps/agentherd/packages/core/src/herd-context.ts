@@ -33,6 +33,7 @@ import type { Completer, Embedder } from "./memory-store.ts";
 import type { Outbox } from "./outbox.ts";
 import type { Registry } from "./registry.ts";
 import type { ReportFile } from "./report.ts";
+import type { OwnerRequest } from "./request-lifecycle.ts";
 import type { SocialSource } from "./social-watch.ts";
 import type { SourceHealth } from "./source-health.ts";
 import type { Store } from "./store.ts";
@@ -44,6 +45,8 @@ import type { Watchdog } from "./watchdog.ts";
 import type { TaskWorkspace, Workspaces } from "./workspace.ts";
 
 export interface HerdOptions {
+  followUpScope?: string;
+  bindingCurrent?: () => boolean;
   /** Queue overlapping local turns when either task works directly in the folder. */
   serializeLocalFolders?: boolean;
   /** Never resubmit a dispatched prompt or substitute a new session on recovery. */
@@ -203,6 +206,8 @@ export interface AgentModels {
 
 /** Per-task state that only the Herd and its listeners use. */
 export interface Following {
+  request?: OwnerRequest;
+  followTurn?: string;
   task: Task;
   profile: AgentProfile;
   /** Where the agent runs: the task's copy, its folder, or its scratch folder. */
@@ -290,6 +295,7 @@ export interface Following {
 export type PromptFrom = "owner" | "herder" | "pull-request";
 
 export interface QueuedPrompt {
+  request?: OwnerRequest;
   text: string;
   images: OwnerImage[];
   /** Who sent it; the owner when not set. */
@@ -316,6 +322,7 @@ export function steerable(f: Following, from: PromptFrom): boolean {
   return (
     from !== "pull-request" &&
     f.busy &&
+    !f.request &&
     f.waking !== true &&
     !f.ended &&
     f.starting !== true &&
@@ -332,6 +339,7 @@ export interface RunResult {
 
 /** What the parts of the Herd share. The Herd owns it; the parts only read the fields. */
 export interface HerdContext {
+  followUps?: import("./follow-up.ts").FollowUps;
   readonly runnerId: string;
   readonly opts: HerdOptions;
   readonly store: Store;
@@ -377,18 +385,22 @@ export interface TaskOps {
     images?: OwnerImage[],
     allowed?: readonly OutboundStep[],
     from?: PromptFrom,
+    initialPage?: string,
+    request?: OwnerRequest,
   ): Promise<{ taskId: string; turn: Promise<RunResult> }>;
   promptTask(
     taskId: string,
     text: string,
     images?: OwnerImage[],
     from?: PromptFrom,
+    request?: OwnerRequest,
   ): Promise<RunResult>;
   interruptTask(
     taskId: string,
     text: string,
     images?: OwnerImage[],
     from?: PromptFrom,
+    request?: OwnerRequest,
   ): Promise<RunResult>;
   endTask(taskId: string, why: string): Promise<void>;
   /** Puts the task's version of the files both it and the owner changed into the project. */

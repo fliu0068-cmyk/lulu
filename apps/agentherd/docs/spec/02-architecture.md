@@ -161,6 +161,13 @@ right; dark is the base palette in `tokens.css`, light replaces values only.
 All TypeScript is erasable syntax only (`erasableSyntaxOnly`), so Node runs the sources
 directly with type stripping; there is no build step for packages.
 
+The macOS build copies the deployed Host into the app before signing.
+Workspace files and their packaged copies must have independent inodes.
+Links from `host/node_modules/@agentherd` resolve to the app's own
+`host/packages`. Every Host symlink must resolve inside that Host.
+This preserves the source layout used by Node while keeping later edits
+in the workspace from changing signed resources.
+
 ## 6. Cost
 
 - ACP sessions cost one agent process each, as they would without AgentHerd.

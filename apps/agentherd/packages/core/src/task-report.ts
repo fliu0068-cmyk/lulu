@@ -1,5 +1,6 @@
 // Task reports: the completion report, watchdog alarms, and the stage on the board.
 
+import { createHash } from "node:crypto";
 import type { MessageRef, TextTone } from "@agentherd/protocol";
 import type { Timer } from "./clock.ts";
 import { headTail } from "./cut-text.ts";
@@ -39,13 +40,13 @@ export async function notice(
   kind: NoticeKind,
   f: Following | undefined,
   text: string,
-  options: { tone?: TextTone; replyTo?: MessageRef } = {},
+  options: { tone?: TextTone; replyTo?: MessageRef; alreadyAnnounced?: boolean } = {},
 ): Promise<NoticeLevel> {
   const chosen = noticeLevel(ctx.store, kind);
   const level = chosen === "board" && f === undefined ? "push" : chosen;
   ctx.store.audit("notice", { kind, level, ...(f === undefined ? {} : { taskId: f.task.id }) });
   if (level === "board" && f !== undefined) setReport(ctx, f, text);
-  if (level === "push") {
+  if (level === "push" && !options.alreadyAnnounced) {
     await say(ctx, text, f?.task.title, options.tone, f?.task.id, options.replyTo);
   }
   return level;
@@ -56,6 +57,11 @@ export async function notice(
  * summary the board line. Needing the owner, being stuck or failing reaches the owner at once.
  */
 export function applyReport(ctx: HerdContext, f: Following, report: HerdReport): void {
+  const turn = f.followTurn;
+  if (report.state === "progress" && f.report && f.report.state !== "progress") {
+    ctx.followUps?.resolve("task:" + f.task.id);
+    delete f.notified;
+  }
   f.report = report;
   f.reportAt = f.turn.toolCalls;
   ctx.store.audit("task.herd_report", {
@@ -84,6 +90,40 @@ export function applyReport(ctx: HerdContext, f: Following, report: HerdReport):
       reply: f.turn.text,
       report,
     });
+    if (ctx.followUps && turn) {
+      if (
+        f.followTurn !== turn ||
+        f.report?.state !== state ||
+        f.report.summary !== report.summary ||
+        (f.ended && f.endedWhy === ctx.texts.endedByOwner)
+      )
+        return;
+      const text = words || ctx.texts.reportNotice(state, report.summary);
+      await ctx.followUps.publish(
+        {
+          id: "task:" + f.task.id,
+          turn,
+          taskId: f.task.id,
+          change: state + ":" + createHash("sha256").update(report.summary).digest("hex"),
+          summary:
+            f.task.title +
+            " · " +
+            ctx.texts.reportNotice(
+              state,
+              ctx.opts.locale === "en"
+                ? "Check task details or reply here."
+                : "请查看任务详情或直接回复。",
+            ),
+        },
+        {
+          kind: "text",
+          text,
+          taskLabel: f.task.title,
+          ...(state === "waiting" ? {} : { tone: "alarm" as const }),
+        },
+      );
+      return;
+    }
     if (words === "") return;
     await say(
       ctx,
@@ -92,7 +132,7 @@ export function applyReport(ctx: HerdContext, f: Following, report: HerdReport):
       state === "waiting" ? undefined : "alarm",
       f.task.id,
     );
-  })();
+  })().catch(() => ctx.store.audit("report.notice-failed", { taskId: f.task.id }));
 }
 
 /** How long a message waits for the Herder's words before it goes out without them. */
@@ -214,8 +254,9 @@ async function writeReport(
     }
   }
   // Its turn was cut because the owner ended the task: stopped, not failed (ADR 0072).
-  const stopped = f.ended && f.endedWhy === ctx.texts.endedByOwner && !f.finished;
-  const speaks = toOwner && ctx.herder()?.voice !== undefined;
+  const stopped =
+    !!f.request?.summary() || (f.ended && f.endedWhy === ctx.texts.endedByOwner && !f.finished);
+  const speaks = toOwner && !f.request?.summary() && ctx.herder()?.voice !== undefined;
   let body: ReportBody;
   if (speaks) {
     const words = await voice(ctx, {
@@ -226,14 +267,14 @@ async function writeReport(
       reply,
       ...(own && f.report !== undefined ? { report: f.report } : {}),
     });
-    if (words === "") {
+    if (words === "" && !ctx.followUps) {
       ctx.store.audit("report.silent", { taskId: f.task.id });
       setReport(ctx, f, ctx.texts.reported(firstLine(reply)));
       return;
     }
     const full = reply.trim();
     body = {
-      body: words ?? (full === "" ? ctx.texts.noReply : ctx.texts.herderUnvoiced),
+      body: words || (full === "" ? ctx.texts.noReply : ctx.texts.herderUnvoiced),
       summarized: full !== "",
       ...(full === "" ? {} : { fullReply: full }),
     };
@@ -250,9 +291,29 @@ async function writeReport(
   const view = reportView(f.task, body, ctx.clock.now(), ctx.texts);
   if (toOwner) {
     // Kept and retried until the channel takes it; a reply to it goes to the task (ADR 0043).
-    const ref = await ctx.outbox.send(view, f.task.id);
+    const ref =
+      ctx.followUps &&
+      f.followTurn &&
+      view.result !== "stopped" &&
+      f.endedWhy !== ctx.texts.endedByOwner
+        ? await ctx.followUps.publish(
+            {
+              id: "task:" + f.task.id,
+              taskId: f.task.id,
+              turn: f.followTurn,
+              change: view.result,
+              summary:
+                f.task.title +
+                " · " +
+                ctx.texts.result[view.result] +
+                (ctx.opts.locale === "en" ? ". Reply here to continue." : "。可直接回复继续处理。"),
+            },
+            view,
+          )
+        : await ctx.outbox.send(view, f.task.id);
     ctx.store.audit(ref === undefined ? "report.queued" : "report.sent", {
       taskId: f.task.id,
+      ...(ctx.followUps ? { receipt: "local-channel" } : {}),
       summarized: body.summarized,
     });
   } else {
@@ -303,7 +364,7 @@ function withDocuments(ctx: HerdContext, body: ReportBody, reply: string): Repor
 
 export async function onAlarm(ctx: HerdContext, alarm: Alarm): Promise<void> {
   const f = ctx.following.get(alarm.sessionId);
-  if (f === undefined) return;
+  if (f === undefined || f.request?.reason) return;
   f.alarm = true;
   ctx.store.audit("watchdog.alarm", { ...alarm });
   setReport(ctx, f, ctx.texts.watchdog(alarm.detail));

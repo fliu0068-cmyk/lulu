@@ -17,6 +17,7 @@ import type { HerdReport } from "./mcp-gateway.ts";
 import type { Completer, Embedder, MemoryStore } from "./memory-store.ts";
 import type { NoticeKind, NoticeLevel } from "./notices.ts";
 import type { ActionChoice } from "./pipeline.ts";
+import type { OwnerRequest } from "./request-lifecycle.ts";
 import type { Schedule } from "./schedules.ts";
 import type { DecisionRow, TranscriptEntry } from "./store.ts";
 import type { Task } from "./tasks.ts";
@@ -41,6 +42,9 @@ export interface FeedItem {
   /** Already told to the owner in an earlier digest. */
   seen: boolean;
 }
+
+/** Source of a single owner turn in a paired Lulu session. It confers no permission. */
+export type OwnerSurface = "weixin" | "desktop";
 
 /** An image the owner sent, saved under `<home>/attachments`. */
 export interface OwnerImage {
@@ -131,7 +135,18 @@ export interface ToolProgress {
   status?: "completed" | "failed" | "blocked" | "unknown";
 }
 
+export interface FollowCandidate {
+  id: string;
+  key: string;
+  label: string;
+}
 export interface HerderHost {
+  followUp?: {
+    candidates(): FollowCandidate[];
+    watch(url: string): Promise<string>;
+    read(id: string): Promise<string>;
+    dismiss(id: string, key: string): void;
+  };
   toolProgress?(event: ToolProgress): void;
   readonly locale: Locale;
   readonly texts: CoreTexts;
@@ -164,8 +179,17 @@ export interface HerderHost {
     images?: OwnerImage[],
     /** Steps leaving the Mac the owner allowed for this task in their request (ADR 0056). */
     allowed?: readonly OutboundStep[],
+    /** Limit the first Pi turn to this page. This hint never grants write access. */
+    initialPage?: string,
+    request?: OwnerRequest,
   ): Promise<string>;
-  promptTask(taskId: string, text: string, images?: OwnerImage[], ownerAuthorized?: boolean): void;
+  promptTask(
+    taskId: string,
+    text: string,
+    images?: OwnerImage[],
+    ownerAuthorized?: boolean,
+    request?: OwnerRequest,
+  ): void;
   /** A new short name for a task, when its work changed. */
   renameTask(taskId: string, name: string): void;
   cancelTurn(taskId: string): Promise<void>;
@@ -181,7 +205,7 @@ export interface HerderHost {
    * nothing waits on them. Unsent ones are dropped; sent ones lose their button.
    */
   closeAlerts?(why: "done" | "stale"): Promise<void>;
-  ask(text: string, options: string[]): Promise<string | undefined>;
+  ask(text: string, options: string[], follow?: boolean): Promise<string | undefined>;
   /** Names of the owner's connected apps; agents use them (docs/spec/09-agent-tools.md §3). */
   apps?(): string[];
   /** The owner's mailbox sources (ADR 0099). */
@@ -408,9 +432,18 @@ export function isHerderAlert(view: View): boolean {
 
 /** Calls return at once; the Herder works through them one at a time. */
 export interface HerderPort {
-  /** `text` may be empty when the owner sent only images. */
-  ownerMessage(text: string, images?: OwnerImage[], handedBack?: boolean): void;
-  ownerAnswer(question: string, answer: string, questionId?: string): void;
+  idle?(): Promise<void>;
+  /** Text may be empty for images. A typed option can refer only to the live question it closed. */
+  ownerMessage(
+    text: string,
+    images?: OwnerImage[],
+    handedBack?: boolean,
+    questionId?: string,
+    surface?: OwnerSurface,
+    quoted?: string,
+    request?: OwnerRequest,
+  ): void;
+  ownerAnswer(question: string, answer: string, questionId?: string, request?: OwnerRequest): void;
   event(event: HerderEvent): void;
   /**
    * New work the owner tapped 「开任务」 on, or a watch they made automatic found (ADR 0052): a

@@ -37,6 +37,11 @@ Each milestone is split into plans under [`plans/`](../../plans/README.md).
 
 | ID | Scenario | Milestone | Test |
 | --- | --- | --- | --- |
+| E2E-LULU-PROJECT | Start a new page with 0, 1 or 2 dirty namesakes. With scripted replies and installed Pi, allow one write by quote and check the read-back and unchanged original files and indexes. Pick an existing folder with spaces from the other surface in both directions. Reject a wrong folder and a replay. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/herder/test/tools.test.ts`, `packages/herder/test/herder.test.ts` |
+| E2E-LULU-CHECKED-FIXTURE | Test only. Offer installed Pi one fixed-page tool, quote one approval, and verify exclusive creation and read-back. Reject an occupied target, links, cancellation, a replaced directory, extra input and reuse. Do not register this fixture for owner tasks. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [negative tests](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs) |
+| E2E-LULU-PAGE-PICKUP | Switch between Weixin and pet, keep the current surface separate from owner text, restrict the first Pi turn, and verify the file bytes via a fake CDN. Reject ambiguous identity, links, changes, replay, expired requests and partial quotes. | Lulu | [Native tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), [gate](../../../../scripts/lulu-v2/weixin/checked-page.test.mjs), `packages/herder/test/herder.test.ts`, `packages/herder/test/tools.test.ts` |
+| E2E-LULU-REPORT-REPLY | Start two tasks reporting the same filename. A quote of the first report continues the first task, even after its worker exits. An unknown quote reaches neither task. No file is transferred by this test. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) |
+| E2E-LULU-REVIEW | Keep a multiline command intact through Pi and grouped approvals. Verify duplicate removal, stale quotes, desktop fallback and the distinction between permission and completion. Pair concurrent progress, simulate a stalled send and distinguish acceptance from unknown delivery. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs), `packages/pi-acp/test/unit.test.ts` |
 | E2E-LULU-WEIXIN | Start on the phone, continue in the pet, verify a closed unmerged PR via web_read, pair tool events and deny an ACP request by quoting its exact message. Reject stale or ambiguous approvals and check the emergency code. | Lulu | [Native channel tests](../../../../scripts/lulu-v2/weixin/native-channel.test.mjs) |
 | E2E-APPROVE | Mock agent requests approval; card is sent; owner taps Allow; the agent receives allow; card shows final state | M1 | `packages/core/test/e2e/approval.e2e.test.ts` |
 | E2E-MASS-DELETE-WINDOWS | Windows shell `execute` calls carrying `rawInput.command` (including wrapped `cmd` / `powershell` / `pwsh`, PowerShell pipelines/comma lists, and glued `rd`/`del` switches) escalate mass deletes to the owner in every mode while routine scoped operations follow normal rules | M1 | `packages/core/test/e2e/approval.e2e.test.ts`, `packages/core/test/pipeline.test.ts`, `packages/rules/test/mass-delete.test.ts` |
@@ -220,3 +225,45 @@ When a late interruption notice cannot read or mark the owner's uncertain
 actions, roll back the notice and keep the interrupted task queued. On the
 next scan verify one complete warning, no replay and an unchanged pending
 phone submission.
+
+### E2E-LULU-FOLLOW-UP
+
+Use temporary homes, scripted model responses and local Weixin and GitHub
+fixtures. Run the native channel suite with the bundled Pi executable,
+plus the Core notification, follow-up, GitHub, Herder and Host suites.
+
+1. Start a page on the desktop. Reply by voice on Weixin without quoting.
+   Approve the edit separately. Check the original task ID, file bytes,
+   unchanged neighboring project and exactly one continuation.
+2. Give two pages the same filename. Answer one question with the page
+   name. Race a second answer against it. Check one dispatch and the
+   original constraints. Reject stale quotes and changed candidates.
+3. Offer and confirm a read-only PR watch. Poll one review three times.
+   Expect one alert, no worker and a chat draft only. Verify that a
+   delegated watch still wakes its worker and emits no duplicate merge.
+4. Restart with failed checks pending. Simulate a different binding and
+   an unavailable PR. On recovery after merge, show only the merge.
+   Check that unknown writes, ordinary chat and closed approvals stay quiet.
+5. Fail Host startup and reconnect. Only the active instance may claim
+   delivery. Pause and remove the watch, restart and check it stays removed.
+
+Separately verify real model decisions and physical phone receipt during
+active use, after silence, before first contact after restart and following
+reconnection. The local tests provide no evidence of phone visibility.
+
+
+## E2E-LULU-REQUEST-STOP
+
+Run `packages/core/test/e2e/request-stop.e2e.test.ts` with an isolated
+owner and a scripted ACP worker. On denial, expiry, a failed decision
+card or a changed binding, close the request before waking the worker.
+Late answers and retries cannot reopen it. A fresh instruction gets a
+new request. Test both desktop and phone replies.
+
+Use `scripts/lulu-v2/weixin/page-journey.test.mjs` in the outer repository
+to exercise a new page and a separate edit on the same task. Check that
+two existing namesake projects stay unchanged. Request the file by
+quoting the report. Decrypt and compare the simulated upload. Replay
+the quote and try a stale approval. Check that both have no effect.
+Run against the signed application with its own Node before making the
+disk image. A scripted transport cannot establish phone receipt.
