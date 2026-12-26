@@ -1,7 +1,7 @@
 import type { DiscoveryChange, DiscoveryView } from "./api.ts";
-import { DiscoveryWorker, offlineDiscovery } from "./discovery-worker.ts";
-import { githubOriginal, type ReadOriginal } from "./discovery-source.ts";
+import { discoveryOriginal, type ReadOriginal } from "./discovery-source.ts";
 import { leaveDiscoveryProfile } from "./discovery-store.ts";
+import { DiscoveryWorker, offlineDiscovery } from "./discovery-worker.ts";
 import { findLessons } from "./lulu-class.ts";
 import { prepareFileGrant } from "./scoped-files.ts";
 import { prepareProjectTest } from "./task-exec.ts";
@@ -1419,7 +1419,7 @@ export class Host implements HostApi {
                 })),
             read:
               this.opts.discoveryRead ??
-              githubOriginal(
+              discoveryOriginal(
                 (text) => herd.store.memory.redact(text),
                 this.opts.fetch ? { fetch: this.opts.fetch } : {},
               ),

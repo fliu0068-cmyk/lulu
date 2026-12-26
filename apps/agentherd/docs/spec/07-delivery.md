@@ -737,3 +737,22 @@ updates. Check one outcome per start, ID reuse in the next turn, missing
 server IDs, unknown results and malformed hints. Hold the writer through
 several turns. Assert bounded progress, one pending notice, a prompt
 question, and successful recovery after the backlog drains.
+
+## Lulu opportunity check
+
+With a disposable profile, give the owner a concrete job goal, then try
+a research question in another profile. Run Settings → 主动发现 → 检查一次.
+Verify an original link, a personal basis, a direct quote, uncertainty and
+a time. An opening also has a location and a separate qualification. Reopen,
+check again, resolve and pause. Check that another role at the same company
+stays paused. A different company remains available. With a new correction,
+reconsider the same opening even if the planner cites older context.
+
+A malformed ID, an unrelated page, a failed lookup and a fabricated quote
+cannot produce a verified item. An empty list, an expired deadline and a
+personally irrelevant paper are distinct from transport failures. A private
+search string cannot leave for a board. No automatic application or message.
+Record real model, public source and desktop results separately.
+
+[Tests](../../packages/host/test/discovery-opportunities.test.ts) ·
+[ADR 0161](../adr/0161-lulu-opportunities.md)

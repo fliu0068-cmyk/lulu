@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Group, IconTile, Row, Section, Switch } from "./ui";
 
 const outcomes: Record<DiscoveryCheck["outcome"], string> = {
-  empty: "这次没有值得查证的问题",
+  empty: "这次没有合适的发现",
   verified: "已核实一条发现",
   unchanged: "原文没有实质变化，已更新核实时间",
   expired: "原始事项已失效",
@@ -32,7 +32,12 @@ const when = (iso: string) =>
   });
 
 function OriginalLink({ url }: { url: string }) {
-  if (!url.startsWith("https://github.com/")) return null;
+  if (
+    !/^https:\/\/(?:github\.com\/|arxiv\.org\/abs\/\d{4}\.\d{4,5}v\d+$|careers\.tencent\.com\/jobdesc\.html\?postId=\d+$|(?:job-)?boards\.greenhouse\.io\/(?:canonical|cloudflare)\/jobs\/\d+$)/.test(
+      url,
+    )
+  )
+    return null;
   return (
     <Button
       variant="link"
@@ -62,7 +67,7 @@ function Finding({
   const label = item.resolved
     ? "已解决"
     : paused
-      ? "项目已暂停"
+      ? "来源已暂停"
       : item.status === "expired"
         ? "已失效"
         : item.status === "unavailable"
@@ -78,12 +83,26 @@ function Finding({
         </span>
       </summary>
       <div className="mt-2 flex flex-col gap-2 break-words text-ink-2">
+        {item.opportunity && <div className="font-medium text-ink">{item.opportunity.title}</div>}
+        {item.opportunity?.kind === "job" && (
+          <p>
+            招聘页面列出 · {item.opportunity.location} ·{" "}
+            {item.opportunity.deadline
+              ? `截止于 ${when(item.opportunity.deadline)}`
+              : "未核实截止日期"}
+          </p>
+        )}
         <div className="font-medium text-ink">{item.question}</div>
         <p>{historical ? "本次未能核实之前的结论。以下摘录仅作历史参考。" : item.reason}</p>
         <blockquote className="border-line-strong border-l-2 pl-3 text-ink-muted">
           <span className="mr-1 font-medium">{historical ? "上次原文摘录" : "原文摘录"}</span>{" "}
           {item.fact}
         </blockquote>
+        {item.opportunity?.kind === "job" && item.opportunity.requirement && (
+          <blockquote className="border-line-strong border-l-2 pl-3 text-ink-muted">
+            {historical ? "上次条件摘录" : "岗位条件"} · {item.opportunity.requirement}
+          </blockquote>
+        )}
         {!historical && <p>尚未确认 · {item.unknown}</p>}
         <details>
           <summary className="cursor-pointer text-ink-muted">查看选题依据</summary>
@@ -116,7 +135,7 @@ function Finding({
             disabled={busy}
             onClick={() => change({ kind: "pause", topic: item.topic, paused: !paused })}
           >
-            {paused ? "恢复此项目" : "暂停此项目"}
+            {paused ? "恢复此来源" : "暂停此来源"}
           </Button>
         </div>
       </div>
@@ -174,7 +193,7 @@ export function DiscoverySection() {
   return (
     <Section
       title="主动发现"
-      hint="每 6 小时检查支持的 GitHub 项目和近期订阅，也会在收到待分拣的新来信时检查。一次最多查证一件事，结果只在这里显示。"
+      hint="每 6 小时从招聘、论文、GitHub 项目和近期订阅中选题。收到符合条件的订阅来信也会检查。一次最多查证一件事，结果只在这里显示。"
     >
       <Group>
         <Row
@@ -184,7 +203,7 @@ export function DiscoverySection() {
             </IconTile>
           }
           title="从近期对话和记忆中选题"
-          description="会将相关片段交给已配置的模型，可能产生费用。只读公开原文，不自动发消息或创建任务。"
+          description="会将相关片段交给已配置的模型，可能产生费用。只用预设方向查公开原文，不代投、不发消息或创建任务。"
           trailing={
             <Switch
               label="主动发现"
@@ -231,7 +250,7 @@ export function DiscoverySection() {
                   disabled={busy}
                   onClick={() => void change({ kind: "pause", topic: current.topic, paused: true })}
                 >
-                  暂停此项目
+                  暂停此来源
                 </Button>
               ) : (
                 <Button

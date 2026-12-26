@@ -1,0 +1,288 @@
+import { Store } from "@agentherd/core";
+import { afterEach, expect, it, vi } from "vitest";
+import type { Source } from "../src/discovery-context.ts";
+import * as readers from "../src/discovery-source.ts";
+import { DiscoveryWorker } from "../src/discovery-worker.ts";
+
+const job = "腾讯招聘 · 后端开发";
+const paper = "arXiv · inference serving";
+const position = "2098594908700061696";
+const responsibility = "负责建设低延迟的后端服务。";
+const requirement = "要求熟悉 Java 和关系数据库。";
+const abstract = "Scheduling improves inference latency under bursty arrivals.";
+const posting = {
+  PostId: position,
+  RecruitPostName: "Java 后端开发",
+  LocationName: "武汉",
+  Responsibility: responsibility,
+  Requirement: requirement,
+};
+const article = "2612.12345";
+const feed = (id = article) =>
+  new Response(
+    "<feed><entry><id>http://arxiv.org/abs/" +
+      id +
+      "v2</id><summary>Only a snippet.</summary></entry></feed>",
+    { headers: { "content-type": "application/atom+xml" } },
+  );
+const page = (id = article) =>
+  new Response(
+    "<title>[" +
+      id +
+      'v2] Scheduling for inference</title><meta name="citation_arxiv_id" content="' +
+      id +
+      '" />' +
+      '<blockquote class="abstract mathjax"><span>Abstract:</span>' +
+      abstract +
+      "</blockquote>",
+    { headers: { "content-type": "text/html" } },
+  );
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const close of cleanups.splice(0).reverse()) close();
+});
+function setup(source: string, responses: Response[], assessment?: Record<string, unknown> | null) {
+  const db = Store.open(":memory:");
+  cleanups.push(() => db.close());
+  const owner = source === paper ? "我在研究突发请求下的推理调度。" : "我在找 Java 后端岗位。";
+  db.addHerderTurn("owner", owner);
+  const request = vi.fn<typeof fetch>(async () => {
+    const response = responses.shift();
+    if (!response) throw Error("unexpected request");
+    return response;
+  });
+  const rank = vi.fn(async () =>
+    JSON.stringify(
+      assessment === undefined
+        ? {
+            decision: "digest",
+            fact: source === paper ? abstract : responsibility,
+            ...(source === paper ? {} : { requirement }),
+            relevance: owner,
+            reason: "这能帮助比较现有方案。",
+            unknown: "仍需核对个人限制。",
+          }
+        : assessment,
+    ),
+  );
+  const worker = new DiscoveryWorker({
+    live: () => true,
+    quiet: () => false,
+    overBudget: () => false,
+    changed: () => {},
+    db,
+    identity: "example",
+    read: (...args) =>
+      readers.discoveryOriginal((s) => s, { fetch: request, resolve: async () => ["1.1.1.1"] })(
+        ...args,
+      ),
+    complete: async (_, raw) => {
+      const data = JSON.parse(raw);
+      if ("original" in data) return rank();
+      const choice = data.sources.find((s: Source) => s.source === source);
+      return JSON.stringify(
+        choice
+          ? {
+              index: choice.index,
+              refs: ["turn:1"],
+              question: "有什么直接相关的新进展？",
+              validUntil: new Date(Date.now() + 36_000_000).toISOString(),
+            }
+          : null,
+      );
+    },
+  });
+  cleanups.push(() => worker.stop());
+  const session = worker.view().session;
+  worker.change(session, { kind: "enable", enabled: true });
+  const check = async () => {
+    worker.change(session, { kind: "check" });
+    await vi.waitFor(() => expect(worker.view().running).toBe(false), { interval: 2 });
+    return worker.view();
+  };
+  return { check, worker, request, rank, session, db };
+}
+const list = () => Response.json({ Code: 200, Data: { Count: 1, Posts: [{ PostId: position }] } });
+const detail = (changes = {}) => Response.json({ Code: 200, Data: { ...posting, ...changes } });
+
+it("keeps long recruitment IDs exact and verifies duties and requirements before showing an opening", async () => {
+  const h = setup(job, [
+    list(),
+    detail(),
+    list(),
+    detail(),
+    list(),
+    detail({ Requirement: `${requirement}需全职。` }),
+  ]);
+  const first = await h.check();
+  expect(first.last?.outcome).toBe("verified");
+  expect(first.items[0]).toMatchObject({
+    url: `https://careers.tencent.com/jobdesc.html?postId=${position}`,
+    fact: responsibility,
+    opportunity: { kind: "job", title: posting.RecruitPostName, location: "武汉", requirement },
+  });
+  expect(h.request.mock.calls.map(([url]) => decodeURIComponent(String(url)))).toEqual([
+    "https://careers.tencent.com/tencentcareer/api/post/Query?pageIndex=1&pageSize=5&language=zh-cn&keyword=后端开发",
+    "https://careers.tencent.com/tencentcareer/api/post/ByPostId?postId=" +
+      position +
+      "&language=zh-cn",
+  ]);
+  expect((await h.check()).last?.outcome).toBe("unchanged");
+  const changed = await h.check();
+  expect(changed.items).toHaveLength(1);
+  expect(changed.items[0].version).not.toBe(first.items[0].version);
+  expect(h.rank).toHaveBeenCalledTimes(2);
+  const { id, version, topic } = changed.items[0];
+  h.worker.change(h.session, { kind: "resolve", id, version, resolved: true });
+  h.worker.change(h.session, { kind: "pause", topic, paused: true });
+  expect((await h.check()).last?.outcome).toBe("empty");
+  expect(h.request).toHaveBeenCalledTimes(6);
+});
+
+it("checks the versioned paper page, never the index snippet, and records its canonical identity", async () => {
+  const h = setup(paper, [feed(), page()]);
+  const result = await h.check();
+  expect(result.items[0]).toMatchObject({
+    id: `arxiv:${article}`,
+    url: `https://arxiv.org/abs/${article}v2`,
+    fact: abstract,
+    opportunity: { kind: "paper", title: "Scheduling for inference" },
+  });
+  expect(h.request).toHaveBeenCalledTimes(2);
+  expect(String(h.request.mock.calls[0][0])).not.toContain(encodeURIComponent("研究"));
+});
+it("separates a valid empty list and no personal impact from a failed or mismatched original", async () => {
+  const h = setup(
+    job,
+    [
+      Response.json({ Code: 200, Data: { Count: 0, Posts: [] } }),
+      list(),
+      detail({ PostId: "1" }),
+      list(),
+      detail(),
+      list(),
+      new Response("denied", { status: 403 }),
+    ],
+    null,
+  );
+  const outcomes = [];
+  for (let i = 0; i < 4; i++) outcomes.push((await h.check()).last?.outcome);
+  expect(outcomes).toEqual(["empty", "unavailable", "empty", "unavailable"]);
+  expect(h.worker.view().items).toHaveLength(0);
+  expect(h.rank).toHaveBeenCalledOnce();
+});
+it("refuses a substituted paper, a foreign ID or a snippet cited as proof", async () => {
+  const h = setup(paper, [feed(), page("2612.99999"), feed("../../private"), feed(), page()], {
+    decision: "now",
+    fact: "Only a snippet.",
+    relevance: "我在研究突发请求下的推理调度。",
+    reason: "需要关注",
+    unknown: "未复现",
+  });
+  for (const outcome of ["unavailable", "unavailable", "model"])
+    expect((await h.check()).last?.outcome).toBe(outcome);
+  expect(h.request).toHaveBeenCalledTimes(5);
+  expect(h.worker.view().items).toHaveLength(0);
+});
+
+it("skips an applied opening, and never accepts an invented qualification or personal reason", async () => {
+  const review = {
+    decision: "now",
+    fact: responsibility,
+    reason: "可以考虑",
+    unknown: "没有确认学历",
+    requirement,
+    relevance: "我在找 Java 后端岗位。",
+  };
+  for (const bad of [
+    { requirement: responsibility },
+    { requirement: "完全不要求工作经验。" },
+    { relevance: "我已经获得了博士学位。" },
+  ]) {
+    const h = setup(job, [list(), detail()], { ...review, ...bad });
+    expect((await h.check()).last?.outcome).toBe("model");
+    expect(h.worker.view().items).toHaveLength(0);
+  }
+  const h = setup(job, [list(), detail(), list(), detail({ IsClosed: true }), list()]);
+  const item = (await h.check()).items[0];
+  expect((await h.check()).items[0]).toMatchObject({ status: "expired", decision: "noted" });
+  const current = h.worker.view().items[0];
+  h.worker.change(h.session, {
+    kind: "resolve",
+    id: item.id,
+    version: current.version,
+    resolved: true,
+  });
+  expect((await h.check()).last?.outcome).toBe("empty");
+  expect(h.request).toHaveBeenCalledTimes(5);
+  expect(h.rank).toHaveBeenCalledOnce();
+});
+
+it("rechecks new owner context even when the model cites the same old message", async () => {
+  const h = setup(job, [list(), detail(), list(), detail()]);
+  await h.check();
+  h.db.addHerderTurn("owner", "这个岗位已投递。");
+  h.rank.mockResolvedValueOnce("null");
+  const result = await h.check();
+  expect(result.last?.outcome).toBe("empty");
+  expect(result.items[0].decision).toBe("noted");
+  expect(h.rank).toHaveBeenCalledTimes(2);
+});
+
+const company = "Cloudflare · Software Engineering Intern";
+const title = "Software Engineer Intern";
+const board = () => Response.json({ jobs: [{ title, id: 123 }] });
+const ad = (changes = {}) =>
+  Response.json({
+    id: 123,
+    title,
+    absolute_url: "https://boards.greenhouse.io/cloudflare/jobs/123?gh_jid=123",
+    location: { name: "In-Office" },
+    application_deadline: null,
+    content: `&lt;p&gt;${responsibility}&lt;/p&gt;&lt;h3&gt;Qualifications&lt;/h3&gt;&lt;p&gt;${requirement}&lt;/p&gt;`,
+    ...changes,
+  });
+it("validates the first-party board path, section boundaries, status and deadline", async () => {
+  const h = setup(company, [
+    board(),
+    ad(),
+    board(),
+    ad({ absolute_url: "https://example.org/cloudflare/jobs/123" }),
+    board(),
+    ad({ id: 234 }),
+    board(),
+    ad({ application_deadline: "2000-01-01T01:00:00Z" }),
+  ]);
+  expect((await h.check()).items[0]).toMatchObject({
+    status: "verified",
+    url: "https://boards.greenhouse.io/cloudflare/jobs/123",
+  });
+  for (const outcome of ["unavailable", "unavailable", "expired"])
+    expect((await h.check()).last?.outcome).toBe(outcome);
+  expect(h.worker.view().items).toHaveLength(1);
+  expect(h.rank).toHaveBeenCalledOnce();
+});
+it("never promotes an index to evidence or turns a model string into a public request", async () => {
+  const request = vi.fn<typeof fetch>();
+  const read = readers.discoveryOriginal((x) => x, {
+    fetch: request,
+    resolve: async () => ["1.1.1.1"],
+  });
+  const signal = new AbortController().signal;
+  const bogus: Source = {
+    kind: "job",
+    repo: "",
+    source: "external",
+    topic: "jobs:tencent",
+    url: "https://example.org",
+    resource: "private text",
+  };
+  expect(await read(bogus, signal)).toBe("unavailable");
+  expect(request).not.toHaveBeenCalled();
+  const h = setup(job, [
+    list(),
+    Response.json({ Code: 200, Data: { PostId: position, snippet: responsibility } }),
+  ]);
+  expect((await h.check()).last?.outcome).toBe("unavailable");
+  expect(h.rank).not.toHaveBeenCalled();
+});

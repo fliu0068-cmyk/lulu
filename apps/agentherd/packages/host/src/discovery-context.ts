@@ -33,6 +33,7 @@ export function ownerClues(db: Store, since: number, now: number): Clue[] {
 }
 
 export interface Source {
+  kind?: "job" | "paper";
   topic: string;
   source: string;
   repo: string;

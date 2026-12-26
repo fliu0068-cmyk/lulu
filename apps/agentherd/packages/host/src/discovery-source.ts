@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type LookupOptions, readPublicOriginal } from "@agentherd/herder";
 import { releaseTag, type Source } from "./discovery-context.ts";
+import { readOpportunity } from "./discovery-opportunities.ts";
 
 export interface Original {
   id: string;
@@ -8,12 +9,33 @@ export interface Original {
   url: string;
   text: string;
   expired: boolean;
+  opportunity?:
+    | {
+        kind: "job";
+        title: string;
+        location: string;
+        deadline?: string;
+        duties: string;
+        requirements: string;
+      }
+    | { kind: "paper"; title: string };
 }
 
 export type ReadOriginal = (
   source: Source,
   signal: AbortSignal,
-) => Promise<Original | "expired" | "unavailable">;
+  skip?: Set<string>,
+) => Promise<Original | "expired" | "unavailable" | "empty">;
+
+export function discoveryOriginal(
+  redact: (text: string) => string,
+  network: Pick<LookupOptions, "fetch" | "resolve"> = {},
+): ReadOriginal {
+  const opportunity = readOpportunity(redact, network);
+  const github = githubOriginal(redact, network);
+  return (source, signal, skip) =>
+    source.kind ? opportunity(source, signal, skip) : github(source, signal);
+}
 
 /** Get the first-party record itself. Do not accept snippets, search results,
  * repository home pages, redirects, or the text of the mailbox letter as proof. */

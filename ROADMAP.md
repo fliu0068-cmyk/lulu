@@ -14,7 +14,7 @@
 
 ## 主动发现
 
-[#98](https://github.com/fliu0068-cmyk/lulu/issues/98) 覆盖[桌面本地审阅](docs/lulu-install.md#主动发现)，先核实公开项目更新，验证选题、分拣、暂停、去重和档案隔离。真实模型效果与[桌面场景](apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-local-discovery)分别验收。更多业务来源、主动对话和跨端接续留待后续，1.0.4 不含此功能。
+[#98](https://github.com/fliu0068-cmyk/lulu/issues/98) 覆盖[桌面本地审阅](docs/lulu-install.md#主动发现)，先核实公开项目更新，验证选题、分拣、暂停、去重和档案隔离。真实模型效果与[桌面场景](apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-local-discovery)分别验收。[#101](https://github.com/fliu0068-cmyk/lulu/issues/101) 加入求职与科研，按[岗位和论文场景](apps/agentherd/docs/spec/07-delivery.md#lulu-opportunity-check)核实限定来源与关联。升学、课业、导师通知、主动对话和跨端接续留待后续。1.0.4 不含此功能。
 
 ## 还缺哪些证据
 

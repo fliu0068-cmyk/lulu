@@ -1164,6 +1164,11 @@ export type MailboxSourceView = MailboxSource & { nextAt?: string };
 
 /** Only the local Settings page consumes these. A rank is never a delivery receipt. */
 export interface DiscoveryItem {
+  /** Reassess a match when a newer owner constraint appears outside the cited basis. */
+  contextVersion?: string;
+  opportunity?:
+    | { kind: "job"; title: string; location: string; deadline?: string; requirement?: string }
+    | { kind: "paper"; title: string };
   id: string;
   topic: string;
   source: string;
