@@ -71,6 +71,13 @@ cancellation or binding loss before answering pending calls. A task
 can resume later without inheriting any previous approval. A file
 pickup has an independent proof of origin and a single-use reference.
 
+Closing a paired request invalidates its pending Herder message immediately,
+including while the provider is still answering. The stop survives in-memory
+backoff and does not carry approval into a retry. If the pairing changes or
+cannot be verified, neither a later action nor a new model request nor the
+old reply may cross that boundary. Already started operations still need
+their own completion or uncertainty record.
+
 For a draft from a watched PR, check the live pairing before and after
 the read. Match the reminder version and relay again before returning
 feedback to the model. A failed check discards the feedback. Reading it

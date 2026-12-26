@@ -18,6 +18,10 @@
 
 [#72](https://github.com/fliu0068-cmyk/lulu/issues/72) 的 [E2E-LULU-ADMISSION](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-admission) 对照任务队列、审批、保存的回答和两端提示。执行器确实接收后才报接单。任务重开超时后再恢复、配对变化、需要桌面恢复均不得补交。普通咨询仍由模型回答。脚本回复覆盖没有调用工具、全部失败和部分接单。真实模型的自由表达和手机实收留待单独核验。
 
+## 开发源码的拒绝和撤销
+
+[#88](https://github.com/fliu0068-cmyk/lulu/issues/88) 的 [E2E-LULU-HERDER-STOP](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-herder-stop) 用脚本模型和模拟通道验证主管收到停止决定后的表现。同批后续动作不再开始，不因等待重试、重启或迟到的回复继续办理。配对已变化或无法核实时，不把旧回复发给新账号。已经开始的动作可能完成，须看任务报告区分完成和结果未确认。若连接申请后模型中断，应提示先核对提问或「应用连接」，避免自动重复申请。另测独立读取并发、新请求和其他未处理消息。手机实收与安装版另验。
+
 ## 开发源码的续改选择
 
 [#76](https://github.com/fliu0068-cmyk/lulu/issues/76) 在脚本模型和临时任务中核对[实际转交](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-page-selection)。先在桌宠要求把标题改蓝，再从微信答「报名那份，正文字一个都不要改」。插入无关提醒后，只向报名任务提交一次原要求和补充限制。单纯咨询、引用冲突、取消、改目录、失效引用和只说限制均不应执行。仍须另验真实模型、审批后的文件差异和手机结果。

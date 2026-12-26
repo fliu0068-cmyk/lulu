@@ -1004,6 +1004,7 @@ export function herderTools(
           !t.images.length
             ? singleNewPage(t.destinationRequest ?? t.typedText)
             : undefined;
+        t.request?.checkBinding();
         const taskId = await host
           .startTask(
             profile,
@@ -1146,7 +1147,7 @@ export function herderTools(
           if (t.admission) t.admission.reason = "unknown";
           throw Error("Task acceptance could not be verified. Check its status before retrying.");
         }
-        if (name !== undefined && name !== "") {
+        if (name !== undefined && name !== "" && !t.request?.interrupted) {
           try {
             host.renameTask(task.id, name);
           } catch {

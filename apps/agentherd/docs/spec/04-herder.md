@@ -17,6 +17,14 @@ The surface informs presentation. Only the original request supplies the
 initial page name. A model's added context, report or file card grants no
 permission to transfer a file. See [0136](../adr/0136-lulu-weixin-page-pickup.md).
 
+The Herder uses the same request stop as the worker for a paired owner
+turn. A batch containing an action runs in order. Independent read-only
+batches can still overlap. Recheck the request at execution, after any
+preparation that can yield, and before another model call. A terminal
+decision stops the remaining actions. Normal admission and ordinary task
+completion keep their reports. See [0138](../adr/0138-lulu-owner-request.md)
+and [0144](../adr/0144-lulu-terminal-denial.md).
+
 On a fresh owner message in paired Weixin, the Herder can propose
 `request_page` alone. It may name only words used by the owner. A quoted
 task, a relay, a held turn, a scheduled job or desktop input cannot carry

@@ -435,8 +435,15 @@ for (const outcome of ["current", "dismissed", "unpaired", "unavailable"]) {
       await f.channel.recovery;
       await f.channel.queue;
       assert.equal(interrupted, true);
-      assert.equal(results.length, 1);
-      assert.equal(results[0].includes(feedback), outcome === "current");
+      // Lost or uncheckable pairing ends the request before another model call.
+      // A dismissed review still gives the same owner a safe explanation.
+      const stopped = outcome === "unpaired" || outcome === "unavailable";
+      assert.equal(results.length, stopped ? 0 : 1);
+      assert.equal(results.some((r) => r.includes(feedback)), outcome === "current");
+      if (stopped) {
+        assert.ok(f.sent.every((m) => !m.text?.includes("已核对")));
+        assert.ok(!JSON.stringify(herd.store.herderLog()).includes(feedback));
+      }
       assert.deepEqual(herd.tasks(), []);
       assert.deepEqual(feed.pending(), []);
       assert.ok(f.sent.every((m) => !m.text?.includes(feedback)));

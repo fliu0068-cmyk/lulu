@@ -1,5 +1,19 @@
 # 07. Delivery
 
+### E2E-LULU-HERDER-STOP
+
+In `packages/herder/test/owner-stop.test.ts`, script one model batch that
+hands work to a task and then tries to end a different task. Close the
+first request synchronously and during the wait. Check actual callbacks,
+renames, model calls, alerts, replies and restart state. Repeat during
+backoff, key lookup and pairing loss. Preserve a fresh owner turn, a
+separate pending message and two concurrent public reads. Lose the model
+response after a connection question and count the questions.
+In `page-journey.test.mjs`, interrupt a review read by losing the pairing
+or making its check throw. Expect no follow-up model call or stale message.
+The paired and dismissed controls still reach the model, with feedback
+only for the current review.
+
 ### E2E-LULU-OWNER-PAGE-REQUEST
 
 In `current-page.test.mjs`, request the sole current page in text and a
