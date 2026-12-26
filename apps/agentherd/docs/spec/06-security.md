@@ -157,4 +157,5 @@ optional. Accept only the panel's current main frame. The renderer selects
 a standard folder and either listing or temporary creation. Never accept
 a supplied path. Check all listings without writing. Report unavailable,
 unverified and cleanup outcomes separately. A check grants no authority
-to a task. Revalidate actual operations independently.
+to a task. Revalidate actual operations independently. Closing a panel cancels
+its folder probe. Each panel owns its busy state.

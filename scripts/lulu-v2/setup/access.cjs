@@ -5,7 +5,7 @@ const { pathToFileURL } = require("node:url");
 // The signed panel lives in Resources/app/setup and the helper in Resources/trial.
 const runtime = join(__dirname, "../../trial");
 const view = join(__dirname, "access.html");
-let panel, checking = false;
+let panel;
 
 function openAccess({ filesHome }, parent) {
   if (panel) { panel.show(); panel.focus(); return; }
@@ -19,6 +19,8 @@ function openAccess({ filesHome }, parent) {
     },
   });
   panel = current;
+  const lifetime = new AbortController();
+  let checking = false;
   current.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   current.webContents.on("will-navigate", (event) => event.preventDefault());
   ipcMain.handle("lulu:access", async (event, key) => {
@@ -36,7 +38,7 @@ function openAccess({ filesHome }, parent) {
       // The renderer may select a capability, never a path, program or argument.
       const { probe } = await import(pathToFileURL(join(runtime, "scripts/lulu-v2/setup/access.mjs")).href);
       if (panel !== current) return "error";
-      return await probe(key, filesHome, join(runtime, "LuluFiles"));
+      return await probe(key, filesHome, join(runtime, "LuluFiles"), lifetime.signal);
     } catch {
       return "error";
     } finally {
@@ -44,6 +46,7 @@ function openAccess({ filesHome }, parent) {
     }
   });
   current.once("closed", () => {
+    lifetime.abort();
     ipcMain.removeHandler("lulu:access");
     panel = undefined;
   });

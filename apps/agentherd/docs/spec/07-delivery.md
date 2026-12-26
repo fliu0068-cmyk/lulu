@@ -397,7 +397,9 @@ both source and signed candidates. Use temporary folders only. Confirm
 listing on a read-only folder and failure of exclusive creation there.
 Allow creation, retest, revoke write access and retest again. The original
 file must remain intact. Check symlinks, missing directories, unexpected
-helper responses and uncertain cleanup.
+helper responses and uncertain cleanup. Close during a pending probe
+and reopen immediately. The next panel can start its own check, and late
+completion of the old probe cannot clear the new busy state.
 
 Run `scripts/lulu-v2/setup/fixtures/access-panel.cjs` with Electron on a Mac.
 Exercise both the setup sheet and independent window. Check that opening,
