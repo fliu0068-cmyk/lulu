@@ -372,3 +372,20 @@ single-use code. A stale code, generic approval, test-only choice or
 account-wide answer must leave the pending decision unchanged.
 If the answer is missing its quote, direct the owner to the original
 card or the fresh code list. A help message cannot become an approval.
+
+### Page edits after a private title query
+
+A request to leave a web page's body alone may proceed to ordinary routing
+when a current completion has page evidence. A quote must identify that live
+update. Unquoted text must independently name a page. Preserve the original
+words, including the restriction. This check neither chooses the task nor
+confers write access. Incomplete quotes, unverified context and requests
+to read message bodies stay private. Do not strip line breaks to qualify a
+mixed request for this exception. Preserve the privacy flag on this path.
+
+Delivery still removes the stored pickup proof. Keep at most 128 accepted
+report digests in this binding's memory. For this routing check, compare
+the live page to the digest for the same current report. A pending report
+can use its existing proof. An uncertain send, restart after acceptance,
+changed version or superseded report supplies no exception. No digest
+authorizes pickup, a task choice or a write.

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { titleQuery } from "../../../apps/agentherd/packages/host/src/visible-titles.ts";
 import { weixinPages } from "../../../apps/agentherd/packages/host/src/weixin-pages.ts";
 import { decryptAesEcb } from "./node_modules/@tencent-weixin/openclaw-weixin/dist/src/cdn/aes-ecb.js";
 import { WeixinChannel } from "./native-channel.mjs";
@@ -2066,6 +2067,38 @@ async function offlinePage(t, noIds = false) {
   };
   return { ...f, pages, uploads, reconnect };
 }
+
+test("a settled page report still separates an edit from a private title query", async (t) => {
+  const f = await offlinePage(t);
+  const report = await f.reconnect();
+  const [entry] = f.follow.current();
+  assert.equal(entry.status, "accepted");
+  assert.equal(entry.pageVersion, undefined);
+  const messages = [];
+  f.channel.sink = async (message) => messages.push(message);
+  let reads = 0;
+  f.channel.titleQuery = titleQuery(async () => {
+    reads++;
+    return { state: "ok", app: "com.bot.pc.doubao", field: "conversation-title",
+      visible: true, rows: [{ title: "合成课表" }] };
+  });
+  const edit = "报名页，别动正文，只改标题";
+  await f.say("列出豆包当前可见的会话名");
+  await f.say(edit, report.id);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].text, edit);
+  assert.ok(messages[0].replyTo);
+  await f.say("读这些会话最后一条", report.id);
+  await f.say(edit);
+  assert.equal(messages.length, 2);
+  f.pages[0].version = "newer";
+  await f.say(edit, report.id);
+  await f.say(edit);
+  assert.equal(messages.length, 2);
+  assert.equal(reads, 1);
+  assert.doesNotMatch(JSON.stringify(messages), /合成课表/u);
+  assert.equal(f.uploads.length, 0);
+});
 
 for (const noIds of [false, true]) {
   test("recovered page offers only its approved bytes by " + (noIds ? "code" : "quote"), async (t) => {

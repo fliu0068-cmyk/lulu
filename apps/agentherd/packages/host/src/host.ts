@@ -1869,7 +1869,9 @@ export class Host implements HostApi {
     }
     // This answer lives only in this request's return value. Skip style,
     // history, chat echoes, agent dispatch and the normal notification feed.
-    const privateReply = await this.privateTitles(text, paths.length === 0);
+    const privateReply = await this.privateTitles(text, paths.length === 0, () =>
+      paths.length === 0 ? { updates: this.herd?.followUps?.pageEvidence() ?? [] } : undefined,
+    );
     if (privateReply !== undefined) return { ...this.pet(), privateReply };
     const locale = this.config().locale ?? DEFAULT_LOCALE;
     if (isSharedCommand(text) || isTopic(text))

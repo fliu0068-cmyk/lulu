@@ -628,3 +628,16 @@ topic with a named page. No target question is needed. Test stale menu
 references, changed versions, duplicate prefixes, conflicting quotes,
 cancellation, mixed folder restrictions and capture requests in the
 Herder tool tests. This checks hand-off, not the resulting file bytes.
+
+### E2E-LULU-PRIVATE-PAGE
+
+After a synthetic title query, cite a current page report and request a
+larger heading with no body edits. Verify verbatim routing and the original
+quote. Repeat without a quote and with a named page. Reject mixed requests
+for message content (including an implicit “read the previous one”), stale
+updates, partial references, compound lines and lost page proof.
+Only one title read is allowed. No returned title reaches the shared feed.
+See the Host and Weixin `visible-titles` tests. Task selection and write
+approval are separate checks. Repeat with a real follow-up journal and an
+accepted recovery message. Verify that replacing the page or reopening the
+store cannot reuse the in-memory evidence.
