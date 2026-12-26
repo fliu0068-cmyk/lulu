@@ -22,7 +22,14 @@ import { ZCODE_PROFILE } from "@agentherd/protocol";
 import { OUTBOUND_STEPS, type OutboundStep, stepsSaidIn } from "@agentherd/rules";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { agentForModel, complexCode, isGptModel, taskChecklist } from "./agent-models.ts";
-import { type FollowArgs, type FollowTurn, followAction, verified } from "./continuity.ts";
+import {
+  type FollowArgs,
+  type FollowTurn,
+  followAction,
+  followCancelled,
+  followInstruction,
+  verified,
+} from "./continuity.ts";
 import { mailboxTools, sourceLine } from "./mailbox-tools.ts";
 import {
   decisionsText,
@@ -740,6 +747,7 @@ export function herderTools(
         if (
           f &&
           (f.used ||
+            followCancelled(f, t.typedText) ||
             (f.offer &&
               !(
                 args.newTopic &&
@@ -1036,11 +1044,7 @@ export function herderTools(
           const combined = original ? original + "\n" + reply : reply;
           if (args.task !== task.id || ![original, reply, combined].includes(args.text.trim()))
             throw Error("Use the exact task and owner's full instruction.");
-          args = {
-            ...args,
-            text:
-              follow.needsAction || args.text.trim() === combined ? combined : (original ?? reply),
-          };
+          args = { ...args, text: followInstruction(follow, reply) };
           follow.used = true;
         }
         const profile = host.taskProfileId?.(task.id);

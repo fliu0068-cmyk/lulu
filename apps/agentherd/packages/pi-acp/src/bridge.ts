@@ -86,7 +86,8 @@ interface Turn {
   client: AgentContext;
   done: (result: { stopReason: StopReason } | Error) => void;
   error?: string;
-  /** Set by `session/cancel`: the turn ends `cancelled` even if Pi finishes it normally. */
+  /** A terminal denial and a session cancellation share one abort. */
+  stopping?: Promise<void>;
   cancelled?: boolean;
   /** The current assistant message wrote text. */
   wrote?: boolean;
@@ -160,6 +161,18 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
       .catch(() => {});
   }
 
+  function stopTurn(s: Session, turn: Turn): Promise<void> {
+    if (turn.stopping) return turn.stopping;
+    turn.cancelled = true;
+    // Clear queued steers before aborting. Write the abort ahead of the
+    // gate reply on the same pipe. Pi can wait for that reply to settle,
+    // so waiting here for its abort acknowledgement would deadlock.
+    turn.stopping = dropSteers(s).then(() => {
+      if (s.turn === turn) void s.pi.request({ type: "abort" });
+    });
+    return turn.stopping;
+  }
+
   async function ask(s: Session, request: PiRecord): Promise<void> {
     const id = String(request.id);
     const cancel = () => s.pi.send({ type: "extension_ui_response", id, cancelled: true });
@@ -169,9 +182,10 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
       if (DIALOGS.has(String(request.method))) cancel();
       return;
     }
+    const turn = s.turn;
     const toolCall = toolCallOf(question.toolCallId, question.toolName, question.input, s.cwd);
     try {
-      const answer = await s.turn.client.request(methods.client.session.requestPermission, {
+      const answer = await turn.client.request(methods.client.session.requestPermission, {
         sessionId: s.id,
         toolCall: { ...toolCall, status: "pending" },
         options: [
@@ -180,13 +194,18 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
         ],
       });
       const chosen = answer.outcome.outcome === "selected" ? answer.outcome.optionId : undefined;
-      if (retired) cancel();
+      const meta = answer._meta?.agentherd as { endTurn?: unknown } | undefined;
+      if (s.turn === turn && chosen !== "allow-once" && meta?.endTurn === true)
+        await stopTurn(s, turn);
+      else if (turn.stopping) await turn.stopping;
+      if (retired || s.turn !== turn || turn.cancelled) cancel();
       else if (chosen === "allow-once")
         s.pi.send({ type: "extension_ui_response", id, value: ALLOW });
       else if (chosen === "reject-once") {
         s.pi.send({ type: "extension_ui_response", id, value: DENY });
       } else cancel();
     } catch {
+      if (turn.stopping) await turn.stopping;
       cancel();
     }
   }
@@ -466,10 +485,7 @@ export function createPiBridge(opts: BridgeOptions): AgentApp & { closeAll(): Pr
     .onNotification(methods.agent.session.cancel, async ({ params }) => {
       const s = sessions.get(params.sessionId);
       if (s === undefined || s.turn === null) return;
-      s.turn.cancelled = true;
-      // Pi's abort goes on to messages still queued, so they leave the queue first.
-      await dropSteers(s);
-      await s.pi.request({ type: "abort" });
+      await stopTurn(s, s.turn);
     });
 
   return Object.assign(app, {

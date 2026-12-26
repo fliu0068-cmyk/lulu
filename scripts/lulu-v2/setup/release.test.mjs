@@ -89,6 +89,10 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/host/src/macos-exec.ts",
     "packages/core/src/request-grants.ts",
     "packages/core/src/owner-commands.ts",
+    "packages/acp-client/src/connection.ts",
+    "packages/acp-client/src/mapping.ts",
+    "packages/pi-acp/src/bridge.ts",
+    "packages/core/src/permission.ts",
   ]) {
     assert.equal(readFileSync(join(host, sub), "utf8"), read("apps/agentherd/" + sub));
   }

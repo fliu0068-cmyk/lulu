@@ -246,6 +246,15 @@ plus the Core notification, follow-up, GitHub, Herder and Host suites.
    Check that unknown writes, ordinary chat and closed approvals stay quiet.
 5. Fail Host startup and reconnect. Only the active instance may claim
    delivery. Pause and remove the watch, restart and check it stays removed.
+6. Name one of two pages and narrow the edit in the same answer. Have
+   the model submit only the first request. Expect both owner messages
+   once and no generated button text. With a quoted page, ask only what
+   to edit and continue the same page. Cancel or change its version and
+   expect no dispatch.
+7. In `page-journey.test.mjs`, quote a review and request a chat draft.
+   Dismiss the reminder or invalidate the pairing during the read, then
+   make the pairing check throw. Only the stable control may supply the
+   review body to the model. Expect no worker, post or pending approval.
 
 Separately verify real model decisions and physical phone receipt during
 active use, after silence, before first contact after restart and following
@@ -389,6 +398,16 @@ paired transport. No production chat or user workspace is needed.
   The reply must report the exit, omit project output and make no
   assertion of success. Distinguish installation failure, a skipped test,
   a nonzero test exit and loss of the final result.
+
+## Paired page refusal with cancellation withheld
+
+Run the page journey with real Pi, a loopback model and a synthetic paired
+transport. Withhold the independent session cancellation. Refuse the
+write, replay the previous approval and ask for the file. Expect one
+worker model request, one closed card, a failed task, an empty task
+folder and no upload. Repeat with normal cancellation and a signed app.
+The Pi bridge tests cover a later independent prompt, a nonterminal tool
+rejection and a queued message when both stop signals arrive together.
 
 ## E2E-LULU-FOLDER-CHECKS
 
