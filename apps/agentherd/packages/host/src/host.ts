@@ -247,6 +247,7 @@ export interface HostOptions {
   ) => Channel & {
     progress: NonNullable<import("@agentherd/core").HerdOptions["toolProgress"]>;
     followUpScope?: string;
+    ownerSentAt?: (message: object) => number | undefined;
     live?: () => boolean;
     followUps?: NonNullable<Herd["followUps"]>;
   };
@@ -1214,6 +1215,13 @@ export class Host implements HostApi {
       ),
       binding: weixin ? { ...config.channel, channelId: weixin.id } : config.channel,
       ...(weixin?.followUpScope ? { followUpScope: weixin.followUpScope } : {}),
+      ...(weixin?.ownerSentAt ? { ownerSentAt: (m: object) => weixin.ownerSentAt?.(m) } : {}),
+      ...(weixin?.live
+        ? {
+            projectPermissionsChanged: () =>
+              this.emit({ topic: "project-permissions", data: null }),
+          }
+        : {}),
       ...(weixin?.live
         ? { bindingCurrent: () => weixin.live?.() === true, prepareGrant: prepareFileGrant }
         : {}),
@@ -1837,7 +1845,7 @@ export class Host implements HostApi {
   async petSay(text: string, paths: string[] = []): Promise<PetView> {
     if (
       !paths.length &&
-      /^撤销授权(?:\s|$)/u.test(text.trim()) &&
+      /^(?:撤销授权|撤销项目授权|查看项目授权)(?:\s|$)/u.test(text.trim()) &&
       this.herd &&
       this.opts.createWeixin &&
       this.config().channel?.channelId === LOCAL
@@ -1941,6 +1949,15 @@ export class Host implements HostApi {
       if (hint) return { ...this.pet(), goalReply: hint };
     }
     return this.pet();
+  }
+
+  async projectPermissions() {
+    if (!this.herd) throw Error("项目授权暂不可用");
+    return this.herd.projectPermissions();
+  }
+
+  revokeProjectPermission(code: string) {
+    return this.herd?.revokeProjectPermission(code) === true;
   }
 
   async petPress(target: string, action: string): Promise<PetView> {

@@ -67,6 +67,62 @@ describe.runIf(process.platform === "darwin")("scoped file operations", () => {
   });
   const edit = (file: string, old = "旧标题", replacement = "新版标题") =>
     `修改文案「${file}」把「${old}」改为「${replacement}」`;
+  it("binds the enclosing project even when the original parent and file move into a replacement root", async () => {
+    const { src, plan, signal } = setup();
+    const docs = join(src, "docs");
+    mkdirSync(docs);
+    const file = join(docs, "title.md");
+    writeFileSync(file, "旧标题");
+    const identity = await plan.projectIdentity?.(src);
+    if (!identity) throw Error("missing project identity");
+    const pending = await plan(edit(file), () => true, { root: src, identity });
+    const old = src + " old";
+    renameSync(src, old);
+    mkdirSync(src);
+    renameSync(join(old, "docs"), docs);
+    expect(await pending.execute("step", signal)).toContain("未修改");
+    expect(read(file)).toBe("旧标题");
+    expect(readdirSync(docs)).toEqual(["title.md"]);
+  });
+
+  it("limits a project grant to owned text below the verified root, including direct children", async () => {
+    const { src, dst, plan, text, signal } = setup();
+    const identity = await plan.projectIdentity?.(src);
+    if (!identity) throw Error("missing project identity");
+    const scope = { root: src, identity };
+    const safe = join(src, "介绍.txt");
+    writeFileSync(safe, "旧标题");
+    const pending = await plan(edit(safe), () => true, scope);
+    expect(await pending.execute("step", signal)).toContain("已修改 1 处");
+    expect(read(safe)).toBe("新版标题");
+    for (const name of [
+      "secrets.txt",
+      "api-key.md",
+      "AGENTS.md",
+      "部署密码.txt",
+      ".env.txt",
+      "workflow.instructions.md",
+    ]) {
+      const file = join(src, name);
+      writeFileSync(file, "旧标题");
+      await expect(plan(edit(file), () => true, scope)).rejects.toThrow();
+      expect(read(file)).toBe("旧标题");
+    }
+    const alias = join(src, "alias.txt");
+    const outside = join(dst, "outside.md");
+    writeFileSync(outside, "旧标题");
+    linkSync(outside, alias);
+    const symbolic = join(src, "symbolic.md");
+    symlinkSync(outside, symbolic);
+    for (const file of [alias, symbolic, outside])
+      await expect(plan(edit(file), () => true, scope)).rejects.toThrow();
+    const folderLink = join(src, "nested");
+    symlinkSync(dst, folderLink);
+    await expect(plan.projectIdentity?.(folderLink)).rejects.toThrow();
+    await expect(plan(edit(join(folderLink, "outside.md")), () => true, scope)).rejects.toThrow();
+    await expect(plan(text, () => true, scope)).rejects.toThrow();
+    expect(read(outside)).toBe("旧标题");
+  });
   it("applies at most one of two concurrent edits to the same approved version", async () => {
     const { src, plan, signal } = setup();
     const file = join(src, "draft.txt");

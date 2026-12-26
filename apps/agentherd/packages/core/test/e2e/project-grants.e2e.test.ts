@@ -1,0 +1,356 @@
+// E2E-LULU-PROJECT-EDITS. The real Store and owner dispatcher with a
+// controllable identity probe. The Mac suite exercises the native helper.
+import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { FakeChannel } from "@agentherd/channel-fake";
+import type { Inbound, InboundSink } from "@agentherd/protocol";
+import { afterEach, expect, it, vi } from "vitest";
+import { FakeClock } from "../../src/clock.ts";
+import { Herd } from "../../src/herd.ts";
+import type { PrepareGrant } from "../../src/request-grants.ts";
+
+const project = "/work/alpha/Guide";
+const edit = (folder = project) => `修改文案「${folder}/docs/title.md」把「old」改为「new」`;
+const homes: string[] = [];
+const active = new Set<Herd>();
+function temporary() {
+  const home = mkdtempSync(join(tmpdir(), "owner-project-"));
+  homes.push(home);
+  return home;
+}
+afterEach(async () => {
+  for (const herd of active) await herd.stop();
+  active.clear();
+  for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function gate() {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+type Surface = "local" | "channel";
+async function boot(home = temporary(), generation = "a", owner = "owner") {
+  const channel = new FakeChannel(owner);
+  Object.defineProperty(channel, "id", { value: "weixin" });
+  const clock = new FakeClock();
+  const events = new WeakMap<object, number>();
+  let sink!: (input: Inbound, source?: Surface) => ReturnType<InboundSink>;
+  const start = channel.start.bind(channel);
+  channel.start = async (binding, receive) => {
+    sink = receive;
+    await start(binding, receive);
+  };
+  let linked = true;
+  const identity = vi.fn(async () => "7:42:12:0");
+  const before = vi.fn(async () => {});
+  const executed = vi.fn(async () => "已完成一处修改");
+  const prepareGrant: PrepareGrant = async (text, check, scope) => {
+    const file = text.split("「")[1]?.split("」")[0];
+    if (!file || !check([file])) throw Error("Invalid file");
+    await before();
+    return {
+      title: "精确修改文案",
+      detail: "一处",
+      step: "改文案",
+      roots: [{ path: file, use: "文案", file: true, recursive: false }],
+      modes: ["step"],
+      ...(scope ? { project: scope } : {}),
+      execute: async () => (check([file]) ? executed() : "未执行"),
+    };
+  };
+  prepareGrant.projectIdentity = identity;
+  const herd = new Herd({
+    home,
+    userHome: "/people/owner",
+    channel,
+    clock,
+    binding: { ownerId: owner, channelId: "weixin", data: {} },
+    followUpScope: generation.repeat(64),
+    bindingCurrent: () => linked,
+    ownerSentAt: (input) => events.get(input),
+    prepareGrant,
+    mode: "observe",
+    profiles: [],
+  });
+  await herd.start();
+  active.add(herd);
+  const now = () => clock.now().getTime();
+  const send = async (text: string, source: Surface = "local", at = now()) => {
+    const message: Inbound = { kind: "message", text, from: owner };
+    events.set(message, at);
+    await sink(message, source);
+  };
+  const cards = () =>
+    channel
+      .ofKind("item")
+      .map((m) => m.view)
+      .filter((v) => !v.final);
+  const notes = () => channel.ofKind("text").map((m) => m.view.text);
+  const answer = async (target: string, source: Surface = "local", action = "grant-project") =>
+    sink({ kind: "action", from: owner, target, action }, source);
+  const offer = async (root = project, source: Surface = "local") => {
+    await send(`授权项目「${root}」`, source);
+    const card = cards().at(-1);
+    if (!card || !card.options.some((o) => o.action === "grant-project"))
+      throw Error("missing project card");
+    return card.itemId;
+  };
+  const allow = async (source: Surface = "local", root = project) => {
+    const id = await offer(root, source);
+    await answer(id, source);
+    const code = notes()
+      .at(-1)
+      ?.match(/撤销项目授权 ([a-f0-9]{8})/u)?.[1];
+    if (!code) throw Error("No active project permission");
+    await clock.advance(1);
+    return code;
+  };
+  return {
+    home,
+    herd,
+    channel,
+    clock,
+    identity,
+    before,
+    executed,
+    prepareGrant,
+    now,
+    send,
+    cards,
+    notes,
+    answer,
+    offer,
+    allow,
+    unlink: () => {
+      linked = false;
+    },
+    stop: async () => {
+      await herd.stop();
+      active.delete(herd);
+    },
+  };
+}
+
+it("persists the one category across restart, never pending decisions or old approvals", async () => {
+  const a = await boot();
+  await a.send(edit());
+  const one = a.cards()[0]?.itemId ?? "";
+  await a.answer(one, "local", "grant-step");
+  await vi.waitFor(() => expect(a.executed).toHaveBeenCalledOnce());
+  await a.send("查看项目授权");
+  expect(a.notes().at(-1)).toContain("没有项目授权");
+  const code = await a.allow("channel");
+  const late = await a.offer("/work/other/Guide");
+  await a.stop();
+  const b = await boot(a.home);
+  await b.answer(late);
+  await b.clock.advance(100);
+  await b.send(edit(), "channel");
+  await vi.waitFor(() => expect(b.executed).toHaveBeenCalledOnce());
+  expect(b.cards()).toHaveLength(0);
+  await b.send("查看项目授权");
+  expect(b.notes().at(-1)).toContain("微信");
+  expect(b.notes().at(-1)).toContain(code);
+  for (const folder of ["/work/other/Guide", project + "books", "/work/reference"]) {
+    await b.send(edit(folder));
+    expect(
+      b
+        .cards()
+        .at(-1)
+        ?.options.map((o) => o.action),
+    ).toEqual(["grant-step", "deny"]);
+  }
+  await b.send("撤销项目授权 " + code);
+  await b.stop();
+  const c = await boot(a.home);
+  await c.send(edit());
+  expect(c.cards()).toHaveLength(1);
+  expect(c.executed).not.toHaveBeenCalled();
+});
+
+it.each(["local", "channel"] as const)(
+  "revoking on %s cancels a prepared edit even after re-grant",
+  async (surface) => {
+    const f = await boot();
+    const other = surface === "local" ? "channel" : "local";
+    const code = await f.allow(surface);
+    const hold = gate(),
+      started = gate();
+    f.before.mockImplementationOnce(async () => {
+      started.release();
+      await hold.promise;
+    });
+    await f.send(edit(), other);
+    await started.promise;
+    await f.send("撤销项目授权 " + code, surface);
+    const next = await f.allow(other);
+    expect(next).not.toBe(code);
+    hold.release();
+    await vi.waitFor(() => expect(f.notes().at(-1)).toContain("未修改"));
+    expect(f.executed).not.toHaveBeenCalled();
+    await f.send("撤销项目授权 " + code, surface);
+    expect(f.notes().at(-1)).toContain("未找到");
+    await f.send(edit(), other);
+    await vi.waitFor(() => expect(f.executed).toHaveBeenCalledOnce());
+  },
+);
+
+it("reports the already-started operation, then requires a new decision", async () => {
+  const f = await boot();
+  const code = await f.allow();
+  const hold = gate(),
+    started = gate();
+  f.executed.mockImplementationOnce(async () => {
+    started.release();
+    await hold.promise;
+    return "完成一处";
+  });
+  await f.send(edit(), "channel");
+  await started.promise;
+  await f.send("撤销项目授权 " + code);
+  expect(f.notes().at(-1)).toContain("已开始");
+  hold.release();
+  await vi.waitFor(() => expect(f.notes().at(-1)).toBe("完成一处"));
+  await f.send(edit());
+  expect(f.cards()).toHaveLength(1);
+  expect(f.executed).toHaveBeenCalledOnce();
+});
+
+it.each(["binding", "owner", "installation", "corrupt", "rolled-back database"])(
+  "does not reuse a grant after a change to %s",
+  async (how) => {
+    const a = await boot();
+    const code = await a.allow();
+    await a.stop();
+    const path = join(a.home, "herd.db");
+    let home = a.home;
+    if (how === "installation") {
+      home = temporary();
+      cpSync(a.home, home, { recursive: true });
+    }
+    if (how === "corrupt") {
+      const db = new DatabaseSync(path);
+      db.exec("UPDATE project_grants SET action='machine'");
+      db.close();
+    }
+    if (how === "rolled-back database") {
+      cpSync(path, path + ".old");
+      const revoker = await boot(home);
+      await revoker.send("撤销项目授权 " + code);
+      await revoker.stop();
+      cpSync(path + ".old", path);
+    }
+    const f = await boot(
+      home,
+      how === "binding" ? "b" : "a",
+      how === "owner" ? "another" : "owner",
+    );
+    await f.send("查看项目授权");
+    expect(f.notes().at(-1)).toContain("没有项目授权");
+    await f.send(edit());
+    expect(f.cards()).toHaveLength(1);
+    expect(f.executed).not.toHaveBeenCalled();
+  },
+);
+
+it("never trusts direct injection, foreign messages, quotes, stale text or attachment context", async () => {
+  const f = await boot();
+  const old = f.now();
+  const id = await f.offer();
+  await f.herd.handle({ kind: "action", from: "owner", action: "grant-project", target: id });
+  await f.channel.tap(id, "grant-project", "other");
+  expect(f.cards()).toHaveLength(1);
+  await f.answer(id);
+  await f.clock.advance(1);
+  await f.channel.say(edit(), "other");
+  await f.channel.reply({ channelId: "weixin", id: "external" }, edit());
+  await f.herd.handle({
+    kind: "message",
+    from: "owner",
+    text: edit(),
+    files: [{ name: "ref.md", data: new Uint8Array() }],
+  });
+  expect(f.cards()).toHaveLength(0);
+  await f.send(edit(), "channel", old);
+  await f.channel.say(edit());
+  await f.herd.handle({ kind: "message", from: "owner", text: edit() });
+  expect(f.cards()).toHaveLength(3);
+  expect(f.executed).not.toHaveBeenCalled();
+  expect(f.herd.openTasks()).toHaveLength(0);
+});
+
+it.each(["rule", "binding", "timeout", "shutdown"])(
+  "re-checks %s after awaiting metadata",
+  async (how) => {
+    const f = await boot();
+    await f.allow();
+    const hold = gate(),
+      started = gate();
+    f.before.mockImplementationOnce(async () => {
+      started.release();
+      await hold.promise;
+    });
+    await f.send(edit());
+    await started.promise;
+    if (how === "rule")
+      f.herd.addRule({
+        id: "deny",
+        action: "deny",
+        match: { toolKind: "edit" },
+        createdBy: "owner",
+        createdAt: f.clock.now().toISOString(),
+      });
+    if (how === "binding") f.unlink();
+    if (how === "timeout") await f.clock.advance(300_000);
+    if (how === "shutdown") f.herd.stopFileGrants();
+    hold.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.executed).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects missing identity, root replacement, duplicate decisions and late offers", async () => {
+  const f = await boot();
+  const first = await f.offer();
+  const next = await f.offer();
+  await f.answer(first);
+  expect(f.notes().at(-1)).toContain("未保存");
+  f.identity.mockResolvedValueOnce("7:43:12:0");
+  await f.answer(next);
+  expect(f.notes().at(-1)).toContain("未保存");
+  const old = await f.offer();
+  await f.clock.advance(300001);
+  await f.answer(old);
+  expect(readdirSync(f.home)).not.toContain("project-grants");
+  await f.allow();
+  f.identity.mockResolvedValue("7:42:13:0");
+  await f.send(edit());
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("未修改"));
+  await f.send("查看项目授权");
+  expect(f.notes().at(-1)).toContain("暂不可用");
+  delete f.prepareGrant.projectIdentity;
+  await f.send(edit());
+  expect(f.cards()).toHaveLength(1);
+  expect(f.executed).not.toHaveBeenCalled();
+});
+
+it("allows a fresh explicit decision after restoring a revoked row without its receipt", async () => {
+  const f = await boot();
+  const code = await f.allow();
+  await f.stop();
+  const db = join(f.home, "herd.db");
+  cpSync(db, db + ".before");
+  const revoker = await boot(f.home);
+  await revoker.send("撤销项目授权 " + code);
+  await revoker.stop();
+  cpSync(db + ".before", db);
+  const restored = await boot(f.home);
+  expect(await restored.allow()).not.toBe(code);
+  await restored.send(edit());
+  await vi.waitFor(() => expect(restored.executed).toHaveBeenCalledOnce());
+});

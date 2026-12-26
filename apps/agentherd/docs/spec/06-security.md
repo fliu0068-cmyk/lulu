@@ -82,7 +82,7 @@ approvals, saved rule or quoted command cannot grant this access.
 Check the live binding, policy and cancellation before dispatch and at
 operation boundaries. Allow five minutes to choose and five minutes to
 start the requested operations. An operation in progress can finish.
-Never persist authority across restarts. Neither a refusal nor a scope
+Never persist a one-time decision across restarts. Neither a refusal nor a scope
 change executes the plan.
 
 Desktop notifications for these requests show only a prompt to open the
@@ -103,3 +103,20 @@ or text file up to 1 MiB. Reject hidden components, known agent instruction
 files, links, concurrent changes, ambiguous matches and oversized results.
 Pass replacement text through a pipe. Do not read the file body before
 approval or include unrelated content in the result.
+
+### Project edit decisions
+
+[ADR 0140](../adr/0140-lulu-project-edits.md) covers a separate owner
+choice. Use only signed-helper operations with the same file limits as a
+one-step edit. Require an owned, verified project directory, including
+its device and birth identity. A system location, a home directory, an app
+profile, overlapping roots or a symlink cannot supply a project scope.
+Reject likely credential and instruction filenames. Continue to apply
+guards, secret redaction and deny rules before each mutation.
+
+Match the live installation, owner, binding, database row and local receipt.
+Evaluate incoming owner instructions independently. Recheck at dispatch,
+including after restart. Unverified authority never starts an edit. An
+earlier request cannot inherit a re-grant. Revoking stops new operations
+before replying. An already-dispatched edit may finish. This decision
+grants no command, archive, network or delivery capability.

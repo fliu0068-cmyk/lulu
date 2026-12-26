@@ -563,7 +563,7 @@ export class Herd {
     // The pet wrapper marks its local injections; the channel adapters only pass the inbound.
     await this.opts.channel.start(
       this.opts.binding,
-      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source),
+      (inbound, source: OwnerInputSource = "channel") => this.owner.handle(inbound, source, true),
     );
     this.store.audit("herd.started", { mode: this.mode, channel: this.opts.channel.id });
     // A 「重试」 card from the last run waits on nothing: what it held is taken up again below.
@@ -931,6 +931,16 @@ export class Herd {
               ? "allowed"
               : "refused",
     });
+  }
+
+  /** Read and revoke only. New project permissions always need a fresh owner card. */
+  async projectPermissions() {
+    if (!this.owner.projects) throw Error("项目授权需要有效的微信配对");
+    return this.owner.projects.list();
+  }
+
+  revokeProjectPermission(code: string) {
+    return typeof code === "string" && this.owner.projects?.revoke(code) === true;
   }
 
   /** End file authority synchronously, even if the Host still has work to drain. */
