@@ -2,7 +2,7 @@
 
 **住在你 Mac 里的 AI 个人助手。** 帮你查资料、写代码、跟进任务。出门在外，也能从微信交代事情。
 
-**[从源码验证 Lulu](docs/lulu-install.md#从源码验证)**　·　[设置指南](docs/lulu-install.md)　·　[English](README.en.md)
+**[从源码验证 Lulu](docs/lulu-install.md#从源码验证)**　·　[主动发现（默认关闭）](docs/lulu-install.md#主动发现)　·　[设置指南](docs/lulu-install.md)　·　[English](README.en.md)
 
 Lulu 只提供源码。本地构建需要 Apple Silicon Mac，建议使用 macOS 14 或更高版本。已有安装请保留个人档案，只运行一个版本。1.0.4 [可能覆盖审批期间新出现的同名文件](https://github.com/fliu0068-cmyk/lulu/issues/64)。发现重名请拒绝写入。
 

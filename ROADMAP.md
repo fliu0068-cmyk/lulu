@@ -12,6 +12,10 @@
 | [1.0.4 · 04b982b](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4) | 已发布。区分新建与已有项目，支持 Pi 独立网页、本人按需取件、原任务续改和只读 PR 关注 | 比 `caab665` 多 [4 个提交](https://github.com/fliu0068-cmyk/lulu/compare/caab66524b9c83158436f3c3f7c69a1d39d4567e...04b982b87e4a6992c4287c1545bf7fd9b735399f)。[#22](https://github.com/fliu0068-cmyk/lulu/pull/22) 记录发布后的源码补录与复核进度 |
 | 开放的产品草稿 | 单次文件授权、项目许可、受限测试、权限复查和补发摘要取件已有分支实现 | 仅有分支与本机联测证据，不随 1.0.4 提供。见[授权任务书](docs/plans/2026-12-24-1224-feat-lulu-task-project-permissions-plan.md)与[取件记录](docs/lulu-results-exploration.md) |
 
+## 主动发现
+
+[#98](https://github.com/fliu0068-cmyk/lulu/issues/98) 覆盖[桌面本地审阅](docs/lulu-install.md#主动发现)，先核实公开项目更新，验证选题、分拣、暂停、去重和档案隔离。真实模型效果与[桌面场景](apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-local-discovery)分别验收。更多业务来源、主动对话和跨端接续留待后续，1.0.4 不含此功能。
+
 ## 还缺哪些证据
 
 | 场景 | 已有依据 | 下一步与限制 |

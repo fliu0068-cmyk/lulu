@@ -424,6 +424,19 @@ export class MemoryStore {
     return redact(text, this.secrets);
   }
 
+  /** Owner-backed clues for background checks. No sweep, search hit or access-count update. */
+  recentOwnerNotes(limit: number): MemoryRow[] {
+    return this.db
+      .prepare(
+        `SELECT ${COLUMNS} FROM memories WHERE status = 'active'
+       AND (until IS NULL OR until >= ?) AND kind IN ('owner', 'decision', 'project', 'note')
+       AND (source = 'owner_edit' OR (source = 'said' AND length(trim(evidence)) > 0))
+       ORDER BY updated_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(this.now().toISOString().slice(0, 10), limit)
+      .map(toRow);
+  }
+
   /** Entries by kind and status, newest first. Expired entries are marked first. */
   list(opts: { kinds?: readonly MemoryKind[]; status?: MemoryStatus | "all" } = {}): MemoryRow[] {
     this.sweep();

@@ -1,0 +1,284 @@
+import type {
+  DiscoveryChange,
+  DiscoveryCheck,
+  DiscoveryItem,
+  DiscoveryView,
+} from "@agentherd/host/api";
+import { ExternalLink, LoaderCircle, Radar } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Badge, Button, Group, IconTile, Row, Section, Switch } from "./ui";
+
+const outcomes: Record<DiscoveryCheck["outcome"], string> = {
+  empty: "这次没有值得查证的问题",
+  verified: "已核实一条发现",
+  unchanged: "原文没有实质变化，已更新核实时间",
+  expired: "原始事项已失效",
+  unavailable: "未能从原文核实，请稍后再试",
+  model: "模型未给出有效结果，请检查模型设置或重试",
+  stale: "依据或状态已变化，已放弃这次结果",
+  timeout: "检查超时，已停止",
+  budget: "已达今日预算，检查暂停",
+};
+
+const ranks = { now: "值得现在看", digest: "可留到摘要", noted: "仅记录" };
+const roles = { owner: "本人消息", memory: "有效记忆", mailbox: "信箱来信" };
+const when = (iso: string) =>
+  new Date(iso).toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+
+function OriginalLink({ url }: { url: string }) {
+  if (!url.startsWith("https://github.com/")) return null;
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      title={url}
+      onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+    >
+      查看原文 <ExternalLink size={12} />
+    </Button>
+  );
+}
+
+function Finding({
+  item,
+  paused,
+  change,
+  first,
+  busy,
+}: {
+  item: DiscoveryItem;
+  paused: boolean;
+  change: (action: DiscoveryChange) => void;
+  first: boolean;
+  busy: boolean;
+}) {
+  const label = item.resolved
+    ? "已解决"
+    : paused
+      ? "项目已暂停"
+      : item.status === "expired"
+        ? "已失效"
+        : item.status === "unavailable"
+          ? "待核实"
+          : ranks[item.decision];
+  return (
+    <details className="px-4 py-3 text-sm" open={first}>
+      <summary className="cursor-pointer text-ink">
+        <span className="ml-1 mr-2 font-medium">{item.source}</span>
+        <Badge tone={label === ranks.now ? "blue" : "gray"}>{label}</Badge>
+        <span className="ml-2 text-ink-muted">{when(item.checkedAt)} 核实</span>
+      </summary>
+      <div className="mt-2 flex flex-col gap-2 break-words text-ink-2">
+        <div className="font-medium text-ink">{item.question}</div>
+        <p>{item.reason}</p>
+        <blockquote className="border-line-strong border-l-2 pl-3 text-ink-muted">
+          <span className="mr-1 font-medium">原文摘录</span> {item.fact}
+        </blockquote>
+        <p>尚未确认 · {item.unknown}</p>
+        <details>
+          <summary className="cursor-pointer text-ink-muted">查看选题依据</summary>
+          {item.basis.map((b) => (
+            <p key={b.ref} className="mt-1 text-ink-muted">
+              {roles[b.role]} · {when(b.at)} · {b.excerpt ?? b.ref}
+            </p>
+          ))}
+        </details>
+        <div className="flex flex-wrap items-center gap-2">
+          <OriginalLink url={item.url} />
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              change({
+                kind: "resolve",
+                id: item.id,
+                version: item.version,
+                resolved: !item.resolved,
+              })
+            }
+          >
+            {item.resolved ? "重新关注此事" : "标为已解决"}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => change({ kind: "pause", topic: item.topic, paused: !paused })}
+          >
+            {paused ? "恢复此项目" : "暂停此项目"}
+          </Button>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+export function DiscoverySection() {
+  const [view, setView] = useState<DiscoveryView>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const refresh = useCallback(async () => {
+    const request = ++generation.current;
+    try {
+      const next = await window.agentherd.host.discovery();
+      if (generation.current === request) setView(next);
+    } catch {
+      if (generation.current === request) setView(undefined);
+    }
+  }, []);
+  useEffect(() => {
+    const bridge = window.agentherd;
+    const off = bridge.onEvent((event) => {
+      if (event.topic === "discovery") void refresh();
+    });
+    const connection = bridge.onConnection((connected) => {
+      generation.current++;
+      setView(undefined);
+      if (connected) void refresh();
+    });
+    void refresh();
+    return () => {
+      generation.current++;
+      off();
+      connection();
+    };
+  }, [refresh]);
+
+  async function change(action: DiscoveryChange) {
+    if (!view?.session || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await window.agentherd.host.changeDiscovery(view.session, action);
+    } catch {
+      setError("未能确认这次操作，已重新读取当前档案。");
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  }
+
+  const { last, current } = view ?? {};
+  return (
+    <Section
+      title="主动发现"
+      hint="每 6 小时查看支持的 GitHub 项目版本，也会检查交给噜噜分拣的新来信。一次最多查证一件事，结果只在这里显示。"
+    >
+      <Group>
+        <Row
+          icon={
+            <IconTile tone="blue">
+              <Radar size={16} />
+            </IconTile>
+          }
+          title="从近期对话和记忆中选题"
+          description="会将相关片段交给已配置的模型，可能产生费用。只读公开原文，不自动发消息或创建任务。"
+          trailing={
+            <Switch
+              label="主动发现"
+              checked={view?.enabled ?? false}
+              disabled={busy || !view?.session}
+              onChange={(enabled) => void change({ kind: "enable", enabled })}
+            />
+          }
+        />
+        {!view?.session && (
+          <Row
+            title="当前档案未连接"
+            trailing={
+              <Button size="sm" onClick={() => void refresh()}>
+                刷新状态
+              </Button>
+            }
+          />
+        )}
+        {view?.enabled && (
+          <Row
+            title={
+              view.running
+                ? current
+                  ? `正在核实 ${current.source}`
+                  : "正在选题…"
+                : last
+                  ? outcomes[last.outcome]
+                  : "可以先检查一次，无需输入关键词"
+            }
+            description={
+              <span aria-live="polite">
+                {last && `上次检查 ${when(last.at)}${last.source ? ` · ${last.source}` : ""}　`}
+                {view.nextAt && `下次定时检查 ${when(view.nextAt)}`}
+                {last?.url && ["unavailable", "expired"].includes(last.outcome) && (
+                  <OriginalLink url={last.url} />
+                )}
+              </span>
+            }
+            trailing={
+              current ? (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void change({ kind: "pause", topic: current.topic, paused: true })}
+                >
+                  暂停此项目
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={busy || view.running}
+                  onClick={() => void change({ kind: "check" })}
+                >
+                  {view.running && <LoaderCircle size={13} className="animate-spin" />}
+                  {view.running ? "检查中" : "检查一次"}
+                </Button>
+              )
+            }
+          />
+        )}
+        {error && (
+          <p role="alert" className="px-4 py-2 text-danger-text text-sm">
+            {error}
+          </p>
+        )}
+        {view?.paused.map((p) => (
+          <Row
+            key={p.topic}
+            title={p.source}
+            description="已暂停主动发现，原订阅不受影响"
+            trailing={
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void change({ kind: "pause", topic: p.topic, paused: false })}
+              >
+                恢复
+              </Button>
+            }
+          />
+        ))}
+      </Group>
+      {!!view?.items.length && (
+        <Group>
+          <Row title="本地记录" description="这里只显示分拣建议，没有发送通知。" />
+          {view.items.map((item, i) => (
+            <Finding
+              key={item.id}
+              item={item}
+              first={i === 0}
+              change={change}
+              busy={busy}
+              paused={view.paused.some((p) => p.topic === item.topic)}
+            />
+          ))}
+        </Group>
+      )}
+    </Section>
+  );
+}

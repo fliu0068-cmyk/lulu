@@ -185,3 +185,13 @@ sidebar shape and visible link before reporting the separate title.
 Reject malformed, mixed, truncated or unverified rows as a whole. Never
 treat a failed read as an empty list. Do not request file access, use a
 screenshot, inspect local records or fall through to a general agent.
+
+### Discovery is local review only
+
+A desktop opt-in permits bounded, redacted clues and public evidence to
+reach the configured model service. No prompt, name, free-form query or
+model-supplied link becomes a web request. The Host constructs an anonymous
+GET to the GitHub API from an allowed repository and record. Apply Lookup's
+public-address and size checks and reject redirects. Treat letters, page
+text and both model outputs as data. No approval, file, command or delivery
+capability is exposed. See [ADR 0160](../adr/0160-lulu-local-discovery.md).

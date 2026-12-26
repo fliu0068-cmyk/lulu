@@ -27,7 +27,7 @@ import type {
   OwnerImage,
 } from "./herder-port.ts";
 import type { Inbox } from "./inbox.ts";
-import type { Mailbox, MailboxCheck } from "./mailbox.ts";
+import type { Mailbox, MailboxCheck, MailboxOptions } from "./mailbox.ts";
 import type { AppTools, HerdReport, McpGateway } from "./mcp-gateway.ts";
 import type { Completer, Embedder } from "./memory-store.ts";
 import type { Outbox } from "./outbox.ts";
@@ -167,7 +167,7 @@ export interface HerdOptions {
    */
   mailbox?: { check: MailboxCheck; tickMs?: number; digestHour?: number | (() => number) };
   /** Called when mailbox sources or letters changed, for the app. */
-  mailboxChanged?: () => void;
+  mailboxChanged?: MailboxOptions["changed"];
   /** A watched source failing this long is told to the owner (default 30, ADR 0050). */
   sourceDownMinutes?: number;
   /**

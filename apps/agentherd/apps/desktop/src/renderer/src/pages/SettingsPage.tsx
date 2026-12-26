@@ -30,6 +30,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { isQuiet, quietLine, snoozeUntil } from "../../../shared/pet-notify";
 import { type ShortcutState, shortcutLabel, shortcutOf } from "../../../shared/pet-shortcuts";
 import { THEMES, type Theme } from "../../../shared/theme";
+import { DiscoverySection } from "../components/DiscoverySection";
 import { FeishuSection } from "../components/FeishuSection";
 import { ProjectPermissions } from "../components/ProjectPermissions";
 import {
@@ -80,6 +81,7 @@ export function SettingsPage() {
     <div className="flex flex-col gap-7">
       <FeishuSection />
       {status.channel.weixin && <ProjectPermissions />}
+      {(status.channel.local || status.channel.weixin) && <DiscoverySection />}
 
       {!status.channel.weixin && (
         <>

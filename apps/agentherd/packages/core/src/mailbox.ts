@@ -128,7 +128,7 @@ export interface LetterDelivery {
 export interface MailboxOptions {
   check: MailboxCheck;
   /** Called when sources or letters changed, for the app. */
-  changed?: () => void;
+  changed?: (fresh?: readonly StoredLetter[]) => void;
   tickMs?: number;
   /** Local hour (0–23) when the daily digest goes out; may be a getter so changes take effect live. */
   digestHour?: number | (() => number);
@@ -627,7 +627,7 @@ export class Mailbox {
         ...(source.started ? {} : { first: true }),
       });
       await this.actOn(source, kept);
-      if (kept.length > 0 || !source.started || source.fails > 0) this.opts.changed?.();
+      if (kept.length > 0 || !source.started || source.fails > 0) this.opts.changed?.(kept);
       return kept.length;
     } catch (error) {
       const message = tidy((error as Error).message ?? String(error), 300);

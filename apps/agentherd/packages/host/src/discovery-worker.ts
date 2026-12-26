@@ -1,0 +1,295 @@
+import { randomUUID } from "node:crypto";
+import type { Completer, Store, StoredLetter } from "@agentherd/core";
+import type {
+  DiscoveryChange,
+  DiscoveryCheck,
+  DiscoveryItem,
+  DiscoveryTrigger,
+  DiscoveryView,
+} from "./api.ts";
+import { eventSource, ownerClues, publicSources, type Source } from "./discovery-context.ts";
+import { planDiscovery } from "./discovery-planner.ts";
+import { assessDiscovery } from "./discovery-policy.ts";
+import type { ReadOriginal } from "./discovery-source.ts";
+import { DiscoveryStore } from "./discovery-store.ts";
+
+const INTERVAL = 6 * 60 * 60_000;
+const TIMEOUT = 60_000;
+
+interface Options {
+  db: Store;
+  identity: string;
+  live: () => boolean;
+  overBudget: () => boolean;
+  quiet: () => boolean;
+  complete: Completer;
+  read: ReadOriginal;
+  changed: () => void;
+}
+
+interface Run {
+  controller: AbortController;
+  trigger: DiscoveryTrigger;
+  letter?: StoredLetter;
+  source?: Source;
+}
+
+export const offlineDiscovery = (): DiscoveryView => ({
+  session: "",
+  enabled: false,
+  running: false,
+  paused: [],
+  items: [],
+});
+
+/** No Herder queue, channel, task executor or registry of write tools. */
+export class DiscoveryWorker {
+  private readonly opts: Options;
+  private readonly session = randomUUID();
+  private readonly journal: DiscoveryStore;
+  private timer?: NodeJS.Timeout;
+  private active?: Run;
+  private pending?: StoredLetter;
+  private stopped = false;
+
+  constructor(opts: Options) {
+    this.opts = opts;
+    this.journal = new DiscoveryStore(opts.db, opts.identity);
+    this.schedule();
+  }
+
+  private live(): boolean {
+    return !this.stopped && this.opts.live();
+  }
+
+  view(): DiscoveryView {
+    if (!this.live()) return offlineDiscovery();
+    const source = this.active?.source;
+    const view: DiscoveryView = structuredClone({
+      ...this.journal.state,
+      session: this.session,
+      running: !!this.active,
+      current: source && { topic: source.topic, source: source.source },
+    });
+    if (view.enabled && view.items.length) {
+      // Show the still-current evidence locally. Never copy the conversation into the journal.
+      const clues = ownerClues(this.opts.db, this.journal.since, Date.now());
+      for (const item of view.items) {
+        for (const ref of item.basis) {
+          const clue = clues.find((c) => c.ref === ref.ref && c.at === ref.at);
+          if (clue) ref.excerpt = clue.text.slice(0, 120);
+        }
+      }
+    }
+    return view;
+  }
+
+  private schedule() {
+    clearInterval(this.timer);
+    if (!this.journal.state.enabled || this.stopped) return;
+    const tick = () => {
+      const next = Date.parse(this.journal.state.nextAt ?? "");
+      if (!(next > Date.now())) this.start("due");
+    };
+    this.timer = setInterval(tick, 60_000);
+    this.timer.unref();
+    queueMicrotask(tick);
+  }
+
+  private cancel() {
+    const previous = this.active;
+    this.active = undefined;
+    previous?.controller.abort();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.pending = undefined;
+    clearInterval(this.timer);
+    this.cancel();
+  }
+
+  change(session: string, action: DiscoveryChange): DiscoveryView {
+    if (!this.live() || session !== this.session) throw Error("请刷新当前档案。");
+    const { state } = this.journal;
+    switch (action.kind) {
+      case "enable": {
+        if (typeof action.enabled !== "boolean") throw Error("开关无效。");
+        if (action.enabled === state.enabled) break;
+        this.journal.save({
+          enabled: action.enabled,
+          nextAt: action.enabled ? new Date(Date.now() + INTERVAL).toISOString() : undefined,
+        });
+        if (!action.enabled) {
+          this.pending = undefined;
+          this.cancel();
+        }
+        this.schedule();
+        break;
+      }
+      case "check":
+        this.start("manual");
+        return this.view();
+      case "pause": {
+        const { topic, paused } = action;
+        const source =
+          this.active?.source?.topic === topic
+            ? this.active.source
+            : state.items.find((i) => i.topic === topic);
+        if (typeof paused !== "boolean" || (paused && !source)) throw Error("请刷新来源。");
+        const next = state.paused.filter((p) => p.topic !== topic);
+        if (paused && source) next.push({ topic, source: source.source });
+        this.journal.save({ paused: next });
+        if (paused && this.active?.source?.topic === topic) {
+          this.cancel();
+          this.drain();
+        }
+        break;
+      }
+      case "resolve": {
+        const item = this.journal.item(action.id);
+        if (!item || item.version !== action.version || typeof action.resolved !== "boolean")
+          throw Error("请刷新事项。");
+        this.journal.save({
+          items: state.items.map((i) => (i === item ? { ...i, resolved: action.resolved } : i)),
+        });
+        break;
+      }
+      default:
+        throw Error("未知操作。");
+    }
+    this.opts.changed();
+    return this.view();
+  }
+
+  /** Mailbox calls this only for newly kept records, never the initial baseline.
+   * Coalesce a burst to the newest eligible letter and leave delivery alone. */
+  letters(fresh: readonly StoredLetter[]) {
+    if (!this.journal.state.enabled || !this.live()) return;
+    for (const letter of fresh) {
+      const source = eventSource(this.opts.db, letter, this.journal.since);
+      if (!source || this.journal.paused(source.topic)) continue;
+      if (this.active) {
+        if (letter.id !== this.active.letter?.id) this.pending = letter;
+      } else this.start("mailbox", letter);
+      return;
+    }
+  }
+
+  private start(trigger: DiscoveryTrigger, letter?: StoredLetter) {
+    if (!this.journal.state.enabled || this.active || !this.live()) return;
+    if (trigger === "due")
+      this.journal.save({ nextAt: new Date(Date.now() + INTERVAL).toISOString() });
+    const run: Run = { controller: new AbortController(), trigger, letter };
+    this.active = run;
+    this.opts.changed();
+    const timer = setTimeout(() => {
+      if (this.active !== run) return;
+      run.controller.abort();
+      this.finish(run, "timeout");
+    }, TIMEOUT);
+    timer.unref();
+    run.controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    void this.check(run)
+      .catch(() => {
+        if (this.active === run) this.finish(run, this.opts.overBudget() ? "budget" : "model");
+      })
+      .finally(() => clearTimeout(timer));
+  }
+
+  private finish(run: Run, outcome: DiscoveryCheck["outcome"], item?: DiscoveryItem) {
+    if (this.active !== run) return;
+    this.active = undefined;
+    if (!this.live() || !this.journal.state.enabled) return;
+    const source = run.source;
+    this.journal.finish(
+      {
+        trigger: run.trigger,
+        at: new Date().toISOString(),
+        outcome,
+        source: source?.source,
+        url: item?.url ?? source?.url,
+      },
+      item,
+    );
+    this.opts.changed();
+    this.drain();
+  }
+
+  private drain() {
+    const pending = this.pending;
+    this.pending = undefined;
+    if (pending) this.letters([pending]);
+  }
+
+  private async check(run: Run) {
+    const { db, complete, overBudget } = this.opts;
+    const { signal } = run.controller;
+    const { since } = this.journal;
+    const event = () => run.letter && eventSource(db, run.letter, since);
+    const incoming = event();
+    const sources = (run.letter ? (incoming ? [incoming] : []) : publicSources).filter(
+      (s) => !this.journal.paused(s.topic),
+    );
+    const latestOwner = () => db.herderTurns(48).findLast((t) => t.role === "owner")?.id;
+    const ownerAtStart = latestOwner();
+    const clues = ownerClues(db, since, Date.now());
+    if (!clues.length || !sources.length) return this.finish(run, "empty");
+    const ask: Completer = async (system, data, signal) => {
+      signal.throwIfAborted();
+      if (overBudget()) throw Error("budget");
+      const raw = await complete(system, data, signal);
+      signal.throwIfAborted();
+      if (db.memory.redact(raw) !== raw) throw Error("redacted");
+      return raw;
+    };
+    const plan = await planDiscovery(ask, clues, sources, Date.now(), signal);
+    if (!plan) return this.finish(run, "empty");
+    const { source } = plan;
+    const current = () =>
+      this.active === run &&
+      this.live() &&
+      this.journal.state.enabled &&
+      Date.now() < plan.validUntil &&
+      !this.journal.paused(source.topic) &&
+      latestOwner() === ownerAtStart &&
+      JSON.stringify(event()) === JSON.stringify(incoming) &&
+      JSON.stringify(ownerClues(db, since, Date.now())) === JSON.stringify(clues);
+    if (!current()) return this.finish(run, "stale");
+    run.source = source;
+    this.opts.changed();
+    const original = await this.opts.read(source, signal).catch(() => "unavailable" as const);
+    if (!current()) return this.finish(run, "stale");
+    if (typeof original === "string") {
+      // A missing "latest" endpoint cannot prove a particular release was withdrawn.
+      const previous = this.journal.state.items.find((i) => i.url === source.url && !i.resolved);
+      return this.finish(run, original, previous && { ...previous, status: original });
+    }
+    const prior = this.journal.item(original.id);
+    if (prior?.resolved) return this.finish(run, "stale");
+    const checkedAt = new Date().toISOString();
+    if (
+      prior?.version === original.version &&
+      prior.status !== "unavailable" &&
+      (prior.status !== "expired" || original.expired)
+    )
+      return this.finish(run, "unchanged", { ...prior, checkedAt });
+    const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal);
+    if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
+    if (!assessment) return this.finish(run, "unavailable");
+    if (assessment.decision === "now" && this.opts.quiet()) assessment.decision = "digest";
+    this.finish(run, assessment.status, {
+      ...assessment,
+      id: original.id,
+      topic: source.topic,
+      source: source.source,
+      url: original.url,
+      version: original.version,
+      checkedAt,
+      question: plan.question,
+      basis: plan.basis.map(({ ref, at, role }) => ({ ref, at, role })),
+      resolved: false,
+      messageId: null,
+    });
+  }
+}

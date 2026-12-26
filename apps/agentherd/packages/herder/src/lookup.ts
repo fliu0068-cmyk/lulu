@@ -134,6 +134,8 @@ const PAGE_HEADERS = {
 };
 
 interface GetOptions {
+  signal?: AbortSignal;
+  noRedirect?: boolean;
   fetch: Fetch;
   resolve: Resolve;
   /** Sent as a bearer token to api.github.com only, also after a redirect. */
@@ -147,7 +149,9 @@ async function get(
 ): Promise<Got> {
   let url = new URL(link);
   for (let hop = 0; ; hop++) {
+    opts.signal?.throwIfAborted();
     await checkPublic(url, opts.resolve);
+    opts.signal?.throwIfAborted();
     const auth: Record<string, string> =
       opts.github !== undefined && url.origin === "https://api.github.com"
         ? { Authorization: `Bearer ${opts.github}` }
@@ -156,12 +160,15 @@ async function get(
       method: "GET",
       redirect: "manual",
       headers: { "User-Agent": UA, ...PAGE_HEADERS, ...headers, ...auth },
-      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+      signal: opts.signal
+        ? AbortSignal.any([opts.signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)])
+        : AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     const location = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && location !== null) {
-      if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
       await res.body?.cancel();
+      if (opts.noRedirect) throw new Error("redirect outside the selected source");
+      if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
       url = new URL(location, url);
       continue;
     }
@@ -172,6 +179,25 @@ async function get(
       text: await readCapped(res),
     };
   }
+}
+
+/** Read one selected original. No search snippets, account token, cookies or follow-up requests. */
+export async function readPublicOriginal(
+  link: string,
+  signal: AbortSignal,
+  options: Pick<LookupOptions, "fetch" | "resolve"> = {},
+): Promise<Got> {
+  if (new URL(link).protocol !== "https:") throw new Error("expected a public HTTPS source");
+  return get(
+    link,
+    {
+      fetch: options.fetch ?? fetch,
+      resolve: options.resolve ?? defaultResolve,
+      signal,
+      noRedirect: true,
+    },
+    { Accept: "application/json, text/html, text/plain" },
+  );
 }
 
 async function readCapped(res: Response): Promise<string> {

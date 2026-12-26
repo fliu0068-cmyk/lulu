@@ -903,3 +903,31 @@ checks and changes of open, closed or merged state can trigger an update.
 The Watches list supports pause, resume and removal. A read-only watch
 cannot assign work to a task or post a review. Previously delegated tasks
 keep their existing rules. See [ADR 0137](../adr/0137-lulu-follow-up.md).
+
+### Lulu local discovery
+
+Off by default for each desktop profile. After opt-in, check once from
+Settings, every six hours while the Host runs, or when a GitHub source in
+sort mode keeps fresh letters. The first poll, tests of sources and digest
+replay do not count. Coalesce clicks and keep at most one pending event.
+Stop a check after one minute, on disable or when the Host shuts down.
+
+Take a bounded sample of recent owner turns and active, owner-backed notes.
+Keep each role, time and local reference separate. No access counters change.
+Use the configured background model chain and the reported daily cost cap.
+Pick at most one question with existing owner references and a valid expiry.
+A letter alone is insufficient. Only a selected public release or an
+authorized GitHub issue, pull request or release may be read.
+
+Match the record and require a verbatim excerpt. Recheck binding, corrections,
+pauses, resolution and validity after awaiting work. Show a local suggestion
+(`now`, `digest` or `noted`) with source, uncertainty, time and reason. Quiet
+hours lower an immediate suggestion to digest. A closed issue is expired.
+Distinguish no proposal, unavailable evidence, expiry, timeout, exhausted
+budget and invalid model output. No messages, new watches or tasks.
+
+Use repository plus stable record ID, then a version of status and body.
+Duplicates refresh the check time. A changed fact updates the same item.
+Keep up to 64 recent unresolved records and explicit resolutions. Retain
+references instead of copying owner messages. Message IDs remain null.
+See [ADR 0160](../adr/0160-lulu-local-discovery.md).

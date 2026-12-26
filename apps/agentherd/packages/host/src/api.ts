@@ -1162,6 +1162,60 @@ export interface MailboxLetterView {
 /** A source as the 信箱 page shows it; a timer also says when it runs next. */
 export type MailboxSourceView = MailboxSource & { nextAt?: string };
 
+/** Only the local Settings page consumes these. A rank is never a delivery receipt. */
+export interface DiscoveryItem {
+  id: string;
+  topic: string;
+  source: string;
+  url: string;
+  version: string;
+  checkedAt: string;
+  basis: { ref: string; at: string; role: "owner" | "memory" | "mailbox"; excerpt?: string }[];
+  question: string;
+  fact: string;
+  unknown: string;
+  decision: "now" | "digest" | "noted";
+  reason: string;
+  status: "verified" | "expired" | "unavailable";
+  resolved: boolean;
+  messageId: null;
+}
+
+export type DiscoveryTrigger = "manual" | "due" | "mailbox";
+export interface DiscoveryCheck {
+  at: string;
+  trigger: DiscoveryTrigger;
+  outcome:
+    | "empty"
+    | "verified"
+    | "unchanged"
+    | "expired"
+    | "unavailable"
+    | "model"
+    | "stale"
+    | "timeout"
+    | "budget";
+  source?: string;
+  url?: string;
+}
+export interface DiscoveryView {
+  /** Changes with the running profile. Reject stale Settings commands. */
+  session: string;
+  enabled: boolean;
+  running: boolean;
+  current?: { topic: string; source: string };
+  nextAt?: string;
+  last?: DiscoveryCheck;
+  paused: { topic: string; source: string }[];
+  items: DiscoveryItem[];
+}
+
+export type DiscoveryChange =
+  | { kind: "enable"; enabled: boolean }
+  | { kind: "check" }
+  | { kind: "pause"; topic: string; paused: boolean }
+  | { kind: "resolve"; id: string; version: string; resolved: boolean };
+
 export interface MailboxView {
   /** False while AgentHerd is not running: nothing can be added or looked at. */
   on: boolean;
@@ -1424,6 +1478,8 @@ export interface HostApi {
   cancelDingTalkLogin(): Promise<DingTalkView>;
   disconnectDingTalk(): Promise<DingTalkView>;
   /** 信箱 (ADR 0099): the sources and the newest letters with what the Herder made of them. */
+  discovery(): DiscoveryView;
+  changeDiscovery(session: string, change: DiscoveryChange): DiscoveryView;
   mailbox(): MailboxView;
   mailboxAdd(draft: MailboxDraft): Promise<MailboxView>;
   mailboxSet(id: string, patch: MailboxSourcePatch): Promise<MailboxView>;
@@ -1564,6 +1620,8 @@ export const HOST_METHODS: readonly HostMethod[] = [
   "startDingTalkLogin",
   "cancelDingTalkLogin",
   "disconnectDingTalk",
+  "discovery",
+  "changeDiscovery",
   "mailbox",
   "mailboxAdd",
   "mailboxSet",
@@ -1598,6 +1656,7 @@ export type HostEvent =
   | { topic: "pet"; data: PetView }
   | { topic: "project-permissions"; data: null }
   | { topic: "plugins"; data: PluginView[] }
+  | { topic: "discovery"; data: null }
   | { topic: "mailbox"; data: MailboxView }
   | { topic: "docs"; data: DocsTree };
 

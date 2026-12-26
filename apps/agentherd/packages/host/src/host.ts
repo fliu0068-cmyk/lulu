@@ -1,3 +1,7 @@
+import type { DiscoveryChange, DiscoveryView } from "./api.ts";
+import { DiscoveryWorker, offlineDiscovery } from "./discovery-worker.ts";
+import { githubOriginal, type ReadOriginal } from "./discovery-source.ts";
+import { leaveDiscoveryProfile } from "./discovery-store.ts";
 import { findLessons } from "./lulu-class.ts";
 import { prepareFileGrant } from "./scoped-files.ts";
 import { prepareProjectTest } from "./task-exec.ts";
@@ -12,6 +16,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import {
   type CatalogSource,
+  type Completer,
   chooseModel,
   DIGEST_HOUR,
   emptyModelSettings,
@@ -237,6 +242,9 @@ export interface HostOptions {
   home: string;
   /** Run background memory jobs. Off in tests. */
   memoryJobs?: boolean;
+  /** Tool-free completion for isolated discovery tests. */
+  discoveryComplete?: Completer;
+  discoveryRead?: ReadOriginal;
   userHome?: string;
   /** Model keys (and anything else under account names). */
   secrets: SecretStore;
@@ -330,6 +338,7 @@ export class Host implements HostApi {
   private contextView: HerderContextView | undefined;
   /** Background memory jobs of the running herd (ADR 0038). */
   private memoryWorker: MemoryWorker | undefined;
+  private discoveryWorker?: DiscoveryWorker;
   /** Local vector model for memory search, made once and kept across herd restarts. */
   private embedder: LocalEmbedder | undefined;
   private connected = false;
@@ -915,6 +924,15 @@ export class Host implements HostApi {
     return this.dingTalkView(this.dingTalkAccount?.disconnect());
   }
 
+  discovery(): DiscoveryView {
+    return this.discoveryWorker?.view() ?? offlineDiscovery();
+  }
+
+  changeDiscovery(session: string, change: DiscoveryChange): DiscoveryView {
+    if (!this.discoveryWorker) throw Error("当前档案未连接。");
+    return this.discoveryWorker.change(session, change);
+  }
+
   mailbox(): MailboxView {
     return mailboxView(this.herd?.mailbox, this.mailboxDigestHour());
   }
@@ -1145,6 +1163,7 @@ export class Host implements HostApi {
   /** Called before waiting for sockets or workers. Never exposed over the local API. */
   beginShutdown(): void {
     this.stopped = true;
+    this.discoveryWorker?.stop();
     this.herd?.stopFileGrants();
   }
 
@@ -1166,6 +1185,9 @@ export class Host implements HostApi {
   }
 
   private async stopHerd(): Promise<void> {
+    this.discoveryWorker?.stop();
+    this.discoveryWorker = undefined;
+    this.emit({ topic: "discovery", data: null });
     const herd = this.herd;
     herd?.stopFileGrants();
     this.herd = undefined;
@@ -1295,7 +1317,15 @@ export class Host implements HostApi {
         digestHour: () => this.mailboxDigestHour(),
         ...(this.opts.mailboxTickMs === undefined ? {} : { tickMs: this.opts.mailboxTickMs }),
       },
-      mailboxChanged: () => this.emit({ topic: "mailbox", data: this.mailbox() }),
+      mailboxChanged: (fresh) => {
+        this.emit({ topic: "mailbox", data: this.mailbox() });
+        if (fresh?.length && this.herd === herd) {
+          // Discovery cannot affect the original mailbox transaction or delivery.
+          queueMicrotask(() => {
+            if (this.herd === herd) this.discoveryWorker?.letters(fresh);
+          });
+        }
+      },
       ...(herder === undefined ? {} : { herder }),
       ...(this.opts.mcpSocket === undefined
         ? {}
@@ -1353,6 +1383,47 @@ export class Host implements HostApi {
       this.herd = herd;
       this.writeWaitingProfile();
       this.startMemoryWorker(herd);
+      if (config.channel.channelId === LOCAL) {
+        const owner = config.channel.ownerId;
+        const live = () => {
+          if (this.stopped || this.herd !== herd) return false;
+          const channel = this.config().channel;
+          return (
+            channel?.channelId === LOCAL &&
+            channel.ownerId === owner &&
+            (!weixin || (!!weixin.followUpScope && weixin.live?.() === true))
+          );
+        };
+        this.discoveryWorker = new DiscoveryWorker({
+          db: herd.store,
+          identity: JSON.stringify([owner, weixin?.followUpScope]),
+          live,
+          overBudget: () => this.overBudget(),
+          quiet: () => {
+            const pet = petSettings(this.config());
+            return (
+              Date.parse(pet.quietUntil) > Date.now() ||
+              inDreamQuietHours(pet.quietHours, new Date()) === true
+            );
+          },
+          complete:
+            this.opts.discoveryComplete ??
+            ((system, user, signal) =>
+              this.memoryComplete(system, user, signal, () => {
+                if (!live() || this.overBudget()) throw Error("discovery paused");
+              })),
+          read:
+            this.opts.discoveryRead ??
+            githubOriginal(
+              (text) => herd.store.memory.redact(text),
+              this.opts.fetch ? { fetch: this.opts.fetch } : {},
+            ),
+          changed: () => this.emit({ topic: "discovery", data: null }),
+        });
+        this.emit({ topic: "discovery", data: null });
+      } else {
+        leaveDiscoveryProfile(herd.store);
+      }
       this.connected = true;
       this.channelError = undefined;
       this.log(
