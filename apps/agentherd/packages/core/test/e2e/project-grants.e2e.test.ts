@@ -49,6 +49,31 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
   const identity = vi.fn(async () => "7:42:12:0");
   const before = vi.fn(async () => {});
   const executed = vi.fn(async () => "已完成一处修改");
+  const editResult = vi.fn(async (_signal: AbortSignal) => ({
+    changed: true,
+    summary: "已写入一处",
+  }));
+  const run = vi.fn(async (_signal: AbortSignal) => "受限测试正常退出");
+  const prepareTest: PrepareGrant = async (text, check) => {
+    const script = project + "/guide.test.cjs";
+    const paths = [project, script, project];
+    if (text !== "运行受限测试「" + script + "」" || !check(paths)) throw Error("Blocked check");
+    return {
+      title: "受限测试",
+      detail: "入口",
+      step: "测试",
+      modes: ["restricted"],
+      task: "restricted",
+      roots: paths.map((path, i) => ({ path, recursive: false, file: i === 1, use: "test" })),
+      restrictedInputs: {
+        names: ["guide.test.cjs"],
+        identity: "7:42:12:0",
+        fingerprint: "f".repeat(64),
+      },
+      execute: async (mode, signal) =>
+        mode === "restricted" && !signal.aborted && check(paths) ? run(signal) : "拒绝",
+    };
+  };
   const prepareGrant: PrepareGrant = async (text, check, scope) => {
     const file = text.split("「")[1]?.split("」")[0];
     if (!file || !check([file])) throw Error("Invalid file");
@@ -59,7 +84,7 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
       step: "改文案",
       roots: [{ path: file, use: "文案", file: true, recursive: false }],
       modes: ["step"],
-      ...(scope ? { project: scope } : {}),
+      ...(scope ? { project: scope, edit: editResult } : {}),
       execute: async () => (check([file]) ? executed() : "未执行"),
     };
   };
@@ -74,6 +99,7 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
     bindingCurrent: () => linked,
     ownerSentAt: (input) => events.get(input),
     prepareGrant,
+    prepareTest,
     mode: "observe",
     profiles: [],
   });
@@ -118,6 +144,8 @@ async function boot(home = temporary(), generation = "a", owner = "owner") {
     identity,
     before,
     executed,
+    editResult,
+    run,
     prepareGrant,
     now,
     send,
@@ -353,4 +381,106 @@ it("allows a fresh explicit decision after restoring a revoked row without its r
   expect(await restored.allow()).not.toBe(code);
   await restored.send(edit());
   await vi.waitFor(() => expect(restored.executed).toHaveBeenCalledOnce());
+});
+
+// E2E-LULU-PROJECT-CHECK. The native supervisor has separate Mac coverage.
+const combined = edit() + "并运行已授权测试";
+async function remember(f: Awaited<ReturnType<typeof boot>>) {
+  await f.send("授权项目「" + project + "」并允许受限测试「guide.test.cjs」");
+  const card = f.cards().at(-1);
+  if (!card) throw Error("Expected the explicit combined choice");
+  await f.answer(card.itemId);
+  await f.clock.advance(1);
+  expect((await f.herd.projectPermissions())[0]?.testActive).toBe(true);
+}
+
+it("refuses to infer a second operation from a success string or a missing response", async () => {
+  const f = await boot();
+  await remember(f);
+  f.editResult.mockResolvedValueOnce({ changed: false, summary: "已修改 1 处" });
+  await f.send(combined);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("测试未启动"));
+  f.editResult.mockRejectedValueOnce(Error("Disconnected after dispatch"));
+  await f.send(combined);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toContain("文案修改结果未确认"));
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.editResult).toHaveBeenCalledTimes(2);
+});
+
+it.each(["rule", "timeout", "disconnect", "shutdown"])(
+  "checks %s again after the first operation commits",
+  async (change) => {
+    const f = await boot();
+    await remember(f);
+    const hold = gate();
+    const started = gate();
+    f.editResult.mockImplementationOnce(async () => {
+      started.release();
+      await hold.promise;
+      return { changed: true, summary: "已写入一处" };
+    });
+    await f.send(combined, "channel");
+    await started.promise;
+    if (change === "rule")
+      f.herd.addRule({
+        id: "deny",
+        action: "deny",
+        match: { toolKind: "execute" },
+        createdBy: "owner",
+        createdAt: f.clock.now().toISOString(),
+      });
+    if (change === "timeout") await f.clock.advance(300_000);
+    if (change === "disconnect") f.unlink();
+    if (change === "shutdown") f.herd.stopFileGrants();
+    hold.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.run).not.toHaveBeenCalled();
+    if (change === "rule" || change === "timeout")
+      expect(f.notes().at(-1)).toContain("已写入一处\n授权已失效，测试未启动");
+    else expect(f.notes().join("")).not.toContain("已写入一处");
+  },
+);
+
+it("expires the entire edit and test together while the runner is active", async () => {
+  const f = await boot();
+  await remember(f);
+  const started = gate();
+  f.run.mockImplementationOnce(async (signal) => {
+    started.release();
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return String(signal.reason);
+  });
+  await f.send(combined, "channel");
+  await started.promise;
+  await f.clock.advance(299_999);
+  expect(f.run.mock.calls[0]?.[0].aborted).toBe(false);
+  await f.clock.advance(1);
+  await vi.waitFor(() => expect(f.notes().at(-1)).toBe("已写入一处\nexpired"));
+  expect(f.run).toHaveBeenCalledOnce();
+  expect(f.editResult).toHaveBeenCalledOnce();
+});
+
+it("cannot substitute a text-only decision for a saved script or change its fingerprint in SQLite", async () => {
+  const f = await boot();
+  await remember(f);
+  await f.stop();
+  const db = new DatabaseSync(join(f.home, "herd.db"));
+  try {
+    db.prepare("UPDATE project_grants SET action=replace(action, ?, ?)").run(
+      "f".repeat(64),
+      "e".repeat(64),
+    );
+  } finally {
+    db.close();
+  }
+  const g = await boot(f.home);
+  expect(await g.herd.projectPermissions()).toEqual([]);
+  await g.send(combined);
+  expect(g.editResult).not.toHaveBeenCalled();
+  expect(g.run).not.toHaveBeenCalled();
+  expect(g.cards()).toEqual([]);
+  await g.allow();
+  await g.send(combined);
+  expect(g.notes().at(-1)).toContain("只允许修改文案");
+  expect(g.run).not.toHaveBeenCalled();
 });

@@ -19,6 +19,14 @@ export function ProjectPermissions() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
+  const [withCheck, setWithCheck] = useState(false);
+  const [entryName, setEntryName] = useState("");
+  const [modules, setModules] = useState("");
+  const resetCheck = () => {
+    setWithCheck(false);
+    setEntryName("");
+    setModules("");
+  };
   const version = useRef(0);
   const refresh = useCallback(async () => {
     const run = ++version.current;
@@ -61,6 +69,9 @@ export function ProjectPermissions() {
         setEntries(undefined);
         setFailed(true);
         setCards([]);
+        setWithCheck(false);
+        setEntryName("");
+        setModules("");
         setNotice("");
       }
     });
@@ -89,18 +100,40 @@ export function ProjectPermissions() {
 
   const choose = () =>
     perform(async () => {
+      const entry = entryName.trim();
+      const names = modules.trim() ? modules.split(/[、，,]/u).map((s) => s.trim()) : [];
+      if (
+        withCheck &&
+        (!entry.endsWith(".test.cjs") ||
+          names.length > 8 ||
+          [entry, ...names].some(
+            (s) =>
+              !s.endsWith(".cjs") || s.startsWith(".") || /[/\\「」、\p{C}\p{Zl}\p{Zp}]/u.test(s),
+          ))
+      ) {
+        setNotice(
+          "请填写一个项目顶层的 .test.cjs 文件名。只读模块最多 8 个，限同目录的 .cjs 文件。",
+        );
+        return;
+      }
+      const suffix = withCheck
+        ? "并允许受限测试「" +
+          entry +
+          "」" +
+          (names.length ? "只读「" + names.join("」、「") + "」" : "")
+        : "";
       const root = await window.agentherd.chooseProjectDirectory?.();
       if (!root) return;
       if (!root.startsWith("/") || /[「」\p{C}\p{Zl}\p{Zp}]/u.test(root)) {
         setNotice("无法完整显示目录名，请选择其他项目。");
         return;
       }
-      const view = await call((h) => h.petSay(`授权项目「${root}」`));
+      const view = await call((h) => h.petSay(`授权项目「${root}」${suffix}`));
       if (!view) return;
       const pending = projectCards(view.pending);
       setCards(pending);
-      if (!pending.some((card) => card.body.includes(root)))
-        setNotice(view.goalReply ?? "未生成申请，请检查目录权限和已有的项目授权。");
+      if (pending.some((card) => card.body.includes(root))) resetCheck();
+      else setNotice(view.goalReply ?? "未生成申请，请检查目录权限和已有的项目授权。");
     });
 
   const answer = (target: string, action: string) =>
@@ -117,7 +150,7 @@ export function ProjectPermissions() {
       await refresh();
       setNotice(
         removed
-          ? "已撤销。后续修改将重新询问，已经开始的一处修改可能完成。"
+          ? "已撤销。已开始的一处修改可能完成，运行中的受限测试将停止。"
           : "未能确认撤销结果，请刷新后核对。",
       );
     });
@@ -148,6 +181,59 @@ export function ProjectPermissions() {
         </>
       }
     >
+      <Group>
+        <div className="flex flex-col gap-2 px-4 py-3 text-sm">
+          <label className="flex items-center gap-2 font-medium text-ink">
+            <input
+              type="checkbox"
+              aria-label="同时允许一份受限测试"
+              checked={withCheck}
+              disabled={busy || failed}
+              onChange={(event) => (event.target.checked ? setWithCheck(true) : resetCheck())}
+            />
+            同时允许一份受限测试
+          </label>
+          {withCheck && (
+            <>
+              <div className="text-ink-muted">
+                填写项目顶层的文件名，再点「选择项目」核对。保存时不运行。
+              </div>
+              <label className="flex flex-col gap-1 text-ink-2">
+                测试入口
+                <input
+                  aria-label="测试入口"
+                  className="rounded-md border border-line bg-transparent px-2 py-1.5 text-ink"
+                  value={entryName}
+                  disabled={busy}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="guide.test.cjs"
+                  onChange={(event) => {
+                    setNotice("");
+                    setEntryName(event.target.value);
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-ink-2">
+                只读模块（可选，多个用顿号分隔）
+                <input
+                  aria-label="只读模块"
+                  className="rounded-md border border-line bg-transparent px-2 py-1.5 text-ink"
+                  value={modules}
+                  disabled={busy}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="format.cjs、labels.cjs"
+                  onChange={(event) => {
+                    setNotice("");
+                    setModules(event.target.value);
+                  }}
+                />
+              </label>
+            </>
+          )}
+        </div>
+      </Group>
       {cards.map((card) => (
         <Group key={card.target}>
           <div className="flex flex-col gap-2.5 px-4 py-3">
@@ -191,7 +277,13 @@ export function ProjectPermissions() {
                     <bdi className="block break-all" dir="ltr">
                       {entry.root}
                     </bdi>
-                    含子目录 · {entry.source === "weixin" ? "微信确认" : "Mac 确认"} ·{" "}
+                    {entry.test && (
+                      <span className="block break-all">
+                        受限测试{entry.testActive ? "已核对" : "须重新授权"} · {entry.test[0]}
+                        {entry.test.length > 1 && " · 只读模块 " + entry.test.slice(1).join("、")}
+                      </span>
+                    )}
+                    文案含子目录 · {entry.source === "weixin" ? "微信确认" : "Mac 确认"} ·{" "}
                     {new Date(entry.created).toLocaleDateString("zh-CN")}
                   </>
                 }
@@ -199,7 +291,7 @@ export function ProjectPermissions() {
                   <Button
                     size="sm"
                     disabled={busy}
-                    aria-label={`撤销 ${entry.root} 的文案修改权限`}
+                    aria-label={`撤销 ${entry.root} 的${entry.test ? "文案和测试" : "文案修改"}权限`}
                     onClick={() => void revoke(entry.code)}
                   >
                     撤销
@@ -215,7 +307,7 @@ export function ProjectPermissions() {
               description={
                 failed
                   ? "请检查微信配对和本机服务，然后刷新。"
-                  : "选择目录后还需确认。仅限已有的 .md 和 .txt 文件，不含归档、运行命令或外发。"
+                  : "选择项目后还需确认。默认只改已有的 .md 和 .txt 文件。测试要另行勾选。"
               }
             />
           )}

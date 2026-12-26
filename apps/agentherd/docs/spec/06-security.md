@@ -137,7 +137,8 @@ one-request decisions. Require the current linked owner and a complete
 card, even in automatic mode. Reject requests under custom guards, deny
 rules, blocked locations and profile overlap. Recheck before dispatch,
 between steps and during execution. Do not expose the runner through
-a worker tool, prompt, PR event, persisted rule or saved project choice.
+a worker tool, prompt, PR event or persisted rule. Never remember either
+standalone decision as project authority.
 
 An approved restricted test can use the original directory, selected
 CommonJS inputs, Node, system runtime files and one temporary cache
@@ -149,6 +150,20 @@ this choice, retry automatically or carry it to a new request.
 A project controls its output and can hide a denied operation. Keep raw
 output private. Report the project name, observed exits and unstarted
 steps. A zero exit does not verify that the assertions ran or passed.
+
+## A fixed check after a verified edit
+
+[ADR 0145](../adr/0145-lulu-project-check.md) adds a separately selected
+project action. An existing edit-only choice stays edit-only. Pin one
+restricted entry, its named modules and the observed runtime identities
+to the decision. Reject noncanonical records, different projects, an
+external cache and missing containment. The same decision must remain
+valid through both steps. Check the held inputs again at launch.
+
+Do not run a test on a failed, ambiguous or unconfirmed edit. Keep the
+confirmed edit in the result after cancellation or a test failure.
+Revocation blocks pending steps and stops the active restricted group.
+No test can inherit the document, install, network or machine access.
 
 ## Terminal refusal in a paired owner turn
 

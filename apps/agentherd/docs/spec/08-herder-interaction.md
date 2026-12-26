@@ -377,3 +377,12 @@ When a newer PR alert arrives, an explicit reference to the page still
 selects the page. For a review draft, read the feedback and answer in chat.
 Further tool calls are blocked for that draft. Approval and file pickup
 remain separate, including when the owner sends transcribed voice input.
+
+## Explicit combined project requests
+
+A paired owner may ask to perform an exact text edit and then run one
+previously selected restricted test. Handle this request before model
+dispatch. A PR event, a task reply or a general request to check a file
+cannot select this permission. Saving a choice performs neither action.
+Return one result covering the edit and the observed script exit or
+reason for stopping. Do not claim the script inspected the document.

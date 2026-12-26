@@ -413,6 +413,27 @@ paired transport. No production chat or user workspace is needed.
   assertion of success. Distinguish installation failure, a skipped test,
   a nonzero test exit and loss of the final result.
 
+### E2E-LULU-PROJECT-CHECK
+
+Run the core project-grants E2E and project-check tests. Cover a corrupt
+action, a changed receipt, the five-minute deadline, a policy change,
+loss of binding and shutdown. A success string alone cannot start a test.
+
+On a Mac, run the outer project-tests and scoped-files suites in source
+and against the signed app. Choose an entry and a module on the desktop.
+Confirm from simulated Weixin. Restart the profile and request one edit
+with that fixed check. Require zero new prompts and one combined result.
+Check the file and exit status separately. Change the script before
+confirmation, before the edit and after the write. Revoke from each
+surface between steps and while a real restricted child runs. Verify a
+fresh decision cannot restart the old work. Test the packaged Host socket
+with a real temporary project. Keep actual phone receipt separate.
+
+Run the desktop project settings scenario with a simulated picker.
+Set `LULU_TEST_CANDIDATE` to the signed app to load its preload and renderer.
+Check the default-off option, required entry, optional modules, stale
+inputs and revocation. [Example with fixture names](../images/lulu-project-check.png).
+
 ## Paired page refusal with cancellation withheld
 
 Run the page journey with real Pi, a loopback model and a synthetic paired

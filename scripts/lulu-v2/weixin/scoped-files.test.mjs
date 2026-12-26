@@ -646,6 +646,40 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     await api.petSay(`修改文案「${file}」把「First」改为「Second」`);
     await outcome(f, /已修改 1 处/u);
     assert.equal(readFileSync(file, "utf8"), "Second title");
+    // Exercise both pending branches in one signed Host. The project
+    // decision only covered the preceding edit. It cannot run Node or npm.
+    const testFile = join(project, "logic.test.cjs");
+    const started = join(project, "ran");
+    writeFileSync(testFile, 'require("node:assert/strict").equal(6 * 7, 42);');
+    writeFileSync(join(project, ".npmrc"), "offline=true\naudit=false\nfund=false\n");
+    writeFileSync(join(project, "package.json"), JSON.stringify({
+      name: "isolated-joint-project", version: "0.0.1", private: true,
+      scripts: { test: "node run.cjs" },
+    }));
+    writeFileSync(join(project, "run.cjs"), 'require("node:fs").appendFileSync("ran", "once")');
+    const limited = await api.petSay("运行受限测试「" + testFile + "」");
+    const scoped = limited.pending.find((p) => p.options.some((o) => o.action === "grant-restricted"));
+    assert.ok(scoped);
+    assert.deepEqual(scoped.options.map((o) => o.action), ["grant-restricted", "deny"]);
+    await api.petPress(scoped.target, "grant-restricted");
+    await outcome(f, /受限测试正常退出（退出码 0）/u);
+    await f.say("整机运行测试「" + project + "」");
+    await f.channel.queue;
+    const machine = f.sent.findLast((m) => m.text?.includes("本次整机全权") && m.text.includes(project));
+    assert.ok(machine);
+    await f.say("始终允许这个项目", machine.id);
+    await f.say("同意", machine.id);
+    assert.equal(existsSync(started), false);
+    await f.say("本次整机全权", machine.id);
+    await outcome(f, /项目测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(started, "utf8"), "once");
+    const repeat = await api.petSay("整机运行测试「" + project + "」");
+    const separate = repeat.pending.find((p) => p.options.some((o) => o.action === "grant-machine"));
+    assert.ok(separate);
+    await api.petPress(separate.target, "deny");
+    assert.equal(readFileSync(started, "utf8"), "once");
+    assert.deepEqual(await api.projectPermissions(), [entry]);
+    assert.deepEqual(events, [null]);
     await f.say("撤销项目授权 " + entry.code);
     await outcome(f, /已撤销项目授权/u);
     assert.deepEqual(await api.projectPermissions(), []);
@@ -663,6 +697,34 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     assert.deepEqual(await api.projectPermissions(), []);
     assert.deepEqual(events, [null, null, null, null]);
     assert.equal(readFileSync(file, "utf8"), "Second title");
+
+    const script = join(project, "guide.test.cjs");
+    writeFileSync(script, 'require("node:assert/strict").equal(require("./gate.cjs"), 42);');
+    writeFileSync(join(project, "gate.cjs"), "module.exports = 42;");
+    const inspection = await api.petSay(
+      "授权项目「" + project + "」并允许受限测试「guide.test.cjs」只读「gate.cjs」",
+    );
+    const combined = inspection.pending.find((p) => p.options.some((o) => o.action === "grant-project"));
+    assert.ok(combined);
+    assert.match(combined.body, /guide\.test\.cjs.*gate\.cjs/su);
+    await api.petPress(combined.target, "grant-project");
+    const [decision] = await api.projectPermissions();
+    assert.deepEqual(decision.test, ["guide.test.cjs", "gate.cjs"]);
+    assert.equal(decision.testActive, true);
+    assert.equal(readFileSync(file, "utf8"), "Second title");
+    const offset = f.sent.length;
+    await api.petSay("修改文案「" + file + "」把「Second」改为「Third」并运行已授权测试");
+    await outcome(f, /已修改 1 处[\s\S]*受限测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    assert.equal(f.sent.slice(offset).filter((m) => m.text?.includes("已修改 1 处")).length, 1);
+    writeFileSync(script, "process.exit(46);");
+    assert.equal((await api.projectPermissions())[0].testActive, false);
+    await api.petSay("修改文案「" + file + "」把「Third」改为「Fourth」并运行已授权测试");
+    await outcome(f, /已授权测试或权限已变化，未修改/u);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    await f.say("撤销项目授权 " + decision.code);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null, null, null]);
   } finally {
     client?.close();
     await server?.close();
