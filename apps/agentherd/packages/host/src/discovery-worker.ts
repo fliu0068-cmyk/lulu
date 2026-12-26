@@ -8,12 +8,27 @@ import type {
   DiscoveryTrigger,
   DiscoveryView,
 } from "./api.ts";
+import {
+  admissions,
+  shareStudy,
+  studyOriginal,
+  studySource,
+  studyTopic,
+  studyVersion,
+} from "./discovery-academic.ts";
 import { eventSource, ownerClues, publicSources, type Source } from "./discovery-context.ts";
 import { opportunitySources } from "./discovery-opportunities.ts";
 import { planDiscovery } from "./discovery-planner.ts";
 import { assessDiscovery } from "./discovery-policy.ts";
 import type { ReadOriginal } from "./discovery-source.ts";
 import { DiscoveryStore } from "./discovery-store.ts";
+
+export function deadlinePassed(item: DiscoveryItem, now: number): boolean {
+  const deadline =
+    item.academic?.deadline ??
+    (item.opportunity?.kind === "job" ? item.opportunity.deadline : undefined);
+  return !!deadline && Date.parse(deadline) <= now;
+}
 
 const INTERVAL = 6 * 60 * 60_000;
 const TIMEOUT = 60_000;
@@ -33,6 +48,7 @@ interface Run {
   controller: AbortController;
   trigger: DiscoveryTrigger;
   letter?: StoredLetter;
+  study?: string;
   source?: Source;
   rechecking?: string;
 }
@@ -53,6 +69,8 @@ export class DiscoveryWorker {
   private timer?: NodeJS.Timeout;
   private active?: Run;
   private pending?: StoredLetter;
+  // Bounded by the profile limit. Keep one pending check per shared record.
+  private readonly pendingStudies = new Set<string>();
   private stopped = false;
 
   constructor(opts: Options) {
@@ -74,6 +92,13 @@ export class DiscoveryWorker {
       running: !!this.active,
       current: source && { topic: source.topic, source: source.source },
     });
+    for (const item of view.items) {
+      if (item.status === "verified" && deadlinePassed(item, Date.now())) {
+        item.status = "expired";
+        item.decision = "noted";
+        item.reason = "原文中的时间已过，请以更新的通知为准。";
+      }
+    }
     if (view.enabled && view.items.length) {
       // Show the still-current evidence locally. Never copy the conversation into the journal.
       const clues = ownerClues(this.opts.db, this.journal.since, Date.now());
@@ -81,6 +106,10 @@ export class DiscoveryWorker {
         for (const ref of item.basis) {
           const clue = clues.find((c) => c.ref === ref.ref && c.at === ref.at);
           if (clue) ref.excerpt = clue.text.slice(0, 120);
+          const study = view.studies?.find((s) => studyTopic(s.id) === item.topic);
+          if (study && ref.ref === `relation:${study.id}`) ref.excerpt = study.relation;
+          if (study?.notice && ref.ref === `notice:${studyVersion(study)}`)
+            ref.excerpt = study.notice.text.slice(0, 120);
         }
       }
     }
@@ -113,6 +142,7 @@ export class DiscoveryWorker {
   stop() {
     this.stopped = true;
     this.pending = undefined;
+    this.pendingStudies.clear();
     clearInterval(this.timer);
     this.cancel();
   }
@@ -130,9 +160,70 @@ export class DiscoveryWorker {
         });
         if (!action.enabled) {
           this.pending = undefined;
+          this.pendingStudies.clear();
           this.cancel();
         }
         this.schedule();
+        break;
+      }
+      case "shareStudy": {
+        if (!state.enabled) throw Error("请先开启主动发现。");
+        const studies = state.studies ?? [];
+        const record = shareStudy(this.opts.db, studies, action);
+        const previous = studies.find((s) => s.id === record.id);
+        const topic = studyTopic(record.id);
+        const changed = previous?.revision !== record.revision;
+        const refresh = changed && action.entry.kind !== "forward";
+        this.journal.save({
+          studies: [record, ...studies.filter((s) => s.id !== record.id)],
+          items: state.items.map((item) => {
+            if (!refresh || item.topic !== topic) return item;
+            // Invalidate controls from both the old result and the interim view.
+            const history = { ...item, version: randomUUID() };
+            if (record.receipt) return { ...history, resolved: true, decision: "noted" as const };
+            return {
+              ...history,
+              status: "unavailable" as const,
+              decision: "noted" as const,
+              resolved: action.entry.kind === "notice" ? false : item.resolved,
+            };
+          }),
+        });
+        if (!refresh) break;
+        if (this.active?.study === record.id || this.active?.source?.topic === topic) this.cancel();
+        if (record.receipt) this.pendingStudies.delete(record.id);
+        if (!record.receipt && !this.journal.paused(topic)) {
+          if (this.active) this.pendingStudies.add(record.id);
+          else this.start("study", undefined, record.id);
+        }
+        if (!this.active) this.drain();
+        break;
+      }
+      case "removeStudy": {
+        const record = state.studies?.find((s) => s.id === action.id);
+        if (!record || record.revision !== action.revision) throw Error("资料已经更新，请刷新。");
+        const topic = studyTopic(record.id);
+        this.pendingStudies.delete(record.id);
+        // A manual planner might still be using this record's short excerpt.
+        const cancel =
+          this.active &&
+          (this.active.study === record.id ||
+            this.active.source?.topic === topic ||
+            !this.active.source);
+        this.journal.save({
+          studies: state.studies?.filter((s) => s.id !== record.id),
+          paused: state.paused.filter((p) => p.topic !== topic),
+          items: state.items.filter((item) => item.topic !== topic),
+          last:
+            state.last?.source ===
+            (record.category === "advisor" ? "导师通知 · " : "课业 · ") + record.title
+              ? undefined
+              : state.last,
+        });
+        if (cancel) {
+          this.cancel();
+          this.drain();
+        }
         break;
       }
       case "check":
@@ -158,6 +249,11 @@ export class DiscoveryWorker {
         const item = this.journal.item(action.id);
         if (!item || item.version !== action.version || typeof action.resolved !== "boolean")
           throw Error("请刷新事项。");
+        if (
+          !action.resolved &&
+          state.studies?.some((s) => studyTopic(s.id) === item.topic && s.receipt)
+        )
+          throw Error("已确认回执，请在有新要求时补充通知。");
         this.journal.save({
           items: state.items.map((i) => (i === item ? { ...i, resolved: action.resolved } : i)),
         });
@@ -184,11 +280,11 @@ export class DiscoveryWorker {
     }
   }
 
-  private start(trigger: DiscoveryTrigger, letter?: StoredLetter) {
+  private start(trigger: DiscoveryTrigger, letter?: StoredLetter, study?: string) {
     if (!this.journal.state.enabled || this.active || !this.live()) return;
     if (trigger === "due")
       this.journal.save({ nextAt: new Date(Date.now() + INTERVAL).toISOString() });
-    const run: Run = { controller: new AbortController(), trigger, letter };
+    const run: Run = { controller: new AbortController(), trigger, letter, study };
     this.active = run;
     this.opts.changed();
     const timer = setTimeout(() => {
@@ -232,6 +328,11 @@ export class DiscoveryWorker {
   }
 
   private drain() {
+    for (const id of this.pendingStudies) {
+      this.pendingStudies.delete(id);
+      this.start("study", undefined, id);
+      return;
+    }
     const pending = this.pending;
     this.pending = undefined;
     if (pending) this.letters([pending]);
@@ -243,22 +344,34 @@ export class DiscoveryWorker {
     const { since } = this.journal;
     // Mailbox IDs are delivered once. A status change can only be noticed
     // later by going back to the still-authorized original.
-    const sources: Source[] = run.letter
-      ? []
-      : publicSources.filter((s) => !this.journal.paused(s.topic));
-    for (const letter of run.letter ? [run.letter] : db.mailbox.letters(40)) {
+    const sources: Source[] =
+      run.letter || run.study ? [] : publicSources.filter((s) => !this.journal.paused(s.topic));
+    for (const letter of run.study ? [] : run.letter ? [run.letter] : db.mailbox.letters(40)) {
       const source = eventSource(db, letter, since);
       if (!source || this.journal.paused(source.topic)) continue;
       if (this.journal.state.items.some((i) => i.url === source.url && i.resolved)) continue;
       sources.push(source);
       if (sources.length >= 16) break;
     }
+    if (!run.letter && !run.study)
+      sources.push(
+        ...[...opportunitySources, ...admissions].filter((s) => !this.journal.paused(s.topic)),
+      );
     if (!run.letter)
-      sources.push(...opportunitySources.filter((s) => !this.journal.paused(s.topic)));
+      for (const study of this.journal.state.studies ?? []) {
+        if (run.study && study.id !== run.study) continue;
+        const source = studySource(study);
+        if (
+          source &&
+          !this.journal.paused(source.topic) &&
+          !this.journal.item(source.topic)?.resolved
+        )
+          sources.push(source);
+      }
     const latestOwner = () => db.herderTurns(48).findLast((t) => t.role === "owner")?.id;
     const ownerAtStart = latestOwner();
     const clues = ownerClues(db, since, Date.now());
-    if (!clues.length || !sources.length) return this.finish(run, "empty");
+    if (!sources.length) return this.finish(run, "empty");
     const ask: Completer = async (system, data, signal) => {
       signal.throwIfAborted();
       if (overBudget()) throw Error("budget");
@@ -270,7 +383,14 @@ export class DiscoveryWorker {
     const plan = await planDiscovery(ask, clues, sources, Date.now(), signal);
     if (!plan) return this.finish(run, "empty");
     const { source } = plan;
+    const study = () => this.journal.state.studies?.find((s) => s.id === source.resource);
     const authorized = () => {
+      if (source.kind === "study") {
+        const shared = study();
+        return (
+          !!shared && studyVersion(shared) === source.revision && !!shared.notice && !shared.receipt
+        );
+      }
       if (source.letterId === undefined) return true;
       const letter = db.mailbox.letter(source.letterId);
       return !!letter && JSON.stringify(eventSource(db, letter, since)) === JSON.stringify(source);
@@ -288,18 +408,23 @@ export class DiscoveryWorker {
     run.source = source;
     this.opts.changed();
     const skip = new Set(this.journal.state.items.filter((i) => i.resolved).map((i) => i.id));
-    const original = await (source.kind
-      ? this.opts.read(source, signal, skip, (id) => {
-          // A failed detail read (including a timeout) invalidates just this record.
-          run.rechecking = this.journal.item(id)?.id;
-        })
-      : this.opts.read(source, signal)
-    ).catch(() => "unavailable" as const);
+    const original =
+      source.kind === "study"
+        ? studyOriginal(study())
+        : await (source.kind
+            ? this.opts.read(source, signal, skip, (id) => {
+                // A failed detail read (including a timeout) invalidates just this record.
+                run.rechecking = this.journal.item(id)?.id;
+              })
+            : this.opts.read(source, signal)
+          ).catch(() => "unavailable" as const);
     if (!current()) return this.finish(run, "stale");
     if (original === "empty") return this.finish(run, "empty");
     if (typeof original === "string") {
       // A missing "latest" endpoint cannot prove a particular release was withdrawn.
-      const previous = this.journal.state.items.find((i) => i.url === source.url && !i.resolved);
+      const previous = source.url
+        ? this.journal.state.items.find((i) => i.url === source.url && !i.resolved)
+        : undefined;
       return this.finish(
         run,
         original,
@@ -310,14 +435,16 @@ export class DiscoveryWorker {
     if (prior?.resolved) return this.finish(run, "stale");
     const checkedAt = new Date().toISOString();
     const basis = plan.basis.map(({ ref, at, role }) => ({ ref, at, role }));
-    const contextVersion = original.opportunity
-      ? createHash("sha256").update(JSON.stringify(clues)).digest("hex")
-      : undefined;
+    const contextVersion =
+      original.opportunity || original.academic
+        ? createHash("sha256").update(JSON.stringify(clues)).digest("hex")
+        : undefined;
     if (
       prior?.version === original.version &&
       prior.contextVersion === contextVersion &&
       prior.question === plan.question &&
       isDeepStrictEqual(prior.basis, basis) &&
+      !deadlinePassed(prior, Date.now()) &&
       prior.status !== "unavailable" &&
       (prior.status !== "expired" || original.expired)
     )
@@ -325,7 +452,8 @@ export class DiscoveryWorker {
     run.rechecking = prior?.id;
     const assessment = await assessDiscovery(ask, plan, original, Date.now(), signal, clues);
     if (!current() || this.journal.item(original.id)?.resolved) return this.finish(run, "stale");
-    if (!assessment) return this.finish(run, original.opportunity ? "empty" : "unavailable");
+    if (!assessment)
+      return this.finish(run, original.opportunity || original.academic ? "empty" : "unavailable");
     if (assessment.decision === "now" && this.opts.quiet()) assessment.decision = "digest";
     this.finish(run, assessment.status, {
       ...assessment,

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type LookupOptions, readPublicOriginal } from "@agentherd/herder";
+import { type AcademicOriginal, readAdmission } from "./discovery-academic.ts";
 import { releaseTag, type Source } from "./discovery-context.ts";
 import { readOpportunity } from "./discovery-opportunities.ts";
 
@@ -9,6 +10,7 @@ export interface Original {
   url: string;
   text: string;
   expired: boolean;
+  academic?: AcademicOriginal;
   opportunity?:
     | {
         kind: "job";
@@ -34,8 +36,13 @@ export function discoveryOriginal(
 ): ReadOriginal {
   const opportunity = readOpportunity(redact, network);
   const github = githubOriginal(redact, network);
+  const admission = readAdmission(redact, network);
   return (source, signal, skip, selected) =>
-    source.kind ? opportunity(source, signal, skip, selected) : github(source, signal);
+    source.kind === "admission"
+      ? admission(source, signal, skip, selected)
+      : source.kind
+        ? opportunity(source, signal, skip, selected)
+        : github(source, signal);
 }
 
 /** Get the first-party record itself. Do not accept snippets, search results,

@@ -934,8 +934,8 @@ Settings, every six hours while the Host runs, or when a GitHub source in
 sort mode keeps fresh letters. The first poll, tests of sources and digest
 replay do not count. Manual and scheduled checks can revisit letters from
 the past 30 days. Recheck the source, record type and current keyword filter
-before reading and recording a result. Coalesce clicks and keep at most one
-pending event.
+before reading and recording a result. Coalesce clicks and keep at most one pending mailbox event. Keep one pending
+check per shared study. Edits to a queued record use the latest version.
 Stop a check after one minute, on disable or when the Host shuts down.
 
 Take a bounded sample of recent owner turns and active, owner-backed notes.
@@ -951,6 +951,19 @@ duty and qualification quotes. Recheck newer constraints even outside
 the cited basis. Suppress applications already reported, incompatible
 conditions, mere topic overlap and previously known material. These
 judgments depend on the model. Explicit resolution and pause are hard stops.
+
+An [academic check](../adr/0162-lulu-academic-originals.md) can also start when
+the owner shares an original or an inventory of current work. Choose the
+matching personal reference. Quote the current original separately from
+prior requirements and existing work. Newer originals take precedence.
+Do not infer non-submission from absence. The owner can mark a successful
+receipt for this version. Never use an unconfirmed forward as evidence. Reject controls from an older notice
+while checking its replacement.
+For admissions, choose a supported university column only for an explicit
+goal. Match the original and cite the audience and materials. Where a date
+is recognized, suppress expired recommendations on the next view. An
+unverified admission deadline cannot justify immediate interruption. Use the
+closing day of a date range even when it omits the month and year.
 
 Match the record and require a verbatim excerpt. Recheck binding, corrections,
 pauses, resolution and validity after awaiting work. Show a local suggestion

@@ -1162,8 +1162,36 @@ export interface MailboxLetterView {
 /** A source as the 信箱 page shows it; a timer also says when it runs next. */
 export type MailboxSourceView = MailboxSource & { nextAt?: string };
 
-/** Only the local Settings page consumes these. A rank is never a delivery receipt. */
+/** A shared original stays in this profile. No implicit mailbox or directory access. */
+export type StudyEntry = {
+  kind: "notice" | "material" | "receipt" | "forward";
+  at: string;
+  text: string;
+};
+export interface DiscoveryStudy {
+  id: string;
+  revision: string;
+  category: "course" | "advisor";
+  title: string;
+  relation: string;
+  notice?: StudyEntry;
+  previous?: StudyEntry;
+  material?: StudyEntry;
+  receipt?: StudyEntry;
+  forward?: StudyEntry;
+}
+export type AcademicEvidence = {
+  kind: "course" | "advisor" | "admission";
+  title: string;
+  timing?: string;
+  audience?: string;
+  material?: string;
+  previous?: string;
+  deadline?: string;
+};
+/** A rank is never a delivery receipt. */
 export interface DiscoveryItem {
+  academic?: AcademicEvidence;
   /** Reassess a match when a newer owner constraint appears outside the cited basis. */
   contextVersion?: string;
   opportunity?:
@@ -1175,7 +1203,12 @@ export interface DiscoveryItem {
   url: string;
   version: string;
   checkedAt: string;
-  basis: { ref: string; at: string; role: "owner" | "memory" | "mailbox"; excerpt?: string }[];
+  basis: {
+    ref: string;
+    at: string;
+    role: "owner" | "memory" | "mailbox" | "notice";
+    excerpt?: string;
+  }[];
   question: string;
   fact: string;
   unknown: string;
@@ -1186,7 +1219,7 @@ export interface DiscoveryItem {
   messageId: null;
 }
 
-export type DiscoveryTrigger = "manual" | "due" | "mailbox";
+export type DiscoveryTrigger = "manual" | "due" | "mailbox" | "study";
 export interface DiscoveryCheck {
   at: string;
   trigger: DiscoveryTrigger;
@@ -1204,6 +1237,7 @@ export interface DiscoveryCheck {
   url?: string;
 }
 export interface DiscoveryView {
+  studies?: DiscoveryStudy[];
   /** Changes with the running profile. Reject stale Settings commands. */
   session: string;
   enabled: boolean;
@@ -1216,6 +1250,15 @@ export interface DiscoveryView {
 }
 
 export type DiscoveryChange =
+  | {
+      kind: "shareStudy";
+      category: DiscoveryStudy["category"];
+      title: string;
+      relation: string;
+      entry: StudyEntry;
+    }
+  | { kind: "shareStudy"; id: string; revision: string; entry: StudyEntry }
+  | { kind: "removeStudy"; id: string; revision: string }
   | { kind: "enable"; enabled: boolean }
   | { kind: "check" }
   | { kind: "pause"; topic: string; paused: boolean }

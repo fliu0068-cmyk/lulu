@@ -758,3 +758,27 @@ Record real model, public source and desktop results separately.
 
 [Tests](../../packages/host/test/discovery-opportunities.test.ts) ·
 [ADR 0161](../adr/0161-lulu-opportunities.md)
+
+## Lulu academic check
+
+1. Enable discovery in a disposable local profile. Share a course original
+   and describe the owner's responsibility. Check the source time and quote.
+   Add the current inventory. Compare the two excerpts without assuming
+   that an unlisted attachment has not been submitted.
+2. Confirm the current successful submission. Check again, then restart.
+   The receipt suppresses the recommendation. Add a genuinely newer
+   requirement. It can reopen the same record. An older receipt cannot.
+3. Compare two advisor notices. Show what changed and distinguish a new
+   assignee or a forwarded notice from a confirmed owner responsibility.
+   Check that reversing the time direction cannot override explicit dates.
+4. Queue distinct originals and revise one while the first check runs. Each
+   record gets one turn with the latest version. Pause, withdraw while ranking,
+   try a stale edit and switch profiles.
+   A late response cannot restore a withdrawn item or expose it elsewhere.
+5. With explicit admission intent check the [official index](https://yzb.seu.edu.cn/6677/list.htm)
+   and a matching article. An old registration window, a wrong title, an
+   off-site link and a student profile alone cannot justify an alert.
+   Reopen a finding after its deadline. The old recommendation must be gone.
+
+[Academic tests](../../packages/host/test/discovery-academic.test.ts) ·
+[ADR 0162](../adr/0162-lulu-academic-originals.md)

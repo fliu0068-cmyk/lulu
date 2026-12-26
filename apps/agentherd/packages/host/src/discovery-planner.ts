@@ -17,7 +17,12 @@ board or a research topic. Prefer an active, specific concern. For jobs require 
 search intent and respect target location, stage and constraints. A resume or degree alone is
 not intent. Do not revisit declined, paused or already-applied openings. For research identify
 the current problem, not just a term. Prefer arXiv for methods and experiments. Prefer
-GitHub for questions about a project the owner actually named. Do not suggest work or a subscription.
+GitHub for questions about a project the owner actually named.
+A "study" is an owner-supplied notice. Check its latest requirements against the owner's
+materials or previous notice. Cite its exact personal.ref, never an external notice as owner
+intent. An "admission" requires explicit intent for that school and degree. A student profile
+alone is insufficient. For an application use the registration notice, for a shortlisted
+candidate use the assessment notice. Do not suggest work or a subscription.
 Return exactly {"index":null} when no source directly helps. Otherwise return only
 {"index":0,"question":"one specific question in Chinese","refs":["turn:1"],"validUntil":"ISO UTC timestamp"}.
 Cite one to three exact owner or memory refs. The question must make their connection clear.
@@ -50,11 +55,17 @@ export async function planDiscovery(
   now: number,
   signal: AbortSignal,
 ): Promise<Candidate | undefined> {
-  if (!clues.length || !sources.length) return;
+  if ((!clues.length && !sources.some((s) => s.personal)) || !sources.length) return;
   const data = {
     now: new Date(now).toISOString(),
     clues,
-    sources: sources.map(({ source, event, kind }, index) => ({ index, source, event, kind })),
+    sources: sources.map(({ source, event, kind, personal }, index) => ({
+      index,
+      source,
+      event,
+      kind,
+      personal,
+    })),
   };
   const raw = await complete(PLAN, JSON.stringify(data), signal);
   const result: unknown = JSON.parse(raw);
@@ -76,12 +87,15 @@ export async function planDiscovery(
     throw Error("invalid plan");
   const validUntil = Date.parse(result.validUntil);
   if (!(validUntil > now && validUntil <= now + 7 * 86_400_000)) throw Error("invalid expiry");
+  const source = sources[result.index];
   const basis = result.refs.map((ref: unknown) => {
+    if (source.personal && ref === source.personal.ref) return source.personal;
+    if (source.kind === "study" && source.event && ref === source.event.ref) return source.event;
     const clue = clues.find((c) => c.ref === ref && c.role !== "mailbox");
     if (!clue) throw Error("missing evidence");
     return clue;
   });
-  const source = sources[result.index];
-  if (source.event) basis.push(source.event);
+  if (source.personal && !basis.includes(source.personal)) throw Error("missing personal basis");
+  if (source.event && !basis.includes(source.event)) basis.push(source.event);
   return { question: result.question, basis, source, validUntil };
 }

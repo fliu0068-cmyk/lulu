@@ -1,5 +1,6 @@
 import type { Completer } from "@agentherd/core";
 import type { DiscoveryItem } from "./api.ts";
+import { academicDeadline, scheduleChange } from "./discovery-academic.ts";
 import { type Candidate, line, record } from "./discovery-planner.ts";
 import type { Original } from "./discovery-source.ts";
 
@@ -21,9 +22,21 @@ current interest, a paused topic or a mismatch with a hard constraint. For paper
 abstract and explain how the method or finding affects this problem. No claim of replication.
 Never infer eligibility or an application.`;
 
+const STUDY = `
+This is one academic record. Quote "fact" from the current original only. Quote "relevance"
+from an explicit owner statement, never the notice. State a concrete change or a question
+to verify. Return null if the record concerns someone else, is superseded, is a mere forward,
+the owner has a receipt, or nothing useful would change. No claim of non-submission based on
+missing files. For material or previous notice, quote it separately and say exactly what differs.
+Do not turn a change of assignee into an owner task. "timing" is an exact date or window
+from the original, or "" if not supplied. Use exact old and new times. Do not describe a time as earlier or later.
+Admissions require explicit matching school, program and cohort intent, not just enrolment.
+Cite the audience and documents. If eligibility is uncertain say so. Use expired for an old
+round. Never imply an admission, submission, official authentication or a sent reply.`;
+
 export type Assessment = Pick<
   DiscoveryItem,
-  "status" | "decision" | "fact" | "reason" | "unknown" | "opportunity"
+  "status" | "decision" | "fact" | "reason" | "unknown" | "opportunity" | "academic"
 >;
 
 /** No tool or delivery port here. Code, not the model, owns hard stops. */
@@ -36,6 +49,17 @@ export async function assessDiscovery(
   context?: Candidate["basis"],
 ): Promise<Assessment | undefined> {
   if (candidate.validUntil <= now) return;
+  if (original.expired && original.academic?.kind === "admission") {
+    const { kind, title, timing, deadline } = original.academic;
+    return {
+      status: "expired",
+      decision: "noted",
+      academic: { kind, title, timing, deadline },
+      fact: timing ?? title,
+      reason: deadline ? "官网公布的这批报名时间已过。" : "该公告属于往届。",
+      unknown: "后续批次与补报名安排需另行查证。",
+    };
+  }
   if (original.expired)
     return {
       status: "expired",
@@ -45,18 +69,26 @@ export async function assessDiscovery(
       unknown: "未核实是否另有后续安排。",
     };
   const opportunity = original.opportunity;
+  const academic = original.academic;
   const job = opportunity?.kind === "job" ? opportunity : undefined;
   const schema = {
     decision: "digest",
     fact: job ? "exact responsibility from duties" : "verbatim excerpt",
     ...(job ? { requirement: "exact qualification from requirements (8-300 characters)" } : {}),
-    ...(opportunity ? { relevance: "exact excerpt from the owner's basis" } : {}),
+    ...(academic ? { timing: "verbatim time from current original or empty string" } : {}),
+    ...(academic?.kind === "admission"
+      ? { audience: "verbatim target group from current original" }
+      : {}),
+    ...(academic?.previous ? { previous: "short exact passage from previous" } : {}),
+    ...(academic?.material ? { material: "short exact passage from material" } : {}),
+    ...(opportunity || academic ? { relevance: "exact excerpt from the owner's basis" } : {}),
     reason: "对本人有什么具体影响",
     unknown: "尚不确定的事",
   };
   const instructions =
     RANK +
     (opportunity ? MATCH : "") +
+    (academic ? STUDY : "") +
     (job
       ? "\nInclude location, hard constraints and unknown eligibility or deadlines. Quote duties and requirements separately."
       : "") +
@@ -71,6 +103,7 @@ export async function assessDiscovery(
         basis: candidate.basis,
         original: job ?? original.text,
         ...(opportunity ? { title: opportunity.title, recent: context } : {}),
+        ...(academic ? { academic, recent: context } : {}),
       }),
       signal,
     ),
@@ -79,11 +112,13 @@ export async function assessDiscovery(
   const fields = Object.keys(schema);
   if (
     !record(answer, fields) ||
-    (opportunity &&
+    ((opportunity || academic) &&
       (!line(answer.relevance, 300) ||
         answer.relevance.trim().length < 4 ||
         !candidate.basis.some(
-          (c) => c.role !== "mailbox" && c.text.includes(String(answer.relevance)),
+          (c) =>
+            (c.role === "owner" || c.role === "memory") &&
+            c.text.includes(String(answer.relevance)),
         ))) ||
     (job &&
       (!line(answer.requirement, 300) ||
@@ -101,10 +136,37 @@ export async function assessDiscovery(
       answer.decision !== "expired")
   )
     throw Error("invalid assessment");
-  const expired = answer.decision === "expired";
+  const quote = (source: string | undefined, value: unknown, min: number) => {
+    if (!source) return;
+    if (!line(value, 300) || value.trim().length < min || !source.includes(value))
+      throw Error("unverified comparison");
+    return value;
+  };
+  const timing =
+    academic && answer.timing !== "" ? quote(original.text, answer.timing, 2) : undefined;
+  const deadline = academic?.deadline ?? (timing ? academicDeadline(timing) : undefined);
+  const evidence = academic
+    ? {
+        kind: academic.kind,
+        title: academic.title,
+        timing,
+        deadline,
+        audience:
+          academic.kind === "admission" ? quote(original.text, answer.audience, 2) : undefined,
+        previous: quote(academic.previous, answer.previous, 4),
+        material: quote(academic.material, answer.material, 4),
+      }
+    : undefined;
+  const expired = answer.decision === "expired" || (!!deadline && Date.parse(deadline) <= now);
   return {
     status: expired ? "expired" : "verified",
-    decision: answer.decision === "expired" ? "noted" : answer.decision,
+    decision:
+      expired || answer.decision === "expired"
+        ? "noted"
+        : academic?.kind === "admission" && !deadline && answer.decision === "now"
+          ? "digest"
+          : answer.decision,
+    ...(evidence ? { academic: evidence } : {}),
     ...(job
       ? {
           opportunity: {
@@ -119,7 +181,7 @@ export async function assessDiscovery(
         ? { opportunity }
         : {}),
     fact: answer.fact,
-    reason: answer.reason,
+    reason: scheduleChange(academic?.previous, original.text, answer.reason),
     unknown: answer.unknown,
   };
 }
