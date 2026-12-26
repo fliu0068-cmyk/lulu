@@ -207,8 +207,16 @@ export async function onPermission(
     status: "blocked" | "completed" | "failed" = "blocked",
   ) => {
     if (answer === "allow" && stale()) answer = "deny";
+    if (answer === "allow" && owner) {
+      try {
+        if (!owner.beginWrite(request.toolCallId, item)) answer = "deny";
+      } catch {
+        answer = "deny";
+      }
+      if (answer === "deny") owner.close("revision-failed");
+    }
     const ok = answerTool(answer);
-    if (ok && answer === "allow") owner?.allow(request.toolCallId, item);
+    if (ok && answer === "allow") owner?.allow(request.toolCallId);
     if (ok && answer === "deny") finish(status);
     if (ok && (!owner || owner.active) && following?.request === owner && !following?.ended)
       ctx.registry.set(sessionId, "working");

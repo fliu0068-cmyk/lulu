@@ -157,3 +157,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0151](0151-recovered-page-pickup.md) | Keep one verified page version with a pending completion | Local implementation |
 | [0152](0152-lulu-exclusive-page-creation.md) | Create a new Weixin page without replacing another writer's file | Local implementation |
 | [0154](0154-lulu-heading-revision.md) | Bind a heading revision to an approved page version | Local implementation |
+| [0155](0155-lulu-page-receipts.md) | Match pickup to the completed approved write | Local implementation |

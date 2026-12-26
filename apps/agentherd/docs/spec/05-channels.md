@@ -80,8 +80,13 @@ Quote the complete offer and reply `发给我`, or send `取文件` and use one
 `取件 <code>` within five minutes. A bare request lists candidates. A quote
 or code selects the exact approved version. Consume outstanding offers for
 that version before upload. The Host checks the paired owner, scratch root,
-finished Pi write, current bytes, single hard link and 1 MiB cap. List at
-most five verified results from the last 100 decisions within 24 hours.
+finished Pi write, current bytes, single hard link and 1 MiB cap. Check the
+specific approval and completion across restarts. Discard evidence at
+24 hours and after a pairing change. Do not infer a completion from a
+matching title in a transcript. Offer five eligible versions per page.
+`取件下一页` continues the same snapshot for five minutes. Revalidate and
+skip changed files, without substituting arrivals. See
+[0155](../adr/0155-lulu-page-receipts.md).
 Only upload the checked bytes to the Weixin CDN. Send the attachment only
 to the bound owner. Missing receipts never trigger an automatic resend.
 

@@ -1128,14 +1128,18 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   };
   const task = { id, title: "test", stage: "done" };
   const workspace = { kind: "scratch" };
-  const entry = { role: "tool", status: "completed", text: call.title };
+  const entry = {
+    taskId: id, itemId: decision.itemId, call: "worker", requestId: "checked-request",
+    digest: call.rawInput.pageDigest, name: "index.html", completed: true, createdAt: decision.createdAt,
+  };
   const herd = {
     tasks: () => [task],
+    completedPages: (ownerId) =>
+      decision.ownerId === ownerId && decision.source === "human" && decision.action === "allow"
+        ? [entry] : [],
     store: {
-      recentDecisions: () => [decision],
       getItem: () => item,
-      task: () => ({ cwd, profileId: "pi", workspace }),
-      transcript: () => [entry],
+      task: () => ({ task, cwd, profileId: "pi", workspace }),
     },
   };
   const list = (time = now) => weixinPages(herd, home, owner, time);
@@ -1143,7 +1147,10 @@ test("a verified page binds the approved bytes to one scratch task and expires a
   assert.equal(list(now + 86400000).length, 0);
   for (const [record, field, value] of [
     [task, "stage", "working"],
-    [entry, "status", "failed"],
+    [entry, "completed", false],
+    [entry, "digest", "0".repeat(64)],
+    [entry, "call", ""],
+    [entry, "requestId", ""],
     [workspace, "kind", "copy"],
     [decision, "source", "rule"],
     [decision, "action", "deny"],
@@ -1384,7 +1391,7 @@ for (const { matches, continuing, collision } of [
         binding,
         mode: "observe",
         locale: "zh-CN",
-        ...(continuing ? { followUpScope: "test-link" } : {}),
+        followUpScope: "test-link",
         toolProgress: (e) => f.channel.progress(e),
         profiles: [
           {
@@ -1421,7 +1428,7 @@ for (const { matches, continuing, collision } of [
             lookup: false,
           }),
       });
-      if (continuing) f.channel.followUps = herd.followUps;
+      f.channel.followUps = herd.followUps;
       f.channel.pages = () => weixinPages(herd, f.home, binding.ownerId);
       try {
         await herd.start();

@@ -1,5 +1,15 @@
 # 07. Delivery
 
+### E2E-LULU-PAGE-RECEIPT
+
+In the native adapter's `page-receipts.test.mjs`, approve two attempts
+with the same bytes and call ID on separate requests. Fail the second and
+deliver a late completion. Neither the old offer nor the failed attempt
+can be read. Test restart, binding loss, a different owner, equal times,
+a running task, 1 MiB and 24 hours. Keep an approved version visible after
+10,000 unrelated decisions and 2,000 transcript entries. List twelve
+versions five at a time while new versions arrive and ordering changes.
+
 ### E2E-LULU-HEADING-REVISION
 
 Create a page containing a plain heading, CRLF, non-ASCII prose and an

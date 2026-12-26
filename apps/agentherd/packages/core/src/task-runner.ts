@@ -27,7 +27,6 @@ import type { OwnerImage } from "./herder-port.ts";
 import { LESSON_JOB } from "./memory-store.ts";
 import { noteToolCall, type OutsideAction, unsureNote } from "./outside-actions.ts";
 import { ACK_WORDS_MAX, tooLong } from "./owner-text.ts";
-import { pageKey } from "./page-revision.ts";
 import { onPermission } from "./permission.ts";
 import type { Relay } from "./relay.ts";
 import { REPLY_HINT_CHARS, replyHint } from "./report.ts";
@@ -1027,7 +1026,7 @@ export class TaskRunner {
         signal.throwIfAborted();
         const existing =
           ctx.opts.channel.id === "weixin" && f.workspace?.kind === "scratch" && profile.id === "pi"
-            ? ctx.store.getState<{ name: string }>(pageKey(taskId))?.name
+            ? ctx.store.pageBase(taskId)?.name
             : undefined;
         const launch = existing
           ? { ...profile, env: { ...profile.env, AGENTHERD_PI_EXISTING_PAGE: existing } }

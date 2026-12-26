@@ -192,6 +192,7 @@ export class WeixinChannel {
     this.pending.clear();
     this.messages.clear();
     this.pickups.clear();
+    this.pageCursor = undefined;
     this.tools.clear();
     this.finishedTools.clear();
     this.context = undefined;
@@ -341,7 +342,7 @@ export class WeixinChannel {
       const words = text.replace(/[。！!]$/u, "");
       if (fileRequest.test(words))
         return this.requestPage("发给我", item, hasQuote, quoted);
-      if (/^(?:取文件|文件列表|取件(?:\s.*)?)$/u.test(words))
+      if (/^(?:取文件|文件列表|取件下一页|取件(?:\s.*)?)$/u.test(words))
         return this.requestPage(words, item, hasQuote, quoted);
     }
     // A keyboard may end a refusal with a period. Keep positive choices exact.
@@ -641,9 +642,20 @@ export class WeixinChannel {
       return this.note("这条引用无法取件。请单独发「取文件」查看可取的网页。");
     const pick = hasQuote ? linked.page : code && this.pickups.get(code);
     if (!hasQuote && !code) {
-      if (text.startsWith("取件"))
+      const more = text === "取件下一页";
+      if (!more && text.startsWith("取件"))
         return this.note("请发「取文件」获取新编号。");
-      const pages = this.pageList();
+      const cursor = this.pageCursor;
+      this.pageCursor = undefined;
+      if (more && (!cursor || cursor.until <= this.now()))
+        return this.note("这份列表已结束或过期。请发「取文件」刷新。");
+      // Keep only version fingerprints between pages. Check each offer again.
+      // New or reordered reports cannot slip into an existing selection.
+      const current = new Map(this.pageList().map(page => [pageVersion(page), page]));
+      const keys = more ? cursor.keys.filter(key => current.has(key)) : [...current.keys()];
+      const pages = keys.slice(0, 5).map(key => current.get(key));
+      if (keys.length > 5)
+        this.pageCursor = { keys: keys.slice(5), until: more ? cursor.until : this.now() + 300000 };
       if (!pages.length)
         return this.note(
           "暂时没有可核对的网页。仅支持最近 24 小时在独立任务中新写入、内容未变的 HTML 文件。",
@@ -655,7 +667,8 @@ export class WeixinChannel {
       });
       return this.note(
         "选择要发到本人微信的网页。请对照完成报告中的版本，取件编号 5 分钟内有效。\n\n" +
-          lines.join("\n\n"),
+          lines.join("\n\n") +
+          (this.pageCursor ? "\n还有其他版本，回复「取件下一页」继续查看。" : ""),
       );
     }
     if (
