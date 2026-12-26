@@ -4,7 +4,7 @@
 
 ## 哪个版本能做什么
 
-2026-12-25 核对。下载版和默认分支有差异，复测前先核对版本。
+复测前先核对应用版本或源码提交号。下表分别列出历史版本、主线快照和开发分支。
 
 | 版本 | 已交付 | 仍需区分 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 | 网页创建与取回 | [#64](https://github.com/fliu0068-cmyk/lulu/issues/64) 已在发布版源码复现同名覆盖。[#65](https://github.com/fliu0068-cmyk/lulu/pull/65) 在配对两端增加排他创建 | 草稿需在最终基线上重验冲突、拒绝和另批续改。手机收到、打开、版本相符分别记录 |
 | Mac 权限与任务审批 | 正式版只查能否列目录。单次文件、项目许可与执行测试各有不同前提 | [U8 验收](docs/plans/2026-12-24-1224-feat-lulu-task-project-permissions-plan.md#u8-安装与真机验收)仍缺系统隐私设置撤权、真实应用可见标题和本人手机证据 |
 | 微信显示在线却无回复 | [#27](https://github.com/fliu0068-cmyk/lulu/pull/27) 处理轮询停止后的旧状态，[#30](https://github.com/fliu0068-cmyk/lulu/pull/30) 处理向量推理后的退出异常 | 两项均为草稿。[#25](https://github.com/fliu0068-cmyk/lulu/issues/25) 的系统日志显示 Dock 先请求退出，约 0.29 秒后辅助进程才异常。谁或什么操作触发了请求仍未确认 |
-| 发布与回退 | [发布流程提案 #23](https://github.com/fliu0068-cmyk/lulu/pull/23) 与 [Host 依赖修复 #28](https://github.com/fliu0068-cmyk/lulu/pull/28) 分开审查 | #23 尚缺维护者复核。#22 不能补出发布前评审。后续产品草稿需按实际主线重比差异和复验，[打包与回退](docs/lulu-architecture.md#打包与回退)另核 |
+| 发布与回退 | [发布检查 #23](https://github.com/fliu0068-cmyk/lulu/pull/23) 已合入 [`900f090`](https://github.com/fliu0068-cmyk/lulu/commit/900f0902eef26df895c1fa8ce6cb4bcd41823c7c)。[Host 依赖修复 #28](https://github.com/fliu0068-cmyk/lulu/pull/28) 仍是独立草稿 | #23 合入前未查到符合清单的人工复核记录。#22 也不能补作 1.0.4 发布前评审。后续产品草稿需按实际主线重比差异和复验，[打包与回退](docs/lulu-architecture.md#打包与回退)另核 |
 
 ## 历史路线图
 
