@@ -96,6 +96,7 @@ test("signed Mac package matches its sources and has no shared Host files", {
     "packages/core/src/upgrade-copy.ts",
     "packages/host/src/task-exec.ts",
     "packages/host/src/macos-exec.ts",
+    "packages/core/src/edit-and-test.ts",
     "packages/core/src/project-check.ts",
     "packages/core/src/project-grants.ts",
     "packages/core/src/request-grants.ts",

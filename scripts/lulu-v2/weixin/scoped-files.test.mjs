@@ -725,6 +725,34 @@ test("the packaged Host socket and Weixin share one permission and publish a pat
     await f.say("撤销项目授权 " + decision.code);
     assert.deepEqual(await api.projectPermissions(), []);
     assert.deepEqual(events, [null, null, null, null, null, null]);
+
+    // Use the installed Host through its socket and only a synthetic project.
+    // No dependencies, user npm configuration or registry are required.
+    const proof = join(project, "ran-sequence");
+    writeFileSync(join(project, ".npmrc"), "offline=true\naudit=false\nfund=false\n");
+    writeFileSync(join(project, "package.json"), JSON.stringify({
+      name: "test-sequence", private: true, scripts: { test: "node verify.cjs" },
+    }));
+    writeFileSync(join(project, "verify.cjs"), [
+      'const fs = require("node:fs");',
+      'require("node:assert/strict").equal(fs.readFileSync("title.md", "utf8"), "Fourth title");',
+      'fs.appendFileSync("ran-sequence", "once");',
+    ].join("\n"));
+    const single = await api.petSay(
+      "修改文案「" + file + "」把「Third」改为「Fourth」，然后整机运行测试「" + project + "」",
+    );
+    const proposed = single.pending.find((p) => p.options.some((o) => o.action === "grant-machine"));
+    assert.deepEqual(proposed.options.map((o) => o.action), ["grant-step", "grant-machine", "deny"]);
+    assert.equal(readFileSync(file, "utf8"), "Third title");
+    assert.equal(existsSync(proof), false);
+    const start = f.sent.length;
+    await api.petPress(proposed.target, "grant-machine");
+    await outcome(f, /已修改 1 处[\s\S]*项目测试正常退出（退出码 0）/u);
+    assert.equal(readFileSync(file, "utf8"), "Fourth title");
+    assert.equal(readFileSync(proof, "utf8"), "once");
+    assert.equal(f.sent.slice(start).filter((m) => /已修改 1 处|项目测试正常退出/u.test(m.text)).length, 1);
+    assert.deepEqual(await api.projectPermissions(), []);
+    assert.deepEqual(events, [null, null, null, null, null, null]);
   } finally {
     client?.close();
     await server?.close();
