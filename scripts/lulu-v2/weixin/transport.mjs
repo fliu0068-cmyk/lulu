@@ -1,12 +1,13 @@
 // Tencent's MIT plugin owns QR login, polling and replies. Only its OpenClaw
 // account lookup and verbose on-disk logger are replaced in this process.
+import { realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
 import qr from "qrcode";
 
-const base = new URL(
-	"./node_modules/@tencent-weixin/openclaw-weixin/dist/src/",
-	import.meta.url,
-);
+// Node loads dependencies by their real URL, including when a release reuses a locked SDK.
+const sdk = new URL("./node_modules/@tencent-weixin/openclaw-weixin/dist/src/", import.meta.url);
+const base = pathToFileURL(realpathSync(sdk) + "/");
 const local = new Map([
 	[
 		new URL("auth/accounts.js", base).href,

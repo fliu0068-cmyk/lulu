@@ -940,7 +940,9 @@ listener stays attached and require the offline notification before the next pol
 
 Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY` from the
 workspace against the built Node 24 service and locked optional SDK. Use only the
-isolated fake HTTP fixture. Prove management is available before chat, a second
+isolated fake HTTP fixture. Run the outer `transport-layout.test.mjs` against a
+release directory that links to the installed locked SDK. Its transport must load
+with network access disabled. Prove management is available before chat, a second
 daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
 one, reject a wrong login and retry a verification prompt. Accept a matching scan
 only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
