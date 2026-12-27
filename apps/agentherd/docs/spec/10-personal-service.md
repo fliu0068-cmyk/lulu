@@ -169,7 +169,10 @@ The host's `ready` event means the authenticated device API is available. Report
 listener independently as `recovering`, `polling` after a successful drain, or `offline`
 after loss. A failed first poll must leave history, original downloads, pairing and stop
 available. An invalid profile, a failed bind or a failure to close the recovery barrier
-still stops the host. A disconnected listener cannot release queued delivery.
+still stops the host. A disconnected listener cannot release queued delivery. A rejected
+send reports the binding offline as soon as the receipt commits, even during a long poll.
+If a poll gap interrupts a submitted phone answer, record one visible hold. An empty
+page in the same process cannot restart that request or authorize its late result.
 
 Only the managed read-only profile accepts a new authenticated desktop question during
 recovery. Track the submitted sequence in memory. A duplicate, stored row or catch-up

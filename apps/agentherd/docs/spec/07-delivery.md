@@ -932,3 +932,6 @@ or second model call. Recover during an answer and supersede another answer with
 phone page. Check the visible hold and the latest reply. Restart with a rejected binding.
 Reject a different sender, bot or generation and an ordinary restart. A verified renewal
 must retain the original device, cursor and downloads without replaying old work.
+Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
+a late result. Count one model call and one visible hold. Reject a delivery while the
+listener stays attached and require the offline notification before the next poll.

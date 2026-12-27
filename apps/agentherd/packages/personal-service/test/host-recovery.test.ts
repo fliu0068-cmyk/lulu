@@ -482,3 +482,99 @@ test("a newer phone page holds a superseded desktop turn instead of paying for i
     s.close();
   }
 });
+
+test.each([
+  { loss: "gap", outcome: "late success" },
+  { loss: "suspend", outcome: "late failure" },
+  { loss: "gap", outcome: "drain first" },
+  { loss: "suspend", outcome: "drain first" },
+])("a phone answer is never retried after $loss with $outcome", async ({ loss, outcome }) => {
+  const model = createFauxCore({});
+  const started = deferred();
+  const release = deferred();
+  model.setResponses([
+    async () => {
+      started.resolve();
+      await release.promise;
+      return outcome === "late failure"
+        ? fauxAssistantMessage("", { stopReason: "error" })
+        : fauxAssistantMessage("迟到的回答");
+    },
+    fauxAssistantMessage("重复的回答"),
+  ]);
+  const service = new PersonalService({
+    path: ":memory:",
+    now: () => 100,
+    managedReadOnly: loss === "gap",
+    model: { model: model.getModel(), streamFn: model.streamSimple },
+  });
+  try {
+    service.inbox.bind(account, 1);
+    const [phone] = service.receive({
+      ...gap,
+      next: "one",
+      continuous: true,
+      messages: [{ sender: "phone", bot: "bot", id: "1", direct: true, at: 100, text: "手机问题" }],
+    });
+    await started.promise;
+    const page = { ...gap, previous: "one", next: "one" };
+    if (loss === "gap") service.receive(page);
+    else service.inbox.suspend(account);
+    const drain = () => service.receive({ ...page, continuous: true });
+    if (outcome === "drain first") drain();
+    release.resolve();
+    await service.idle(owner);
+    if (outcome !== "drain first") drain();
+    await service.idle(owner);
+    await service.resume(owner);
+    expect(model.state.callCount).toBe(1);
+    expect(service.inbox.pending(owner)).toEqual([
+      expect.objectContaining({ seq: phone.seq, status: "held", actionable: 0 }),
+    ]);
+    const history = service.timeline.page(owner, 0).messages;
+    expect(history).toHaveLength(2);
+    expect(history[1]).toMatchObject({
+      kind: "status",
+      replyTo: phone.id,
+      text: expect.stringContaining("未自动重试"),
+    });
+  } finally {
+    release.resolve();
+    service.close();
+  }
+});
+
+test("a rejected delivery reports offline before the next poll or listener exit", async () => {
+  const root = mkdtempSync(join(tmpdir(), "host-rejected-"));
+  try {
+    await configure(root);
+    const result = await launch(
+      root,
+      `
+      let flush;
+      const states = [];
+      const channel = {
+        binding:{sender:"phone",bot:"bot",generation:1},
+        onState(state) { states.push(state); },
+        attach(service,account) {
+          service.receive({...account,previous:"",next:"one",continuous:true,messages:[]});
+          service.timeline.publish(account.owner,"fixture","合成回复");
+          flush = service.delivery.flush(account,{
+            available:()=>true,
+            send:async()=>({state:"rejected"}),
+          });
+          return {done:new Promise(()=>{}),stop:async()=>{}};
+        }
+      };
+      await hostCommand(["init",process.cwd()],channel);
+      await hostCommand(["serve",process.cwd()],channel);
+      if (await flush !== 1) process.exit(82);
+      console.log(JSON.stringify({states}));
+      process.emit("SIGTERM");`,
+    );
+    expect(result.status, result.error).toBe(0);
+    expect(result.output).toContain('"states":["recovering","polling","offline"]');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);

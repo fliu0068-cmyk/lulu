@@ -231,6 +231,8 @@ export class PersonalService {
     if (this.options.managedReadOnly === true && input.source === "desktop" && !isolated)
       return this.inbox.holdInterrupted(owner, input.seq);
     const controller = new AbortController();
+    let interrupted = false;
+    let unwatch: (() => void) | undefined;
     this.running.set(owner, controller);
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
     const fixed = this.timeline.recent(owner, input.seq);
@@ -389,7 +391,19 @@ export class PersonalService {
         !this.answer
       )
         throw Error("cannot safely interpret");
+      // Remember even a brief gap. An empty poll may reopen the barrier before a
+      // submitted answer settles, but it cannot guarantee that work was unpaid.
+      if (binding)
+        unwatch = this.store.subscribe((changed) => {
+          if (changed !== owner || interrupted || this.closed) return;
+          const current = this.inbox.binding(owner);
+          if (!current?.recovering && !current?.blocked) return;
+          interrupted = true;
+          controller.abort();
+        });
       const output = await abortable(this.answer(turn), controller.signal);
+      unwatch?.();
+      unwatch = undefined;
       if (!active() || controller.signal.aborted) return;
       if (!output?.trim()) throw Error("empty answer");
       this.store.write(() => {
@@ -460,7 +474,7 @@ export class PersonalService {
         }
       }
     } catch {
-      if (active())
+      if (!interrupted && active())
         this.store.write(() => {
           this.inbox.resolve(owner, input.seq, "uncertain");
           this.timeline.publish(
@@ -472,8 +486,11 @@ export class PersonalService {
           );
         });
     } finally {
+      unwatch?.();
       clearTimeout(timer);
       if (this.running.get(owner) === controller) this.running.delete(owner);
+      // Commit the hold before the scheduler can process a drain for this owner.
+      if (interrupted && !this.closed) this.inbox.holdInterrupted(owner, input.seq);
     }
   }
 

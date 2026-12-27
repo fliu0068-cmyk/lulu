@@ -171,10 +171,10 @@ export class Delivery {
           expected,
         );
       if (changed.changes && receipt.state === "rejected") {
-        db.prepare("UPDATE personal_bindings SET blocked=1 WHERE owner=? AND generation=?").run(
-          owner,
-          generation,
-        );
+        const blocked = db
+          .prepare("UPDATE personal_bindings SET blocked=1 WHERE owner=? AND generation=?")
+          .run(owner, generation);
+        if (blocked.changes) this.store.changedFor(owner);
       }
       return receipt.state;
     });
