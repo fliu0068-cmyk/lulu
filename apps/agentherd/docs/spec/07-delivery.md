@@ -958,3 +958,25 @@ symlink, unsafe mode and altered seal. Check the diagnostic and storage boundari
 In the outer `personal-channel.test.mjs`, reverse receipt order, fail a replacement
 write and present a stale checkpoint. A replay after renewal cannot restore sending.
 These checks do not establish unattended uptime or real phone receipt.
+
+### E2E-LULU-PRIVATE-MAC
+
+Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.
+Check invalid settings, private permissions, no-input startup and old device
+input. Replace the host key, cancel a verification, change the owner and lose a
+status response. Reject stale IPC and a pairing response after disconnect.
+Revoke a device and refresh without inviting it. Require an explicit new pair.
+
+Use local child pipes and throwaway certificates. Reject a different leaf even
+when the chain is valid. Lose a mutation reply and count one request. Retire
+extra pooled pipes after concurrent requests without an unhandled error.
+Abort a pending request on disconnect. Check the AppKit protocol as described
+in [the helper notes](../../apps/desktop/native/personal/NOTES.md).
+
+On a Mac, run `node apps/desktop/test/check-personal-client.mjs ELECTRON CLIENT`
+with the isolated Electron executable and built client directory. The harness
+replaces SSH with synthetic child processes. Open settings at 320 px, bootstrap
+from a private pipe, use Enter to pair and inspect the same timeline after
+restart. Check the draft across settings and count one invitation. No real SSH
+endpoint, provider, phone, normal desktop profile or system trust change is
+required. Verify real provider and device behavior separately.

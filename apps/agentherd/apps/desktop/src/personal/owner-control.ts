@@ -1,0 +1,242 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { join } from "node:path";
+import { failures, type OwnerError, type ServiceStatus } from "../shared/personal-owner.ts";
+
+export class ControlFailure extends Error {
+  readonly code: OwnerError;
+  constructor(code: OwnerError) {
+    super(code);
+    this.code = code;
+  }
+}
+type Command =
+  | { op: "status" | "model" | "login" | "start" | "stop" | "invite" }
+  | { op: "revoke"; device: string };
+type Frame = Record<string, unknown>;
+type Child = ChildProcessWithoutNullStreams;
+
+function requireFrame(condition: unknown): asserts condition {
+  if (!condition) throw new ControlFailure("invalid");
+}
+
+function prompt() {
+  return spawn(join(import.meta.dirname, "lulu-private-prompt"), [], {
+    stdio: "pipe",
+    env: { LC_ALL: "C" },
+  });
+}
+
+// Never use readline: both the line and the scan as a whole must be bounded.
+function listen(child: Child, receive: (frame: Frame) => void, fail: () => void, limit: number) {
+  let pending = Buffer.alloc(0),
+    size = 0;
+  child.stderr.resume();
+  child.on("error", fail);
+  child.stdin.on("error", fail);
+  child.stdout.on("error", fail);
+  child.stderr.on("error", fail);
+  child.stdout.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > limit) return fail();
+    pending = Buffer.concat([pending, chunk]);
+    try {
+      for (let end = pending.indexOf(10); end >= 0; end = pending.indexOf(10)) {
+        const line = pending.subarray(0, end);
+        pending = pending.subarray(end + 1);
+        const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line));
+        requireFrame(value && typeof value === "object" && !Array.isArray(value));
+        receive(value);
+      }
+    } catch {
+      fail();
+    }
+  });
+  child.stdout.once("end", () => {
+    if (pending.length) fail();
+  });
+}
+
+function write(child: Child, frame: Frame) {
+  requireFrame(child.stdin.writable);
+  child.stdin.write(`${JSON.stringify(frame)}\n`);
+}
+
+export function exchange(
+  open: () => Child,
+  command: Command,
+  signal: AbortSignal,
+  native = prompt,
+): Promise<Frame> {
+  return new Promise((resolve, reject) => {
+    let remote: Child | undefined, helper: Child | undefined;
+    let result: Frame | undefined,
+      finished = false,
+      shown = false,
+      verifying = false,
+      challenges = 0;
+    const interactive = command.op === "login" || command.op === "model";
+    const timer = setTimeout(
+      () => fail(interactive ? "expired" : "unavailable"),
+      interactive ? 180000 : 22000,
+    );
+    const workers = new Map<Child, Promise<void>>();
+    function track(child: Child) {
+      workers.set(child, new Promise<void>((done) => child.once("close", () => done())));
+      return child;
+    }
+    async function end() {
+      finished = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      await Promise.all(
+        [...workers].map(async ([child, closed]) => {
+          child.stdin.end();
+          const force = setTimeout(() => child.kill("SIGKILL"), 350);
+          await closed;
+          clearTimeout(force);
+        }),
+      );
+    }
+    function fail(code: OwnerError) {
+      if (finished) return;
+      void end().then(() => reject(new ControlFailure(code)));
+    }
+    function cancel() {
+      if (remote && command.op === "login" && remote.stdin.writable)
+        write(remote, { op: "cancel" });
+      fail("cancelled");
+    }
+    function onPrompt(frame: Frame) {
+      if (finished || result) return;
+      requireFrame(Object.keys(frame).length === 1);
+      if (frame.op === "cancel") return cancel();
+      if (command.op === "model" && !remote) {
+        requireFrame(typeof frame.key === "string" && /^[!-~]{12,512}$/u.test(frame.key));
+        return send({ op: "model", key: frame.key });
+      }
+      requireFrame(
+        command.op === "login" &&
+          verifying &&
+          remote &&
+          typeof frame.code === "string" &&
+          /^[0-9]{3,12}$/u.test(frame.code),
+      );
+      verifying = false;
+      write(remote, { op: "verify", code: frame.code });
+    }
+    function show(frame: Frame) {
+      if (!helper) {
+        helper = track(native());
+        const failed = () => fail("prompt");
+        listen(helper, onPrompt, failed, 4096);
+        helper.once("close", () => {
+          if (!result && !(command.op === "model" && remote)) failed();
+        });
+      }
+      write(helper, frame);
+    }
+    function onReply(frame: Frame) {
+      if (finished) return;
+      requireFrame(!result);
+      if (frame.event !== undefined) {
+        requireFrame(command.op === "login" && !verifying);
+        if (frame.event === "qr") {
+          requireFrame(
+            Object.keys(frame).length === 2 &&
+              typeof frame.png === "string" &&
+              frame.png.length <= 200000 &&
+              /^data:image\/png;base64,[a-zA-Z0-9+/]+=*$/u.test(frame.png),
+          );
+          shown = true;
+          return show({ event: "qr", png: frame.png });
+        }
+        requireFrame(
+          shown && frame.event === "verify" && Object.keys(frame).length === 1 && ++challenges <= 5,
+        );
+        verifying = true;
+        return show({ event: "verify" });
+      }
+      requireFrame(typeof frame.ok === "boolean");
+      if (!frame.ok) {
+        const code = failures.find((c) => c === frame.error);
+        return fail(code ?? "unavailable");
+      }
+      requireFrame(command.op !== "login" || (shown && !verifying));
+      if (command.op !== "status" && command.op !== "invite")
+        requireFrame(Object.keys(frame).length === 1);
+      result = frame;
+      remote?.stdin.end();
+    }
+    function send(frame: Frame) {
+      remote = track(open());
+      const failed = () => fail("unavailable");
+      listen(remote, onReply, failed, command.op === "login" ? 1005000 : 70000);
+      remote.once("close", (code) => {
+        if (finished) return;
+        if (code !== 0 || !result) return failed();
+        const reply = result;
+        void end().then(() => resolve(reply));
+      });
+      write(remote, frame);
+    }
+    if (signal.aborted) return cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      if (command.op === "model") show({ op: "model" });
+      else send(command);
+    } catch {
+      fail(command.op === "model" ? "prompt" : "unavailable");
+    }
+  });
+}
+
+function choice<T extends string>(value: unknown, allowed: readonly T[]): T {
+  const item = allowed.find((v) => v === value);
+  requireFrame(item);
+  return item;
+}
+function count(value: unknown) {
+  if (value === null) return null;
+  requireFrame(typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+  return value;
+}
+
+export function statusOf(frame: Frame): ServiceStatus {
+  const service = choice(frame.service, ["stopped", "starting", "running", "failed"]);
+  const model = choice(frame.model, ["missing", "configured", "exhausted", "unavailable"]);
+  const weixin = choice(frame.weixin, [
+    "unbound",
+    "scanning",
+    "recovering",
+    "polling",
+    "offline",
+    "expired",
+  ]);
+  const { canSend } = frame;
+  const remainingSends = count(frame.remainingSends);
+  requireFrame(
+    typeof canSend === "boolean" &&
+      (!canSend ||
+        (service === "running" && weixin === "polling" && remainingSends && remainingSends > 0)),
+  );
+  return {
+    service,
+    model,
+    weixin,
+    canSend,
+    attempts: count(frame.attempts),
+    limit: count(frame.limit),
+    remainingSends,
+  };
+}
+
+export function invitationOf(frame: Frame) {
+  const { origin, cert, invite } = frame;
+  requireFrame(
+    typeof origin === "string" &&
+      typeof cert === "string" &&
+      typeof invite === "string" &&
+      /^[A-Za-z0-9_-]{43}$/u.test(invite),
+  );
+  return { origin, cert, invite };
+}

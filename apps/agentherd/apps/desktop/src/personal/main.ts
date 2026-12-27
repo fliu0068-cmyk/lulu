@@ -1,39 +1,31 @@
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
-import { personalClient } from "../../../../packages/personal-service/src/device-transport.ts";
-import { type DeviceCall, dispatchDevice } from "./bridge.ts";
-import { createOriginalPickup } from "./originals.ts";
+import type { OwnerAction } from "../shared/personal-owner.ts";
+import type { DeviceCall } from "./bridge.ts";
+import { ownerProfile, privateInput } from "./owner-profile.ts";
+import { ownerSession } from "./owner-session.ts";
 
-// This entry has no Host, local listener, updater, shell bridge or coding-agent launcher.
-// Provision a device session over a private pipe, never a URL, process argument or page.
-async function connection() {
-  if (process.stdin.isTTY) throw Error("Missing device connection");
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-    if (input.length > 4096) throw Error("Invalid device connection");
-  }
-  const value = JSON.parse(input);
-  if (
-    typeof value?.origin !== "string" ||
-    typeof value.token !== "string" ||
-    !/^[a-zA-Z0-9_-]{43}$/.test(value.token)
-  )
-    throw Error("Invalid device connection");
-  return personalClient(value.origin, value.token);
-}
+// Set the independent product identity before Electron starts the first session.
+app.setName("Lulu Personal");
+const root = join(app.getPath("appData"), app.getName());
+mkdirSync(root, { recursive: true, mode: 0o700 });
+app.setPath("userData", root);
+app.setPath("sessionData", root);
 
 async function start() {
-  const client = await connection();
+  const input = privateInput();
+  // An invalid frame can arrive before Electron is ready. Handle it in the shell.
+  void input.catch(() => {});
   await app.whenReady();
   const file = join(import.meta.dirname, "renderer/index.html");
   const url = pathToFileURL(file).href;
   const window = new BrowserWindow({
     title: "噜噜 · 个人对话",
-    width: 440,
-    height: 680,
-    minWidth: 300,
+    width: 460,
+    height: 720,
+    minWidth: 320,
     minHeight: 360,
     show: false,
     webPreferences: {
@@ -45,49 +37,67 @@ async function start() {
       preload: join(import.meta.dirname, "preload.cjs"),
     },
   });
-  const pickup = createOriginalPickup(client, async (defaultPath) => {
-    const result = await dialog.showSaveDialog(window, {
-      title: "保存原件",
-      defaultPath,
-      buttonLabel: "保存",
-    });
-    return result.canceled ? undefined : result.filePath;
-  });
-  const bridge = { ...client, ...pickup };
   const contents = window.webContents;
-  contents.on("render-process-gone", pickup.invalidate);
-  contents.on("did-start-navigation", pickup.invalidate);
+  function emit(name: string, ...values: unknown[]) {
+    if (!contents.isDestroyed() && contents.getURL() === url) contents.send(name, ...values);
+  }
+  const owner = ownerSession({
+    profile: ownerProfile(root),
+    choose: async () => {
+      const result = await dialog.showOpenDialog(window, {
+        title: "选择已核对的私人连接文件夹",
+        buttonLabel: "使用此连接",
+        properties: ["openDirectory", "dontAddToRecent"],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    save: async (defaultPath) => {
+      const result = await dialog.showSaveDialog(window, {
+        title: "保存原件",
+        defaultPath,
+        buttonLabel: "保存",
+      });
+      return result.canceled ? undefined : result.filePath;
+    },
+    state: (state) => emit("personal:state", state),
+    event: (scope, event) => emit("personal:event", scope, event),
+  });
+  const trusted = (event: Electron.IpcMainInvokeEvent) =>
+    event.sender === contents &&
+    event.senderFrame === contents.mainFrame &&
+    event.senderFrame.url === url;
+  contents.on("render-process-gone", owner.invalidate);
+  contents.on("did-start-navigation", owner.invalidate);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
   contents.session.setPermissionRequestHandler((_contents, _permission, callback) =>
     callback(false),
   );
-  ipcMain.handle("personal:request", async (event, request: DeviceCall) => {
-    if (
-      event.sender !== contents ||
-      event.senderFrame !== contents.mainFrame ||
-      event.senderFrame.url !== url
-    )
-      return { ok: false, reason: "revoked" };
-    const result = await dispatchDevice(bridge, request);
-    if (!result.ok && result.reason === "revoked") pickup.invalidate();
-    return result;
-  });
-  const off = client.subscribe((event) => {
-    if (typeof event === "string") pickup.invalidate();
-    if (!contents.isDestroyed() && contents.getURL() === url)
-      contents.send("personal:event", event);
+  ipcMain.handle("personal:read", (event) => (trusted(event) ? owner.read() : undefined));
+  ipcMain.handle("personal:act", (event, scope: number, action: OwnerAction) =>
+    trusted(event) ? owner.act(scope, action) : undefined,
+  );
+  ipcMain.handle("personal:request", (event, scope: number, request: DeviceCall) =>
+    trusted(event) ? owner.request(scope, request) : { ok: false, reason: "revoked" },
+  );
+  app.on("second-instance", () => {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
   });
   window.on("closed", () => {
-    pickup.invalidate();
-    off();
-    ipcMain.removeHandler("personal:request");
+    owner.close();
+    for (const channel of ["personal:read", "personal:act", "personal:request"])
+      ipcMain.removeHandler(channel);
     app.quit();
   });
+  void owner.start(input);
   await window.loadFile(file);
   window.show();
 }
-start().catch(() => {
-  console.error("无法连接个人服务，请检查设备连接。");
-  app.exit(1);
-});
+if (app.requestSingleInstanceLock()) {
+  start().catch(() => {
+    console.error("无法打开个人对话，请检查本机的存储权限。");
+    app.exit(1);
+  });
+} else app.quit();

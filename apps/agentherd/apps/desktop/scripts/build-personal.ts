@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
@@ -57,6 +58,23 @@ await build({
   logLevel: "error",
   build: { outDir: join(destination, "renderer"), emptyOutDir: false, assetsInlineLimit: 0 },
 });
+if (process.platform === "darwin") {
+  const helper = join(destination, "lulu-private-prompt");
+  execFileSync(
+    "/usr/bin/swiftc",
+    [
+      "-swift-version",
+      "5",
+      "-parse-as-library",
+      "-O",
+      join(import.meta.dirname, "../native/personal/LuluPrivatePrompt.swift"),
+      "-o",
+      helper,
+    ],
+    { stdio: "inherit" },
+  );
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", helper], { stdio: "inherit" });
+}
 writeFileSync(
   join(destination, "package.json"),
   JSON.stringify(

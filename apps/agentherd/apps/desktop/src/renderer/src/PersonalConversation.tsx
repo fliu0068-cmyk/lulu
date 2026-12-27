@@ -12,7 +12,15 @@ const notices = {
   gap: "有消息尚未补齐，请重新同步。",
 };
 
-export function PersonalConversation({ session }: { session: PersonalStore }) {
+export function PersonalConversation({
+  session,
+  onSettings,
+  active = true,
+}: {
+  session: PersonalStore;
+  onSettings?: () => void;
+  active?: boolean;
+}) {
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
   const { messages, phase, draft, sending, stopping, notice, lastSyncAt } = state;
   const online = phase === "online";
@@ -22,15 +30,15 @@ export function PersonalConversation({ session }: { session: PersonalStore }) {
   const end = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const visibility = () => session.setVisible(!document.hidden);
+    const visibility = () => session.setVisible(active && !document.hidden);
     visibility();
-    const close = session.start();
+
     document.addEventListener("visibilitychange", visibility);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
-      close();
     };
-  }, [session]);
+  }, [session, active]);
+  useEffect(() => session.start(), [session]);
   useEffect(() => {
     const connect = () => {
       if (session.getState().phase === "offline") void session.reconnect();
@@ -74,6 +82,11 @@ export function PersonalConversation({ session }: { session: PersonalStore }) {
         {phase === "offline" && (
           <button type="button" onClick={() => void session.reconnect()}>
             重新同步
+          </button>
+        )}
+        {onSettings && (
+          <button type="button" onClick={onSettings}>
+            设置
           </button>
         )}
       </header>
@@ -146,7 +159,9 @@ export function PersonalConversation({ session }: { session: PersonalStore }) {
             }}
           />
           <footer>
-            <small>{online ? "编程扩展未安装" : "草稿仅保留在本窗口"}</small>
+            <small>
+              {online ? (onSettings ? "Shift + 回车换行" : "编程扩展未安装") : "草稿仅保留在本窗口"}
+            </small>
             <button
               type="button"
               disabled={!online || stopping}

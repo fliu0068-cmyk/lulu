@@ -1,13 +1,13 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
 
 The service starts with an explicit local database and an injected conversation provider.
 It does not scan for executors, load the old task store, restore a PR callback or launch a
-shell. The personal renderer needs identity and a conversation. It can show cached messages
+shell. Only the conversation view requires an authenticated device. It can show cached messages
 and a draft offline. A disconnected or missing task service cannot block legacy history.
 
 An owner question can use read-only history and document evidence. The input, the referenced
@@ -131,8 +131,8 @@ inventory proving source completeness are separate rollout requirements.
 
 Build each experiment in a new explicit directory outside normal package inputs.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
-credentials on import. The desktop needs its own Electron runtime and a privately
-provisioned device session. Keep both builds out of normal distribution.
+credentials on import. The desktop needs its own Electron runtime. It can open
+settings before pairing or accept a private device session. Keep both builds out of normal distribution.
 
 ## Standalone host
 
@@ -242,3 +242,37 @@ response. Managed Weixin and model requests reject HTTP redirects. A redirected
 Weixin submission consumes one slot and remains unknown without a retry.
 A stop, login or restart cannot replenish those slots. See
 [ADR 0167](../adr/0167-private-owner-controller.md) for the storage boundary.
+
+## Private Mac connection
+
+The independent `Lulu Personal` entry opens settings with no session. Use a native
+folder picker or one JSON frame on a private pipe at first launch. The frame has
+one field, `connectionDirectory`, with the absolute path to an owner-confirmed
+0700 directory. Close input after the frame. Limit it to 4096 bytes and wait up
+to 1.5 seconds in parallel with window creation. The older private HTTPS origin
+and token frame opens only an ephemeral device connection.
+
+Read only `target` (one IPv4 address) and `known_hosts` (its independently verified
+host key). Pass the `identity` path to system SSH. Require regular private 0600
+files. Disable SSH configuration, prompts, agents, forwarding and multiplexing.
+Use the pilot account and only `lulu-control` and `lulu-tunnel`. Persist the
+folder reference and destination fingerprint in the separate 0700 owner
+directory under user data. Require a 0600 regular record. On startup, refuse a
+changed destination. A new pipe cannot overwrite saved settings.
+
+While stopped, set the model or log in through the native helper. A login uses
+one duplex control exchange until completion, cancellation or timeout. Never
+return the model key, QR data, credential, remote identifier, pin or path to
+the renderer. Show separate device sync, service, model and Weixin receive and
+send states with available counts. Remove stale status after a failed check.
+Configuration does not guarantee a successful answer or phone delivery.
+
+One explicit connection can start a configured service and pair the Mac. Redeem
+the invitation and poll using the same exact, current TLS leaf for 127.0.0.1.
+Reject a wrong origin or leaf, redirect or oversized reply. Close the old pool
+when replacing a pin. Poll every 3.5 seconds. Retain the revocable device session
+with its pin for restart. On revocation, clear chat state and require a new
+owner action. Settings and a temporary outage preserve the current draft.
+A reconnect never submits the draft or requests a second notification. Pause,
+revoke and forget are separate confirmed actions. Only the last one removes
+the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
