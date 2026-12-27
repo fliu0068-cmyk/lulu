@@ -74,10 +74,12 @@ export class Inbox {
   readonly store: PersonalStore;
   readonly timeline: Timeline;
   readonly actions: Actions;
-  constructor(store: PersonalStore, timeline: Timeline, actions: Actions) {
+  private readonly managedReadOnly: boolean;
+  constructor(store: PersonalStore, timeline: Timeline, actions: Actions, managedReadOnly = false) {
     this.store = store;
     this.timeline = timeline;
     this.actions = actions;
+    this.managedReadOnly = managedReadOnly;
   }
 
   bind(account: Account, since = this.store.now()) {
@@ -226,6 +228,19 @@ export class Inbox {
     return item;
   }
 
+  private desktopTime(owner: string, generation: number) {
+    // A bound desktop input always queues a first sync part in the same transaction.
+    // Its generation survives cancellation and restart, even on existing profiles.
+    const row = this.store.db
+      .prepare(`SELECT m.at FROM personal_messages m JOIN personal_inbox USING(owner,seq)
+        WHERE m.owner=? AND m.source='desktop' AND EXISTS (
+          SELECT 1 FROM personal_delivery d
+          WHERE d.owner=m.owner AND d.generation=? AND d.message=m.id AND d.part=0)
+        ORDER BY m.seq DESC LIMIT 1`)
+      .get(owner, generation);
+    return row && Number(row.at);
+  }
+
   private receivedOrder(owner: string, generation: number) {
     const { db } = this.store;
     installReceiveOrder(db);
@@ -273,6 +288,8 @@ export class Inbox {
           Number(numeric(a.id) === undefined) - Number(numeric(b.id) === undefined),
       );
       let latest = messages.length ? this.receivedOrder(owner, generation) : undefined;
+      const desktopAt =
+        messages.length && this.managedReadOnly ? this.desktopTime(owner, generation) : undefined;
       for (const m of messages) {
         const withinGap =
           (b.recovering === 1 || now - b.checked > 600_000) && m.at >= b.checked && m.at <= now;
@@ -294,6 +311,13 @@ export class Inbox {
                 : m.at > now
                   ? "future input"
                   : undefined;
+        // A missing phone tie-break can still hold this row. It cannot make an
+        // otherwise verified question newer than a strictly later desktop input.
+        const beforeDesktop =
+          desktopAt !== undefined &&
+          m.at < desktopAt &&
+          !reason &&
+          m.text.length <= maxInput.weixin;
         const order = latest ? compare(m, latest) : 1;
         const uncertain = order === undefined && !stopLine.test(m.text.trim());
         const input = this.insert(owner, {
@@ -305,7 +329,7 @@ export class Inbox {
           replyTo,
           reason: reason ?? (uncertain ? "uncertain order" : undefined),
           originalRef: m.quote,
-          late: order !== undefined && order < 0,
+          late: beforeDesktop || (order !== undefined && order < 0),
         });
         if (input) {
           received.push(input);

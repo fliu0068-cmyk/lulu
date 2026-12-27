@@ -3,6 +3,8 @@ import { unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createFauxCore, fauxAssistantMessage }
+  from "../../../apps/agentherd/packages/personal-service/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { PersonalService } from "../../../apps/agentherd/packages/personal-service/src/run.ts";
 import { personalChannel, providerReceipt } from "./personal-channel.mjs";
 
@@ -426,4 +428,176 @@ test("a direct weak-ID stop can narrow work but supplies no send credential", as
   assert.equal(service.inbox.pending(account.owner).length,0);
   assert.equal(await channel.flush(),0);
   assert.deepEqual(sent,[]);
+});
+
+const gap = {previous:"", next:"", continuous:false, messages:[]};
+const desktopAt = 1_800_500;
+for (const [mode, phoneAt, winner, submissions] of [
+  ["stop", 600_000, "desktop", 1],
+  ["answered", 600_000, "desktop", 2],
+  ["running", 600_000, "desktop", 2],
+  ["stop", 2_400_000, "weixin", 2],
+  ["running", desktopAt - 1, "desktop", 2],
+  ["running", desktopAt, "weixin", 3],
+  ["running", desktopAt + 1, "weixin", 3],
+  ["running", 600_000, "stop", 1],
+]) {
+  test(`managed order: desktop ${mode}, phone at ${phoneAt}, keep ${winner}`, async t => {
+    let now = 1000;
+    const {owner} = account;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const model = createFauxCore({});
+    model.setResponses([async () => {
+      started.resolve();
+      if (mode === "running") await release.promise;
+      return fauxAssistantMessage("合成回复一");
+    }, fauxAssistantMessage("合成回复二")]);
+    const service = new PersonalService({path:":memory:", now:()=>now, managedReadOnly:true,
+      model:{model:model.getModel(), streamFn:model.streamSimple}});
+    service.inbox.bind(account, 1);
+    const sent = [];
+    const channel = personalChannel(service, account, {send:async ({body})=>{
+      sent.push(body.msg);
+      return {ret:0, message_id:String(200+sent.length)};
+    }});
+    t.after(()=>{release.resolve(); channel.close(); service.close();});
+    channel.receive(gap);
+    const {token} = service.devices.pair(service.devices.invite(owner));
+    now = desktopAt;
+    if (mode === "stop") service.devices.stop(token,"stop");
+    else service.devices.send(token,{requestId:"desk",text:"不用管旧题，只回答新题。"});
+    if (mode === "running") await started.promise;
+    else await service.idle(owner);
+    const before = service.devices.history(token,0).messages;
+    const desktop = before[0];
+    assert.equal(desktop.at, desktopAt);
+    const calls = mode === "stop" ? 0 : 1;
+    assert.equal(model.state.callCount,calls);
+    now = 3_600_000;
+    const raw = {...message(winner === "stop" ? "停止" : "微信问题","123",phoneAt),
+      context_token:crypto.randomUUID()};
+    const page = {...gap, continuous:true, next:"one", more:true, messages:[raw]};
+    const [phone] = channel.receive(page);
+    assert.equal(phone.at,phoneAt);
+    assert.equal(phone.seq,before.length+1);
+    assert.deepEqual(channel.receive(page),[]);
+    assert.equal(await channel.flush(),0);
+    release.resolve();
+    await service.idle(owner);
+    assert.equal(model.state.callCount,calls);
+    channel.receive({...gap,continuous:true,previous:"one",next:"end"});
+    await service.idle(owner);
+    assert.equal(model.state.callCount,calls+Number(winner === "weixin"));
+    const rows = service.devices.history(token,0).messages;
+    assert.deepEqual(rows.slice(0,before.length),before);
+    assert.deepEqual(rows.filter(m=>m.source==="weixin").map(m=>[m.id,m.at,m.text]),
+      [[phone.id,phoneAt,phone.text]]);
+    assert.equal(service.inbox.cursor(owner),"end");
+    assert.equal(service.inbox.receivedCheckpoint(owner,1),phone.seq);
+    assert.equal(service.store.head(owner).latest,winner === "desktop" ? desktop.seq : phone.seq);
+    const replies = rows.filter(m=>m.role==="assistant" && m.kind==="chat").map(m=>m.replyTo);
+    assert.deepEqual(replies,winner==="weixin" ? [phone.id] :
+      winner==="stop" || mode==="stop" ? [] : [desktop.id]);
+    if (winner==="desktop") {
+      assert.equal(rows.filter(m=>m.kind==="status").length,Number(mode==="stop"));
+      assert.equal(service.inbox.pending(owner).length,0);
+    }
+    if (winner==="stop") assert.equal(service.store.head(owner).stopped,phone.seq);
+    assert.equal(service.actions.list(owner).length,0);
+    await channel.flush();
+    assert.equal(await channel.flush(),0);
+    assert.equal(sent.length,submissions);
+    assert.ok(sent.every(m=>m.to_user_id===account.sender && m.context_token===raw.context_token));
+  });
+}
+
+test("managed order: a late stop and restart cannot revive a split backlog", async t => {
+  const {owner} = account;
+  const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
+  const model = createFauxCore({});
+  model.setResponses([fauxAssistantMessage("只答新题")]);
+  // Start with the existing store layout, no in-memory state or new ordering metadata.
+  let service = new PersonalService({path,now:()=>100});
+  service.inbox.bind(account,1);
+  let channel = personalChannel(service,account,{});
+  t.after(()=>{channel.close(); service.close(); unlinkSync(path);});
+  const {token} = service.devices.pair(service.devices.invite(owner));
+  service.devices.stop(token,"desktop-stop");
+  await service.idle(owner);
+  const [stop] = channel.receive({...gap,continuous:true,next:"one",more:true,
+    messages:[message("停止","91",95)]});
+  const prefix = service.devices.history(token,0).messages;
+  assert.equal(service.store.head(owner).stopped,stop.seq);
+  channel.close();
+  service.close();
+  service = new PersonalService({path,now:()=>110,managedReadOnly:true,
+    model:{model:model.getModel(),streamFn:model.streamSimple}});
+  channel = personalChannel(service,account,{});
+  const old = [message("旧问题二","93",99),message("旧问题一","92",98)];
+  const page = {previous:"one",next:"two",continuous:true,more:true,messages:old};
+  const added = channel.receive(page);
+  assert.deepEqual(added.map(m=>m.at),[98,99]);
+  channel.receive({...gap,continuous:true,previous:"two",next:"drained"});
+  await service.idle(owner);
+  assert.equal(model.state.callCount,0);
+  assert.equal(service.store.head(owner).latest,stop.seq);
+  assert.deepEqual(service.devices.history(token,0).messages.slice(0,prefix.length),prefix);
+  assert.deepEqual(service.inbox.pending(owner),[]);
+  const [fresh] = channel.receive({previous:"drained",next:"live",continuous:true,
+    messages:[...old,message("新问题","94",101)]});
+  await service.idle(owner);
+  assert.equal(model.state.callCount,1);
+  const tail = service.devices.history(token,0).messages.slice(prefix.length);
+  assert.deepEqual(tail.slice(0,-1).map(m=>m.id),[...added.map(m=>m.id),fresh.id]);
+  assert.equal(tail.at(-1).role,"assistant");
+  assert.equal(tail.at(-1).replyTo,fresh.id);
+  assert.equal(service.inbox.receivedCheckpoint(owner,1),fresh.seq);
+  assert.equal(service.inbox.cursor(owner),"live");
+});
+
+for (const scope of ["other owner","new binding","unmanaged"]) {
+  test(`managed order: a desktop stop does not mask a question for ${scope}`, async t => {
+    const model = createFauxCore({});
+    model.setResponses([fauxAssistantMessage("合成回答")]);
+    const service = new PersonalService({path:":memory:",now:()=>100,managedReadOnly:scope!=="unmanaged",
+      model:{model:model.getModel(),streamFn:model.streamSimple}});
+    service.inbox.bind(account,1);
+    const {token} = service.devices.pair(service.devices.invite(account.owner));
+    service.devices.stop(token,"desk");
+    await service.idle(account.owner);
+    const current = scope==="other owner" ? {...account,owner:"another",bot:"different",sender:"second"} :
+      scope==="new binding" ? {...account,generation:2} : account;
+    service.inbox.bind(current,1);
+    const channel = personalChannel(service,current,{});
+    t.after(()=>{channel.close(); service.close();});
+    const [input] = channel.receive({...gap,continuous:true,next:"one",messages:[
+      {...message("问题","11",99),from_user_id:current.sender,to_user_id:current.bot}]});
+    await service.idle(current.owner);
+    assert.equal(model.state.callCount,1);
+    assert.equal(service.timeline.page(current.owner,0).messages.at(-1).replyTo,input.id);
+  });
+}
+
+test("managed order: an unresolved old phone tie stays held behind a newer desktop input", async t => {
+  const {owner} = account;
+  const model = createFauxCore({});
+  model.setResponses([fauxAssistantMessage("回答电脑上的问题")]);
+  const service = new PersonalService({path:":memory:",now:()=>100,managedReadOnly:true,
+    model:{model:model.getModel(),streamFn:model.streamSimple}});
+  service.inbox.bind(account,1);
+  const channel = personalChannel(service,account,{});
+  t.after(()=>{channel.close(); service.close();});
+  channel.receive({...gap,continuous:true,next:"one",more:true,messages:[message("停止","10",95)]});
+  // Simulate a profile written before numeric provider positions were persisted.
+  service.store.db.exec("DROP TABLE personal_receive_order");
+  const {token} = service.devices.pair(service.devices.invite(owner));
+  const desktop = service.devices.send(token,{requestId:"new",text:"现在回答这个问题。"});
+  const [old] = channel.receive({previous:"one",next:"two",continuous:true,
+    messages:[message("更早的问题","11",95)]});
+  await service.idle(owner);
+  assert.equal(service.store.head(owner).latest,desktop.seq);
+  assert.equal(model.state.callCount,1);
+  assert.equal(service.devices.history(token,0).messages.at(-1).replyTo,desktop.id);
+  assert.deepEqual(service.inbox.pending(owner).map(r=>[r.seq,r.status,r.reason,r.actionable]),
+    [[old.seq,"held","uncertain order",0]]);
 });

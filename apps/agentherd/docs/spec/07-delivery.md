@@ -993,6 +993,16 @@ later sync may be sent. In `recovery-checkpoints.test.ts` restore a base with no
 order record plus a delta that includes the first checkpoint and a late input.
 These checks do not establish unattended uptime or real phone receipt.
 
+In the managed order cases in `personal-channel.test.mjs`, interrupt polling
+and accept a desktop stop or correction. Deliver an older phone question
+before and after the desktop answer completes. Verify one history row, the
+original reply target, model calls, the cursor, the receipt checkpoint and
+no duplicate submissions after drain. Test one millisecond before, at and
+after the desktop time. Keep a late standalone stop effective. Reopen the
+same store between pages, reverse two questions within one page and hold
+an old tie without a numeric position. Check another owner, a new binding
+and the unmanaged path.
+
 ### E2E-LULU-PRIVATE-MAC
 
 Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.

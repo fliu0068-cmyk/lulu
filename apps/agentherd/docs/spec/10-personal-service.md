@@ -37,6 +37,23 @@ a committed page. Hold an unresolved tie, including one against an older profile
 with no stored numeric position. A direct standalone stop can only narrow work,
 even when its ID is weak. A weak ID never provides a reply credential.
 
+For managed read-only chat, compare a verified Weixin question's
+`create_time_ms` with the service time when it accepted the latest desktop input
+from the same owner in this binding generation. Use epoch milliseconds. Assume
+the provider and service clocks agree. Clock skew can misorder close inputs.
+Do not use the Mac clock, the arrival time of a backlog or its sequence number
+to infer when the owner asked a question.
+
+A strictly earlier ordinary question stays in history once. Commit its receipt,
+phone position and cursor as usual. It cannot take the current turn, start a
+model request or interrupt a desktop answer. Keep the desktop boundary across
+a restart and a late stop. The first sync part identifies the desktop input's
+generation even after cancellation. A different binding starts with its own
+order. An unresolved phone tie stays held. An independent stop can still narrow
+work. There is no shared ID across channels. At the same millisecond or later,
+the incoming phone question can supersede the desktop turn under the usual
+phone ordering and recovery rules.
+
 A request and step identify one immutable target and version. Compare the current source,
 object and mandate before claiming it. Only a committed claim can reach a provider. A stop
 before that transition wins. In the same transaction cancel unclaimed phone

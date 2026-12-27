@@ -71,7 +71,7 @@ export class PersonalService {
     this.store = new PersonalStore(options);
     this.timeline = new Timeline(this.store);
     this.actions = new Actions(this.store);
-    this.inbox = new Inbox(this.store, this.timeline, this.actions);
+    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed);
     if (options.proactive) {
       try {
         this.proactive = new Proactive(this.store, this.timeline, options.proactive);

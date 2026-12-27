@@ -47,6 +47,16 @@ original counters and device in the synthetic check. No live account was used.
 
 Use the supplied synthetic controls. Write failing cases against the real inbox and runner before changing behavior. Exercise a completed desktop stop, completed correction, in-flight correction, equal and later timestamps, a delayed stop, restart, and a split or reversed backlog as applicable. Verify the earlier same-channel fix still works. Use structural checks of model invocations, record order and state rather than final text alone. Run focused tests and the relevant assembled continuity check. Keep unrelated fixtures and dependency manifests out of the change.
 
+**Local result.** The isolated managed channel reproduced a stale model
+request after a desktop stop, a completed or running correction and a restart.
+The fixed channel made no stale calls and preserved the desktop answer.
+Equal and later phone questions could still interrupt it. A late stop
+still cancelled work.
+An older phone tie with no saved numeric position stayed held without taking
+the desktop turn. The assembled synthetic continuity check passed with two
+model calls, three submissions, restart and revocation. Live delivery and
+clock agreement remain separate checks.
+
 ## Acceptance
 
 Track each review, the installed Linux result, local Apple Silicon evidence and any real deployment as separate evidence in [#116](https://github.com/fliu0068-cmyk/lulu/pull/116). Verify that current code is actually loaded after a service restart and that a connected owner can still read the original dialogue without another login. The operator must check counts before and after, and distinguish API responses from phone receipt. Keep human review and release separate.
