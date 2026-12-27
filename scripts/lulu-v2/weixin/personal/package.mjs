@@ -16,6 +16,8 @@ mkdirSync(target,{mode:0o700});
 writeFileSync(join(target,".npmrc"),policy,{flag:"wx"});
 mkdirSync(join(target,"personal"),{mode:0o700});
 for (const file of ["package.json","package-lock.json","bridge.mjs","transport.mjs",
-  "personal-channel.mjs","personal/listener.mjs","personal/start.mjs","personal/phone-check.mjs"])
+  "personal-channel.mjs","personal/listener.mjs","personal/start.mjs","personal/phone-check.mjs",
+  "personal/controller.mjs","personal/managed-channel.mjs","personal/manager.mjs",
+  "personal/vault.mjs","personal/login-worker.mjs","personal/scan.mjs"])
   copyFileSync(join(source,file),join(target,file));
 console.log("Added optional Weixin sources. Install the separate locked dependencies before use.");

@@ -30,6 +30,7 @@ Accepted decisions are in [../adr/README.md](../adr/README.md).
 
 Only the [personal entry](10-personal-service.md) follows [ADR 0165](../adr/0165-lulu-personal-service.md).
 Its [optional host](../adr/0166-personal-service-host.md) uses Node 24 and owns one service-side timeline without a desktop or a task executor.
+The [private owner controller](../adr/0167-private-owner-controller.md) adds an opt-in management socket outside device chat.
 The personal entry never handles agent approvals. The original product retains all defaults below.
 
 ## Frozen defaults (0.2.0)

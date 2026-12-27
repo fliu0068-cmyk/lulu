@@ -44,6 +44,7 @@ export function listenPersonal(service, account, credentials, api, options = {})
   let timeoutMs = 35000;
   const channel = personalChannel(service, account, {
     context: options.context,
+    available: options.available,
     async updates({previous}) {
       const response = await api.getUpdates({ baseUrl,token,get_updates_buf:previous,timeoutMs,abortSignal:signal });
       signal.throwIfAborted();
@@ -115,5 +116,5 @@ export function listenPersonal(service, account, credentials, api, options = {})
   })();
   // Do not leak SDK messages, bearer credentials or raw content if the caller exits late.
   void done.catch(() => {});
-  return { done, async stop() { controller.abort(); await done; } };
+  return { done, canSend: () => !signal.aborted && channel.canSend(), async stop() { controller.abort(); await done; } };
 }

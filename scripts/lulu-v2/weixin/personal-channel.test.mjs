@@ -229,3 +229,71 @@ test("a mixed owner correction in restart backlog prevents an already prepared s
   assert.equal(service.inbox.cursor(owner),"1");
   assert.equal(service.actions.get(owner,id).state,"ready");
 });
+
+test("the latest direct receipt wins a reversed page and survives an empty drain", async t=>{
+  const {service,channel,sent,transport}=setup(t);
+  let saved;
+  transport.context={
+    invalidate(){ saved=undefined; },
+    load(){ return saved; },
+    store(_scope,value){ saved=value; },
+  };
+  const latest={...message("last","21",99),context_token:crypto.randomUUID()};
+  const first={...message("first","20",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[latest,first]});
+  assert.ok(saved?.token===latest.context_token);
+  await service.idle("owner");
+  channel.close();
+  const resumed=personalChannel(service,account,transport);
+  t.after(()=>resumed.close());
+  assert.equal(resumed.restore(),true);
+  resumed.receive({previous:"one",next:"two",continuous:true,messages:[]});
+  assert.ok(await resumed.flush()>0);
+  assert.ok(sent.every(item=>item.context_token===latest.context_token));
+});
+
+test("a failed replacement cannot reuse a prior token in memory or after restart", async t=>{
+  const {service,channel,transport}=setup(t);
+  let saved;
+  transport.context={
+    invalidate(){ saved=undefined; },
+    load(){ return saved; },
+    store(_scope,value){ saved=value; },
+  };
+  channel.receive({previous:"",next:"first",continuous:true,
+    messages:[{...message("old","31",98),context_token:crypto.randomUUID()}]});
+  transport.context.store=()=>{ throw Error("fixture fault"); };
+  assert.throws(()=>channel.receive({previous:"first",next:"second",continuous:true,
+    messages:[{...message("new","32",99),context_token:crypto.randomUUID()}]}),/fixture fault/);
+  await service.idle("owner");
+  assert.equal(await channel.flush(),0);
+  channel.close();
+  const resumed=personalChannel(service,account,transport);
+  t.after(()=>resumed.close());
+  assert.equal(resumed.restore(),false);
+  assert.equal(await resumed.flush(),0);
+});
+
+test("an old checkpoint and a replay after renewal cannot revive an obsolete receipt", async t=>{
+  const {service,channel,transport}=setup(t);
+  let saved;
+  transport.context={
+    invalidate(){ saved=undefined; },
+    load(){ return saved; },
+    store(_scope,value){ saved=value; },
+  };
+  const first={...message("first","81",97),context_token:crypto.randomUUID()};
+  const next={...message("next","82",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"first",continuous:true,messages:[first]});
+  const stale=saved;
+  channel.receive({previous:"first",next:"second",continuous:true,messages:[next]});
+  await service.idle("owner");
+  channel.close();
+  saved=stale;
+  const resumed=personalChannel(service,account,transport);
+  t.after(()=>resumed.close());
+  assert.equal(resumed.restore(),false);
+  resumed.receive({previous:"second",next:"third",continuous:true,messages:[next]});
+  assert.equal(resumed.canSend(),false);
+  assert.equal(await resumed.flush(),0);
+});

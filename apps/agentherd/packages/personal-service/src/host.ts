@@ -1,4 +1,5 @@
-import { lstatSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { createSecureContext } from "node:tls";
@@ -7,6 +8,7 @@ import {
   createPrivate,
   hostFiles,
   loopback,
+  readPrivate,
   redeemInvitation,
 } from "./host-files.ts";
 import {
@@ -28,6 +30,8 @@ export interface HostChannel {
   /** One start only. The manager has verified a fresh login and discarded its old context. */
   verifiedRenewal?: boolean;
   onState?(state: HostChannelState): void;
+  /** Transport health only. The observer never receives a request, key or reply. */
+  onModelResponse?(available: boolean): void;
   binding: Omit<Account, "owner">;
   attach(
     service: PersonalService,
@@ -163,24 +167,16 @@ function openService(
   }
 }
 
-// Local operator commands only. A closed stdin leaves the server running under a supervisor.
-// Bound the input before decoding a command. Never reflect an invalid command or a secret.
-function operator(files: Files, service: PersonalService, stop: () => void) {
-  let line = "";
-  let overflow = false;
+function controls(files: Files, service: PersonalService) {
   const { owner, root } = files;
-  function dispatch(command: string) {
-    if (command === "quit") return stop();
-    if (command === "usage" && files.limits) {
-      report("usage", {
-        attempts: modelAttempts(service.store.db, owner),
-        limit: files.limits.requests,
-      });
-      return;
-    }
-    const invite = /^invite ([a-zA-Z0-9_-]{1,48})$/u.exec(command);
-    if (invite) {
-      const target = join(root, `${invite[1]}.invite.json`);
+  return {
+    usage: () => ({
+      attempts: modelAttempts(service.store.db, owner),
+      limit: files.limits?.requests,
+    }),
+    invite(name: string) {
+      if (!/^[a-zA-Z0-9_-]{1,48}$/u.test(name)) throw Error("name");
+      const target = join(root, `${name}.invite.json`);
       if (lstatSync(target, { throwIfNoEntry: false })) throw Error("exists");
       createPrivate(
         target,
@@ -190,16 +186,39 @@ function operator(files: Files, service: PersonalService, stop: () => void) {
           invite: service.devices.invite(owner),
         }),
       );
+      return target;
+    },
+    revoke(device: string) {
+      const present = service.store.db
+        .prepare("SELECT 1 FROM personal_devices WHERE owner=? AND device=?")
+        .get(owner, device);
+      if (!present) throw Error("unknown");
+      service.devices.revoke(owner, device);
+    },
+  };
+}
+
+// Local operator commands only. A closed stdin leaves the server running under a supervisor.
+// Bound the input before decoding a command. Never reflect an invalid command or a secret.
+function operator(files: Files, service: PersonalService, stop: () => void) {
+  let line = "";
+  let overflow = false;
+  const control = controls(files, service);
+  function dispatch(command: string) {
+    if (command === "quit") return stop();
+    if (command === "usage" && files.limits) {
+      report("usage", control.usage());
+      return;
+    }
+    const invite = /^invite ([a-zA-Z0-9_-]{1,48})$/u.exec(command);
+    if (invite) {
+      control.invite(invite[1]);
       report("invited");
       return;
     }
     const revoke = /^revoke ([a-f0-9-]{36})$/u.exec(command);
     if (revoke) {
-      const present = service.store.db
-        .prepare("SELECT 1 FROM personal_devices WHERE owner=? AND device=?")
-        .get(owner, revoke[1]);
-      if (!present) throw Error("unknown");
-      service.devices.revoke(owner, revoke[1]);
+      control.revoke(revoke[1]);
       report("revoked");
       return;
     }
@@ -233,6 +252,33 @@ function operator(files: Files, service: PersonalService, stop: () => void) {
 }
 
 export async function hostCommand(args: readonly string[], channel?: HostChannel) {
+  await runHost(args, channel);
+}
+
+/** No process I/O or signal hooks. Only the private controller owns this lifetime. */
+export async function managedHost(
+  command: "init" | "serve",
+  profile: string,
+  key: string,
+  channel: HostChannel,
+) {
+  if (
+    !channel.managedReadOnly ||
+    !/^[!-~]{12,512}$/u.test(key) ||
+    (command !== "init" && command !== "serve")
+  )
+    throw Error("managed configuration");
+  return runHost([command, profile], channel, key);
+}
+
+async function runHost(args: readonly string[], channel?: HostChannel, managedKey?: string) {
+  const managed = managedKey !== undefined;
+  let finishClose!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    finishClose = resolve;
+  });
+  const emit = managed ? () => {} : report;
+  const failure = managed ? () => {} : fail;
   let reason: Failure = "arguments";
   let server: ReturnType<typeof personalHttps> | undefined;
   let service: PersonalService | undefined;
@@ -247,20 +293,26 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
     stopping = true;
     detach?.();
     unwatch?.();
-    process.off("SIGTERM", stop);
-    process.off("SIGINT", stop);
+    if (!managed) {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", stop);
+    }
     server?.close();
     for (const socket of sockets) socket.destroy();
     service?.quiesce();
     const finish = () => {
-      service?.close();
-      if (ready) report("stopped");
+      try {
+        service?.close();
+        if (ready) emit("stopped");
+      } finally {
+        finishClose();
+      }
     };
     if (listenerControl)
       void listenerControl
         .stop()
         .catch(() => {
-          if (process.exitCode !== 1) fail("channel");
+          if (!managed && process.exitCode !== 1) failure("channel");
         })
         .finally(finish);
     else finish();
@@ -270,7 +322,7 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
     if (command === "pair" && args.length === 3) {
       reason = "pairing";
       await redeemInvitation(input, destination);
-      report("paired");
+      emit("paired");
       return;
     }
     if (args.length !== 2 || (command !== "init" && command !== "serve")) throw Error("arguments");
@@ -283,16 +335,32 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
     if (command === "init") {
       reason = "database";
       openService(files, true, undefined, account).close();
-      report("initialized", { mode: files.mode });
+      emit("initialized", { mode: files.mode });
       return;
     }
     reason = "model";
     const limits = files.limits;
+    const send: typeof fetch = async (input, init) => {
+      try {
+        const response = await fetch(input, init);
+        if (!stopping) channel?.onModelResponse?.(response.ok);
+        return response;
+      } catch (error) {
+        if (!stopping && !(input instanceof Request && input.signal.aborted))
+          channel?.onModelResponse?.(false);
+        throw error;
+      }
+    };
     const model = limits
-      ? await deepSeekModel(await pipeKey(), limits.output, () => {
-          if (!ready || stopping || !service) throw Error("model offline");
-          claimModelAttempt(service.store, files.owner, limits.requests);
-        })
+      ? await deepSeekModel(
+          managedKey ?? (await pipeKey()),
+          limits.output,
+          () => {
+            if (!ready || stopping || !service) throw Error("model offline");
+            claimModelAttempt(service.store, files.owner, limits.requests);
+          },
+          managed ? send : fetch,
+        )
       : undefined;
     // Reserve the requested loopback endpoint before touching recovery state.
     reason = "listen";
@@ -317,13 +385,15 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
       });
     });
     listener.on("error", () => {
-      fail("runtime");
+      failure("runtime");
       stop();
     });
     reason = "database";
     service = openService(files, false, model, account, channel);
-    process.on("SIGTERM", stop);
-    process.on("SIGINT", stop);
+    if (!managed) {
+      process.on("SIGTERM", stop);
+      process.on("SIGINT", stop);
+    }
     reason = "recovery";
     if (limits) {
       // A previous paid request may have reached the provider. Never resubmit on boot.
@@ -342,7 +412,7 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
       const notify = (state: HostChannelState) => {
         if (last === state || stopping) return;
         last = state;
-        report("channel", { state });
+        emit("channel", { state });
         try {
           channel.onState?.(state);
         } catch {
@@ -366,17 +436,42 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
           current.inbox.suspend(account);
           notify("offline");
         } catch {
-          fail("recovery");
+          failure("recovery");
           stop();
         }
       };
       void listenerControl.done.then(lost, lost);
     }
-    detach = operator(files, service, stop);
+    if (!managed) detach = operator(files, service, stop);
     ready = true;
-    report("ready", { mode: files.mode, origin: files.origin });
+    emit("ready", { mode: files.mode, origin: files.origin });
+    if (managed) {
+      const api = controls(files, service);
+      return {
+        closed,
+        stop: () => {
+          stop();
+          return closed;
+        },
+        usage: api.usage,
+        revoke: api.revoke,
+        invite() {
+          const file = api.invite(randomUUID());
+          try {
+            const data: unknown = JSON.parse(readPrivate(file));
+            return data;
+          } finally {
+            unlinkSync(file);
+          }
+        },
+      };
+    }
   } catch {
-    fail(reason);
+    failure(reason);
     stop();
+    if (managed) {
+      await closed;
+      throw Error(reason);
+    }
   }
 }

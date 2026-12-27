@@ -935,3 +935,23 @@ must retain the original device, cursor and downloads without replaying old work
 Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
+
+### Private owner controller
+
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY` from the
+workspace against the built Node 24 service and locked optional SDK. Use only the
+isolated fake HTTP fixture. Prove management is available before chat, a second
+daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
+one, reject a wrong login and retry a verification prompt. Accept a matching scan
+only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
+
+Crash the daemon after the first answer. Resume automatically after an empty
+drain with no new input or repeat submission. A deliberate pause must survive
+restart. Check two unknown parts, malformed pilot settings and the six-part
+durable cap across renewal. Exhaust poll retries and keep device access. Report
+a failed model response independently. Reject a wrong generation, missing database,
+symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
+
+In the outer `personal-channel.test.mjs`, reverse receipt order, fail a replacement
+write and present a stale checkpoint. A replay after renewal cannot restore sending.
+These checks do not establish unattended uptime or real phone receipt.

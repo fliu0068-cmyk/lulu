@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -186,3 +186,57 @@ the same profile, sender, bot and generation. Discard the old reply context outs
 timeline. Keep device sessions and the cursor. Cancel old unsubmitted actions and
 delivery, preserve submitted and unknown outcomes, and require recovery again.
 An ordinary restart cannot unblock a rejected binding. Never infer a change of account.
+
+## Private owner management
+
+The optional Node 24 entry is `weixin/personal/manager.mjs`. Its two fixed invocations
+are `node manager.mjs daemon PROFILE` and `node manager.mjs control PROFILE` from that
+directory. Use an absolute, private 0700 profile with `host.json`, `tls.crt` and
+`tls.key` as 0600 regular files. Only a live DeepSeek Flash profile is eligible.
+The daemon accepts local connections on `manager.sock` while chat is stopped.
+The OS account and an authenticated private link protect the controller. The
+loopback device API remains a separate pinned TLS connection.
+
+Each link carries one UTF-8 JSON line request. A scan accepts further verification
+or cancellation lines on the same open input. Limit combined input to 4096 bytes.
+Reject unrecognized operations, fields and malformed frames. The final line is
+`{"ok":true}` with any documented result fields or `{"ok":false,"error":CODE}`.
+Codes are `invalid`, `busy`, `unconfigured`, `expired`, `identity`, `cancelled`,
+`login`, `storage`, `startup`, `stopped`, `device` or `unavailable`. A lost link
+is inconclusive. Read status before acting again. Do not echo private frames.
+
+| Request | Result or effect |
+| --- | --- |
+| `{"op":"status"}` | Return `service`, `model`, `weixin`, `canSend`, `attempts`, `limit` and `remainingSends`. No provider probe. |
+| `model` with `key` | Store 12 to 512 visible ASCII characters while stopped. Never return the credential. |
+| `login` | Start a disposable QR worker while stopped. Stream `{"event":"qr","png":DATA_URL}` and optional `{"event":"verify"}` before the final line. |
+| `verify` with `code` | Supply 3 to 12 decimal digits as a string after a prompt. Permit at most five prompts per scan. |
+| `cancel` | End this scan. Closing input also cancels. The QR data URL is at most 200000 characters and the scan lasts at most 165 seconds. |
+| `start` | Require a stored model key and verified account. Initialize only on first use. A successful start enables restart recovery. |
+| `stop` | Persist the pause and settle pending work. Keep the management socket available. |
+| `invite` | Return `origin`, `cert` and `invite` to the privileged process. Retire the private file before returning. Pair once over the pinned device connection. |
+| `revoke` with `device` | Remove a known lower-case UUIDv4 device session. |
+
+Use the `op` field in every request. Keep login images and codes in the dedicated
+native UI. Device invitations, account data and credentials never reach the renderer.
+Other than scanning, the caller may half-close input after its request. Distinguish
+a stopped, starting, running or failed service. Model state is `missing`, `configured`,
+`exhausted` or `unavailable`. Configuration alone gives no evidence of a provider
+reply. A failed model HTTP request reports unavailability. Counts are numbers or
+null when unknown. The model limit and attempts count provider requests.
+
+Weixin may be `unbound`, `scanning`, `recovering`, `polling`, `offline` or `expired`.
+Retry a failed poller at most twice per start, after 0.5 and 2 seconds. Finish its
+predecessor first. Stop retries on expiry or blocked delivery. Keep the active
+device service available. Start a new scan after an explicit stop. Reject another
+owner or bot. A verified renewal retires old reply context and unsent work.
+
+Report `canSend` only when polling, current context and remaining capacity agree.
+Before admitting a replacement page, invalidate prior context. Choose the newest
+eligible direct receipt by time and then numeric message ID. A replay cannot supply
+new context. Match the binding and received sequence checkpoint on restart. Empty
+drains and desktop turns leave this checkpoint intact. A missing or invalid 0600
+`pilot.json` disables submission. The private pilot accepts only `{"maxSends":6}`.
+Charge every submitted part durably before the provider call, including a lost
+response. A stop, login or restart cannot replenish those slots. See
+[ADR 0167](../adr/0167-private-owner-controller.md) for the storage boundary.

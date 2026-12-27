@@ -170,3 +170,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0164](0164-lulu-offline-job-invitation.md) | Offer one offline internship when the conversation is idle | Offline demo only |
 | [0165](0165-lulu-personal-service.md) | One owner conversation in a separate Lulu service | Local implementation |
 | [0166](0166-personal-service-host.md) | Run the personal service without a desktop process | Local implementation |
+| [0167](0167-private-owner-controller.md) | Manage one private profile independently of chat | Local implementation |

@@ -36,6 +36,11 @@ export function personalChannel(service, account, transport) {
   const active = () => slots.get(bot) === handle && live();
   const scope = JSON.stringify([owner, sender, bot, generation]);
 
+  const checkpoint = () => service.inbox.receivedCheckpoint(owner, generation);
+  const usable = (token) => typeof token === "string" && token.length <= 8192 &&
+    !!token.trim() && !/[\0\r\n]/u.test(token);
+  const later = (a, b) => !b || a.at > b.at || (a.at === b.at && BigInt(a.id) > BigInt(b.id));
+
   function receive({ previous, next, messages, continuous, more = false }) {
     const current = active();
     if (!current) throw Error("inactive binding");
@@ -64,14 +69,29 @@ export function personalChannel(service, account, transport) {
       const quote = Object.hasOwn(item, "ref_msg") ? (quoteId(item.ref_msg) ?? "") : undefined;
       const text = entry.media ? "收到待核对的媒体内容。" : item.text_item.text;
       events.push({ sender, bot, direct: true, id: stable, text, at, quote, media: !!entry.media });
-      if (at <= now && stable && typeof raw.context_token === "string" && raw.context_token.trim())
-        candidate = { token: raw.context_token, at, id: stable };
+      if (at <= now && stable && !entry.media && !entry.tooLong && usable(raw.context_token) &&
+          !service.inbox.hasReceivedId(owner, generation, stable)) {
+        const proposed = { token: raw.context_token, at, id: stable };
+        if (later(proposed, candidate)) candidate = proposed;
+      }
+    }
+    // Retire before committing any direct page. A crash or failed replacement must
+    // leave a hold, never a new receipt paired with the previous transport secret.
+    const replacing = events.length > 0 && previous === current.cursor && continuous;
+    const previousContext = context;
+    if (replacing) {
+      context = undefined;
+      transport.context?.invalidate(scope);
     }
     const added = service.receive({ ...binding, previous, next, continuous, messages: events, more });
-    if (candidate && previous === current.cursor && continuous && active() &&
-        (!context || context.at <= candidate.at)) {
-      context = { token: candidate.token, at: candidate.at };
-      transport.context?.store(scope, context);
+    if (replacing && active()) {
+      const selected = !added.length ? previousContext :
+        candidate && (later(candidate, previousContext) ? candidate : previousContext);
+      if (selected) {
+        const receipt = { ...selected, checkpoint: checkpoint() };
+        transport.context?.store(scope, receipt);
+        context = receipt;
+      }
     }
     return added;
   }
@@ -80,9 +100,12 @@ export function personalChannel(service, account, transport) {
   function restore() {
     if (!active()) throw Error("inactive binding");
     const saved = transport.context?.load(scope);
-    if (saved && typeof saved.token === "string" && saved.token.trim() &&
-        Number.isSafeInteger(saved.at) && saved.at >= live().since && saved.at <= service.store.now())
-      context = { token: saved.token, at: saved.at };
+    context = undefined;
+    if (saved && usable(saved.token) && serverId(saved.id) && saved.checkpoint > 0 &&
+        saved.checkpoint === checkpoint() && Number.isSafeInteger(saved.at) &&
+        saved.at >= live().since && saved.at <= service.store.now() &&
+        service.inbox.hasReceivedId(owner, generation, saved.id))
+      context = saved;
     return !!context;
   }
 
@@ -90,7 +113,7 @@ export function personalChannel(service, account, transport) {
   async function flush(eligible, openingId) {
     if (!active()) throw Error("inactive binding");
     const sent = await service.delivery.flush(binding, {
-      available: () => !!context && !!active(),
+      available: () => !!context && !!active() && (transport.available?.() ?? true),
       eligible, openingId,
       send: async (part, signal) => {
         if (!active() || !context) return { state: "unknown" };
@@ -122,6 +145,7 @@ export function personalChannel(service, account, transport) {
 
   return {
     receive, restore,
+    canSend: () => !!context && !!active() && !live().recovering && (transport.available?.() ?? true),
     async poll(signal) {
       if (polling) throw Error("poll already in progress");
       if (!active()) throw Error("inactive binding");

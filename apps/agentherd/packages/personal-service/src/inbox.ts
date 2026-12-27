@@ -114,6 +114,17 @@ export class Inbox {
   cursor(owner: string) {
     return this.binding(owner)?.cursor;
   }
+  /** A receipt checkpoint advances on direct input, never on empty polls or desktop turns. */
+  receivedCheckpoint(owner: string, generation: number) {
+    const row = this.store.db
+      .prepare("SELECT MAX(seq) AS seq FROM personal_inbox WHERE owner=? AND generation=?")
+      .get(owner, generation);
+    return Number(row?.seq ?? 0);
+  }
+  hasReceivedId(owner: string, generation: number, id: string) {
+    const event = `weixin:${generation}:${digest(JSON.stringify(["id", id]))}`;
+    return !!this.timeline.findEvent(owner, event);
+  }
   private insert(owner: string, input: Input): Message | undefined {
     const { db } = this.store;
     const fingerprint = digest(

@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Task 1 passed focused review, including interrupted provider calls and rejected delivery. Tasks 2–4 are pending.
+Task 1 passed focused review, including interrupted provider calls and rejected delivery. Task 2 passed the local built-manager check with synthetic providers and awaits review. Tasks 3 and 4 are pending.
 
 Lulu issue [#115](https://github.com/fliu0068-cmyk/lulu/issues/115). The prior [personal service](020-lulu-personal-conversation.md) is the local foundation. [021](021-lulu-remote-continuity.md) describes the private pilot. Earlier operator experiments were interrupted and are not a dependency. This plan replaces the temporary-only login direction for the managed profile. Read [spec 10](../docs/spec/10-personal-service.md), [ADR 0165](../docs/adr/0165-lulu-personal-service.md) and [0166](../docs/adr/0166-personal-service-host.md). A managed profile is a separate opt-in path. Preserve the earlier CLI contracts unless the new plan explicitly extends them.
 

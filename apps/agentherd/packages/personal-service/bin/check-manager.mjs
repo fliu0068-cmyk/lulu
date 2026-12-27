@@ -1,0 +1,372 @@
+// Node 24. Run against a fresh locked production layout with its optional SDK.
+// Each process gets a synthetic HOME, a fixed fake provider and a private profile.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { request } from "node:https";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+
+const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
+assert.ok(existsSync(cli), "missing built manager");
+const mock = new URL("../test/fixtures/managed-providers.mjs", import.meta.url);
+const root = realpathSync(mkdtempSync(join(tmpdir(), `managed-${"p".repeat(88)}`)));
+const file = (name) => join(root, name);
+const key = randomBytes(20).toString("hex");
+const children = new Set();
+const safe = [];
+let daemon, port;
+const config = (name, value) => writeFileSync(file(name), value, { mode: 0o600 });
+const scenario = (value) => config("fixture", value);
+const count = (name) =>
+  readFileSync(file("events"), "utf8")
+    .split("\n")
+    .filter((line) => line === name).length;
+const launch = (mode) => {
+  const child = spawn(process.execPath, [cli, mode, root], {
+    cwd: root,
+    env: { HOME: root, TMPDIR: root, NODE_OPTIONS: `--import=${mock.href}` },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  children.add(child);
+  const timeout = setTimeout(() => child.kill("SIGKILL"), mode === "daemon" ? 60000 : 8000);
+  child.done = once(child, "close").then(([code]) => {
+    clearTimeout(timeout);
+    children.delete(child);
+    return code;
+  });
+  child.stdin.on("error", () => {});
+  child.stderr.on("data", (data) => safe.push(data.toString()));
+  if (mode === "daemon") child.stdout.on("data", (data) => safe.push(data.toString()));
+  return child;
+};
+async function control(input, intermediate, halfClose = !intermediate) {
+  const child = launch("control");
+  let answer;
+  const stream = createInterface({ input: child.stdout });
+  const send = (data) => child.stdin.write(`${JSON.stringify(data)}\n`);
+  if (typeof input === "string") child.stdin.write(input);
+  else send(input);
+  if (halfClose) child.stdin.end();
+  for await (const line of stream) {
+    assert.ok(!answer && line.length <= 201000, "unexpected output");
+    const frame = JSON.parse(line);
+    if (frame.event) {
+      assert.ok(intermediate && ["qr", "verify"].includes(frame.event), "unexpected prompt");
+      if (frame.event === "qr")
+        assert.ok(/^data:image\/png;base64,iVBOR/.test(frame.png), "invalid QR");
+      await intermediate(frame.event, send, child.stdin);
+    } else answer = frame;
+  }
+  assert.equal(await child.done, 0, "control did not exit cleanly");
+  assert.ok(typeof answer?.ok === "boolean", "missing final frame");
+  return answer;
+}
+const op = (name, args = {}) => control({ op: name, ...args });
+const pass = async (name, args) =>
+  assert.ok((await op(name, args)).ok, `expected success for ${name}`);
+async function until(check, label) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(40);
+  }
+  throw Error(`fixture timeout: ${label}`);
+}
+async function startDaemon() {
+  daemon = launch("daemon");
+  await until(async () => {
+    if (daemon.exitCode !== null) throw Error("daemon unavailable");
+    return existsSync(file("manager.sock")) && (await op("status")).ok;
+  }, "control endpoint");
+}
+async function halt(signal = "SIGTERM") {
+  daemon.kill(signal);
+  assert.equal(await daemon.done, signal === "SIGKILL" ? null : 0);
+}
+async function login(mode, action = () => {}) {
+  scenario(mode);
+  let displayed = 0;
+  const result = await control({ op: "login" }, async (event, send, stdin) => {
+    if (event === "qr") displayed++;
+    await action(event, send, stdin);
+  });
+  assert.equal(displayed, 1);
+  return result;
+}
+async function device(path, token, cert, data = {}) {
+  return new Promise((yes, no) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: `/v1/${path}`,
+        ca: cert,
+        method: "POST",
+        agent: false,
+        signal: AbortSignal.timeout(3000),
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      },
+      (res) => {
+        let raw = "";
+        res.on("data", (part) => (raw += part));
+        res.on("end", () => yes({ status: res.statusCode, ...JSON.parse(raw) }));
+      },
+    );
+    req.on("error", no);
+    req.end(JSON.stringify(data));
+  });
+}
+
+try {
+  const socket = createServer();
+  socket.listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  port = socket.address().port;
+  await new Promise((done) => socket.close(done));
+  config(
+    "host.json",
+    JSON.stringify({ port, mode: "deepseek-flash", maxRequests: 8, maxOutputTokens: 128 }),
+  );
+  config(
+    "openssl.cnf",
+    "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=test\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n",
+  );
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-config",
+      "openssl.cnf",
+      "-keyout",
+      "tls.key",
+      "-out",
+      "tls.crt",
+    ],
+    { cwd: root, stdio: "ignore", timeout: 8000 },
+  );
+  for (const name of ["tls.key", "tls.crt"]) chmodSync(file(name), 0o600);
+  config("events", "");
+  scenario("normal");
+  await startDaemon();
+  assert.deepEqual(await op("status"), {
+    ok: true,
+    service: "stopped",
+    model: "missing",
+    weixin: "unbound",
+    canSend: false,
+    attempts: 0,
+    limit: 8,
+    remainingSends: 0,
+  });
+  assert.equal(await launch("daemon").done, 1, "two managers");
+  assert.equal((await op("start")).error, "unconfigured");
+  assert.equal((await op("model", { key: "short" })).error, "invalid");
+  assert.equal((await control(`${"z".repeat(4097)}\n`)).error, "invalid");
+  assert.equal((await control('{"op":"status"}\n{"op":"stop"}\n')).error, "invalid");
+  await pass("model", { key });
+  assert.ok(!existsSync(file("service.sqlite")));
+  assert.equal(
+    (
+      await login("wait", async (_, send) => {
+        assert.equal((await op("status")).weixin, "scanning");
+        assert.equal((await op("login")).error, "busy");
+        send({ op: "cancel" });
+      })
+    ).error,
+    "cancelled",
+  );
+  assert.equal((await login("wait", (_, __, stdin) => stdin.end())).error, "cancelled");
+  assert.equal((await login("expired")).error, "expired");
+  assert.equal((await login("invalid")).error, "login");
+  let verified = 0;
+  assert.ok(
+    (
+      await login("verify", (event, send) => {
+        if (event === "verify") send({ op: "verify", code: ++verified === 1 ? "1111" : "1234" });
+      })
+    ).ok,
+  );
+  assert.equal(verified, 2);
+  for (const mode of ["bot", "other"]) assert.equal((await login(mode)).error, "identity");
+  scenario("normal");
+  config("pilot.json", '{"maxSends":6}');
+  await pass("start");
+  assert.equal((await op("start")).error, "busy");
+  await until(() => count("send") === 1, "initial answer");
+  const status = await op("status");
+  assert.deepEqual(status, {
+    ok: true,
+    service: "running",
+    model: "configured",
+    weixin: "polling",
+    canSend: true,
+    attempts: 1,
+    limit: 8,
+    remainingSends: 5,
+  });
+  assert.equal((await op("model", { key })).error, "busy");
+  const invitation = await op("invite");
+  assert.ok(invitation.ok && invitation.origin === `https://127.0.0.1:${port}`);
+  assert.ok(!readdirSync(root).some((name) => name.endsWith(".invite.json")));
+  const { cert, invite } = invitation;
+  const session = await device("pair", invite, cert);
+  assert.equal(session.status, 200);
+  assert.equal((await device("pair", invite, cert)).status, 401);
+  const client = (path, data) => device(path, session.token, cert, data);
+  assert.equal((await client("history", { after: 0 })).messages.length, 2);
+  await halt("SIGKILL");
+  await startDaemon();
+  await until(async () => (await op("status")).canSend, "restored context after empty poll");
+  assert.equal(count("send"), 1);
+  assert.equal(count("phone"), 1);
+  assert.equal(count("model"), 1);
+  assert.equal((await client("identity")).status, 200);
+  scenario("lost");
+  assert.equal((await client("send", { requestId: randomUUID(), text: "合成追问" })).status, 200);
+  await until(() => count("send") >= 3, "desktop and answer");
+  await pass("stop");
+  const spent = count("send");
+  assert.equal(spent, 3);
+  assert.equal((await op("status")).remainingSends, 3);
+  await halt();
+  await startDaemon();
+  assert.equal((await op("status")).service, "stopped");
+  const db = new DatabaseSync(file("service.sqlite"), { readOnly: true });
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS n FROM personal_delivery WHERE state='unknown'").get().n,
+    2,
+  );
+  db.close();
+  scenario("normal");
+  await pass("start");
+  await until(async () => (await op("status")).canSend, "resume without scan");
+  assert.equal(count("send"), spent);
+  config("pilot.json", '{"maxSends":999}');
+  assert.equal((await op("status")).canSend, false);
+  config("pilot.json", '{"maxSends":6}');
+  assert.equal(
+    (await client("send", { requestId: randomUUID(), text: "甲".repeat(5700) })).status,
+    200,
+  );
+  await until(() => count("send") === 6, "chunk limit");
+  assert.equal((await op("status")).remainingSends, 0);
+  await pass("stop");
+  assert.ok((await login("normal")).ok);
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "polling", "renewal");
+  assert.equal((await op("status")).canSend, false);
+  assert.equal((await op("status")).remainingSends, 0);
+  await pass("stop");
+  scenario("offline");
+  await pass("start");
+  await until(() => count("offline") === 3, "bounded polling retries");
+  assert.equal((await op("status")).weixin, "offline");
+  assert.equal((await client("identity")).status, 200);
+  assert.equal((await client("send", { requestId: randomUUID(), text: "模拟失败" })).status, 200);
+  await until(async () => (await op("status")).model === "unavailable", "model HTTP error");
+  assert.equal(count("offline"), 3);
+  await pass("stop");
+  scenario("expired-poll");
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "expired", "invalid credential");
+  assert.equal((await client("identity")).status, 200);
+  assert.equal((await op("revoke", { device: `${session.deviceId}\nquit` })).error, "invalid");
+  await pass("revoke", { device: session.deviceId });
+  assert.equal((await client("identity")).status, 401);
+  await pass("stop");
+  assert.equal((await op("start")).error, "expired");
+  assert.ok((await login("normal")).ok);
+  await pass("start");
+  await pass("stop");
+  for (const name of ["manager.key", "manager.sealed", "service.sqlite", "manager.sock"])
+    assert.equal(lstatSync(file(name)).mode & 0o777, 0o600);
+  const privateBytes = ["manager.sealed", "service.sqlite"].map((name) => readFileSync(file(name)));
+  const diagnostics = safe.join("");
+  for (const value of [
+    key,
+    session.token,
+    invite,
+    ...["login", "context"].map((name) =>
+      createHash("sha256")
+        .update(root + name)
+        .digest("hex"),
+    ),
+  ])
+    assert.ok(
+      !diagnostics.includes(value) && privateBytes.every((bytes) => !bytes.includes(value)),
+      "secret exposed",
+    );
+  assert.ok(
+    !diagnostics.includes("合成") &&
+      !diagnostics.includes("example.invalid") &&
+      !diagnostics.includes("1234"),
+  );
+  assert.equal(count("unsafe"), 0);
+  const history = new DatabaseSync(file("service.sqlite"));
+  history.exec("UPDATE personal_bindings SET generation=2");
+  history.close();
+  assert.equal((await op("start")).error, "startup");
+  await pass("stop");
+  renameSync(file("service.sqlite"), file("established"));
+  assert.equal((await op("start")).error, "startup");
+  assert.ok(!existsSync(file("service.sqlite")));
+  await halt();
+  assert.equal(count("send"), 6);
+  renameSync(file("manager.key"), file("kept"));
+  symlinkSync(file("kept"), file("manager.key"));
+  assert.equal(await launch("daemon").done, 1);
+  unlinkSync(file("manager.key"));
+  renameSync(file("kept"), file("manager.key"));
+  chmodSync(file("manager.sealed"), 0o644);
+  assert.equal(await launch("daemon").done, 1);
+  chmodSync(file("manager.sealed"), 0o600);
+  const sealed = readFileSync(file("manager.sealed"));
+  sealed[32] ^= 1;
+  config("manager.sealed", sealed);
+  assert.equal(await launch("daemon").done, 1);
+  console.log(
+    JSON.stringify({
+      isolated: true,
+      qr: true,
+      verified: true,
+      paired: true,
+      revoked: true,
+      resumed: true,
+      unknown: 2,
+      submissions: 6,
+      unexpected: 0,
+      retries: 2,
+      protected: true,
+    }),
+  );
+} finally {
+  for (const child of children) child.kill("SIGKILL");
+  await Promise.allSettled([...children].map((child) => child.done));
+  rmSync(root, { recursive: true, force: true });
+}
