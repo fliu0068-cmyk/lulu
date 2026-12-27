@@ -1,57 +1,147 @@
-# Lulu · 噜噜
-
-**A personal AI assistant on your Mac.** Find files, organize notes and pick up yesterday’s work. When you’re out, you can reach Lulu through Weixin.
-
-**[Verify Lulu from source](docs/lulu-install.md#从源码验证)** · [Local discovery (off by default)](docs/lulu-install.md#主动发现) · [Setup guide (Chinese)](docs/lulu-install.md) · [中文](README.md)
-
-Lulu is distributed as source only. Local builds require an Apple Silicon Mac. We recommend macOS 14 or later. Keep your existing profile and run only one copy. On 1.0.4, [approving a new page can overwrite a file saved while the card was open](https://github.com/fliu0068-cmyk/lulu/issues/64). Reject the write if the name is already taken.
+<h1 align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-cover.en-still.webp">
+    <img src="docs/images/lulu-cover.en.webp" width="100%" alt="Lulu for macOS, blinking below the chat window">
+  </picture>
+</h1>
 
 <p align="center">
-  <img src="docs/lulu-onboarding.png" width="720" alt="Lulu welcoming you on Mac">
+  <strong>Your AI companion on Mac</strong><br>
+  Start a task at your desk and review changes on the go with Weixin.
 </p>
 
-**[Release 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)** lets you create a standalone page, revise it and [request the HTML file in Weixin (Chinese)](docs/README.md#在微信取回网页). The size limit is 1 MiB. The 1.0.3 build at `caab665` does not support HTML pickup. [Compare versions](ROADMAP.md).
+<p align="center">
+  <a href="#get-started"><strong>Get started</strong></a> · <a href="#collect-a-page-in-weixin">Get HTML</a> · <a href="#discovery">Discovery</a> · <a href="#lulu-in-motion">Lulu in motion</a> · <a href="README.md">中文</a>
+</p>
 
-**Check the filename before approving.** If another program saves a file there while approval is pending, 1.0.4 can overwrite it. Refuse that write and choose a different name. Receipt and opening the file on a phone remain unverified.
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-read.webp">
+        <img src="desktop/renderer/poses/activity-read-24414.webp" height="88" alt="Lulu reading">
+      </picture><br>
+      <strong>Follow a PR</strong><br>
+      <sub>Check the source</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-wait.webp">
+        <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/resting-12024.webp" height="88" alt="Lulu sitting patiently">
+      </picture><br>
+      <strong>Edit a page</strong><br>
+      <sub>Review each write</sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-rose.webp">
+        <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-rose.webp" height="88" alt="Lulu offering a rose">
+      </picture><br>
+      <strong>Get the file</strong><br>
+      <sub>Request the HTML</sub>
+    </td>
+  </tr>
+</table>
+
+**Source only**　[Verify](docs/lulu-install.md#从源码验证) · [Build on Mac](docs/lulu-install.md#从源码构建) · [Setup](docs/lulu-install.md#使用已有安装)
+
+Build Lulu on an Apple Silicon Mac. We recommend macOS 14 or later. Builds from `main` may still display 1.0.4. Check the revision with `git rev-parse HEAD`.
 
 ## Try asking
 
-> Check whether https://github.com/facebook/react/pull/1 was merged and show the source.
+- **Check a PR**　“Was [React #1](https://github.com/facebook/react/pull/1) merged? Link to the source.”
+- **Make a page**　“Create a new, separate project. Use Pi to make hello.html with Hello Lulu centered on the page. Leave existing projects untouched.”
+- **Revise it**　“Change the heading on that page to blue. Keep everything else as it is.”
 
-> Use Pi to create hello.html in a new, separate project. Center the words Hello Lulu. Leave existing projects untouched.
+Lulu and your paired Weixin account share the same conversation, tasks and approvals. Quote the completion report for the page you want to revise. **Creating the page and editing it require separate approvals.**
 
-> Change the heading on that page to blue and leave everything else alone.
-
-After each launch, send `任务列表` from your own Weixin account and check for a reply. Approving a write does not send an attachment. Within five minutes, quote the full report offering the page and type `直接给我文件`. If you can’t quote it, send `取文件` by itself.
-
-Weixin and the pet share one Herder, task list and approval queue. After first contact, desktop prompts and reports may also reach your phone. Quote the approval and reply with one of the exact choices shown on its card. Send 待审批 for a one-use fallback code. Legacy phone-only desktop automation and file-return commands have been retired.
-
-## Collect a page in Weixin
-
-Ask Lulu to create a new project with one named file such as `hello.html`.
-Check the destination before approving the write. Quote the completion
-report that offers the file and reply 直接给我文件. You can also send
-取文件 and use the code beside the page you want. After an edit, use
-the new report. Only matching HTML files from approved standalone tasks
-in the last 24 hours qualify. Confirm receipt by opening the attachment
-on your phone.
-
-In the development preview, a page may finish on the desktop before your
-first Weixin message. Send 任务列表 to catch up. If the original version
-still matches, the summary offers a fresh pickup code. It sends no file
-until you ask. Otherwise, use 取文件 to make a new selection.
+> [!WARNING]
+> In older installations of v1.0.4, approving a new page [can overwrite a file saved while the request was pending](https://github.com/fliu0068-cmyk/lulu/issues/64). Check the folder and filename. If the name is taken, reject the write and choose another name.
 
 ## Get started
 
-1. Launch a local build or an existing copy of 噜噜 and select 开始设置.
-2. Choose your model and enter your key. Options include DeepSeek, OpenAI, Claude, Gemini, compatible endpoints and local models. Tests and requests may incur charges.
-3. Scan with your own Weixin account or choose 只用桌面 for desktop only.
-4. Before leaving your Mac, choose “检查远程权限…” → “逐项检查” on the last setup screen. In 1.0.4, “可用” confirms listing only. Repeat checks from the Dock menu. The [development preview](docs/lulu-install.md#离开-mac-前检查权限) adds an optional temporary write check.
+1. **Open Lulu.** Launch a local build or your existing copy of 噜噜. Select 开始设置 on first launch. Keep your profile and run only one copy at a time.
+2. **Connect a model.** Choose a provider such as DeepSeek or OpenAI, enter the model ID and key, then select 测试并保存. [Compatible local endpoints](docs/lulu-install.md#连接模型) also work. Creating a page requires a model that supports tool calling.
+3. **Choose where to chat.** Select 只用桌面 for a separate desktop-only profile. For Weixin, scan with your own account and select 关联并启动微信与桌宠. After each launch, send `任务列表` in Weixin and wait for a reply.
+4. **Stay connected.** Weixin needs your Mac awake, online and running Lulu. You can [check folder access](docs/lulu-install.md#离开-mac-前检查权限) from the Dock. In older installations of v1.0.4, 可用 only confirms that Lulu can list a folder.
 
-Folder checks are optional. “可用” confirms that Lulu can list a folder. Write access is checked when you try to save a file.
+Model tests and requests may cost money. Your provider may receive task text and relevant file excerpts. After your first Weixin message, new desktop prompts, approvals and reports may also appear on your phone. Never send API keys in chat.
 
-Setup closes automatically. Keep Lulu running and your Mac awake and online for Weixin. Right-click Lulu in the Dock to check the connection. Your model provider may receive task text and relevant file excerpts. Never send API keys in chat.
+<details>
+<summary><strong>Build requirements and setup screen</strong></summary>
 
-[Feature guide](docs/README.md) · [Changelog](CHANGELOG.md) · [Development](WORKBENCH.md)
+Install Xcode Command Line Tools, arm64 Node.js 24, npm and pnpm 11.18.0. In a clean checkout, run `zsh 安装噜噜.command` to create `dist/Lulu-arm64.dmg`. The first build needs network access. Local builds are not notarized by Apple.
 
-Lulu’s companion and task orchestration build on [AgentHerd](https://github.com/zszz3/AgentHerd) by zszz3. [Adapted source](apps/agentherd/) · [MIT license](apps/agentherd/LICENSE)
+<p align="center">
+  <img src="docs/lulu-onboarding.png" width="620" alt="The setup wizard introduces Lulu, connects a model and offers Weixin pairing">
+</p>
+
+</details>
+
+## Collect a page in Weixin
+
+Try the `hello.html` example above. **Approving a write saves the file on your Mac. Ask for the attachment separately.** Use the Chinese commands below as written.
+
+1. **Review.** Check the task folder and filename. Quote the entire approval message and type an exact option from the card, such as `同意` (approve) or `拒绝` (reject).
+2. **Revise if needed.** Quote the completion report, request the new heading color and review the next approval.
+3. **Request the file.** Within **5 minutes**, quote the full report offering the file and type `直接给我文件`. After an edit, use the latest report.
+4. **Check your phone.** Open the attachment and check the heading and color. If delivery is uncertain, check Weixin before trying again. Receipt and opening on a real phone remain unverified.
+
+Only unchanged HTML files in the root of a completed, standalone Pi task qualify. You must have approved the write in the last **24 hours**. The limit is **1 MiB** per file. Files from existing projects are excluded. Version 1.0.3 has no HTML pickup.
+
+<details>
+<summary><strong>Troubleshooting quotes, expired codes and duplicate filenames</strong></summary>
+
+- **For approval**, send `待审批`. Check the action, then reply with the option and one-time code shown.
+- **For pickup**, send `取文件` by itself. Check the task and file, then reply as shown, for example `取件 A1B2C3D4`. Substitute the actual code. The two kinds of codes expire after 5 minutes and are not interchangeable.
+- **On `main`**, if a page finished on your desktop before your first Weixin message, send `任务列表`. The summary offers pickup only if Lulu can verify the original file. Match the version in the report to the one in the list. A version label alone cannot retrieve a file.
+
+The old desktop-control and file-by-path commands have been retired. [Pickup rules](docs/README.md#在微信取回网页) · [Weixin troubleshooting](docs/README.md#个人微信原生通道)
+
+</details>
+
+## Discovery
+
+**Off by default on `main`.** Older installations of v1.0.4 do not include Discovery.
+
+If you’ve been discussing inference performance, Lulu can check a relevant release, show the source and explain what still needs testing. It can also review selected job listings, research papers and course notices you share.
+
+Open 设置 → 主动发现, enable the feature and select 检查一次. Your model receives redacted excerpts from relevant conversations, memories and incoming messages. Charges may apply. Results appear in 本地记录. Desktop reminders and Weixin sync each have their own opt-in. Lulu won’t apply for jobs or contact anyone for you.
+
+<details>
+<summary><strong>Trace a discovery back to its source</strong></summary>
+
+<p align="center">
+  <img src="docs/images/lulu-local-discovery.png" width="760" alt="A vLLM discovery showing a source excerpt, open questions, why it was selected and a link to the original">
+</p>
+
+If several reminders appear, select 引用发现 on the one you mean and ask “Where’s the original?” Mark it 已解决 when you’re done, or pause that source. [Sources, reminders and controls](docs/lulu-install.md#主动发现)
+
+</details>
+
+## Lulu in motion
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-hello.webp">
+    <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-greet.webp" width="20%" alt="Hello">
+  </picture>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-guitar.webp">
+    <img src="apps/agentherd/apps/desktop/src/renderer/src/pet/figures/lulu/activity-guitar.webp" width="20%" alt="Guitar">
+  </picture>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-panda.webp">
+    <img src="desktop/renderer/poses/resting-11829.webp" width="20%" alt="Panda suit">
+  </picture>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lulu-nightcap.webp">
+    <img src="desktop/renderer/poses/resting-24430.webp" width="20%" alt="Nightcap">
+  </picture>
+</p>
+
+---
+
+[User guide (中文)](docs/README.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/lulu-architecture.md) · [Developer workbench](WORKBENCH.md)
+
+Lulu’s desktop companion and task orchestration build on [AgentHerd](https://github.com/zszz3/AgentHerd) by zszz3. [Adapted source](apps/agentherd/) · [AgentHerd MIT license](apps/agentherd/LICENSE) · [Animation sources](docs/lulu-assets/batch-03.json) · [Earlier clips](desktop/renderer/poses/manifest.json)

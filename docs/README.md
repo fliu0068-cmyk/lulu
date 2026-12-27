@@ -8,7 +8,7 @@ Lulu 只提供源码。先[验证源码](lulu-install.md#从源码验证)，已�
 
 ## 个人微信原生通道
 
-以下操作对应 [Mac 正式版 1.0.4](https://github.com/fliu0068-cmyk/lulu/releases/tag/v1.0.4)。历史提交 `caab665` 构建为 1.0.3，没有网页取件入口。
+以下操作对应 [v1.0.4 源码标签](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4)。历史提交 `caab665` 构建为 1.0.3，没有网页取件入口。
 
 [路线图](../ROADMAP.md) · [开发与验收](lulu-native-next-plan.md)
 
