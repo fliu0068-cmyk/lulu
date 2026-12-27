@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-27 · 仅提供源码
+
+已撤下 1.0.3 和 1.0.4 的 GitHub Release、安装包及校验文件。可通过 [v1.0.3](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.3) 和 [v1.0.4](https://github.com/fliu0068-cmyk/lulu/tree/v1.0.4) 标签查阅历史源码。新用户请从[源码验证与本地构建](docs/lulu-install.md#从源码验证)开始。
+
 ## 1.0.4 · 2026-12-24
 
 - 在微信明确要求新建独立项目和一个指定的 HTML 文件时，Pi 的首轮工具收窄到这个文件的写入和读回。写入仍需本人批准。拒绝或超时后，原请求停止，后续修改需要新的决定。
