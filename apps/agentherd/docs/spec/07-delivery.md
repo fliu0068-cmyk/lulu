@@ -860,3 +860,67 @@ scheduled check at 14:00. Never click Check or Digest.
 [Evidence tests](../../packages/host/test/discovery-opportunities.test.ts) ·
 [Conversation tests](../../packages/host/test/discovery-conversation.test.ts) ·
 [Decision](../adr/0164-lulu-offline-job-invitation.md)
+
+## E2E-LULU-PERSONAL
+
+Use an empty, isolated database and a scripted stream. Complete one grounded read and
+cancel another turn. Omit task and executor endpoints. Admit simultaneous phone and
+desktop input once. Stop in the same batch and across restart. Reject an old binding,
+device and quote. Reconnect twice without another reminder. Simulate no context, timeout,
+acceptance without an ID, partial delivery and lookup. Import two owners with equal
+document names, edit one version, recover a partial file and compare exact bytes.
+The tests live in [personal-service](../../packages/personal-service/test). A passing
+simulation is not a claim about a sleeping Mac or a real Weixin account.
+
+### Extended personal scenarios
+
+- In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a
+  direct owner event with text and an image or an unsupported payload. Expect no mail
+  submission in the same batch or after a restart. A group or different sender cannot
+  put the owner's valid instruction on hold.
+- In `proactive-service.test.ts`, recover an exclusion followed by small talk after
+  restart or a long polling gap. Keep the exclusion. Reject a recovered resume, a
+  shorter pause and a new watch. Hold an unresolved change even if the scheduler
+  and interpreter are temporarily absent on reopen. In `interests.test.ts`
+  and the service test, deliberately mislabel quoted words as the owner's own. Check
+  quoted watches, changes and an independent unquoted clause in the same message.
+  With a fresh in-memory store for each case, create one active watch through the
+  device interface. Script the interpreter to select a forget command inside a JSON
+  string with escaped double quotes and inside a tilde fence. Keep both watches.
+  An ordinary paired quotation must also keep the watch. An independent instruction
+  outside the quotation must remove it. These four checks passed on the corrected
+  local module. They do not measure a real model's interpretation.
+
+- Hold a verified finding through restart, recovery and two simultaneous typing leases.
+  Let the leases expire. A missing phone context produces no submission. Restore it,
+  re-read the edition and accept once only if it is unchanged. Stop during that read.
+  The database must still accept the stop. The scheduled wake in the outer
+  `personal-channel.test.mjs` must not submit another pending message or original.
+- In the desktop `personal-originals.test.ts` and `personal-presence.test.ts`, list two
+  versions, save the earlier one via a fake dialog and reject an injected destination,
+  altered bytes, an existing file and a revoked selection. Report only typing state.
+  The main process and renderer must both drop a selection on connection loss.
+- In `mail-service.test.ts` and `pickup.test.ts`, separate an owner pickup from a
+  third-party submission. Stop a pending step without losing a private draft. A stale
+  title or a quoted address cannot substitute a different body or recipient.
+- In `recovery-checkpoints.test.ts`, restore a consistent synthetic base plus changes.
+  Reject incomplete histories, altered original bytes and missing installed module
+  tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
+  reject defaults, existing paths and aliases into the regular desktop package.
+
+### E2E-LULU-PERSONAL-HOST
+
+Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
+Use two clients with independent invitations and an isolated TLS leaf. Check duplicate
+sends, stopping an in-flight answer, a saved edition, revocation, a partial handshake and
+clean exit. Reconnect the other client and fetch exactly the missing rows twice. Interrupt
+the child during a read-only turn and verify the original survives, the turn resumes once
+and an unrelated submitted action stays unknown. Reject insecure paths, invalid settings,
+a second writer or listener and an untrusted certificate. After `quit` the port must be free.
+
+In `host-model.test.ts` inspect the actual provider request with a fake HTTP response.
+Check the output cap, target, tools, interrupted requests, errors and budget after restart.
+In the outer `personal-listener.test.mjs` simulate backlog, a stop during inference,
+an unavailable poller, unrelated traffic and an uncertain one-shot submission. Record
+provider acceptance and owner confirmation separately. A local connection test cannot
+satisfy the closed-lid or prolonged-silence scenarios.

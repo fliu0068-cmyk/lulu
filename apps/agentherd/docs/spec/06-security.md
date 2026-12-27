@@ -1,5 +1,8 @@
 # 06. Security
 
+For the separate Lulu personal entry, see [the service boundary](10-personal-service.md).
+The existing Host behavior on this page still applies to coding sessions.
+
 AgentHerd can approve commands on the user's machine from a phone. A mistake in AgentHerd is
 a mistake with the user's shell. This spec lists the rules that keep that power bounded.
 

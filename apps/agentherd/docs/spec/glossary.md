@@ -39,3 +39,6 @@ new type, table, IPC channel or product string.
 | **Connection** | One app, account or source the owner turned on in 应用连接 (Composio toolkit, 小红书, 知乎, news, 自选股, 雪球基金, plugins, 企业微信, 钉钉, 飞书) | integration, provider, source (for one connection) |
 | **Edge tuck** | The pet's resting position at the left or right edge of the desktop after the owner drops it there with an outward push | |
 | **Edge grip** | The pose in which a tucked pet holds the desktop edge with both hands and shows its head on the visible side | |
+| **Personal service** | The isolated Lulu entry that orders one owner's messages and operations without starting a coding agent | second Herder |
+| **Binding generation** | The account pairing that owns one Weixin cursor and its provider references | user identity |
+| **Original** | Bytes of one immutable version recovered and checked by the personal service | path |

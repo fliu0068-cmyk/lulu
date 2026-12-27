@@ -95,6 +95,20 @@ export function openState(dir) {
 	}
 }
 
+// Authenticate the envelope separately. A direct owner message may have no usable text.
+export function directOwnerTime(m, account, now) {
+	if (m?.from_user_id !== account.owner || m.group_id || m.room_id || m.message_type !== 1)
+		return;
+	const at = Number(m.create_time_ms);
+	if (
+		!Number.isSafeInteger(at) ||
+		at < Math.max(account.since - 2000, now - 600000) ||
+		at > now + 60000
+	)
+		return;
+	return at;
+}
+
 export function inbound(
 	m,
 	account,
@@ -102,14 +116,8 @@ export function inbound(
 	allowMedia = false,
 	reportLong = false,
 ) {
-	if (
-		m?.from_user_id !== account.owner ||
-		m.group_id ||
-		m.room_id ||
-		m.message_type !== 1 ||
-		m.item_list?.length !== 1
-	)
-		return;
+	const at = directOwnerTime(m, account, now);
+	if (at === undefined || !Array.isArray(m.item_list) || m.item_list.length !== 1) return;
 	const item = m.item_list[0];
 	const media =
 		allowMedia &&
@@ -124,13 +132,6 @@ export function inbound(
 		(!reportLong && text.length > 3000)
 	)
 		return;
-	const at = Number(m.create_time_ms);
-	if (
-		!Number.isSafeInteger(at) ||
-		at < Math.max(account.since - 2000, now - 600000) ||
-		at > now + 60000
-	)
-		return;
 	const id = createHash("sha256")
 		.update(
 			JSON.stringify([account.bot, m.message_id || m.client_id || [at, text]]),
@@ -138,4 +139,26 @@ export function inbound(
 		.digest("hex");
 	if (!media && text.length > 3000) return { id, at, tooLong: true };
 	return media ? { id, media: item, at } : { id, text: text.trim(), at };
+}
+
+export const serverId = (x) =>
+  typeof x === "string" && /^[1-9]\d{0,19}$/.test(x)
+    ? x
+    : Number.isSafeInteger(x) && x > 0
+      ? String(x)
+      : undefined;
+// The SDK may supply either ID or both. An explicit invalid value cannot be
+// dropped in favour of a different field when deciding an approval.
+export function quoteId(ref) {
+  const record = (v) =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!record(ref)) return;
+  const item = ref.message_item;
+  if (Object.hasOwn(ref, "message_item") && !record(item)) return;
+  const direct = serverId(ref.svr_id);
+  if (Object.hasOwn(ref, "svr_id") && !direct) return;
+  if (!item || !Object.hasOwn(item, "msg_id")) return direct;
+  const nested = serverId(item.msg_id);
+  if (direct && direct !== nested) return;
+  return nested;
 }

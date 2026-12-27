@@ -1,0 +1,163 @@
+# 10. Lulu personal service
+
+Applied ADRs: [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+[existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
+
+## Lifecycle and language
+
+The service starts with an explicit local database and an injected conversation provider.
+It does not scan for executors, load the old task store, restore a PR callback or launch a
+shell. The personal renderer needs identity and a conversation. It can show cached messages
+and a draft offline. A disconnected or missing task service cannot block legacy history.
+
+An owner question can use read-only history and document evidence. The input, the referenced
+message and the cutoff sequence are fixed for each turn. Quoted material is evidence only.
+Stopping a turn does not call the model. A later correction invalidates stale output. Tool
+and provider errors cannot grant a capability. Never put credentials in prompts or receipts.
+
+## Order and recovery
+
+One writer assigns contiguous per-owner sequence numbers. The writer commits the entire
+Weixin batch and its next cursor together. Admit only direct traffic from the current owner,
+bot and generation. A weak ID, unsupported content, a missing quote or an oversized input
+cannot cause external work. Keep original boundaries. No truncated prefix can authorize
+a step. After restart, reconcile available backlog before any external retry. Pause at a
+cursor gap. Newer unclassified owner text blocks pending actions even without model budget.
+Verify the direct owner envelope separately from the payload. If a verified event has
+several items or an unsupported payload, record one non-executable hold before advancing
+the cursor. It cannot supply new transport context. A group or another sender must not
+block the owner's work.
+
+A request and step identify one immutable target and version. Compare the current source,
+object and mandate before claiming it. Only a committed claim can reach a provider. A stop
+before that transition wins. A later stop preserves submitted facts. Unknown outcomes need
+a lookup, never an automatic second call. A simulated provider cannot prove phone receipt.
+
+## Clients and history
+
+Authenticate each device request. Pair once, expire unused credentials and allow individual
+revocation. Device progress records the last continuous page, separate from reading a
+message. Keep a correction linked to its target. Erase a deleted body from fresh reads.
+Import only verified history into the conversation. Neither an import nor a desktop catch-up
+adds a pending action or notification.
+
+Never reflect an incoming phone message to the same phone. Label desktop input. Publish
+one opening with real content. Each outgoing part belongs to one message and generation.
+Without current context the part stays unsubmitted. Recheck openings after a delay. Preserve
+acceptance even if no server ID exists. Only a real, matching provider reference selects
+a quoted message. A rejection stops the affected binding. A timeout is unknown.
+
+## Originals and scope
+
+Use owner, source, type, original ID and version to reconcile historical records. Equal text
+or identical filenames do not establish identity. Count unresolved owners and missing
+originals. Read back length and digest before declaring a version available. Preserve both
+sides of concurrent edits. Never make old cards, downloads, stopped topics or ambiguous
+sends active through an import. Verify [delivery scenarios](07-delivery.md) before considering
+a switch. Real rollout requires a separate, authorized source inventory, capacity check,
+single-listener handover, backup and delta recovery, and phone test.
+
+## Optional attention and phone delivery
+
+An injected interpreter may attach a watch, a question about the original evidence or
+a set of changes to a resolved owner turn. Save the selected document and record the
+applicable changes in that same transaction. A superseded turn can narrow existing work
+but cannot create a new mandate. Recognize a standalone stop without a provider.
+A recovered instruction can only narrow existing work. It must not create a watch,
+resume or forget a topic, shorten a pause or start another action. Keep unresolved
+restrictions pending. Later small talk must not clear a restriction.
+
+Require the interpreter to supply a half-open UTF-16 source span on each change and
+on the evidence for a watch. Check offsets against the stored owner text. Reject
+overlap with a quotation, quoted line or code sample even if the provider says the
+speaker is the owner. An independent instruction outside a quote can still apply.
+The span guard does not establish the meaning of unmarked reported speech.
+
+Check escaped double quotes in a JSON string and tilde-fenced code blocks before
+accepting a span. A covered example must not remove a watch even when an interpreter
+marks it as an owner command. Retain the original offsets so an independent instruction
+after a closed example can still apply. These checks cover explicit delimiters only.
+
+Persist only verified owner evidence. A separate cancellable, tool-free extractor may
+suggest candidates, sustained practice or unfinished conversations. A failed extractor
+cannot roll back a reply or grant an explicit watch. Imports, repeated commands, revoked
+evidence and assistant text do not create new topics.
+
+The optional scheduler needs an explicit owner, time zone, provider and availability
+check. Starting it twice for one owner fails. Stop it on detach or shutdown. A minute
+tick can revisit a deferred finding. The durable search slot permits one topic in six
+hours. A candidate must be younger than 30 minutes on the same local day. The owner
+gets at most one ordinary opening per day across both channels. Allow ten idle minutes
+and apply the two-day same-topic cooldown for an unanswered opening. Only one due
+unfinished conversation reaches the selector per tick. No external fact is needed
+to ask whether to continue it.
+
+Only public terms go to the search adapter. The reader must attest the real origin,
+transport safety and source evidence. Check location, role, employment type, employer
+and deadline against a trusted original. A changed edition, cancellation or lost
+availability vetoes publication. Reuse a publication check only for the first immediate
+flush at the same clock time. Re-read a delayed original outside the write transaction,
+then recheck the binding, activity, topic, seen state and message when claiming. Never
+extend the opening's lifetime by rechecking. A scheduled wake may submit only its own
+opening. It cannot drain the document queue or start a mail operation.
+
+## Optional device capabilities
+
+POST /v1/typing accepts only one boolean named active. Lease each authenticated device
+for 30 seconds using the server clock. Drop the lease on expiry or revocation. Draft
+text stays in the renderer. No typing event is a chat message or a read receipt.
+
+POST /v1/originals lists the paired owner's immutable versions. POST /v1/original
+requires an original ID and positive version. Verify length and SHA-256 before saving.
+The renderer can ask for a listed pair. Only the main process chooses the destination
+through a native dialog. Do not take a path or file data from IPC. Revalidate the
+selection and device, create exclusively and never auto-open an attachment. Offline,
+revoked or replaced sessions lose their selections. Revocation and a local write cannot
+form one distributed transaction.
+
+## Mail, recovery and distribution
+
+Mail is optional. Explicitly distinguish advice, drafting, private save and body
+submission. A destination needs a unique trusted contact or a verified explicit
+recipient in the owner's instruction. Pin the exact source edition. Keep successful
+private saves if account lookup fails. Mail and owner pickup have separate step keys.
+Unknown submission results need independent evidence before resolution.
+
+Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
+Validate schema, original bytes, foreign keys and integrity before exposing a restored
+copy. Revoke device access, block bindings and retire pending operations in the copy.
+The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
+inventory proving source completeness are separate rollout requirements.
+
+Build each experiment in a new explicit directory outside normal package inputs.
+The Node 24 service exports a factory. It does not start a daemon, open ports or load
+credentials on import. The desktop needs its own Electron runtime and a privately
+provisioned device session. Keep both builds out of normal distribution.
+
+## Standalone host
+
+Run `host.mjs init` once on a new private profile. `serve` requires the same identity
+and mode. Only the explicit launcher binds a loopback HTTPS socket. Before changing
+recovery state, check the profile under the exclusive lock. Reject mismatches. TLS needs
+a current leaf for 127.0.0.1. The operator creates a private, one-use invitation with a
+two-minute lifetime. Pair over TLS with the pinned leaf. Open the new session file
+exclusively. Invalidate unused invitations on restart. Keep paired sessions until
+revocation or a binding change. An operator command is never a device endpoint.
+
+The rehearsal has no network model or attached phone. It labels its replies. An explicit
+reference and the test instruction to save that edition can create one private original.
+The optional DeepSeek Flash profile reads pipe 3 and requires finite request and output
+limits. Include tool calls in the durable attempt count. Keep the key, input and reply
+out of diagnostics. Hold a turn interrupted during inference instead of paying twice.
+Do not infer a mandate from generated text. Initial live mode provides read-only chat
+and a model-free stop. It has no mail, web research or autonomous task executor.
+
+The separate Weixin entry requires a matching verified identity through pipe 4. Check
+the bot, owner and generation before recovery. A missing or different binding must fail.
+Do not retain QR data, the API key or reply context in the conversation store. While
+recovering, commit pages before answering and wait for a successful empty poll before
+releasing the barrier. Poll independently of model work and pending delivery. On a
+transport failure stop the listener, keep the barrier closed and require a fresh start.
+An unavailable context cannot submit. Shutdown cancels inbound and model work, settles
+the last receipt and releases the database. Require separate evidence for a remote
+handover, visibility after silence and continuity while the desktop is asleep.

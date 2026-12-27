@@ -1,5 +1,8 @@
 # 04. Herder and approvals
 
+For the separate Lulu personal entry, see [the service boundary](10-personal-service.md).
+The existing Host behavior on this page still applies to coding sessions.
+
 In this Lulu fork the Herder can end a turn after the same deterministic
 memory error recurs. Check the [memory rules](08-herder-interaction.md#repeated-memory-failures)
 before another provider request. Keep the worker watchdog and approval

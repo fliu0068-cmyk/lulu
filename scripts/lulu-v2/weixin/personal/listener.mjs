@@ -1,0 +1,119 @@
+// One poller per verified binding. Network I/O never runs inside the SQLite write.
+import { setTimeout as delay } from "node:timers/promises";
+import { personalChannel } from "../personal-channel.mjs";
+
+export function validateLogin(auth) {
+  if (!auth || [auth.owner, auth.bot, auth.token].some((value) =>
+    typeof value !== "string" || !value.trim() || /[\r\n\0]/u.test(value)))
+    throw Error("missing login");
+  const target = new URL(auth.baseUrl);
+  if (target.protocol !== "https:" || !target.hostname.endsWith(".weixin.qq.com") ||
+    target.port || target.origin !== auth.baseUrl) throw Error("invalid provider");
+  return Object.freeze({ owner:auth.owner, bot:auth.bot, baseUrl:target.origin, token:auth.token });
+}
+
+export function pollPage(value, previous, recovering) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    value.error || value.errmsg || (value.ret !== undefined && value.ret !== 0) ||
+    (value.errcode !== undefined && value.errcode !== 0) ||
+    (value.ret !== 0 && value.errcode !== 0 && !Array.isArray(value.msgs)) ||
+    (value.msgs !== undefined && !Array.isArray(value.msgs)))
+    throw Error("invalid poll");
+  const messages = value.msgs ?? [];
+  const next = value.get_updates_buf ?? previous;
+  if (typeof next !== "string" || (messages.length && (!next || next === previous)) ||
+    (previous && !next) || (value.get_updates_buf === null)) throw Error("missing cursor");
+  // iLink does not promise that a nonempty response drains a backlog. During
+  // recovery, wait for an actual empty page. An aborted long poll cannot clear it.
+  return { next, continuous:true, messages, more:recovering && messages.length > 0 };
+}
+
+export function listenPersonal(service, account, credentials, api, options = {}) {
+  const auth = validateLogin(credentials);
+  const { owner, bot, sender, generation } = account;
+  if (auth.bot !== bot || auth.owner !== sender) throw Error("different account");
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const { baseUrl, token } = auth;
+  const current = () => {
+    const row = service.inbox.binding(owner);
+    if (row?.sender !== sender || row.bot !== bot || row.generation !== generation || row.blocked)
+      throw Error("inactive binding");
+    return row;
+  };
+  let timeoutMs = 35000;
+  const channel = personalChannel(service, account, {
+    context: options.context,
+    async updates({previous}) {
+      const response = await api.getUpdates({ baseUrl,token,get_updates_buf:previous,timeoutMs,abortSignal:signal });
+      signal.throwIfAborted();
+      const row = current();
+      const result = pollPage(response, previous, !!row.recovering || service.store.now() - row.checked > 600000);
+      if (Number.isSafeInteger(response.longpolling_timeout_ms) && response.longpolling_timeout_ms > 0)
+        timeoutMs = Math.max(5000, Math.min(55000, response.longpolling_timeout_ms));
+      return result;
+    },
+    async send({ signal: part, body }) {
+      current();
+      const abortSignal = AbortSignal.any([part, signal]);
+      abortSignal.throwIfAborted();
+      return api.sendPersonalText({ baseUrl, token, body, abortSignal });
+    },
+  });
+  function barrier() {
+    const previous = current().cursor;
+    channel.receive({ previous, next:previous, messages:[], continuous:false });
+  }
+  let queued = false;
+  let sending;
+  let failed = false;
+  function fault() {
+    if (!signal.aborted) {
+      failed = true;
+      controller.abort();
+    }
+  }
+  function wake() {
+    if (signal.aborted) return;
+    queued = true;
+    if (sending) return;
+    sending = Promise.resolve().then(async () => {
+      while (queued && !signal.aborted) {
+        queued = false;
+        if (!current().recovering) {
+          const submitted = await channel.flush();
+          if (submitted >= 32) queued = true;
+          current();
+        }
+      }
+    }).catch(fault).finally(() => {
+      sending = undefined;
+      if (queued && !signal.aborted) wake();
+    });
+  }
+  const done = (async () => {
+    let detach;
+    try {
+      barrier();
+      if (options.context) channel.restore();
+      detach = service.store.subscribe((changed) => { if (changed === owner) wake(); });
+      while (!signal.aborted) {
+        await channel.poll(signal);
+        // Never wait for the model or a pending send before receiving a stop.
+        if (!current().recovering) wake();
+        await delay(25, undefined, {signal});
+      }
+    } catch {
+      fault();
+    } finally {
+      detach?.();
+      try { barrier(); } catch { /* A different generation already owns recovery. */ }
+      await sending;
+      channel.close();
+    }
+    if (failed) throw Error("personal channel unavailable");
+  })();
+  // Do not leak SDK messages, bearer credentials or raw content if the caller exits late.
+  void done.catch(() => {});
+  return { done, async stop() { controller.abort(); await done; } };
+}

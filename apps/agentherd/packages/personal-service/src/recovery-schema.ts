@@ -1,0 +1,148 @@
+import type { DatabaseSync } from "node:sqlite";
+import { ArtifactStore } from "./artifacts.ts";
+import { addModelUsage } from "./host-model.ts";
+import { Interests } from "./interests.ts";
+import { PersonalMail } from "./mail.ts";
+import { Presence } from "./presence.ts";
+import { Research } from "./research.ts";
+import { PersonalService } from "./run.ts";
+
+function objects(db: DatabaseSync) {
+  return new Set(
+    db
+      .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema")
+      .all()
+      .map((row) => JSON.stringify(row)),
+  );
+}
+
+type ModuleName = "model" | "presence" | "interests" | "research" | "mail";
+
+function added(before: Set<string>, after: Set<string>) {
+  return [...after].filter((row) => !before.has(row));
+}
+
+// Build the schema from the installed version. The only accepted triggers and indexes
+// are the service's own definitions. Never evaluate SQL supplied by a recovery artifact.
+function references() {
+  const service = new PersonalService({ path: ":memory:" });
+  try {
+    const required = objects(service.store.db);
+    const offline = (): never => {
+      throw Error("Offline schema reference");
+    };
+    new Presence(service.store, "UTC");
+    const presence = objects(service.store.db);
+    const interests = new Interests(service.store, service.timeline, "UTC");
+    const interestsSchema = objects(service.store.db);
+    new Research(interests, { search: offline, read: offline, decide: offline });
+    const research = objects(service.store.db);
+    new PersonalMail(service, {
+      classify: offline,
+      contacts: offline,
+      account: offline,
+      send: offline,
+    });
+    const mail = objects(service.store.db);
+    addModelUsage(service.store.db);
+    const supported = objects(service.store.db);
+    const groups: [ModuleName, string[]][] = [
+      ["presence", added(required, presence)],
+      ["interests", added(presence, interestsSchema)],
+      ["research", added(interestsSchema, research)],
+      ["mail", added(research, mail)],
+      ["model", added(mail, supported)],
+    ];
+    return { required, supported, groups };
+  } finally {
+    service.close();
+  }
+}
+
+// Retired originals are hidden and incomplete uploads have no published version.
+function verifyOriginals(db: DatabaseSync) {
+  const files = new ArtifactStore(db);
+  const versions = db.prepare(`SELECT owner,artifact,version FROM pa_versions v
+    WHERE NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)`);
+  for (const row of versions.iterate()) {
+    if (!files.read(String(row.owner), String(row.artifact), Number(row.version))) {
+      throw Error("Published original failed recovery integrity check");
+    }
+  }
+}
+
+export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlySet<ModuleName>) {
+  db.exec("PRAGMA trusted_schema=OFF");
+  const { required, supported, groups } = references();
+  const actual = objects(db);
+  for (const row of required) if (!actual.has(row)) throw Error("Missing personal recovery schema");
+  for (const row of actual)
+    if (!supported.has(row)) throw Error("Unsupported personal recovery schema");
+  const installed = new Set<ModuleName>();
+  for (const [name, rows] of groups) {
+    if (rows.some((row) => actual.has(row)) || previouslyInstalled?.has(name)) {
+      if (!rows.every((row) => actual.has(row)))
+        throw Error(`Incomplete personal recovery module: ${name}`);
+      installed.add(name);
+    }
+  }
+  if (
+    installed.has("model") &&
+    db
+      .prepare(
+        "SELECT 1 FROM personal_owners o WHERE NOT EXISTS (SELECT 1 FROM personal_model_usage m WHERE m.owner=o.owner)",
+      )
+      .get()
+  )
+    throw Error("Missing model usage");
+  if (installed.has("research")) {
+    for (const dependency of ["presence", "interests"] as const) {
+      if (!installed.has(dependency))
+        throw Error(`Recovery module research requires ${dependency}`);
+    }
+  }
+  if (
+    db.prepare("SELECT version FROM personal_metadata").all().length !== 1 ||
+    db.prepare("SELECT version FROM personal_metadata").get()?.version !== 1 ||
+    db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok" ||
+    db.prepare("PRAGMA foreign_key_check").get()
+  )
+    throw Error("Personal recovery integrity check failed");
+  verifyOriginals(db);
+  return installed;
+}
+
+// Only the private backup is changed. Historical receipts, stop positions,
+// cursor values, conflicting versions and per-device progress remain evidence.
+export function deactivateBackup(db: DatabaseSync) {
+  db.exec(`
+    PRAGMA secure_delete=ON;
+    BEGIN IMMEDIATE;
+    UPDATE personal_inbox SET actionable=0,
+      status=CASE WHEN status IN ('pending','processing','held') THEN 'stopped' ELSE status END
+      WHERE actionable!=0 OR status IN ('pending','processing','held');
+    UPDATE personal_actions SET state='cancelled',stopped=1 WHERE state='ready';
+    UPDATE personal_actions SET state='unknown' WHERE state='submitting';
+    UPDATE personal_delivery SET state='cancelled' WHERE state='ready';
+    UPDATE personal_delivery SET state='unknown' WHERE state='submitting';
+    UPDATE personal_bindings SET blocked=1,recovering=1;
+    DELETE FROM personal_pairs;
+    UPDATE personal_devices SET token='revoked:' || device;
+    COMMIT;
+  `);
+}
+
+export function verifyInactive(db: DatabaseSync) {
+  if (
+    db
+      .prepare(`SELECT 1 WHERE
+    EXISTS (SELECT 1 FROM personal_actions WHERE state IN ('ready','submitting')) OR
+    EXISTS (SELECT 1 FROM personal_delivery WHERE state IN ('ready','submitting')) OR
+    EXISTS (SELECT 1 FROM personal_inbox WHERE actionable!=0 OR status IN ('pending','processing','held')) OR
+    EXISTS (SELECT 1 FROM personal_bindings WHERE blocked!=1 OR recovering!=1) OR
+    EXISTS (SELECT 1 FROM personal_pairs) OR
+    EXISTS (SELECT 1 FROM personal_devices WHERE token!='revoked:' || device)`)
+      .get()
+  )
+    throw Error("Recovery copy still contains active work");
+}

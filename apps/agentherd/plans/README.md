@@ -32,3 +32,5 @@ States: `TODO`, `IN PROGRESS`, `DONE`, `BLOCKED: <reason>`, `REJECTED: <reason>`
 | [017](017-import-pi-desktop.md) | Import model services from PI-Desktop (ADR 0027) | M2 | S | 010 | DONE (manual run pending) |
 | [018](018-model-tiers.md) | Model tiers arranged by dragging (ADR 0028) | M2 | S | 016 | DONE (manual run pending) |
 | [019](019-tool-catalog-entry-tools.md) | One catalog, and the Herder and tasks reach every tool through `tool_search`, `tool_show` and `tool_call`; the Herder can open a connection (ADR 0110) | M2 | L | — | DONE |
+| [020](020-lulu-personal-conversation.md) | One Lulu conversation with owner pickup, recovery and optional scheduled openings | Lulu | L | 001, 005, ADRs 0165–0166 | IN PROGRESS (standalone host, separate model and phone checks, remote continuity open) |
+| [021](021-lulu-remote-continuity.md) | Continue an owner conversation while the Mac sleeps | Lulu | L | 020 L6, ADR 0166 | HANDOFF (owner-managed setup, runtime and phone pending) |

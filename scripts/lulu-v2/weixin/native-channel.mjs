@@ -10,7 +10,7 @@ import {
 import { herdUiPlain } from "../../../apps/agentherd/packages/protocol/src/herd-ui.ts";
 import { isSharedCommand } from "../../../apps/agentherd/packages/herder/src/lulu-shared.ts";
 import { isTopic } from "../../../apps/agentherd/packages/herder/src/lulu-topic.ts";
-import { inbound, openState } from "./bridge.mjs";
+import { inbound, openState, quoteId, serverId } from "./bridge.mjs";
 import { ownerPageRequest, pageChoice } from "../../../apps/agentherd/packages/host/src/page-pickup.ts";
 import { download, imageExt, uploadPage } from "./media.mjs";
 import { SpokenDecisions, spokenChoice, spokenIntent } from "./spoken-decisions.mjs";
@@ -40,27 +40,6 @@ const textItem = (text) => ({ type: Type.TEXT, text_item: { text } });
 // negation or a request to send to someone else cannot select a version.
 const fileRequest =
   /^(?:请[ \t]*)?(?:直接[ \t]*)?(?:发给我|(?:发给我|给我|发我|发送)[ \t]*(?:html[ \t]*)?(?:文件|原件)|把[ \t]*(?:html[ \t]*)?文件发给我)$/iu;
-const serverId = (x) =>
-  typeof x === "string" && /^[1-9]\d{0,19}$/.test(x)
-    ? x
-    : Number.isSafeInteger(x) && x > 0
-      ? String(x)
-      : undefined;
-// The SDK may supply either ID or both. An explicit invalid value cannot be
-// dropped in favour of a different field when deciding an approval.
-function quoteId(ref) {
-  const record = (v) =>
-    v !== null && typeof v === "object" && !Array.isArray(v);
-  if (!record(ref)) return;
-  const item = ref.message_item;
-  if (Object.hasOwn(ref, "message_item") && !record(item)) return;
-  const direct = serverId(ref.svr_id);
-  if (Object.hasOwn(ref, "svr_id") && !direct) return;
-  if (!item || !Object.hasOwn(item, "msg_id")) return direct;
-  const nested = serverId(item.msg_id);
-  if (direct && direct !== nested) return;
-  return nested;
-}
 // A scope card requires its explicit choice, even when it only offers one step.
 const grantWords = new Map([
   ["仅允许本步", "grant-step"],

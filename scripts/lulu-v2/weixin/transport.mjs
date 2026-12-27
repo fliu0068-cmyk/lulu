@@ -52,6 +52,17 @@ export const nativeTransport = {
 	sendMessage,
 	getUploadUrl,
 };
+// The personal listener needs the raw receipt, including explicit rejection codes.
+// The normal desktop sendMessage path and its error handling stay unchanged.
+export async function sendPersonalText({ baseUrl, token, body, abortSignal }) {
+  const raw = await apiPostFetch({
+    baseUrl, token, endpoint: "ilink/bot/sendmessage",
+    body: JSON.stringify({ ...body, base_info: buildBaseInfo() }),
+    timeoutMs: 7000, abortSignal, label: "sendMessage",
+  });
+  return parseWeixinApiJson(raw);
+}
+
 export async function login(showQr) {
 	const deadline = setTimeout(() => {
 		console.log("扫码超时，请重新运行。");

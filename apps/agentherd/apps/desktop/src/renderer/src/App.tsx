@@ -129,12 +129,14 @@ function Sidebar() {
 
 function ConnectionBanner() {
   const connected = useApp((s) => s.connected);
+  const lastSyncAt = useApp((s) => s.lastSyncAt);
   if (connected) return null;
   return (
     <div className="shrink-0 overflow-hidden px-8 pb-3 [scrollbar-gutter:stable]">
       <div className="mx-auto flex max-w-[760px] items-center gap-2 rounded-lg bg-warning-soft px-3 py-2 text-md text-warning-text">
         <WifiOff size={14} />
         正在连接噜噜…
+        {lastSyncAt !== undefined && `上次同步于 ${new Date(lastSyncAt).toLocaleString()}`}
       </div>
     </div>
   );

@@ -1,0 +1,164 @@
+.lulu-personal {
+  --surface: light-dark(#fff, #232427);
+  --soft: light-dark(#f3f4f7, #303238);
+  --muted: light-dark(#60646d, #b6bbca);
+  --line: light-dark(#e6e8ee, #42444a);
+  --accent: light-dark(#1857bd, #9abaff);
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  color-scheme: light dark;
+  color: light-dark(#20242c, #f3f3f4);
+  background: var(--surface);
+  font:
+    14px / 1.55 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+  user-select: text;
+}
+
+.lulu-personal :is(header, footer, .personal-reply) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lulu-personal header {
+  -webkit-app-region: drag;
+  padding: 24px 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lulu-personal :is(header > div, footer small, .personal-reply span) {
+  flex: 1;
+  min-width: 0;
+}
+
+.lulu-personal small,
+.lulu-personal .personal-empty {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lulu-personal button {
+  -webkit-app-region: no-drag;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 4px 0;
+  flex-shrink: 0;
+}
+
+.lulu-personal button:hover {
+  text-decoration: underline;
+}
+
+.lulu-personal button:disabled {
+  opacity: 0.52;
+  cursor: default;
+  text-decoration: none;
+}
+
+.lulu-personal section {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px max(16px, (100% - 720px) / 2);
+}
+
+.lulu-personal .personal-empty {
+  margin: 16vh auto;
+  text-align: center;
+}
+
+.lulu-personal article {
+  margin: 0 0 12px;
+}
+
+.lulu-personal article[data-role="owner"] {
+  text-align: right;
+}
+
+.lulu-personal article p {
+  margin: 5px 0 0;
+  padding: 9px 12px;
+  width: fit-content;
+  max-width: 85%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  border-radius: 12px;
+  background: var(--soft);
+}
+
+.lulu-personal article[data-role="owner"] p {
+  margin-left: auto;
+  background: light-dark(#e6f0ff, #223758);
+}
+
+.lulu-personal form {
+  border-top: 1px solid var(--line);
+  padding: 10px max(14px, (100% - 720px) / 2) 14px;
+}
+
+.lulu-personal .personal-reply span {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--muted);
+}
+
+.lulu-personal textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  resize: none;
+  font: inherit;
+  color: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  margin: 6px 0;
+}
+
+.lulu-personal button[type="submit"] {
+  font-size: 13px;
+  padding: 6px 14px;
+  background: #1857bd;
+  color: white;
+  border-radius: 9px;
+}
+
+.lulu-personal .personal-originals {
+  max-height: min(36vh, 340px);
+  overflow-y: auto;
+  padding: 0 max(16px, (100% - 720px) / 2);
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.lulu-personal .personal-originals > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.lulu-personal .personal-originals > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--soft);
+}
+
+.lulu-personal .personal-originals > div + div {
+  border-top: 1px solid var(--line);
+}
