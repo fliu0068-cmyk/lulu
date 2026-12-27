@@ -79,12 +79,19 @@ export function nextStep(state: OwnerState): Step {
       "配对后，Mac 和微信使用同一段对话。",
       "本机尚未配对",
     ];
-  if (status.weixin === "expired" || status.weixin === "offline")
+  if (status.weixin === "offline")
+    return [
+      "refresh",
+      "刷新状态",
+      "遇到临时网络故障，服务会自动重试。请稍后刷新状态。若持续显示「未收取」，请检查网络和私人服务。",
+      "微信收信中断",
+    ];
+  if (status.weixin === "expired")
     return [
       "pause",
       "暂停后重新设置",
-      "Mac 仍可查看对话。微信需要重新连接，请先暂停服务，再用原账号扫码。",
-      "微信已断开",
+      "Mac 仍可查看对话。请先暂停服务，再用原账号扫码。",
+      "微信登录已失效",
     ];
   if (status.model === "unavailable" || status.model === "missing")
     return [

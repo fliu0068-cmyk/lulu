@@ -12,7 +12,7 @@ After provisioning, use a disposable home and temporary directory. From the repo
 bash scripts/lulu-v2/personal-update/check-layout.sh "$LAYOUT"
 ```
 
-The driver verifies contained dependency links, built service and host entry points, both manager scenarios, compiled preload IPC, desktop tests and signed updates. It rejects an unknown manager mode. The continuity scenario uses real device protocol and desktop store code with local synthetic providers. A Mac can run the same driver with an explicit trailing `--synthetic-linux-arch` for local compatibility only. This Mac invocation does not create a network namespace. On eligible Apple Silicon runners the separate Mac job exercises the built main, preload and renderer with Electron. If that job is disabled, record the missing hosted evidence separately. No synthetic result proves a live delivery.
+The driver verifies contained dependency links, built service and host entry points, compiled preload IPC, desktop tests and signed updates. It runs the default manager check, `--continuity` and `--usage` in sequence, then rejects an unknown mode. The continuity scenario uses real device protocol and desktop store code with local synthetic providers. A Mac can run the same driver with an explicit trailing `--synthetic-linux-arch` for local compatibility only. This Mac invocation does not create a network namespace. On eligible Apple Silicon runners the separate Mac job exercises the built main, preload and renderer with Electron. If that job is disabled, record the missing hosted evidence separately. No synthetic result proves a live delivery.
 
 ## Signed update checks
 

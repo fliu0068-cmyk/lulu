@@ -238,6 +238,57 @@ it("keeps the paired identity after a failed revocation and retries the same dev
   owner.close();
 });
 
+it("keeps a paired Mac on refresh during a receive outage and catch-up", async () => {
+  const { owner, execute } = fixture();
+  try {
+    await owner.start(Promise.resolve(folder));
+    await owner.act(0, "connect");
+    expect(owner.read()).toMatchObject({ paired: true, status: settled });
+    const [action, label, help, heading] = nextStep(owner.read());
+    expect([action, label]).toEqual(["refresh", "刷新状态"]);
+    expect(help).toMatch(/临时.*重试.*稍后.*刷新/);
+    expect(help).toMatch(/持续.*检查/);
+    expect(help + heading).not.toMatch(/暂停|扫码|失效/);
+
+    execute.mockClear().mockResolvedValueOnce({ ...settled, weixin: "recovering" });
+    await owner.act(owner.read().scope, action);
+    expect(execute.mock.calls.map(([, request]) => request.op)).toEqual(["status"]);
+    const [retry, , progress] = nextStep(owner.read());
+    expect(retry).toBe("refresh");
+    expect(progress).toContain("补收");
+  } finally {
+    owner.close();
+  }
+});
+
+it("keeps a paired Mac on pause before a same-account scan when login expires", async () => {
+  const { owner, execute } = fixture();
+  try {
+    await owner.start(Promise.resolve(folder));
+    await owner.act(0, "connect");
+    execute.mockResolvedValueOnce({ ...settled, weixin: "expired" });
+    await owner.act(owner.read().scope, "refresh");
+    const [action, , help, heading] = nextStep(owner.read());
+    expect(action).toBe("pause");
+    expect(heading).toContain("登录已失效");
+    expect(help).toMatch(/先暂停.*原账号扫码/);
+
+    execute
+      .mockClear()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        ...settled,
+        service: "stopped",
+        weixin: "expired",
+      });
+    await owner.act(owner.read().scope, action);
+    expect(execute.mock.calls.map(([, request]) => request.op)).toEqual(["stop", "status"]);
+    expect(nextStep(owner.read())[0]).toBe("login");
+  } finally {
+    owner.close();
+  }
+});
+
 it("offers an explicit pause before renewing an expired automatic resume", async () => {
   const { owner, execute } = fixture();
   let paused = false;

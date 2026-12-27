@@ -346,6 +346,12 @@ the renderer. Show separate device sync, service, model and Weixin receive and
 send states with available counts. Remove stale status after a failed check.
 Configuration does not guarantee a successful answer or phone delivery.
 
+On a paired Mac with the service running, `offline` can mean either a retry delay
+or a stopped listener. Offer refresh first. Explain that temporary network faults
+trigger retries and a lasting outage needs investigation. Keep a separate option
+to pause with confirmation. For `expired`, ask the owner to pause explicitly,
+then scan again with the original account.
+
 One explicit connection can start a configured service and pair the Mac. Redeem
 the invitation and poll using the same exact, current TLS leaf for 127.0.0.1.
 Reject a wrong origin or leaf, redirect or oversized reply. Close the old pool

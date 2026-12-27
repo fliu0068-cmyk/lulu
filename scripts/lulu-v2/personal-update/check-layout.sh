@@ -33,6 +33,7 @@ for check in check-built check-host check-weixin-host check-manager; do
   node "$suite/$check.mjs" "$layout/service"
 done
 node "$suite/check-manager.mjs" "$layout/service" --continuity
+node "$suite/check-manager.mjs" "$layout/service" --usage
 if error=$(node "$suite/check-manager.mjs" "$layout/service" --unknown 2>&1); then
   echo "Unknown manager check mode accepted" >&2
   exit 1

@@ -57,6 +57,14 @@ the desktop turn. The assembled synthetic continuity check passed with two
 model calls, three submissions, restart and revocation. Live delivery and
 clock agreement remain separate checks.
 
+## Review follow-up
+
+The paired Mac fixture reproduced a pause prompt during a receive outage.
+It now checks that refresh reads only status, an extended outage calls for
+investigation and login expiry still requires a pause before renewal.
+The installed driver runs the default, continuity and usage checks in sequence.
+A local simulation checked the call order. Linux isolation needs separate evidence.
+
 ## Acceptance
 
 Track each review, the installed Linux result, local Apple Silicon evidence and any real deployment as separate evidence in [#116](https://github.com/fliu0068-cmyk/lulu/pull/116). Verify that current code is actually loaded after a service restart and that a connected owner can still read the original dialogue without another login. The operator must check counts before and after, and distinguish API responses from phone receipt. Keep human review and release separate.

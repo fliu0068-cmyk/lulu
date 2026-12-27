@@ -1017,6 +1017,12 @@ Keep the same device after a failed revoke, refresh and retry. Revoke a device
 and refresh without inviting it. Require an explicit new pair. Disconnect an
 ephemeral session without clearing a saved managed connection.
 
+In `personal-owner-session.test.ts`, start with a paired Mac and a running
+service. When Weixin is `offline`, ask the owner to wait, refresh and investigate
+a lasting outage. Refresh must read only status. Keep refresh during catch-up.
+When login is `expired`, require an explicit pause followed by a scan with the
+original account once the service stops.
+
 Use local child pipes and throwaway certificates. Reject a different leaf even
 when the chain is valid. Lose a mutation reply and count one request. Retire
 extra pooled pipes after concurrent requests without an unhandled error.
@@ -1036,8 +1042,9 @@ required. Verify real provider and device behavior separately.
 Use the [assembled layout checks](../../../../scripts/lulu-v2/personal-update/README.md).
 On Linux x86_64, assemble the frozen workspace, standalone production dependencies
 and separately locked SDK before entering a loopback-only network namespace.
-Reject links out of either tree. Exercise both manager check modes and reject a
-misspelled mode. The built manager must refuse fixture options. Check compiled
+Reject links out of either tree. Run the default manager check, `--continuity`
+and `--usage` in sequence inside that namespace. Reject a misspelled mode.
+The built manager must refuse fixture options. Check compiled
 preload IPC here and run the separate Electron smoke on eligible Mac runners.
 
 In `check-manager.mjs BUILT_DIRECTORY --continuity`, admit one verified synthetic

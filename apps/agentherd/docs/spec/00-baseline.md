@@ -32,7 +32,9 @@ Only the [personal entry](10-personal-service.md) follows [ADR 0165](../adr/0165
 Its [optional host](../adr/0166-personal-service-host.md) uses Node 24 and owns one service-side timeline without a desktop or a task executor.
 The [private owner controller](../adr/0167-private-owner-controller.md) adds an opt-in management socket outside device chat.
 Its single Weixin listener retries temporary receive failures with capped delays.
-Only a successful drain allows delivery again. Standalone listeners still stop on failure.
+Only a successful drain allows delivery again. A paired Mac offers refresh when
+receiving goes offline and calls for investigation if the outage persists.
+Standalone listeners still stop on failure.
 In managed chat, a verified phone question created strictly before a newer desktop
 input in the same binding stays in history. A standalone stop can still cancel work.
 The [private Mac connection](../adr/0168-private-mac-connection.md) can manage the opt-in profile before pairing.
