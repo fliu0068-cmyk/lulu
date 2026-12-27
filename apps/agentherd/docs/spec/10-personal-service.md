@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -276,3 +276,21 @@ owner action. Settings and a temporary outage preserve the current draft.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
+
+## Signed program changes
+
+Provision the private profile, independently verified SSH host, restricted command,
+runtime, supervisor and trusted update signer separately. The forced command accepts
+only `lulu-control`, `lulu-tunnel`, `lulu-check` and `lulu-update` without arguments.
+The first two reach the private controller and configured IPv4 loopback service.
+The compatibility report includes state and digests. It cannot prove delivery.
+
+Verify a format-1 OpenSSH signature with principal and namespace `lulu-update`.
+Bind the payload to the runtime digest, eight retained base digests and installed
+revision. Under an exclusive lock verify the predecessor, exact program file set
+and five unchanged dependency inputs. Reuse the installed service and SDK trees.
+Import the staged program before switching the current link once. Never replace the
+profile, a secret, a dependency or the running daemon in this operation. Reject a
+stale, malformed or incompatible package. Sign a compatible earlier program again
+against the current revision to roll back. Independently restart and verify the
+single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).

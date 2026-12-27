@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Task 1 passed focused review, including interrupted provider calls and rejected delivery. Task 2 passed independent review and synthetic checks of the controller, redirected submissions and linked production dependencies. Task 3 has a local Mac implementation with synthetic private-pipe, native protocol and built Electron checks. Independent review and Task 4 remain pending.
+Task 1 passed focused review, including interrupted provider calls and rejected delivery. Task 2 passed independent review and synthetic checks of the controller, redirected submissions and linked production dependencies. Task 3 passed review and isolated Mac checks. Task 4 passed local assembled checks, including paired continuity, Electron and signed updates with a synthetic Linux architecture field on macOS. Independent review, hosted Linux evidence and combined real-device acceptance remain open.
 
 Lulu issue [#115](https://github.com/fliu0068-cmyk/lulu/issues/115). The prior [personal service](020-lulu-personal-conversation.md) is the local foundation. [021](021-lulu-remote-continuity.md) describes the private pilot. Earlier operator experiments were interrupted and are not a dependency. This plan replaces the temporary-only login direction for the managed profile. Read [spec 10](../docs/spec/10-personal-service.md), [ADR 0165](../docs/adr/0165-lulu-personal-service.md) and [0166](../docs/adr/0166-personal-service-host.md). A managed profile is a separate opt-in path. Preserve the earlier CLI contracts unless the new plan explicitly extends them.
 

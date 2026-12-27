@@ -980,3 +980,28 @@ from a private pipe, use Enter to pair and inspect the same timeline after
 restart. Check the draft across settings and count one invitation. No real SSH
 endpoint, provider, phone, normal desktop profile or system trust change is
 required. Verify real provider and device behavior separately.
+
+### E2E-LULU-INSTALLED-CONTINUITY
+
+Use the [assembled layout checks](../../../../scripts/lulu-v2/personal-update/README.md).
+On Linux x86_64, assemble the frozen workspace, standalone production dependencies
+and separately locked SDK before entering a loopback-only network namespace.
+Reject links out of either tree. Exercise both manager check modes and reject a
+misspelled mode. The built manager must refuse fixture options. Check compiled
+preload IPC here and run the separate Electron smoke on eligible Mac runners.
+
+In `check-manager.mjs BUILT_DIRECTORY --continuity`, admit one verified synthetic
+phone message. Pair a device through a pinned private pipe. Read the question and
+answer in the desktop store, then catch up again with no new rows or notifications.
+Ask from the desktop using the earlier context. Check four distinct ordered rows,
+two provider calls and three submissions to the expected recipient and context.
+Pause, restart, resume with no new input and verify the same device, rows and counts.
+Revoke the device and refuse both history and submission. Break a child pipe during
+a mutation and require a fresh connection for the next read without retrying the write.
+
+Use ephemeral signing material and a synthetic site. Reject an altered signature,
+wrong runtime, incompatible base, changed dependency inputs, missing or extra program
+entries, absent dependencies, broken imports and old envelopes. Race two activations.
+Check one winner and a freshly signed rollback, preserving profile contents, permissions
+and file identities. This does not verify Linux boot, real provider acceptance, phone
+receipt, power-loss recovery or a sleeping Mac.

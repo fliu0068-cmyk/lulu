@@ -32,6 +32,7 @@ Only the [personal entry](10-personal-service.md) follows [ADR 0165](../adr/0165
 Its [optional host](../adr/0166-personal-service-host.md) uses Node 24 and owns one service-side timeline without a desktop or a task executor.
 The [private owner controller](../adr/0167-private-owner-controller.md) adds an opt-in management socket outside device chat.
 The [private Mac connection](../adr/0168-private-mac-connection.md) can manage the opt-in profile before pairing.
+A [signed program update](../adr/0169-signed-personal-update.md) can replace compatible code while retaining the private profile.
 The personal entry never handles agent approvals. The original product retains all defaults below.
 
 ## Frozen defaults (0.2.0)

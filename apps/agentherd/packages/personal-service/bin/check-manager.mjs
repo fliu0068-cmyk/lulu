@@ -26,6 +26,11 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
+const continuityMode = process.argv[3] === "--continuity";
+assert.ok(
+  process.argv.length === 3 || (continuityMode && process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--continuity]",
+);
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
 const mock = new URL("../test/fixtures/managed-providers.mjs", import.meta.url);
@@ -37,10 +42,8 @@ const safe = [];
 let daemon, port;
 const config = (name, value) => writeFileSync(file(name), value, { mode: 0o600 });
 const scenario = (value) => config("fixture", value);
-const count = (name) =>
-  readFileSync(file("events"), "utf8")
-    .split("\n")
-    .filter((line) => line === name).length;
+const events = () => readFileSync(file("events"), "utf8").split("\n");
+const count = (name) => events().filter((line) => line === name).length;
 const launch = (mode) => {
   const child = spawn(process.execPath, [cli, mode, root], {
     cwd: root,
@@ -137,7 +140,7 @@ async function device(path, token, cert, data = {}) {
   });
 }
 
-try {
+async function check() {
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -174,6 +177,26 @@ try {
   config("events", "");
   scenario("normal");
   await startDaemon();
+  if (continuityMode) {
+    const { continuity } = await import("./managed-continuity.mjs");
+    await pass("model", { key });
+    assert.ok((await login("continuity")).ok);
+    config("pilot.json", '{"maxSends":6}');
+    await pass("start");
+    await until(() => count("send") === 1, "first phone answer");
+    await continuity({ op, pass, until, count, events, halt, startDaemon, port });
+    console.log(
+      JSON.stringify({
+        synthetic: true,
+        phoneInputs: 1,
+        modelCalls: 2,
+        phoneSubmissions: 3,
+        restart: true,
+        revoked: true,
+      }),
+    );
+    return;
+  }
   assert.deepEqual(await op("status"), {
     ok: true,
     service: "stopped",
@@ -381,6 +404,9 @@ try {
       protected: true,
     }),
   );
+}
+try {
+  await check();
 } finally {
   for (const child of children) child.kill("SIGKILL");
   await Promise.allSettled([...children].map((child) => child.done));

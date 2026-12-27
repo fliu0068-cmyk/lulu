@@ -172,3 +172,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0166](0166-personal-service-host.md) | Run the personal service without a desktop process | Local implementation |
 | [0167](0167-private-owner-controller.md) | Manage one private profile independently of chat | Local implementation |
 | [0168](0168-private-mac-connection.md) | Open the private Mac client before pairing | Local implementation |
+| [0169](0169-signed-personal-update.md) | Sign the program separately from the private service connection | Local implementation |

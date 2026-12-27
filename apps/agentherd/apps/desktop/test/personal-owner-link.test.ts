@@ -237,3 +237,34 @@ test("retiring an excess idle TLS pipe after concurrent polls leaves no orphaned
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a broken child pipe fails one request and lets the next read reconnect", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "broken-link-"));
+  const link = fixture(dir);
+  const lifetime = new AbortController();
+  let pipes = 0;
+  const port = pinnedTransport(
+    origin,
+    link.cert,
+    () => {
+      if (++pipes > 1) return link.tunnel();
+      return new Duplex({
+        read() {},
+        write(_bytes, _encoding, done) {
+          done(Object.assign(Error("broken pipe"), { code: "EPIPE" }));
+        },
+      });
+    },
+    lifetime.signal,
+  );
+  try {
+    await assert.rejects(port(request("/v1/send")), /device unavailable/);
+    assert.equal(pipes, 1);
+    assert((await port(request("/v1/history"))).ok);
+    assert.equal(link.sent(), "/v1/history\n");
+  } finally {
+    lifetime.abort();
+    await link.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

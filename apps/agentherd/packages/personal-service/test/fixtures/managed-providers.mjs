@@ -13,6 +13,11 @@ const synthetic = (value) =>
     .digest("hex");
 const owner = "phone",
   bot = "fixture";
+const continuityWire = new Map([
+  ["合成回答", "wire first reply"],
+  ["你在电脑上说「合成电脑追问」", "wire Mac turn"],
+  ["合成接续回答", "wire second reply"],
+]);
 const wait = (signal) =>
   new Promise((_, reject) => {
     const stop = () => reject(Error("aborted"));
@@ -30,13 +35,20 @@ globalThis.fetch = async (input, init) => {
     if (body.model !== "deepseek-flash" || body.max_tokens !== 128) throw Error("model");
     note("model");
     if (mode === "offline") return new Response(null, { status: 401 });
+    let content = "合成回答";
+    if (mode === "continuity") {
+      const conversation = JSON.stringify(body.messages);
+      if (!conversation.includes("合成提问")) throw Error("missing phone turn");
+      if (conversation.includes("合成电脑追问")) {
+        if (!conversation.includes("合成回答")) throw Error("missing prior answer");
+        content = "合成接续回答";
+      }
+    }
     const data = JSON.stringify({
       id: "fixture",
       object: "chat.completion.chunk",
       model: body.model,
-      choices: [
-        { index: 0, delta: { role: "assistant", content: "合成回答" }, finish_reason: "stop" },
-      ],
+      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: "stop" }],
     });
     return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
       headers: { "content-type": "text/event-stream" },
@@ -97,6 +109,10 @@ globalThis.fetch = async (input, init) => {
       if (msg.to_user_id !== owner || msg.context_token !== synthetic("context")) {
         note("unsafe");
         throw Error("context mismatch");
+      }
+      if (mode === "continuity") {
+        const sent = msg.item_list?.length === 1 && msg.item_list[0].text_item?.text;
+        note(continuityWire.get(sent) ?? "unsafe");
       }
       note("send");
       if (mode === "redirect") {

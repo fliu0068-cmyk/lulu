@@ -78,3 +78,57 @@ jobs:
       - name: Run the embedded test suite
         working-directory: apps/agentherd
         run: pnpm exec vitest run --maxWorkers=1
+      - name: Smoke test the opt-in personal Mac client
+        working-directory: apps/agentherd/apps/desktop
+        run: |
+          set -euo pipefail
+          umask 077
+          electron=$(node -p 'require("electron")')
+          layout=$(mktemp -d "$RUNNER_TEMP/lulu-client.XXXXXX")
+          mkdir "$layout/home" "$layout/tmp"
+          export HOME="$layout/home" TMPDIR="$layout/tmp"
+          node scripts/build-personal.ts "$layout/client"
+          node test/check-personal-client.mjs "$electron" "$layout/client"
+
+  managed-linux:
+    name: Lulu managed personal service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.0"
+      - name: Assemble the optional service and personal client
+        run: |
+          set -euo pipefail
+          test "$(node -p "process.platform + '-' + process.arch")" = linux-x64
+          test "$(node -p 'process.version')" = v24.22.0
+          umask 077
+          layout=$(mktemp -d "$RUNNER_TEMP/lulu-managed.XXXXXX")
+          mkdir "$layout/home" "$layout/tmp"
+          export HOME="$layout/home" TMPDIR="$layout/tmp"
+          npm install --global --ignore-scripts --no-audit --no-fund pnpm@11.18.0
+          test "$(pnpm --version)" = 11.18.0
+          (cd apps/agentherd && pnpm install --frozen-lockfile --ignore-scripts)
+          node apps/agentherd/apps/desktop/scripts/build-personal-service.ts "$layout/service"
+          node apps/agentherd/apps/desktop/scripts/build-personal.ts "$layout/client"
+          node scripts/lulu-v2/weixin/personal/package.mjs "$layout/service"
+          (cd "$layout/service" && pnpm install --prod --frozen-lockfile --ignore-scripts --config.enable-global-virtual-store=false --config.package-import-method=copy)
+          (cd "$layout/service/weixin" && npm ci --ignore-scripts --no-audit --no-fund)
+          echo "PERSONAL_LAYOUT=$layout" >> "$GITHUB_ENV"
+      - name: Exercise the built layout with only loopback available
+        run: |
+          set -euo pipefail
+          node_bin=$(dirname "$(node -p 'process.execPath')")
+          sudo unshare --net -- /bin/bash -euc '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+              env -i PATH="$3:/usr/bin:/bin" HOME="$4/home" TMPDIR="$4/tmp" CI=true \
+              bash scripts/lulu-v2/personal-update/check-layout.sh "$4"
+          ' _ "$(id -u)" "$(id -g)" "$node_bin" "$PERSONAL_LAYOUT"
