@@ -32,6 +32,20 @@ pages independently of outbound calls. Keep the recovery barrier until a success
 page. A failed or cancelled poll is insufficient. A one-shot phone check has an in-memory
 writer and a single exact reply. It cannot act as a permanent listener.
 
+### Listener lifetime and managed renewal
+
+The HTTPS endpoint and the listener have separate lifetimes. A settled listener closes
+its binding's recovery barrier. Keep the endpoint available until the operator stops it
+or a host invariant fails. Notify the manager of changes in polling availability. The
+standalone host cannot reconstruct authentication or start a replacement listener.
+
+The opt-in managed profile uses the existing read-only conversation tools. Only the
+sequence returned from a new authenticated device submission can cross the recovery
+barrier for an answer. Do not persist that privilege or apply it to pending work. A
+newly verified login for the same binding can remove a rejection block on one start.
+The manager must discard the prior send context. Keep historical receipts, device
+sessions and cursor position. Cancel old unsent work before polling resumes.
+
 ## Consequences
 
 The loopback server is useful for local pairing and host checks. It cannot make a sleeping

@@ -21,7 +21,13 @@ import type { Account } from "./inbox.ts";
 import { type PersonalOptions, PersonalService, type Turn } from "./run.ts";
 
 // The optional transport is owned by its separate entry. No SDK or old account discovery here.
+export type HostChannelState = "recovering" | "polling" | "offline";
 export interface HostChannel {
+  /** Opt in only for the manager's live, read-only profile. */
+  managedReadOnly?: boolean;
+  /** One start only. The manager has verified a fresh login and discarded its old context. */
+  verifiedRenewal?: boolean;
+  onState?(state: HostChannelState): void;
   binding: Omit<Account, "owner">;
   attach(
     service: PersonalService,
@@ -69,8 +75,12 @@ function openService(
   initialize: boolean,
   model?: PersonalOptions["model"],
   account?: Account,
+  channel?: HostChannel,
 ) {
   const { database, owner } = files;
+  const managedReadOnly = channel?.managedReadOnly === true;
+  const renewal = channel?.verifiedRenewal === true;
+  if (renewal && (!managedReadOnly || !account || initialize)) throw Error("invalid renewal");
   if (files.limits && !initialize && !model) throw Error("missing model");
   if (initialize) {
     for (const suffix of ["-journal", "-wal", "-shm"]) {
@@ -81,6 +91,7 @@ function openService(
   checkDatabase(database);
   const service = new PersonalService({
     path: database,
+    managedReadOnly,
     checkProfile(db, existing) {
       if (initialize === existing) throw Error("profile");
       if (!initialize) {
@@ -96,14 +107,15 @@ function openService(
               row.sender !== account.sender ||
               row.bot !== account.bot ||
               row.generation !== account.generation ||
-              row.blocked !== 0
+              (row.blocked !== 0 && !(renewal && row.blocked === 1))
             : bindings.length !== 0
         )
           throw Error("binding");
-        const owners = db.prepare("SELECT owner FROM personal_owners LIMIT 2").all();
+        const owners = db.prepare("SELECT owner,generation FROM personal_owners LIMIT 2").all();
         if (
           owners.length !== 1 ||
           owners[0].owner !== owner ||
+          (account && owners[0].generation !== account.generation) ||
           db.prepare("SELECT 1 FROM personal_devices WHERE owner!=? LIMIT 1").get(owner)
         )
           throw Error("profile");
@@ -125,6 +137,18 @@ function openService(
     service.store.write(() => {
       service.store.ensure(owner);
       if (initialize && account) service.inbox.bind(account);
+      if (renewal) {
+        // Keep the same generation, cursor and device sessions. A login is not a mandate
+        // to send anything queued under the old credentials. Preserve submitted facts.
+        const { db } = service.store;
+        db.prepare("UPDATE personal_bindings SET blocked=0 WHERE owner=?").run(owner);
+        db.prepare(
+          "UPDATE personal_delivery SET state='cancelled' WHERE owner=? AND state='ready'",
+        ).run(owner);
+        db.prepare(
+          "UPDATE personal_actions SET state='cancelled',stopped=1 WHERE owner=? AND state='ready'",
+        ).run(owner);
+      }
       if (files.limits && initialize) {
         addModelUsage(service.store.db);
         service.store.db.prepare("INSERT INTO personal_model_usage VALUES(?,0)").run(owner);
@@ -215,12 +239,14 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
   const sockets = new Set<Duplex>();
   let detach: (() => void) | undefined;
   let listenerControl: ReturnType<HostChannel["attach"]> | undefined;
+  let unwatch: (() => void) | undefined;
   let stopping = false;
   let ready = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
     detach?.();
+    unwatch?.();
     process.off("SIGTERM", stop);
     process.off("SIGINT", stop);
     server?.close();
@@ -252,6 +278,7 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
     const files = hostFiles(input);
     createSecureContext(files.tls);
     if (channel && !files.limits) throw Error("rehearsal cannot attach a live channel");
+    if (channel?.verifiedRenewal && command !== "serve") throw Error("invalid renewal");
     const account = channel ? { ...channel.binding, owner: files.owner } : undefined;
     if (command === "init") {
       reason = "database";
@@ -294,7 +321,7 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
       stop();
     });
     reason = "database";
-    service = openService(files, false, model, account);
+    service = openService(files, false, model, account, channel);
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
     reason = "recovery";
@@ -303,28 +330,43 @@ export async function hostCommand(args: readonly string[], channel?: HostChannel
       const current = service;
       const owner = files.owner;
       current.store.write(() => {
-        for (const row of current.inbox.pending(owner)) {
-          if (row.status === "held") continue;
-          current.inbox.resolve(owner, row.seq, "uncertain");
-          const original = current.timeline.at(owner, row.seq);
-          if (original)
-            current.timeline.publish(
-              owner,
-              `interrupted:${original.id}`,
-              "上次回答中断了，未自动重试。需要继续时请重新提问。",
-              "status",
-              original.id,
-            );
-        }
+        for (const row of current.inbox.pending(owner))
+          if (row.status !== "held") current.inbox.holdInterrupted(owner, row.seq);
       });
     } else await service.resume(files.owner);
     if (stopping) return;
     if (channel && account) {
       reason = "channel";
-      listenerControl = channel.attach(service, account);
+      const current = service;
+      let last: HostChannelState | undefined;
+      const notify = (state: HostChannelState) => {
+        if (last === state || stopping) return;
+        last = state;
+        report("channel", { state });
+        try {
+          channel.onState?.(state);
+        } catch {
+          // An observer cannot change the transport barrier or stop device access.
+        }
+      };
+      const observe = () => {
+        const row = current.inbox.binding(account.owner);
+        notify(!row || row.blocked ? "offline" : row.recovering ? "recovering" : "polling");
+      };
+      observe();
+      unwatch = current.store.subscribe(observe);
+      listenerControl = channel.attach(current, account);
       const lost = () => {
-        if (!stopping) {
-          fail("channel");
+        if (stopping) return;
+        // A settled listener has released its transport. Do not stop it a second time or
+        // let a rejected done promise turn a later, ordinary quit into a host failure.
+        listenerControl = undefined;
+        unwatch?.();
+        try {
+          current.inbox.suspend(account);
+          notify("offline");
+        } catch {
+          fail("recovery");
           stop();
         }
       };

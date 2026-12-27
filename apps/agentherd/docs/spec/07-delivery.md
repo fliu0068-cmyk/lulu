@@ -924,3 +924,11 @@ In the outer `personal-listener.test.mjs` simulate backlog, a stop during infere
 an unavailable poller, unrelated traffic and an uncertain one-shot submission. Record
 provider acceptance and owner confirmation separately. A local connection test cannot
 satisfy the closed-lid or prolonged-silence scenarios.
+
+In `host-recovery.test.ts` lose the first poll in a real loopback host. Redeem an
+invitation over TLS after loss, then quit normally. Exercise an authenticated desktop
+question and a stop with a pending phone batch. Require no phone submission, write tool
+or second model call. Recover during an answer and supersede another answer with a new
+phone page. Check the visible hold and the latest reply. Restart with a rejected binding.
+Reject a different sender, bot or generation and an ordinary restart. A verified renewal
+must retain the original device, cursor and downloads without replaying old work.

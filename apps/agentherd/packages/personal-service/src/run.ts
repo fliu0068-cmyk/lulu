@@ -25,6 +25,8 @@ export type Interpretation = {
   noResearch?: boolean;
 };
 export interface PersonalOptions extends StoreOptions {
+  /** Only authenticated device submissions can start a read-only turn during recovery. */
+  managedReadOnly?: boolean;
   conversation?: Conversation;
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
@@ -51,9 +53,20 @@ export class PersonalService {
   private jobs = new Map<string, Promise<void>>();
   private running = new Map<string, AbortController>();
   private requested = new Set<string>();
+  private readonly desktop = new Map<string, number>();
   private closed = false;
 
   constructor(options: PersonalOptions) {
+    const managed = options.managedReadOnly === true;
+    if (
+      managed &&
+      (!options.model ||
+        options.conversation ||
+        options.interpret ||
+        options.mail ||
+        options.proactive)
+    )
+      throw Error("managed service requires a read-only model");
     this.options = options;
     this.store = new PersonalStore(options);
     this.timeline = new Timeline(this.store);
@@ -78,7 +91,13 @@ export class PersonalService {
       this.timeline,
       this.inbox,
       this.artifacts,
-      (owner) => this.schedule(owner),
+      (owner, seq) => {
+        if (managed) {
+          this.supersedeDesktop(owner);
+          this.desktop.set(owner, seq);
+        }
+        this.schedule(owner);
+      },
       (device, active) =>
         this.proactive?.research.presence.device(device.ownerId, device.deviceId, active),
     );
@@ -131,9 +150,22 @@ export class PersonalService {
       return result;
     });
   }
+  private supersedeDesktop(owner: string) {
+    const seq = this.desktop.get(owner);
+    if (seq === undefined) return;
+    this.desktop.delete(owner);
+    this.running.get(owner)?.abort();
+    this.inbox.holdInterrupted(owner, seq, true);
+  }
+
   receive(batch: Batch) {
     const recovering = this.inbox.binding(batch.owner)?.recovering;
     const added = this.inbox.receive(batch);
+    if (this.desktop.has(batch.owner)) {
+      // An empty poll changes transport availability, not the current desktop request.
+      if (!added.length) return added;
+      this.supersedeDesktop(batch.owner);
+    }
     if (
       !this.inbox.binding(batch.owner)?.recovering &&
       (added.length || (recovering && this.inbox.pending(batch.owner).length))
@@ -168,7 +200,17 @@ export class PersonalService {
   }
 
   private async process(owner: string) {
-    if (this.inbox.binding(owner)?.recovering) return;
+    const seq = this.desktop.get(owner);
+    try {
+      await this.processTurn(owner, seq);
+    } finally {
+      if (this.desktop.get(owner) === seq) this.desktop.delete(owner);
+    }
+  }
+
+  private async processTurn(owner: string, submitted?: number) {
+    const binding = this.inbox.binding(owner);
+    if (binding?.recovering && submitted === undefined) return;
     const rows = this.inbox.pending(owner);
     const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
     if (!pending.length) return;
@@ -179,6 +221,15 @@ export class PersonalService {
       hasStoredInterests(this.store, owner);
     const input = this.timeline.at(owner, last.seq);
     if (!input || input.kind === "deleted" || this.store.head(owner).latest !== input.seq) return;
+    const isolated =
+      submitted === input.seq &&
+      input.source === "desktop" &&
+      last.status === "pending" &&
+      last.actionable === 1 &&
+      !last.reason;
+    if (binding?.recovering && !isolated) return;
+    if (this.options.managedReadOnly === true && input.source === "desktop" && !isolated)
+      return this.inbox.holdInterrupted(owner, input.seq);
     const controller = new AbortController();
     this.running.set(owner, controller);
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
@@ -189,7 +240,9 @@ export class PersonalService {
       !this.closed &&
       this.store.head(owner).latest === input.seq &&
       this.store.head(owner).stopped < input.seq &&
-      !this.inbox.binding(owner)?.recovering &&
+      (isolated
+        ? this.inbox.binding(owner)?.generation === binding?.generation
+        : !this.inbox.binding(owner)?.recovering) &&
       this.timeline.get(owner, input.id)?.kind !== "deleted" &&
       (!reference || this.timeline.get(owner, reference.id)?.kind !== "deleted");
     this.store.db
@@ -198,6 +251,24 @@ export class PersonalService {
       )
       .run(owner, input.seq);
     try {
+      if (isolated) {
+        // No interpreter, action or permission to classify earlier messages. A successful
+        // answer is never a mandate, even after the transport becomes available again.
+        this.store.write(() => {
+          this.store.db
+            .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+            .run(owner, input.seq);
+          this.actions.assess(owner, input.seq, "uncertain");
+        });
+        if (!this.answer) throw Error("model unavailable");
+        const output = await abortable(this.answer(turn), controller.signal);
+        if (!active() || controller.signal.aborted || !output.trim()) throw Error("interrupted");
+        this.store.write(() => {
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.timeline.publish(owner, `reply:${input.id}`, output, "chat", input.id);
+        });
+        return;
+      }
       // Classify earlier messages individually, including those outside the prompt window.
       // They may narrow an existing mandate, but only the latest turn can start new work.
       for (const row of pending.slice(0, -1)) {

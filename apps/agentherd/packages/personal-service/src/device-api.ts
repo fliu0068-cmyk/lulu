@@ -26,14 +26,14 @@ export class DeviceApi {
   private timeline: Timeline;
   private inbox: Inbox;
   private artifacts: ArtifactStore;
-  private wake: (owner: string) => void;
+  private wake: (owner: string, seq: number) => void;
   private activity?: (device: Identity, active: boolean) => void;
   constructor(
     store: PersonalStore,
     timeline: Timeline,
     inbox: Inbox,
     artifacts: ArtifactStore,
-    wake: (owner: string) => void,
+    wake: (owner: string, seq: number) => void,
     activity?: (device: Identity, active: boolean) => void,
   ) {
     this.store = store;
@@ -126,13 +126,13 @@ export class DeviceApi {
     if (typeof input.text !== "string" || !input.text.trim()) throw Error("invalid text");
     if (input.replyTo !== undefined) key(input.replyTo);
     const m = this.inbox.desktop(ownerId, key(input.requestId), input.text, input.replyTo);
-    if (m) this.wake(ownerId);
+    if (m) this.wake(ownerId, m.seq);
     return m;
   }
   stop(token: string, requestId: string) {
     const { ownerId } = this.identity(token);
     const m = this.inbox.desktop(ownerId, key(requestId), "停止", undefined, true);
-    if (m) this.wake(ownerId);
+    if (m) this.wake(ownerId, m.seq);
   }
   read(token: string, artifactId: string, version: number) {
     const { ownerId } = this.identity(token);

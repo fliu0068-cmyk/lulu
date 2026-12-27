@@ -101,6 +101,16 @@ export class Inbox {
   binding(owner: string) {
     return this.store.binding(owner);
   }
+  /** A lost listener must close the barrier even after an outbound rejection. */
+  suspend(account: Account) {
+    this.store.write(() => {
+      if (!matches(this.binding(account.owner), account)) throw Error("inactive binding");
+      this.store.db
+        .prepare("UPDATE personal_bindings SET recovering=1 WHERE owner=?")
+        .run(account.owner);
+      this.store.changedFor(account.owner);
+    });
+  }
   cursor(owner: string) {
     return this.binding(owner)?.cursor;
   }
@@ -180,8 +190,7 @@ export class Inbox {
       const { db } = this.store;
       if (batch.previous !== b.cursor && batch.next === b.cursor && batch.continuous) return [];
       if (!batch.continuous || batch.previous !== b.cursor) {
-        db.prepare("UPDATE personal_bindings SET recovering=1 WHERE owner=?").run(owner);
-        this.store.changedFor(owner);
+        this.suspend(batch);
         return [];
       }
       const now = this.store.now();
@@ -242,6 +251,7 @@ export class Inbox {
         batch.more ? b.checked : now,
         owner,
       );
+      if (!!b.recovering !== !!batch.more) this.store.changedFor(owner);
       return received;
     });
     this.actions.abortStopped(batch.owner);
@@ -254,6 +264,28 @@ export class Inbox {
         "SELECT seq,status,reason,actionable FROM personal_inbox WHERE owner=? AND status IN ('pending','processing','held') ORDER BY seq",
       )
       .all(owner) as { seq: number; status: string; reason: string | null; actionable: number }[];
+  }
+  /** A superseded or interrupted model request never regains permission to act. */
+  holdInterrupted(owner: string, seq: number, superseded = false) {
+    this.store.write(() => {
+      const changed = this.store.db
+        .prepare(`UPDATE personal_inbox SET actionable=0
+        WHERE owner=? AND seq=? AND status IN ('pending','processing')`)
+        .run(owner, seq);
+      if (!changed.changes) return;
+      this.resolve(owner, seq, "uncertain");
+      const original = this.timeline.at(owner, seq);
+      if (original && original.kind !== "deleted")
+        this.timeline.publish(
+          owner,
+          `interrupted:${original.id}`,
+          superseded
+            ? "已收到更新的消息，上个回答已暂停，未自动重试。"
+            : "上次回答中断了，未自动重试。需要继续时请重新提问。",
+          "status",
+          original.id,
+        );
+    });
   }
   resolve(owner: string, seq: number, decision: "unrelated" | "stop" | "uncertain") {
     this.store.write(() => {

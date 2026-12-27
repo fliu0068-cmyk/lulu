@@ -37,8 +37,8 @@ async function run(command, mode) {
     out += data;
     const ready =
       mode === "again"
-        ? out.includes('"polling"')
-        : out.includes('"submitted"') && out.includes('"polling"');
+        ? out.includes('"event":"polling"')
+        : out.includes('"submitted"') && out.includes('"event":"polling"');
     if (ready && !sent) {
       sent = true;
       child.stdin.write("quit\n");

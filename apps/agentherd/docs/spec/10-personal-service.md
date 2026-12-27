@@ -157,7 +157,29 @@ the bot, owner and generation before recovery. A missing or different binding mu
 Do not retain QR data, the API key or reply context in the conversation store. While
 recovering, commit pages before answering and wait for a successful empty poll before
 releasing the barrier. Poll independently of model work and pending delivery. On a
-transport failure stop the listener, keep the barrier closed and require a fresh start.
-An unavailable context cannot submit. Shutdown cancels inbound and model work, settles
-the last receipt and releases the database. Require separate evidence for a remote
-handover, visibility after silence and continuity while the desktop is asleep.
+transport failure stop the listener and keep the barrier closed. The standalone entry
+does not retry. A manager may supervise listener restarts. An unavailable context cannot
+submit. Shutdown cancels inbound and model work, settles the last receipt and releases
+the database. Require separate evidence for a remote handover, visibility after silence
+and continuity while the desktop is asleep.
+
+### Device access during a Weixin outage
+
+The host's `ready` event means the authenticated device API is available. Report the
+listener independently as `recovering`, `polling` after a successful drain, or `offline`
+after loss. A failed first poll must leave history, original downloads, pairing and stop
+available. An invalid profile, a failed bind or a failure to close the recovery barrier
+still stops the host. A disconnected listener cannot release queued delivery.
+
+Only the managed read-only profile accepts a new authenticated desktop question during
+recovery. Track the submitted sequence in memory. A duplicate, stored row or catch-up
+cannot claim it. The answer can read history and originals. It cannot classify earlier
+phone requests, authorize a step or run an interpreter, mail provider or scheduler.
+A newer request can interrupt it. Record a visible hold if an answer was interrupted.
+A stop still takes effect locally without a model. Restart never replays paid work.
+
+After a fresh verified login, the manager may request one renewal on startup. Require
+the same profile, sender, bot and generation. Discard the old reply context outside the
+timeline. Keep device sessions and the cursor. Cancel old unsubmitted actions and
+delivery, preserve submitted and unknown outcomes, and require recovery again.
+An ordinary restart cannot unblock a rejected binding. Never infer a change of account.
