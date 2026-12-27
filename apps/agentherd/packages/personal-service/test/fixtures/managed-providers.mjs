@@ -22,6 +22,7 @@ const wait = (signal) =>
 globalThis.fetch = async (input, init) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
+  if (req.redirect !== "error") note("redirect permitted");
   const mode = scenario();
   const json = (value) => Response.json(value);
   if (url.origin === "https://api.deepseek.com" && url.pathname === "/chat/completions") {
@@ -98,6 +99,11 @@ globalThis.fetch = async (input, init) => {
         throw Error("context mismatch");
       }
       note("send");
+      if (mode === "redirect") {
+        note("redirect response");
+        // Fetch rejects a redirect in error mode before making another request.
+        throw new TypeError("synthetic redirect");
+      }
       if (mode === "lost") throw Error("unknown submission");
       if (mode === "reject") return json({ ret: -14 });
       return json({ ret: 0 });

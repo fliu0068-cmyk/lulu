@@ -80,6 +80,10 @@ function serveLink(socket, owner) {
 }
 
 async function daemon(root) {
+  // The bundled provider SDK uses the process fetch. Each charged send may make
+  // only one HTTP submission. Apply this policy only in the managed daemon.
+  const request = globalThis.fetch;
+  globalThis.fetch = (input, init) => request(input, { ...init, redirect: "error" });
   const lock = lockManager(root);
   const links = new Set();
   const owner = controller(root);

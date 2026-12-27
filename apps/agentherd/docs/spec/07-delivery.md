@@ -945,9 +945,10 @@ daemon fails and a long profile path works. Cancel a QR via command and EOF, exp
 one, reject a wrong login and retry a verification prompt. Accept a matching scan
 only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
 
-Crash the daemon after the first answer. Resume automatically after an empty
-drain with no new input or repeat submission. A deliberate pause must survive
-restart. Check two unknown parts, malformed pilot settings and the six-part
+Check the redirect mode on every provider request. Simulate a redirect on the first
+phone answer. Require one charged submission and one unknown receipt. Crash the
+daemon and resume automatically after an empty drain with no new input or repeat
+submission. A deliberate pause must survive restart. Check two additional lost replies, malformed pilot settings and the six-part
 durable cap across renewal. Exhaust poll retries and keep device access. Report
 a failed model response independently. Reject a wrong generation, missing database,
 symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.

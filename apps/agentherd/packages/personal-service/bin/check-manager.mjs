@@ -214,11 +214,13 @@ try {
   );
   assert.equal(verified, 2);
   for (const mode of ["bot", "other"]) assert.equal((await login(mode)).error, "identity");
-  scenario("normal");
+  scenario("redirect");
   config("pilot.json", '{"maxSends":6}');
   await pass("start");
   assert.equal((await op("start")).error, "busy");
   await until(() => count("send") === 1, "initial answer");
+  assert.equal(count("redirect permitted"), 0, "managed fetch must reject redirects");
+  assert.equal(count("redirect response"), 1);
   const status = await op("status");
   assert.deepEqual(status, {
     ok: true,
@@ -241,6 +243,18 @@ try {
   const client = (path, data) => device(path, session.token, cert, data);
   assert.equal((await client("history", { after: 0 })).messages.length, 2);
   await halt("SIGKILL");
+  const receipts = new DatabaseSync(file("service.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(
+      receipts
+        .prepare("SELECT state FROM personal_delivery")
+        .all()
+        .map((row) => row.state),
+      ["unknown"],
+    );
+  } finally {
+    receipts.close();
+  }
   await startDaemon();
   await until(async () => (await op("status")).canSend, "restored context after empty poll");
   assert.equal(count("send"), 1);
@@ -260,7 +274,7 @@ try {
   const db = new DatabaseSync(file("service.sqlite"), { readOnly: true });
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM personal_delivery WHERE state='unknown'").get().n,
-    2,
+    3,
   );
   db.close();
   scenario("normal");
@@ -328,6 +342,7 @@ try {
       !diagnostics.includes("1234"),
   );
   assert.equal(count("unsafe"), 0);
+  assert.equal(count("redirect permitted"), 0);
   const history = new DatabaseSync(file("service.sqlite"));
   history.exec("UPDATE personal_bindings SET generation=2");
   history.close();
@@ -358,7 +373,8 @@ try {
       paired: true,
       revoked: true,
       resumed: true,
-      unknown: 2,
+      unknown: 3,
+      redirected: 1,
       submissions: 6,
       unexpected: 0,
       retries: 2,

@@ -238,5 +238,7 @@ new context. Match the binding and received sequence checkpoint on restart. Empt
 drains and desktop turns leave this checkpoint intact. A missing or invalid 0600
 `pilot.json` disables submission. The private pilot accepts only `{"maxSends":6}`.
 Charge every submitted part durably before the provider call, including a lost
-response. A stop, login or restart cannot replenish those slots. See
+response. Managed Weixin and model requests reject HTTP redirects. A redirected
+Weixin submission consumes one slot and remains unknown without a retry.
+A stop, login or restart cannot replenish those slots. See
 [ADR 0167](../adr/0167-private-owner-controller.md) for the storage boundary.
