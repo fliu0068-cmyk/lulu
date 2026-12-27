@@ -328,9 +328,14 @@ export function createPersonalStore(client: PersonalClient) {
     let live = true;
     let off: (() => void) | undefined;
     try {
-      off = client.subscribe((event) => {
-        if (live) receive(event);
-      });
+      off = client.subscribe(
+        (event) => {
+          if (live) receive(event);
+        },
+        () => {
+          if (live && getState().phase === "offline") void reconnect();
+        },
+      );
       void reconnect();
     } catch (error) {
       disconnect(error);

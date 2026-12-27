@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { PersonalEvent } from "../shared/personal.ts";
+import type { PersonalIpcEvent } from "../shared/personal.ts";
 import type { OwnerBridge, OwnerState } from "../shared/personal-owner.ts";
 import { rendererClient } from "./bridge.ts";
 
@@ -17,7 +17,7 @@ const owner: OwnerBridge = {
     rendererClient(
       (call) => ipcRenderer.invoke("personal:request", scope, call),
       (listener) => {
-        const receive = (_event: unknown, source: number, event: PersonalEvent) => {
+        const receive = (_event: unknown, source: number, event: PersonalIpcEvent) => {
           if (source === scope) listener(event);
         };
         ipcRenderer.on("personal:event", receive);

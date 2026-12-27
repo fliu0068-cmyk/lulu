@@ -65,6 +65,10 @@ investigation and login expiry still requires a pause before renewal.
 The installed driver runs the default, continuity and usage checks in sequence.
 A local simulation checked the call order. Linux isolation needs separate evidence.
 
+The paired Mac recovery fixture also covers a failed foreground request followed
+by healthy device polls. The window rechecks its identity and catches up from
+its own cursor, keeping an unconfirmed send or stop available for owner review.
+
 ## Acceptance
 
 Track each review, the installed Linux result, local Apple Silicon evidence and any real deployment as separate evidence in [#116](https://github.com/fliu0068-cmyk/lulu/pull/116). Verify that current code is actually loaded after a service restart and that a connected owner can still read the original dialogue without another login. The operator must check counts before and after, and distinguish API responses from phone receipt. Keep human review and release separate.

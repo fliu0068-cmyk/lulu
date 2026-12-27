@@ -1,5 +1,5 @@
 import { pairDevice } from "../../../../packages/personal-service/src/device-transport.ts";
-import type { PersonalEvent } from "../shared/personal.ts";
+import type { PersonalIpcEvent } from "../shared/personal.ts";
 import {
   actions,
   type OwnerAction,
@@ -17,7 +17,7 @@ interface Options {
   choose: () => Promise<string | undefined>;
   save: SaveDialog;
   state: (state: OwnerState) => void;
-  event: (scope: number, event: PersonalEvent) => void;
+  event: (scope: number, event: PersonalIpcEvent) => void;
   open?: typeof ownerLink;
   execute?: typeof exchange;
 }

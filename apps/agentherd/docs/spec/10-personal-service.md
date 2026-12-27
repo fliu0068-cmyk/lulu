@@ -358,6 +358,9 @@ Reject a wrong origin or leaf, redirect or oversized reply. Close the old pool
 when replacing a pin. Poll every 3.5 seconds. Retain the revocable device session
 with its pin for restart. On revocation, clear chat state and require a new
 owner action. Settings and a temporary outage preserve the current draft.
+After a failed send, stop, identity or history read, a healthy poll prompts an
+offline window to verify the device and read from its last continuous sequence.
+An empty poll is sufficient. A lost send or stop acknowledgment stays uncertain.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).

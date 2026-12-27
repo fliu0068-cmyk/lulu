@@ -12,6 +12,9 @@ export interface PersonalIdentity {
 
 export type PersonalEvent = Message | "revoked" | "offline" | "reconnect";
 
+// The private bridge also carries a poll signal for a window that went offline independently.
+export type PersonalIpcEvent = PersonalEvent | "healthy-poll";
+
 export type OriginalSummary = Pick<
   ArtifactVersion,
   "artifactId" | "version" | "title" | "kind" | "length" | "conflict"
@@ -26,7 +29,7 @@ export interface PersonalClient {
   history(after: number): Promise<{ messages: readonly Message[]; latest: number }>;
   send(input: { requestId: string; text: string; replyTo?: string }): Promise<void>;
   stop(requestId: string): Promise<void>;
-  subscribe(listener: (event: PersonalEvent) => void): () => void;
+  subscribe(listener: (event: PersonalEvent) => void, onHealthyPoll?: () => void): () => void;
 }
 
 declare global {

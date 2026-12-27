@@ -165,7 +165,7 @@ export function personalClient(
         throw Error("invalid original");
       return bytes;
     },
-    subscribe(listener: (event: DeviceEvent) => void) {
+    subscribe(listener: (event: DeviceEvent) => void, onHealthyPoll?: () => void) {
       let active = true;
       let offline = false;
       let timer: ReturnType<typeof setTimeout>;
@@ -174,7 +174,10 @@ export function personalClient(
           const page = await history(progress);
           if (!active) return;
           if (offline || page.latest > progress) listener("reconnect");
-          else for (const message of page.messages) if (active) listener(message);
+          else {
+            for (const message of page.messages) if (active) listener(message);
+            if (active) onHealthyPoll?.();
+          }
           offline = false;
         } catch (error) {
           if (!active) return;

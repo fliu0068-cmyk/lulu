@@ -1,5 +1,5 @@
 import { personalClient } from "../../../../packages/personal-service/src/device-transport.ts";
-import type { Message, PersonalEvent, PersonalIdentity } from "../shared/personal.ts";
+import type { Message, PersonalIdentity, PersonalIpcEvent } from "../shared/personal.ts";
 import { type DeviceCall, dispatchDevice } from "./bridge.ts";
 import { createOriginalPickup } from "./originals.ts";
 
@@ -11,7 +11,7 @@ export function ownerDevice(
   auth: { origin: string; token: string; deviceId?: string },
   port: Port,
   choose: SaveDialog,
-  publish: (event: PersonalEvent) => void,
+  publish: (event: PersonalIpcEvent) => void,
 ) {
   const client = personalClient(auth.origin, auth.token, port, 3500);
   const pickup = createOriginalPickup(client, choose);
@@ -46,19 +46,22 @@ export function ownerDevice(
       return { messages: messages.map(display), latest };
     },
   };
-  const off = client.subscribe((event) => {
-    if (!live) return;
-    if (typeof event === "string") {
-      pickup.invalidate();
-      publish(event);
-    } else if (identity) {
-      try {
-        publish(display(event));
-      } catch {
-        publish("revoked");
+  const off = client.subscribe(
+    (event) => {
+      if (!live) return;
+      if (typeof event === "string") {
+        pickup.invalidate();
+        publish(event);
+      } else if (identity) {
+        try {
+          publish(display(event));
+        } catch {
+          publish("revoked");
+        }
       }
-    }
-  });
+    },
+    () => publish("healthy-poll"),
+  );
   return {
     request: async (call: DeviceCall) => {
       if (!live || (call?.type !== "identity" && !identity))

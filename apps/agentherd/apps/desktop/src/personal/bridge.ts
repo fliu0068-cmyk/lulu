@@ -3,8 +3,8 @@ import type {
   OriginalSaveResult,
   OriginalSummary,
   PersonalClient,
-  PersonalEvent,
   PersonalIdentity,
+  PersonalIpcEvent,
 } from "../shared/personal.ts";
 
 type Submission = Parameters<PersonalClient["send"]>[0];
@@ -85,7 +85,7 @@ export async function dispatchDevice(
 
 export function rendererClient(
   invoke: (call: DeviceCall) => Promise<BridgeReply>,
-  subscribe: (fn: (event: PersonalEvent) => void) => () => void,
+  subscribe: (fn: (event: PersonalIpcEvent) => void, onHealthyPoll?: () => void) => () => void,
 ): PersonalClient {
   async function call<T extends DeviceCall>(request: T): Promise<Values[T["type"]]> {
     let response: BridgeReply;
@@ -106,6 +106,11 @@ export function rendererClient(
     history: (after: number) => call({ type: "history", after }),
     send: (input: Submission) => call({ type: "send", input }),
     stop: (id: string) => call({ type: "stop", id }),
-    subscribe,
-  });
+    subscribe(listener, onHealthyPoll) {
+      return subscribe((event) => {
+        if (event === "healthy-poll") onHealthyPoll?.();
+        else listener(event);
+      }, onHealthyPoll);
+    },
+  } satisfies PersonalClient);
 }
