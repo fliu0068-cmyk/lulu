@@ -2,7 +2,11 @@
 
 ## Status and scope
 
-Task 1 passed focused review, including interrupted provider calls and rejected delivery. Task 2 passed independent review and synthetic checks of the controller, redirected submissions and linked production dependencies. Task 3 passed review and isolated Mac checks. Task 4 passed local assembled checks, including paired continuity, Electron and signed updates with a synthetic Linux architecture field on macOS. Independent review, hosted Linux evidence and combined real-device acceptance remain open.
+Task 1 passed focused review, including interrupted provider calls and rejected delivery. Task 2 passed independent review and synthetic checks of the controller, redirected submissions and linked production dependencies. Task 3 passed review and isolated Mac checks. Task 4 passed local assembled checks, including paired continuity, Electron and signed updates with a synthetic Linux architecture field on macOS.
+
+For candidate `31cd708`, the [hosted Linux x86-64 job](https://github.com/fliu0068-cmyk/lulu/actions/runs/52126576615/job/161183450074) ran the offline checks with only loopback available. All 84 desktop tests passed, along with the signed update and rollback checks. The hosted Mac job was skipped. In a separate local check, the signed standalone Mac app read the stopped service status before login.
+
+[PR #116](https://github.com/fliu0068-cmyk/lulu/pull/116) tracks review and CI for the final commit. The live Weixin conversation is still pending. Record confirmation that the reply appeared on the phone separately in the PR.
 
 Lulu issue [#115](https://github.com/fliu0068-cmyk/lulu/issues/115). The prior [personal service](020-lulu-personal-conversation.md) is the local foundation. [021](021-lulu-remote-continuity.md) describes the private pilot. Earlier operator experiments were interrupted and are not a dependency. This plan replaces the temporary-only login direction for the managed profile. Read [spec 10](../docs/spec/10-personal-service.md), [ADR 0165](../docs/adr/0165-lulu-personal-service.md) and [0166](../docs/adr/0166-personal-service-host.md). A managed profile is a separate opt-in path. Preserve the earlier CLI contracts unless the new plan explicitly extends them.
 

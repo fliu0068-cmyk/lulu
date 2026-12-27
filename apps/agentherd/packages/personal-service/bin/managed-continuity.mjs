@@ -116,6 +116,16 @@ export async function continuity({ op, pass, until, count, events, halt, startDa
     await view.reconnect();
     assert.equal(state().phase, "revoked");
     assert.equal(state().messages.length, 0);
+    // Reconnect can fail on identity, and client.history() can fail on the later ack.
+    const revokedHistory = await transport(
+      new Request(`${invite.origin}/v1/history`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ after: 0 }),
+      }),
+    );
+    assert.equal(revokedHistory.status, 401);
+    assert.deepEqual(await revokedHistory.json(), { error: "revoked" });
     await assert.rejects(client.send({ requestId: "revoked", text: "已撤销" }), /revoked/);
     await pass("stop");
     verify();
