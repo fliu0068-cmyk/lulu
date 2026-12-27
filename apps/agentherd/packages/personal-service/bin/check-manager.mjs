@@ -87,8 +87,8 @@ async function control(input, intermediate, halfClose = !intermediate) {
 const op = (name, args = {}) => control({ op: name, ...args });
 const pass = async (name, args) =>
   assert.ok((await op(name, args)).ok, `expected success for ${name}`);
-async function until(check, label) {
-  const deadline = Date.now() + 6000;
+async function until(check, label, timeout = 6000) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (await check()) return;
     await delay(40);
@@ -345,12 +345,16 @@ async function check() {
   await pass("stop");
   scenario("offline");
   await pass("start");
-  await until(() => count("offline") === 3, "bounded polling retries");
+  await until(() => count("offline") >= 3, "receive outage");
   assert.equal((await op("status")).weixin, "offline");
   assert.equal((await client("identity")).status, 200);
   assert.equal((await client("send", { requestId: randomUUID(), text: "模拟失败" })).status, 200);
   await until(async () => (await op("status")).model === "unavailable", "model HTTP error");
-  assert.equal(count("offline"), 3);
+  scenario("recover-poll");
+  await until(() => count("recovered") > 0, "automatic recovery", 15000);
+  const recovered = await op("status");
+  assert.equal(recovered.weixin, "polling");
+  assert.equal(recovered.remainingSends, 0);
   await pass("stop");
   scenario("expired-poll");
   await pass("start");
@@ -424,7 +428,7 @@ async function check() {
       redirected: 1,
       submissions: 6,
       unexpected: 0,
-      retries: 2,
+      retries: count("offline"),
       protected: true,
     }),
   );

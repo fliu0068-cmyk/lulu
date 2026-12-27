@@ -955,9 +955,18 @@ Check the redirect mode on every provider request. Simulate a redirect on the fi
 phone answer. Require one charged submission and one unknown receipt. Crash the
 daemon and resume automatically after an empty drain with no new input or repeat
 submission. A deliberate pause must survive restart. Check two additional lost replies, malformed pilot settings and the six-part
-durable cap across renewal. Exhaust poll retries and keep device access. Report
-a failed model response independently. Reject a wrong generation, missing database,
+durable cap across renewal. Return three HTTP 503 responses. Keep device access
+and report a failed model response independently. Restore the provider and require
+automatic polling with the same exhausted cap. Reject a wrong generation, missing database,
 symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
+
+In the outer [managed listener test](../../../../scripts/lulu-v2/weixin/personal-managed.test.mjs),
+advance a synthetic clock through two outages longer than three failed reads.
+Check the capped delays, reset after a good page, one active poll, the exact
+committed cursor and no answer before an empty drain. Lose a send receipt and
+replay the input. Expect one submission. Stop during a read and during backoff,
+advance the clock and require no wake. Reject malformed responses, missing cursors,
+expired or blocked bindings, failed reservations and failed page commits.
 
 In the outer `personal-channel.test.mjs`, reverse receipt order, fail a replacement
 write and present a stale checkpoint. A replay after renewal cannot restore sending.

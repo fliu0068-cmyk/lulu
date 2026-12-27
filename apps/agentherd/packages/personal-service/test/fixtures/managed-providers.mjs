@@ -78,9 +78,10 @@ globalThis.fetch = async (input, init) => {
     case "/ilink/bot/getupdates": {
       const body = await req.json();
       if (mode === "expired-poll") return json({ ret: -14 });
+      if (mode === "recover-poll") note("recovered");
       if (mode === "offline") {
         note("offline");
-        throw Error("synthetic poll failure");
+        return new Response(null, { status: 503 });
       }
       if (!body.get_updates_buf) return json({ ret: 0, msgs: [], get_updates_buf: "drained" });
       if (body.get_updates_buf === "drained") {

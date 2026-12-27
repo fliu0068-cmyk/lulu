@@ -2,33 +2,42 @@ import { setTimeout as delay } from "node:timers/promises";
 import { nativeTransport, sendPersonalText } from "../transport.mjs";
 import { listenPersonal } from "./listener.mjs";
 
-// Only transport polls can retry. Each new listener must finish its own
-// successful drain. Submissions always go through the durable reservation.
+const backoff = [500, 2000, 8000, 30000];
+const transient = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ECONNABORTED", "ECONNREFUSED",
+  "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+]);
+
+// The locked SDK throws "getUpdates <status>: <body>". Never log the body or
+// treat a JSON parse error, a bad credential or an unknown failure as a timeout.
+function retryable(error) {
+  const status = /^getUpdates (\d{3}):/u.exec(error?.message)?.[1];
+  if (status) return status === "408" || status === "429" || status.startsWith("5");
+  return error?.name === "AbortError" || error?.name === "TimeoutError" ||
+    transient.has(error?.cause?.code ?? error?.code);
+}
+
 export function managedChannel(vault, verifiedRenewal, observe) {
   const auth = vault.state.auth;
   let poller, expired = vault.state.expired;
   const available = () => !expired && vault.remaining() > 0;
+  const interrupt = () => { void poller?.stop().catch(() => {}); };
   const expire = () => {
     expired = true;
     observe("expired");
+    interrupt();
     if (!vault.state.expired) vault.update({expired:true,receipt:null});
   };
-  const api = {
-    async getUpdates(params) {
-      const page = await nativeTransport.getUpdates(params);
-      params.abortSignal.throwIfAborted();
-      if (page.ret === -14 || page.errcode === -14) expire();
-      return page;
-    },
-    async sendPersonalText(params) {
-      params.abortSignal.throwIfAborted();
-      if (!available()) throw Error("unavailable");
-      vault.claim();
-      const result = await sendPersonalText(params);
-      if (result.ret === -14 || result.errcode === -14) expire();
-      return result;
-    },
-  };
+  async function send(params) {
+    params.abortSignal.throwIfAborted();
+    if (!available()) throw Error("unavailable");
+    try { vault.claim(); }
+    finally { if (vault.failed) interrupt(); }
+    const result = await sendPersonalText(params);
+    if (result.ret === -14 || result.errcode === -14) expire();
+    return result;
+  }
   return {
     binding:{ sender:auth.owner, bot:auth.bot, generation:1 },
     managedReadOnly:true,
@@ -36,36 +45,57 @@ export function managedChannel(vault, verifiedRenewal, observe) {
     canSend:() => !!poller?.canSend() && !expired,
     onState(state) { observe(expired ? "expired" : state); },
     attach(service, account) {
-      const retry = new AbortController();
-      const {signal} = retry;
-      const blocked = () => service.inbox.binding(account.owner)?.blocked;
-      // The SDK can still be in a long poll when a send rejects the binding.
-      const unsubscribe = service.store.subscribe(() => {
-        if (!signal.aborted && blocked()) {
-          try { expire(); } finally { void poller?.stop().catch(() => {}); }
-        }
-      });
-      const done = (async () => {
-        try {
-          for (const pause of [0, 500, 2000]) {
-            if (signal.aborted || expired || vault.failed || blocked()) break;
-            if (pause) await delay(pause, undefined, {signal});
-            if (signal.aborted || expired || vault.failed || blocked()) break;
+      if (poller) throw Error("listener already attached");
+      const binding = () => service.inbox.binding(account.owner);
+      async function getUpdates(params) {
+        // Stay inside the sole listener. Each new, committed page starts a fresh
+        // backoff sequence. Only the SDK read is eligible for another attempt.
+        const {abortSignal:signal, get_updates_buf:cursor} = params;
+        let attempt = 0;
+        for (;;) {
+          signal.throwIfAborted();
+          const row = binding();
+          if (expired || vault.failed || !row || row.blocked || row.sender !== account.sender ||
+              row.bot !== account.bot || row.generation !== account.generation || row.cursor !== cursor)
+            throw Error("inactive binding");
+          let page;
+          try {
+            page = await nativeTransport.getUpdates(params);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!retryable(error) || expired || vault.failed) throw Error("poll unavailable");
+            if (!row.recovering) service.inbox.suspend(account);
+            observe("offline");
+            await delay(backoff[attempt], undefined, {signal});
+            attempt = Math.min(attempt + 1, backoff.length - 1);
+            signal.throwIfAborted();
             observe("recovering");
-            poller = listenPersonal(service,account,auth,api,{context:vault.context,available});
-            try { await poller.done; } catch { /* A failed poll closes its own barrier. */ }
-            poller = undefined;
-            if (!signal.aborted) observe(expired ? "expired" : "offline");
+            continue;
           }
-        } catch {
-          if (!signal.aborted) observe(expired ? "expired" : "offline");
-        } finally { unsubscribe(); }
-      })();
+          signal.throwIfAborted();
+          if (page?.ret === -14 || page?.errcode === -14) expire();
+          if (expired || vault.failed || (cursor && page?.get_updates_buf === undefined))
+            throw Error("invalid poll");
+          return page;
+        }
+      }
+      observe("recovering");
+      const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send},
+        {context:vault.context,available});
+      poller = listener;
+      // A rejected send can invalidate the binding during a poll or backoff.
+      const unsubscribe = service.store.subscribe(() => {
+        if (binding()?.blocked) expire();
+      });
+      const done = listener.done.catch(() => {}).finally(() => {
+        unsubscribe();
+        poller = undefined;
+        observe(expired ? "expired" : "offline");
+      });
       return {
         done,
         async stop() {
-          retry.abort();
-          await poller?.stop().catch(() => {});
+          await listener.stop().catch(() => {});
           await done;
         },
       };

@@ -169,8 +169,8 @@ the bot, owner and generation before recovery. A missing or different binding mu
 Do not retain QR data, the API key or reply context in the conversation store. While
 recovering, commit pages before answering and wait for a successful empty poll before
 releasing the barrier. Poll independently of model work and pending delivery. On a
-transport failure stop the listener and keep the barrier closed. The standalone entry
-does not retry. A manager may supervise listener restarts. An unavailable context cannot
+transport failure close the barrier. The standalone listener stops. Only the managed
+listener retries temporary receive failures. An unavailable context cannot
 submit. Shutdown cancels inbound and model work, settles the last receipt and releases
 the database. Require separate evidence for a remote handover, visibility after silence
 and continuity while the desktop is asleep.
@@ -240,9 +240,19 @@ Only a confirmed absent device returns `device` on revoke. A failed write or com
 returns `storage` and the Mac retains the session so the owner can retry.
 
 Weixin may be `unbound`, `scanning`, `recovering`, `polling`, `offline` or `expired`.
-Retry a failed poller at most twice per start, after 0.5 and 2 seconds. Finish its
-predecessor first. Stop retries on expiry or blocked delivery. Keep the active
-device service available. Start a new scan after an explicit stop. Reject another
+Keep one cancellable receive loop. Retry timeouts, temporary DNS, socket and
+connection errors, and HTTP 408, 429 or 5xx responses after 0.5, 2, 8 and then
+30 seconds between attempts. Keep the 30-second delay until a successful page.
+Reset the delay after each committed page, even during catch-up. Preserve the
+cursor and keep device access available. Report `offline` while waiting and
+`recovering` during a retry or catch-up. Only a successful empty page releases
+delivery and restores `polling`. Never retry an uncertain submission.
+
+Stop the loop on a malformed page, a missing established cursor, a non-advancing
+cursor with messages, other HTTP errors, an account rejection, a binding change
+or failed persistence. Expiry (code -14) or blocked delivery requires a new scan.
+Pause and shutdown cancel the current read or delay. A deliberate pause persists
+until an explicit start. Start a new scan after an explicit stop. Reject another
 owner or bot. A verified renewal retires old reply context and unsent work.
 A scan that expires needs a manual retry. If the manager restarts after verifying
 a renewal but before activating it, report `expired` and require a fresh scan.
