@@ -43,6 +43,13 @@ export function nextStep(state: OwnerState): Step {
     return ["pause", "暂停服务", "服务启动遇到问题。先暂停，再核对设置。", "暂时无法启动"];
   if (status.service === "starting" || status.weixin === "scanning")
     return ["refresh", "刷新状态", "服务正在准备，请稍后再检查。", "正在准备连接"];
+  if (status.usagePolicy === "unavailable")
+    return [
+      "refresh",
+      "刷新状态",
+      "请联系管理这台私人服务的人，暂停后核对用量配置，再恢复服务。",
+      "用量配置待核对",
+    ];
   if (status.service === "stopped") {
     if (status.model === "missing")
       return [

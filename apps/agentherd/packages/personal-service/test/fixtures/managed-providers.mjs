@@ -34,7 +34,7 @@ globalThis.fetch = async (input, init) => {
     const body = await req.json();
     if (body.model !== "deepseek-flash" || body.max_tokens !== 128) throw Error("model");
     note("model");
-    if (mode === "offline") return new Response(null, { status: 401 });
+    if (mode === "offline" || mode === "model-failure") return new Response(null, { status: 401 });
     let content = "合成回答";
     if (mode === "continuity") {
       const conversation = JSON.stringify(body.messages);

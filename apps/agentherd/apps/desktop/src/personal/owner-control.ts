@@ -212,22 +212,59 @@ export function statusOf(frame: Frame): ServiceStatus {
     "offline",
     "expired",
   ]);
-  const { canSend } = frame;
+  const { canSend, ongoingCanSend } = frame;
   const remainingSends = count(frame.remainingSends);
+  const attempts = count(frame.attempts);
+  const limit = count(frame.limit);
+  const active = service === "running" && weixin === "polling";
   requireFrame(
     typeof canSend === "boolean" &&
       (!canSend ||
-        (service === "running" && weixin === "polling" && remainingSends && remainingSends > 0)),
+        (active &&
+          attempts !== null &&
+          limit !== null &&
+          limit > 0 &&
+          remainingSends !== null &&
+          remainingSends > 0 &&
+          remainingSends <= 6)),
   );
-  return {
+  const status: ServiceStatus = {
     service,
     model,
     weixin,
     canSend,
-    attempts: count(frame.attempts),
-    limit: count(frame.limit),
+    attempts,
+    limit,
     remainingSends,
   };
+  if (!("usagePolicy" in frame || "submissions" in frame || "ongoingCanSend" in frame))
+    return status;
+
+  const usagePolicy = choice(frame.usagePolicy, ["pilot", "ongoing", "unavailable"]);
+  const submissions = count(frame.submissions);
+  requireFrame(typeof ongoingCanSend === "boolean");
+  if (usagePolicy === "ongoing") {
+    requireFrame(!canSend && remainingSends === null && limit === null);
+    requireFrame(
+      !ongoingCanSend ||
+        (active &&
+          attempts !== null &&
+          submissions !== null &&
+          submissions < Number.MAX_SAFE_INTEGER),
+    );
+    status.canSend = ongoingCanSend;
+  } else {
+    requireFrame(!ongoingCanSend);
+    if (usagePolicy === "pilot") {
+      requireFrame(
+        limit !== null &&
+          limit > 0 &&
+          submissions !== null &&
+          remainingSends === Math.max(0, 6 - submissions),
+      );
+    } else requireFrame(!canSend && remainingSends === 0);
+  }
+  return { ...status, usagePolicy, submissions };
 }
 
 export function invitationOf(frame: Frame) {

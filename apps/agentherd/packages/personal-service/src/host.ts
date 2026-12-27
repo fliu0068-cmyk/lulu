@@ -27,6 +27,8 @@ export type HostChannelState = "recovering" | "polling" | "offline";
 export interface HostChannel {
   /** Opt in only for the manager's live, read-only profile. */
   managedReadOnly?: boolean;
+  /** Recheck the controller's pinned policy immediately before a managed request. */
+  modelPolicy?(): "pilot" | "ongoing" | "unavailable";
   /** One start only. The manager has verified a fresh login and discarded its old context. */
   verifiedRenewal?: boolean;
   onState?(state: HostChannelState): void;
@@ -353,7 +355,13 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
           limits.output,
           () => {
             if (!ready || stopping || !service) throw Error("model offline");
-            claimModelAttempt(service.store, files.owner, limits.requests);
+            const policy = managed && channel?.modelPolicy ? channel.modelPolicy() : "pilot";
+            if (policy !== "pilot" && policy !== "ongoing") throw Error("model unavailable");
+            claimModelAttempt(
+              service.store,
+              files.owner,
+              policy === "ongoing" ? policy : limits.requests,
+            );
           },
           managed ? send : fetch,
         )

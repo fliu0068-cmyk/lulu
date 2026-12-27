@@ -29,22 +29,35 @@ export function controller(root) {
     try { return modelAttempts(db,files.owner); } finally { db.close(); }
   }
   function status() {
-    let attempts = null, limit = files.limits.requests, service = phase;
+    let attempts = null, limit = null, service = phase;
+    let usagePolicy = vault.policy();
     try {
       if (host) {
         const usage = host.usage();
         attempts = usage.attempts;
-        limit = usage.limit ?? limit;
-      } else attempts = storedAttempts();
-    } catch { service = "failed"; }
-    const {key} = vault.state;
-    const remainingSends = vault.remaining();
-    const model = vault.failed ? "unavailable" : !key ? "missing" :
-      attempts !== null && attempts >= limit ? "exhausted" : unavailable ? "unavailable" : "configured";
-    const canSend = service === "running" && weixin === "polling" &&
-      remainingSends > 0 && !!channel?.canSend();
-    return {...ok,service,model,weixin:pendingScan ? "scanning" : weixin,canSend,
-      attempts,limit,remainingSends};
+        limit = usage.limit;
+      } else {
+        // The operator can change the finite host limit while paused.
+        const current = hostFiles(root);
+        if (!current.limits || current.owner !== files.owner) throw Error("profile");
+        limit = current.limits.requests;
+        attempts = storedAttempts();
+      }
+    } catch {
+      service = "failed";
+      usagePolicy = "unavailable";
+    }
+    const {key,spent} = vault.state;
+    const ongoing = usagePolicy === "ongoing";
+    if (ongoing) limit = null;
+    const remainingSends = ongoing ? null : usagePolicy === "pilot" ? Math.max(0,6 - spent) : 0;
+    const model = !key ? "missing" : usagePolicy === "unavailable" ? "unavailable" :
+      attempts !== null && attempts >= (limit ?? Number.MAX_SAFE_INTEGER) ? "exhausted" :
+      unavailable ? "unavailable" : "configured";
+    const ready = service === "running" && weixin === "polling" && !!channel?.canSend();
+    return {...ok,service,model,weixin:pendingScan ? "scanning" : weixin,
+      canSend:ready && remainingSends > 0,attempts,limit,remainingSends,
+      usagePolicy,submissions:vault.failed ? null : spent,ongoingCanSend:ongoing && ready};
   }
   async function login(link) {
     if (phase !== "stopped") return failure("busy");
@@ -70,6 +83,11 @@ export function controller(root) {
     const {key,auth,database} = vault.state;
     if (!key || !auth) return failure("unconfigured");
     if (needsScan()) return failure("expired");
+    const resumePolicy = vault.beginUsage();
+    if (!resumePolicy) {
+      if (vault.state.resume) phase = "failed"; // The owner must explicitly pause before switching.
+      return failure("unconfigured");
+    }
     phase = "starting";
     try {
       // Commit the one-time decision before creating anything. A partial
@@ -89,7 +107,7 @@ export function controller(root) {
       const opened = await managedHost("serve",root,key,channel);
       if (!opened) throw Error("startup");
       host = opened;
-      vault.update({resume:true,pending:false});
+      vault.update({resume:true,resumePolicy,pending:false});
       phase = "running";
       void opened.closed.then(() => {
         if (host === opened) {
@@ -117,6 +135,7 @@ export function controller(root) {
     phase = "stopped";
     weixin = inactive();
     await previous?.stop();
+    vault.endUsage();
     if (!persisted) {
       phase = "failed";
       return failure("storage");

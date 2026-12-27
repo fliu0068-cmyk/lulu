@@ -95,6 +95,7 @@ async function main() {
   try {
     const frame = fixtures(root);
     for (const trial of ["empty", "pipe", "resume"]) {
+      if (trial === "resume") writeFileSync(join(root, "ongoing"), "");
       const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
         cwd: root,
         timeout: 22000,
@@ -212,7 +213,13 @@ async function electron() {
     await click("设置");
     step("settings");
     await until(() => has("微信接收"));
-    await until(() => has("等待微信发来消息"));
+    if (trial === "resume") {
+      await until(() => has("微信已具备回复条件"));
+      assert(await has("持续模式"));
+      assert(await has("累计提交 12 条"));
+      assert(await has("已请求 9 次"));
+      assert(!(await has("试用剩余")));
+    } else await until(() => has("等待微信发来消息"));
     assert(await fits());
     await click("返回对话");
     await until(() => has("合成对话"));
@@ -248,6 +255,16 @@ else if (process.argv[2] === "lulu-control") {
             attempts: 0,
             limit: 20,
             remainingSends: 6,
+            ...(existsSync("ongoing")
+              ? {
+                  usagePolicy: "ongoing",
+                  ongoingCanSend: true,
+                  attempts: 9,
+                  limit: null,
+                  submissions: 12,
+                  remainingSends: null,
+                }
+              : {}),
           };
     process.stdout.write(`${JSON.stringify({ ok: true, ...data })}\n`);
   });

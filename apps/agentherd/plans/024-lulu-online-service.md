@@ -32,6 +32,13 @@ A trusted operator may provision exactly one of two private JSON objects in the 
 
 Keep the old status frame usable for the old pilot. Add an explicit indicator of ongoing use, cumulative Weixin submissions, and an accurate availability signal for new clients. The existing Mac requires a positive remaining count when the old canSend flag is true. Keep legacy status conservative in ongoing mode, with an explicit additional flag for new clients as needed. Verify the old client never infers a fake allowance or crashes. Validate the signal and active state on the new client. Unknown values do not authorize a send. Use read-only operator evidence of actual policy and attempts after reload. No login reset. Document the contract and owner's display.
 
+**Local result.** [ADR 0170](../docs/adr/0170-managed-usage-policy.md) records the
+private opt-in and the pause required to change it. The assembled synthetic run
+reached five model requests and nine Weixin submissions, preserved the device and
+counters through restart, and denied further work after returning to the pilot.
+The Mac fixture displayed ongoing usage and accepted the original pilot frame.
+No live account was used for these checks.
+
 ## Task 3. Keep a late phone question behind a newer desktop decision
 
 [An isolated case](https://github.com/fliu0068-cmyk/lulu/issues/115#issuecomment-8124488735) on c55bf55 showed that an earlier Weixin question received after a desktop stop or correction could start a stale model turn or interrupt a newer Mac answer. The cloud acceptance time of a desktop input and the provider creation time of the phone message are distinct from when a backlog is stored. Protect the newest effective instruction across both entry points. A verified ordinary Weixin question strictly older than a newer accepted desktop instruction must remain readable once, but must not claim a model turn, supersede that instruction, restore an abandoned action, invalidate a newer answer in flight or release duplicate delivery. Preserve receipt and cursor consistency. A late genuine stop can still narrow permission. Preserve precedence for equal timestamps, a strictly new question, a correction during an in-flight turn, unrelated owners, a binding change, restoration of the same existing profile and deduplication. Do not use word matches to decide authorization or drop historical rows. Explain the clock assumption and exact boundary in the specification.

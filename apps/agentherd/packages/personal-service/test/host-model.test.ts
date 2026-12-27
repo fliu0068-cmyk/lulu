@@ -148,3 +148,24 @@ test("stopping a submitted request aborts its transport and cannot restore the s
     service.close();
   }
 });
+
+test("ongoing accounting stops at the last exact integer and never resets a spent pilot", async () => {
+  const { service } = await open(":memory:", async () => {
+    throw Error("unexpected transport");
+  });
+  const { store } = service;
+  try {
+    const usage = () => modelAttempts(store.db, owner);
+    store.db.prepare("UPDATE personal_model_usage SET attempts=?").run(Number.MAX_SAFE_INTEGER - 1);
+    claimModelAttempt(store, owner, "ongoing");
+    expect(usage()).toBe(Number.MAX_SAFE_INTEGER);
+    expect(() => claimModelAttempt(store, owner, "ongoing")).toThrow("model budget");
+    expect(() => claimModelAttempt(store, owner, 1)).toThrow("model budget");
+    expect(usage()).toBe(Number.MAX_SAFE_INTEGER);
+    store.db.exec("DELETE FROM personal_model_usage");
+    expect(() => claimModelAttempt(store, owner, "ongoing")).toThrow();
+    expect(usage).toThrow();
+  } finally {
+    service.close();
+  }
+});

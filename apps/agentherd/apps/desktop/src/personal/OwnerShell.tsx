@@ -7,6 +7,7 @@ import { guidance, nextStep, pending } from "./owner-guidance.ts";
 import "./owner.css";
 
 const service = { running: "运行中", stopped: "已暂停", starting: "启动中", failed: "启动失败" };
+const usage = { pilot: "试用模式", ongoing: "持续模式", unavailable: "用量配置待核对" };
 const model = {
   missing: "未设置",
   configured: "已配置",
@@ -123,7 +124,10 @@ function Settings({
                 <>
                   <div>
                     <dt>私人服务</dt>
-                    <dd>{status ? service[status.service] : "待核对"}</dd>
+                    <dd>
+                      {status ? service[status.service] : "待核对"}
+                      {status?.usagePolicy && <small>{usage[status.usagePolicy]}</small>}
+                    </dd>
                   </div>
                   <div>
                     <dt>模型</dt>
@@ -145,9 +149,14 @@ function Settings({
                     <dt>微信回复</dt>
                     <dd>
                       {status ? (status.canSend ? "具备发送条件" : "暂不能发送") : "待核对"}
-                      {status && status.remainingSends !== null && (
-                        <small>试用剩余 {status.remainingSends} 条</small>
+                      {status?.submissions != null && (
+                        <small>累计提交 {status.submissions} 条</small>
                       )}
+                      {status &&
+                        status.usagePolicy !== "unavailable" &&
+                        status.remainingSends !== null && (
+                          <small>试用剩余 {status.remainingSends} 条</small>
+                        )}
                     </dd>
                   </div>
                 </>

@@ -76,12 +76,30 @@ export function verifiedLogin(value) {
 }
 function validate(state) {
   if (!state || state.v !== 1 || !Number.isSafeInteger(state.spent) ||
-      state.spent < 0 || state.spent > 6 || (state.key !== null && !validModel(state.key)) ||
+      state.spent < 0 || (state.key !== null && !validModel(state.key)) ||
+      (state.resumePolicy !== undefined && !["pilot","ongoing"].includes(state.resumePolicy)) ||
       !["fresh","creating","ready"].includes(state.database) ||
       ["resume","expired","pending"].some(k => typeof state[k] !== "boolean") ||
       (state.database !== "fresh" && !state.auth)) throw Error("state");
   if (state.auth) verifiedLogin(state.auth);
   return Object.freeze(state);
+}
+
+// Only these flat objects are meaningful. Each permitted key/value pair has
+// exactly one colon. Count before parsing, since JSON.parse drops duplicate keys.
+function readPolicy(root) {
+  try {
+    checkRoot(root);
+    const file = join(root, "pilot.json");
+    checkPrivate(file);
+    const text = readPrivate(file);
+    const fields = text.split(":").length - 1;
+    const policy = JSON.parse(text);
+    if (fields === 1 && policy?.maxSends === 6) return "pilot";
+    if (fields === 2 && policy?.maxSends === "ongoing" && policy.maxRequests === "ongoing")
+      return "ongoing";
+  } catch { /* A missing, unsafe or malformed file grants no access. */ }
+  return "unavailable";
 }
 
 export function openVault(root) {
@@ -116,6 +134,7 @@ export function openVault(root) {
       checkPrivate(path);
       if (!key.equals(loadKey()) || sealed !== readPrivate(path)) throw Error("state changed");
       const next = validate({ ...state, ...patch });
+      if (next.spent < state.spent) throw Error("counter");
       const bytes = encrypt(key, next);
       if (bytes.length > 65536) throw Error("state size");
       const temp = join(root, `.managed-${randomUUID()}`);
@@ -130,22 +149,38 @@ export function openVault(root) {
       throw Error("storage");
     }
   }
-  function remaining() {
-    if (failed) return 0;
-    try {
-      const pilot = join(root, "pilot.json");
-      checkPrivate(pilot);
-      const policy = JSON.parse(readPrivate(pilot));
-      return policy?.maxSends === 6 && Object.keys(policy).length === 1 ? 6 - state.spent : 0;
-    } catch { return 0; }
+  // Pin admission for this writer lifetime. After a mismatch even restoring
+  // the file requires a settled stop and a new start.
+  let pinned;
+  function policy() {
+    if (failed) return "unavailable";
+    const current = readPolicy(root);
+    // A crash is not an operator pause. The original envelope could only be
+    // running the pilot, so a missing historical pin cannot opt in.
+    const expected = pinned ?? (state.resume ? state.resumePolicy ?? "pilot" : undefined);
+    if (expected !== undefined && current !== expected) pinned = "unavailable";
+    return pinned ?? current;
+  }
+  function canSubmit() {
+    if (pinned === undefined || state.spent >= Number.MAX_SAFE_INTEGER) return false;
+    const mode = policy();
+    return mode === "ongoing" || (mode === "pilot" && state.spent < 6);
   }
   return {
     get state() { return state; },
     get failed() { return failed; },
     update,
-    remaining,
+    policy,
+    beginUsage() {
+      const mode = policy();
+      if (pinned !== undefined || mode === "unavailable") return false;
+      pinned = mode;
+      return mode;
+    },
+    endUsage() { pinned = undefined; },
+    canSubmit,
     claim() {
-      if (!remaining()) throw Error("send limit");
+      if (!canSubmit()) throw Error("send limit");
       update({ spent:state.spent + 1 });
     },
     context: {

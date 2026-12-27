@@ -7,6 +7,7 @@ import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -25,11 +26,13 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 const continuityMode = process.argv[3] === "--continuity";
+const usageMode = process.argv[3] === "--usage";
 assert.ok(
-  process.argv.length === 3 || (continuityMode && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity]",
+  process.argv.length === 3 || ((continuityMode || usageMode) && process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--continuity|--usage]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
@@ -140,6 +143,179 @@ async function device(path, token, cert, data = {}) {
   });
 }
 
+async function checkUsage() {
+  const { statusOf } = await import("../../../apps/desktop/src/personal/owner-control.ts");
+  const pilot = '{"maxSends":6}';
+  const ongoing = '{"maxSends":"ongoing","maxRequests":"ongoing"}';
+  const policy = (text) => config("pilot.json", text);
+  const current = async () => statusOf(await op("status"));
+  const invalid = async () => {
+    const status = await current();
+    assert.equal(status.usagePolicy, "unavailable");
+    assert.equal(status.canSend, false);
+    assert.equal((await op("start")).error, "unconfigured");
+  };
+  await pass("model", { key });
+  assert.ok((await login("normal")).ok);
+  assert.equal((await op("usage", { policy: "ongoing" })).error, "invalid");
+  await invalid();
+  for (const text of [
+    "",
+    "{",
+    "null",
+    "[]",
+    '{"maxSends":999}',
+    '{"maxSends":6,"maxSends":6}',
+    '{"maxSends":6,"maxRequests":"ongoing"}',
+    '{"maxSends":"ongoing"}',
+    '{"maxSends":"Ongoing","maxRequests":"ongoing"}',
+    '{"maxSends":"ongoing","maxRequests":null}',
+    '{"maxSends":"ongoing","maxRequests":"ongoing","extra":false}',
+    '{"maxSends":6,"maxSends":"ongoing","maxRequests":"ongoing"}',
+    ongoing + " ".repeat(65536),
+  ]) {
+    policy(text);
+    await invalid();
+  }
+  policy(ongoing);
+  const path = file("pilot.json");
+  chmodSync(path, 0o644);
+  await invalid();
+  chmodSync(path, 0o600);
+  linkSync(path, file("linked"));
+  await invalid();
+  unlinkSync(path);
+  symlinkSync(file("linked"), path);
+  await invalid();
+  unlinkSync(path);
+  policy(pilot);
+  config(
+    "host.json",
+    JSON.stringify({ port, mode: "deepseek-flash", maxRequests: 1, maxOutputTokens: 128 }),
+  );
+  assert.equal((await current()).limit, 1);
+  await pass("start");
+  await until(() => count("send") === 1, "pilot reply");
+  assert.equal((await current()).model, "exhausted");
+  policy(ongoing);
+  assert.equal((await current()).usagePolicy, "unavailable");
+  policy(pilot);
+  assert.equal((await current()).canSend, false, "changed policy needs a stopped reload");
+  policy(ongoing);
+  await halt("SIGKILL");
+  await startDaemon();
+  await invalid();
+  assert.equal((await current()).service, "failed");
+  assert.equal(count("send"), 1);
+  assert.equal(count("model"), 1);
+  await pass("stop");
+  policy(' { "maxRequests": "ongoing", "maxSends": "ongoing" } ');
+  const paused = await current();
+  assert.deepEqual(paused, {
+    service: "stopped",
+    model: "configured",
+    weixin: "offline",
+    canSend: false,
+    attempts: 1,
+    limit: null,
+    remainingSends: null,
+    usagePolicy: "ongoing",
+    submissions: 1,
+  });
+  await pass("start");
+  await until(async () => (await current()).canSend, "ongoing delivery");
+  const { invite, cert } = await op("invite");
+  const { token } = await device("pair", invite, cert);
+  const ask = async (text) => {
+    assert.equal(
+      (await device("send", token, cert, { requestId: randomUUID(), text })).status,
+      200,
+    );
+  };
+  const denied = async (text) => {
+    await ask(text);
+    await until(async () => {
+      const { messages } = await device("history", token, cert, { after: 0 });
+      return messages.at(-1)?.kind === "status" && messages.at(-2)?.text === text;
+    }, "denied request");
+  };
+  for (let i = 1; i <= 3; i++) {
+    scenario(i === 3 ? "lost" : "normal");
+    await ask(i === 1 ? pilot : "合成持续追问");
+    await until(() => count("send") === 1 + 2 * i, "ongoing parts");
+  }
+  const wire = await op("status");
+  assert.equal(wire.canSend, false);
+  assert.equal(wire.ongoingCanSend, true);
+  assert.equal(wire.remainingSends, null);
+  assert.equal(wire.limit, null);
+  assert.equal(wire.submissions, 7);
+  assert.equal(wire.attempts, 4);
+  assert.equal(statusOf(wire).canSend, true);
+  await halt();
+  await startDaemon();
+  await until(async () => (await current()).canSend, "ongoing after restart");
+  assert.deepEqual(await op("status"), wire);
+  assert.equal(count("send"), 7);
+  scenario("model-failure");
+  await ask("合成模型故障");
+  await until(async () => (await current()).model === "unavailable", "charged HTTP failure");
+  await until(() => count("send") === 9, "model error status");
+  assert.equal(count("model"), 5);
+  policy("{");
+  await denied("合成无效配置");
+  assert.equal((await current()).usagePolicy, "unavailable");
+  assert.equal(count("model"), 5);
+  assert.equal(count("send"), 9);
+  policy(ongoing);
+  await pass("stop");
+  const stopped = await current();
+  assert.equal(stopped.attempts, 5);
+  assert.equal(stopped.submissions, count("send"));
+  assert.equal(stopped.usagePolicy, "ongoing");
+  scenario("normal");
+  policy(pilot);
+  assert.equal((await current()).remainingSends, 0);
+  await pass("start");
+  await until(async () => (await current()).weixin === "polling", "limited again");
+  const limited = await current();
+  assert.equal(limited.canSend, false);
+  assert.equal(limited.model, "exhausted");
+  assert.equal(limited.limit, 1);
+  assert.equal(limited.attempts, 5);
+  assert.equal(limited.submissions, stopped.submissions);
+  await denied(ongoing);
+  await pass("stop");
+  await halt();
+  assert.equal(count("send"), stopped.submissions);
+  assert.equal(count("model"), 5);
+  assert.equal(count("qr"), 1);
+  assert.equal(count("unsafe"), 0);
+  assert.equal(count("redirect permitted"), 0);
+
+  // The isolated writer has stopped. Exercise the last safe reservation without
+  // iterating over the whole counter range or changing any real account.
+  const module = pathToFileURL(resolve(process.argv[2], "weixin/personal/vault.mjs"));
+  const { openVault } = await import(module.href);
+  policy(ongoing);
+  const vault = openVault(root);
+  assert.ok(vault.beginUsage());
+  vault.update({ spent: Number.MAX_SAFE_INTEGER - 1 });
+  vault.claim();
+  assert.equal(vault.state.spent, Number.MAX_SAFE_INTEGER);
+  assert.throws(() => vault.claim(), /send limit/);
+  assert.throws(() => vault.update({ spent: 0 }), /storage/);
+  assert.equal(openVault(root).state.spent, Number.MAX_SAFE_INTEGER);
+  console.log(
+    JSON.stringify({
+      synthetic: true,
+      pilotRestored: true,
+      attempts: 5,
+      submissions: count("send"),
+    }),
+  );
+}
+
 async function check() {
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -177,6 +353,7 @@ async function check() {
   config("events", "");
   scenario("normal");
   await startDaemon();
+  if (usageMode) return checkUsage();
   if (continuityMode) {
     const { continuity } = await import("./managed-continuity.mjs");
     await pass("model", { key });
@@ -204,6 +381,9 @@ async function check() {
     weixin: "unbound",
     canSend: false,
     attempts: 0,
+    usagePolicy: "unavailable",
+    submissions: 0,
+    ongoingCanSend: false,
     limit: 8,
     remainingSends: 0,
   });
@@ -252,6 +432,9 @@ async function check() {
     weixin: "polling",
     canSend: true,
     attempts: 1,
+    usagePolicy: "pilot",
+    submissions: 1,
+    ongoingCanSend: false,
     limit: 8,
     remainingSends: 5,
   });
@@ -316,7 +499,10 @@ async function check() {
   assert.equal(count("send"), spent);
   config("pilot.json", '{"maxSends":999}');
   assert.equal((await op("status")).canSend, false);
+  await pass("stop");
   config("pilot.json", '{"maxSends":6}');
+  await pass("start");
+  await until(async () => (await op("status")).canSend, "policy reloaded");
   assert.equal(
     (await client("send", { requestId: randomUUID(), text: "甲".repeat(5700) })).status,
     200,
@@ -352,8 +538,8 @@ async function check() {
   await until(async () => (await op("status")).model === "unavailable", "model HTTP error");
   scenario("recover-poll");
   await until(() => count("recovered") > 0, "automatic recovery", 15000);
+  await until(async () => (await op("status")).weixin === "polling", "empty recovery page");
   const recovered = await op("status");
-  assert.equal(recovered.weixin, "polling");
   assert.equal(recovered.remainingSends, 0);
   await pass("stop");
   scenario("expired-poll");

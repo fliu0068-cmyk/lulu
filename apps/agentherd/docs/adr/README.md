@@ -173,3 +173,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0167](0167-private-owner-controller.md) | Manage one private profile independently of chat | Local implementation |
 | [0168](0168-private-mac-connection.md) | Open the private Mac client before pairing | Local implementation |
 | [0169](0169-signed-personal-update.md) | Sign the program separately from the private service connection | Local implementation |
+| [0170](0170-managed-usage-policy.md) | Let a local operator select ongoing managed usage | Local implementation |

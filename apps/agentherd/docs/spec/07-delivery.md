@@ -960,6 +960,16 @@ and report a failed model response independently. Restore the provider and requi
 automatic polling with the same exhausted cap. Reject a wrong generation, missing database,
 symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
 
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --usage`
+with the same isolated providers. Reject missing, partial, duplicate, oversized,
+linked and public configurations. Reject a management setter. Change the running
+pilot to ongoing, kill the daemon and require a deliberate pause before admission.
+Keep the original login. Cross the original model and six-part limits, lose two
+send results, restart and fail a model request. Deny both transports after a live
+policy fault. Return to the pilot with both limits exhausted. Check that chat
+cannot opt in, the last safe reservation succeeds and neither counter can wrap.
+Check paused and running totals and the conservative legacy fields.
+
 In the outer [managed listener test](../../../../scripts/lulu-v2/weixin/personal-managed.test.mjs),
 advance a synthetic clock through two outages longer than three failed reads.
 Check the capped delays, reset after a good page, one active poll, the exact
@@ -982,6 +992,10 @@ These checks do not establish unattended uptime or real phone receipt.
 ### E2E-LULU-PRIVATE-MAC
 
 Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.
+Accept legacy pilot fields and validate the ongoing signal separately. Reject
+unknown policy, incomplete or contradictory counts and an inactive sender.
+In the Electron check, reconnect to the ongoing fixture. Show cumulative counts
+and the actual reply state without a fabricated remaining allowance.
 Check invalid settings, private permissions, no-input startup and old device
 input. Replace the host key, cancel a verification, change the owner and lose a
 status response. Reject stale IPC and a pairing response after disconnect.

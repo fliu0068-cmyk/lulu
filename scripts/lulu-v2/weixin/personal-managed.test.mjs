@@ -22,7 +22,7 @@ async function fixture(t, responses, sendResult) {
   const stats = { active:0, peak:0, polls:[], answers:0, sends:0, spent:0, states:[] };
   const vault = {
     state:{auth,expired:false},
-    remaining:() => 6 - stats.spent,
+    canSubmit:() => stats.spent < 6,
     claim() { stats.spent++; },
     update(patch) { Object.assign(this.state,patch); },
   };

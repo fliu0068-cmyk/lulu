@@ -87,3 +87,57 @@ it("projects public fields only and rejects inconsistent send readiness", () => 
   expect(() => statusOf({ ...state, model: "unrecognized" })).toThrow();
   expect(() => statusOf({ ...state, attempts: -1 })).toThrow();
 });
+
+it("accepts a checked ongoing signal without granting a legacy allowance", () => {
+  const legacy = {
+    service: "running",
+    model: "configured",
+    weixin: "polling",
+    canSend: false,
+    attempts: 9,
+    limit: null,
+    remainingSends: null,
+  };
+  // This is the exact field subset understood by pre-policy clients.
+  expect(statusOf(legacy)).toEqual(legacy);
+  const ongoing = {
+    ...legacy,
+    usagePolicy: "ongoing",
+    ongoingCanSend: true,
+    submissions: 12,
+  };
+  expect(statusOf(ongoing)).toEqual({
+    ...legacy,
+    canSend: true,
+    usagePolicy: "ongoing",
+    submissions: 12,
+  });
+  expect(statusOf({ ...ongoing, service: "stopped", ongoingCanSend: false }).canSend).toBe(false);
+  for (const change of [
+    { usagePolicy: "unknown" },
+    { usagePolicy: undefined },
+    { usagePolicy: "pilot" },
+    { canSend: true },
+    { limit: 9 },
+    { remainingSends: 1 },
+    { ongoingCanSend: "yes" },
+    { ongoingCanSend: undefined },
+    { submissions: -1 },
+    { submissions: null },
+    { submissions: Number.MAX_SAFE_INTEGER },
+    { submissions: Number.MAX_SAFE_INTEGER + 1 },
+    { attempts: null },
+    { service: "stopped" },
+    { weixin: "recovering" },
+  ])
+    expect(() => statusOf({ ...ongoing, ...change })).toThrow();
+  const pilot = { ...legacy, limit: 10, remainingSends: 2, canSend: true };
+  expect(statusOf(pilot)).toEqual(pilot);
+  for (const change of [{ limit: null }, { attempts: null }, { remainingSends: 7 }])
+    expect(() => statusOf({ ...pilot, ...change })).toThrow();
+  const current = { ...pilot, usagePolicy: "pilot", submissions: 4, ongoingCanSend: false };
+  expect(statusOf(current).canSend).toBe(true);
+  expect(() => statusOf({ ...current, submissions: 6 })).toThrow();
+  expect(() => statusOf({ ...current, ongoingCanSend: true })).toThrow();
+  expect(() => statusOf({ ...current, usagePolicy: "unavailable" })).toThrow();
+});

@@ -21,7 +21,7 @@ function retryable(error) {
 export function managedChannel(vault, verifiedRenewal, observe) {
   const auth = vault.state.auth;
   let poller, expired = vault.state.expired;
-  const available = () => !expired && vault.remaining() > 0;
+  const available = () => !expired && vault.canSubmit();
   const interrupt = () => { void poller?.stop().catch(() => {}); };
   const expire = () => {
     expired = true;
@@ -41,6 +41,7 @@ export function managedChannel(vault, verifiedRenewal, observe) {
   return {
     binding:{ sender:auth.owner, bot:auth.bot, generation:1 },
     managedReadOnly:true,
+    modelPolicy:vault.policy,
     verifiedRenewal,
     canSend:() => !!poller?.canSend() && !expired,
     onState(state) { observe(expired ? "expired" : state); },

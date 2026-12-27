@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -219,7 +219,7 @@ is inconclusive. Read status before acting again. Do not echo private frames.
 
 | Request | Result or effect |
 | --- | --- |
-| `{"op":"status"}` | Return `service`, `model`, `weixin`, `canSend`, `attempts`, `limit` and `remainingSends`. No provider probe. |
+| `{"op":"status"}` | Return `service`, `model`, `weixin`, `canSend`, `attempts`, `limit`, `remainingSends`, `usagePolicy`, `submissions` and `ongoingCanSend`. No provider probe. |
 | `model` with `key` | Store 12 to 512 visible ASCII characters while stopped. Never return the credential. |
 | `login` | Start a disposable QR worker while stopped. Stream `{"event":"qr","png":DATA_URL}` and optional `{"event":"verify"}` before the final line. |
 | `verify` with `code` | Supply 3 to 12 decimal digits as a string after a prompt. Permit at most five prompts per scan. |
@@ -261,13 +261,45 @@ Report `canSend` only when polling, current context and remaining capacity agree
 Before admitting a replacement page, invalidate prior context. Choose the newest
 eligible direct receipt by time and then numeric message ID. A replay cannot supply
 new context. Match the binding and received sequence checkpoint on restart. Empty
-drains and desktop turns leave this checkpoint intact. A missing or invalid 0600
-`pilot.json` disables submission. The private pilot accepts only `{"maxSends":6}`.
-Charge every submitted part durably before the provider call, including a lost
-response. Managed Weixin and model requests reject HTTP redirects. A redirected
-Weixin submission consumes one slot and remains unknown without a retry.
-A stop, login or restart cannot replenish those slots. See
-[ADR 0167](../adr/0167-private-owner-controller.md) for the storage boundary.
+drains and desktop turns leave this checkpoint intact.
+
+### Managed usage policy
+
+The trusted local operator supplies a single-link, owner-only 0600 regular file
+`pilot.json` in the 0700 profile. Accept exactly these two objects, allowing key
+order and JSON whitespace. Reject missing, unsafe, malformed, oversized or duplicate
+fields. No management frame, chat, login or program update can select a mode.
+
+| File content | `usagePolicy` | Request limit | Weixin submissions |
+| --- | --- | --- | --- |
+| `{"maxSends":6}` | `pilot` | Positive `host.json` limit | Six across the profile lifetime |
+| `{"maxSends":"ongoing","maxRequests":"ongoing"}` | `ongoing` | No fixed pilot limit | No fixed pilot limit |
+
+Check the policy at start and before each model attempt and each Weixin part.
+A mismatch or invalid file reports `unavailable` and blocks both. Keep this
+decision through the current run. Persist the selected mode with resume intent.
+After a crash, a missing historical mode permits only a pilot resume. A changed
+mode requires an explicit stop before a new start. When paused, read the current
+configuration and stored counts without contacting a provider. While running,
+use the active host limit. The standalone host retains its positive request cap.
+
+Charge the original sealed `spent` and SQLite `personal_model_usage.attempts`
+before their respective provider calls. No stop, rescan, restart, policy change
+or lost response restores a reservation. Reject the next increment at the safe
+integer boundary. Keep every configured output ceiling and reject redirects.
+An interrupted Weixin submission remains unknown without a retry.
+
+Report cumulative `submissions` and `attempts`, or null if unknown. A submission
+counts a reserved part even if the phone never received it. Pilot
+`remainingSends` is the greater of zero and six minus `submissions`. A paused
+profile never advertises readiness. In ongoing mode both `limit` and
+`remainingSends` are null and legacy `canSend` is false. Only `ongoingCanSend`
+can indicate readiness there. Require a running service, polling, a current reply
+context and safe counters. In other modes that flag is false. Unknown policy or
+conflicting signals cannot authorize a send. The new Mac also accepts the original
+pilot frame without the three new fields. A null limit alone never selects ongoing use.
+See [ADR 0170](../adr/0170-managed-usage-policy.md) and the
+[operator procedure](../../../../scripts/lulu-v2/personal-update/README.md#switch-the-managed-usage-policy).
 
 ## Private Mac connection
 

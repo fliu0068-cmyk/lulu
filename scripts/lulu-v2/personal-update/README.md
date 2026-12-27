@@ -74,6 +74,39 @@ The output file must be new. Supply its bytes on standard input to the authorize
 
 To roll back a code-only update, use the retained clean, compatible earlier build, obtain a new check report and sign that build against the current revision. Submit it through the same update operation, verify the installed revision and perform the normal supervised restart. Returning to the original pre-manager bootstrap or downgrading an incompatible profile schema requires independent owner recovery. Do not delete profile files as a rollback step.
 
+## Switch the managed usage policy
+
+Only the trusted local profile operator can make this change. The default pilot
+uses `{"maxSends":6}` and the positive numeric `maxRequests` in `host.json`.
+Ongoing use requires the owner's explicit acceptance of provider costs. It removes
+both trial ceilings. Output, provider, identity and per-part checks still apply.
+
+1. Verify the target profile, running revision and sole listener. Record both
+   counts from `{"op":"status"}`. Request `{"op":"stop"}`, wait for success and
+   confirm `stopped`. A lost response or failed pause is inconclusive. Do not edit
+   a running profile or use a supervisor restart as a pause.
+2. Check the existing database read-only. Inspect `personal_inbox` rows in
+   `pending`, `processing` or `held` and `personal_actions` and `personal_delivery`
+   rows in `ready` or `submitting`. Check split replies left behind at exhaustion.
+   Stop on outstanding work, an uncertain owner or inconsistent counts. Resolve
+   outstanding work with the owner first. Preserve unknown outcomes without replay.
+3. Verify the current file and directory owner and permissions. In the same private
+   0700 profile, create a new regular file exclusively at 0600. Write only
+   `{"maxSends":"ongoing","maxRequests":"ongoing"}` or the pilot object. Sync the
+   file, rename it over `pilot.json` atomically and sync the directory. Never change
+   the host settings, sealed state, credentials or database to grant more uses.
+4. Read status while stopped. Confirm `usagePolicy`, `attempts` and `submissions`.
+   Start with `{"op":"start"}`, then read status again. Verify the original
+   binding, counts and single listener. No scan or model probe is required.
+   A changed live file blocks new reservations. A crash cannot admit a different
+   mode. Recheck the profile and explicitly pause before retrying.
+
+The two cumulative counts include failed and uncertain attempts. Resuming pilot
+use after six or more parts leaves zero remaining. An old daemon that rejects
+counts above six is no longer a compatible rollback target. Original Mac clients
+can read pilot status but show no send readiness in ongoing mode. Upgrade the Mac
+to see ongoing availability. The signed program update never provisions this file.
+
 ## Compatibility with the bootstrap
 
 The wire format is the deployed format 1. The envelope contains Base64 `payload` and `signature`. The payload contains `format`, `base`, `runtime`, `previous` and Base64 `files`. Verification uses OpenSSH's existing `lulu-update` identity and namespace. Both tools and the local fixture use SHA-256 for revisions and file identity. No dependency installation, profile content or private rollout value travels in the package.

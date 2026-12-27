@@ -28,14 +28,18 @@ export function modelAttempts(db: DatabaseSync, owner: string) {
 
 // Charge the attempt before handing the request to the transport. A timeout, a lost
 // reply or a restart cannot restore budget. Tool continuations also take a slot.
-export function claimModelAttempt(store: PersonalStore, owner: string, limit: number) {
+export function claimModelAttempt(store: PersonalStore, owner: string, limit: number | "ongoing") {
+  // Even ongoing counters must remain exact in SQLite and on the status wire.
+  const ceiling = limit === "ongoing" ? Number.MAX_SAFE_INTEGER : limit;
   store.write(() => {
     if (
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
+      !Number.isSafeInteger(ceiling) ||
+      ceiling < 1 ||
       store.db
-        .prepare("UPDATE personal_model_usage SET attempts=attempts+1 WHERE owner=? AND attempts<?")
-        .run(owner, limit).changes !== 1
+        .prepare(
+          "UPDATE personal_model_usage SET attempts=attempts+1 WHERE owner=? AND attempts>=0 AND attempts<?",
+        )
+        .run(owner, ceiling).changes !== 1
     )
       throw Error("model budget");
   });

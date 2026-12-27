@@ -8,6 +8,9 @@ export interface ServiceStatus {
   attempts: number | null;
   limit: number | null;
   remainingSends: number | null;
+  /** Absent on the original six-part controller. */
+  usagePolicy?: "pilot" | "ongoing" | "unavailable";
+  submissions?: number | null;
 }
 
 export const actions = [
