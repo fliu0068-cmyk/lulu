@@ -16,7 +16,9 @@ export function controller(root) {
   if (!files.limits) throw Error("profile");
   const vault = openVault(root);
   let host, channel, active, pendingScan, unavailable = false;
-  let phase = "stopped", renewal = false, closing = false;
+  // Until automatic resume succeeds, the profile still needs an explicit
+  // pause. Even an expired login cannot turn a failed resume into a stop.
+  let phase = vault.state.resume ? "failed" : "stopped", renewal = false, closing = false;
   const needsScan = () => vault.state.expired || (vault.state.pending && !renewal);
   const inactive = () => needsScan() ? "expired" : vault.state.auth ? "offline" : "unbound";
   let weixin = inactive();
@@ -60,7 +62,7 @@ export function controller(root) {
       usagePolicy,submissions:vault.failed ? null : spent,ongoingCanSend:ongoing && ready};
   }
   async function login(link) {
-    if (phase !== "stopped") return failure("busy");
+    if (phase !== "stopped" || vault.state.resume) return failure("busy");
     const worker = scan(link.emit);
     pendingScan = worker;
     link.receive(worker);
@@ -72,7 +74,7 @@ export function controller(root) {
       const pending = vault.state.database === "ready";
       // After a crash during renewal, require another authenticated scan. Never
       // reconstruct a permission to unblock delivery from persisted state.
-      vault.update({auth,receipt:null,expired:false,pending,resume:false});
+      vault.update({auth,receipt:null,expired:false,pending});
       renewal = pending;
       weixin = "offline";
       return ok;
@@ -84,10 +86,7 @@ export function controller(root) {
     if (!key || !auth) return failure("unconfigured");
     if (needsScan()) return failure("expired");
     const resumePolicy = vault.beginUsage();
-    if (!resumePolicy) {
-      if (vault.state.resume) phase = "failed"; // The owner must explicitly pause before switching.
-      return failure("unconfigured");
-    }
+    if (!resumePolicy) return failure("unconfigured");
     phase = "starting";
     try {
       // Commit the one-time decision before creating anything. A partial

@@ -37,7 +37,8 @@ The [private Mac connection](../adr/0168-private-mac-connection.md) can manage t
 A [signed program update](../adr/0169-signed-personal-update.md) can replace compatible code while retaining the private profile.
 An [operator-selected usage policy](../adr/0170-managed-usage-policy.md) can lift both
 pilot limits on the managed profile. Both counters remain durable. An update alone
-cannot change the policy. The standalone host keeps its configured request limit.
+cannot change the policy. An expired login during automatic resume still requires
+an explicit pause before renewal. The standalone host keeps its configured request limit.
 The personal entry never handles agent approvals. The original product retains all defaults below.
 
 ## Frozen defaults (0.2.0)

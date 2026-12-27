@@ -98,11 +98,11 @@ async function until(check, label, timeout = 6000) {
   }
   throw Error(`fixture timeout: ${label}`);
 }
-async function startDaemon() {
+async function startDaemon(probe = async () => (await op("status")).ok) {
   daemon = launch("daemon");
   await until(async () => {
     if (daemon.exitCode !== null) throw Error("daemon unavailable");
-    return existsSync(file("manager.sock")) && (await op("status")).ok;
+    return existsSync(file("manager.sock")) && (await probe());
   }, "control endpoint");
 }
 async function halt(signal = "SIGTERM") {
@@ -286,10 +286,60 @@ async function checkUsage() {
   assert.equal(limited.submissions, stopped.submissions);
   await denied(ongoing);
   await pass("stop");
+  assert.equal(count("qr"), 1);
+
+  // This probe is rejected by the frame parser before the controller reads the
+  // policy. A status handshake would mask a login-first resume bypass.
+  const probe = async () => (await op("invalid")).error === "invalid";
+  const observed = [];
+  for (const first of ["login", "status"]) {
+    policy(pilot);
+    scenario("expired-poll");
+    await pass("start");
+    await until(async () => (await current()).weixin === "expired", "expired running pilot");
+    policy(ongoing);
+    await halt("SIGKILL");
+    await startDaemon(probe);
+    scenario("normal");
+    if (first === "status") await current();
+    const scans = count("qr");
+    const scan = await control({ op: "login" }, () => {});
+    const start = await op("start");
+    const blocked = await current();
+    observed.push({
+      first,
+      scans: count("qr") - scans,
+      login: scan.error ?? "accepted",
+      start: start.error ?? "accepted",
+      service: blocked.service,
+      policy: blocked.usagePolicy,
+    });
+    await pass("stop");
+    assert.ok((await login("normal")).ok);
+    await pass("start");
+    await until(async () => (await current()).weixin === "polling", "renewal after pause");
+    const resumed = await current();
+    assert.equal(resumed.usagePolicy, "ongoing");
+    assert.equal(resumed.attempts, stopped.attempts);
+    assert.equal(resumed.submissions, stopped.submissions);
+    assert.equal((await device("identity", token, cert)).status, 200);
+    await pass("stop");
+  }
+  assert.deepEqual(
+    observed,
+    ["login", "status"].map((first) => ({
+      first,
+      scans: 0,
+      login: "busy",
+      start: "expired",
+      service: "failed",
+      policy: "unavailable",
+    })),
+  );
   await halt();
   assert.equal(count("send"), stopped.submissions);
   assert.equal(count("model"), 5);
-  assert.equal(count("qr"), 1);
+  assert.equal(count("qr"), 3);
   assert.equal(count("unsafe"), 0);
   assert.equal(count("redirect permitted"), 0);
 

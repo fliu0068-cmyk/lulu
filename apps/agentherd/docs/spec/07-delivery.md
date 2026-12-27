@@ -964,7 +964,11 @@ Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --usag
 with the same isolated providers. Reject missing, partial, duplicate, oversized,
 linked and public configurations. Reject a management setter. Change the running
 pilot to ongoing, kill the daemon and require a deliberate pause before admission.
-Keep the original login. Cross the original model and six-part limits, lose two
+Keep the original login. In separate expired-login restarts, try login before
+status and status before login. Reject both scans without opening a QR worker.
+Expose a failed service with an explicit pause on the Mac. Pause, renew, start
+and verify the original counters and device in both cases.
+Cross the original model and six-part limits, lose two
 send results, restart and fail a model request. Deny both transports after a live
 policy fault. Return to the pilot with both limits exhausted. Check that chat
 cannot opt in, the last safe reservation succeeds and neither counter can wrap.

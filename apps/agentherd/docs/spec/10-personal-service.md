@@ -279,7 +279,10 @@ Check the policy at start and before each model attempt and each Weixin part.
 A mismatch or invalid file reports `unavailable` and blocks both. Keep this
 decision through the current run. Persist the selected mode with resume intent.
 After a crash, a missing historical mode permits only a pilot resume. A changed
-mode requires an explicit stop before a new start. When paused, read the current
+mode requires an explicit stop before a new start. If automatic resume fails
+because the login expired, report `failed` with Weixin `expired`. Reject a scan
+until a successful stop clears resume intent. Reading status first must not
+change the outcome. The Mac offers pause, then renewal. When paused, read the current
 configuration and stored counts without contacting a provider. While running,
 use the active host limit. The standalone host retains its positive request cap.
 

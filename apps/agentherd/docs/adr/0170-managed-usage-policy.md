@@ -21,7 +21,8 @@ Pin the policy when opening the writer. Check the file before each reservation.
 A discrepancy disables both kinds of submission until a controlled pause and start.
 Seal the mode with the existing resume intent. An old running profile without a
 recorded mode can only resume the pilot. A crash cannot authorize a change.
-Keep the original counters in the vault and SQLite. Stop before loss of integer
+An expired login cannot clear resume intent. A failed automatic resume requires
+an explicit pause before a new scan. Keep the original counters in the vault and SQLite. Stop before loss of integer
 precision. A failed reservation cannot grant permission.
 
 Report the selected mode and both cumulative counts separately from availability.

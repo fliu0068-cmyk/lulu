@@ -237,3 +237,41 @@ it("keeps the paired identity after a failed revocation and retries the same dev
   expect(profile.read()?.session).toBeUndefined();
   owner.close();
 });
+
+it("offers an explicit pause before renewing an expired automatic resume", async () => {
+  const { owner, execute } = fixture();
+  let paused = false;
+  execute.mockImplementation(async (_, { op }) => {
+    if (op === "stop") {
+      paused = true;
+      return {};
+    }
+    expect(op).toBe("status");
+    return {
+      ...settled,
+      service: paused ? "stopped" : "failed",
+      weixin: "expired",
+      model: paused ? "configured" : "unavailable",
+      usagePolicy: paused ? "ongoing" : "unavailable",
+      submissions: 7,
+      attempts: 4,
+      limit: paused ? null : 1,
+      remainingSends: paused ? null : 0,
+      ongoingCanSend: false,
+    };
+  });
+  try {
+    await owner.start(Promise.resolve(folder));
+    expect(nextStep(owner.read())[0]).toBe("pause");
+    await owner.act(owner.read().scope, "pause");
+    expect(execute.mock.calls.map(([, request]) => request.op)).toEqual([
+      "status",
+      "stop",
+      "status",
+    ]);
+    expect(nextStep(owner.read())[0]).toBe("login");
+    expect(owner.read().status).toMatchObject({ attempts: 4, submissions: 7, canSend: false });
+  } finally {
+    owner.close();
+  }
+});

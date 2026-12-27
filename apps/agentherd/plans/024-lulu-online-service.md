@@ -37,7 +37,9 @@ private opt-in and the pause required to change it. The assembled synthetic run
 reached five model requests and nine Weixin submissions, preserved the device and
 counters through restart, and denied further work after returning to the pilot.
 The Mac fixture displayed ongoing usage and accepted the original pilot frame.
-No live account was used for these checks.
+An expired restart now requires an explicit pause before scanning, whether the
+owner checks status first or opens login directly. Both orders retained the
+original counters and device in the synthetic check. No live account was used.
 
 ## Task 3. Keep a late phone question behind a newer desktop decision
 
