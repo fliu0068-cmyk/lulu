@@ -392,3 +392,46 @@ test("does not mistake a known installed module's total removal for a fresh data
   await expect(base.captureChanges(missing)).rejects.toThrow(/Incomplete.*mail/i);
   expect(existsSync(join(missing, "snapshot.sqlite"))).toBe(false);
 });
+
+test("a prior profile gains an order checkpoint without rewriting the base or reactivating a late question", async ({
+  fixture,
+}) => {
+  const { dir, service } = fixture;
+  const page = (previous: string, next: string, id: string, at: number, text: string) => ({
+    ...account,
+    previous,
+    next,
+    continuous: true,
+    messages: [{ ...account, direct: true, id, at, text }],
+  });
+  const prior = service();
+  prior.inbox.bind(account, 0);
+  prior.inbox.receive(page("", "old", "18", 80, "停止"));
+  prior.store.db.exec("DROP TABLE personal_receive_order");
+  const original = prior.timeline.page(owner, 0);
+  prior.close();
+
+  const current = service();
+  const capture = await beginRecovery(current.store, join(dir, "base"));
+  expect(current.inbox.cursor(owner)).toBe("old");
+  expect(current.timeline.page(owner, 0)).toEqual(original);
+  current.inbox.receive(page("old", "new", "23", 90, "停止"));
+  const stopped = current.store.head(owner).stopped;
+  current.inbox.receive(page("new", "late", "22", 90, "迟到的请求"));
+  expect(current.store.head(owner).latest).toBe(stopped);
+  expect(current.inbox.pending(owner)).toEqual([]);
+  const { changePath, proof } = await capture.captureChanges(join(dir, "delta"));
+  current.close();
+
+  const restored = restoreRecovery(capture.basePath, changePath, proof, join(dir, "restored"));
+  const copy = service(restored.path);
+  expect(copy.inbox.binding(owner)).toMatchObject({ cursor: "late", blocked: 1 });
+  expect(copy.store.head(owner)).toMatchObject({ latest: stopped, stopped });
+  expect(
+    copy.store.db.prepare("SELECT at,id FROM personal_receive_order WHERE owner=?").get(owner),
+  ).toMatchObject({ at: 90, id: "23" });
+  expect(copy.inbox.pending(owner)).toEqual([]);
+  expect(copy.timeline.page(owner, 0).messages.slice(0, original.latest)).toEqual(
+    original.messages,
+  );
+});

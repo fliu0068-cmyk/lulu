@@ -262,6 +262,7 @@ extendedKeyUsage=serverAuth
 
   await host.next("revoked", `revoke ${other.deviceId}`);
   await assert.rejects(second.identity(), /revoked/u);
+  await host.next("rejected", `revoke ${other.deviceId}`);
   await host.next("invited", "invite unused");
   const incomplete = connect(config.port, "127.0.0.1");
   incomplete.on("error", () => {});

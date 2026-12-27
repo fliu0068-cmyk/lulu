@@ -6,9 +6,13 @@
 - Depends on [020](020-lulu-personal-conversation.md) A2–A4, L6, P6 and [ADR 0166](../docs/adr/0166-personal-service-host.md).
 - Planned at `9dd4773f60d084a07c258576d6a723f936383f10`, local L6 tree `a61961580d749665b9cdf711641a6434e449513d`, 2026-12-27. Local issue draft L7.
 
-## Current execution boundary
+## Historical handoff boundary
 
-The machine owner now coordinates installation with the server operator.
+[Plan 023](023-lulu-managed-connection.md) tracks the subsequent Mac management,
+startup and recovery work. The following account records the earlier handoff.
+Phone visibility and a real sleep test remain separate acceptance items.
+
+At handoff, the machine owner coordinated installation with the server operator.
 The operator confirmed a compatible Ubuntu x86-64 machine and created an empty
 private directory. No upload, startup or real binding followed. Hand off the
 standalone Linux payload and the configuration contract. Do not run more
@@ -22,7 +26,7 @@ A phone must receive a known opening while the desktop sleeps. A follow-up and
 correction must use the same history. See [the personal spec](../docs/spec/10-personal-service.md).
 Separate owner approval for this pilot is required. Plan 020 stays local.
 
-## Current state and scope
+## Scope at handoff
 
 First check `git diff --stat 9dd4773f..HEAD -- apps/agentherd scripts/lulu-v2 docs`
 and compare the working tree to the L6 snapshot, including untracked files.

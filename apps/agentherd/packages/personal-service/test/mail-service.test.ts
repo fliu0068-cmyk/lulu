@@ -59,6 +59,7 @@ async function setup(
   const paired = await pairDevice(origin, s.devices.invite(owner), port);
   const client = personalClient(origin, paired.token, port);
   let count = 0;
+  let eventId = 0;
   const batch = (...texts: string[]) => {
     const previous = s.inbox.cursor(owner) ?? "";
     const next = `page-${++count}`;
@@ -67,10 +68,10 @@ async function setup(
       previous,
       next,
       continuous: true,
-      messages: texts.map((text, i) => ({
+      messages: texts.map((text) => ({
         ...account,
         text,
-        id: `${next}-${i}`,
+        id: String(++eventId),
         at: 1000,
         direct: true,
       })),

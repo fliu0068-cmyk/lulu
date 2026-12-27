@@ -202,6 +202,11 @@ export class Actions {
         owner,
         through,
       );
+      // A claimed part may already be on the wire. Stop only the still-unclaimed
+      // queue, including the rest of a split reply, before publishing the receipt.
+      db.prepare(
+        "UPDATE personal_delivery SET state='cancelled' WHERE owner=? AND seq<=? AND state='ready'",
+      ).run(owner, through);
       db.prepare(
         "UPDATE personal_inbox SET status='stopped',actionable=0 WHERE owner=? AND seq<=? AND status IN ('held','pending','processing')",
       ).run(owner, through);

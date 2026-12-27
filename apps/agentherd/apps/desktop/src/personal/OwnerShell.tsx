@@ -173,7 +173,9 @@ function Settings({
                 ? "暂停会中断微信收发和 Mac 对话，也会暂停自动恢复。"
                 : confirm === "revoke"
                   ? "撤销后会清空本窗口的消息和草稿。私人服务保留历史对话。"
-                  : "将清空本机连接和窗口草稿。远端服务和设备授权仍保留。若需取消授权，请先撤销配对。"}
+                  : legacy
+                    ? "将断开这次临时连接并清空窗口草稿。已保存的私人连接会保留，重新打开个人版即可恢复。"
+                    : "将清空本机连接和窗口草稿。远端服务和设备授权仍保留。若需取消授权，请先撤销配对。"}
             </p>
             <button ref={cancel} type="button" onClick={() => setConfirm(undefined)}>
               取消
@@ -203,7 +205,7 @@ function Settings({
               error === "storage" ||
               error === "folder" ||
               error === "pair") &&
-              button("forget", "断开本机")}
+              button("forget", legacy ? "断开临时连接" : "断开本机")}
           </div>
         )}
       </section>

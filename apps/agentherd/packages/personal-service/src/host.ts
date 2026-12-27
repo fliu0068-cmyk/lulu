@@ -189,11 +189,7 @@ function controls(files: Files, service: PersonalService) {
       return target;
     },
     revoke(device: string) {
-      const present = service.store.db
-        .prepare("SELECT 1 FROM personal_devices WHERE owner=? AND device=?")
-        .get(owner, device);
-      if (!present) throw Error("unknown");
-      service.devices.revoke(owner, device);
+      return service.devices.revoke(owner, device);
     },
   };
 }
@@ -218,7 +214,7 @@ function operator(files: Files, service: PersonalService, stop: () => void) {
     }
     const revoke = /^revoke ([a-f0-9-]{36})$/u.exec(command);
     if (revoke) {
-      control.revoke(revoke[1]);
+      if (!control.revoke(revoke[1])) throw Error("unknown");
       report("revoked");
       return;
     }

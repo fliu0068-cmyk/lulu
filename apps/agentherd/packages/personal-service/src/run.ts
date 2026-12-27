@@ -161,14 +161,16 @@ export class PersonalService {
   receive(batch: Batch) {
     const recovering = this.inbox.binding(batch.owner)?.recovering;
     const added = this.inbox.receive(batch);
+    const latest = this.store.head(batch.owner).latest;
+    const newTurn = added.some((message) => message.seq === latest);
     if (this.desktop.has(batch.owner)) {
-      // An empty poll changes transport availability, not the current desktop request.
-      if (!added.length) return added;
+      // An empty poll or a late history row must not interrupt a newer desktop request.
+      if (!newTurn) return added;
       this.supersedeDesktop(batch.owner);
     }
     if (
       !this.inbox.binding(batch.owner)?.recovering &&
-      (added.length || (recovering && this.inbox.pending(batch.owner).length))
+      (newTurn || (recovering && this.inbox.pending(batch.owner).length))
     )
       this.schedule(batch.owner);
     return added;

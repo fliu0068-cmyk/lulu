@@ -946,6 +946,10 @@ with network access disabled. Prove management is available before chat, a secon
 daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
 one, reject a wrong login and retry a verification prompt. Accept a matching scan
 only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
+Abort a real SQLite device deletion. Expect `storage` and a working token. Repair
+the write and retry, then require HTTP 401 and `device` on a repeat. Change the
+host request limit while paused and compare the active count. Restart between
+renewal and activation and require a new scan in both status and start.
 
 Check the redirect mode on every provider request. Simulate a redirect on the first
 phone answer. Require one charged submission and one unknown receipt. Crash the
@@ -957,6 +961,13 @@ symlink, unsafe mode and altered seal. Check the diagnostic and storage boundari
 
 In the outer `personal-channel.test.mjs`, reverse receipt order, fail a replacement
 write and present a stale checkpoint. A replay after renewal cannot restore sending.
+Reverse a question and a stop, correction or follow-up within a page, across a
+drain and across restart. Include equal timestamps with large decimal IDs, weak
+input, a later live question and a late arrival during inference. Check zero old
+answers and unchanged committed rows. Stop before the first reply credential
+and while the first part is in flight. Only claimed parts, the stop receipt and
+later sync may be sent. In `recovery-checkpoints.test.ts` restore a base with no
+order record plus a delta that includes the first checkpoint and a late input.
 These checks do not establish unattended uptime or real phone receipt.
 
 ### E2E-LULU-PRIVATE-MAC
@@ -965,7 +976,9 @@ Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.
 Check invalid settings, private permissions, no-input startup and old device
 input. Replace the host key, cancel a verification, change the owner and lose a
 status response. Reject stale IPC and a pairing response after disconnect.
-Revoke a device and refresh without inviting it. Require an explicit new pair.
+Keep the same device after a failed revoke, refresh and retry. Revoke a device
+and refresh without inviting it. Require an explicit new pair. Disconnect an
+ephemeral session without clearing a saved managed connection.
 
 Use local child pipes and throwaway certificates. Reject a different leaf even
 when the chain is valid. Lose a mutation reply and count one request. Retire

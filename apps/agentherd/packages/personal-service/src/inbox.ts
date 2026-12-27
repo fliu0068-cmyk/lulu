@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { Actions } from "./actions.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -20,9 +21,27 @@ export type Batch = Account & {
   next: string;
   continuous: boolean;
   messages: readonly Inbound[];
-  /** True only after the poller has drained all available pages. */
+  /** Keep the recovery barrier closed until all available pages have drained. */
   more?: boolean;
 };
+
+// The cursor orders commits. Provider time and decimal ID order the owner's intent.
+// Keep the latter across page boundaries, even if no reply credential is available.
+type Position = { at: number; id?: string | null };
+function numeric(id: Position["id"]) {
+  return typeof id === "string" && /^[1-9]\d{0,19}$/u.test(id) ? BigInt(id) : undefined;
+}
+function compare(a: Position, b: Position) {
+  if (a.at !== b.at) return a.at - b.at;
+  const left = numeric(a.id);
+  const right = numeric(b.id);
+  if (left === undefined || right === undefined) return undefined;
+  return left === right ? 0 : left < right ? -1 : 1;
+}
+export function installReceiveOrder(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS personal_receive_order (
+    owner TEXT PRIMARY KEY, generation INTEGER NOT NULL, at INTEGER NOT NULL, id TEXT, through INTEGER NOT NULL)`);
+}
 
 export function matches(binding: Account | undefined, account: Account) {
   return (
@@ -49,6 +68,7 @@ type Input = {
   reason?: string;
   stop?: boolean;
   originalRef?: string;
+  late?: boolean;
 };
 export class Inbox {
   readonly store: PersonalStore;
@@ -138,15 +158,24 @@ export class Inbox {
     const m = this.timeline.append(owner, { ...input, role: "owner", fingerprint });
     const oversized = input.text.length > maxInput[input.source];
     const reason = oversized ? "too long" : input.reason;
-    const stop = !!input.stop || (!reason && stopLine.test(input.text.trim()));
-    db.prepare("UPDATE personal_owners SET latest=? WHERE owner=?").run(m.seq, owner);
+    // A missing ID cannot authorize a new operation. A direct, unquoted stop
+    // from the verified owner can still cancel work without a provider.
+    const mayStop =
+      !reason ||
+      (reason === "weak identifier" &&
+        input.originalRef === undefined &&
+        input.at <= this.store.now());
+    const stop = !!input.stop || (mayStop && stopLine.test(input.text.trim()));
+    // A late question is history only. A clear stop can always narrow outstanding work.
+    const late = input.late && !stop;
+    if (!late) db.prepare("UPDATE personal_owners SET latest=? WHERE owner=?").run(m.seq, owner);
     db.prepare(`INSERT INTO personal_inbox(owner,seq,status,actionable,reason,originalRef,generation)
       VALUES(?,?,?,?,?,?,?)`).run(
       owner,
       m.seq,
-      stop ? "stopped" : reason ? "held" : "pending",
-      stop || reason ? 0 : 1,
-      reason ?? null,
+      stop ? "stopped" : reason ? "held" : late ? "resolved" : "pending",
+      stop || reason || late ? 0 : 1,
+      reason ?? (late ? "superseded" : null),
       input.originalRef ?? null,
       input.generation ?? null,
     );
@@ -164,6 +193,10 @@ export class Inbox {
             ? "已停止后续操作。之前的请求已提交，结果待核对。"
             : "已停止尚未提交的操作。";
       this.timeline.publish(owner, `stop:${m.id}`, status, "status", m.id);
+    } else if (late && !reason) {
+      // The late text may still restrict work prepared before this page arrived.
+      const note = this.actions.assess(owner, m.seq, "uncertain");
+      if (note) this.timeline.publish(owner, `hold:${m.id}`, note, "status", m.id);
     } else if (reason) {
       this.timeline.publish(
         owner,
@@ -193,6 +226,22 @@ export class Inbox {
     return item;
   }
 
+  private receivedOrder(owner: string, generation: number) {
+    const { db } = this.store;
+    installReceiveOrder(db);
+    const row = db
+      .prepare("SELECT at,id,through FROM personal_receive_order WHERE owner=? AND generation=?")
+      .get(owner, generation);
+    if (row && row.through === this.receivedCheckpoint(owner, generation))
+      return { at: Number(row.at), id: row.id === null ? undefined : String(row.id) };
+    // An earlier build did not record the numeric tie-break. Never guess on a tie.
+    const prior = db
+      .prepare(`SELECT MAX(at) AS at FROM personal_messages JOIN personal_inbox USING(owner,seq)
+      WHERE owner=? AND generation=?`)
+      .get(owner, generation);
+    return prior?.at == null ? undefined : { at: Number(prior.at), id: undefined };
+  }
+
   receive(batch: Batch) {
     const result = this.store.write(() => {
       const { owner, generation } = batch;
@@ -206,18 +255,25 @@ export class Inbox {
       }
       const now = this.store.now();
       const received: Message[] = [];
-      for (const m of batch.messages) {
-        if (
-          m.sender !== b.sender ||
-          m.bot !== b.bot ||
-          !m.direct ||
-          !Number.isSafeInteger(m.at) ||
-          m.at < b.since ||
-          m.at > now + 60000 ||
-          typeof m.text !== "string" ||
-          !m.text.trim()
-        )
-          continue;
+      const messages = batch.messages.filter(
+        (m) =>
+          m.sender === b.sender &&
+          m.bot === b.bot &&
+          m.direct &&
+          Number.isSafeInteger(m.at) &&
+          m.at >= b.since &&
+          m.at <= now + 60000 &&
+          typeof m.text === "string" &&
+          m.text.trim(),
+      );
+      // Place uncertain ties last so a weak receipt cannot silently release a turn.
+      messages.sort(
+        (a, b) =>
+          compare(a, b) ??
+          Number(numeric(a.id) === undefined) - Number(numeric(b.id) === undefined),
+      );
+      let latest = messages.length ? this.receivedOrder(owner, generation) : undefined;
+      for (const m of messages) {
         const withinGap =
           (b.recovering === 1 || now - b.checked > 600_000) && m.at >= b.checked && m.at <= now;
         if (m.at < now - 600_000 && !withinGap) continue;
@@ -238,6 +294,8 @@ export class Inbox {
                 : m.at > now
                   ? "future input"
                   : undefined;
+        const order = latest ? compare(m, latest) : 1;
+        const uncertain = order === undefined && !stopLine.test(m.text.trim());
         const input = this.insert(owner, {
           source: "weixin",
           eventKey,
@@ -245,10 +303,18 @@ export class Inbox {
           generation,
           text: m.text,
           replyTo,
-          reason,
+          reason: reason ?? (uncertain ? "uncertain order" : undefined),
           originalRef: m.quote,
+          late: order !== undefined && order < 0,
         });
-        if (input) received.push(input);
+        if (input) {
+          received.push(input);
+          if (order === undefined || order > 0)
+            latest = {
+              at: m.at,
+              id: order !== undefined && numeric(m.id) !== undefined ? m.id : undefined,
+            };
+        }
         if (input && withinGap && !reason && !stopLine.test(m.text.trim())) {
           // Recovered owner text can inform the conversation, but cannot recreate old effects.
           db.prepare(
@@ -256,6 +322,15 @@ export class Inbox {
           ).run(owner, input.seq);
         }
       }
+      if (received.length && latest)
+        db.prepare(`INSERT OR REPLACE INTO personal_receive_order(owner,generation,at,id,through)
+          VALUES(?,?,?,?,?)`).run(
+          owner,
+          generation,
+          latest.at,
+          latest.id ?? null,
+          received[received.length - 1].seq,
+        );
       db.prepare("UPDATE personal_bindings SET cursor=?,recovering=?,checked=? WHERE owner=?").run(
         batch.next,
         batch.more ? 1 : 0,

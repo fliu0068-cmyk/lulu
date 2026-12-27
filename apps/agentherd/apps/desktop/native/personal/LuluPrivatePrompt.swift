@@ -209,7 +209,7 @@ private final class PromptWindow: NSObject, NSWindowDelegate, NSApplicationDeleg
             let qr = QRView(image)
             qr.widthAnchor.constraint(equalToConstant: 336).isActive = true
             qr.heightAnchor.constraint(equalToConstant: 336).isActive = true
-            content(title: "用本人微信扫码", hint: "请在微信中确认登录。二维码刷新后会在这里更新。", control: qr)
+            content(title: "用本人微信扫码", hint: "请在微信中确认登录。二维码过期后，请回到连接设置重新扫码。", control: qr)
         case .close: finish()
         }
     }

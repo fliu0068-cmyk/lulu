@@ -297,3 +297,133 @@ test("an old checkpoint and a replay after renewal cannot revive an obsolete rec
   assert.equal(resumed.canSend(),false);
   assert.equal(await resumed.flush(),0);
 });
+
+for (const split of ["one page", "two pages", "restart"]) {
+  for (const decision of ["停止", "改成香蕉", "再说详细些"]) {
+    test(`ordered owner input: ${decision} wins a reversed backlog (${split})`, async t => {
+      const path = split === "restart" ? join(tmpdir(), crypto.randomUUID() + ".sqlite") : ":memory:";
+      const calls = [];
+      const open = () => new PersonalService({path, now:()=>100, conversation:async ({input})=>{
+        calls.push(input.text);
+        return "合成回答";
+      }});
+      let service = open();
+      service.inbox.bind(account, 1);
+      let channel = personalChannel(service, account, {});
+      t.after(() => { channel.close(); service.close(); if (path !== ":memory:") unlinkSync(path); });
+      // Include an exact numeric tie-break above the safe integer range, across a length boundary.
+      const recent = message(decision, "10000000000000000000", 99);
+      const old = message("请介绍苹果", "9999999999999999999", decision === "再说详细些" ? 98 : 99);
+      const first = channel.receive({previous:"",next:"first",continuous:true,
+        messages: split === "one page" ? [recent,old] : [recent], more:true});
+      const frozen = service.timeline.page(account.owner, 0).messages;
+      if (split === "one page") assert.deepEqual(first.map(m=>m.text),["请介绍苹果",decision]);
+      if (split === "restart") {
+        channel.close();
+        service.close();
+        service = open();
+        channel = personalChannel(service, account, {});
+      }
+      const last = {previous:"first", next:"last", continuous:true, messages:split==="one page" ? [] : [old]};
+      channel.receive(last);
+      await service.idle(account.owner);
+      assert.deepEqual(calls, decision === "停止" ? [] : [decision]);
+      assert.deepEqual(channel.receive(last), []);
+      assert.equal(service.inbox.cursor(account.owner), "last");
+      assert.deepEqual(service.timeline.page(account.owner,0).messages.slice(0,frozen.length), frozen);
+      const fresh = message("继续聊", "10000000000000000001", 100);
+      channel.receive({previous:"last",next:"next",continuous:true,messages:[recent,old,fresh]});
+      await service.idle(account.owner);
+      assert.deepEqual(calls, decision === "停止" ? ["继续聊"] : [decision,"继续聊"]);
+    });
+  }
+}
+
+test("a weak correction at the same time blocks an otherwise valid turn in either order", async t => {
+  for (const reverse of [false,true]) {
+    const {service,channel} = setup(t);
+    const messages = [message("原问题"),message("改口了",null)];
+    channel.receive({previous:"",next:"one",continuous:true,messages:reverse ? messages.reverse() : messages});
+    await service.idle(account.owner);
+    assert.ok(!service.timeline.page(account.owner,0).messages.some(m=>m.text.startsWith("回复：")));
+    assert.ok(service.inbox.pending(account.owner).some(row=>row.status==="held" && !row.actionable));
+  }
+});
+
+for (const partial of [false,true]) {
+  test(`stop cancels unclaimed phone text and preserves later sync (partial=${partial})`, async t => {
+    const {owner} = account;
+    const service = new PersonalService({path:":memory:", now:()=>100, conversation:async()=> "后续回答"});
+    service.inbox.bind(account,1);
+    const sent = [];
+    const withReceipt = raw => ({...raw,context_token:crypto.randomUUID()});
+    function stop() {
+      channel.receive({previous:partial?"first":"",next:"stopped",continuous:true,
+        messages:[withReceipt(message("停止","31",99))]});
+    }
+    const channel = personalChannel(service,account,{send:async ({body})=>{
+      sent.push(body.msg.item_list[0].text_item.text);
+      if (partial && sent.length===1) stop();
+      return {ret:0,message_id:String(180+sent.length)};
+    }});
+    t.after(()=>{channel.close();service.close();});
+    if (partial) {
+      const [prior] = channel.receive({previous:"",next:"first",continuous:true,
+        messages:[withReceipt(message("你好","30",98))]});
+      service.inbox.resolve(owner,prior.seq,"unrelated");
+    } else {
+      const prior = service.inbox.desktop(owner,"earlier","旧电脑提问");
+      service.inbox.resolve(owner,prior.seq,"unrelated");
+    }
+    const reply = service.timeline.publish(owner,"earlier-answer","旧".repeat(partial?6000:1));
+    if (!partial) stop();
+    await service.idle(owner);
+    await channel.flush();
+    const parts = service.delivery.parts(owner,reply.id);
+    assert.deepEqual(parts.map(p=>p.state),partial?["accepted","cancelled","cancelled","cancelled"]:["cancelled"]);
+    if (partial) assert.equal(parts[0].serverId,"181");
+    assert.equal(sent.length,partial?2:1);
+    assert.match(sent.at(-1),/已停止/);
+    channel.receive({previous:"stopped",next:"later",continuous:true,
+      messages:[withReceipt(message("下一题","32",100))]});
+    await service.idle(owner);
+    assert.equal(await channel.flush(),1);
+    assert.equal(sent.at(-1),"后续回答");
+    assert.equal(await channel.flush(),0);
+  });
+}
+
+test("a late receipt cannot interrupt or repeat a newer submitted turn", async t => {
+  const {owner} = account;
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const calls = [];
+  const service = new PersonalService({path:":memory:",now:()=>100,conversation:async({input,signal})=>{
+    calls.push(input.text);
+    started.resolve(signal);
+    return finish.promise;
+  }});
+  service.inbox.bind(account,1);
+  const channel = personalChannel(service,account,{});
+  t.after(()=>{channel.close();service.close();});
+  channel.receive({previous:"",next:"one",continuous:true,messages:[message("新指令","21",99)]});
+  const signal = await started.promise;
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[message("旧指令","20",98)]});
+  finish.resolve("最新回复");
+  await service.idle(owner);
+  assert.equal(signal.aborted,false);
+  assert.deepEqual(calls,["新指令"]);
+  assert.equal(service.timeline.page(owner,0).messages.at(-1).text,"最新回复");
+});
+
+test("a direct weak-ID stop can narrow work but supplies no send credential", async t => {
+  const {service,channel,sent} = setup(t);
+  const old = service.timeline.publish(account.owner,"old","旧回答");
+  channel.receive({previous:"",next:"next",continuous:true,
+    messages:[message("停止",null),message("问题","11")]});
+  await service.idle(account.owner);
+  assert.equal(service.delivery.parts(account.owner,old.id)[0].state,"cancelled");
+  assert.equal(service.inbox.pending(account.owner).length,0);
+  assert.equal(await channel.flush(),0);
+  assert.deepEqual(sent,[]);
+});

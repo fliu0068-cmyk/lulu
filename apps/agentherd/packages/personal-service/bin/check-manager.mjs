@@ -294,15 +294,25 @@ async function check() {
   await halt();
   await startDaemon();
   assert.equal((await op("status")).service, "stopped");
-  const db = new DatabaseSync(file("service.sqlite"), { readOnly: true });
+  const db = new DatabaseSync(file("service.sqlite"));
+  db.exec(`CREATE TRIGGER fail_revoke BEFORE DELETE ON personal_devices
+    BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM personal_delivery WHERE state='unknown'").get().n,
     3,
   );
   db.close();
   scenario("normal");
+  config(
+    "host.json",
+    JSON.stringify({ port, mode: "deepseek-flash", maxRequests: 9, maxOutputTokens: 128 }),
+  );
   await pass("start");
   await until(async () => (await op("status")).canSend, "resume without scan");
+  const activeLimit = (await op("status")).limit;
+  const failedRevoke = (await op("revoke", { device: session.deviceId })).error;
+  assert.equal((await client("identity")).status, 200);
+  assert.equal((await op("revoke", { device: randomUUID() })).error, "device");
   assert.equal(count("send"), spent);
   config("pilot.json", '{"maxSends":999}');
   assert.equal((await op("status")).canSend, false);
@@ -314,6 +324,19 @@ async function check() {
   await until(() => count("send") === 6, "chunk limit");
   assert.equal((await op("status")).remainingSends, 0);
   await pass("stop");
+  const repaired = new DatabaseSync(file("service.sqlite"));
+  repaired.exec("DROP TRIGGER fail_revoke");
+  repaired.close();
+  assert.ok((await login("normal")).ok);
+  assert.equal((await op("status")).weixin, "offline");
+  await halt();
+  await startDaemon();
+  const interruptedRenewal = (await op("status")).weixin;
+  assert.equal((await op("start")).error, "expired");
+  assert.deepEqual(
+    { failedRevoke, activeLimit, interruptedRenewal },
+    { failedRevoke: "storage", activeLimit: 9, interruptedRenewal: "expired" },
+  );
   assert.ok((await login("normal")).ok);
   await pass("start");
   await until(async () => (await op("status")).weixin === "polling", "renewal");
@@ -336,6 +359,7 @@ async function check() {
   assert.equal((await op("revoke", { device: `${session.deviceId}\nquit` })).error, "invalid");
   await pass("revoke", { device: session.deviceId });
   assert.equal((await client("identity")).status, 401);
+  assert.equal((await op("revoke", { device: session.deviceId })).error, "device");
   await pass("stop");
   assert.equal((await op("start")).error, "expired");
   assert.ok((await login("normal")).ok);

@@ -17,10 +17,11 @@ export function controller(root) {
   const vault = openVault(root);
   let host, channel, active, pendingScan, unavailable = false;
   let phase = "stopped", renewal = false, closing = false;
-  let weixin = vault.state.expired ? "expired" : vault.state.auth ? "offline" : "unbound";
+  const needsScan = () => vault.state.expired || (vault.state.pending && !renewal);
+  const inactive = () => needsScan() ? "expired" : vault.state.auth ? "offline" : "unbound";
+  let weixin = inactive();
 
-  function usage() {
-    if (host) return host.usage().attempts;
+  function storedAttempts() {
     if (vault.state.database === "fresh") return 0;
     if (phase === "starting") return null;
     checkDatabase(files.database);
@@ -28,10 +29,15 @@ export function controller(root) {
     try { return modelAttempts(db,files.owner); } finally { db.close(); }
   }
   function status() {
-    let attempts = null, service = phase;
-    try { attempts = usage(); } catch { service = "failed"; }
+    let attempts = null, limit = files.limits.requests, service = phase;
+    try {
+      if (host) {
+        const usage = host.usage();
+        attempts = usage.attempts;
+        limit = usage.limit ?? limit;
+      } else attempts = storedAttempts();
+    } catch { service = "failed"; }
     const {key} = vault.state;
-    const limit = files.limits.requests;
     const remainingSends = vault.remaining();
     const model = vault.failed ? "unavailable" : !key ? "missing" :
       attempts !== null && attempts >= limit ? "exhausted" : unavailable ? "unavailable" : "configured";
@@ -61,9 +67,9 @@ export function controller(root) {
   }
   async function start() {
     if (host) return failure("busy");
-    const {key,auth,pending,database} = vault.state;
+    const {key,auth,database} = vault.state;
     if (!key || !auth) return failure("unconfigured");
-    if (vault.state.expired || (pending && !renewal)) return failure("expired");
+    if (needsScan()) return failure("expired");
     phase = "starting";
     try {
       // Commit the one-time decision before creating anything. A partial
@@ -89,7 +95,7 @@ export function controller(root) {
         if (host === opened) {
           host = channel = undefined;
           phase = "failed";
-          weixin = vault.state.expired ? "expired" : "offline";
+          weixin = inactive();
         }
       });
       return ok;
@@ -97,7 +103,7 @@ export function controller(root) {
       if (host) await host.stop();
       host = channel = undefined;
       phase = "failed";
-      weixin = vault.state.expired ? "expired" : "offline";
+      weixin = inactive();
       return failure("startup");
     }
   }
@@ -109,7 +115,7 @@ export function controller(root) {
     const previous = host;
     host = channel = undefined;
     phase = "stopped";
-    weixin = vault.state.expired ? "expired" : vault.state.auth ? "offline" : "unbound";
+    weixin = inactive();
     await previous?.stop();
     if (!persisted) {
       phase = "failed";
@@ -133,8 +139,7 @@ export function controller(root) {
       case "revoke":
         if (typeof request.device !== "string" || !deviceId.test(request.device)) return failure("invalid");
         if (!host) return failure("stopped");
-        try { host.revoke(request.device); } catch { return failure("device"); }
-        return ok;
+        return host.revoke(request.device) ? ok : failure("device");
       default: return failure("invalid");
     }
   }

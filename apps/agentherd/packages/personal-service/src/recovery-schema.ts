@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ArtifactStore } from "./artifacts.ts";
 import { addModelUsage } from "./host-model.ts";
+import { installReceiveOrder } from "./inbox.ts";
 import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { Presence } from "./presence.ts";
@@ -16,7 +17,7 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -31,6 +32,8 @@ function references() {
     const offline = (): never => {
       throw Error("Offline schema reference");
     };
+    installReceiveOrder(service.store.db);
+    const order = objects(service.store.db);
     new Presence(service.store, "UTC");
     const presence = objects(service.store.db);
     const interests = new Interests(service.store, service.timeline, "UTC");
@@ -47,7 +50,8 @@ function references() {
     addModelUsage(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
-      ["presence", added(required, presence)],
+      ["order", added(required, order)],
+      ["presence", added(order, presence)],
       ["interests", added(presence, interestsSchema)],
       ["research", added(interestsSchema, research)],
       ["mail", added(research, mail)],

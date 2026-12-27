@@ -164,8 +164,8 @@ test("a semantic correction before an unrelated question must be interpreted too
     batch(
       "c1",
       "c2",
-      event("change", "晚些再说"),
-      ...Array.from({ length: 65 }, (_, i) => event(`other-${i}`, "天气呢？")),
+      { ...event("change", "晚些再说"), at: 11 },
+      ...Array.from({ length: 65 }, (_, i) => ({ ...event(`other-${i}`, "天气呢？"), at: 12 + i })),
     ),
   );
   await service.idle("a");
@@ -211,4 +211,33 @@ test("an input in a known long polling gap cancels before cursor advance, withou
   expect(provider).not.toHaveBeenCalled();
   expect(service.inbox.cursor("a")).toBe("c2");
   expect(service.actions.get("a", id).state).toBe("cancelled");
+});
+
+test("an older profile with no numeric checkpoint holds an equal-time question and honors a stop", () => {
+  const x = setup();
+  x.inbox.bind(account, 0);
+  x.inbox.receive(batch("", "c1", event("19", "最初的提问")));
+  x.store.db.exec("DROP TABLE personal_receive_order");
+  x.inbox.receive(batch("c1", "c2", event("20", "顺序不明")));
+  expect(x.inbox.pending("a").at(-1)).toMatchObject({
+    status: "held",
+    reason: "uncertain order",
+    actionable: 0,
+  });
+  x.inbox.receive(batch("c2", "c3", event("21", "停止")));
+  expect(x.inbox.pending("a")).toEqual([]);
+  expect(x.timeline.page("a", 0).messages.at(-1)?.text).toContain("已停止");
+});
+
+test("a late instruction can still restrict an existing action without superseding the newer turn", async () => {
+  const x = setup();
+  const id = prepare(x);
+  const [fresh] = x.inbox.receive(batch("c1", "c2", { ...event("23", "新话题"), at: 13 }));
+  x.inbox.resolve("a", fresh.seq, "unrelated");
+  x.inbox.receive(batch("c2", "c3", { ...event("22", "那件事再考虑一下"), at: 12 }));
+  expect(x.store.head("a").latest).toBe(fresh.seq);
+  expect(x.actions.pauseReason("a", id)).toBe("specific instruction unresolved");
+  const provider = vi.fn(send);
+  await x.actions.submit("a", id, provider);
+  expect(provider).not.toHaveBeenCalled();
 });

@@ -28,9 +28,21 @@ several items or an unsupported payload, record one non-executable hold before a
 the cursor. It cannot supply new transport context. A group or another sender must not
 block the owner's work.
 
+Order verified direct input within each page by creation time, then by exact
+numeric message ID. Do not assume the SDK returns an ordered array. Commit the
+latest position for this binding with the cursor, independent of the reply token.
+An older question on another page remains in history without replacing the newer
+turn or claiming work. It may still restrict an outstanding action. Never renumber
+a committed page. Hold an unresolved tie, including one against an older profile
+with no stored numeric position. A direct standalone stop can only narrow work,
+even when its ID is weak. A weak ID never provides a reply credential.
+
 A request and step identify one immutable target and version. Compare the current source,
 object and mandate before claiming it. Only a committed claim can reach a provider. A stop
-before that transition wins. A later stop preserves submitted facts. Unknown outcomes need
+before that transition wins. In the same transaction cancel unclaimed phone
+parts through the stop, including queued desktop text and the rest of a split
+reply. Keep the stop receipt, later sync and already claimed parts separate.
+A later stop preserves submitted facts. Unknown outcomes need
 a lookup, never an automatic second call. A simulated provider cannot prove phone receipt.
 
 ## Clients and history
@@ -223,13 +235,17 @@ Other than scanning, the caller may half-close input after its request. Distingu
 a stopped, starting, running or failed service. Model state is `missing`, `configured`,
 `exhausted` or `unavailable`. Configuration alone gives no evidence of a provider
 reply. A failed model HTTP request reports unavailability. Counts are numbers or
-null when unknown. The model limit and attempts count provider requests.
+null when unknown. Use the active host's request limit and attempts while running.
+Only a confirmed absent device returns `device` on revoke. A failed write or commit
+returns `storage` and the Mac retains the session so the owner can retry.
 
 Weixin may be `unbound`, `scanning`, `recovering`, `polling`, `offline` or `expired`.
 Retry a failed poller at most twice per start, after 0.5 and 2 seconds. Finish its
 predecessor first. Stop retries on expiry or blocked delivery. Keep the active
 device service available. Start a new scan after an explicit stop. Reject another
 owner or bot. A verified renewal retires old reply context and unsent work.
+A scan that expires needs a manual retry. If the manager restarts after verifying
+a renewal but before activating it, report `expired` and require a fresh scan.
 
 Report `canSend` only when polling, current context and remaining capacity agree.
 Before admitting a replacement page, invalidate prior context. Choose the newest
@@ -250,7 +266,8 @@ folder picker or one JSON frame on a private pipe at first launch. The frame has
 one field, `connectionDirectory`, with the absolute path to an owner-confirmed
 0700 directory. Close input after the frame. Limit it to 4096 bytes and wait up
 to 1.5 seconds in parallel with window creation. The older private HTTPS origin
-and token frame opens only an ephemeral device connection.
+and token frame opens only an ephemeral device connection. Disconnecting that
+session clears its draft and leaves any saved managed connection for the next launch.
 
 Read only `target` (one IPv4 address) and `known_hosts` (its independently verified
 host key). Pass the `identity` path to system SSH. Require regular private 0600

@@ -71,11 +71,14 @@ export class DeviceApi {
     });
   }
   revoke(owner: string, device: string) {
-    this.store.write(() => {
-      this.store.db
-        .prepare("DELETE FROM personal_devices WHERE owner=? AND device=?")
-        .run(owner, device);
+    return this.store.write(() => {
+      const { db } = this.store;
+      const exists = db.prepare("SELECT 1 FROM personal_devices WHERE owner=? AND device=?");
+      if (!exists.get(owner, device)) return false;
+      db.prepare("DELETE FROM personal_devices WHERE owner=? AND device=?").run(owner, device);
+      if (exists.get(owner, device)) throw Error("revocation failed");
       this.store.changedFor(owner);
+      return true;
     });
   }
   identity(token: string): Identity {

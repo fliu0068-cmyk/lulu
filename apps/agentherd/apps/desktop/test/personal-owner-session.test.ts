@@ -216,3 +216,24 @@ it("preserves managed settings during an ephemeral legacy session", async () => 
   expect(execute).not.toHaveBeenCalled();
   owner.close();
 });
+
+it("keeps the paired identity after a failed revocation and retries the same device", async () => {
+  const { owner, profile, execute } = fixture();
+  await owner.start(Promise.resolve(folder));
+  await owner.act(0, "connect");
+  const saved = profile.read();
+  execute.mockRejectedValueOnce(new ControlFailure("storage"));
+  await owner.act(1, "revoke");
+  expect(owner.read()).toMatchObject({ paired: true, error: "storage", scope: 1 });
+  expect(owner.read().revoked).toBeFalsy();
+  expect(profile.read()).toEqual(saved);
+  expect(await owner.request(1, { type: "identity" })).toMatchObject({ ok: true });
+  await owner.act(1, "refresh");
+  await owner.act(1, "revoke");
+  expect(
+    execute.mock.calls.map(([, frame]) => frame).filter((frame) => frame.op === "revoke"),
+  ).toEqual(Array(2).fill({ op: "revoke", device: auth.deviceId }));
+  expect(owner.read()).toMatchObject({ paired: false, revoked: true });
+  expect(profile.read()?.session).toBeUndefined();
+  owner.close();
+});
