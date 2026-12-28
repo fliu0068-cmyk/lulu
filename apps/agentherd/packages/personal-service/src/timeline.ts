@@ -167,7 +167,7 @@ export class Timeline {
           enqueue.run(owner, binding.generation, m.id, m.seq, i, part);
         }
       }
-      this.store.changedFor(owner);
+      this.store.changedFor(owner, kind === "opening" ? "opening" : "general");
       return m;
     });
   }

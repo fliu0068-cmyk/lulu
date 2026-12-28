@@ -5,13 +5,27 @@ import { Delivery } from "./delivery.ts";
 import { DeviceApi } from "./device-api.ts";
 import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
 import { HistoryImport, type ImportSnapshot } from "./import.ts";
-import { type Batch, Inbox } from "./inbox.ts";
+import { type Batch, Inbox, matches } from "./inbox.ts";
 import { hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
+import { composeCapabilities, type ManagedCapabilities } from "./managed-capabilities.ts";
+import {
+  concurrentEdit,
+  draftOnly,
+  publishSave,
+  type SaveRequest,
+  saveFromTurn,
+} from "./original-commands.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
-import { clean, PersonalStore, type StoreOptions } from "./store.ts";
+import {
+  checkReminderProfile,
+  type ReminderOptions,
+  Reminders,
+  validateReminderOptions,
+} from "./reminders.ts";
+import { PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
 import type { Conversation } from "./types.ts";
 
@@ -19,18 +33,21 @@ export type Turn = Parameters<Conversation>[0];
 export type Interpretation = {
   /** This decision concerns pending effects, not whether to answer the conversation. */
   pending: "stop" | "unrelated" | "uncertain";
-  save?: { message: string; title: string };
+  save?: SaveRequest;
   pickup?: PickupRequest;
   interests?: readonly InterestDirective[];
   noResearch?: boolean;
 };
 export interface PersonalOptions extends StoreOptions {
+  capabilities?: ManagedCapabilities;
   /** Only authenticated device submissions can start a read-only turn during recovery. */
   managedReadOnly?: boolean;
   conversation?: Conversation;
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
   proactive?: ProactiveOptions;
+  /** Standalone appointments are exclusive. Managed composition requires a pinned selection. */
+  reminders?: ReminderOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
   interpret?: (turn: Turn) => Promise<Interpretation>;
   modelTimeoutMs?: number;
@@ -38,6 +55,7 @@ export interface PersonalOptions extends StoreOptions {
 
 export class PersonalService {
   readonly store: PersonalStore;
+  readonly capabilities?: ManagedCapabilities;
   readonly timeline: Timeline;
   readonly actions: Actions;
   readonly inbox: Inbox;
@@ -47,6 +65,7 @@ export class PersonalService {
   readonly archive: HistoryImport;
   readonly mail?: PersonalMail;
   readonly proactive?: Proactive;
+  readonly reminders?: Reminders;
   readonly pickups: OwnerPickups;
   private readonly answer?: Conversation;
   private readonly options: PersonalOptions;
@@ -57,6 +76,9 @@ export class PersonalService {
   private closed = false;
 
   constructor(options: PersonalOptions) {
+    options = composeCapabilities(options);
+    const selection = options.capabilities;
+    this.capabilities = selection;
     const managed = options.managedReadOnly === true;
     if (
       managed &&
@@ -64,23 +86,76 @@ export class PersonalService {
         options.conversation ||
         options.interpret ||
         options.mail ||
-        options.proactive)
+        options.proactive ||
+        options.reminders !== undefined)
     )
       throw Error("managed service requires a read-only model");
+    if (options.reminders !== undefined) {
+      if (
+        (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
+        (!selection && (options.interpret || options.mail || options.proactive))
+      )
+        throw Error("incompatible reminder capabilities");
+      validateReminderOptions(options.reminders);
+    }
     this.options = options;
-    this.store = new PersonalStore(options);
+    this.store = new PersonalStore({
+      ...options,
+      checkProfile(db, existing) {
+        options.checkProfile?.(db, existing);
+        if (existing && selection) {
+          const expected = selection.account;
+          const row = db
+            .prepare("SELECT owner,bot,sender,generation FROM personal_bindings LIMIT 1")
+            .get();
+          if (
+            !row ||
+            row.owner !== expected.owner ||
+            row.sender !== expected.sender ||
+            row.bot !== expected.bot ||
+            row.generation !== expected.generation ||
+            db.prepare("SELECT 1 FROM personal_owners WHERE owner!=?").get(expected.owner)
+          )
+            throw Error("incompatible capability profile");
+        } else if (existing && options.reminders) checkReminderProfile(db, options.reminders.owner);
+      },
+    });
     this.timeline = new Timeline(this.store);
     this.actions = new Actions(this.store);
-    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed);
-    if (options.proactive) {
+    this.inbox = new Inbox(
+      this.store,
+      this.timeline,
+      this.actions,
+      managed || !!options.reminders || !!selection,
+      !!selection,
+    );
+    if (options.reminders) {
       try {
-        this.proactive = new Proactive(this.store, this.timeline, options.proactive);
+        this.reminders = new Reminders(
+          this.store,
+          this.timeline,
+          options.reminders,
+          selection?.current,
+        );
       } catch (error) {
         this.store.close();
         throw error;
       }
     }
-    this.delivery = new Delivery(this.store, this.timeline, this.proactive);
+    if (options.proactive) {
+      try {
+        this.proactive = new Proactive(
+          this.store,
+          this.timeline,
+          options.proactive,
+          selection?.account,
+        );
+      } catch (error) {
+        this.store.close();
+        throw error;
+      }
+    }
+    this.delivery = new Delivery(this.store, this.timeline, this.proactive, this.reminders);
     this.artifacts = new ArtifactStore(this.store.db);
     this.archive = new HistoryImport(this.store.db);
     installEvidenceCutoff(this.store);
@@ -92,7 +167,7 @@ export class PersonalService {
       this.inbox,
       this.artifacts,
       (owner, seq) => {
-        if (managed) {
+        if (managed || (selection && this.inbox.binding(owner)?.recovering)) {
           this.supersedeDesktop(owner);
           this.desktop.set(owner, seq);
         }
@@ -212,6 +287,12 @@ export class PersonalService {
 
   private async processTurn(owner: string, submitted?: number) {
     const binding = this.inbox.binding(owner);
+    const selected = this.capabilities;
+    if (
+      selected &&
+      (!selected.current() || !matches(binding, selected.account) || binding?.blocked)
+    )
+      return;
     if (binding?.recovering && submitted === undefined) return;
     const rows = this.inbox.pending(owner);
     const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
@@ -234,6 +315,7 @@ export class PersonalService {
       return this.inbox.holdInterrupted(owner, input.seq);
     const controller = new AbortController();
     let interrupted = false;
+    let reminderReviewed = false;
     let unwatch: (() => void) | undefined;
     this.running.set(owner, controller);
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
@@ -242,6 +324,7 @@ export class PersonalService {
     const turn: Turn = { input, history: fixed, reference, signal: controller.signal };
     const active = () =>
       !this.closed &&
+      (!selected || (selected.current() && matches(this.inbox.binding(owner), selected.account))) &&
       this.store.head(owner).latest === input.seq &&
       this.store.head(owner).stopped < input.seq &&
       (isolated
@@ -273,6 +356,7 @@ export class PersonalService {
         });
         return;
       }
+      let peer: ReturnType<typeof concurrentEdit>;
       // Classify earlier messages individually, including those outside the prompt window.
       // They may narrow an existing mandate, but only the latest turn can start new work.
       for (const row of pending.slice(0, -1)) {
@@ -287,10 +371,15 @@ export class PersonalService {
         const open = this.actions
           .list(owner)
           .some((a) => a.state === "ready" || a.state === "submitting");
-        let meaning: Interpretation["pending"] = open ? "uncertain" : "unrelated";
+        let meaning: Interpretation["pending"] =
+          open && !this.reminders ? "uncertain" : "unrelated";
         let restrictions: readonly InterestDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
+          // Only the adjacent private edit can share the latest save. Keep its
+          // plan tentative until the final mail and file decisions both allow it.
+          if (result && row === pending.at(-2) && row.actionable && last.actionable)
+            peer = concurrentEdit(this, earlier, result, turn);
           restrictions = result?.interests;
           meaning =
             result?.pending === "stop"
@@ -301,8 +390,16 @@ export class PersonalService {
         }
         if (!active() || controller.signal.aborted) return;
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
+        const appointment =
+          this.reminders && meaning === "unrelated"
+            ? await abortable(this.reminders.decide(prior, controller.signal), controller.signal)
+            : undefined;
+        if (!active() || controller.signal.aborted) return;
+        const heldAppointment =
+          appointment && appointment.op !== "unrelated" && appointment.op !== "cancel";
         this.store.write(() => {
           this.inbox.resolve(owner, row.seq, meaning);
+          if (appointment && !heldAppointment) this.reminders?.apply(prior, appointment, true);
           if (
             meaning === "unrelated" &&
             restrictions !== undefined &&
@@ -312,6 +409,12 @@ export class PersonalService {
             const receipt = this.proactive.apply(prior, restrictions, true);
             if (receipt)
               this.timeline.publish(owner, `interest:${prior.id}`, receipt, "status", prior.id);
+          }
+          // A superseded appointment cannot create work. Preserve any independently
+          // verified restriction and keep the appointment on hold in this same commit.
+          if (heldAppointment) {
+            this.inbox.holdResolved(owner, row.seq);
+            meaning = "uncertain";
           }
           this.store.db
             .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
@@ -364,12 +467,124 @@ export class PersonalService {
         return;
       }
       if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      // Only a settled foreground decision can release a second domain. A global
+      // stop above wins without spending another model call on an appointment.
+      if (this.reminders) {
+        if (this.options.interpret && decision.pending !== "unrelated")
+          throw Error("unresolved owner instruction");
+        const appointment = await abortable(
+          this.reminders.decide(input, controller.signal),
+          controller.signal,
+        );
+        if (!active() || controller.signal.aborted) return;
+        if (appointment.op !== "unrelated") {
+          this.store.write(() => {
+            this.inbox.resolve(owner, input.seq, "unrelated");
+            if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
+            const hold =
+              !!decision.pickup ||
+              !!decision.save ||
+              appointment.op === "uncertain" ||
+              (!last.actionable && appointment.op !== "cancel");
+            if (decision.interests !== undefined) {
+              if (!this.proactive) throw Error("attention unavailable");
+              const note = this.proactive.apply(
+                input,
+                decision.interests,
+                hold || !last.actionable,
+              );
+              if (note)
+                this.timeline.publish(owner, `interest:${input.id}`, note, "status", input.id);
+            }
+            if (hold) {
+              this.inbox.holdResolved(owner, input.seq);
+              this.timeline.publish(
+                owner,
+                `paused:${input.id}`,
+                "这条消息还有未判断的操作，已暂停。",
+                "status",
+                input.id,
+              );
+              return;
+            }
+            if (appointment.op !== "cancel")
+              this.reminders?.apply(input, appointment, !last.actionable);
+          });
+          return;
+        }
+      }
+      // The reminder interpreter has already settled this turn. A separate chat
+      // outage must not turn that judgment into a hold or release other work.
+      if (
+        this.reminders &&
+        !this.options.interpret &&
+        binding &&
+        this.options.reminders?.owner === owner &&
+        decision.pending === "unrelated" &&
+        !hasEffects
+      ) {
+        reminderReviewed = this.store.write(() => {
+          const current = this.inbox.binding(owner);
+          if (
+            !active() ||
+            controller.signal.aborted ||
+            !matches(current, binding) ||
+            current?.blocked ||
+            !this.inbox
+              .pending(owner)
+              .some((row) => row.seq === input.seq && row.status === "processing")
+          )
+            return false;
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+          return true;
+        });
+        if (!reminderReviewed || !active() || controller.signal.aborted) return;
+      }
       const previousImpact =
         typeof impact === "object"
           ? impact
           : decision.pending === "uncertain"
             ? "uncertain"
             : (impact ?? (this.options.interpret ? "unrelated" : undefined));
+      if (decision.pending === "unrelated" && decision.save?.mode) {
+        if (!last.actionable || decision.pickup || decision.interests?.length)
+          throw Error("Conflicting save request");
+        const saving = decision.save;
+        // The response is a transaction receipt. Model output cannot attest to a write.
+        this.store.write(() => {
+          let saved: import("./artifacts.ts").ArtifactVersion | undefined;
+          try {
+            saved = publishSave(this, turn, saving, peer);
+          } catch {
+            // A failed save cannot authorize a later submission. Keep the draft intact.
+          }
+          if (hasEffects)
+            this.actions.assess(
+              owner,
+              input.seq,
+              !saved || input.text.includes("先别投") ? "uncertain" : previousImpact,
+            );
+          if (!saved)
+            this.store.db
+              .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+              .run(owner, input.seq);
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+          const note = saved
+            ? `已${saved.conflict ? "保留冲突副本" : saving.mode === "edit" ? "更新" : "另存"}《${saved.title}》第 ${saved.version} 版，${saved.length} 字节。可在“我的原件”中另存。`
+            : "未保存。请引用一份可用的文稿，确认标题和基础版本。原稿已保留。";
+          const reply = this.timeline.publish(
+            owner,
+            `save-result:${input.id}`,
+            note,
+            "status",
+            input.id,
+          );
+          if (saved) linkOriginal(this.store, owner, reply.id, saved);
+        });
+        return;
+      }
       if (decision.pending === "unrelated" && "pickup" in decision && decision.pickup) {
         const pickup = decision.pickup;
         if (!last.actionable || decision.save) throw Error("Conflicting original request");
@@ -385,6 +600,7 @@ export class PersonalService {
             this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
           }
           this.pickups.prepare(input, pickup);
+          this.reminders?.reviewed(input);
         });
         return;
       }
@@ -411,37 +627,24 @@ export class PersonalService {
       this.store.write(() => {
         if (!active()) return;
         let receipt = "";
-        if (ordinary && hasEffects) {
+        if (decision.noResearch && draftOnly(input) && hasEffects) {
+          this.actions.assess(owner, input.seq, "uncertain");
+        } else if (ordinary && hasEffects) {
           const note = this.actions.assess(owner, input.seq, previousImpact);
           if (note) receipt = `\n${note}`;
         }
         let saved: import("./artifacts.ts").ArtifactVersion | undefined;
         if (decision.pending === "unrelated" && "save" in decision && decision.save) {
-          const selected = this.timeline.get(owner, decision.save.message);
-          if (
-            !last.actionable ||
-            !selected ||
-            selected.role !== "assistant" ||
-            selected.kind === "deleted" ||
-            selected.kind === "status" ||
-            selected.seq >= input.seq ||
-            (input.replyTo
-              ? input.replyTo !== selected.id
-              : !fixed.some((m) => m.id === selected.id))
-          )
-            throw Error("unavailable selection");
-          const version = this.artifacts.save(owner, {
-            requestId: `save:${input.id}`,
-            kind: "document",
-            title: clean(decision.save.title),
-            bytes: new TextEncoder().encode(selected.text),
-            sourceMessage: selected.id,
-          });
+          if (!last.actionable) throw Error("Inactive save");
+          const version = saveFromTurn(this, turn, decision.save);
           saved = version;
           receipt += `\n已另存《${version.title}》第 ${version.version} 版。`;
         }
         // A batch may contain an amended request. Respond once, to the complete ordered batch.
-        this.inbox.resolve(owner, input.seq, "unrelated");
+        if (!reminderReviewed) {
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+        }
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)
@@ -478,6 +681,16 @@ export class PersonalService {
     } catch {
       if (!interrupted && active())
         this.store.write(() => {
+          if (reminderReviewed) {
+            this.timeline.publish(
+              owner,
+              `chat-failed:${input.id}`,
+              "这次聊天回复未能完成。请稍后重新提问。",
+              "status",
+              input.id,
+            );
+            return;
+          }
           this.inbox.resolve(owner, input.seq, "uncertain");
           this.timeline.publish(
             owner,
@@ -519,6 +732,7 @@ export class PersonalService {
     if (this.closed) return;
     this.closed = true;
     this.proactive?.close();
+    this.reminders?.close();
     for (const controller of this.running.values()) controller.abort();
   }
 
@@ -542,5 +756,7 @@ export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export { interpretOriginals } from "./original-commands.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
+export type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";

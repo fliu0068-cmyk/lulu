@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Actions } from "./actions.ts";
+import { defersMail } from "./mail-policy.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
 
+export const receiveContinuityMs = 600_000;
 export type Account = { owner: string; bot: string; sender: string; generation: number };
 export type Inbound = {
   id?: string;
@@ -74,12 +76,20 @@ export class Inbox {
   readonly store: PersonalStore;
   readonly timeline: Timeline;
   readonly actions: Actions;
-  private readonly managedReadOnly: boolean;
-  constructor(store: PersonalStore, timeline: Timeline, actions: Actions, managedReadOnly = false) {
+  private readonly compareDesktopTime: boolean;
+  private readonly requireDrain: boolean;
+  constructor(
+    store: PersonalStore,
+    timeline: Timeline,
+    actions: Actions,
+    compareDesktopTime = false,
+    requireDrain = false,
+  ) {
     this.store = store;
     this.timeline = timeline;
     this.actions = actions;
-    this.managedReadOnly = managedReadOnly;
+    this.compareDesktopTime = compareDesktopTime;
+    this.requireDrain = requireDrain;
   }
 
   bind(account: Account, since = this.store.now()) {
@@ -115,8 +125,16 @@ export class Inbox {
         this.store.changedFor(old);
       }
       db.prepare("UPDATE personal_owners SET generation=? WHERE owner=?").run(generation, owner);
-      db.prepare(`INSERT INTO personal_bindings(owner,bot,sender,generation,since,checked)
-        VALUES(?,?,?,?,?,?)`).run(owner, bot, sender, generation, since, since);
+      db.prepare(`INSERT INTO personal_bindings(owner,bot,sender,generation,since,checked,recovering)
+        VALUES(?,?,?,?,?,?,?)`).run(
+        owner,
+        bot,
+        sender,
+        generation,
+        since,
+        since,
+        Number(this.requireDrain),
+      );
       this.store.changedFor(owner);
     });
   }
@@ -182,12 +200,13 @@ export class Inbox {
       input.generation ?? null,
     );
     if (stop) {
-      this.actions.stop(owner, m.seq);
-      const started = db
-        .prepare(
-          "SELECT state FROM personal_actions WHERE owner=? AND stopped=1 AND state IN ('accepted','unknown','submitting') ORDER BY started DESC LIMIT 1",
-        )
-        .get(owner);
+      const started =
+        this.actions.stop(owner, m.seq) ??
+        db
+          .prepare(
+            "SELECT state FROM personal_actions WHERE owner=? AND stopped=1 AND state IN ('accepted','unknown','submitting') ORDER BY started DESC LIMIT 1",
+          )
+          .get(owner);
       const status =
         started?.state === "accepted"
           ? "已停止后续操作。之前的请求已受理，无法撤回，是否送达未知。"
@@ -209,6 +228,10 @@ export class Inbox {
         "status",
         m.id,
       );
+    } else if (defersMail(input.text)) {
+      // Keep the private instruction actionable. Its mail restriction must outlive
+      // batching, failure, restart and an unrelated reply from either device.
+      this.actions.holdMail(owner, m.seq);
     }
     return m;
   }
@@ -289,11 +312,15 @@ export class Inbox {
       );
       let latest = messages.length ? this.receivedOrder(owner, generation) : undefined;
       const desktopAt =
-        messages.length && this.managedReadOnly ? this.desktopTime(owner, generation) : undefined;
+        messages.length && this.compareDesktopTime
+          ? this.desktopTime(owner, generation)
+          : undefined;
       for (const m of messages) {
         const withinGap =
-          (b.recovering === 1 || now - b.checked > 600_000) && m.at >= b.checked && m.at <= now;
-        if (m.at < now - 600_000 && !withinGap) continue;
+          (b.recovering === 1 || now - b.checked > receiveContinuityMs) &&
+          m.at >= b.checked &&
+          m.at <= now;
+        if (m.at < now - receiveContinuityMs && !withinGap) continue;
         const stable = typeof m.id === "string" && !!m.id.trim() && m.id.length <= 256;
         const token = stable ? ["id", m.id] : ["weak", m.at, digest(m.text)];
         const eventKey = `weixin:${generation}:${digest(JSON.stringify(token))}`;
@@ -355,13 +382,18 @@ export class Inbox {
           latest.id ?? null,
           received[received.length - 1].seq,
         );
+      const needsDrain =
+        this.requireDrain &&
+        batch.messages.length > 0 &&
+        (!!b.recovering || now - b.checked > receiveContinuityMs);
+      const more = !!batch.more || needsDrain;
       db.prepare("UPDATE personal_bindings SET cursor=?,recovering=?,checked=? WHERE owner=?").run(
         batch.next,
-        batch.more ? 1 : 0,
-        batch.more ? b.checked : now,
+        more ? 1 : 0,
+        more ? b.checked : now,
         owner,
       );
-      if (!!b.recovering !== !!batch.more) this.store.changedFor(owner);
+      if (!!b.recovering !== more) this.store.changedFor(owner);
       return received;
     });
     this.actions.abortStopped(batch.owner);
@@ -396,6 +428,20 @@ export class Inbox {
           original.id,
         );
     });
+  }
+  /** A second domain is still unsettled after applying restrictions in this transaction. */
+  holdResolved(owner: string, seq: number) {
+    const { db } = this.store;
+    if (
+      !db.isTransaction ||
+      db
+        .prepare(
+          "UPDATE personal_inbox SET status='processing',actionable=0 WHERE owner=? AND seq=? AND status='resolved'",
+        )
+        .run(owner, seq).changes !== 1
+    )
+      throw Error("missing joint decision");
+    this.resolve(owner, seq, "uncertain");
   }
   resolve(owner: string, seq: number, decision: "unrelated" | "stop" | "uncertain") {
     this.store.write(() => {

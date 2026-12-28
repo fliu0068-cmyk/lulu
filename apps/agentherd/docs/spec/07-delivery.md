@@ -908,6 +908,56 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-PERSONAL-ORIGINALS
+
+In `packages/personal-service/test/original-commands.test.ts`, save a quoted
+phone answer, replay the same device event and compare the old version, two
+successive edits and a concurrent copy. Deliver two same-base edits before a
+worker runs, with and without an earlier chat or an enabled mailbox. Read both
+bodies, check each source and the conflict link, and check zero outside actions.
+Stop, replace the binding or withdraw the earlier edit during final mail
+classification. Never publish a withdrawn edit. Reject a corrected draft,
+an invalid title and a corrupt readback. Import two same-name HTML files.
+Use the source dates, test both sides of midnight in Beijing and check the
+provider state separately from the owner's quoted statements about seeing and
+opening the file. Unknown receipts must never acquire a positive confirmation.
+
+In `packages/personal-service/test/mail-service.test.ts`, start with pending mail.
+Mark the condition satisfied, then receive `先别投，只写一版简历` or
+`先别投，只保存刚才那版为《简历.md》`, alone and before `谢谢` in one batch.
+Require zero submissions through the next chat, a mistaken continuation label
+and a direct retry. Check that an explicit continuation releases only its
+selected step. Pause two requests and try to send the first when the owner
+names the second, an absent position or no target. Check a mismatched quote,
+a stale or corrected receipt and a second hold after cancellation. A matching
+ordinal or direct reply can release the named mail only. Count submissions and
+inspect the other mail, an independent pickup and a second owner's holds.
+Reopen the database in `mail.test.ts` and verify that a resolved private turn
+still holds the mail when no other barrier applies. Without stored positions,
+require an unambiguous continuation and never guess an ordinal. Pause A and B,
+reopen with and without their positions, withdraw A, add C and pause B and C.
+The second position could mean B or C. Reject it even with a quote and allow
+an exact reply without a number. Also check repeated consistent positions
+and a withdrawn competitor.
+In `recovery-checkpoints.test.ts`, restore an old mail checkpoint before and
+after installing the optional order table. Keep old work inactive, retain only
+the newly recorded position and reject a subsequent loss of the table.
+
+In the outer `scripts/lulu-v2/weixin/personal-originals.test.mjs`, decrypt the
+synthetic SDK upload, verify exact bytes, destination and ticket scope, and
+reject a different origin. Simulate a stop, a new context, retirement and loss
+of availability during the upload. Require zero final file messages on each
+interruption. The positive case sends one file item to the current owner.
+
+In `apps/desktop/test/personal-file-export.test.ts`, send a simulated phone save
+through the authenticated device handler and use a fake dialog with a real
+isolated directory. Check bytes, mode, existing file and symlink collisions.
+Revoke the device, change server bytes or staged bytes, or lose contact
+before publication. Confirm no destination or staging file remains. Render a
+half upload with progress and no save button. Complete it and list the new
+version. Run a separately authorized phone and native Mac check before claiming
+that a person actually received or opened any original.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
@@ -935,6 +985,33 @@ must retain the original device, cursor and downloads without replaying old work
 Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
+
+### E2E-LULU-EXPLICIT-REMINDERS
+
+Run `packages/personal-service/test/reminders.test.ts` with the real personal
+service and channel adapter, isolated SQLite files, a scripted interpreter, a fake
+clock and an in-memory Weixin transport. Keep the managed model and ordinary
+profiles separate. Schedule a direct owner reminder across local midnight, move
+it on a paired device and restart before drain. Verify one full timeline entry,
+one claim per part and no submission of an unrelated queued reply. Repeat with
+a same-page stop, a recovered cancellation followed by small talk, late or mixed
+input, missing context, a stale revision and a disabled interpreter. An ambiguous
+change before small talk gets one linked pause status across replay and restart.
+After an unrelated judgment, fail, omit, stall or blank the chat answer. Both
+previously agreed alerts still appear once and only their own parts are claimed.
+Keep an unresolved interpretation, a pending legacy step or a newer stop closed.
+Fail or
+abort a poll before the deadline, return malformed data, or let the listener
+fall silent. Hold an aborted transport past the due time and then return a
+late page. Expect no submission before the return and no recovery from that
+page. Check a partial page and a cancellation across restart. Only an
+empty drain can release still-valid work. A previous listener's failure cannot
+suspend a new generation. Stop during a split send. Fail the receipt transaction after provider acceptance. Reopen
+after rejection, acceptance with or without an ID, contradictory evidence and
+timeout. Check the original part keys, attempts and history. Revoke the timer
+on detach and binding replacement and verify a restored copy is inactive.
+These tests cover the programmatic profile only. A managed model interpretation,
+live delivery and phone receipt require separate checks.
 
 ### Private owner controller
 
@@ -1002,6 +1079,24 @@ after the desktop time. Keep a late standalone stop effective. Reopen the
 same store between pages, reverse two questions within one page and hold
 an old tie without a numeric position. Check another owner, a new binding
 and the unmanaged path.
+
+### E2E-LULU-MANAGED-CAPABILITIES
+
+In `managed-capabilities.test.ts`, deny an unknown or mismatched selection,
+a changed file and a permissive file mode. Keep unselected adapters idle.
+Use a tool-free fake model to create an appointment and stop it without a
+model call. In `host-recovery.test.ts`, open a metered loopback candidate,
+reject concurrent startup, restart and read one original appointment without
+repeating the decision. In the outer `personal-listener.test.mjs`, drain a
+backlog before arming the only timer, deliver once and stop the listener.
+Change a combined profile between polls and check that no new request starts.
+In `managed-capabilities.test.ts`, stop a watch and request a reminder in
+one turn, then repeat before a later message in the same batch. Check global
+stop and uncertain decisions. Exercise missing, unique and ambiguous pickups
+before a due wake. Reject incomplete research adapters. Expire a drain before
+a search and between source calls. Hold a stalled request across both a
+renewed drain and an expired one. Check the next empty page restores progress.
+A synthetic receipt says nothing about a phone.
 
 ### E2E-LULU-PRIVATE-MAC
 
@@ -1074,3 +1169,24 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-MANAGED-ORIGINALS
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --originals`
+from the workspace against the installed service and locked channel. Use the
+synthetic transport and a new private test profile. The default answers in
+chat and saves nothing. Pause the service and enable capabilities in the
+same manager. Missing selection and a different generation both fail to
+start. Select save and pickup on the matching account. Start without
+replacing the manager and save the paired client's quoted draft. Restart
+the manager, verify that draft in the catalog, then edit it. Use the phone
+to request the first revision. Compare its decrypted bytes, receipt and
+submission count.
+Remove the selection during the next ticket request. Expect no second upload.
+
+In the listener tests, queue an ordinary reply while a reminder or continuation
+is submitting. Only that opening may start on the timer. After acceptance,
+exactly one ordinary drain must pick up the reply without another poll.
+Repeat with stop, revocation, a gap and a revoked selection during SDK backoff.
+In the managed capability tests, copy, edit or fail a save before a due reminder.
+Only an unresolved withdrawal may keep that unrelated appointment on hold.

@@ -1,3 +1,4 @@
+import { type Account, matches, receiveContinuityMs } from "./inbox.ts";
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
@@ -35,27 +36,96 @@ export class Proactive {
   private readonly timers = new Map<string, () => void>();
   private readonly unsubscribe: () => void;
   private closed = false;
+  private readonly account?: Readonly<Account>;
+  private expiry?: ReturnType<typeof setTimeout>;
+  private readonly admitted = new Set<AbortController>();
 
-  constructor(store: PersonalStore, timeline: Timeline, options: ProactiveOptions) {
+  constructor(
+    store: PersonalStore,
+    timeline: Timeline,
+    options: ProactiveOptions,
+    account?: Readonly<Account>,
+  ) {
+    this.account = account;
     this.store = store;
     this.options = options;
     this.interests = new Interests(store, timeline, options.zone);
     // Recheck availability between search, read, decision and the final source check.
-    this.research = new Research(this.interests, options.provider);
+    this.research = new Research(
+      this.interests,
+      options.provider,
+      undefined,
+      account
+        ? {
+            available: (owner) => this.online(owner),
+            track: (owner, controller) => {
+              this.admitted.add(controller);
+              return () => {
+                this.admitted.delete(controller);
+                this.disarmIfIdle(owner);
+              };
+            },
+          }
+        : undefined,
+    );
     this.unsubscribe = store.subscribe((owner) => {
-      if (!(this.cycles.has(owner) || this.observers.has(owner) || this.reviews.has(owner))) return;
+      if (!this.working(owner)) return;
       const head = store.head(owner);
-      if (this.research.presence.pending(owner) || head.latest <= head.stopped) {
-        this.cycles.get(owner)?.abort();
-        this.reviews.get(owner)?.abort();
-        this.observers.get(owner)?.abort.abort();
-      }
+      if (
+        this.research.presence.pending(owner) ||
+        head.latest <= head.stopped ||
+        (this.account && !this.online(owner))
+      )
+        this.interrupt(owner);
     });
+  }
+
+  private working(owner: string) {
+    return (
+      this.cycles.has(owner) ||
+      this.observers.has(owner) ||
+      this.reviews.has(owner) ||
+      (this.account?.owner === owner && this.admitted.size > 0)
+    );
+  }
+
+  private disarmIfIdle(owner: string) {
+    if (!this.expiry || this.working(owner)) return;
+    clearTimeout(this.expiry);
+    this.expiry = undefined;
+  }
+
+  private interrupt(owner: string) {
+    if (this.account?.owner === owner) for (const controller of this.admitted) controller.abort();
+    this.cycles.get(owner)?.abort();
+    this.reviews.get(owner)?.abort();
+    this.observers.get(owner)?.abort.abort();
+  }
+
+  private continuous(owner: string) {
+    if (!this.account) return true;
+    const binding = this.store.binding(owner);
+    if (!binding || !matches(binding, this.account) || binding.recovering || binding.blocked)
+      return false;
+    const age = this.store.now() - binding.checked;
+    if (!Number.isSafeInteger(age) || age < 0 || age > receiveContinuityMs) return false;
+    // A hung poll emits no store change. Abort pending providers at expiry, or
+    // renew against the last committed drain if polling continued meanwhile.
+    if (!this.expiry && this.working(owner)) {
+      this.expiry = setTimeout(
+        () => {
+          this.expiry = undefined;
+          if (!this.closed && this.working(owner) && !this.online(owner)) this.interrupt(owner);
+        },
+        receiveContinuityMs - age + 1,
+      ).unref();
+    }
+    return true;
   }
 
   private online(owner: string) {
     try {
-      return !this.closed && this.options.available(owner) === true;
+      return !this.closed && this.options.available(owner) === true && this.continuous(owner);
     } catch {
       return false;
     }
@@ -170,8 +240,10 @@ export class Proactive {
       )
       .finally(() => {
         if (this.observers.get(owner)?.abort === abort) this.observers.delete(owner);
+        this.disarmIfIdle(owner);
       });
     this.observers.set(owner, { abort, done });
+    if (!this.continuous(owner)) abort.abort();
   }
 
   async settled(owner: string) {
@@ -200,6 +272,7 @@ export class Proactive {
         });
       } finally {
         this.reviews.delete(owner);
+        this.disarmIfIdle(owner);
       }
     };
   }
@@ -230,6 +303,7 @@ export class Proactive {
       return await this.research.continueNext(owner, opts);
     } finally {
       this.cycles.delete(owner);
+      this.disarmIfIdle(owner);
     }
   }
 
@@ -262,6 +336,8 @@ export class Proactive {
 
   close() {
     this.closed = true;
+    clearTimeout(this.expiry);
+    for (const controller of this.admitted) controller.abort();
     this.unsubscribe();
     for (const stop of this.timers.values()) stop();
     for (const job of this.observers.values()) job.abort.abort();
