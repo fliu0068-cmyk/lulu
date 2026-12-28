@@ -287,10 +287,12 @@ export class PersonalMail {
         throw Error("Unrelated mail reference");
     }
     if (instruction.position !== undefined) {
-      // A legacy hold without a recorded order cannot prove an ordinal.
+      // A missing position on a waiting sibling could have matched this ordinal.
+      // Losing old evidence must never make a previously ambiguous choice unique.
       const target = deferred.filter((r) => r.source === request);
       if (
         !target.length ||
+        deferred.some((r) => !Number.isSafeInteger(r.position) || Number(r.position) < 1) ||
         target.some((r) => r.position !== instruction.position) ||
         deferred.some((r) => r.source !== request && r.position === instruction.position)
       )

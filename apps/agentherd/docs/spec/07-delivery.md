@@ -934,7 +934,11 @@ ordinal or direct reply can release the named mail only. Count submissions and
 inspect the other mail, an independent pickup and a second owner's holds.
 Reopen the database in `mail.test.ts` and verify that a resolved private turn
 still holds the mail when no other barrier applies. Without stored positions,
-require an unambiguous continuation and never guess an ordinal.
+require an unambiguous continuation and never guess an ordinal. Pause A and B,
+reopen with and without their positions, withdraw A, add C and pause B and C.
+The second position could mean B or C. Reject it even with a quote and allow
+an exact reply without a number. Also check repeated consistent positions
+and a withdrawn competitor.
 In `recovery-checkpoints.test.ts`, restore an old mail checkpoint before and
 after installing the optional order table. Keep old work inactive, retain only
 the newly recorded position and reject a subsequent loss of the table.

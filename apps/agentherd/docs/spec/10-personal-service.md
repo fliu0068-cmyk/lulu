@@ -184,6 +184,10 @@ Number the waiting mail steps in original request order when pausing them.
 Completing or cancelling one does not renumber its siblings. All supplied
 references and ordinals must agree. Reject missing positions, conflicting orders
 across repeated holds, stale or corrected receipts and unrelated quotes.
+An ordinal requires a known position for every explicit hold on every waiting
+mail for that owner. A missing older position could identify the same numbered
+mail. A direct reply without an ordinal can still select its exact request.
+Finished or cancelled competitors do not block an otherwise unique position.
 Only the matching mail step can resume. Keep other steps under the same request
 and other owners' holds intact.
 
