@@ -292,3 +292,101 @@ it("does not borrow a missing revision from a different profile or an unverified
   expect(report.items.slice(1).map((item) => item.source)).not.toContain(report.gaps[0].key);
   expect(report.capacity.originalBytes).toBeNull();
 });
+
+it("retires the same message and original revisions across batches, including old snapshot replay", () => {
+  const message = {
+    ...ref("message", "X", 2),
+    at: 40,
+    role: "owner" as const,
+    text: "private-revision",
+    links: [ref("document", document.id, 2)],
+  };
+  const original = { ...document, version: 2, sourceMessage: ref("message", "X", 2) };
+  const live = batch(message, original);
+  const removed = batch(
+    { ...ref("message", "X", 2), at: 50, deleted: true },
+    { ...ref("document", document.id, 2), at: 51, deleted: true },
+  );
+  const service = new PersonalService({ path: ":memory:", now: () => 1000 });
+  try {
+    const inputs = [live, removed, live];
+    for (const input of inputs) service.importHistory(owner, input);
+    const report = inventoryHistory(owner, inputs);
+    expect(report.complete).toBe(true);
+    expect(report.gaps).toEqual([]);
+    for (const group of ["messages", "documents"] as const) {
+      expect(report.ledger[group]).toMatchObject({
+        rows: 3,
+        unique: 1,
+        duplicates: 1,
+        supersededRows: 1,
+        deleted: 1,
+        ready: 0,
+        conflicts: 0,
+        conflictingRows: 0,
+      });
+    }
+    for (const [index, item] of report.items.entries()) {
+      expect(item.status).toBe("deleted");
+      expect(item.locations).toEqual([1, 2, 3].map((batch) => ({ batch, row: index + 1 })));
+      expect(item.target).toBeUndefined();
+      expect(item.references).toEqual([]);
+    }
+    const audit = service.archive.audit(owner, first.profile);
+    expect(reconcileHistory(report, audit)).toEqual({ matches: true, differences: [] });
+    expect(reconcileHistory(inventoryHistory(owner, [removed, live]), audit).matches).toBe(true);
+    expect(service.archive.resolve(owner, first.profile, "message", "X", 2)).toBeUndefined();
+    expect(
+      service.archive.resolve(owner, first.profile, "document", document.id, 2),
+    ).toBeUndefined();
+    for (const collision of [
+      [batch(message, removed.rows[0])],
+      [live, removed, batch(removed.rows[0], message)],
+      [live, batch({ ...message, text: "other revision" }), removed],
+      [live, batch({ ...original, bytes: Buffer.from("PRIVATE-BODY") }), removed],
+    ]) {
+      const disputed = inventoryHistory(owner, collision);
+      expect(disputed.complete).toBe(false);
+      expect(disputed.gaps.some((gap) => gap.reason === "source-conflict")).toBe(true);
+    }
+  } finally {
+    service.close();
+  }
+});
+
+for (const type of ["message", "document"] as const) {
+  it(`fails the audit when only a ${type} lookup key or opaque identity changes`, () => {
+    const service = new PersonalService({ path: ":memory:", now: () => 1000 });
+    try {
+      service.importHistory(owner, first);
+      const db = service.store.db;
+      const id = type === "message" ? "M1" : "D1";
+      const resolve = () => service.archive.resolve(owner, first.profile, type, id, 1);
+      const audit = () => service.archive.audit(owner, first.profile);
+      const report = inventoryHistory(owner, [first]);
+      for (const [column, replacement] of [
+        ["type", type === "message" ? "trace" : "attachment"],
+        ["source", "private-shifted"],
+        ["version", 7],
+        ["object", "a".repeat(64)],
+      ] as const) {
+        expect(resolve()).toBeDefined();
+        expect(reconcileHistory(report, audit()).matches).toBe(true);
+        db.exec("SAVEPOINT shift_key");
+        try {
+          db.prepare(`UPDATE pi_records SET ${column}=? WHERE type=? AND source=?`).run(
+            replacement,
+            type,
+            id,
+          );
+          if (column !== "object") expect(resolve()).toBeUndefined();
+          expect(audit).toThrow(/^Archive mapping failed integrity check$/);
+        } finally {
+          db.exec("ROLLBACK TO shift_key; RELEASE shift_key");
+        }
+      }
+    } finally {
+      service.close();
+    }
+  });
+}

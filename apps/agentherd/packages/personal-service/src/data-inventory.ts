@@ -28,7 +28,13 @@ export type CapacityInputs = Partial<Record<Allowance, number | null>>;
 type Ownership = "verified" | "unverified" | "different-owner" | "disputed";
 type Status = "ready" | "deleted" | "missing" | "unverified" | "conflict";
 type Counts = Record<
-  "rows" | "duplicates" | "unique" | "conflicts" | "conflictingRows" | Exclude<Status, "conflict">,
+  | "rows"
+  | "duplicates"
+  | "unique"
+  | "conflicts"
+  | "conflictingRows"
+  | "supersededRows"
+  | Exclude<Status, "conflict">,
   number
 >;
 
@@ -49,6 +55,7 @@ interface Gap {
 
 interface Candidate {
   variants: Input[];
+  batchConflict: boolean;
   locations: Location[];
   profile: string;
   namespace: string;
@@ -133,6 +140,7 @@ export function inventoryHistory(
       ready: 0,
       conflicts: 0,
       conflictingRows: 0,
+      supersededRows: 0,
       missing: 0,
       deleted: 0,
       unverified: 0,
@@ -155,6 +163,7 @@ export function inventoryHistory(
     // No valid owner ID contains NUL. Held rows cannot share keys with a verified profile.
     const namespace =
       ownership === "verified" ? owner : `\0${JSON.stringify([ownership, verifiedOwner])}`;
+    const inBatch = new Map<string, Input>();
     for (const [index, raw] of batch.rows.entries()) {
       const location = { batch: batchIndex + 1, row: index + 1 };
       const input = sourceInput(namespace, profile, raw);
@@ -163,11 +172,14 @@ export function inventoryHistory(
       if (row.deleted) removed.add(lineage);
       const counts = ledger[groups[row.type]];
       counts.rows++;
+      const earlier = inBatch.get(key);
+      if (!earlier) inBatch.set(key, input);
       const prior = candidates.get(key);
       if (!prior) {
         counts.unique++;
         candidates.set(key, {
           variants: [input],
+          batchConflict: false,
           locations: [location],
           profile,
           namespace,
@@ -177,12 +189,12 @@ export function inventoryHistory(
         continue;
       }
       prior.locations.push(location);
+      if (earlier && !sameInput(earlier, input)) prior.batchConflict = true;
       const variant = prior.variants.find((other) => sameInput(other, input));
       if (variant) {
         counts.duplicates++;
         if ((input.bytes?.length ?? 0) > (variant.bytes?.length ?? 0)) variant.bytes = input.bytes;
       } else {
-        counts.conflictingRows++;
         prior.variants.push(input);
       }
     }
@@ -191,6 +203,7 @@ export function inventoryHistory(
   const gaps = new Map<string, Gap>();
   for (const {
     variants,
+    batchConflict,
     locations,
     profile,
     namespace,
@@ -198,10 +211,16 @@ export function inventoryHistory(
     lineage,
   } of candidates.values()) {
     const input = variants[0];
-    const conflict = variants.length > 1;
     const { row, key } = input;
     const { type, id, version } = row;
     const counts = ledger[groups[type]];
+    // A tombstone can retire an earlier revision in a separate snapshot. It cannot
+    // excuse incompatible live records or contradictory rows in one atomic batch.
+    const live = variants.filter((variant) => !variant.row.deleted).length;
+    const conflicts = batchConflict ? variants.length - 1 : Math.max(0, live - 1);
+    counts.conflictingRows += conflicts;
+    counts.supersededRows += variants.length - 1 - conflicts;
+    const conflict = conflicts > 0;
     const item: InventoryItem = {
       profile: digest(JSON.stringify([namespace, profile])),
       ownership,

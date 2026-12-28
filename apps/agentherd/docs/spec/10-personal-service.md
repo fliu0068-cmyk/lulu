@@ -100,13 +100,20 @@ reference IDs and verified digests. Keep these proofs private. Never print
 names, bodies, account details or paths. Count identical rows and matching
 upload prefixes as duplicates. A conflicting revision has no proposed target.
 Count each additional incompatible variant as a conflicting row. A deletion
-retires every version in that lineage. A missing, partial or invalid original
+retires every version in that lineage, even if it reuses the original version
+in a later snapshot. Keep each source position. Count rows superseded by that
+deletion separately from duplicates and conflicting rows. An old snapshot
+cannot revive the item. Keep incompatible live variants and contradictory
+rows in one snapshot as conflicts. A missing, partial or invalid original
 remains unresolved. A path alone supplies no bytes.
 
 `complete` covers only a nonempty set of supplied records with no unresolved
 gaps. Compare it with the combined `HistoryImport.audit` proofs for the same
-profiles using `reconcileHistory`. Check the normalized record digest, exact
-links, mapping, outcome, version and original length and SHA-256. A missing,
+profiles using `reconcileHistory`. Before returning a proof, verify that the
+stored lookup type, source ID and version agree with the record and recompute
+its opaque ID for this owner and profile. Fail with a generic integrity error
+on disagreement. Check the normalized record digest, exact links, mapping,
+outcome, version and original length and SHA-256. A missing,
 extra, repeated or changed mapping prevents a match. Neither result authorizes
 migration or establishes that a source adapter found every historical version.
 

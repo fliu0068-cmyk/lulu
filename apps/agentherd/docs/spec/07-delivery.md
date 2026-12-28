@@ -878,7 +878,8 @@ From `apps/agentherd`, run `node packages/personal-service/bin/check-inventory.t
 It reads two in-memory synthetic profiles and prints only aggregate counts.
 Expect 46 rows, two duplicates, 42 ready versions and two deletion markers
 across eight groups. The originals occupy 72 bytes across all versions
-and 31 bytes when counted once per distinct digest. Capacity allowances and the full peak remain unknown.
+and 31 bytes when counted once per distinct digest. Capacity allowances
+and the full peak remain unknown.
 
 In `packages/personal-service/test/inventory.test.ts`, check unchanged source
 records and SQLite change counts with writes disabled. Observe zero actions,
@@ -886,6 +887,11 @@ intake, notifications or model calls. Separately import the same fixtures twice
 into an isolated writer and compare the audit proofs. Check exact links, changed
 text, conflicting identities, disputed ownership, equal-length corruption,
 partial uploads, terminal deletions, gaps across profiles and unsafe totals.
+Delete a message and an original at their existing revisions in another
+snapshot and replay the first snapshot. Require a match and no revival.
+Change only one stored lookup column at a time and verify that the previous
+reference fails and the audit rejects it. A changed opaque ID alone must
+also stop the audit even when the record still resolves.
 These checks never open an existing profile or measure real archive sizes.
 
 ### Extended personal scenarios

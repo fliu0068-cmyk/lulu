@@ -269,11 +269,19 @@ export class HistoryImport {
     requireId(owner);
     requireId(profile);
     const mappings = this.#db
-      .prepare(`SELECT object,item,artifact,revision,reason,deleted
+      .prepare(`SELECT type,source,version,object,item,artifact,revision,reason,deleted
       FROM pi_records WHERE owner=? AND profile=? ORDER BY rowid`)
       .all(owner, profile);
     return mappings.map((row) => {
       const item = JSON.parse(String(row.item)) as SourceRecord;
+      // A valid blob is insufficient if the key used by resolve no longer reaches it.
+      if (
+        row.type !== item.type ||
+        row.source !== item.id ||
+        row.version !== item.version ||
+        row.object !== sourceKey(owner, profile, item)
+      )
+        throw Error("Archive mapping failed integrity check");
       const proof: MappingProof = {
         source: String(row.object),
         type: item.type,
