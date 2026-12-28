@@ -207,6 +207,7 @@ const addressPrefix =
   /^[a-z0-9_+-]+(?:[.][a-z0-9_+-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/iu;
 
 type RecipientWord = { literal: string; kind: "address" | "salutation" | "name" };
+const salutationPrefix = /^(?:\p{Script=Han}(?:老师|教授|先生|女士)|导师|负责人)/u;
 
 // A bare name ends at a separator, the end of the turn or a writing frame.
 // Never split a delivery or save verb off its end. In particular, the last
@@ -214,16 +215,15 @@ type RecipientWord = { literal: string; kind: "address" | "salutation" | "name" 
 export function recipientWord(text: string): RecipientWord | undefined {
   const mailbox = addressPrefix.exec(text)?.[0];
   if (mailbox) return mailbox.length <= 254 ? { kind: "address", literal: mailbox } : undefined;
-  const salutation = /^(?:\p{Script=Han}(?:老师|教授|先生|女士)|导师|负责人)/u.exec(text)?.[0];
+  const salutation = salutationPrefix.exec(text)?.[0];
   if (salutation) return { kind: "salutation", literal: salutation };
-  // Keep the unmarked Han form short enough that a two-character
-  // destination plus another phrase is never a single token. A detached
-  // negative particle cannot finish the name before a save or delivery.
+  // This is a lexical boundary only. Check for competing instructions
+  // separately, even when the complete spelling occurs in the directory.
   const name =
     /^\p{Script=Han}{1,3}?(?=$|[\s，,。；;！!.]|写|拟|起草|(?:吧|即可)[。！!.\s]*$)/u.exec(
       text,
     )?.[0] ?? /^[a-z][a-z-]{0,63}(?=$|[\s，,。；;！!.]|\p{Script=Han})/iu.exec(text)?.[0];
-  if (name && !/[不别勿莫]$/u.test(name)) return { kind: "name", literal: name };
+  if (name) return { kind: "name", literal: name };
 }
 
 // Take one owner-scoped snapshot per admission. Both the source boundary and
@@ -237,7 +237,7 @@ export function mailDirectory(options: MailOptions, owner: string) {
           snapshot = options
             .contacts(owner)
             .filter((c) => c.owner === owner)
-            .map((c) => ({ ...c }));
+            .map((c) => ({ ...c, name: key(c.name) }));
         } catch {
           snapshot = null;
         }
@@ -256,22 +256,49 @@ export type MailDirectory = ReturnType<typeof mailDirectory>;
 // label across a proposed boundary. A shorter contact followed by a whole
 // phrase is ambiguous too, even if the combined text is also in the directory.
 // One final character can complete a short name, never supply a second action.
-export function nameEvidence(directory: MailDirectory, text: string, word: RecipientWord) {
+type NameEvidence = "literal" | "ambiguous" | "missing" | "unavailable" | MailContact[];
+
+export function nameEvidence(
+  directory: MailDirectory,
+  text: string,
+  word: RecipientWord,
+): NameEvidence {
   if (word.kind === "address") return "literal";
+  const { literal } = word;
+  if (word.kind === "name" && conflictingLabel(literal)) return "ambiguous";
   const contacts = directory.entries;
   if (!contacts) return "unavailable";
-  const { literal } = word;
-  let listed = false;
+  const matches: MailContact[] = [];
   for (const c of contacts) {
-    if (!c.name || !text.startsWith(c.name)) continue;
+    if (!text.startsWith(c.name)) continue;
     if (
       c.name.length > literal.length ||
       (word.kind === "name" && Array.from(literal.slice(c.name.length)).length > 1)
     )
       return "ambiguous";
-    if (c.name === literal && c.verified === true) listed = true;
+    if (c.name === literal) matches.push(c);
   }
-  return listed ? "listed" : "missing";
+  if (!matches.length) return "missing";
+  // Only genuine absence permits a replacement. Validate the entire set
+  // before constructing a choice or a target inside the draft transaction.
+  const ids = new Set<string>();
+  const qualifiers = new Set<string>();
+  try {
+    for (const c of matches) {
+      if (
+        c.verified !== true ||
+        !address(c.address) ||
+        ids.has(key(c.id)) ||
+        qualifiers.has(key(c.qualifier))
+      )
+        return "unavailable";
+      ids.add(c.id);
+      qualifiers.add(c.qualifier);
+    }
+  } catch {
+    return "unavailable";
+  }
+  return matches;
 }
 
 export function matchesRecipient(word: RecipientWord, recipient: Recipient) {
@@ -351,10 +378,43 @@ function checkRecipient(r: Recipient) {
 
 // A restriction applies even when the remainder supplies a name or a condition.
 // Quoted words cannot override a separate, direct continuation.
+const denial =
+  /(?:别|不要|不用|不必|不许|不行|不可|不准|停止|暂缓|暂不|不|取消|暂停|无需|禁止|勿|莫)/u;
+const deniedDelivery = new RegExp(denial.source + String.raw`\s*(?:再|继续)?(?:发|寄|投)`, "u");
+
 export function restrictsDelivery(text: string) {
   const words = ownerWords(text).replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, " ");
-  return /(?:别|不要|不用|不必|停止|暂缓|暂不|不|取消|暂停|无需|禁止)\s*(?:再|继续)?(?:发|寄|投)|撤回|反悔|算了|\b(?:do not|don’t|never|stop|cancel)\s+(?:send|deliver)/iu.test(
-    words,
+  return (
+    deniedDelivery.test(words) ||
+    /撤回|反悔|算了|\b(?:do not|don’t|never|stop|cancel)\s+(?:send|deliver)/iu.test(words)
+  );
+}
+
+// A directory entry proves spelling, never that the text has no other role.
+// Check the entire label and embedded clauses before consuming any of it.
+// These checks only veto a proposal. They never create a schedule or a send.
+const delay =
+  /(?:等|待|暂|缓|稍|慢点|(?:推|延|迟)(?:迟|后|期|至|到|些|点)|改[天日期]|晚[些点上]|回头|到时|[以之日]后|有空|再[说议]|过会|下[次回]|确认|批准|审核|签字|同意|通过|定稿)/u;
+const calendar =
+  /(?:[今明昨前后翌隔每本上下当次][天日早晚晨夜周月年季]|[周月年][初中底末]|(?:周|星期|礼拜)[一二三四五六日天末]|[一二三四五六七八九十两半几]+[点时分秒刻天日周月年号]|早上|上午|中午|下午|傍晚|晚上|凌晨|明儿|元旦|春节|国庆|中秋|端午|节后|假期|周末)/u;
+const enclosure =
+  /(?:附|随信|随件|[带加配补传寄送贴含要][上图表照文件档包稿页]|图片|照片|文件|原件|原图|副本|抄送|密送)/u;
+const operation =
+  /(?:投递|发送|发出|寄出|发给|保存|另存|继续|照常|稍停|停下|停止|撤销|取消|作废|[重改别再先转另群][发寄]|^[发寄停缓慢]$)/u;
+const englishClause =
+  /\b(?:no|not|never|stop|pause|hold|wait|cancel|later|delay|postpone|tomorrow|today|tonight|yesterday|next|weekly|daily|monday|tuesday|wednesday|thursday|friday|saturday|sunday|send|deliver|save|attach|enclose|include|cc|bcc|approved|finalized)\b/iu;
+
+export function conflictingLabel(label: string) {
+  if (salutationPrefix.exec(label)?.[0] === label) return false;
+  return (
+    restrictsDelivery(label) ||
+    asksForAttachment(label) ||
+    denial.test(label) ||
+    delay.test(label) ||
+    calendar.test(label) ||
+    enclosure.test(label) ||
+    operation.test(label) ||
+    englishClause.test(label)
   );
 }
 
@@ -548,12 +608,11 @@ export function select(
   const rest = input.text.slice(input.recipientRange[0]);
   const word = recipientWord(rest);
   if (!word || !matchesRecipient(word, recipient)) return { unavailable: true };
-  const status = nameEvidence(directory, rest, word);
-  if (status === "unavailable" || status === "ambiguous") return { unavailable: true };
-  const matches = directory.entries?.filter((c) => c.name === recipient.name) ?? [];
-  if (!matches.length || matches.some((c) => c.verified !== true || !address(c.address)))
-    return missing;
+  const matches = nameEvidence(directory, rest, word);
+  if (matches === "missing") return missing;
+  if (!Array.isArray(matches)) return { unavailable: true };
   if (prior) {
+    if (conflictingLabel(prior.qualifier)) return { unavailable: true };
     const selected = prior.choices.filter((c) => c.qualifier === prior.qualifier);
     const current = matches.filter((c) => c.qualifier === prior.qualifier);
     if (

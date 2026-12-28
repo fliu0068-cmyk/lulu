@@ -19,6 +19,7 @@ import {
   asksForAttachment,
   type Choice,
   checkDecision,
+  conflictingLabel,
   type MailDecision,
   type MailDirectory,
   type MailEnvelope,
@@ -87,6 +88,9 @@ const targetKey = (account: string, target: Target) =>
   digest(JSON.stringify([account, target.contact, target.to]));
 const held = (source: string): MailResult => ({ source, state: "held" });
 const clarificationWindow = 15 * 60_000;
+const unclearLabel =
+  "无法区分收件人和其他要求，已暂停。如需发送，请在新指令中写明完整邮箱和全部要求。";
+const invalidDirectory = "通讯录中的收件人信息不完整或有冲突，未发送。";
 
 async function interpret(options: MailOptions, turn: MailTurn) {
   const decision = await bounded(() => options.classify(turn), turn.signal);
@@ -364,6 +368,12 @@ export class PersonalMail {
         const instruction = this.#instruction(original, pending, directory);
         if (!instruction) throw Error("No verified delivery instruction");
         let choice: Selection;
+        const label =
+          d.op === "clarify" ? d.qualifier : "name" in d.recipient ? d.recipient.name : undefined;
+        if (label && conflictingLabel(label)) {
+          this.#publish(owner, row.result, unclearLabel);
+          return this.#record(owner, row);
+        }
         if (d.op === "supply-recipient") {
           if (pending.recipient || pending.choices?.length)
             throw Error("Cannot replace an existing recipient");
@@ -377,6 +387,11 @@ export class PersonalMail {
             qualifier: d.qualifier,
           });
           pending.clarification = { id: input.id, proof: proof(input), qualifier: d.qualifier };
+        }
+        if ("unavailable" in choice) {
+          row.result.state = "unavailable";
+          this.#publish(owner, row.result, invalidDirectory);
+          return this.#record(owner, row);
         }
         if (!("target" in choice)) throw Error("Unverified clarification");
         result = this.#prepare(original, pending, choice);
@@ -420,6 +435,10 @@ export class PersonalMail {
     const recipient = d.op === "save" ? undefined : d.recipient;
     const evidence = row.result.trace;
     if (evidence) Object.assign(evidence, { body, attachment });
+    if (recipient && "name" in recipient && conflictingLabel(recipient.name)) {
+      this.#publish(owner, row.result, unclearLabel);
+      return this.#record(owner, row);
+    }
     if (
       copy !== undefined &&
       (!evidence ||
@@ -531,7 +550,13 @@ export class PersonalMail {
       this.#publish(input.owner, row.result, "暂时无法读取通讯录，未发送。");
       return this.#record(input.owner, row);
     }
-    if (!instruction) return this.#blocked(input, row, asksForAttachment(input.text));
+    if (!instruction) {
+      if (row.recipient && "name" in row.recipient && conflictingLabel(row.recipient.name)) {
+        this.#publish(input.owner, row.result, unclearLabel);
+        return this.#record(input.owner, row);
+      }
+      return this.#blocked(input, row, asksForAttachment(input.text));
+    }
     return this.#prepare(input, row, select(directory, instruction, row.recipient));
   }
 
@@ -553,7 +578,7 @@ export class PersonalMail {
     if (!pinned && !row.weekly) throw Error("Missing body");
     if ("unavailable" in selection) {
       result.state = "unavailable";
-      this.#publish(owner, result);
+      this.#publish(owner, result, invalidDirectory);
     } else if ("choices" in selection) {
       result.state = "needs-recipient";
       row.choices = selection.choices;

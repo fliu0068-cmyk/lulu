@@ -216,8 +216,17 @@ particle cannot end a bare name. Check every matching owner directory
 prefix, including labels that extend across the apparent boundary. A shorter
 bare contact followed by two or more extra characters also leaves the
 meaning unclear. A single final character can complete a name, but only a
-separate instruction can authorize delivery. Longer or ambiguous names can
-use a complete address in a new instruction.
+separate instruction can authorize delivery.
+
+Before consuming a bare name, check whether the whole label or any part of
+it also expresses a restriction, delay, time, workflow fact, operation or
+file request. This check does not depend on a shorter directory match.
+Apply it to a direct answer and to a choice qualifier, too. Keep complete
+salutations and explicit addresses separate from bare names. If a name and
+an instruction conflict, keep the chat draft. Do not store a proposed copy,
+prepare a delivery or create a weekly rule. Ask for a new instruction with
+the complete address and all requirements. This is a bounded wording check.
+It cannot certify arbitrary natural language.
 
 Use one local directory snapshot for the private save check, destination
 evidence and target selection in the same turn. Read a fresh snapshot on a
@@ -227,6 +236,14 @@ a replacement through the old question. A directory failure leaves the
 draft and any independently requested, verifiable private copy intact.
 Report the outage without opening a recipient question. An explicit full
 address needs no directory lookup.
+
+Only an empty set of matching records means an unknown contact. Before
+using any match, check every entry for this owner with that exact name.
+Require verification, a complete address, a valid identifier and qualifier,
+and a unique identifier and qualifier within the set. A broken or mixed
+set makes the destination unavailable. It cannot open a free address
+question, erase a good choice on a later turn or undo an independent
+private save. Recheck these properties before each provider claim.
 
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can

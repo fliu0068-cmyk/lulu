@@ -977,6 +977,18 @@ the only delivery verb before retry. Change or lose the target before a
 weekly occurrence. Neither retry nor a repeated tick can submit the old
 interpretation.
 
+Remove the shorter contact. Give the only verified name a denial, a time
+or a request to attach a picture. Repeat as a direct reply, a choice
+qualifier, a conditional retry and a weekly request with a matching final.
+Check the retained draft, the request for a complete address and zero
+unintended writes or submissions. Compare a clear teacher title and a
+complete name ending in a delivery verb. Mix a valid choice with an
+unverified match or a bad address before the first instruction and before
+a reply. Try empty and duplicate identifiers and an empty qualifier.
+Verify that the chat draft and private copy survive, no free replacement
+address is accepted and the directory problem is visible. Compare a real
+empty result and invalid records for another owner or another name.
+
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
 then corrupt, retire or rename the source, revoke support and change the account.

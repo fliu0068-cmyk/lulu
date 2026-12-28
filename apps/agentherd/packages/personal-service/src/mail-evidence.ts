@@ -182,7 +182,7 @@ function readReference(r: Source, p: Proposal) {
     author &&
     author.kind !== "address" &&
     r.rest.startsWith(`${author.literal}写的`) &&
-    (author.kind === "salutation" || nameEvidence(p.directory, r.rest, author) === "listed")
+    (author.kind === "salutation" || Array.isArray(nameEvidence(p.directory, r.rest, author)))
   )
     r.take(`${author.literal}写的`);
   // A catalog title also has independent identity and edition evidence.
@@ -253,7 +253,7 @@ function destination(r: Source, p: Proposal, salutation = false) {
       p.recipient &&
       matchesRecipient(word, p.recipient) &&
       status !== "ambiguous" &&
-      (word.kind !== "name" || status === "listed" || status === "unavailable")
+      (word.kind !== "name" || Array.isArray(status) || status === "unavailable")
     )
       return r.take(word.literal);
     // A missing proposal may leave an unknown salutation before a writing
