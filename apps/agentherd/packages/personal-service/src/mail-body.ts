@@ -1,5 +1,6 @@
 import { digest as bytesDigest } from "./artifact-storage.ts";
 import { documentEvidence } from "./evidence.ts";
+import { singleAttachment } from "./mail-evidence.ts";
 import {
   type AttachmentProof,
   type AttachmentRef,
@@ -69,11 +70,7 @@ export function attachmentAt(service: MailService, input: Message, ref: Attachme
     throw Error("Partial attachment title");
   const words = ownerWords(input.text.replace(title, " "));
   const editions = editionEvidence(words);
-  if (
-    editions.length !== 1 ||
-    editions[0] !== ref.version ||
-    !/(?:附上|附件|附带|\battach(?:ment|ed)?\b)/iu.test(words)
-  )
+  if (editions.length !== 1 || editions[0] !== ref.version || !singleAttachment(input.text, title))
     throw Error("Missing attachment instruction");
   const proof: AttachmentProof = {
     artifactId: ref.artifactId,

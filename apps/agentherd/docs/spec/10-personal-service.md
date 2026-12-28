@@ -163,12 +163,31 @@ arguments, an omitted ending or an unsupported step order. The stored trace uses
 zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
 classifier can omit evidence and receives a full-turn range in its trace.
 
+The writer independently locates a delivery verb inside the cited instruction.
+It checks the full turn for restrictions and complete prerequisites, including
+conditions before the citation. A model echo and a proposed step order alone
+cannot arm delivery. These checks only narrow the model's proposal. They never
+choose an operation. Keep a valid private draft when delivery is unsupported.
+The current implementation recognizes a limited set of direct wording and
+conditional clauses, primarily in Chinese. Other phrasings can be held. A
+one-shot request cannot stand in for a future clock time or a recurring rule.
+
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
-supply that name or resolve one of the original verified choices. An intervening
-owner turn, changed contact or withdrawn request prevents continuation. A resume
-keeps the original body, target and condition. Treat quoted words and filenames
-as data. Separate failures of the account or provider from a successful save.
+supply a name or complete address when the directory had no verified match.
+An ambiguous directory result still needs one of the original choices. Store the
+reply's own recipient range on the continuation. An intervening owner turn,
+changed contact or withdrawn request prevents continuation. A resume keeps the
+original body, target and condition. At selection and claim, exclude resolved
+titles and conditions from recipient evidence. A title, author or signer alone
+cannot provide a destination. An embedded pause also blocks a clarification.
+
+A file request needs exactly one complete attachment clause. A sole match in the
+store cannot account for a missing second file. Weekly delivery supports bodies
+only. Hold an incomplete set or unsupported weekly attachment before creating any
+action. On an invalid attachment, retain an independently requested draft or
+private copy and link the receipt to the saved original for owner pickup. Report
+the requested file and edition when known. Never retry as a body-only submission.
 
 | Operation | Bound evidence | Result |
 | --- | --- | --- |

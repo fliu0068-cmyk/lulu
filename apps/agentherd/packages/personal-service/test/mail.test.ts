@@ -316,7 +316,10 @@ test("T06: a contact from a quoted message is absent from the owner instruction"
   const body = { kind: "message" as const, id: ref.id, version: 1 };
   const input = x.desk("这条你怎么看？", ref.id);
   x.decisions.push({ op: "send", body, recipient });
-  expect((await x.mail.handle(owner, input.id)).state).toBe("needs-recipient");
+  expect((await x.mail.handle(owner, input.id)).state).toBe("held");
+  x.decisions.push({ op: "supply-recipient", request: input.id, recipient });
+  await x.mail.handle(owner, x.desk(teacher.name).id);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
   expect(x.send).not.toHaveBeenCalled();
 });
 

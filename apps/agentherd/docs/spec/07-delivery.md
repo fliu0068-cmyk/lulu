@@ -917,12 +917,21 @@ existing conditional request after a quotation. Inspect the actual tool list,
 full text, evidence ranges, step order, recipient source and version. Change the
 model output independently. Reject a truncated interpretation, extra CC, foreign
 address, late withdrawal, missing condition, wrong edition and bare recipient.
+Force an incorrect delivery proposal on a writing-only turn and omit or shorten
+a prerequisite. Check that the draft survives with no pending delivery. Place
+the same name in an unmarked title, a condition and the real destination. Check
+the exact source span. Supply a complete address after an unknown name. Repeat
+with actual directory choices, an unrelated address and a pause in the reply.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
 then corrupt, retire or rename the source, revoke support and change the account.
 A name inside a filename must never become a destination. A quoted body can
-have an independent named attachment. Inject a local clock, repeated ticks,
+have an independent named attachment. Request two files with only one in
+storage. Omit a requested edition or disable attachment support. Verify zero
+mail claims and retrieve the exact independently saved bytes through a fake
+owner pickup. Request a weekly attachment, advance to a matching final and
+check that no body-only schedule or submission exists. Inject a local clock, repeated ticks,
 an absent or conflicting final, different time zones, revised rules, a stop,
 a gap, interruption before claim and timeout after claim. Reopen the writer.
 Inspect receipts and count actual submissions across recovery. Retain the

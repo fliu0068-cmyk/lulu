@@ -66,9 +66,10 @@ export interface MailTrace {
   recipient?: "directory" | "owner-address";
   recipientRange?: [number, number];
   condition?: [number, number];
+  delivery?: [number, number];
   body?: MailBody;
   attachment?: AttachmentProof;
-  continuation?: Pick<MailTrace, "op" | "instruction"> & { source: string };
+  continuation?: Pick<MailTrace, "op" | "instruction" | "recipientRange"> & { source: string };
 }
 export type MailTurn = Parameters<Conversation>[0] & {
   pending: readonly string[];
@@ -182,8 +183,18 @@ export function plain(text: string) {
 }
 
 // Preserve offsets while excluding document titles from recipient and condition evidence.
-export function ownerWords(text: string) {
-  return text.replace(/《[^《》]*》/gu, (title) => " ".repeat(title.length));
+export function ownerWords(text: string, ...titles: (string | undefined)[]) {
+  let words = text.replace(/《[^《》]*》/gu, (title) => " ".repeat(title.length));
+  for (const title of titles) {
+    if (title && !text.includes(`《${title}》`))
+      words = words.replaceAll(title, " ".repeat(title.length));
+  }
+  return words;
+}
+
+const attachmentMarker = /附上|附带|附加|随附|另附|附件|\battach(?:ments?|ed|ing)?\b/iu;
+export function asksForAttachment(text: string) {
+  return attachmentMarker.test(ownerWords(text));
 }
 
 function range(text: string, exact: string): [number, number] {
@@ -218,7 +229,7 @@ export function trace(input: Message, d: MailDecision): MailTrace {
       throw Error("Unbound mail sequence");
   }
   const result: MailTrace = { op: d.op, instruction: range(text, instruction), order };
-  if ("recipient" in d && d.recipient) {
+  if (d.op === "supply-recipient" && d.recipient) {
     const value = "name" in d.recipient ? d.recipient.name : d.recipient.address;
     if (ownerWords(text).includes(value)) result.recipientRange = range(ownerWords(text), value);
   }
@@ -247,6 +258,15 @@ function checkRecipient(r: Recipient) {
   }
 }
 
+// A restriction applies even when the remainder supplies a name or a condition.
+// Quoted words cannot override a separate, direct continuation.
+export function restrictsDelivery(text: string) {
+  const words = ownerWords(text).replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, " ");
+  return /(?:别|不要|不用|不必|停止|暂缓|暂不|不|取消|暂停|无需|禁止)\s*(?:再|继续)?(?:发|寄|投)|撤回|反悔|算了|\b(?:do not|don’t|never|stop|cancel)\s+(?:send|deliver)/iu.test(
+    words,
+  );
+}
+
 // Inline quotation has no independent provenance. Never use it to start a new operation.
 // A separate replyTo is supplied as evidence, never concatenated with input.text.
 const mixed = /[“”‘’"'「」『』«»`]|(?:^|\n)\s*>|https?:\/\//iu;
@@ -268,16 +288,8 @@ export function checkDecision(input: Message, d: MailDecision) {
   }
   if (d.op === "conversation") return;
   if (d.op === "stop" || d.op === "uncertain" || d.op === "advice" || d.op === "compose") return;
-  if (d.op !== "save" && /[?？]\s*$/u.test(input.text)) {
-    // Keep the existing trusted adapter's missing-recipient response for a quoted name.
-    const absent =
-      !d.evidence &&
-      d.op === "send" &&
-      d.recipient &&
-      "name" in d.recipient &&
-      !ownerWords(input.text).includes(d.recipient.name);
-    if (!absent) throw Error("Question cannot authorize delivery");
-  }
+  if (d.op !== "save" && /[?？]\s*$/u.test(input.text))
+    throw Error("Question cannot authorize delivery");
   if (
     d.op !== "save" &&
     /(?:(?:别发|不要发|暂缓发送|取消发送|撤回|停止发送|先不发|不用发|不发了|do not send|don’t send|cancel)[^，,。.!！?？]*)[。.!！\s]*$/iu.test(
@@ -285,6 +297,11 @@ export function checkDecision(input: Message, d: MailDecision) {
     )
   )
     throw Error("Unresolved ending");
+  if (
+    (d.op === "resume" || d.op === "supply-recipient" || d.op === "clarify") &&
+    restrictsDelivery(input.text)
+  )
+    throw Error("A withdrawal cannot complete a delivery");
   if (d.op === "resume") {
     key(d.request);
     // A reported remark cannot resume a suspended operation. Admit a separate
@@ -307,6 +324,17 @@ export function checkDecision(input: Message, d: MailDecision) {
   if (d.op === "supply-recipient") {
     key(d.request);
     checkRecipient(d.recipient);
+    const literal = "name" in d.recipient ? d.recipient.name : d.recipient.address;
+    const reply = ownerWords(input.text);
+    const start = reply.indexOf(literal);
+    if (
+      start < 0 ||
+      !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to)[：:]?)?\s*$/iu.test(
+        reply.slice(0, start),
+      ) ||
+      !/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(reply.slice(start + literal.length))
+    )
+      throw Error("Expected a direct recipient reply");
     return;
   }
   if (d.op === "weekly") {
@@ -351,8 +379,6 @@ export function checkDecision(input: Message, d: MailDecision) {
       if (!/[\p{L}\p{N}]/u.test(input.text.replace(literal, "")))
         throw Error("A name cannot grant delivery");
     }
-    if (!d.attachment && /(?:附上|附件|附带|\battach(?:ment|ed)?\b)/iu.test(input.text))
-      throw Error("Missing attachment in proposal");
     if (d.attachment !== undefined) {
       only(d.attachment, ["artifactId", "version"]);
       key(d.attachment.artifactId);
@@ -371,6 +397,7 @@ export function checkDecision(input: Message, d: MailDecision) {
     if (
       d.op === "send" &&
       !d.attachment &&
+      !asksForAttachment(input.text) &&
       editionEvidence(input.text).some((v) => v !== b.version)
     )
       throw Error("Wrong original edition");

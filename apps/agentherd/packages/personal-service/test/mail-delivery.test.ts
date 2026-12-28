@@ -480,3 +480,139 @@ test.each(["附上 other-data.bin V1", "附上《data.bin V1》"])(
     expect(x.send).not.toHaveBeenCalled();
   },
 );
+
+test("weekly attachment requests never arm a body-only schedule", async () => {
+  const x = setup();
+  const r = await x.issue("每周一 09:00，把本周已定稿的《周报》作为附件发给王老师。", rule);
+  x.clock(scheduled);
+  x.finish(r.source);
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(r.state).toBe("held");
+});
+
+test.each([
+  "附上 data.bin 和 missing.bin 的 V1",
+  "附上 missing.bin、data.bin V1",
+  "附上 data.bin V1 和缺少的资料",
+  "附上 data.bin V1，再附加 missing.bin",
+  "附上《data.bin》V1 以及缺少的资料",
+  "附上 data.bin V1，missing.bin 也要一并带上",
+])("a single stored match cannot reduce an attachment set in %s", async (files) => {
+  const x = setup();
+  const { artifactId } = x.file();
+  const r = await x.issue(`给王老师写封信，${files}，写好就发。`, {
+    op: "compose-send",
+    recipient,
+    draft: "Private.",
+    attachment: { artifactId, version: 1 },
+  });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(r.state).toBe("held");
+});
+
+test.each(["missing-version", "omitted-file", "no-support"] as const)(
+  "a blocked attachment preserves the private copy and its owner pickup (%s)",
+  async (mode) => {
+    const x = setup();
+    const { artifactId } = x.file();
+    const version = mode === "no-support" ? 1 : 2;
+    if (mode === "no-support") x.disable();
+    const draft = "Keep this exact private draft.";
+    const r = await x.issue(`写信存为副本，再附上《data.bin》V${version} 发给王老师。`, {
+      op: "compose-send",
+      recipient,
+      draft,
+      saveAs: "副本",
+      ...(mode === "omitted-file" ? {} : { attachment: { artifactId, version } }),
+    });
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(r.saved?.title).toBe("副本");
+    expect(x.s.timeline.recent(owner, 100).some((m) => m.text === draft)).toBe(true);
+    const receipt = x.s.timeline.recent(owner, 100).at(-1);
+    expect(receipt?.text).toMatch(/已保存.+data\.bin.+未发送/);
+    expect(receipt?.text).toContain(`V${version}`);
+    expect(x.mail.result(owner, r.source)?.saved).toEqual(r.saved);
+    const account = { owner, sender: "device", bot: "fake", generation: 1 };
+    x.s.inbox.bind(account);
+    const [request] = x.s.inbox.receive({
+      ...account,
+      previous: "",
+      next: "cursor",
+      continuous: true,
+      messages: [
+        { ...account, direct: true, text: "取《副本》第一版", id: "1", at: x.s.store.now() },
+      ],
+    });
+    x.s.inbox.resolve(owner, request.seq, "unrelated");
+    x.s.pickups.prepare(request, {
+      source: request.id,
+      text: request.text,
+      title: "副本",
+      version: 1,
+    });
+    const pickup = vi.fn(async () => ({ state: "accepted" as const, receipt: "private" }));
+    expect(await x.s.pickups.flush(account, { available: () => true, send: pickup })).toBe(1);
+    expect(pickup).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        artifactId: r.saved?.artifactId,
+        bytes: Uint8Array.from(Buffer.from(draft)),
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  ["附上 data.bin V1", true],
+  ["把 data.bin V1 作为附件", true],
+  ["把缺失的资料和 data.bin V1 作为附件", false],
+  ["把 data.bin V1 作为附件，还有另一张照片", false],
+] as const)(
+  "the attachment clause must describe exactly one edition in %s",
+  async (files, allowed) => {
+    const x = setup();
+    const { artifactId } = x.file();
+    await x.issue(`给王老师写封信，${files}，写好就发。`, {
+      op: "compose-send",
+      recipient,
+      draft: "Private.",
+      attachment: { artifactId, version: 1 },
+    });
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  },
+);
+
+test("a weekly condition cannot be shortened to a fragment even if that final is available", async () => {
+  const x = setup();
+  const r = await x.issue("每周一 09:00，把本周已定稿且负责人同意的《周报》发给王老师。", rule);
+  x.clock(scheduled);
+  x.finish(r.source);
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+});
+
+test("an omitted attachment edition cannot undo a separately quoted private copy", async () => {
+  const x = setup();
+  x.file();
+  const original = x.s.timeline.publish(owner, "original", "Preserve this quoted letter.");
+  const r = await x.issue(
+    "将这版存为副本，附上《data.bin》V2 发给王老师。",
+    {
+      op: "send",
+      recipient,
+      saveAs: "副本",
+      body: { kind: "message", id: original.id, version: 1 },
+    },
+    original.id,
+  );
+  expect(r.saved).toMatchObject({ title: "副本", sourceMessage: original.id });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+});

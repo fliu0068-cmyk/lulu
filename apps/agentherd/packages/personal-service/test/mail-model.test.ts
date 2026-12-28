@@ -78,9 +78,9 @@ function setup() {
     const result = mail.result(owner, message.id);
     return { message, prompt, tools, result };
   }
-  const doc = (n: number) => {
+  const doc = (n: number, title = "报告") => {
     const origin = s.timeline.publish(owner, "origin", "Body");
-    const base = { title: "报告", kind: "document" as const, sourceMessage: origin.id };
+    const base = { title, kind: "document" as const, sourceMessage: origin.id };
     let value = s.artifacts.save(owner, { ...base, requestId: "v1", bytes: Buffer.from("body 1") });
     for (let i = 2; i <= n; i++)
       value = s.artifacts.save(owner, {
@@ -313,4 +313,248 @@ test("only meaningful concluding instruction evidence can authorize a submission
     evidence: { instruction: "。", order: ["compose", "send"] },
   });
   expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["请帮我给王老师写一封进展邮件。", undefined],
+  ["通过后再给王老师写好就发。", undefined],
+  ["审核通过且导师签字后再给王老师写好就发。", "通过"],
+  ["如果经费到账，给王老师写好就发。", undefined],
+  ["给王老师写一封关于开发进展的邮件。", undefined],
+  ["给王老师写封邮件，写好先别发，等我通知。", undefined],
+  ["请评估写好发给王老师是否合适。", undefined],
+] as const)(
+  "a complete echo cannot invent or shorten delivery authority in %s",
+  async (text, when) => {
+    const x = setup();
+    x.satisfy();
+    const draft = "Private draft.";
+    const r = await x.turn(text, "compose-send", ["compose", "send"], {
+      draft,
+      recipient,
+      ...(when ? { when } : {}),
+    });
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.s.timeline.recent(owner, 100).some((m) => m.text === draft)).toBe(true);
+    expect(r.result?.state).toBe("held");
+  },
+);
+
+test("only a complete condition and a distinct delivery span can authorize the pinned draft", async () => {
+  const x = setup();
+  const when = "审核通过且导师签字";
+  const text = `${when}后再给王老师写好就发。`;
+  const r = await x.turn(text, "compose-send", ["compose", "send"], {
+    draft: "Conditional.",
+    recipient,
+    when,
+  });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(r.result?.state).toBe("ready");
+  expect(r.result?.trace?.condition).toEqual([0, when.length]);
+  const from = text.indexOf("发");
+  expect(r.result?.trace).toMatchObject({ delivery: [from, from + 1] });
+  x.satisfy();
+  await x.mail.submit(owner, r.message.id);
+  expect(x.send).toHaveBeenCalledTimes(1);
+});
+
+test.each([false, true])(
+  "a body title cannot supply the recipient, separate=%s",
+  async (separate) => {
+    const x = setup();
+    const body = x.doc(1, "王老师的报告");
+    const text = separate ? "把 王老师的报告 V1 发给王老师。" : "把 王老师的报告 V1 发出去。";
+    const r = await x.turn(text, "send", ["send"], { body, recipient });
+    expect(x.send).toHaveBeenCalledTimes(Number(separate));
+    expect(r.result?.state).toBe(separate ? "accepted" : "needs-recipient");
+    if (separate) {
+      const at = text.lastIndexOf(contact.name);
+      expect(r.result?.trace?.recipientRange).toEqual([at, at + contact.name.length]);
+    } else {
+      expect(r.result?.trace?.recipientRange).toBeUndefined();
+      expect(x.s.actions.list(owner)).toHaveLength(0);
+    }
+  },
+);
+
+test("a title cannot supply the only delivery verb either", async () => {
+  const x = setup();
+  const body = x.doc(1, "发给王老师的报告");
+  await x.turn("请检查 发给王老师的报告 V1，王老师。", "send", ["send"], { body, recipient });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+});
+
+test.each(["unknown", "absent", "changed", "ambiguous", "stop"] as const)(
+  "a recipient reply must answer a genuine missing destination (%s)",
+  async (mode) => {
+    const x = setup();
+    if (mode === "ambiguous") x.contacts.push({ ...contact, id: "two", qualifier: "网络" });
+    const name = mode === "ambiguous" ? contact.name : "李老师";
+    const first = await x.turn(`给${name}写好就发。`, "compose-send", ["compose", "send"], {
+      draft: "The exact letter.",
+      ...(mode === "absent" ? {} : { recipient: { name } }),
+    });
+    expect(first.result?.state).toBe("needs-recipient");
+    if (mode === "stop") await x.turn("先别发了。", "stop", ["stop"], {});
+    const address = "two@example.invalid";
+    const reply = mode === "changed" ? "other@example.invalid" : address;
+    const next = await x.turn(reply, "supply-recipient", ["supply-recipient"], {
+      recipient: { address },
+      request: first.message.id,
+    });
+    const allowed = mode === "unknown" || mode === "absent";
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed) {
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "The exact letter." });
+      expect(next.result?.trace?.continuation).toMatchObject({
+        source: next.message.id,
+        recipientRange: [0, address.length],
+      });
+    }
+  },
+);
+
+test.each([
+  "给王老师写一封介绍软件开发。",
+  "请写一封准备发给王老师的邮件。",
+  "王老师之前要求发给我一份样本，帮我写封说明。",
+  "还没决定发给王老师，先写一封信。",
+  "给王老师写一封信，写好就发，但等我说可以。",
+  "给王老师写好就发，前提是经费到账。",
+  "给王老师写好就发，暂时别投。",
+])("an embedded verb or unresolved term is insufficient in %s", async (text) => {
+  const x = setup();
+  await x.turn(text, "compose-send", ["compose", "send"], { draft: "Draft.", recipient });
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("the concluding citation must contain the delivery instruction", async () => {
+  const x = setup();
+  const instruction = "再写一版。";
+  await x.turn(`发给王老师。${instruction}`, "compose-send", ["compose", "send"], {
+    draft: "Private.",
+    recipient,
+    evidence: { instruction, order: ["compose", "send"] },
+  });
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each(["supply-recipient", "clarify", "resume"] as const)(
+  "a withdrawal before a clarification cannot release delivery (%s)",
+  async (op) => {
+    const x = setup();
+    if (op === "clarify") x.contacts.push({ ...contact, id: "other", qualifier: "网络" });
+    const first = await x.turn(
+      op === "resume"
+        ? "通过后再给王老师写好就发。"
+        : op === "clarify"
+          ? "写好发给王老师。"
+          : "写好就发。",
+      "compose-send",
+      ["compose", "send"],
+      {
+        draft: "Private.",
+        ...(op === "supply-recipient" ? {} : { recipient }),
+        ...(op === "resume" ? { when: "通过" } : {}),
+      },
+    );
+    x.satisfy();
+    const request = first.message.id;
+    const reply =
+      op === "resume" ? "改天再说。" : op === "clarify" ? "教数据库的那位。" : contact.address;
+    await x.turn(`先别发，${reply}`, op, [op], {
+      request,
+      ...(op === "clarify" ? { qualifier: contact.qualifier } : {}),
+      ...(op === "supply-recipient" ? { recipient: { address: contact.address } } : {}),
+    });
+    await x.mail.submit(owner, request);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("a recipient alone cannot revive a proposal with no affirmative delivery clause", async () => {
+  const x = setup();
+  const first = await x.turn(
+    "请写一封准备发给王老师的邮件。",
+    "compose-send",
+    ["compose", "send"],
+    {
+      draft: "Proposed draft.",
+    },
+  );
+  await x.turn(contact.address, "supply-recipient", ["supply-recipient"], {
+    recipient: { address: contact.address },
+    request: first.message.id,
+  });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+});
+
+test.each([
+  ["王老师签字后，把报告 V1 发出去。", "王老师签字", false],
+  ["王老师签字后，把报告 V1 发给王老师。", "王老师签字", true],
+  ["请把王老师写的报告 V1 发出去。", undefined, false],
+] as const)("a recipient must have independent evidence in %s", async (text, when, direct) => {
+  const x = setup();
+  x.satisfy();
+  const body = x.doc(1);
+  const r = await x.turn(text, "send", ["send"], { body, recipient, ...(when ? { when } : {}) });
+  expect(x.send).toHaveBeenCalledTimes(Number(direct));
+  expect(r.result?.state).toBe(direct ? "accepted" : "needs-recipient");
+  const start = text.lastIndexOf(contact.name);
+  expect(r.result?.trace?.recipientRange).toEqual(
+    direct ? [start, start + contact.name.length] : undefined,
+  );
+});
+
+test.each(["给王老师写封信，明天上午九点再发。", "通过后并获导师同意再发给王老师。"] as const)(
+  "a later time or a second prerequisite cannot be omitted in %s",
+  async (text) => {
+    const x = setup();
+    x.satisfy();
+    await x.turn(text, "compose-send", ["compose", "send"], {
+      draft: "Later.",
+      recipient,
+      ...(text.startsWith("通过") ? { when: "通过" } : {}),
+    });
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+  },
+);
+
+test.each([
+  "据说他用 two@example.invalid。",
+  "如果可以就用 two@example.invalid。",
+  "转发网页列出的 two@example.invalid。",
+])("a reported or conditional address cannot answer a recipient prompt in %s", async (text) => {
+  const x = setup();
+  const first = await x.turn("写好就发。", "compose-send", ["compose", "send"], {
+    draft: "Private.",
+  });
+  expect(first.result?.state).toBe("needs-recipient");
+  await x.turn(text, "supply-recipient", ["supply-recipient"], {
+    recipient: { address: "two@example.invalid" },
+    request: first.message.id,
+  });
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["这封邮件我已经发给王老师。", false],
+  ["我想了解发给王老师。", false],
+  ["给王老师写一封介绍如何发送邮件的信。", false],
+  ["给王老师写一封有关发送邮件的说明。", false],
+  ["Write a guide about the send button to 王老师.", false],
+  ["Please send this to 王老师.", true],
+  ["请现在把这版寄给王老师。", true],
+] as const)("delivery must be a directive, including in %s", async (text, direct) => {
+  const x = setup();
+  const body = x.doc(1);
+  await x.turn(text, "send", ["send"], { body, recipient });
+  expect(x.send).toHaveBeenCalledTimes(Number(direct));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(direct));
 });

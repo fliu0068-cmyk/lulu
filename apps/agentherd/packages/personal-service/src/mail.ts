@@ -1,6 +1,9 @@
 import { bounded } from "./bounded.ts";
 import { attachmentAt, type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts";
+import { attachmentLabel, deliveryRange, recipientRange } from "./mail-evidence.ts";
 import {
+  type AttachmentProof,
+  asksForAttachment,
   type Choice,
   checkDecision,
   type MailDecision,
@@ -9,6 +12,7 @@ import {
   type MailOptions,
   type MailResult,
   type MailTurn,
+  ownerWords,
   plain,
   type Recipient,
   type Selection,
@@ -328,6 +332,7 @@ export class PersonalMail {
           source,
           op: d.op,
           instruction: row.result.trace.instruction,
+          recipientRange: row.result.trace.recipientRange,
         };
       let result: MailResult;
       if (d.op === "resume") {
@@ -339,6 +344,8 @@ export class PersonalMail {
       } else {
         if (this.#previous(input)?.original.id !== d.request)
           throw Error("No current clarification");
+        const instruction = this.#instruction(original, pending);
+        if (!instruction) throw Error("No verified delivery instruction");
         let choice: Selection;
         if (d.op === "supply-recipient") {
           if (pending.recipient || pending.choices?.length)
@@ -348,7 +355,7 @@ export class PersonalMail {
           choice = select(this.#options, input, d.recipient);
         } else {
           if (!pending.choices?.length) throw Error("No current choices");
-          choice = select(this.#options, original, pending.recipient, {
+          choice = select(this.#options, instruction, pending.recipient, {
             choices: pending.choices,
             qualifier: d.qualifier,
           });
@@ -376,22 +383,28 @@ export class PersonalMail {
       const rule: WeeklyRule = { weekday, time, when, title, replace };
       row.weekly = { rule, zone, entries: [] };
       row.recipient = d.recipient;
-      return this.#prepare(input, row, select(this.#options, input, d.recipient));
+      return this.#start(input, row);
     }
     if (d.op !== "save" && d.op !== "send" && d.op !== "compose-send")
       throw Error("Unsupported request");
     const body = d.op === "compose-send" ? this.#compose(input, d.draft) : d.body;
-    const attachment =
-      d.op !== "save" && d.attachment
-        ? attachmentAt(this.#s, input, d.attachment).proof
-        : undefined;
+    let attachment: AttachmentProof | undefined;
+    let blockedAttachment = false;
+    if (d.op !== "save" && (d.attachment || asksForAttachment(input.text))) {
+      try {
+        if (d.attachment) attachment = attachmentAt(this.#s, input, d.attachment).proof;
+      } catch {
+        // A failed file check blocks the entire submission. It cannot undo a private draft.
+      }
+      blockedAttachment = !attachment;
+    }
     const { pinned, saved } = pin(
       this.#s,
       input,
       body,
       d.op === "save" ? d.title : d.saveAs,
       d.op === "compose-send",
-      d.op === "save",
+      d.op === "save" || (blockedAttachment && (d.op === "compose-send" || !!input.replyTo)),
       attachment,
     );
     row.pinned = pinned;
@@ -404,10 +417,69 @@ export class PersonalMail {
     }
     row.recipient = d.recipient;
     row.when = d.when;
-    const instruction = attachment
-      ? { ...input, text: input.text.replace(attachment.title, " ") }
-      : input;
-    return this.#prepare(input, row, select(this.#options, instruction, d.recipient));
+    if (blockedAttachment) return this.#blocked(input, row, true);
+    return this.#start(input, row);
+  }
+
+  #blocked(input: Message, row: Request, attachment: boolean) {
+    row.result.state = "held";
+    this.#publish(
+      input.owner,
+      row.result,
+      attachment
+        ? `无法核实或不支持${attachmentLabel(input.text)}，未发送。`
+        : "未能核实明确的发送要求和全部条件，未发送。",
+    );
+    return this.#record(input.owner, row);
+  }
+
+  // Rebuild the same destination and authority evidence at selection, clarification
+  // and claim. A title may contain a contact, a condition or the delivery verb.
+  #instruction(input: Message, row: Request) {
+    const { pinned, weekly, result } = row;
+    const evidence = result.trace;
+    if (!evidence) return;
+    const body = pinned?.body;
+    let title = weekly?.rule.title;
+    if (body?.kind === "document") {
+      const [manifest] = originalsAt(this.#s.store, input, {
+        ...body,
+        referencedCopy: !!pinned?.attachment,
+      });
+      if (!manifest) return;
+      title = manifest.title;
+    }
+    const copy = result.saved?.title;
+    const savedTitle = copy && input.text.includes(`存为${copy}`) ? copy : undefined;
+    const words = ownerWords(input.text, title, pinned?.attachment?.title, savedTitle);
+    if (asksForAttachment(input.text) && !pinned?.attachment) return;
+    const when = weekly?.rule.when ?? row.when;
+    const literal =
+      row.recipient && (!row.clarification || row.clarification.qualifier)
+        ? "name" in row.recipient
+          ? row.recipient.name
+          : row.recipient.address
+        : undefined;
+    const delivery = deliveryRange(words, evidence, when, !!weekly, literal);
+    if (!delivery) return;
+    evidence.delivery = delivery;
+    if (when) {
+      const start = words.indexOf(when);
+      if (start < 0) return;
+      evidence.condition = [start, start + when.length];
+    }
+    if (literal) {
+      evidence.recipientRange = recipientRange(words, literal, evidence);
+      if (!evidence.recipientRange)
+        return { ...input, text: words.replaceAll(literal, " ".repeat(literal.length)) };
+    }
+    return { ...input, text: words };
+  }
+
+  #start(input: Message, row: Request) {
+    const instruction = this.#instruction(input, row);
+    if (!instruction) return this.#blocked(input, row, asksForAttachment(input.text));
+    return this.#prepare(input, row, select(this.#options, instruction, row.recipient));
   }
 
   #compose(input: Message, text: string) {
@@ -432,6 +504,8 @@ export class PersonalMail {
     } else if ("choices" in selection) {
       result.state = "needs-recipient";
       row.choices = selection.choices;
+      // A literal without a verified match is a suggestion, never a bound target.
+      if (!selection.choices.length) row.recipient = undefined;
       const list = selection.choices.map((c) => c.qualifier).join("、");
       const question = list
         ? `你指的是教哪门课的那位（${list}）？`
@@ -447,7 +521,11 @@ export class PersonalMail {
       const account = verified(this.#options, owner, !!pinned?.attachment);
       if (!account) {
         result.state = "unavailable";
-        this.#publish(owner, result);
+        this.#publish(
+          owner,
+          result,
+          pinned?.attachment ? `邮箱无法提交${attachmentLabel(input.text)}，未发送。` : undefined,
+        );
       } else {
         row.account = account;
         row.target = selection.target;
@@ -511,7 +589,7 @@ export class PersonalMail {
     return this.#record(owner, row);
   }
 
-  #publish(owner: string, result: MailResult) {
+  #publish(owner: string, result: MailResult, reason?: string) {
     const { source, state, saved } = result;
     const note = {
       ready: "发送条件尚未满足，未提交。",
@@ -522,10 +600,10 @@ export class PersonalMail {
       unknown: "提交结果未知，需核对回执。",
       cancelled: "已取消尚未提交的发送。",
     };
-    if (!Object.hasOwn(note, state)) return;
+    if (!reason && !Object.hasOwn(note, state)) return;
     const text =
       (saved ? `已保存《${saved.title}》第 ${saved.version} 版。` : "") +
-      note[state as keyof typeof note];
+      (reason ?? note[state as keyof typeof note]);
     if (this.#s.timeline.get(owner, source)?.kind !== "deleted")
       this.#s.store.write(() => {
         const receipt = this.#s.timeline.publish(
@@ -552,7 +630,8 @@ export class PersonalMail {
     )
       return;
     const { clarification, choices } = row;
-    let recipientInput = input;
+    let recipientInput = this.#instruction(input, row);
+    if (!recipientInput) return;
     if (clarification) {
       const reply = this.#input(owner, clarification.id, "resolved");
       if (!reply || clarification.proof !== proof(reply)) return;
@@ -710,9 +789,11 @@ export class PersonalMail {
       return;
     const reply = clarification && this.#input(owner, clarification.id, "resolved");
     if (clarification && (!reply || clarification.proof !== proof(reply))) return;
+    const instruction = this.#instruction(input, row);
+    if (!instruction) return;
     const selection = select(
       this.#options,
-      reply && !clarification?.qualifier ? reply : input,
+      reply && !clarification?.qualifier ? reply : instruction,
       row.recipient,
       clarification?.qualifier && choices
         ? { choices, qualifier: clarification.qualifier }
