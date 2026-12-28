@@ -159,6 +159,10 @@ The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and
 inventory proving source completeness are separate rollout requirements.
 
 Build each experiment in a new explicit directory outside normal package inputs.
+When exporting service sources, include the workspace `tsconfig.base.json` and
+the `tsconfig.json` files in `packages/personal-service`, `packages/herder-loop`
+and `packages/rules`. The build rejects a missing file before writing output.
+These settings affect how Vite compiles class fields.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.

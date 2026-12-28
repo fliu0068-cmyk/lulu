@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "vite";
 import { modelPackages, serviceMetadata } from "./build-personal-service-lock.ts";
@@ -7,6 +7,17 @@ import { personalBuildDestination } from "./personal-build-destination.ts";
 const workspace = resolve(import.meta.dirname, "../../..");
 const root = join(workspace, "packages/personal-service");
 const destination = personalBuildDestination(process.argv.slice(2));
+
+// Vite can silently change the emitted class fields in a partial source export.
+for (const config of [
+  "tsconfig.base.json",
+  "packages/personal-service/tsconfig.json",
+  "packages/herder-loop/tsconfig.json",
+  "packages/rules/tsconfig.json",
+]) {
+  if (!lstatSync(join(workspace, config), { throwIfNoEntry: false })?.isFile())
+    throw Error(`Missing personal service build input: ${config}`);
+}
 
 const modules = new Set<string>();
 const imports = new Set<string>();
