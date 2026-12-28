@@ -44,7 +44,7 @@ export function installDiscoveryAssertions(db: DatabaseSync) {
     const source: SourceEvidence = JSON.parse(String(row.original));
     const scope = { owner: String(row.owner), topic: String(row.topic) };
     const assertions = discoveryAssertions(db, scope);
-    assertions.record(source, source.facts);
+    assertions.record(source);
     if (row.state !== "conflict") continue;
     const pending = new Set<string>();
     for (const round of disputes.iterate(row.owner, row.topic, row.version, row.found)) {
@@ -80,19 +80,23 @@ export function discoveryAssertions(
       insert.run(owner, topic, subject, normalize(field), missing(proof), "", "");
   }
 
-  function record(evidence: SourceEvidence, assertions: readonly PublicFact[]) {
+  function record(evidence: SourceEvidence, checkedPassage?: readonly PublicFact[]) {
     const subject = digest(normalize(evidence.subject));
     const key = edition(evidence.publisher, evidence.version);
+    // Only a fresh inspection can replace a hold. The excerpt also settles which
+    // requested fields it never mentioned. A later watch may ask about fewer fields.
+    if (checkedPassage) {
+      const fields = [...evidence.unknown, ...evidence.facts.map((fact) => fact.field)];
+      for (const field of fields)
+        recover.run(owner, topic, subject, normalize(field), missing(evidence.proof));
+    }
     // A passage omitted by extraction can veto. It cannot remove an earlier veto.
     const replaces =
       evidence.supersedes && !evidence.issue && !evidence.unknown.length
         ? edition(evidence.publisher, evidence.supersedes)
         : "";
-    for (const { field, value } of assertions) {
-      // In the same transaction, replace a missing passage only with its exact checked assertions.
-      recover.run(owner, topic, subject, normalize(field), missing(evidence.proof));
+    for (const { field, value } of checkedPassage ?? evidence.facts)
       insert.run(owner, topic, subject, normalize(field), key, digest(value), replaces);
-    }
   }
 
   function issue(source: SourceEvidence) {

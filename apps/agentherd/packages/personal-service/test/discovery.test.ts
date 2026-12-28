@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { discoveryAssertions, installDiscoveryAssertions } from "../src/discovery-assertions.ts";
 import { day, minute } from "../src/presence.ts";
+import { inspectSource } from "../src/public-evidence.ts";
 import { verifyDatabase } from "../src/recovery-schema.ts";
 import {
   anonymousPublicResearch,
@@ -52,6 +54,7 @@ const script: PublicResearchProvider["choose"] = async (view) => {
 function fixture(
   opts: {
     provider?: Partial<PublicResearchProvider>;
+    fields?: string[];
     policy?: Partial<DiscoveryPolicy>;
     path?: string;
     interpret?: PersonalOptions["interpret"];
@@ -109,7 +112,10 @@ function fixture(
                 evidence: {
                   topic: input.text.split(" ")[1],
                   matter: "local",
-                  question: { subject: input.text.split(" ")[1], fields: ["cohort"] },
+                  question: {
+                    subject: input.text.split(" ")[1],
+                    fields: opts.fields ?? ["cohort"],
+                  },
                   kind: "watch",
                   subject: "self",
                   span: [0, input.text.length],
@@ -715,6 +721,87 @@ test.each([true, false])(
     }
   },
 );
+
+test("an upgraded dispute releases only the recovered passage across all checked fields", async () => {
+  const f = fixture({ provider: { choose: compare }, fields: ["cohort", "duration"] });
+  const other = "https://third.example/duration";
+  const revised = "https://third.example/correction";
+  const duration = { field: "duration", value: "5", quote: "duration: 5" };
+  const third = () => ({
+    ...edition(f.now(), other, "32", "v2"),
+    publisher: "Third",
+    excerpt: "Aurora\nduration: 9",
+    facts: [{ field: "duration", value: "9", quote: "duration: 9" }],
+  });
+  f.read.mockImplementation(async ({ url: link }) => {
+    if (link === competing) return { ...edition(f.now(), link, "51", "v2"), publisher: "Other" };
+    if (link === other) return third();
+    const source =
+      link === url
+        ? edition(f.now(), link, "32", "v1")
+        : {
+            ...edition(f.now(), link, "32", "v3", "v2"),
+            publisher: link === correction ? "Other" : "Third",
+          };
+    return {
+      ...source,
+      excerpt: [source.excerpt, duration.quote].join("\n"),
+      facts: [...source.facts, duration],
+    };
+  });
+  const scan = async (...links: string[]) => {
+    f.search.mockResolvedValue(links.map((url) => ({ url })));
+    f.advance(16 * minute);
+    return f.cycle();
+  };
+  await f.send("Follow Aurora cohort and duration");
+  f.search.mockResolvedValue([{ url }]);
+  await f.cycle();
+  await scan(competing, other);
+  const { store } = f.service;
+  store.write(() => {
+    store.db.exec("DROP TABLE personal_discovery_assertions");
+    installDiscoveryAssertions(store.db);
+  });
+  const holds = () =>
+    store.db
+      .prepare(
+        "SELECT field FROM personal_discovery_assertions WHERE edition LIKE 'missing:%' ORDER BY field",
+      )
+      .all()
+      .map((row) => row.field);
+  expect(holds()).toEqual(["cohort", "cohort", "duration", "duration"]);
+  await scan(competing);
+  expect(holds()).toEqual(["cohort", "duration"]);
+  await scan(correction);
+  expect(openings(f.service)).toHaveLength(0);
+
+  // Importing saved facts is not a new inspection. A narrower watch can only
+  // settle the fields it asked the reader to inspect, even with the same proof.
+  const narrow = inspectSource(
+    third(),
+    other,
+    { question: { subject: "Aurora", fields: ["duration"] } },
+    f.now(),
+    f.now(),
+    "2026-12-27",
+  );
+  if (!narrow) throw Error("missing checked passage");
+  const assertions = discoveryAssertions(store.db, { owner, topic: "Aurora" });
+  store.write(() => assertions.record(narrow.evidence));
+  expect(holds()).toEqual(["cohort", "duration"]);
+  store.write(() => assertions.record(narrow.evidence, narrow.assertions));
+  expect(holds()).toEqual(["cohort"]);
+
+  await scan(other);
+  expect(holds()).toEqual([]);
+  await scan(correction);
+  expect(f.decide).not.toHaveBeenCalled();
+  const current = await scan(revised);
+  expect(current?.text).toContain("cohort: 32");
+  expect(current?.text).toContain("duration: 5");
+  expect(openings(f.service)).toHaveLength(1);
+});
 
 test.each([false, true])(
   "a first-round dispute survives a single-source retry (restart %s) until a named correction",

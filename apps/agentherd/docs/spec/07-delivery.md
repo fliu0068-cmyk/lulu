@@ -954,7 +954,10 @@ table. Compare a normal pending candidate with a disputed one. Retry the
 unchanged first source, a named correction alone, then altered text at the
 opposing URL and version. Keep the dispute until the original proof matches
 and the correction resolves it. Repeat without a saved proof and require
-silence. A backup series that already had the table must retain it.
+silence. Upgrade a two-field finding with two opposing passages, each about
+one field. Recover the exact passages separately. Keep any unchecked field
+on hold after a narrower read. Require both publishers' named corrections
+before a single opening. A backup series that already had the table must retain it.
 
 Keep one finding waiting while a second topic gets a turn. Repeat empty
 rounds, introduce new evidence and pass the owner's deadline. Compare typing,

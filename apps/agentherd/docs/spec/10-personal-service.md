@@ -218,9 +218,11 @@ also removes these records. Older discovery databases can import their saved
 candidate facts. Keep a prior dispute on the affected subject and fields
 even if the opposing text was lost. A new read must match the missing
 original's recorded proof before its checked assertions can replace that hold.
-A matching URL or version alone is insufficient. All surviving contradictions
-still require a checked correction. Without a usable proof the dispute stays
-unresolved for that watch.
+For this proof alone, clear the hold on each field the reader checked, even
+when the passage says nothing about it. Keep holds for other proofs and fields
+outside this read. Importing a saved fact or matching a URL and version cannot
+release a hold. All surviving contradictions still require a checked correction.
+Without a usable proof the dispute stays unresolved for that watch.
 
 Reject a retracted or expired statement, an excluded result, or one already resolved.
 Keep the service's ordinary ten-minute idle requirement, device typing leases
