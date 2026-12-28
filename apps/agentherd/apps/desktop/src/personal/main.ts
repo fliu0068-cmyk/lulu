@@ -54,6 +54,8 @@ async function start() {
     save: async (defaultPath) => {
       const result = await dialog.showSaveDialog(window, {
         title: "保存原件",
+        message: "请选择新文件名。已有文件会保留，保存后不会自动打开。",
+        properties: ["createDirectory", "dontAddToRecent"],
         defaultPath,
         buttonLabel: "保存",
       });

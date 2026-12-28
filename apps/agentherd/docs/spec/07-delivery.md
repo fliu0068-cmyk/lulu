@@ -908,6 +908,32 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-PERSONAL-ORIGINALS
+
+In `packages/personal-service/test/original-commands.test.ts`, save a quoted
+phone answer, replay the same device event and compare the old version, two
+successive edits and a concurrent copy. Deliver two same-base edits before a
+worker runs. Read both bodies and check zero outside actions. Reject a corrected
+draft, an invalid title and a corrupt readback. Import two same-name HTML files.
+Use the source dates, test both sides of midnight in Beijing and check the
+provider state separately from the owner's quoted statements about seeing and
+opening the file. Unknown receipts must never acquire a positive confirmation.
+
+In the outer `scripts/lulu-v2/weixin/personal-originals.test.mjs`, decrypt the
+synthetic SDK upload, verify exact bytes, destination and ticket scope, and
+reject a different origin. Simulate a stop, a new context, retirement and loss
+of availability during the upload. Require zero final file messages on each
+interruption. The positive case sends one file item to the current owner.
+
+In `apps/desktop/test/personal-file-export.test.ts`, send a simulated phone save
+through the authenticated device handler and use a fake dialog with a real
+isolated directory. Check bytes, mode, existing file and symlink collisions.
+Revoke the device, change server bytes or staged bytes, or lose contact
+before publication. Confirm no destination or staging file remains. Render a
+half upload with progress and no save button. Complete it and list the new
+version. Run a separately authorized phone and native Mac check before claiming
+that a person actually received or opened any original.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

@@ -131,12 +131,17 @@ export function personalChannel(service, account, transport) {
     });
     if (openingId !== undefined || !active() || !service.pickups) return sent;
     return sent + await service.pickups.flush(binding, {
-      available: () => !!context && !!active() && typeof transport.sendOriginal === "function",
+      available: () => !!context && !!active() && typeof transport.sendOriginal === "function" &&
+        (transport.available?.() ?? true),
       send: async (id, original, signal) => {
         if (!active() || !context) return { state: "unknown" };
         signal.throwIfAborted();
+        const pinned = context;
+        const current = () => !signal.aborted && pinned === context && !!active() &&
+          (transport.available?.() ?? true) && service.pickups.current(binding, id, original);
+        if (!current()) return { state: "unknown" };
         const receipt = providerReceipt(await transport.sendOriginal({
-          id, to: sender, context: context.token, original, signal,
+          id, to: sender, context: pinned.token, original, signal, current,
         }));
         return { state: receipt.state, receipt: receipt.serverId };
       },

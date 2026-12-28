@@ -8,10 +8,17 @@ import { HistoryImport, type ImportSnapshot } from "./import.ts";
 import { type Batch, Inbox } from "./inbox.ts";
 import { hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
+import {
+  concurrentEdit,
+  draftOnly,
+  publishSave,
+  type SaveRequest,
+  saveFromTurn,
+} from "./original-commands.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
-import { clean, PersonalStore, type StoreOptions } from "./store.ts";
+import { PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
 import type { Conversation } from "./types.ts";
 
@@ -19,7 +26,7 @@ export type Turn = Parameters<Conversation>[0];
 export type Interpretation = {
   /** This decision concerns pending effects, not whether to answer the conversation. */
   pending: "stop" | "unrelated" | "uncertain";
-  save?: { message: string; title: string };
+  save?: SaveRequest;
   pickup?: PickupRequest;
   interests?: readonly InterestDirective[];
   noResearch?: boolean;
@@ -273,6 +280,7 @@ export class PersonalService {
         });
         return;
       }
+      let peer: ReturnType<typeof concurrentEdit>;
       // Classify earlier messages individually, including those outside the prompt window.
       // They may narrow an existing mandate, but only the latest turn can start new work.
       for (const row of pending.slice(0, -1)) {
@@ -291,6 +299,8 @@ export class PersonalService {
         let restrictions: readonly InterestDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
+          if (result && pending.length === 2 && row.actionable && last.actionable && !this.mail)
+            peer = concurrentEdit(this, earlier, result, turn);
           restrictions = result?.interests;
           meaning =
             result?.pending === "stop"
@@ -370,6 +380,43 @@ export class PersonalService {
           : decision.pending === "uncertain"
             ? "uncertain"
             : (impact ?? (this.options.interpret ? "unrelated" : undefined));
+      if (decision.pending === "unrelated" && decision.save?.mode) {
+        if (!last.actionable || decision.pickup || decision.interests?.length)
+          throw Error("Conflicting save request");
+        const saving = decision.save;
+        // The response is a transaction receipt. Model output cannot attest to a write.
+        this.store.write(() => {
+          let saved: import("./artifacts.ts").ArtifactVersion | undefined;
+          try {
+            saved = publishSave(this, turn, saving, peer);
+          } catch {
+            // A failed save cannot authorize a later submission. Keep the draft intact.
+          }
+          if (hasEffects)
+            this.actions.assess(
+              owner,
+              input.seq,
+              !saved || input.text.includes("先别投") ? "uncertain" : previousImpact,
+            );
+          if (!saved)
+            this.store.db
+              .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+              .run(owner, input.seq);
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          const note = saved
+            ? `已${saved.conflict ? "保留冲突副本" : saving.mode === "edit" ? "更新" : "另存"}《${saved.title}》第 ${saved.version} 版，${saved.length} 字节。可在“我的原件”中另存。`
+            : "未保存。请引用一份可用的文稿，确认标题和基础版本。原稿已保留。";
+          const reply = this.timeline.publish(
+            owner,
+            `save-result:${input.id}`,
+            note,
+            "status",
+            input.id,
+          );
+          if (saved) linkOriginal(this.store, owner, reply.id, saved);
+        });
+        return;
+      }
       if (decision.pending === "unrelated" && "pickup" in decision && decision.pickup) {
         const pickup = decision.pickup;
         if (!last.actionable || decision.save) throw Error("Conflicting original request");
@@ -411,32 +458,16 @@ export class PersonalService {
       this.store.write(() => {
         if (!active()) return;
         let receipt = "";
-        if (ordinary && hasEffects) {
+        if (decision.noResearch && draftOnly(input) && hasEffects) {
+          this.actions.assess(owner, input.seq, "uncertain");
+        } else if (ordinary && hasEffects) {
           const note = this.actions.assess(owner, input.seq, previousImpact);
           if (note) receipt = `\n${note}`;
         }
         let saved: import("./artifacts.ts").ArtifactVersion | undefined;
         if (decision.pending === "unrelated" && "save" in decision && decision.save) {
-          const selected = this.timeline.get(owner, decision.save.message);
-          if (
-            !last.actionable ||
-            !selected ||
-            selected.role !== "assistant" ||
-            selected.kind === "deleted" ||
-            selected.kind === "status" ||
-            selected.seq >= input.seq ||
-            (input.replyTo
-              ? input.replyTo !== selected.id
-              : !fixed.some((m) => m.id === selected.id))
-          )
-            throw Error("unavailable selection");
-          const version = this.artifacts.save(owner, {
-            requestId: `save:${input.id}`,
-            kind: "document",
-            title: clean(decision.save.title),
-            bytes: new TextEncoder().encode(selected.text),
-            sourceMessage: selected.id,
-          });
+          if (!last.actionable) throw Error("Inactive save");
+          const version = saveFromTurn(this, turn, decision.save);
           saved = version;
           receipt += `\n已另存《${version.title}》第 ${version.version} 版。`;
         }
@@ -542,5 +573,6 @@ export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export { interpretOriginals } from "./original-commands.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";

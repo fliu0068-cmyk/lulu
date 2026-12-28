@@ -1,4 +1,5 @@
 // One poller per verified binding. Network I/O never runs inside the SQLite write.
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { personalChannel } from "../personal-channel.mjs";
 
@@ -54,6 +55,20 @@ export function listenPersonal(service, account, credentials, api, options = {})
         timeoutMs = Math.max(5000, Math.min(55000, response.longpolling_timeout_ms));
       return result;
     },
+    // The default chat transport supplies neither an upload callback nor file authority.
+    sendOriginal: typeof api.uploadPersonalOriginal !== "function" ? undefined :
+      async ({ to, context, original, signal: part, current: valid }) => {
+        const abortSignal = AbortSignal.any([part, signal]);
+        const eligible = () => !abortSignal.aborted && to === auth.owner && !current().recovering &&
+          (!service.capabilities || service.capabilities.allows("pickup")) && valid();
+        if (!eligible()) throw Error("inactive pickup");
+        const item = await api.uploadPersonalOriginal({ account: auth, original, current: eligible, signal: abortSignal });
+        if (!eligible() || item?.type !== 4 || !item.file_item) throw Error("inactive pickup");
+        return api.sendPersonalText({ baseUrl, token, abortSignal, body: { msg: {
+          from_user_id: "", to_user_id: auth.owner, client_id: randomUUID(), message_type: 2,
+          message_state: 2, item_list: [item], context_token: context, run_id: randomUUID(),
+        } } });
+      },
     async send({ signal: part, body }) {
       current();
       const abortSignal = AbortSignal.any([part, signal]);

@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { ArtifactStore } from "./artifacts.ts";
+import type { ArtifactStore, ArtifactVersion, Upload } from "./artifacts.ts";
 import type { Inbox } from "./inbox.ts";
+import { originalTime } from "./originals.ts";
 import { digest, key, nonce, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
+
+export type ListedOriginal = ArtifactVersion & { savedAt?: number };
+export type PendingOriginal = Pick<Upload, "title" | "length" | "kind"> & { received: number };
+export type OriginalCatalog = { originals: ListedOriginal[]; pending: PendingOriginal[] };
 
 export interface Identity {
   ownerId: string;
@@ -144,6 +149,36 @@ export class DeviceApi {
   }
   list(token: string) {
     return this.artifacts.list(this.identity(token).ownerId);
+  }
+  catalog(token: string, verify?: { artifactId: string; version: number }): OriginalCatalog {
+    const { ownerId } = this.identity(token);
+    if (verify !== undefined && !this.read(token, verify.artifactId, verify.version))
+      throw Error("Unavailable original");
+    const originals = this.store.db
+      .prepare(`SELECT meta, ${originalTime} AS at FROM pa_versions v
+      WHERE v.owner=? AND (? IS NULL OR (v.artifact=? AND v.version=?))
+      AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
+      ORDER BY v.artifact,v.version`)
+      .all(ownerId, verify?.artifactId ?? null, verify?.artifactId ?? null, verify?.version ?? null)
+      .map((row) => ({
+        ...(JSON.parse(String(row.meta)) as ArtifactVersion),
+        ...(row.at != null ? { savedAt: Number(row.at) } : {}),
+      }));
+    if (verify) return { originals, pending: [] };
+    // Incomplete objects have no download identity, source text, request key or digest on this route.
+    const pending = this.store.db
+      .prepare(`SELECT u.plan,u.received FROM pa_uploads u
+      WHERE u.owner=? AND NOT EXISTS (SELECT 1 FROM pa_versions v WHERE v.owner=u.owner AND v.request=u.request)
+      AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=u.owner AND
+        (r.artifact=u.reserved OR r.artifact=json_extract(u.plan,'$.artifactId')))
+      AND (json_extract(u.plan,'$.historical') IS NULL OR EXISTS (SELECT 1 FROM pi_records r
+        WHERE r.owner=u.owner AND r.object=substr(u.request,8) AND r.deleted=0 AND r.reason='upload-pending'))`)
+      .all(ownerId)
+      .map((row) => {
+        const { title, kind, length } = JSON.parse(String(row.plan)) as Upload;
+        return { title, kind, length, received: Number(row.received) };
+      });
+    return { originals, pending };
   }
   watch(token: string, listener: (event: DeviceEvent) => void) {
     const { ownerId } = this.identity(token);

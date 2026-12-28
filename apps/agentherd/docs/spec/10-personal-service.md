@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -130,6 +130,51 @@ then recheck the binding, activity, topic, seen state and message when claiming.
 extend the opening's lifetime by rechecking. A scheduled wake may submit only its own
 opening. It cannot drain the document queue or start a mail operation.
 
+## Exact saves and owner pickup
+
+The opt-in `interpretOriginals` adapter parses a complete owner instruction. It has
+no file paths, mail sender, model tools or task launcher. Select `save` and `pickup`
+separately on a capability-enabled host. The default read-only entry stays closed.
+A caller with a different interpreter must still pass the admission, version and
+source checks. These supported owner phrases also serve as test fixtures.
+
+| Owner input | Effect |
+| --- | --- |
+| `保存刚才那版为《周报.md》` | Save the quoted draft or immediately preceding chat answer. Without a title the copy has a generic name. |
+| `把这份另存为《周报.md》` | When quoting a save receipt, read its exact original. Even the same name gets a new identity. |
+| `更新《周报.md》第1版为：新的正文` | Take the text after the delimiter verbatim. Match the exact base at intake. Require a quote for a conflict or duplicate name. |
+| `把2026-12-26的《报告.html》第1版发到我的微信` | Return the one matching historical original. The date is optional. |
+| `把这个原件发回我的微信` | Quote a receipt to select one particular edition. |
+| `我看到了原件` or `我已打开原件` | Quote the corresponding accepted result from the current phone binding. Record the owner's statement. |
+
+Display and match dates in Beijing time (fixed UTC+08:00), regardless of the Mac's
+current locale. A day starts at 16:00:00 UTC on the preceding date and excludes
+16:00:00 UTC on the named date. Use the historical object's own timestamp, then
+the save request time for new work, or the original draft timestamp for older
+unlabelled rows. An unknown date cannot satisfy a dated request. An imported
+HTML file keeps its original mapping. The personal service invents no past decision.
+
+A save uses `save:<owner-message-id>` within the owner's namespace. Check the
+admitted input, source version, exact bytes, length and SHA-256. Publish and
+read back in the writer transaction before linking a receipt. A stale base
+creates a conflict copy. If exactly two actionable, explicit edits from different
+devices await one worker and both identify the same original and base, retain
+the earlier private branch as well. A stop, correction, missing reference or
+a recovered message cannot create that branch. A failed write keeps the prior
+version, records no successful save and cannot authorize a send. No mail is sent
+by the file interpreter. The draft-only phrase `先别投，只写一版简历` can still get
+a conversation answer.
+
+Require current direct phone input and a 15-minute pickup step. Bind the step to
+the owner, bot, sender, generation, version, byte count and digest. The phone path
+accepts up to 8 MiB. New text documents use a plain title, .md or .txt. Restrict
+historical attachments to the supported suffixes. Never accept path components.
+The provider file wire item carries the real encrypted upload reference and size.
+Keep the upload key, ticket and reply context outside the timeline. Check continuity,
+availability, selection, retirement, expiry and cancellation around the upload.
+An owner opening is self-reported, never inferred from a successful upload, a
+message identifier, a device sync or the Mac's export.
+
 ## Optional device capabilities
 
 POST /v1/typing accepts only one boolean named active. Lease each authenticated device
@@ -143,6 +188,22 @@ through a native dialog. Do not take a path or file data from IPC. Revalidate th
 selection and device, create exclusively and never auto-open an attachment. Offline,
 revoked or replaced sessions lose their selections. Revocation and a local write cannot
 form one distributed transaction.
+
+The optional `{ "catalog": true }` request to `/v1/originals` adds source times
+and separates pending title, kind, received and total size from published rows.
+A pending upload has no selectable version. Older servers can still return just
+the original array. When verifying a selection the current server reads back the
+specified ID and positive version again. Filter rows locally by date, title or
+short ID. Keep the destination, digest and content out of renderer IPC.
+
+The Mac uses the native save dialog from its main process. Before publication
+it verifies the open staging file byte for byte and rechecks the remote version,
+credentials and local selection. Create the final name by a non-replacing hard
+link. A collision leaves the existing file or symlink untouched. On normal
+failure remove only the staging inode created by this operation. An abrupt
+process or machine failure can leave an owner-only staging file. Unsupported
+filesystems fail closed. A revocation after the final identity check can still
+race the local link. See [ADR 0172](../adr/0172-personal-original-pickup.md).
 
 ## Mail, recovery and distribution
 

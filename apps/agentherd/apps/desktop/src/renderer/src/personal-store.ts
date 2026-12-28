@@ -442,7 +442,7 @@ export function createPersonalStore(client: PersonalClient) {
     if (!client.saveOriginal || phase !== "online" || !originals || originals.saving) return;
     const { rows } = originals;
     const saving = rows.find((item) => item.artifactId === artifactId && item.version === version);
-    if (!saving) return;
+    if (!saving || saving.pending) return;
     const current = epoch;
     const scope = deviceScope;
     setState({ originals: { rows, saving } });

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { nativeTransport, sendPersonalText } from "../transport.mjs";
+import { nativeTransport, sendPersonalText, uploadPersonalOriginal } from "../transport.mjs";
 import { listenPersonal } from "./listener.mjs";
 
 const backoff = [500, 2000, 8000, 30000];
@@ -81,7 +81,8 @@ export function managedChannel(vault, verifiedRenewal, observe) {
         }
       }
       observe("recovering");
-      const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send},
+      const upload = service.capabilities?.allows("pickup") ? uploadPersonalOriginal : undefined;
+      const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send,uploadPersonalOriginal:upload},
         {context:vault.context,available});
       poller = listener;
       // A rejected send can invalidate the binding during a poll or backoff.

@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkDatabase, hostFiles, managedHost, modelAttempts } from "../../run.mjs";
+import { checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
 import { checkPrivate, openVault, validModel } from "./vault.mjs";
@@ -102,6 +102,8 @@ export function controller(root) {
       const verified = renewal;
       renewal = false;
       channel = managedChannel(vault,verified,state => { weixin = state; });
+      // Selection and each decision are still gated by the pinned private profile.
+      if (files.capabilities) channel.adapters = { interpret: interpretOriginals, ...channel.adapters };
       channel.onModelResponse = available => { unavailable = !available; };
       const opened = await managedHost("serve",root,key,channel);
       if (!opened) throw Error("startup");
