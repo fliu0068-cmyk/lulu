@@ -936,6 +936,33 @@ Interrupt a submitted phone answer with a gap or listener loss. Drain before and
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
 
+### E2E-LULU-EXPLICIT-REMINDERS
+
+Run `packages/personal-service/test/reminders.test.ts` with the real personal
+service and channel adapter, isolated SQLite files, a scripted interpreter, a fake
+clock and an in-memory Weixin transport. Keep the managed model and ordinary
+profiles separate. Schedule a direct owner reminder across local midnight, move
+it on a paired device and restart before drain. Verify one full timeline entry,
+one claim per part and no submission of an unrelated queued reply. Repeat with
+a same-page stop, a recovered cancellation followed by small talk, late or mixed
+input, missing context, a stale revision and a disabled interpreter. An ambiguous
+change before small talk gets one linked pause status across replay and restart.
+After an unrelated judgment, fail, omit, stall or blank the chat answer. Both
+previously agreed alerts still appear once and only their own parts are claimed.
+Keep an unresolved interpretation, a pending legacy step or a newer stop closed.
+Fail or
+abort a poll before the deadline, return malformed data, or let the listener
+fall silent. Hold an aborted transport past the due time and then return a
+late page. Expect no submission before the return and no recovery from that
+page. Check a partial page and a cancellation across restart. Only an
+empty drain can release still-valid work. A previous listener's failure cannot
+suspend a new generation. Stop during a split send. Fail the receipt transaction after provider acceptance. Reopen
+after rejection, acceptance with or without an ID, contradictory evidence and
+timeout. Check the original part keys, attempts and history. Revoke the timer
+on detach and binding replacement and verify a restored copy is inactive.
+These tests cover the programmatic profile only. A managed model interpretation,
+live delivery and phone receipt require separate checks.
+
 ### Private owner controller
 
 Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY` from the

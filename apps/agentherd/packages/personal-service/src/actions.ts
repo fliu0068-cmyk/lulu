@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { stopReminders } from "./reminders.ts";
 import { clean, key, type PersonalStore } from "./store.ts";
 
 export type PendingImpact = "unrelated" | "uncertain" | { stop: string };
@@ -190,7 +191,7 @@ export class Actions {
     return undefined;
   }
   stop(owner: string, through: number) {
-    this.store.write(() => {
+    return this.store.write(() => {
       const { db } = this.store;
       this.store.changedFor(owner);
       db.prepare("UPDATE personal_owners SET stopped=max(stopped,?) WHERE owner=?").run(
@@ -210,6 +211,7 @@ export class Actions {
       db.prepare(
         "UPDATE personal_inbox SET status='stopped',actionable=0 WHERE owner=? AND seq<=? AND status IN ('held','pending','processing')",
       ).run(owner, through);
+      return stopReminders(db, owner, through);
     });
   }
   abortStopped(owner: string) {
