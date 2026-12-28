@@ -30,6 +30,7 @@ function setup() {
     receipt: "accepted-1",
   }));
   let satisfied = false;
+  const workflow = vi.fn((_owner: string, _when: string) => satisfied);
   const s = new PersonalService({
     path: ":memory:",
     now: () => 1000,
@@ -44,7 +45,7 @@ function setup() {
       }),
       contacts: () => contacts,
       send,
-      satisfied: () => satisfied,
+      satisfied: workflow,
     },
   });
   services.push(s);
@@ -103,6 +104,7 @@ function setup() {
     mail,
     contacts,
     send,
+    workflow,
     turn,
     doc,
     satisfy: () => {
@@ -917,3 +919,173 @@ test("a one-shot condition checks the workflow, leaving a dated title and addres
   expect(x.send).toHaveBeenCalledTimes(1);
   expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "body 1" });
 });
+
+test.each([
+  ["明年", false],
+  ["月底", false],
+  ["元旦", false],
+  ["审核通过且月底", false],
+  ["审核通过并须随信附图", false],
+  ["审核通过且每位导师签字并需随信附寄照片", false],
+  ["一切都没问题", false],
+  ["我另行指定的时间", false],
+  ["审核通过", true],
+  ["审核通过且每位导师签字", true],
+] as const)("a complete workflow prerequisite is required for %s", async (when, supported) => {
+  const x = setup();
+  x.satisfy();
+  const r = await x.turn(`等到${when}，再给王老师写好就发。`, "compose-send", ["compose", "send"], {
+    draft: "Only after the workflow.",
+    recipient,
+    when,
+  });
+  expect(x.workflow.mock.calls).toEqual(supported ? [[owner, when]] : []);
+  expect(x.send).toHaveBeenCalledTimes(Number(supported));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(supported));
+  expect(r.result?.state).toBe(supported ? "accepted" : "held");
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Only after the workflow.")).toBe(
+    true,
+  );
+  if (supported) expect(r.result?.trace?.condition).toEqual([2, 2 + when.length]);
+});
+
+test.each([
+  ["写信，不要另存为《副本》，发给王老师。", false],
+  ["写信，先等我确认后再另存为《副本》，发给王老师。", false],
+  ["写信，老师问有没有另存为《副本》，发给王老师。", false],
+  ["写信存为副本2026，发给王老师。", false],
+  ["写信存为副本发票，发给王老师。", false],
+  ["写信另存为《副本》2026，发给王老师。", false],
+  ["写信存为副本，算了不要存，发给王老师。", false],
+  ["写信先另存一份叫其他名字，发给王老师。", false],
+  ["写信，另存为《副本》，发给王老师。", true],
+  ["请帮我给王老师写封信，先存为副本，再发。", true],
+] as const)("an independent private step is required in %s", async (text, authorized) => {
+  const x = setup();
+  const draft = "Private in chat.";
+  const r = await x.turn(text, "compose-send", ["compose", "save", "send"], {
+    draft,
+    recipient,
+    saveAs: "副本",
+  });
+  expect(x.s.artifacts.list(owner)).toHaveLength(Number(authorized));
+  expect(r.result?.saved?.title).toBe(authorized ? "副本" : undefined);
+  expect(r.result?.state).toBe(authorized ? "accepted" : "held");
+  expect(x.s.actions.list(owner)).toHaveLength(Number(authorized));
+  expect(x.send).toHaveBeenCalledTimes(Number(authorized));
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === draft)).toBe(true);
+});
+
+test.each([
+  ["不要另存为《副本》。", false],
+  ["确认后再保存为《副本》。", false],
+  ["你保存为《副本》了吗？", false],
+  ["保存为副本2026。", false],
+  ["另存为《副本》，先别存。", false],
+  ["只评价这版。", false],
+  ["保存为《副本》。", true],
+  ["把这份另存为《副本》。", true],
+] as const)("a standalone private step must be affirmative in %s", async (text, authorized) => {
+  const x = setup();
+  const original = x.s.timeline.publish(owner, "letter", "Original in chat.");
+  const r = await x.turn(
+    text,
+    "save",
+    ["save"],
+    {
+      title: "副本",
+      body: { kind: "message", id: original.id, version: 1 },
+    },
+    original.id,
+  );
+  expect(x.s.artifacts.list(owner)).toHaveLength(Number(authorized));
+  expect(r.result?.saved?.title).toBe(authorized ? "副本" : undefined);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("a private step outside the cited instruction cannot store a copy", async () => {
+  const x = setup();
+  const order = ["compose", "save", "send"];
+  const r = await x.turn("写信，另存为《副本》，发给王老师。", "compose-send", order, {
+    draft: "Keep in chat.",
+    saveAs: "副本",
+    recipient,
+    evidence: { instruction: "发给王老师。", order },
+  });
+  expect(r.result?.saved).toBeUndefined();
+  expect(x.s.artifacts.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each([false, true])(
+  "a private step must precede a failed attachment independently, save=%s",
+  async (allowed) => {
+    const x = setup();
+    const file = binary(x);
+    const order = ["compose", "save", "attach", "send"];
+    const r = await x.turn(
+      `写信，${allowed ? "" : "不要"}另存为《副本》，附上《data.bin》V2 发给王老师。`,
+      "compose-send",
+      order,
+      {
+        draft: "Keep only a requested copy.",
+        saveAs: "副本",
+        recipient,
+        attachment: { ...file, version: 2 },
+      },
+    );
+    expect(x.s.artifacts.list(owner)).toHaveLength(allowed ? 2 : 1);
+    expect(r.result?.saved?.title).toBe(allowed ? "副本" : undefined);
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+  },
+);
+
+test("a private step after a workflow gate cannot run immediately", async () => {
+  const x = setup();
+  const r = await x.turn(
+    "审核通过后，给王老师写封信，另存为《副本》，再发。",
+    "compose-send",
+    ["compose", "save", "send"],
+    { draft: "Private.", recipient, saveAs: "副本", when: "审核通过" },
+  );
+  x.satisfy();
+  await x.mail.submit(owner, r.message.id);
+  expect(x.s.artifacts.list(owner)).toHaveLength(0);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("a private step can name a copy of the quoted message before delivery", async () => {
+  const x = setup();
+  const original = x.s.timeline.publish(owner, "letter", "The quoted letter.");
+  const r = await x.turn(
+    "将这版另存为《副本》，再发给王老师。",
+    "send",
+    ["save", "send"],
+    { body: { kind: "message", id: original.id, version: 1 }, saveAs: "副本", recipient },
+    original.id,
+  );
+  expect(r.result?.saved).toMatchObject({ title: "副本", sourceMessage: original.id });
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0].body).toBe("The quoted letter.");
+});
+
+test.each([false, true])(
+  "an unversioned file cannot bypass or erase an independent private step, save=%s",
+  async (allowed) => {
+    const x = setup();
+    const attachment = binary(x);
+    const r = await x.turn(
+      `写信，${allowed ? "" : "不要"}另存为《副本》，附上《data.bin》发给王老师。`,
+      "compose-send",
+      ["compose", "save", "attach", "send"],
+      { draft: "Edition missing.", saveAs: "副本", recipient, attachment },
+    );
+    expect(r.result?.saved?.title).toBe(allowed ? "副本" : undefined);
+    expect(x.s.artifacts.list(owner)).toHaveLength(allowed ? 2 : 1);
+    expect(r.result?.trace?.attachment).toBeUndefined();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);

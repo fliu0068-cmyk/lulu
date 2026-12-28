@@ -12,6 +12,7 @@ import {
   attachmentMention,
   deliveryEvidence,
   requestedCopy,
+  workflowCondition,
 } from "./mail-evidence.ts";
 import {
   type AttachmentProof,
@@ -411,19 +412,43 @@ export class PersonalMail {
       }
       blockedAttachment = !attachment;
     }
-    const blockedCopy =
-      d.op !== "save" && d.saveAs !== undefined && !requestedCopy(input.text, d.saveAs);
+    const copy = d.op === "save" ? d.title : d.saveAs;
+    const recipient = d.op === "save" ? undefined : d.recipient;
+    const evidence = row.result.trace;
+    if (evidence) Object.assign(evidence, { body, attachment });
+    if (
+      copy !== undefined &&
+      (!evidence ||
+        !requestedCopy(input.text, {
+          trace: evidence,
+          title:
+            body.kind === "document"
+              ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
+              : undefined,
+          savedTitle: copy,
+          recipient: recipient && ("name" in recipient ? recipient.name : recipient.address),
+          when: d.op === "save" ? undefined : d.when,
+        }))
+    ) {
+      this.#publish(
+        owner,
+        row.result,
+        d.op === "save"
+          ? "未能核实另存要求或完整名称，未保存。"
+          : "未能核实另存要求或完整名称，未保存，也未发送。",
+      );
+      return this.#record(owner, row);
+    }
     const { pinned, saved } = pin(
       this.#s,
       input,
       body,
-      d.op === "save" ? d.title : blockedCopy ? undefined : d.saveAs,
+      copy,
       d.op === "compose-send",
-      d.op === "save" || (blockedAttachment && (d.op === "compose-send" || !!input.replyTo)),
+      copy !== undefined || (blockedAttachment && (d.op === "compose-send" || !!input.replyTo)),
       attachment,
     );
     row.pinned = pinned;
-    if (row.result.trace) Object.assign(row.result.trace, { body, attachment });
     row.result.saved = saved;
     if (d.op === "save") {
       row.result.state = "saved";
@@ -432,7 +457,7 @@ export class PersonalMail {
     }
     row.recipient = d.recipient;
     row.when = d.when;
-    if (blockedCopy || blockedAttachment) return this.#blocked(input, row, blockedAttachment);
+    if (blockedAttachment) return this.#blocked(input, row, true);
     return this.#start(input, row);
   }
 
@@ -463,7 +488,7 @@ export class PersonalMail {
     if (body?.kind === "document") {
       const [manifest] = originalsAt(this.#s.store, input, {
         ...body,
-        referencedCopy: !!pinned?.attachment,
+        referencedCopy: !!pinned?.attachment || !!result.saved,
       });
       if (!manifest) return;
       title = manifest.title;
@@ -674,7 +699,14 @@ export class PersonalMail {
     const attachment = pinned.attachment && attachmentAt(this.#s, input, pinned.attachment);
     if (attachment && JSON.stringify(attachment.proof) !== JSON.stringify(pinned.attachment))
       return;
-    const body = readBody(this.#s, input, pinned.body, pinned.composed, false, pinned.attachment);
+    const body = readBody(
+      this.#s,
+      input,
+      pinned.body,
+      pinned.composed,
+      !!row.result.saved,
+      pinned.attachment,
+    );
     if (
       digest(body) !== pinned.digest ||
       (pinned.length !== undefined && Buffer.byteLength(body) !== pinned.length)
@@ -702,7 +734,10 @@ export class PersonalMail {
       return current;
     const row = this.#request(owner, current.source);
     if (!row) return held(source);
-    if (row.when) {
+    // Recheck records prepared before the current source verifier. An unknown
+    // condition cannot reach the callback or pass the envelope check below.
+    const supported = !row.when || workflowCondition(row.when);
+    if (row.when && supported) {
       let satisfied = false;
       try {
         satisfied = this.#options.satisfied?.(owner, row.when) === true;
@@ -716,7 +751,7 @@ export class PersonalMail {
     }
     let envelope: Readonly<MailEnvelope> | undefined;
     try {
-      envelope = this.#envelope(owner, row);
+      if (supported) envelope = this.#envelope(owner, row);
     } catch {
       /* Missing or corrupt originals fail closed. */
     }

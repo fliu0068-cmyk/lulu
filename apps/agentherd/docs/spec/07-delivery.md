@@ -938,6 +938,15 @@ with `to`. Try the full address, a truncated proposal and a separate English
 prefix. Check the exact envelope and continuation range. Offer a date, duration
 or cadence to the one-shot workflow. Even a positive condition snapshot must
 leave zero steps. Keep a date inside a marked title and address literal.
+Try a holiday, a month boundary, an unknown prerequisite and a second
+action joined to a review. Only supported workflow facts can reach the
+satisfaction callback. Check a review plus every advisor's signature as
+one literal condition. Deny or defer a marked private save, truncate a name
+before a number and cite only the later delivery. Check the artifact list
+for zero writes. Repeat for a standalone save and a failed attachment.
+Compare an affirmative private save and a quoted body with a new copy name.
+Omit the edition of a marked attachment. Only an independently requested
+copy may be stored. No attachment manifest or submission may result.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
@@ -949,8 +958,11 @@ mail claims and retrieve the exact independently saved bytes through a fake
 owner pickup. Request a weekly attachment, advance to a matching final and
 check that no body-only schedule or submission exists. Repeat with the file
 instruction hidden in the proposed title or condition. A matching final under
-the false title cannot trigger a submission. Verify an ordinary unmarked title
-and a marked title about attachments. Inject a local clock, repeated ticks,
+the false title cannot trigger a submission. Supply a final with the same
+literal condition as a request to enclose photos. Advance to the due minute
+and expect no rule, occurrence or submission. Compare an explicit final
+with a complete approval condition in both supported languages. Verify an
+ordinary unmarked title and a marked title about attachments. Inject a local clock, repeated ticks,
 an absent or conflicting final, different time zones, revised rules, a stop,
 a gap, interruption before claim and timeout after claim. Reopen the writer.
 Inspect receipts and count actual submissions across recovery. Retain the

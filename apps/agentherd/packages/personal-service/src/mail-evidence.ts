@@ -7,7 +7,7 @@ import {
 } from "./mail-policy.ts";
 
 type Range = [number, number];
-type FileMention = { title: string; version: number; range: Range };
+type FileMention = { title: string; version?: number; range: Range };
 type Proposal = {
   trace: MailTrace;
   title?: string;
@@ -72,7 +72,7 @@ const edition = /^(?:[vV]\s*\d+|第\s*(?:\d+|[一二三四五六七八九十])\s
 // The same positive attachment clause identifies the catalog entry, the exact
 // bytes at claim time and the label on a failure receipt. A private copy title
 // elsewhere in the turn is never part of this match.
-export function attachmentMention(text: string): FileMention | undefined {
+function fileClause(text: string, requireEdition: boolean) {
   let found: FileMention | undefined;
   for (const boundary of text.matchAll(/^|[，,。；;！!\n]/gu)) {
     const r = new Source(text, boundary.index + boundary[0].length);
@@ -89,18 +89,25 @@ export function attachmentMention(text: string): FileMention | undefined {
     if (!title.trim() || /[\\/\r\n\0]/u.test(title) || title === "." || title === "..") continue;
     r.take("的");
     const version = r.take(edition);
-    if (!version) continue;
+    // A marked but unversioned name may follow an independent private save.
+    // It cannot supply a candidate, a catalog identity or a delivery proof.
+    if (!version && (requireEdition || !raw.startsWith("《"))) continue;
     const suffix = r.take(/^(?:作为|作|当作)附件/u);
     if (
       !!prefix === !!suffix ||
       !/^(?:[，,。；;！!.]|$|(?:再|就)?(?:发|寄|投递)|\bsend\b)/iu.test(r.rest)
     )
       continue;
-    const [n] = editionEvidence(text.slice(...version));
-    if (!n || found) return;
-    found = { title, version: n, range: [start, (suffix ?? version)[1]] };
+    const n = version && editionEvidence(text.slice(...version))[0];
+    if ((version && !n) || found) return;
+    found = { title, version: n, range: [start, (suffix ?? version ?? name)[1]] };
   }
   return found;
+}
+
+export function attachmentMention(text: string) {
+  const file = fileClause(text, true);
+  if (file?.version) return { ...file, version: file.version };
 }
 
 export function attachmentLabel(text: string) {
@@ -108,26 +115,23 @@ export function attachmentLabel(text: string) {
   return file ? `附件《${file.title}》 V${file.version}` : "完整的附件清单和版本";
 }
 
-// Only a workflow condition can go to the generic satisfaction callback.
-// Check the condition itself so dates in a file title or address stay literal.
-function timedCondition(when: string) {
-  const value = when.normalize("NFKC");
-  const compact = value.replace(/\s+/gu, "");
+// A positive snapshot is meaningful only for a supported workflow predicate.
+// Verify every conjunct. Neither a model echo nor a final with the same label
+// can turn arbitrary words into a fact about this workflow.
+const final = /^(?:已定稿|finalized)$/iu;
+const approval = /^(?:(?:项目状态|审核|审批|评审)?(?:已)?通过|approved)$/iu;
+const signoff = /^(?:每位导师|导师|负责人|\p{Script=Han}(?:老师|教授))(?:已)?(?:签字|同意)$/u;
+
+export function workflowCondition(when: string, weekly = false) {
+  const facts = when.split(/\s*(?:并且|且|并)\s*|\s+and\s+/iu);
   return (
-    /每|隔天|翌日|次日|周末|(?:今|明|后|次)(?:天|日|晚|早|晨|夜|午)|(?:上|下|这|本)(?:个)?(?:周|月|季度|年|星期|礼拜)|(?:周|星期|礼拜)[一二三四五六日天]|上午|中午|下午|晚上|早上|傍晚|凌晨/u.test(
-      compact,
-    ) ||
-    /[0-9〇零一二三四五六七八九十两半]+(?:个)?(?:小时|年|月|周|日|号|天|点|时|分|秒|刻)|\d[:./-]\d/u.test(
-      compact,
-    ) ||
-    /\b(?:today|tomorrow|tonight|midnight|noon|every|each|next|daily|weekly|monthly|yearly|hourly|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|minutes?|hours?|days?|weeks?|months?|years?)\b|\d\s*(?:a\.?m|p\.?m)\b/iu.test(
-      value,
-    )
+    (!weekly || facts.some((fact) => final.test(fact))) &&
+    facts.every((fact) => final.test(fact) || approval.test(fact) || signoff.test(fact))
   );
 }
 
 function prerequisite(r: Source, when: string) {
-  if (timedCondition(when)) return;
+  if (!workflowCondition(when)) return;
   const opener = r.take(
     /^(?:仅在|只有在|如果|若是|若|等到|等|待到|待|当|在|(?:only\s+)?(?:if|after|when|once)\b)/iu,
   );
@@ -184,22 +188,37 @@ function readReference(r: Source, p: Proposal) {
   return true;
 }
 
-function readSave(r: Source, title: string) {
-  if (r.take(/^(?:先)?(?:另存|保存|存)一份/u)) return true;
+function readSave(r: Source, p: Proposal) {
+  const { savedTitle: title, trace } = p;
+  if (!title || r.at < trace.instruction[0]) return false;
   const start = r.at;
-  if (r.take(/^(?:先)?(?:另存|保存|存)(?:为|成)/u) && r.title(title)) return true;
+  const standalone = trace.op === "save";
+  const defaultCopy = /^(?:副本|Copy)$/u.test(title);
+  if (defaultCopy && r.take(/^(?:先)?(?:另存|保存|存)一份/u)) return true;
+  if (standalone && defaultCopy && r.take(/^(?:先)?(?:另存|保存|存)这版/u)) return true;
+  if (r.take(/^(?:先)?(?:另存|保存|存)(?:为|成)/u)) {
+    if (r.title(title)) return true;
+    // A standalone legacy label can have two Latin words at the very end.
+    if (standalone && /^[a-z][a-z0-9_-]* [a-z][a-z0-9_-]*$/iu.test(title) && r.take(title))
+      return true;
+  }
   r.at = start;
   return false;
 }
 
-// A private copy can survive a later file or delivery failure. Validate its
-// own name before saving. A catalog entry created by this turn is no proof.
-export function requestedCopy(text: string, title: string) {
-  for (const part of text.matchAll(/《[^《》]*》|(?:另存|保存|存)(?:一份|为|成)/gu)) {
-    if (part[0].startsWith("《")) continue;
-    return readSave(new Source(text, part.index), title);
-  }
-  return false;
+// Verify the whole instruction before writing a copy. A file mention proves
+// only the wording here. Delivery still requires the independently read bytes.
+export function requestedCopy(text: string, p: Proposal) {
+  if (p.when || p.weekly) return false;
+  if (p.trace.op !== "save") return !!sequence(text, p, fileClause(text, false));
+
+  const r = new Source(text);
+  r.take(/^(?:请|麻烦你|麻烦)/u);
+  r.take(/^(?:之前|刚才|先前)?[那这]封(?:邮件)?先别发[，,]/u);
+  r.take(/^(?:帮我|替我|代我)/u);
+  if (!r.take(/^(?:把|将)这份(?=(?:先)?(?:另存|保存|存))/u) && readReference(r, p) === false)
+    return false;
+  return readSave(r, p) && r.done();
 }
 
 function destination(r: Source, value?: string) {
@@ -215,13 +234,17 @@ function destination(r: Source, value?: string) {
 // material clause must be accounted for exactly once. Unknown text vetoes
 // delivery without discarding the draft or the owner's independent private copy.
 export function deliveryEvidence(text: string, p: Proposal) {
-  const r = new Source(text);
   const mention = p.attachment && attachmentMention(text);
   if (
     p.attachment &&
     (!mention || mention.title !== p.attachment.title || mention.version !== p.attachment.version)
   )
     return;
+  return sequence(text, p, mention);
+}
+
+function sequence(text: string, p: Proposal, mention?: FileMention) {
+  const r = new Source(text);
   let attachmentRange: Range | undefined;
   let recipientRange: Range | undefined;
   let condition: Range | undefined;
@@ -236,7 +259,13 @@ export function deliveryEvidence(text: string, p: Proposal) {
   r.take(/^(?:请|麻烦你|麻烦|please\b|kindly\b)/iu);
   const englishDay = p.weekly && r.take(/^every [a-z]+\b/iu);
   if (p.weekly) {
-    if (p.attachment || p.savedTitle || asksForAttachment(text)) return;
+    if (
+      p.attachment ||
+      p.savedTitle ||
+      asksForAttachment(text) ||
+      !workflowCondition(p.weekly.when, true)
+    )
+      return;
     if (englishDay) {
       const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
       if (
@@ -263,7 +292,7 @@ export function deliveryEvidence(text: string, p: Proposal) {
     r.take(/^(?:请)?(?:帮我|替我|代我)/u);
     r.take(/^(?:现在|直接|马上|立即|尽快)/u);
     let saved = false;
-    if (p.savedTitle && readSave(r, p.savedTitle)) {
+    if (p.trace.op !== "compose-send" && readSave(r, p)) {
       saved = true;
       r.separator();
     }
@@ -280,10 +309,10 @@ export function deliveryEvidence(text: string, p: Proposal) {
       ) {
         takeDestination();
         r.separator();
-      }
+      } else if (p.savedTitle) return;
     } else if (readReference(r, p) === false) return;
     if (p.savedTitle && !saved) {
-      if (!readSave(r, p.savedTitle)) return;
+      if (!readSave(r, p)) return;
       r.separator();
     }
     takeFile();
@@ -306,6 +335,6 @@ export function deliveryEvidence(text: string, p: Proposal) {
     r.separator();
     takeFile();
   }
-  if (!r.done() || !!attachmentRange !== !!p.attachment) return;
+  if (!r.done() || !!attachmentRange !== !!mention) return;
   return { delivery, condition, recipientRange, attachmentRange };
 }

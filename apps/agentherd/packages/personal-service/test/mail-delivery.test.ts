@@ -670,3 +670,34 @@ test.each([
   expect(x.s.actions.list(owner)).toHaveLength(0);
   expect(x.send).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["已定稿并需随信附寄照片", false],
+  ["已定稿并须随邮件附送数据文件", false],
+  ["已定稿并需随信附图", false],
+  ["已定稿且负责人同意并发两封", false],
+  ["已定稿且等到元旦", false],
+  ["审核通过", false],
+  ["已定稿且负责人同意", true],
+  ["已定稿且审核通过且每位导师签字", true],
+  ["finalized and include the figures", false],
+  ["finalized and approved", true],
+] as const)(
+  "a matching weekly snapshot cannot certify arbitrary words in %s",
+  async (when, allowed) => {
+    const x = setup();
+    const text = when.startsWith("finalized")
+      ? `Every Monday 09:00, send the ${when} 《周报》 to 王老师.`
+      : `每周一 09:00，把本周${when}的《周报》发给王老师。`;
+    const r = await x.issue(text, { ...rule, when });
+    x.clock(scheduled);
+    x.finish(r.source);
+    x.finals[0].when = when;
+    await x.mail.tick(owner);
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(r.state).toBe(allowed ? "scheduled" : "held");
+    expect(x.s.actions.list(owner)).toHaveLength(allowed ? 2 : 0);
+    expect(x.mail.occurrences(owner, r.source)).toHaveLength(Number(allowed));
+    if (allowed) expect(x.send.mock.calls[0][0].body).toBe("Final for 2026-12-28");
+  },
+);

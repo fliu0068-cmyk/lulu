@@ -174,16 +174,27 @@ when delivery is unsupported.
 The current implementation recognizes a limited set of direct wording and
 conditional clauses, primarily in Chinese. Other phrasings can be held. A
 one-shot request cannot stand in for a future clock time or a recurring rule.
-Check a proposed prerequisite for calendar dates, clock times, intervals and
-cadence before creating a step, even if the workflow says it is satisfied.
+Before creating a step, require each part of the literal prerequisite to
+describe a supported workflow fact. The writer recognizes approval or review
+passing, finalization and an explicit signature or agreement by a supported
+role or teacher. A conjunction must account for every fact. The trusted
+workflow receives the complete original condition. A positive answer cannot
+authorize an unknown phrase, a date, a recurring plan or another action.
 A date in a marked document title or a direct address stays literal.
 
 Read a new copy or weekly title from the source before comparing it with the
 proposal. Accept one pair of title marks, a supported short document label or
 a single Latin identifier. Use title marks for free-form names. An ambiguous
 copy name leaves the chat draft intact without creating the proposed copy or
-a delivery step. A new private copy cannot prove its own title boundary. For an
-existing document, a separate edition can also bind a literal catalog name.
+a delivery step. A new private copy cannot prove its own title boundary.
+An unnamed copy uses a default label. A standalone save also accepts a
+two-word Latin label at the end of the request. Check both standalone and
+combined saves from the start of the turn, before writing bytes. The cited
+instruction must include the affirmative save. A denial, a deferred save,
+a shortened label or an unexplained clause prevents storage. A verified
+copy can survive a failed attachment check. A quoted original remains the
+body when the owner gives its new copy a marked name. For an existing
+document, a separate edition can also bind a literal catalog name.
 
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
@@ -207,9 +218,13 @@ the filename. The trace's `attachmentRange` records the owner wording when
 available. Only `attachment` carries a verified file manifest. An isolated
 catalog match cannot account for a missing second file. Weekly delivery supports bodies
 only. Check for a file request outside marked titles independently of the proposed
-weekly title and condition. Hold an incomplete set or unsupported weekly attachment before creating any
-action. On an invalid attachment, retain an independently requested draft or
-private copy and link the receipt to the saved original for owner pickup. Report
+weekly title and condition. Require an explicit finalization fact in the
+weekly condition. A matching final cannot certify other words, including a
+request to enclose a file. Hold an incomplete set or unsupported weekly
+attachment before creating any action. On an invalid attachment, retain an
+independently requested draft or private copy and link the receipt to the
+saved original for owner pickup. A marked file without an edition can
+follow a private save but cannot identify an attachment for delivery. Report
 the requested file and edition when known. Never retry as a body-only submission.
 
 | Operation | Bound evidence | Result |
