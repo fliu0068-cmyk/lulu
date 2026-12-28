@@ -1478,6 +1478,112 @@ test.each(["city", "watch"] as const)(
   },
 );
 
+function addresses(h: ReturnType<typeof mixedRecovery>, until?: number, offset = 0) {
+  const original = h.current.input("Nanjing");
+  h.current.memory.apply(owner, original.id, [
+    { ...fact(original), key: "office" },
+    { ...fact(original), key: "home", span: [offset, original.text.length], until },
+    { ...fact(original), key: "office", scope: "travel" },
+  ]);
+  return original;
+}
+
+test.each(["home", "watch"])(
+  "a verified reply cannot use a superseded home alias to settle the office, %s first",
+  async (first) => {
+    const h = mixedRecovery();
+    addresses(h);
+    const office = await h.send("Shanghai", undefined, undefined, "office");
+    await h.send("Suzhou", undefined, undefined, "home");
+    const rust = control("Rust", "resume");
+    const source = await h.recover("Resume Rust and forget my office", [rust], "office");
+    const home = () => h.send("Beijing", undefined, undefined, "home");
+    const resume = () => h.send("Resume Rust", source.id, [rust]);
+    await (first === "home" ? home() : resume());
+    await h.reopen();
+    await (first === "home" ? resume() : home());
+    const disputed = { scope: slot.scope, key: "office" };
+    expect(h.current.memory.explain(owner, disputed).at(-1)).toMatchObject({
+      seq: office.seq,
+      state: "conflict",
+      endedBy: source.seq,
+    });
+    expect(h.current.memory.recall(owner, { scope: slot.scope, keys: ["home"] })[0]?.text).toBe(
+      "Beijing",
+    );
+    expect(h.held()).toEqual([source.seq]);
+    const { actions } = h.current.service;
+    expect(actions.pauseReason(owner)).toBeDefined();
+    const send = vi.fn(async () => ({ state: "accepted" as const }));
+    const submit = async () => {
+      const fresh = await h.send("Independent request");
+      return actions.submit(owner, actions.prepare(owner, h.proposal(fresh.id)), send);
+    };
+    expect((await submit()).state).toBe("ready");
+    expect(send).not.toHaveBeenCalled();
+    const settled = await h.send("Guangzhou", undefined, undefined, "office");
+    expect(h.current.memory.explain(owner, disputed).at(-2)).toMatchObject({
+      seq: office.seq,
+      state: "superseded",
+      endedBy: settled.seq,
+    });
+    expect(h.held()).toEqual([]);
+    expect((await submit()).state).toBe("accepted");
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("a verified reply can settle live overlapping aliases only in their original scope and hold", async () => {
+  const h = mixedRecovery();
+  addresses(h, undefined, 1);
+  const rust = control("Rust", "resume");
+  const swift = control("Swift", "resume");
+  const a = await h.recover("Resume Rust and forget my office", [rust], "office");
+  const b = await h.recover("Resume Swift and forget my role", [swift], "role");
+  await h.send("Resume Rust", a.id, [rust]);
+  await h.send("Resume Swift", b.id, [swift]);
+  const travel = h.current.input("Hangzhou");
+  h.current.memory.apply(owner, travel.id, [
+    { ...fact(travel, "correct"), scope: "travel", key: "office" },
+  ]);
+  expect(h.held()).toEqual([a.seq, b.seq]);
+  await h.reopen();
+  h.current.memory.rebuild(owner);
+  await h.send("Suzhou", undefined, undefined, "home");
+  expect(h.held()).toEqual([b.seq]);
+  expect(h.current.memory.recall(owner, { scope: "travel" })[0]?.text).toBe("Hangzhou");
+  await h.send("Designer", undefined, undefined, "role");
+  expect(h.held()).toEqual([]);
+});
+
+test.each(["expired", "expired before maintenance", "replaced", "deleted"])(
+  "a verified reply cannot settle another slot through a stale alias (%s)",
+  async (reason) => {
+    const h = mixedRecovery();
+    const original = addresses(h, reason.startsWith("expired") ? start + 1 : undefined);
+    const rust = control("Rust", "resume");
+    const source = await h.recover("Resume Rust and forget my office", [rust], "office");
+    await h.send("Resume Rust", source.id, [rust]);
+    if (reason.startsWith("expired")) h.current.advance(2);
+    else if (reason === "deleted")
+      h.current.service.timeline.publish(owner, "withdraw", "", "deleted", original.id);
+    else await h.send("Undecided", undefined, undefined, "home", false, true);
+    if (reason === "expired" || reason === "replaced") {
+      h.current.memory.rebuild(owner);
+      await h.reopen();
+    }
+    await h.send("Beijing", undefined, undefined, "home");
+    expect(h.held()).toEqual([source.seq]);
+    if (reason.startsWith("expired"))
+      expect(h.current.memory.explain(owner, { ...slot, key: "office" }).at(-1)).toMatchObject({
+        state: "conflict",
+        endedBy: source.seq,
+      });
+    await h.send("Shanghai", undefined, undefined, "office");
+    expect(h.held()).toEqual([]);
+  },
+);
+
 test("a verified reply settles only matching controls and preserves the recovered mute", async () => {
   const h = mixedRecovery();
   const rust = control("Rust", "resume");

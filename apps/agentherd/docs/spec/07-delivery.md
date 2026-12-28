@@ -897,6 +897,11 @@ stale version, a bad span or target, an invalid parameter and a competing mute.
 The stop and memory hold survive. Rejected changes stay pending after restart.
 Restate the watch and city in either order, reopening the writer between them.
 Check that one new simulated submission succeeds and old requests stay blocked.
+Give home and office the same original, then correct them separately. Recover a
+watch resume and an office dispute. Restate the watch and home in either order,
+reopening the writer between them. Require zero simulated submissions until an
+office edit arrives. Repeat with expired, replaced and deleted evidence. Contrast
+overlapping aliases still frozen together, a separate scope and a second hold.
 Vary the source reference, matter, duplicate topic, reused name and number of
 disputed slots. Keep an independent mute verifiable. Drop a filtered resume from
 a compound change and roll back a later failed change. Use

@@ -163,21 +163,22 @@ function finish(db: DatabaseSync, owner: string, seq: number) {
       WHERE owner=? AND seq=? AND settledBy IS NULL)`).run(owner, seq, owner, seq);
 }
 
-export function settleHeldFacts(
+export function settleHeldFact(
   db: DatabaseSync,
   input: Message,
-  slots: readonly { scope: string; key: string }[],
+  slot: { scope: string; key: string },
+  heldBy: number | null = null,
 ) {
   if (!installed(db)) return;
   const { owner, seq } = input;
   const update = db.prepare(`UPDATE personal_memory_interest_holds SET settledBy=?
     WHERE owner=? AND seq<? AND kind='fact' AND control=? AND settledBy IS NULL
+      AND (? IS NULL OR seq=?)
       AND seq IN (SELECT seq FROM personal_inbox WHERE owner=? AND status='held' AND reason='interest unresolved')
       RETURNING seq`);
-  const targets = new Set(slots.map(({ scope, key }) => digest(JSON.stringify([scope, key]))));
-  for (const target of targets)
-    for (const row of update.all(seq, owner, seq, target, owner))
-      finish(db, owner, Number(row.seq));
+  const target = digest(JSON.stringify([slot.scope, slot.key]));
+  for (const row of update.all(seq, owner, seq, target, heldBy, heldBy, owner))
+    finish(db, owner, Number(row.seq));
 }
 
 /** Called after the foreground change succeeds, in the same writer transaction. */

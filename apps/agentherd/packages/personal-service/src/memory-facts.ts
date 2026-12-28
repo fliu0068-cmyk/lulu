@@ -1,5 +1,5 @@
 import { normalize, ownerSpan, validLabel } from "./interest-evidence.ts";
-import { settleHeldFacts } from "./interest-holds.ts";
+import { settleHeldFact } from "./interest-holds.ts";
 import { derivedCopy, ownerSource } from "./owner-source.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -212,7 +212,22 @@ export class MemoryFacts {
       .all(owner, normalize(slot.scope), normalize(slot.key)) as unknown as (Revision & {
       originalMatter: string;
     })[];
-    return rows.filter((r) => normalize(r.matter) === normalize(r.originalMatter));
+    const matching = rows.filter((r) => normalize(r.matter) === normalize(r.originalMatter));
+    // Historical aliases still matter for erasure. A disputed sibling, however,
+    // belongs to this edit only while both names point to the same frozen assertion.
+    const name = normalize(slot.key);
+    const now = this.store.now();
+    const live = (r: Revision) => (r.until === null || r.until > now) && this.original(owner, r);
+    const direct = matching.find(
+      (r) => r.key === name && r.state === "conflict" && r.endedBy !== null && live(r),
+    );
+    return matching.filter(
+      (r) =>
+        r.key === name ||
+        r.state !== "conflict" ||
+        r.endedBy === null ||
+        (direct && r.seq === direct.seq && r.endedBy === direct.endedBy && live(r)),
+    );
   }
 
   recall(owner: string, query: MemoryQuery) {
@@ -488,9 +503,14 @@ export class MemoryFacts {
         }
         const rows = this.affected(owner, d);
         if (rows.some((r) => r.seq >= m.seq)) throw Error("stale memory change");
-        if (d.op !== "conflict") settleHeldFacts(db, m, [{ scope, key: name }, ...rows]);
-        for (const r of rows)
-          if (r.state === "conflict" && r.endedBy !== null) holds.add(r.endedBy);
+        // An explicit edit can still answer its slot after a rebuild or a new
+        // conflict. An alias can answer only the hold that froze this revision.
+        if (d.op !== "conflict") settleHeldFact(db, m, { scope, key: name });
+        for (const r of rows) {
+          if (r.state !== "conflict" || r.endedBy === null) continue;
+          holds.add(r.endedBy);
+          if (d.op !== "conflict" && r.key !== name) settleHeldFact(db, m, r, r.endedBy);
+        }
         if (d.op === "forget") {
           for (const row of rows) {
             db.prepare(

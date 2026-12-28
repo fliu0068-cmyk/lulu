@@ -130,6 +130,11 @@ resume, a recovered restriction and a newly created watch with a reused name
 cannot settle the original request. Keep malformed or legacy holds without
 enough evidence paused. A standalone stop can cancel outstanding work.
 
+A direct edit can settle its named slot after a rebuild or a further conflict.
+An alias can settle another slot only when both still refer to the same valid
+assertion and the same input froze both revisions. Match that input's sequence.
+A shared past value cannot settle a separate current dispute.
+
 Persist each settlement with its fresh sequence. After all parts are settled,
 new work can proceed. The original remains non-actionable. Its applied restrictions
 can still be verified, but it cannot issue another control. Keep separate holds
