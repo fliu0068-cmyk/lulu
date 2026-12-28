@@ -5,6 +5,7 @@ import { installReceiveOrder } from "./inbox.ts";
 import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { Presence } from "./presence.ts";
+import { hasReminders, installReminders } from "./reminders.ts";
 import { Research } from "./research.ts";
 import { PersonalService } from "./run.ts";
 
@@ -17,7 +18,7 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail" | "reminders";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -47,6 +48,8 @@ function references() {
       send: offline,
     });
     const mail = objects(service.store.db);
+    installReminders(service.store.db);
+    const reminders = objects(service.store.db);
     addModelUsage(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
@@ -55,7 +58,8 @@ function references() {
       ["interests", added(presence, interestsSchema)],
       ["research", added(interestsSchema, research)],
       ["mail", added(research, mail)],
-      ["model", added(mail, supported)],
+      ["reminders", added(mail, reminders)],
+      ["model", added(reminders, supported)],
     ];
     return { required, supported, groups };
   } finally {
@@ -122,6 +126,7 @@ export function deactivateBackup(db: DatabaseSync) {
   db.exec(`
     PRAGMA secure_delete=ON;
     BEGIN IMMEDIATE;
+    ${hasReminders(db) ? "UPDATE personal_reminders SET reason='restored' WHERE reason IS NULL;" : ""}
     UPDATE personal_inbox SET actionable=0,
       status=CASE WHEN status IN ('pending','processing','held') THEN 'stopped' ELSE status END
       WHERE actionable!=0 OR status IN ('pending','processing','held');
@@ -137,6 +142,11 @@ export function deactivateBackup(db: DatabaseSync) {
 }
 
 export function verifyInactive(db: DatabaseSync) {
+  if (
+    hasReminders(db) &&
+    db.prepare("SELECT 1 FROM personal_reminders WHERE reason IS NULL LIMIT 1").get()
+  )
+    throw Error("Recovery copy still contains active reminders");
   if (
     db
       .prepare(`SELECT 1 WHERE

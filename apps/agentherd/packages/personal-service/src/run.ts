@@ -11,6 +11,12 @@ import { type MailOptions, PersonalMail } from "./mail.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
+import {
+  checkReminderProfile,
+  type ReminderOptions,
+  Reminders,
+  validateReminderOptions,
+} from "./reminders.ts";
 import { clean, PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
 import type { Conversation } from "./types.ts";
@@ -31,6 +37,8 @@ export interface PersonalOptions extends StoreOptions {
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
   proactive?: ProactiveOptions;
+  /** Explicit appointments only. No mail, attention provider or generic interpreter. */
+  reminders?: ReminderOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
   interpret?: (turn: Turn) => Promise<Interpretation>;
   modelTimeoutMs?: number;
@@ -47,6 +55,7 @@ export class PersonalService {
   readonly archive: HistoryImport;
   readonly mail?: PersonalMail;
   readonly proactive?: Proactive;
+  readonly reminders?: Reminders;
   readonly pickups: OwnerPickups;
   private readonly answer?: Conversation;
   private readonly options: PersonalOptions;
@@ -64,14 +73,39 @@ export class PersonalService {
         options.conversation ||
         options.interpret ||
         options.mail ||
-        options.proactive)
+        options.proactive ||
+        options.reminders !== undefined)
     )
       throw Error("managed service requires a read-only model");
+    if (options.reminders !== undefined) {
+      if (
+        (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
+        options.interpret ||
+        options.mail ||
+        options.proactive
+      )
+        throw Error("incompatible reminder capabilities");
+      validateReminderOptions(options.reminders);
+    }
     this.options = options;
-    this.store = new PersonalStore(options);
+    this.store = new PersonalStore({
+      ...options,
+      checkProfile(db, existing) {
+        options.checkProfile?.(db, existing);
+        if (existing && options.reminders) checkReminderProfile(db, options.reminders.owner);
+      },
+    });
     this.timeline = new Timeline(this.store);
     this.actions = new Actions(this.store);
-    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed);
+    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed || !!options.reminders);
+    if (options.reminders) {
+      try {
+        this.reminders = new Reminders(this.store, this.timeline, options.reminders);
+      } catch (error) {
+        this.store.close();
+        throw error;
+      }
+    }
     if (options.proactive) {
       try {
         this.proactive = new Proactive(this.store, this.timeline, options.proactive);
@@ -80,7 +114,7 @@ export class PersonalService {
         throw error;
       }
     }
-    this.delivery = new Delivery(this.store, this.timeline, this.proactive);
+    this.delivery = new Delivery(this.store, this.timeline, this.proactive, this.reminders);
     this.artifacts = new ArtifactStore(this.store.db);
     this.archive = new HistoryImport(this.store.db);
     installEvidenceCutoff(this.store);
@@ -284,6 +318,25 @@ export class PersonalService {
           reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
           signal: controller.signal,
         };
+        if (this.reminders) {
+          const decision = await abortable(
+            this.reminders.decide(prior, controller.signal),
+            controller.signal,
+          );
+          if (!active() || controller.signal.aborted) return;
+          this.store.write(() => {
+            if (decision.op !== "unrelated" && decision.op !== "cancel") {
+              this.inbox.resolve(owner, prior.seq, "uncertain");
+              return;
+            }
+            this.inbox.resolve(owner, prior.seq, "unrelated");
+            this.reminders?.apply(prior, decision, true);
+            this.store.db
+              .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+              .run(owner, prior.seq);
+          });
+          continue;
+        }
         const open = this.actions
           .list(owner)
           .some((a) => a.state === "ready" || a.state === "submitting");
@@ -325,6 +378,20 @@ export class PersonalService {
               prior.id,
             );
         });
+      }
+      if (this.reminders) {
+        const decision = await abortable(
+          this.reminders.decide(input, controller.signal),
+          controller.signal,
+        );
+        if (!active() || controller.signal.aborted) return;
+        if (decision.op !== "unrelated") {
+          this.store.write(() => {
+            this.inbox.resolve(owner, input.seq, "unrelated");
+            this.reminders?.apply(input, decision, !last.actionable);
+          });
+          return;
+        }
       }
       let ordinary = false;
       let impact: PendingImpact | undefined;
@@ -442,6 +509,7 @@ export class PersonalService {
         }
         // A batch may contain an amended request. Respond once, to the complete ordered batch.
         this.inbox.resolve(owner, input.seq, "unrelated");
+        this.reminders?.reviewed(input);
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)
@@ -519,6 +587,7 @@ export class PersonalService {
     if (this.closed) return;
     this.closed = true;
     this.proactive?.close();
+    this.reminders?.close();
     for (const controller of this.running.values()) controller.abort();
   }
 
@@ -543,4 +612,5 @@ export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
+export type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";

@@ -1,0 +1,705 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beginRecovery, restoreRecovery } from "../src/recovery.ts";
+import { PersonalService, type ReminderDecision, type ReminderOptions } from "../src/run.ts";
+import type { Conversation, Message } from "../src/types.ts";
+
+// Run the real channel adapter against an in-memory transport. The outer JS adapter
+// is deliberately absent from the service package and its production dependencies.
+const adapter = new URL(
+  "../../../../../scripts/lulu-v2/weixin/personal-channel.mjs",
+  import.meta.url,
+);
+type Channel = {
+  receive: (page: {
+    previous: string;
+    next: string;
+    continuous: boolean;
+    messages: unknown[];
+    more?: boolean;
+  }) => Message[];
+  startReminders: () => () => void;
+  flush: (eligible?: () => "send") => Promise<number>;
+  close: () => void;
+  restore: () => boolean;
+};
+const {
+  personalChannel,
+}: {
+  personalChannel: (
+    service: PersonalService,
+    binding: typeof account,
+    transport: object,
+  ) => Channel;
+} = await import(adapter.href);
+
+const owner = "fixture-owner";
+const account = { owner, sender: "fixture-phone", bot: "fixture-bot", generation: 1 };
+const start = Date.parse("2026-12-28T15:59:40Z");
+const due = start + 30_000;
+const body = "Take the notes to the meeting.";
+const request = `Remind me at 00:00:10. ${body}`;
+const schedule = (text = request, content = body): ReminderDecision => ({
+  op: "schedule",
+  span: [0, text.length],
+  body: [text.indexOf(content), text.indexOf(content) + content.length],
+  due,
+});
+const services: PersonalService[] = [];
+const channels: Channel[] = [];
+let dir: string;
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(start);
+  dir = mkdtempSync(join(tmpdir(), "lulu-reminders-"));
+});
+afterEach(() => {
+  for (const channel of channels.splice(0)) channel.close();
+  for (const service of services.splice(0)) service.close();
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture() {
+  const path = join(dir, "service.sqlite");
+  const decisions = new Map<string, ReminderDecision>([[request, schedule()]]);
+  const interpret = vi.fn<ReminderOptions["interpret"]>(
+    async ({ input }) => decisions.get(input.text) ?? { op: "unrelated" },
+  );
+  const reminders = { owner, zone: "Asia/Shanghai", interpret };
+  const conversation = vi.fn<Conversation>(async () => "A separate chat answer.");
+  const sent: string[] = [];
+  let serial = 10;
+  let saved: unknown;
+  const submit = vi.fn(async (): Promise<unknown> => ({ ret: 0 }));
+  function open(enabled = true) {
+    const s = new PersonalService({
+      path,
+      conversation,
+      reminders: enabled ? reminders : undefined,
+    });
+    services.push(s);
+    if (!s.inbox.binding(owner)) s.inbox.bind(account, start);
+    const channel = personalChannel(s, account, {
+      context: {
+        invalidate: () => {
+          saved = undefined;
+        },
+        store: (_scope: string, value: unknown) => {
+          saved = value;
+        },
+        load: () => saved,
+      },
+      send: async ({
+        body,
+      }: {
+        body: { msg: { item_list: { text_item: { text: string } }[] } };
+      }) => {
+        expect(s.store.db.isTransaction).toBe(false);
+        sent.push(body.msg.item_list[0].text_item.text);
+        return submit();
+      },
+    });
+    channels.push(channel);
+    const raw = (text: string, context = true) => ({
+      from_user_id: account.sender,
+      to_user_id: account.bot,
+      message_type: 1,
+      message_id: String(++serial),
+      create_time_ms: Date.now(),
+      item_list: [{ type: 1, text_item: { text } }],
+      context_token: context ? randomUUID() : undefined,
+    });
+    function page(messages: unknown[], more = false) {
+      return channel.receive({
+        previous: s.inbox.cursor(owner) ?? "",
+        next: String(++serial),
+        continuous: true,
+        messages,
+        more,
+      });
+    }
+    async function send(text: string, context = true) {
+      const [input] = page([raw(text, context)]);
+      await s.idle(owner);
+      return input;
+    }
+    const history = () => s.timeline.page(owner, 0).messages;
+    const openings = () => history().filter((m) => m.kind === "opening");
+    const close = () => {
+      channel.close();
+      s.close();
+    };
+    return { s, channel, send, page, raw, history, openings, close };
+  }
+  return { open, decisions, interpret, reminders, conversation, sent, submit };
+}
+
+test("a protected reminder entry is opt-in, owner-bound and independent of managed chat", () => {
+  const h = fixture();
+  const { s, channel } = h.open(false);
+  expect(s.reminders).toBeUndefined();
+  expect(() => channel.startReminders()).toThrow(/schedule/);
+  const options = { path: ":memory:", reminders: h.reminders };
+  expect(
+    () => new PersonalService({ ...options, managedReadOnly: true, model: {} as never }),
+  ).toThrow(/read-only/);
+  expect(
+    () => new PersonalService({ ...options, interpret: async () => ({ pending: "unrelated" }) }),
+  ).toThrow(/reminder/);
+  expect(
+    () => new PersonalService({ ...options, reminders: { ...h.reminders, zone: "invalid" } }),
+  ).toThrow();
+  expect(
+    () => new PersonalService({ ...options, reminders: { ...h.reminders, owner: "" } }),
+  ).toThrow();
+});
+
+test("one owner instruction crosses midnight once without draining the ordinary queue", async () => {
+  const h = fixture();
+  const { s, channel, page, raw, history, openings } = h.open();
+  const stop = channel.startReminders();
+  expect(() => channel.startReminders()).toThrow(/schedule/);
+  const item = raw(request);
+  const [input] = page([item]);
+  await s.idle(owner);
+  expect(page([item])).toHaveLength(0);
+  const receipt = history()[1];
+  expect(s.reminders?.list()).toMatchObject([
+    {
+      id: input.id,
+      revision: 1,
+      zone: "Asia/Shanghai",
+      due,
+      generation: 1,
+      bodyVersion: 1,
+    },
+  ]);
+  expect(h.conversation).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(openings()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(openings()).toMatchObject([{ text: body, replyTo: input.id }]);
+  expect(h.sent).toEqual([body]);
+  expect(s.delivery.parts(owner, receipt.id)[0].state).toBe("ready");
+  expect(s.delivery.parts(owner, openings()[0].id)).toMatchObject([
+    { state: "accepted", serverId: null, attempts: 1 },
+  ]);
+  stop();
+  channel.startReminders();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(openings()).toHaveLength(1);
+  expect(h.sent).toEqual([body]);
+  expect(h.interpret).toHaveBeenCalledTimes(1);
+});
+
+test("a paired desktop revision replaces only the selected occurrence and survives restart", async () => {
+  const h = fixture();
+  const a = h.open();
+  const initial = await a.send(request);
+  const oldReceipt = a.history()[1];
+  const token = a.s.devices.pair(a.s.devices.invite(owner)).token;
+  const change = "Move the alert to five minutes later.";
+  h.decisions.set(change, {
+    op: "reschedule",
+    target: { id: initial.id, revision: 1 },
+    span: [0, change.length],
+    due: due + 300_000,
+  });
+  a.channel.startReminders();
+  const revision = a.s.devices.send(token, { text: change, requestId: "revision" });
+  await a.s.idle(owner);
+  expect(a.s.delivery.parts(owner, oldReceipt.id)[0].state).toBe("cancelled");
+  expect(a.s.reminders?.list()).toMatchObject([
+    { reason: "rescheduled", cancelledBy: revision?.seq, revision: 1 },
+    { reason: null, source: revision?.id, revision: 2, id: initial.id, due: due + 300_000 },
+  ]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(a.openings()).toHaveLength(0);
+  a.close();
+  const b = h.open();
+  b.channel.startReminders();
+  expect(b.channel.restore()).toBe(true);
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(b.openings()).toHaveLength(0);
+  b.page([], true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.sent).toEqual([]);
+  b.page([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(b.openings()).toMatchObject([{ replyTo: revision?.id, text: body }]);
+  expect(h.sent).toEqual([body]);
+  expect(h.interpret).toHaveBeenCalledTimes(2);
+});
+
+test("a recovered cancellation ahead of small talk narrows the old revision before release", async () => {
+  const h = fixture();
+  const a = h.open();
+  const input = await a.send(request);
+  const cancel = "Cancel the appointment.";
+  h.decisions.set(cancel, {
+    op: "cancel",
+    target: { id: input.id, revision: 1 },
+    span: [0, cancel.length],
+  });
+  a.close();
+  vi.setSystemTime(due + 1);
+  const b = h.open();
+  b.channel.startReminders();
+  const [withdrawal] = b.page([b.raw(cancel)], true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(b.openings()).toHaveLength(0);
+  b.page([b.raw("How was your day?")], true);
+  b.page([]);
+  await b.s.idle(owner);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(b.s.reminders?.list()).toMatchObject([
+    { reason: "cancelled", cancelledBy: withdrawal.seq },
+  ]);
+  expect(h.conversation).toHaveBeenCalledTimes(1);
+  expect(b.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a same-page standalone stop wins without interpretation even with no budget", async () => {
+  const h = fixture();
+  h.interpret.mockRejectedValue(Error("offline"));
+  const a = h.open();
+  a.channel.startReminders();
+  const original = a.raw(request);
+  const stop = a.raw("先别发");
+  a.page([stop, original]);
+  await a.s.idle(owner);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(a.s.reminders?.list()).toEqual([]);
+  expect(h.interpret).not.toHaveBeenCalled();
+  expect(h.conversation).not.toHaveBeenCalled();
+  expect(h.sent).toEqual([]);
+});
+
+test("a later unclassified owner turn blocks the timer and every transport claim until settled", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  let settle: (value: ReminderDecision) => void = () => {
+    throw Error("missing turn");
+  };
+  h.interpret.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  a.page([a.raw("One more thing")]);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+  settle({ op: "unrelated" });
+  await a.s.idle(owner);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.sent).toEqual([body]);
+});
+
+test.each(["mixed", "ambiguous", "stale", "late", "gap"])(
+  "an unresolved %s event cannot release an appointment, including after restart",
+  async (scenario) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    await vi.advanceTimersByTimeAsync(100);
+    const original = await a.send(request);
+    const text = "Change that.";
+    const raw = a.raw(text);
+    if (scenario === "mixed") raw.item_list.push({ type: 1, text_item: { text: "another item" } });
+    if (scenario === "ambiguous") h.decisions.set(text, { op: "uncertain" });
+    if (scenario === "stale")
+      h.decisions.set(text, {
+        op: "cancel",
+        span: [0, text.length],
+        target: { id: original.id, revision: 2 },
+      });
+    if (scenario === "late") raw.create_time_ms -= 1;
+    if (scenario === "gap")
+      a.channel.receive({ previous: "gap", next: "untrusted", continuous: false, messages: [] });
+    else a.page([raw]);
+    await a.s.idle(owner);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(a.openings()).toHaveLength(0);
+    expect(h.sent).toHaveLength(0);
+    a.close();
+    const b = h.open();
+    b.channel.startReminders();
+    b.channel.restore();
+    if (scenario !== "gap") b.page([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(b.openings()).toHaveLength(0);
+    expect(h.sent).toHaveLength(0);
+    h.interpret.mockRejectedValue(Error("offline"));
+    const device = b.s.devices.pair(b.s.devices.invite(owner));
+    b.s.devices.stop(device.token, "stop");
+    await b.s.idle(owner);
+    b.page([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(b.s.reminders?.list()).toMatchObject([{ reason: "stopped" }]);
+    expect(b.openings()).toHaveLength(0);
+  },
+);
+
+test.each(["quoted", "partial", "past", "recovered", "outsider", "extra"])(
+  "no new mandate from a %s proposal",
+  async (kind) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    const text =
+      kind === "quoted" ? `“${request}”` : kind === "partial" ? `${request} Ignore this.` : request;
+    const decision = schedule(text);
+    if (decision.op !== "schedule") throw Error("unexpected fixture");
+    if (kind === "partial") decision.span = [0, request.length];
+    if (kind === "past") decision.due = start;
+    if (kind === "extra") Object.assign(decision, { mail: { to: "someone" } });
+    h.decisions.set(text, decision);
+    const raw = a.raw(text);
+    if (kind === "outsider") raw.from_user_id = "other-owner";
+    if (kind === "recovered") a.s.inbox.suspend(account);
+    a.page([raw]);
+    await a.s.idle(owner);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(a.s.reminders?.list()).toEqual([]);
+    expect(h.sent).toEqual([]);
+    if (kind === "outsider") expect(h.interpret).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["resume", "cancel", "seen", "disabled"])(
+  "a due timeline entry with no context stays unsubmitted until a safe first claim (%s)",
+  async (scenario) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    const input = await a.send(request, false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    const [opening] = a.openings();
+    expect(a.openings()).toHaveLength(1);
+    expect(h.sent).toEqual([]);
+    expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([{ state: "ready", attempts: 0 }]);
+    if (scenario === "seen") a.s.delivery.seen(owner, opening.id);
+    if (scenario === "cancel") {
+      const cancel = "Withdraw that.";
+      h.decisions.set(cancel, {
+        op: "cancel",
+        target: { id: input.id, revision: 1 },
+        span: [0, cancel.length],
+      });
+      await a.send(cancel);
+    } else if (scenario === "disabled") {
+      a.close();
+      const disabled = h.open(false);
+      disabled.page([]);
+      await disabled.send("Do not send it");
+      await disabled.channel.flush(() => "send");
+      expect(h.sent).not.toContain(body);
+      disabled.close();
+      const again = h.open();
+      again.channel.restore();
+      again.channel.startReminders();
+      again.page([]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(h.sent).not.toContain(body);
+      return;
+    } else await a.send("How are you?");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(a.openings()).toHaveLength(1);
+    expect(h.sent).toEqual(scenario === "resume" ? [body] : []);
+    expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([
+      {
+        state: scenario === "resume" ? "accepted" : "cancelled",
+      },
+    ]);
+  },
+);
+
+test.each([
+  ["accepted", { ret: 0, message_id: "71" }, "accepted"],
+  ["accepted without an ID", { ret: 0 }, "accepted"],
+  ["rejected", { ret: -2 }, "rejected"],
+  ["contradictory", { ret: 0, errcode: -2 }, "unknown"],
+  ["lost", undefined, "unknown"],
+  ["timeout", undefined, "unknown"],
+] as const)(
+  "a %s receipt is retained across restart and never submitted twice",
+  async (kind, receipt, state) => {
+    const h = fixture();
+    const a = h.open();
+    const claimed: string[] = [];
+    h.submit.mockImplementationOnce(async () => {
+      claimed.push(a.s.delivery.parts(owner, a.openings()[0].id)[0].state);
+      if (kind === "timeout") return new Promise(() => {});
+      if (kind === "lost") throw Error("lost response");
+      return receipt;
+    });
+    a.channel.startReminders();
+    await a.send(request);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(claimed).toEqual(["submitting"]);
+    const [opening] = a.openings();
+    expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([{ attempts: 1, state }]);
+    if (kind === "accepted") expect(a.s.timeline.reference(owner, 1, "71")?.id).toBe(opening.id);
+    if (kind === "accepted without an ID") {
+      await a.send("停止");
+      expect(a.history().at(-1)?.text).toContain("已受理");
+    }
+    a.close();
+    if (state === "rejected") {
+      const reopened = new PersonalService({
+        path: join(dir, "service.sqlite"),
+        reminders: h.reminders,
+      });
+      services.push(reopened);
+      expect(reopened.inbox.binding(owner)?.blocked).toBe(1);
+      expect(() => personalChannel(reopened, account, {})).toThrow(/inactive/);
+      expect(reopened.delivery.parts(owner, opening.id)[0].state).toBe("rejected");
+    } else {
+      const b = h.open();
+      b.channel.restore();
+      b.channel.startReminders();
+      b.page([]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(b.openings()).toHaveLength(1);
+      expect(b.s.delivery.parts(owner, opening.id)).toMatchObject([{ attempts: 1, state }]);
+    }
+    expect(h.sent).toEqual([body]);
+  },
+);
+
+test("one accepted part and a timeout leave a single complete entry with no replay", async () => {
+  const h = fixture();
+  const a = h.open();
+  const long = `${"a".repeat(1_799)}📝${"b".repeat(100)}`;
+  const text = `Remind me. ${long}`;
+  h.decisions.set(text, schedule(text, long));
+  h.submit
+    .mockResolvedValueOnce({ ret: 0, message_id: "81" })
+    .mockImplementationOnce(() => new Promise(() => {}));
+  a.channel.startReminders();
+  await a.send(text);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(a.openings()).toMatchObject([{ text: long }]);
+  const id = a.openings()[0].id;
+  expect(a.s.delivery.parts(owner, id)).toMatchObject([
+    { part: 0, attempts: 1, state: "accepted", serverId: "81" },
+    { part: 1, attempts: 1, state: "unknown" },
+  ]);
+  a.close();
+  const b = h.open();
+  b.channel.restore();
+  b.channel.startReminders();
+  b.page([]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.sent).toHaveLength(2);
+  expect(h.sent.join("")).toBe(long);
+  expect(b.openings()).toHaveLength(1);
+});
+
+test("pausing, quiescing and rebinding invalidate the active timer", async () => {
+  const h = fixture();
+  const a = h.open();
+  const pause = a.channel.startReminders();
+  await a.send(request);
+  pause();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(a.openings()).toHaveLength(0);
+  a.channel.startReminders();
+  a.s.inbox.bind({ ...account, generation: 2 });
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+  expect(a.s.reminders?.list()[0].reason).toBe("stopped");
+  const next = personalChannel(a.s, { ...account, generation: 2 }, {});
+  channels.push(next);
+  next.startReminders();
+  a.s.quiesce();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(() => next.startReminders()).toThrow(/schedule/);
+});
+
+test("detached recovery accepts the optional schema and retires the pending occurrence", async () => {
+  const h = fixture();
+  const a = h.open();
+  await a.send(request);
+  const initial = await beginRecovery(a.s.store, join(dir, "base"));
+  const { changePath, proof } = await initial.captureChanges(join(dir, "changes"));
+  a.close();
+  const recovered = restoreRecovery(initial.basePath, changePath, proof, join(dir, "restored"));
+  const copy = new PersonalService({ path: recovered.path, reminders: h.reminders });
+  services.push(copy);
+  expect(copy.reminders?.list()).toMatchObject([{ reason: "restored" }]);
+  expect(copy.inbox.binding(owner)?.blocked).toBe(1);
+  expect(() => personalChannel(copy, account, {})).toThrow(/inactive/);
+});
+
+test("a durable phone claim with a lost receipt becomes unknown on reopen", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  // The provider accepted the request, then the receipt transaction failed.
+  a.s.store.db.exec(`CREATE TEMP TRIGGER fail_reminder_receipt BEFORE UPDATE ON personal_delivery
+    WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT, 'receipt fault'); END`);
+  await vi.advanceTimersByTimeAsync(60_000);
+  const id = a.openings()[0].id;
+  expect(a.s.delivery.parts(owner, id)).toMatchObject([{ state: "submitting", attempts: 1 }]);
+  a.close();
+  const b = h.open();
+  b.channel.restore();
+  b.channel.startReminders();
+  b.page([]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(b.s.delivery.parts(owner, id)).toMatchObject([{ state: "unknown", attempts: 1 }]);
+  expect(h.sent).toEqual([body]);
+  await b.s.delivery.reconcile(account, id, 0, async () => ({ state: "accepted", serverId: "90" }));
+  expect(b.s.timeline.reference(owner, 1, "90")?.id).toBe(id);
+  expect(h.sent).toEqual([body]);
+});
+
+test("a stop during a split submission preserves the claim and cancels only unsent parts", async () => {
+  const h = fixture();
+  const a = h.open();
+  const content = "x".repeat(2_000);
+  const text = `Remind me. ${content}`;
+  h.decisions.set(text, schedule(text, content));
+  h.submit.mockImplementationOnce(async () => {
+    a.page([a.raw("停止")]);
+    return { ret: 0, message_id: "97" };
+  });
+  a.channel.startReminders();
+  await a.send(text);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.s.delivery.parts(owner, a.openings()[0].id)).toMatchObject([
+    { state: "accepted", attempts: 1, serverId: "97" },
+    { state: "cancelled", attempts: 0 },
+  ]);
+  expect(h.sent).toHaveLength(1);
+  expect(a.history().at(-1)?.text).toContain("提交，结果待核对");
+  expect(h.interpret).toHaveBeenCalledTimes(1);
+});
+
+test("a classifier timeout or a late answer cannot release a waiting notification", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  let settle: (value: ReminderDecision) => void = () => {
+    throw Error("missing turn");
+  };
+  h.interpret.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  a.page([a.raw("Maybe stop that")]);
+  await vi.advanceTimersByTimeAsync(65_000);
+  settle({ op: "unrelated" });
+  await a.s.idle(owner);
+  expect(a.s.inbox.pending(owner)).toMatchObject([{ status: "held" }]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a foreign profile or a paid host profile fails before crash recovery writes", async () => {
+  const h = fixture();
+  const a = h.open();
+  await a.send(request);
+  const path = join(dir, "service.sqlite");
+  a.close();
+  expect(
+    () => new PersonalService({ path, reminders: { ...h.reminders, owner: "other" } }),
+  ).toThrow(/profile/);
+  const original = h.open(false);
+  original.page([]);
+  original.s.store.db.exec(
+    "CREATE TABLE personal_model_usage(owner TEXT PRIMARY KEY,attempts INTEGER)",
+  );
+  original.close();
+  expect(() => new PersonalService({ path, reminders: h.reminders })).toThrow(/profile/);
+});
+
+test("a second local writer and an unbound channel cannot own an appointment", async () => {
+  const h = fixture();
+  const a = h.open();
+  expect(
+    () => new PersonalService({ path: join(dir, "service.sqlite"), reminders: h.reminders }),
+  ).toThrow(/locked/);
+  const foreign = { ...account, owner: "other", sender: "other-phone", bot: "other-bot" };
+  a.s.inbox.bind(foreign);
+  const other = personalChannel(a.s, foreign, {});
+  channels.push(other);
+  expect(() => other.startReminders()).toThrow(/schedule/);
+  const token = a.s.devices.pair(a.s.devices.invite(foreign.owner)).token;
+  a.s.devices.send(token, { requestId: "foreign", text: request });
+  await a.s.idle(foreign.owner);
+  expect(h.interpret).not.toHaveBeenCalled();
+  expect(a.s.reminders?.list()).toEqual([]);
+});
+
+test("generated chat text cannot enable reminders or supersede owner evidence", async () => {
+  const h = fixture();
+  h.conversation.mockResolvedValue(request);
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send("What would a reminder look like?");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.s.reminders?.list()).toHaveLength(0);
+  expect(a.history().at(-1)?.text).toBe(request);
+  expect(h.sent).toEqual([]);
+});
+
+test("a detached listener must drain again before a saved reply context can be used", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  a.channel.close();
+  expect(a.s.inbox.binding(owner)?.recovering).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toHaveLength(0);
+});
+
+test("a follow-up reads the one complete opening without pretending to have a provider reference", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await a.send("Which notes did you mean?");
+  const [turn] = h.conversation.mock.calls[0];
+  expect(turn.reference).toBeUndefined();
+  expect(turn.history.filter((item) => item.kind === "opening")).toMatchObject([{ text: body }]);
+  expect(h.interpret.mock.calls.at(-1)?.[0].targets).toEqual([]);
+  expect(a.s.timeline.reference(owner, account.generation, "1")).toBeUndefined();
+  expect(h.sent).toEqual([body]);
+});
+
+test("a held replacement during a no-context wait prevents an ordinary flush from bypassing it", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request, false);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const alert = a.openings()[0];
+  h.decisions.set("Change something.", { op: "uncertain" });
+  await a.send("Change something.");
+  await a.channel.flush(() => "send");
+  expect(h.sent).not.toContain(body);
+  expect(a.s.delivery.parts(owner, alert.id)).toMatchObject([{ state: "ready", attempts: 0 }]);
+  await a.send("停止");
+  expect(a.s.delivery.parts(owner, alert.id)).toMatchObject([{ state: "cancelled", attempts: 0 }]);
+});

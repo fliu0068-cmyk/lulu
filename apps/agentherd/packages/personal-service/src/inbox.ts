@@ -74,12 +74,17 @@ export class Inbox {
   readonly store: PersonalStore;
   readonly timeline: Timeline;
   readonly actions: Actions;
-  private readonly managedReadOnly: boolean;
-  constructor(store: PersonalStore, timeline: Timeline, actions: Actions, managedReadOnly = false) {
+  private readonly compareDesktopTime: boolean;
+  constructor(
+    store: PersonalStore,
+    timeline: Timeline,
+    actions: Actions,
+    compareDesktopTime = false,
+  ) {
     this.store = store;
     this.timeline = timeline;
     this.actions = actions;
-    this.managedReadOnly = managedReadOnly;
+    this.compareDesktopTime = compareDesktopTime;
   }
 
   bind(account: Account, since = this.store.now()) {
@@ -182,12 +187,13 @@ export class Inbox {
       input.generation ?? null,
     );
     if (stop) {
-      this.actions.stop(owner, m.seq);
-      const started = db
-        .prepare(
-          "SELECT state FROM personal_actions WHERE owner=? AND stopped=1 AND state IN ('accepted','unknown','submitting') ORDER BY started DESC LIMIT 1",
-        )
-        .get(owner);
+      const started =
+        this.actions.stop(owner, m.seq) ??
+        db
+          .prepare(
+            "SELECT state FROM personal_actions WHERE owner=? AND stopped=1 AND state IN ('accepted','unknown','submitting') ORDER BY started DESC LIMIT 1",
+          )
+          .get(owner);
       const status =
         started?.state === "accepted"
           ? "已停止后续操作。之前的请求已受理，无法撤回，是否送达未知。"
@@ -289,7 +295,9 @@ export class Inbox {
       );
       let latest = messages.length ? this.receivedOrder(owner, generation) : undefined;
       const desktopAt =
-        messages.length && this.managedReadOnly ? this.desktopTime(owner, generation) : undefined;
+        messages.length && this.compareDesktopTime
+          ? this.desktopTime(owner, generation)
+          : undefined;
       for (const m of messages) {
         const withinGap =
           (b.recovering === 1 || now - b.checked > 600_000) && m.at >= b.checked && m.at <= now;

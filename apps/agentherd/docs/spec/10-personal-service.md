@@ -163,6 +163,40 @@ The Node 24 service exports a factory. It does not start a daemon, open ports or
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
 
+## Explicit one-time reminders
+
+A separate programmatic profile may supply `reminders` with one owner, time zone
+and trusted, tool-free interpreter. Reject a foreign owner or a model host database
+before recovery writes. Reject combinations with managed read-only chat, a generic
+interpreter, mail or proactive research. The ordinary service has no reminder timer.
+Chat output, imports, device requests and quoted examples cannot enable the profile.
+The managed host and its model have no reminder configuration or interpreter.
+
+Use the authenticated inbox and its existing standalone stop. The interpreter sees
+one admitted owner message, a time zone and reminder targets. It can mark the turn
+unrelated or uncertain, schedule one occurrence, move it or cancel it. Require an
+unquoted span over the entire instruction and take the body from a checked span
+of the original text. Reject a redacted instruction. A due time is a future epoch
+millisecond value interpreted in the owner's zone. Meaning and time conversion
+remain the trusted interpreter's responsibility. No phrase parser runs at wake.
+
+Store the original event, body version and offsets, binding generation, due time,
+zone, revision and occurrence key. A change names an exact owner revision. Retire
+its pending confirmation and phone parts in the same transaction. A recovered or
+superseded turn may cancel but cannot create or move an appointment. A late input
+or a turn missed by the interpreter freezes prior work. A standalone stop still
+cancels it with no model. Preserve accepted, submitted and unknown facts.
+
+The bound channel explicitly starts one timer with `startReminders()`. Pause it
+with the returned function. Detach, quiesce and rebinding release its lease. Wait
+for recovery and unresolved input before claiming an occurrence. Commit the full
+opening and its phone parts together. A scheduled wake can flush only that opening.
+Recheck the lease, owner, source, generation and pending input before each part.
+A missing context permits a later first submission. Without the capability or the
+active lease even a transport override cannot send it. Preserve a lost receipt as
+unknown across restart. A detached backup retires the appointments. These reminders
+do not use an interest, a daily opening allowance or a research provider.
+
 ## Standalone host
 
 Run `host.mjs init` once on a new private profile. `serve` requires the same identity

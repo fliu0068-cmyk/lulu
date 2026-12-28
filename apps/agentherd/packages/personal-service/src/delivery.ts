@@ -1,5 +1,6 @@
 import type { Account } from "./inbox.ts";
 import { matches } from "./inbox.ts";
+import type { Reminders } from "./reminders.ts";
 import type { PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
@@ -57,10 +58,17 @@ export class Delivery {
   readonly timeline: Timeline;
   private busy = new Set<string>();
   private readonly opening?: OpeningPolicy;
-  constructor(store: PersonalStore, timeline: Timeline, opening?: OpeningPolicy) {
+  private readonly reminders?: Reminders;
+  constructor(
+    store: PersonalStore,
+    timeline: Timeline,
+    opening?: OpeningPolicy,
+    reminders?: Reminders,
+  ) {
     this.store = store;
     this.timeline = timeline;
     this.opening = opening;
+    this.reminders = reminders;
   }
 
   parts(owner: string, message: string) {
@@ -120,7 +128,16 @@ export class Delivery {
               .get(owner)
           )
             choice = "later";
-          else {
+          else if (
+            db
+              .prepare(`SELECT 1 FROM personal_messages WHERE owner=? AND id=?
+            AND eventKey GLOB 'assistant:reminder:*'`)
+              .get(owner, message.id)
+          ) {
+            // A transport override or a different profile cannot re-enable appointments.
+            choice = route.eligible?.(message) ?? "send";
+            if (choice === "send") choice = this.reminders?.eligible(message) ?? "later";
+          } else {
             // A transport may narrow an owner's schedule. It cannot bypass a stale mandate.
             choice = this.opening?.eligible(message) ?? (route.eligible ? "send" : "later");
             if (choice === "send" && route.eligible) choice = route.eligible(message);

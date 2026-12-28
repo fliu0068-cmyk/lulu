@@ -110,10 +110,11 @@ export function personalChannel(service, account, transport) {
   }
 
   let stopOpenings;
-  async function flush(eligible, openingId) {
+  let stopReminders;
+  async function flush(eligible, openingId, schedule) {
     if (!active()) throw Error("inactive binding");
     const sent = await service.delivery.flush(binding, {
-      available: () => !!context && !!active() && (transport.available?.() ?? true),
+      available: () => !schedule?.aborted && !!context && !!active() && (transport.available?.() ?? true),
       eligible, openingId,
       send: async (part, signal) => {
         if (!active() || !context) return { state: "unknown" };
@@ -161,6 +162,13 @@ export function personalChannel(service, account, transport) {
       }
     },
     flush: (eligible) => flush(eligible),
+    startReminders() {
+      if (!active() || !service.reminders) throw Error("reminder schedule unavailable");
+      stopReminders = service.reminders.start(binding, async (id, signal) => {
+        if (active()) await flush(undefined, id, signal);
+      });
+      return stopReminders;
+    },
     startOpenings() {
       if (!active() || !service.proactive || stopOpenings) throw Error("schedule unavailable");
       const stop = service.proactive.start(owner, async (message) => {
@@ -180,8 +188,14 @@ export function personalChannel(service, account, transport) {
     },
     close() {
       stopOpenings?.();
+      stopReminders?.();
       context = undefined;
-      if (slots.get(bot) === handle) slots.delete(bot);
+      try {
+        // Detaching this listener must not leave a reusable drain for an appointment.
+        if (service.reminders && service.store.db.isOpen && active()) service.inbox.suspend(binding);
+      } finally {
+        if (slots.get(bot) === handle) slots.delete(bot);
+      }
     },
   };
 }
