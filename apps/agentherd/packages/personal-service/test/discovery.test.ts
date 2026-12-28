@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { discoveryAssertions, installDiscoveryAssertions } from "../src/discovery-assertions.ts";
 import { day, minute } from "../src/presence.ts";
+import { Proactive } from "../src/proactive.ts";
 import { inspectSource } from "../src/public-evidence.ts";
 import { verifyDatabase } from "../src/recovery-schema.ts";
 import {
@@ -700,6 +701,190 @@ test.each([
     f.advance(16 * minute);
     await f.cycle();
     expect(openings(f.service)).toHaveLength(conflict ? 0 : 1);
+  },
+);
+
+const slow = "https://slow.example/study";
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test.each([
+  { timer: true, slowFirst: true, omitted: true, value: "99" },
+  { timer: true, slowFirst: false, omitted: false, value: "99" },
+  { timer: false, slowFirst: true, omitted: false, value: "99" },
+  { timer: false, slowFirst: false, omitted: true, value: "99" },
+  { timer: true, slowFirst: false, omitted: false, value: "32" },
+])(
+  "deadline admission keeps a timely sibling (timer $timer, slow first $slowFirst, omitted $omitted, cohort $value)",
+  async ({ timer, slowFirst, omitted, value }) => {
+    const f = fixture({ provider: { choose: compare, units: 10 } });
+    const pair = slowFirst ? [slow, competing] : [competing, slow];
+    f.search
+      .mockResolvedValueOnce([{ url }])
+      .mockResolvedValueOnce(pair.map((url) => ({ url })))
+      .mockResolvedValue([{ url }]);
+    f.read.mockImplementation(async ({ url: link }, signal) => {
+      if (link === url) return edition(f.now(), link, "32", "v1");
+      if (link === slow) {
+        if (timer)
+          return new Promise<PublicOriginal>((resolve) => {
+            signal.addEventListener("abort", () => resolve(edition(f.now(), link, "88", "late")));
+          });
+        await nextTurn();
+        f.advance(minute);
+        throw Error("timeout");
+      }
+      const source = edition(f.now(), link, value, "v2");
+      return omitted ? { ...source, facts: [] } : source;
+    });
+    await f.send(watch);
+    await f.cycle();
+    const db = f.service.store.db;
+    const candidate = db.prepare("SELECT state FROM personal_discovery_candidates");
+    expect(candidate.all()).toEqual([{ state: "waiting" }]);
+    f.advance(16 * minute);
+    if (timer) vi.useFakeTimers();
+    try {
+      const pending = f.cycle();
+      if (timer) await vi.advanceTimersByTimeAsync(minute);
+      await pending;
+    } finally {
+      if (timer) vi.useRealTimers();
+    }
+    const round = db
+      .prepare("SELECT result,trace FROM personal_discovery_rounds ORDER BY rowid DESC")
+      .get();
+    expect(round?.result).toBe("deadline");
+    const trace = JSON.parse(String(round?.trace)) as { target: string; remaining: number }[];
+    expect(trace.map((a) => a.remaining)).toEqual([8, 6, 5, 3, 2, 1]);
+    expect(trace.find((a) => a.target === competing)).toMatchObject({
+      result: "received",
+      source: { proof: expect.any(String) },
+    });
+    expect(trace.find((a) => a.target === slow)).toMatchObject({ result: "deadline" });
+    const attempts = f.p.research.attempts(owner, "Aurora");
+    expect(attempts.findLast((a) => a.kind === "finish")?.result).toBe("deadline");
+    expect(attempts.some((a) => a.kind === "retry")).toBe(false);
+    const conflict = value !== "32";
+    expect(candidate.all()).toEqual([{ state: conflict ? "conflict" : "published" }]);
+    expect(db.prepare("SELECT field FROM personal_discovery_assertions").all()).toHaveLength(2);
+    expect(f.read).toHaveBeenCalledTimes(conflict ? 3 : 4);
+    expect(f.decide).toHaveBeenCalledTimes(conflict ? 0 : 1);
+    if (!conflict) expect(f.read.mock.calls.at(-1)?.[0].url).toBe(url);
+    f.advance(16 * minute);
+    if (!f.options.proactive?.investigation) throw Error("missing scheduler");
+    // A missing veto would now have enough units to publish the old finding again.
+    f.options.proactive.investigation.units = 24;
+    f.p.close();
+    const restarted = new Proactive(f.service.store, f.service.timeline, f.options.proactive);
+    try {
+      await restarted.cycle(owner);
+    } finally {
+      restarted.close();
+    }
+    expect(f.search).toHaveBeenCalledTimes(3);
+    expect(f.decide).toHaveBeenCalledTimes(conflict ? 0 : 1);
+    expect(candidate.all()).toEqual([{ state: conflict ? "conflict" : "published" }]);
+    expect(openings(f.service)).toHaveLength(conflict ? 0 : 1);
+  },
+);
+
+test.each(["cancel", "stop", "forget", "pause", "expired", "offline"])(
+  "deadline admission respects %s even when the scan timer has expired",
+  async (mode) => {
+    const f = fixture({ provider: { choose: compare } });
+    await f.send(watch);
+    const change = await f.send("Update Aurora");
+    if (!change) throw Error("missing instruction");
+    const controller = new AbortController();
+    f.search.mockResolvedValue([{ url: competing }, { url: slow }]);
+    f.read.mockImplementation(async ({ url: link }) => {
+      if (link === competing) return edition(f.now(), link, "99", "v2");
+      await nextTurn();
+      f.advance(mode === "expired" ? day : minute);
+      if (mode === "offline") f.online(false);
+      if (mode === "cancel") controller.abort();
+      if (mode === "stop") f.service.devices.stop(f.token, randomUUID());
+      if (mode === "forget" || mode === "pause")
+        f.p.interests.change(owner, change.id, "Aurora", { kind: mode });
+      return "temporary";
+    });
+    await f.p.cycle(owner, controller.signal);
+    const db = f.service.store.db;
+    expect(db.prepare("SELECT field FROM personal_discovery_assertions").all()).toEqual([]);
+    expect(db.prepare("SELECT id FROM personal_discovery_candidates").all()).toEqual([]);
+    if (mode === "forget") {
+      expect(f.p.research.attempts(owner, "Aurora")).toEqual([]);
+      expect(db.prepare("SELECT id FROM personal_discovery_rounds").all()).toEqual([]);
+    }
+    expect(f.read).toHaveBeenCalledTimes(2);
+    expect(f.decide).not.toHaveBeenCalled();
+  },
+);
+
+test("deadline admission refuses an inspection that finishes at the deadline", async () => {
+  const f = fixture({ provider: { choose: compare } });
+  await f.send(watch);
+  f.search.mockResolvedValue([{ url }]);
+  f.read.mockImplementation(async () => {
+    const page = edition(f.now(), url, "99", "v2");
+    return {
+      ...page,
+      get excerpt() {
+        f.advance(minute);
+        return page.excerpt;
+      },
+    };
+  });
+  await f.cycle();
+  const db = f.service.store.db;
+  const round = db.prepare("SELECT result,trace FROM personal_discovery_rounds").get();
+  expect(round?.result).toBe("deadline");
+  expect(JSON.parse(String(round?.trace)).at(-1)).not.toHaveProperty("source");
+  expect(db.prepare("SELECT field FROM personal_discovery_assertions").all()).toEqual([]);
+  expect(db.prepare("SELECT id FROM personal_discovery_candidates").all()).toEqual([]);
+});
+
+test.each(["deadline", "budget", "unavailable"])(
+  "a failed correction cannot clear a dispute after %s",
+  async (reason) => {
+    const f = fixture({ provider: { choose: compare } });
+    const provider = f.options.proactive?.investigation;
+    if (!provider) throw Error("missing reader");
+    await f.send(watch);
+    f.search
+      .mockResolvedValueOnce([{ url }, { url: competing }])
+      .mockResolvedValueOnce([{ url: correction }, { url: slow }])
+      .mockResolvedValue([{ url }]);
+    f.read.mockImplementation(async ({ url: link }) => {
+      if (link === slow) {
+        if (reason === "unavailable") throw Error("unavailable");
+        if (reason === "deadline") {
+          await nextTurn();
+          f.advance(minute);
+        }
+        return "temporary";
+      }
+      if (link === competing) return edition(f.now(), link, "99", "v2");
+      if (link === correction) return edition(f.now(), link, "32", "v3", "v2");
+      return edition(f.now(), link, "32", "v1");
+    });
+    await f.cycle();
+    f.advance(16 * minute);
+    if (reason === "budget") provider.units = 9;
+    await f.cycle();
+    provider.units = 24;
+    const db = f.service.store.db;
+    expect(f.read).toHaveBeenCalledTimes(4);
+    expect(f.p.research.attempts(owner, "Aurora").at(-1)?.result).toBe(reason);
+    expect(db.prepare("SELECT replaces FROM personal_discovery_assertions").all()).toEqual([
+      { replaces: "" },
+      { replaces: "" },
+      { replaces: "" },
+    ]);
+    f.advance(16 * minute);
+    await f.cycle();
+    expect(f.decide).not.toHaveBeenCalled();
+    expect(openings(f.service)).toEqual([]);
   },
 );
 

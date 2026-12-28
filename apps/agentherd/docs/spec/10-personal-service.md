@@ -207,9 +207,15 @@ There is no lifetime search count.
 The public loop checks the selected original and stages evidence locally.
 Compare every inspected passage across opportunities, including a changed
 final read and a round that staged nothing. If a parallel read fails, keep
-every inspected sibling in either URL order. Report the original failure
-and count each attempt against the budget. Reconcile the inspected passages
-before considering a waiting opening. For each owner and watch, keep
+every sibling inspected before the deadline in either URL order. The reader
+must finish inspection while the session is valid. A request that returns
+late or an inspection that reaches the deadline supplies no proof. Keep the
+original stop reason, trace and cost of each attempt. Never retry a stopped scan.
+After a timeout, check the owner, current watch, cancellation and availability
+again before recording comparison digests. A failed scan may veto a queued
+opening. It cannot stage a finding, release an old hold or apply a correction.
+Reconcile before reviewing a waiting opening. An unaffected opening still
+requires its own timing, wording and original checks. For each owner and watch, keep
 local comparison digests for the subject, publisher and edition, and the exact
 asserted value of each requested field. A disagreement blocks that subject
 and field across restarts, even if only the old URL still works. A different

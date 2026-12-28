@@ -462,6 +462,27 @@ test.each(["unavailable", "budget"])(
   },
 );
 
+test("deadline admission reports an on-time source without selecting it or retrying", async () => {
+  const s = await setup({
+    units: 7,
+    search: async () => [{ url: first }, { url: second }],
+    choose: async (v) =>
+      !v.leads.length ? { kind: "search", terms: v.goal.terms } : { kind: "read", urls: v.leads },
+    read: async ({ url }) => (url === first ? new Promise<never>(() => {}) : page(url)),
+  });
+  vi.useFakeTimers();
+  const pending = s.investigate();
+  await vi.advanceTimersByTimeAsync(60_000);
+  const report = await pending;
+  expect(report?.reason).toBe("deadline");
+  expect(report?.evidence).toBeUndefined();
+  expect(report?.sources.map((source) => source.url)).toEqual([second]);
+  expect(report?.attempts.map((a) => a.remaining)).toEqual([5, 4, 2, 1, 0]);
+  expect(s.read.mock.calls[0][1].aborted).toBe(true);
+  expect(s.read).toHaveBeenCalledTimes(2);
+  expect(s.choose).toHaveBeenCalledTimes(2);
+});
+
 test("a transient primary, parallel backup and retry each reserve a distinct attempt", async () => {
   let primary = 0;
   const s = await setup({

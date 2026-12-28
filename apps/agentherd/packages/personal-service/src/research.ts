@@ -137,10 +137,14 @@ export class Research {
     const unsubscribe = store.subscribe((changed) => {
       if (changed === owner && !this.interests.valid(t)) controller.abort();
     });
+    const restriction: ResearchSession["stopped"] = () => {
+      if (!db.isOpen || options.signal?.aborted || !this.ready(t)) return "cancelled";
+      if (options.available && options.available() !== true) return "offline";
+    };
     const stopped: ResearchSession["stopped"] = () => {
       if (expired || store.now() >= until) return "deadline";
-      if (signal.aborted || !this.ready(t)) return "cancelled";
-      if (options.available && options.available() !== true) return "offline";
+      if (signal.aborted) return "cancelled";
+      return restriction();
     };
     const check = () => !stopped();
     const start: ResearchSession["start"] = (kind, target) => {
@@ -181,6 +185,7 @@ export class Research {
         signal,
         result,
         stopped,
+        canRetain: () => !restriction(),
         start,
         now: store.now,
         date: this.presence.date,

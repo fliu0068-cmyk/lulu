@@ -17,6 +17,8 @@ export interface ResearchSession {
   date: (at: number) => string;
   signal: AbortSignal;
   stopped: () => Stop | undefined;
+  /** Only for local comparisons of inspections that finished on time. */
+  canRetain: () => boolean;
   start: (kind: string, target: string) => (result: string) => void;
 }
 
@@ -195,6 +197,7 @@ export async function investigate(
     if (value === "temporary") return "temporary";
     const now = run.now();
     const original = inspectSource(value, url, watch, item.started, now, run.date(now));
+    requestsForRun.check();
     const source = original?.evidence;
     item.source = source
       ? { proof: source.proof, unknown: source.unknown, issue: source.issue }
@@ -287,7 +290,8 @@ export async function investigate(
         )
           return finish("invalid");
         const reads = await Promise.allSettled(step.urls.map((url) => read(url, "read")));
-        requestsForRun.check();
+        const stopped = run.stopped();
+        if (stopped && (stopped !== "deadline" || !run.canRetain())) throw new Halt(stopped);
         for (const result of reads) {
           if (result.status === "rejected") continue;
           const original = result.value;
@@ -305,7 +309,8 @@ export async function investigate(
             seen.add(JSON.stringify([source.subject, field, value]));
           if (!originals.some((o) => o.evidence.proof === source.proof)) originals.push(original);
         }
-        // Even a failed round can contradict a waiting finding. Keep every inspected sibling.
+        // A timely sibling can still veto a waiting finding. Never resume a stopped scan.
+        if (stopped) throw new Halt(stopped);
         const failure = reads.find((result) => result.status === "rejected");
         if (failure) throw failure.reason;
       } else return finish("invalid");

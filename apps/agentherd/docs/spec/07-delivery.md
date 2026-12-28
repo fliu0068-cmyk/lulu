@@ -949,6 +949,16 @@ its claim. An agreeing sibling still allows the usual final check. In the
 public research test, verify that a rejected read or an exhausted retry
 keeps the inspected source, the original stop reason and the attempt costs.
 
+Repeat with a stalled sibling. Trigger the session timer and separately
+advance the service clock. Check both URL orders and omitted extractions.
+Keep the on-time proof and the deadline result. Restart the scheduler on
+the same database and retry only the old URL. Require no opening for the
+disputed fact. Reject a late reply or an inspection that ends at the cutoff.
+Repeat during cancellation, owner stop, pause, expiry, loss of availability
+and forgetting. Check the remaining assertions, attempts and round records.
+A correction read alongside a timeout, a failed request or an exhausted
+retry cannot lift an earlier dispute.
+
 Start with two disputed editions and no queued finding. Retry one alone
 before and after a restart. Require silence until a checked correction names the opposing
 edition. Try another publisher and a correction with no extracted fact.

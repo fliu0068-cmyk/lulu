@@ -227,7 +227,13 @@ export class Discovery {
           gaps = latest.unknown;
           edition = latest.version;
         }
-        if (run.stopped()) return;
+        const stopped = run.stopped();
+        if (stopped && (stopped !== "deadline" || !run.canRetain())) return;
+        if (result === "cancelled" || result === "offline") return;
+        if (stopped || ["deadline", "unavailable", "budget", "invalid"].includes(result)) {
+          this.reconcile(t, originals, undefined, "veto");
+          return;
+        }
         const issue = this.reconcile(t, originals, source);
         if (issue) {
           result = issue;
@@ -257,14 +263,19 @@ export class Discovery {
   }
 
   /** Keep even a first-round dispute with no candidate. A veto applies only to matching fields. */
-  private reconcile(t: Topic, originals: InspectedSource[], incoming?: SourceEvidence) {
+  private reconcile(
+    t: Topic,
+    originals: InspectedSource[],
+    incoming?: SourceEvidence,
+    mode: "checked" | "veto" = "checked",
+  ) {
     if (!originals.length) return;
     const { store } = this.interests;
     const { db } = store;
     return store.write(() => {
       const assertions = discoveryAssertions(db, t);
       for (const { evidence, assertions: passage } of originals)
-        assertions.record(evidence, passage);
+        assertions.record(evidence, passage, mode);
       const rows = db
         .prepare(`SELECT id,original FROM personal_discovery_candidates
         WHERE owner=? AND topic=? AND version=? AND original IS NOT NULL
