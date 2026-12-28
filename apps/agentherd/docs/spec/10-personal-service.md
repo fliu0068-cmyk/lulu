@@ -253,6 +253,50 @@ The Node 24 service exports a factory. It does not start a daemon, open ports or
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
 
+## Explicit one-time reminders
+
+A separate programmatic profile may supply `reminders` with one owner, time zone
+and trusted, tool-free interpreter. Reject a foreign owner or a model host database
+before recovery writes. Reject combinations with managed read-only chat, a generic
+interpreter, mail or proactive research. The ordinary service has no reminder timer.
+Chat output, imports, device requests and quoted examples cannot enable the profile.
+The managed host and its model have no reminder configuration or interpreter.
+
+Use the authenticated inbox and its existing standalone stop. The interpreter sees
+one admitted owner message, a time zone and reminder targets. It can mark the turn
+unrelated or uncertain, schedule one occurrence, move it or cancel it. Require an
+unquoted span over the entire instruction and take the body from a checked span
+of the original text. Reject a redacted instruction. A due time is a future epoch
+millisecond value interpreted in the owner's zone. Meaning and time conversion
+remain the trusted interpreter's responsibility. No phrase parser runs at wake.
+
+Store the original event, body version and offsets, binding generation, due time,
+zone, revision and occurrence key. A change names an exact owner revision. Retire
+its pending confirmation and phone parts in the same transaction. A recovered or
+superseded turn may cancel but cannot create or move an appointment. A late input
+or a turn missed by the interpreter freezes prior work. Link one pause status to
+an unresolved earlier change even if the latest question gets an answer. Commit
+a completed unrelated reminder judgment before waiting for ordinary chat. A
+missing, failed or stalled chat answer receives its own failure status. It cannot
+block an agreed appointment or release any separate hold. A standalone stop still
+cancels it with no model. Preserve accepted, submitted and unknown facts.
+
+The bound channel explicitly starts one timer with `startReminders()`. Pause it
+with the returned function. Detach, quiesce and rebinding release its lease. Wait
+for recovery and unresolved input before claiming an occurrence. A failed or
+malformed poll suspends only its still-attached binding. Cancelling a pending
+poll suspends that binding immediately, even if the transport ignores the
+signal. Discard the late response and keep the poll slot until it settles.
+After a loss or more
+than ten minutes without a completed poll, require a continuous, successful
+empty drain. Never release on a partial page or on a restored reply credential
+alone. Commit the full opening and its phone parts together. A scheduled wake can flush only that opening.
+Recheck the lease, owner, source, generation and pending input before each part.
+A missing context permits a later first submission. Without the capability or the
+active lease even a transport override cannot send it. Preserve a lost receipt as
+unknown across restart. A detached backup retires the appointments. These reminders
+do not use an interest, a daily opening allowance or a research provider.
+
 ## Standalone host
 
 Run `host.mjs init` once on a new private profile. `serve` requires the same identity
@@ -458,6 +502,45 @@ stop, show its linked status in the conversation after catch-up.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
+
+## Optional managed capabilities
+
+[ADR 0171](../adr/0171-managed-capabilities.md) defines a separate opt-in host
+configuration. Keep the ordinary managed profile read-only. For a candidate,
+set `capabilities` to 1 in the private host configuration and provide a private
+`capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
+an IANA `zone` and a nonempty `enable` array of unique capability names.
+The managed controller owns the fixed account. A change detected in either
+file invalidates the selection until a new start.
+
+The built-in `reminders` interpreter receives the current message, time,
+zone and appointment targets. It has no tools and uses the host's metered
+stream. The existing reminder validator checks the complete source and actual
+revision. Operator-injected `research`, `save` and `pickup` require a matching
+foreground interpreter. A research adapter must match the zone and provide
+`available`, `provider.search`, `provider.read` and `provider.decide`. An optional
+`classify` must be callable. Reject an incomplete adapter before attaching the
+listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
+feature cannot be invoked by an interpreter. No personal approvals or coding
+processes are added.
+
+For a combined profile, first interpret the whole owner turn for pending work.
+A stop wins before any new appointment. Apply a specific interest restriction
+before creating the appointment in the same transaction. Earlier or recovered
+input can narrow existing work. Hold any superseded appointment or unresolved
+combination. A completed pickup advances the unrelated appointment review
+in its transaction, including a missing or ambiguous original.
+
+Share one listener and one writer. Start schedules after recovery, never while
+draining backlog. Stop schedules before detaching and on a broken receive
+boundary. A timer can flush only its own opening. Recheck the selection and
+binding before a transport call. A stopped or unknown request cannot be
+submitted again on reconnect. Check the selection again before each poll.
+Managed research requires a matching, unblocked binding and a drain no more
+than ten minutes old. Recheck before each source request. Interrupt pending
+research when this window expires, even if a poll never settles. After a gap,
+wait for a continuous empty page before resuming. A stale wake consumes no
+search slot.
 
 ## Signed program changes
 

@@ -20,6 +20,7 @@ import {
 } from "./host-model.ts";
 import { personalHttps } from "./https.ts";
 import type { Account } from "./inbox.ts";
+import { type ManagedAdapters, managedCapabilities } from "./managed-capabilities.ts";
 import { type PersonalOptions, PersonalService, type Turn } from "./run.ts";
 
 // The optional transport is owned by its separate entry. No SDK or old account discovery here.
@@ -27,6 +28,8 @@ export type HostChannelState = "recovering" | "polling" | "offline";
 export interface HostChannel {
   /** Opt in only for the manager's live, read-only profile. */
   managedReadOnly?: boolean;
+  /** Trusted adapter injection is available only on a separately selected profile. */
+  adapters?: ManagedAdapters;
   /** Recheck the controller's pinned policy immediately before a managed request. */
   modelPolicy?(): "pilot" | "ongoing" | "unavailable";
   /** One start only. The manager has verified a fresh login and discarded its old context. */
@@ -95,9 +98,16 @@ function openService(
     createPrivate(database, "");
   }
   checkDatabase(database);
+  const capabilities =
+    !initialize && files.capabilities && account && model && managedReadOnly
+      ? managedCapabilities(files.root, account, model, channel?.adapters, files.unchanged)
+      : undefined;
+  if (!initialize && files.capabilities && !capabilities)
+    throw Error("missing managed capability host");
   const service = new PersonalService({
     path: database,
-    managedReadOnly,
+    managedReadOnly: managedReadOnly && !capabilities,
+    capabilities,
     checkProfile(db, existing) {
       if (initialize === existing) throw Error("profile");
       if (!initialize) {
@@ -327,6 +337,8 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
     reason = "configuration";
     const files = hostFiles(input);
     createSecureContext(files.tls);
+    if (files.capabilities && (!managed || !channel?.managedReadOnly))
+      throw Error("private controller required");
     if (channel && !files.limits) throw Error("rehearsal cannot attach a live channel");
     if (channel?.verifiedRenewal && command !== "serve") throw Error("invalid renewal");
     const account = channel ? { ...channel.binding, owner: files.owner } : undefined;
@@ -354,7 +366,13 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
           managedKey ?? (await pipeKey()),
           limits.output,
           () => {
-            if (!ready || stopping || !service) throw Error("model offline");
+            if (
+              !ready ||
+              stopping ||
+              !service ||
+              (service.capabilities && !service.capabilities.current())
+            )
+              throw Error("model offline");
             const policy = managed && channel?.modelPolicy ? channel.modelPolicy() : "pilot";
             if (policy !== "pilot" && policy !== "ongoing") throw Error("model unavailable");
             claimModelAttempt(
