@@ -218,15 +218,18 @@ also removes these records. Older discovery databases can import their saved
 candidate facts. Keep a prior dispute on the affected subject and fields
 even if the opposing text was lost. A new read must match the missing
 original's recorded proof before its checked assertions can replace that hold.
-For this proof alone, clear the hold on each field the reader checked, even
-when the passage says nothing about it. Keep holds for other proofs and fields
-outside this read. Importing a saved fact or matching a URL and version cannot
-release a hold. A legacy round can mix jobs. An exact read identifies which
-job the proof belongs to. Clear its mistaken hold on another job only after
-a traced passage has also confirmed a disagreement for that job. Accept these
-reads in either order within the same owner and watch. Keep each assertion
-with its actual subject. All surviving contradictions still require a checked
-correction. Without a usable proof the dispute stays unresolved for that watch.
+Keep each disputed candidate and conflict round separate. Compare the exact
+passage with the candidate's saved field values from that round. An agreement,
+a later finding, a superseded assertion or a disagreement from another round
+or candidate cannot explain the old dispute. Keep at least one hold per field
+while the dispute remains unexplained. A legacy round can mix jobs. Confirm
+the disagreement for the affected job and identify unrelated proofs by exact
+reads in either order within the same owner and watch. Release only the
+checked fields of those proofs, including fields the passage never mentioned.
+Keep each assertion with its actual subject. A saved import or the same URL
+and edition cannot replace an inspection. All surviving contradictions still
+require a checked correction. Without a usable proof or enough information
+to identify the original dispute, keep the affected fields on hold.
 
 Reject a retracted or expired statement, an excluded result, or one already resolved.
 Keep the service's ordinary ten-minute idle requirement, device typing leases

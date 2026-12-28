@@ -962,7 +962,11 @@ job and the disputed passage in both orders. Only a checked correction may
 publish the first job. Repeat with only the unrelated proof and require
 silence. Alter its text at the same URL and version, then check another owner,
 another watch and a dispute without a trace. None may lose its hold.
-A backup series that already had the table must retain it.
+Lose the opposing proof but retain a passage agreeing with the candidate.
+Replay that passage before and after correcting a later disagreement. Repeat
+with just the agreement, a second conflict round and another disputed candidate
+for the same job. Check the exact residual holds and require silence on an
+unchanged retry. A backup series that already had the table must retain it.
 
 Keep one finding waiting while a second topic gets a turn. Repeat empty
 rounds, introduce new evidence and pass the owner's deadline. Compare typing,

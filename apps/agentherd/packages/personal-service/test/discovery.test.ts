@@ -1076,26 +1076,106 @@ test.each(["peer first", "other job first", "other job only"])(
   },
 );
 
+function inspectJob(source: PublicOriginal) {
+  const inspected = inspectSource(
+    source,
+    source.url,
+    { filters: { city: "南京", role: "Java", position: "实习", direct: true } },
+    start,
+    start,
+    "2026-12-27",
+  );
+  if (!inspected || inspected.evidence.issue) throw Error("invalid job");
+  return inspected;
+}
+
+test.each([
+  "corrected before replay",
+  "corrected after replay",
+  "agreement alone",
+  "another conflict round",
+  "another disputed candidate",
+])("an unexplained legacy dispute stays blocked (%s)", async (variant) => {
+  const f = jobFixture();
+  const job = jobOriginal(start, url, "J1", "2027-01-15");
+  f.search.mockResolvedValue([{ url }]);
+  f.read.mockResolvedValue(job);
+  await f.send("接下来几天留意南京 Java 实习。");
+  await f.cycle();
+  const saved = inspectJob(job);
+  const agrees = inspectJob({ ...job, publisher: "C", url: competing });
+  const other = inspectJob(jobOriginal(start, correction, "J2", "2027-01-19"));
+  const later = inspectJob({
+    ...jobOriginal(start, "https://new.example/report", "J1", "2027-01-12"),
+    publisher: "D",
+  });
+  const corrected = inspectJob({
+    ...job,
+    publisher: "D",
+    url: "https://new.example/correction",
+    version: "v3",
+    supersedes: "v2",
+    excerpt: `${job.excerpt}\nrevises v2`,
+  });
+  const trace = (...sources: (typeof saved)[]) =>
+    JSON.stringify(sources.map(({ evidence }) => ({ source: { proof: evidence.proof } })));
+  const { store } = f.service;
+  const { db } = store;
+  store.write(() => {
+    db.exec("DROP TABLE personal_discovery_assertions");
+    db.exec("UPDATE personal_discovery_candidates SET state='conflict'");
+    db.prepare("UPDATE personal_discovery_rounds SET result='conflict',trace=?").run(
+      variant === "agreement alone" ? trace(agrees) : trace(agrees, other),
+    );
+    if (variant === "another conflict round")
+      db.prepare(`INSERT INTO personal_discovery_rounds
+        (owner,topic,version,id,started,nextAt,basis,result,gaps,edition,policy,provider,trace)
+        SELECT owner,topic,version,'second',started+1,nextAt,basis,result,gaps,edition,policy,provider,?
+        FROM personal_discovery_rounds`).run(trace(later, other));
+    if (variant === "another disputed candidate")
+      db.prepare(`INSERT INTO personal_discovery_candidates
+        (owner,topic,version,id,source,item,proof,original,found,nextAt,expires,state,policy)
+        SELECT owner,topic,version,'second',source,?,?,?,found,nextAt,expires,state,policy
+        FROM personal_discovery_candidates`).run(
+        later.evidence.url,
+        later.evidence.proof,
+        JSON.stringify(later.evidence),
+      );
+    installDiscoveryAssertions(db);
+    const reports = discoveryAssertions(db, { owner, topic: "南京实习" });
+    const replay = ({ evidence, assertions }: typeof saved) => reports.record(evidence, assertions);
+    replay(other);
+    replay(other);
+    if (variant !== "agreement alone") replay(later);
+    if (variant !== "corrected after replay" && variant !== "agreement alone") replay(corrected);
+    replay(agrees);
+    if (variant === "corrected after replay") replay(corrected);
+    replay(agrees);
+    replay(other);
+    expect(reports.issue(saved.evidence)).toBe("conflict");
+    const remaining = variant === "agreement alone" ? agrees : other;
+    expect(
+      db
+        .prepare("SELECT edition FROM personal_discovery_assertions WHERE edition LIKE 'missing:%'")
+        .all()
+        .map((row) => row.edition),
+    ).toEqual(Array(6).fill(`missing:${remaining.evidence.proof}`));
+  });
+  f.advance(16 * minute);
+  f.read.mockImplementation(async () => ({ ...job, fetchedAt: f.now() }));
+  await f.cycle();
+  expect(f.decide).not.toHaveBeenCalled();
+  expect(openings(f.service)).toHaveLength(0);
+});
+
 test("a recovered job proof cannot release another owner, watch or untraceable dispute", () => {
   const { store } = fixture().service;
   const { db } = store;
-  const inspect = (link: string, subject: string, deadline: string, extra = "") => {
-    const job = jobOriginal(start, link, subject, deadline);
-    const inspected = inspectSource(
-      { ...job, excerpt: job.excerpt + extra },
-      link,
-      { filters: { city: "南京", role: "Java", position: "实习", direct: true } },
-      start,
-      start,
-      "2026-12-27",
-    );
-    if (!inspected || inspected.evidence.issue) throw Error("invalid job");
-    return inspected;
-  };
-  const first = inspect(url, "J1", "2027-01-15");
-  const peer = inspect(competing, "J1", "2027-01-13");
-  const other = inspect(correction, "J2", "2027-01-19");
-  const changed = inspect(correction, "J2", "2027-01-19", "\nUpdated");
+  const first = inspectJob(jobOriginal(start, url, "J1", "2027-01-15"));
+  const peer = inspectJob(jobOriginal(start, competing, "J1", "2027-01-13"));
+  const job = jobOriginal(start, correction, "J2", "2027-01-19");
+  const other = inspectJob(job);
+  const changed = inspectJob({ ...job, excerpt: `${job.excerpt}\nUpdated` });
   const scopes = [
     { owner, topic: "jobs" },
     { owner, topic: "more" },
