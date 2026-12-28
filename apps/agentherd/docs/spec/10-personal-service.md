@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -849,3 +849,99 @@ Resolve each appointment once. Filter suppressed context before composition,
 including when an earlier inbox item is replayed. A direct owner quote remains
 available. On shutdown, stop new claims and wait for the existing bounded
 submission to settle. Preserve an unknown outcome for inspection.
+
+## Built-in controls on the private candidate
+
+A version 2 selection in the same owner-only file chooses the built-in profile.
+The host still needs the separate capability flag, exact account binding,
+time zone and individual capability names. No application callback can replace
+its interpreter. Version 1 keeps the existing adapter contract. An absent
+selection remains read-only. Version 2 rejects mail. The separate `--without-mail` build also excludes the sender and rejects a legacy mail selection.
+
+With memory selected, the paired owner can directly name a field, optionally
+using a scope and a slash. The default scope is personal. A whole unquoted
+command can set, correct, explain, withdraw or forget the field. Use an exact
+owner span for the value. Close the inbox turn, update the fact and record its
+receipt together. Neither chat nor an appointment model must be available
+to withdraw a fact. A direct request to use one named field in an answer
+passes at most its current value and source to the ordinary conversation.
+It cannot put a retired revision back into later context. Keep original chat
+and backups separate from the derived index. Selecting local memory on its
+own does not enable background research or additional model calls.
+
+### Research in a version 2 selection
+
+Only the research selection accepts an extra `research` object. It requires
+one anonymous HTTPS `searchUrl`, a nonempty `publishers` array of exact
+origin and name pairs, and a nonempty `questions` array of public subjects
+and fields. This is the operator's public vocabulary, never an interest or
+permission to send a message. A direct watch must name the subject, fields
+and number of days. A new owner instruction can change the deadline. Replay
+cannot renew it. Explain, pause, resume, mute for today, exclude, stop and
+forget use the original owner's message without a model call. An unsupported
+scope cannot fall back to a model that claims success.
+
+Selecting both memory and research opts in to asynchronous, metered interest
+extraction after a normal answer. A proposal can be empty. Only a current
+owner span with an independently permitted public question can drive a search.
+Without memory, only the explicitly managed research path is added. No
+predefined question starts a job. The same owner, receive and policy checks
+guard the metered model, lookup and read. Recheck the lease between DNS and
+the connection. Keep the normal drain, one writer, daily opening limit,
+hard cutoff, per-round budget and cancellation fences.
+
+The search endpoint receives one GET parameter named `q`. It returns an
+object containing only a `results` array of hits with a URL. Discard snippets
+and unlisted origins before a read. Each publisher supplies a short UTF-8
+plain-text notice. Use one labelled line each for subject, edition, passage
+location and each stated field. Optional lines identify a public reference
+or a superseded edition. Keep the exact passage and derive publisher identity
+from the configured origin. The localized labels and examples are exercised
+in `profile-research.test.ts`. Unsupported pages, conflicting fields or an
+unverified replacement cannot become an opening. This reader does not infer
+facts from arbitrary HTML.
+
+The model decides opportunity, each search/read/stop step, timing, composition
+and a separate verification. These calls share the host's metered model,
+without execution tools, registry, transport or credentials. Recheck source
+bytes through the existing original-evidence checks before publishing.
+A declined, stale or malformed result is silent. There is no live endpoint
+or default subscription in the distribution.
+
+### Prepare a candidate without activating it
+
+Use `node operator/prepare.mjs --check REQUEST` to validate a private, absolute
+request path without reading any profile. It reports only feature names and
+a negative preparation and activation status. It cannot attest to a binding,
+source availability or model access. Build the optional adapter using its
+package script. Keep the operator next to the program for local operation,
+outside the exact set signed for distribution.
+
+The installed operator command is
+`node operator/prepare.mjs PROFILE REQUEST NEW_DIRECTORY`.
+Use Node 24, absolute paths and an owner-only parent for the new directory.
+Use an established, paused, separately authorized candidate. The request is
+an owner-only JSON file with `enable`, `zone` and, only for research, the
+catalogue above. Omit version, binding, credentials and file paths. The
+command reads the single local binding from a read-only database handle,
+validates the selection with the same parser as the host, and exclusively
+creates two private files in a new directory. It never overwrites the active
+configuration, starts a listener or scans another profile. The success
+receipt means prepared only. On error, do not use a partial directory.
+
+Inspect both files and retain the original settings before a separate operator
+activation. Keep the service paused while installing the exact selection and
+then the host flag. Startup repeats binding checks. On failure, pause and
+restore the prior settings as a pair. Reverting to read-only cannot retract a
+submission or recover a forgotten index. Never replace a working profile from
+a test run.
+
+A definite rejection of an unavailable public question leaves unrelated
+research eligible. Mixed or unclear withdrawals remain on hold. A recovered
+owner turn can still stop, pause, mute or exclude. It cannot create, renew,
+resume or forget a watch merely because the message was recovered. Apply
+these rules also to the last message of a recovered batch. For an inferred
+activity, check the full message and the selected span for first-person
+attribution independently of the model. Reject reported or unclear examples
+even when a model labels them personal. This conservative check may miss
+a genuine activity without an explicit subject.

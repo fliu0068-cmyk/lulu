@@ -11,7 +11,11 @@ import { validLabel } from "./interest-evidence.ts";
 import { recordMemoryHolds } from "./interest-holds.ts";
 import { type Change, hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
-import { composeCapabilities, type ManagedCapabilities } from "./managed-capabilities.ts";
+import {
+  composeCapabilities,
+  type ManagedCapabilities,
+  mailSupported,
+} from "./managed-capabilities.ts";
 import { type MemoryOptions, OwnerMemory } from "./memory.ts";
 import type { ImportedMemoryOrigin, MemoryDirective, MemoryQuery } from "./memory-facts.ts";
 import {
@@ -24,6 +28,7 @@ import {
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
+import { isProfileControl, profileNotice } from "./profile-commands.ts";
 import {
   checkReminderProfile,
   type ReminderOptions,
@@ -86,6 +91,7 @@ export class PersonalService {
 
   constructor(options: PersonalOptions) {
     options = composeCapabilities(options);
+    if (!mailSupported && options.mail !== undefined) throw Error("Mail is disabled in this build");
     const selection = options.capabilities;
     this.capabilities = selection;
     const managed = options.managedReadOnly === true;
@@ -198,7 +204,7 @@ export class PersonalService {
     this.archive = new HistoryImport(this.store.db);
     installEvidenceCutoff(this.store);
     this.pickups = new OwnerPickups(this);
-    if (options.mail) this.mail = new PersonalMail(this, options.mail);
+    if (mailSupported && options.mail) this.mail = new PersonalMail(this, options.mail);
     this.devices = new DeviceApi(
       this.store,
       this.timeline,
@@ -569,12 +575,14 @@ export class PersonalService {
           open && !this.reminders ? "uncertain" : "unrelated";
         let restrictions: readonly InterestDirective[] | undefined;
         let edits: readonly MemoryDirective[] | undefined;
+        let localControl = false;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
           // Only the adjacent private edit can share the latest save. Keep its
           // plan tentative until the final mail and file decisions both allow it.
           if (result && row === pending.at(-2) && row.actionable && last.actionable)
             peer = concurrentEdit(this, earlier, result, turn);
+          localControl = isProfileControl(result);
           restrictions = result?.interests;
           edits = result?.memory;
           meaning =
@@ -587,7 +595,7 @@ export class PersonalService {
         if (!active() || controller.signal.aborted) return;
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
         const appointment =
-          this.reminders && meaning === "unrelated"
+          this.reminders && meaning === "unrelated" && !localControl
             ? await abortable(this.reminders.decide(prior, controller.signal), controller.signal)
             : undefined;
         if (!active() || controller.signal.aborted) return;
@@ -701,6 +709,46 @@ export class PersonalService {
         throw Error("unavailable memory change");
       }
       if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      // A complete local command has its own authoritative receipt. A chat or
+      // appointment outage must not keep an owner from withdrawing a fact.
+      if (isProfileControl(decision)) {
+        this.store.write(() => {
+          const recovered =
+            !last.actionable &&
+            last.reason === "recovered" &&
+            decision.interests?.length === 1 &&
+            decision.interests[0].op === "change" &&
+            decision.interests[0].changes.length > 0 &&
+            decision.interests[0].changes.every((change) =>
+              ["stop", "pause", "quiet", "exclude"].includes(change.kind),
+            );
+          if (
+            !active() ||
+            controller.signal.aborted ||
+            (!last.actionable && !recovered) ||
+            !selected?.current()
+          )
+            throw Error("inactive profile command");
+          const notice = profileNotice(decision);
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+          const note =
+            notice ??
+            (decision.memory
+              ? this.memory?.apply(owner, input.id, decision.memory)
+              : decision.interests && this.proactive?.apply(input, decision.interests, recovered));
+          if (!note) throw Error("unverified profile command");
+          const receipt = this.timeline.publish(
+            owner,
+            `reply:${input.id}`,
+            note,
+            "status",
+            input.id,
+          );
+          this.memory?.omitFromContext(receipt);
+        });
+        return;
+      }
       // Only a settled foreground decision can release a second domain. A global
       // stop above wins without spending another model call on an appointment.
       if (this.reminders) {

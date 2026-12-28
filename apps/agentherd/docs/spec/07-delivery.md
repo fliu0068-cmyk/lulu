@@ -1362,3 +1362,57 @@ appointment decision per message, suppressed automatic context and an intact
 direct quote. In the shutdown path check the late receipt and the unknown
 outcome separately. See managed-capabilities.test.ts, discovery.test.ts and
 managed-shutdown.test.ts under packages/personal-service/test.
+
+### E2E-LULU-PRIVATE-CONTROLS
+
+In `packages/personal-service/test/profile-commands.test.ts`, use the controller's
+normal original interpreter without an injected memory adapter. Keep the
+legacy rejection, reject a mixed adapter and change the policy while running.
+Set and correct two independent fields, reopen, ask for the source, forget
+one, rebuild and check the other. Verify no model call for a direct control.
+Capture a simulated answer and check the exact selected field. Repeat after a
+quote and after deletion. Save a desktop draft and apply a simulated phone
+correction in that same conversation. Check original bytes and disabled pickup.
+
+### E2E-LULU-PRIVATE-RESEARCH
+
+`packages/personal-service/test/profile-research.test.ts` exercises the built-in
+selection with simulated model messages and a replacement for DNS and HTTPS.
+Keep actual source parsing, scheduling, history and policy checks. Hold the
+owner instruction constant and vary a complete first notice, a new reference
+ID, a late revision, a skipped opening, an unlisted origin, an unexpected tool
+call and a revoked configuration. Check the exact queries, publication and
+re-read counts. Revoke also during DNS. Test a concrete activity without a
+watch against a quotation, a third-party statement, an unapproved question,
+empty extraction and a stop. Exercise a later deadline and offline controls.
+These checks cannot establish the live model's judgment or phone receipt.
+
+### E2E-LULU-INSTALLED-PROFILE
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --profile`
+from the workspace against a separate no-mail build. The synthetic manager
+starts read-only, rejects an attempted binding override, invalid research
+settings and mail selection, leaves existing files intact, and refuses to
+overwrite a prepared directory. Install only in the disposable fixture.
+Pair once, use seven local owner commands, restart the manager, verify the
+corrected field, forget it, and restore the normal host settings. Count
+additional model attempts and unexpected requests. No on-device or provider
+acceptance is implied.
+
+Cover a rejected question beside a valid watch, a subject with multiple
+possible word boundaries, a misclassified third-person statement, and a
+model that drops the reporting prefix. Recover each final owner control
+independently. Verify the restricted outcomes and the absence of a broader
+mandate. After restoring read-only settings in the built manager, send a
+fresh memory-shaped message, verify an ordinary simulated model response
+and confirm zero writes for its key in the reopened database.
+
+### E2E-LULU-OPERATOR-CHECK
+
+In a fresh Node 24 build, package the optional channel. Check a private
+memory-only request using the installed operator with no profile, network
+or model. Require valid, unprepared and inactive. Reject a non-private
+parent, binding override, duplicate feature, mail or missing research policy.
+Do not print the request. The normal build keeps the v1 contract. Repeat
+the build with `--without-mail` and reject any rendered sender module.
+The operator must never appear under the signed Weixin program directory.

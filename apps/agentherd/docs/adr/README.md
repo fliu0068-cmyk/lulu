@@ -176,3 +176,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0170](0170-managed-usage-policy.md) | Let a local operator select ongoing managed usage | Local implementation |
 | [0171](0171-managed-capabilities.md) | Select capabilities on one private profile and share the recovery barrier | Local candidate |
 | [0172](0172-personal-original-pickup.md) | Deliver one immutable original to its owner | Proposed |
+| [0175](0175-bound-personal-profile.md) | Bind built-in controls to the selected personal profile | Proposed |

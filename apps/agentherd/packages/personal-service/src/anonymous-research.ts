@@ -18,6 +18,8 @@ export interface AnonymousResearchOptions
   /** Trusted local adapter. Attest the actual publisher of this URL and the exact passage. */
   parseOriginal: (document: { url: string; text: string; type: string }) => Extraction | undefined;
   now?: () => number;
+  /** Recheck the pinned permission after DNS, immediately before connecting. */
+  current?: () => boolean;
 }
 
 interface Request {
@@ -144,16 +146,27 @@ export function anonymousPublicResearch(
   async function get(url: URL, signal: AbortSignal) {
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     timeout.throwIfAborted();
+    if (options.current && !options.current()) return;
     const addresses = await bounded(() => network.resolve(url.hostname), timeout);
     timeout.throwIfAborted();
-    if (!addresses.length || !addresses.every(publicAddress)) return;
+    if (
+      !addresses.length ||
+      !addresses.every(publicAddress) ||
+      (options.current && !options.current())
+    )
+      return;
     const address = addresses[0];
     const reply = await bounded(
       (s) => network.get({ address, hostname: url.hostname, path: url.pathname + url.search }, s),
       timeout,
     );
     timeout.throwIfAborted();
-    if (reply.address !== address || !publicAddress(reply.address)) return;
+    if (
+      (options.current && !options.current()) ||
+      reply.address !== address ||
+      !publicAddress(reply.address)
+    )
+      return;
     if (reply.status === 429 || reply.status >= 500) return "temporary" as const;
     if (
       reply.status !== 200 ||

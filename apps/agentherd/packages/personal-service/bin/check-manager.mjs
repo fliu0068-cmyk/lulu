@@ -31,13 +31,16 @@ import { pathToFileURL } from "node:url";
 const continuityMode = process.argv[3] === "--continuity";
 const usageMode = process.argv[3] === "--usage";
 const originalsMode = process.argv[3] === "--originals";
+const profileMode = process.argv[3] === "--profile";
 assert.ok(
   process.argv.length === 3 ||
-    ((continuityMode || usageMode || originalsMode) && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals]",
+    ((continuityMode || usageMode || originalsMode || profileMode) && process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals|--profile]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
+const prepareCLI = resolve(process.argv[2], "operator/prepare.mjs");
+if (profileMode) assert.ok(existsSync(prepareCLI), "missing installed profile preparation command");
 const mock = new URL("../test/fixtures/managed-providers.mjs", import.meta.url);
 const root = realpathSync(mkdtempSync(join(tmpdir(), `managed-${"p".repeat(88)}`)));
 const file = (name) => join(root, name);
@@ -143,6 +146,115 @@ async function device(path, token, cert, data = {}) {
     req.on("error", no);
     req.end(JSON.stringify(data));
   });
+}
+
+async function checkProfile() {
+  await pass("model", { key });
+  assert.ok((await login("originals")).ok);
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  await pass("start");
+  await until(() => count("send") === 1, "initial read-only answer");
+  const { invite, cert } = await op("invite");
+  const session = await device("pair", invite, cert);
+  assert.equal(session.status, 200);
+  await pass("stop");
+  const host = readFileSync(file("host.json"), "utf8");
+  const target = file("candidate");
+  const run = (folder) =>
+    execFileSync(process.execPath, [prepareCLI, root, file("request.json"), folder], {
+      env: { HOME: root, TMPDIR: root },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 5000,
+    });
+  const template = {
+    zone: "Asia/Shanghai",
+    enable: ["memory", "research", "save"],
+    research: {
+      searchUrl: "https://index.example.org/find",
+      publishers: [{ name: "课程中心", origin: "https://press.example.org" }],
+      questions: [{ subject: "天文公开课", fields: ["时间"] }],
+    },
+  };
+  for (const bad of [
+    { ...template, enable: ["mail"] },
+    { ...template, binding: "other" },
+    { ...template, research: {} },
+  ]) {
+    config("request.json", JSON.stringify(bad));
+    assert.throws(() => run(target));
+    assert.equal(existsSync(target), false);
+  }
+  config("request.json", JSON.stringify(template));
+  const summary = JSON.parse(run(target));
+  assert.deepEqual(summary, { prepared: true, version: 2, activated: false });
+  assert.throws(() => run(target));
+  assert.equal(readFileSync(file("host.json"), "utf8"), host);
+  assert.equal(existsSync(file("capabilities.json")), false);
+  for (const name of ["capabilities.json", "host.json"]) {
+    const path = join(target, name);
+    assert.equal(lstatSync(path).mode & 0o777, 0o600);
+    const bytes = readFileSync(path, "utf8");
+    assert.ok(!bytes.includes(key) && !bytes.includes(session.token) && !bytes.includes("fixture"));
+    config(name, bytes);
+  }
+  await pass("start");
+  await until(async () => (await op("status")).ongoingCanSend, "candidate ready");
+  const attempts = (await op("status")).attempts;
+  const command = async (text, expected) => {
+    const req = await device("send", session.token, cert, { requestId: randomUUID(), text });
+    assert.equal(req.status, 200);
+    await until(async () => {
+      const history = await device("history", session.token, cert, { after: 0 });
+      return history.status === 200 && history.messages.at(-1)?.text.includes(expected);
+    }, "missing local receipt");
+  };
+  await command("记住我的求职城市是南京", "已记下");
+  await command("更正我的求职城市为苏州", "已更正");
+  await command("请关注天文公开课的时间，持续3天", "已关注");
+  await command("停止关注天文公开课", "已停止");
+  await pass("stop");
+  await halt();
+  await startDaemon();
+  await pass("start");
+  await until(async () => (await op("status")).ongoingCanSend, "reopened candidate ready");
+  await command("我的求职城市是什么？", "苏州");
+  await command("忘掉我的求职城市", "原对话");
+  await command("我的求职城市是什么？", "没有仍可核对");
+  assert.equal((await op("status")).attempts, attempts);
+  assert.equal(count("unsafe"), 0);
+  assert.equal(count("upload"), 0);
+  await pass("stop");
+  config("host.json", host);
+  await pass("start");
+  await until(async () => (await op("status")).ongoingCanSend, "restored normal profile");
+  await command("记住我的回退标记是演练", "合成回答");
+  assert.equal((await op("status")).attempts, attempts + 1);
+  await pass("stop");
+  const restored = new DatabaseSync(file("service.sqlite"), { readOnly: true });
+  try {
+    assert.equal(
+      restored
+        .prepare("SELECT COUNT(*) AS n FROM personal_memory_facts WHERE key=?")
+        .get("回退标记").n,
+      0,
+    );
+  } finally {
+    restored.close();
+  }
+  await halt();
+  console.log(
+    JSON.stringify({
+      prepared: true,
+      readOnlyBaseline: true,
+      commands: 7,
+      extraModelAttempts: 0,
+      restart: true,
+      restored: true,
+      rollbackWrites: 0,
+      realProviderCalls: 0,
+    }),
+  );
 }
 
 async function checkOriginals() {
@@ -513,6 +625,7 @@ async function check() {
   scenario("normal");
   await startDaemon();
   if (usageMode) return checkUsage();
+  if (profileMode) return checkProfile();
   if (originalsMode) return checkOriginals();
   if (continuityMode) {
     const { continuity } = await import("./managed-continuity.mjs");

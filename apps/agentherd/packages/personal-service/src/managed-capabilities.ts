@@ -4,9 +4,19 @@ import { join } from "node:path";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { privateDirectory, readPrivate } from "./host-files.ts";
 import type { Account } from "./inbox.ts";
+import { createMemoryExtractor, personalActivity } from "./memory-model.ts";
+import { interpretOriginals } from "./original-commands.ts";
+import { profileInterpret } from "./profile-commands.ts";
+import { profileResearch } from "./profile-model.ts";
+import { sourceCatalogue } from "./profile-sources.ts";
 import type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 import type { Interpretation, PersonalOptions } from "./run.ts";
 import { digest, key } from "./store.ts";
+
+// The normal library retains the legacy v1 adapter. The operator-only build
+// also removes its implementation from the bundle.
+declare const __LULU_WITHOUT_MAIL__: boolean;
+export const mailSupported = typeof __LULU_WITHOUT_MAIL__ === "undefined" || !__LULU_WITHOUT_MAIL__;
 
 type Model = NonNullable<PersonalOptions["model"]>;
 type Feature = "memory" | "reminders" | "research" | "save" | "pickup" | "mail";
@@ -84,6 +94,58 @@ export function appointmentInterpreter({ model, streamFn }: Model): ReminderOpti
   };
 }
 
+function readPolicy(value: unknown, native: boolean) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("invalid capability selection");
+  const config = value as Record<string, unknown>;
+  if (
+    Object.keys(config).sort().join(",") !==
+      (native && Array.isArray(config.enable) && config.enable.includes("research")
+        ? "enable,research,zone"
+        : "enable,zone") ||
+    typeof config.zone !== "string" ||
+    !config.zone.trim() ||
+    !Array.isArray(config.enable) ||
+    !config.enable.length ||
+    !config.enable.every((name: Feature) => names.has(name)) ||
+    ((native || !mailSupported) && config.enable.includes("mail")) ||
+    new Set(config.enable).size !== config.enable.length
+  )
+    throw Error("invalid capability selection");
+  const zone = config.zone;
+  new Intl.DateTimeFormat("en", { timeZone: zone });
+  const enabled = new Set<Feature>(config.enable);
+  const catalogue =
+    native && enabled.has("research") ? sourceCatalogue(config.research) : undefined;
+  return { native, zone, enabled, catalogue };
+}
+
+function readSelection(value: unknown, account: Account) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("invalid capability selection");
+  const { binding, version, ...request } = value as Record<string, unknown>;
+  if ((version !== 1 && version !== 2) || binding !== profileBinding(account))
+    throw Error("invalid capability selection");
+  return readPolicy(request, version === 2);
+}
+
+/** Validate an unbound request without opening a profile or authorizing a service. */
+export function checkProfileRequest(request: unknown) {
+  const { enabled } = readPolicy(request, true);
+  // Reserve the exact fields added by preparedSelection, including the binding digest.
+  const size = JSON.stringify({ ...(request as object), version: 2, binding: "0".repeat(64) });
+  if (Buffer.byteLength(size) > 65536) throw Error("oversized capability template");
+  return [...enabled];
+}
+
+/** Derive a private selection without starting a service or accepting executable adapters. */
+export function preparedSelection(account: Account, request: unknown) {
+  checkProfileRequest(request);
+  const config = { ...(request as object), version: 2, binding: profileBinding(account) };
+  readSelection(config, account);
+  return config;
+}
+
 export function managedCapabilities(
   directory: string,
   binding: Account,
@@ -96,22 +158,13 @@ export function managedCapabilities(
   const pinned = readPrivate(path);
   const config = JSON.parse(pinned);
   const account = Object.freeze({ ...binding });
+  const { native, zone, enabled, catalogue } = readSelection(config, account);
   if (
-    !config ||
-    Object.keys(config).sort().join(",") !== "binding,enable,version,zone" ||
-    config.version !== 1 ||
-    config.binding !== profileBinding(account) ||
-    typeof config.zone !== "string" ||
-    !config.zone.trim() ||
-    !Array.isArray(config.enable) ||
-    !config.enable.length ||
-    !config.enable.every((name: Feature) => names.has(name)) ||
-    new Set(config.enable).size !== config.enable.length
+    native &&
+    (Object.keys(adapters).some((k) => k !== "interpret") ||
+      (adapters.interpret !== undefined && adapters.interpret !== interpretOriginals))
   )
-    throw Error("invalid capability selection");
-  const zone: string = config.zone;
-  new Intl.DateTimeFormat("en", { timeZone: zone });
-  const enabled = new Set<Feature>(config.enable);
+    throw Error("mixed profile adapters");
   // A changed file invalidates the whole lease until an operator starts a new instance.
   let valid = true;
   function current() {
@@ -147,8 +200,26 @@ export function managedCapabilities(
       },
     };
   }
-  if (enabled.has("memory")) {
-    const memory = adapters.memory;
+  if (enabled.has("memory") && native && !catalogue) {
+    // An explicit fact can be managed offline. Installing local memory alone
+    // must never submit the conversation to an extra inference pass.
+    options.memory = { available: (owner) => owner === account.owner && current() };
+  } else if (enabled.has("memory")) {
+    const memory: ManagedAdapters["memory"] =
+      native && catalogue
+        ? {
+            async extract(source, signal) {
+              const proposals = await createMemoryExtractor(model)(source, signal);
+              return {
+                interests: proposals.interests?.filter((item) =>
+                  personalActivity(source.text, item.span),
+                ),
+              };
+            },
+            revision: "private-1",
+            publicTerms: (_source, question) => catalogue.allowed(question),
+          }
+        : adapters.memory;
     if (
       !memory ||
       typeof memory.extract !== "function" ||
@@ -181,7 +252,9 @@ export function managedCapabilities(
     };
   }
   if (enabled.has("research")) {
-    const research = adapters.research;
+    const research = catalogue
+      ? profileResearch(model, zone, catalogue, current)
+      : adapters.research;
     if (
       !research ||
       research.zone !== zone ||
@@ -215,7 +288,7 @@ export function managedCapabilities(
       available: (owner) => owner === account.owner && current() && available(owner) === true,
     };
   }
-  if (enabled.has("mail")) {
+  if (mailSupported && enabled.has("mail")) {
     // A separate mail interpreter owns the sending decision. Do not let a
     // competing appointment or research classification release a pending mail.
     const mail = adapters.mail;
@@ -264,7 +337,9 @@ export function managedCapabilities(
     enabled.has("save") ||
     enabled.has("pickup")
   ) {
-    const interpret = adapters.interpret;
+    const interpret: ManagedAdapters["interpret"] = native
+      ? (turn) => profileInterpret(turn, enabled.has("memory"), catalogue)
+      : adapters.interpret;
     if (typeof interpret !== "function") throw Error("missing owner interpreter");
     options.interpret = async (turn) => {
       check(turn.input.owner);

@@ -6,7 +6,9 @@ import { personalBuildDestination } from "./personal-build-destination.ts";
 
 const workspace = resolve(import.meta.dirname, "../../..");
 const root = join(workspace, "packages/personal-service");
-const destination = personalBuildDestination(process.argv.slice(2));
+const args = process.argv.slice(2);
+const withoutMail = args[0] === "--without-mail";
+const destination = personalBuildDestination(withoutMail ? args.slice(1) : args);
 
 // Vite can silently change the emitted class fields in a partial source export.
 for (const config of [
@@ -68,6 +70,7 @@ const meta = serviceMetadata(workspace);
 const result = await build({
   root,
   configFile: false,
+  define: { __LULU_WITHOUT_MAIL__: JSON.stringify(withoutMail) },
   envFile: false,
   publicDir: false,
   plugins: [boundary],
@@ -89,6 +92,12 @@ if (Array.isArray(result) || !("output" in result) || result.output.length !== 1
 const [entry] = result.output;
 if (entry.type !== "chunk" || !modules.size || !imports.size)
   throw Error("Missing service module evidence");
+
+if (
+  withoutMail &&
+  [...modules].some((name) => /\/mail(?:-body|-model|-weekly|-evidence)?\.ts$/u.test(name))
+)
+  throw Error("Mail implementation in a personal-only build");
 
 // Claim the name only after compilation and lock validation. Never empty an existing directory.
 mkdirSync(dirname(destination), { recursive: true });

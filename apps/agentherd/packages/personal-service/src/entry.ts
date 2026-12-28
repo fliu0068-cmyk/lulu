@@ -5,8 +5,10 @@ export { checkDatabase, hostFiles, privateDirectory, readPrivate } from "./host-
 export { modelAttempts } from "./host-model.ts";
 export {
   appointmentInterpreter,
+  checkProfileRequest,
   type ManagedAdapters,
   managedCapabilities,
+  preparedSelection,
   profileBinding,
 } from "./managed-capabilities.ts";
 export * from "./run.ts";
