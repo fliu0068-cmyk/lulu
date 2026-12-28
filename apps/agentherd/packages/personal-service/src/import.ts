@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { atomic, digest, requireId } from "./artifact-storage.ts";
 import { ArtifactStore, type ArtifactVersion, archiveId } from "./artifacts.ts";
+import { type Input, inspectOriginal, sameInput, sourceInput } from "./import-source.ts";
 import {
   emptyReport,
   type GapReason,
@@ -10,7 +11,6 @@ import {
   type ImportReport,
   type ImportSnapshot,
   messageId,
-  normalize,
   original,
   references,
   type SourceRecord,
@@ -56,6 +56,7 @@ export interface MappingProof {
   sourceVersion: number;
   references: string[];
   outcome: "imported" | "missing" | "deleted";
+  recordDigest?: string;
   target?: string;
   targetVersion?: number;
   digest?: string;
@@ -71,13 +72,6 @@ interface Mapping {
   deleted: number;
 }
 
-interface Input {
-  row: SourceRecord;
-  proof: string;
-  key: string;
-  bytes?: Uint8Array;
-}
-
 interface OriginalResult {
   reason?: GapReason;
   artifact?: string;
@@ -87,25 +81,17 @@ interface OriginalResult {
 function rowsOf(owner: string, batch: ImportSnapshot, report: ImportReport): Input[] {
   const unique = new Map<string, Input>();
   for (const raw of batch.rows) {
-    const row = normalize(raw);
-    const key = sourceKey(owner, batch.profile, row);
-    const proof = digest(JSON.stringify(row));
+    const input = sourceInput(owner, batch.profile, raw);
+    const { row, key } = input;
     const counts = report.ledger[groups[row.type]];
     counts.rows++;
     const prior = unique.get(key);
     if (prior) {
-      const a = prior.bytes;
-      const b = raw.bytes;
-      if (
-        prior.proof !== proof ||
-        (a && b && !Buffer.from(a.subarray(0, b.length)).equals(b.subarray(0, a.length)))
-      ) {
-        throw Error("Conflicting source rows");
-      }
+      if (!sameInput(prior, input)) throw Error("Conflicting source rows");
       counts.duplicates++;
-      if ((a?.length ?? 0) >= (b?.length ?? 0)) continue;
+      if ((prior.bytes?.length ?? 0) >= (input.bytes?.length ?? 0)) continue;
     } else counts.unique++;
-    unique.set(key, { row, proof, key, bytes: raw.bytes });
+    unique.set(key, input);
   }
   // Apply deletions first, then each object's available original versions in order.
   return Array.from(unique.values()).sort(
@@ -296,6 +282,7 @@ export class HistoryImport {
         outcome: row.deleted ? "deleted" : row.reason ? "missing" : "imported",
       };
       if (proof.outcome !== "imported") return proof;
+      proof.recordDigest = digest(JSON.stringify(item));
       if (original(item.type)) {
         const artifact = this.#verified(
           owner,
@@ -435,34 +422,20 @@ export class HistoryImport {
   }
 
   #importFile(owner: string, profile: string, input: Input): OriginalResult {
-    const { row, key, bytes } = input;
-    const { type, id, title, length, digest: expected, version } = row;
-    if (!bytes?.length) return { reason: "missing-original" };
-    if (
-      !original(type) ||
-      !title?.trim() ||
-      !length ||
-      !Number.isSafeInteger(length) ||
-      !expected ||
-      !/^[a-f0-9]{64}$/.test(expected) ||
-      bytes.length > length ||
-      (bytes.length === length && digest(bytes) !== expected)
-    ) {
-      return { reason: "invalid-original" };
-    }
+    const { row, key } = input;
+    const { type, id, version } = row;
+    const checked = inspectOriginal(input);
+    if (checked.reason) return { reason: checked.reason };
     const requestId = `legacy-${key}`;
     const plan = {
-      kind: type,
-      title,
-      length,
-      digest: expected,
+      ...checked.manifest,
       requestId,
       sourceMessage: row.sourceMessage
         ? messageId(owner, profile, row.sourceMessage.id, row.sourceMessage.version)
         : requestId,
     };
     const lineage = JSON.stringify([profile, type, id]);
-    const result = this.#files.restore(owner, plan, lineage, version, bytes);
+    const result = this.#files.restore(owner, plan, lineage, version, checked.bytes);
     if (!result) return { reason: "upload-pending" };
     return { artifact: result.artifactId, revision: result.version };
   }

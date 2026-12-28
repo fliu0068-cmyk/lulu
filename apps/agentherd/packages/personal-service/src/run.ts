@@ -538,6 +538,13 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export { createProviderStream } from "./conversation.ts";
+// This offline entry does not construct a service or open its writer.
+export {
+  type CapacityInputs,
+  type HistoryInventory,
+  inventoryHistory,
+  reconcileHistory,
+} from "./data-inventory.ts";
 export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts";
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";

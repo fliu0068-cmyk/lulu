@@ -1,0 +1,294 @@
+import { expect, it, vi } from "vitest";
+import type { ImportSnapshot, MappingProof, SourceRecord } from "../src/import.ts";
+import { inventoryHistory, PersonalService, reconcileHistory } from "../src/run.ts";
+import { file, ref, snapshot } from "./migration/snapshot.ts";
+
+const owner = "private-owner";
+const first = snapshot(owner);
+const second = { ...first, profile: "private-second-profile" };
+const budget = {
+  metadataBytes: 80,
+  indexBytes: 20,
+  uploadPeakBytes: 40,
+  growthBytes: 30,
+  cutoverCopyBytes: 100,
+  offsiteBackupBytes: 200,
+};
+const batch = (...rows: SourceRecord[]): ImportSnapshot => ({ ...first, rows });
+const document = {
+  ...file("document", "private-id", Buffer.from("private-body")),
+  sourceMessage: undefined,
+};
+
+it("MG01–02: inventories two profiles without writes, then agrees with isolated imports and replays", () => {
+  const conversation = vi.fn();
+  const service = new PersonalService({ path: ":memory:", now: () => 1000, conversation });
+  try {
+    const db = service.store.db;
+    const notify = vi.fn();
+    service.store.subscribe(notify);
+    const read = () =>
+      db
+        .prepare(`SELECT total_changes() AS changes,
+      (SELECT count(*) FROM pi_records) AS records,
+      (SELECT count(*) FROM personal_messages) AS messages,
+      (SELECT count(*) FROM personal_actions) AS actions,
+      (SELECT count(*) FROM personal_inbox) AS intake,
+      (SELECT count(*) FROM personal_delivery) AS delivery`)
+        .get();
+    const before = read();
+    const source = JSON.stringify([first, second]);
+    db.exec("PRAGMA query_only=ON");
+    const report = inventoryHistory(owner, [first, second], budget);
+    expect(read()).toEqual(before);
+    expect(notify).not.toHaveBeenCalled();
+    expect(JSON.stringify([first, second])).toEqual(source);
+    expect(report.complete).toBe(true);
+    expect(report.gaps).toEqual([]);
+    expect(Object.keys(report.ledger)).toHaveLength(8);
+    expect(report.items).toHaveLength(44);
+    expect(report.ledger.documents).toMatchObject({ rows: 6, unique: 4, duplicates: 2, ready: 4 });
+    expect(report.ledger.preferences.deleted).toBe(2);
+    expect(report.items.filter((item) => item.status === "ready")).toHaveLength(42);
+    const docs = report.items.filter((item) => item.type === "document");
+    expect(new Set(docs.map((item) => item.profile)).size).toBe(2);
+    expect(new Set(docs.map((item) => item.target)).size).toBe(4);
+    expect(new Set(docs.map((item) => item.digest)).size).toBe(1);
+    const bytes = Buffer.byteLength("Draft") * 2 + 4 + Buffer.byteLength("<p>Archived result</p>");
+    expect(report.capacity).toEqual({
+      ...budget,
+      originalBytes: 2 * bytes,
+      deduplicatedBytes: bytes - 5,
+      unknownOriginals: 0,
+      localPeakBytes: 2 * bytes + 270,
+      totalBytes: 2 * bytes + 470,
+    });
+    expect(JSON.stringify(report)).not.toMatch(
+      /private-|Weekly|Draft|keep this draft|Archived result|old-pickup/,
+    );
+    db.exec("PRAGMA query_only=OFF");
+    const audit: MappingProof[] = [];
+    for (const source of [first, second]) {
+      const imported = service.importHistory(owner, source);
+      expect(imported.complete).toBe(true);
+      expect(service.importHistory(owner, source).added).toEqual({
+        records: 0,
+        messages: 0,
+        versions: 0,
+      });
+      audit.push(...service.archive.audit(owner, source.profile));
+    }
+    db.exec("PRAGMA query_only=ON");
+    const after = read();
+    notify.mockClear();
+    expect(reconcileHistory(report, audit.reverse())).toEqual({ matches: true, differences: [] });
+    expect(read()).toEqual(after);
+    expect(notify).not.toHaveBeenCalled();
+    expect(after).toMatchObject({ records: 44, messages: 6, actions: 0, intake: 0, delivery: 0 });
+    expect(conversation).not.toHaveBeenCalled();
+  } finally {
+    service.close();
+  }
+});
+
+it("MG03: keeps unbound, mismatched and disputed profiles outside the requested owner", () => {
+  const one = batch(document);
+  const unknown = { ...one, verifiedOwner: undefined };
+  const other = { ...one, verifiedOwner: "another-private-owner" };
+  const valid = inventoryHistory(owner, [one]);
+  for (const sources of [[unknown], [other], [one, other], [{ ...one, binding: 0 }]]) {
+    const report = inventoryHistory(owner, sources, budget);
+    expect(report.complete).toBe(false);
+    expect(report.items).toHaveLength(sources.length);
+    for (const item of report.items) {
+      expect(item.status).toBe("unverified");
+      expect(item.target).toBeUndefined();
+      expect(item.source).not.toBe(valid.items[0].source);
+      expect(item.digest).toBeUndefined();
+    }
+    expect(report.gaps.every((gap) => gap.reason === "unverified-owner")).toBe(true);
+    expect(report.capacity.totalBytes).toBeNull();
+    expect(JSON.stringify(report)).not.toMatch(/private-|Weekly/);
+    expect(reconcileHistory(report, []).matches).toBe(false);
+  }
+  const separate = inventoryHistory(owner, [one, unknown]);
+  expect(separate.ledger.documents).toMatchObject({ ready: 1, unverified: 1, unique: 2 });
+});
+
+it("MG04: preserves every deletion marker across versions and never promotes a conflicting ID", () => {
+  const older = { ...document, version: 1 };
+  const newer = { ...document, version: 2 };
+  const removed = { ...ref("document", document.id, 3), at: 42, deleted: true };
+  const report = inventoryHistory(owner, [batch(newer, older, removed)]);
+  expect(report.ledger.documents).toMatchObject({ deleted: 3, ready: 0 });
+  expect(report.items.every((item) => !item.target && !item.digest)).toBe(true);
+  expect(report.capacity.originalBytes).toBe(0);
+  const prefix = { ...older, bytes: older.bytes?.subarray(0, 3) };
+  const joined = inventoryHistory(owner, [batch(prefix, older, newer)]);
+  expect(joined.ledger.documents).toMatchObject({ unique: 2, duplicates: 1, ready: 2 });
+  for (const changed of [
+    { ...older, title: "Another" },
+    { ...older, bytes: Uint8Array.of(42) },
+  ]) {
+    const dispute = inventoryHistory(owner, [batch(older, changed), batch(changed)]);
+    expect(dispute.ledger.documents).toMatchObject({
+      rows: 3,
+      duplicates: 1,
+      conflicts: 1,
+      conflictingRows: 1,
+      ready: 0,
+    });
+    expect(dispute.items[0]).toMatchObject({ status: "conflict" });
+    expect(dispute.items[0].target).toBeUndefined();
+    expect(dispute.items[0].locations).toEqual([
+      { batch: 1, row: 1 },
+      { batch: 1, row: 2 },
+      { batch: 2, row: 1 },
+    ]);
+    expect(dispute.gaps.map((gap) => gap.reason)).toEqual(["source-conflict"]);
+    expect(dispute.complete).toBe(false);
+  }
+});
+
+it("MG06: verifies exact revisions, source links, byte lengths, digest and missing originals", () => {
+  const absent = {
+    ...document,
+    id: "absent",
+    bytes: undefined,
+    length: undefined,
+    path: "/private-path",
+  };
+  const broken = { ...document, id: "broken", bytes: Buffer.from("PRIVATE-BODY") };
+  const short = { ...document, id: "short", bytes: document.bytes?.subarray(0, 3) };
+  const oversized = { ...document, id: "long", length: 2 };
+  const linked = {
+    ...ref("message", "reply"),
+    at: 1,
+    text: "private-message",
+    role: "owner" as const,
+    links: [ref("document", document.id, 2)],
+  };
+  const report = inventoryHistory(
+    owner,
+    [batch(absent, broken, short, oversized, linked, document)],
+    budget,
+  );
+  expect(report.gaps.map((gap) => gap.reason).sort()).toEqual([
+    "invalid-original",
+    "invalid-original",
+    "missing-original",
+    "missing-reference",
+    "upload-pending",
+  ]);
+  expect(report.complete).toBe(false);
+  expect(report.capacity).toMatchObject({
+    unknownOriginals: 5,
+    originalBytes: null,
+    deduplicatedBytes: null,
+    localPeakBytes: null,
+    totalBytes: null,
+  });
+  expect(JSON.stringify(report)).not.toMatch(/private-|Weekly|PRIVATE-BODY/);
+  expect(
+    inventoryHistory(owner, [batch(linked, document, { ...document, version: 2 })]).complete,
+  ).toBe(true);
+  expect(() => inventoryHistory(owner, [batch({ ...document, version: 0 })])).toThrow(/reference/);
+});
+
+it("T10: distinguishes an unknown allowance from zero and rejects unsafe calculations", () => {
+  const report = inventoryHistory(owner, [batch(document)]);
+  expect(report.capacity).toMatchObject({
+    originalBytes: document.length,
+    growthBytes: null,
+    totalBytes: null,
+  });
+  expect(
+    inventoryHistory(owner, [batch(document)], { ...budget, growthBytes: 0 }).capacity.totalBytes,
+  ).toBe(452);
+  expect(inventoryHistory(owner, []).complete).toBe(false);
+  for (const growthBytes of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER]) {
+    expect(() => inventoryHistory(owner, [batch(document)], { ...budget, growthBytes })).toThrow(
+      /capacity/i,
+    );
+  }
+});
+
+it("T11: reports altered mappings, missing or extra objects and duplicate audit rows without raw fields", () => {
+  const service = new PersonalService({ path: ":memory:", now: () => 1000 });
+  try {
+    const report = inventoryHistory(owner, [first]);
+    service.importHistory(owner, first);
+    const audit = service.archive.audit(owner, first.profile);
+    const original = audit.find((item) => item.type === "document");
+    if (!original) throw Error("Expected a document");
+    const rest = audit.filter((item) => item !== original);
+    for (const change of [
+      { targetVersion: 2 },
+      { sourceVersion: 2 },
+      { target: "private-mapping" },
+      { length: 1 },
+      { digest: "private-digest" },
+      { recordDigest: "changed" },
+      { references: [] },
+      { type: "html" as const },
+      { outcome: "deleted" as const },
+    ]) {
+      const result = reconcileHistory(report, [...rest, { ...original, ...change }]);
+      expect(result).toEqual({
+        matches: false,
+        differences: [{ source: original.source, reason: "changed" }],
+      });
+    }
+    expect(reconcileHistory(report, rest).differences[0].reason).toBe("absent");
+    expect(reconcileHistory(report, [...audit, original]).differences[0].reason).toBe("duplicate");
+    const extra = reconcileHistory(report, [...audit, { ...original, source: "private-extra" }]);
+    expect(extra.differences[0].reason).toBe("unexpected");
+    expect(JSON.stringify(extra)).not.toContain("private-extra");
+  } finally {
+    service.close();
+  }
+});
+
+it("reconciles a late deletion and detects a changed message body at the original ID and version", () => {
+  const service = new PersonalService({ path: ":memory:", now: () => 1000 });
+  try {
+    const removed = batch({ ...ref("document", "D1", 2), at: 40, deleted: true });
+    const report = inventoryHistory(owner, [first, removed]);
+    service.importHistory(owner, first);
+    service.importHistory(owner, removed);
+    const check = () => reconcileHistory(report, service.archive.audit(owner, first.profile));
+    expect(check().matches).toBe(true);
+    expect(report.ledger.documents).toMatchObject({ ready: 1, deleted: 2 });
+    service.store.db
+      .prepare(
+        "UPDATE pi_records SET item=json_set(item, '$.text', ?) WHERE type='message' AND source='M1'",
+      )
+      .run("private-altered-text");
+    const changed = check();
+    expect(changed.matches).toBe(false);
+    expect(changed.differences).toEqual([{ source: report.items[0].source, reason: "changed" }]);
+    expect(JSON.stringify(changed)).not.toContain("private-altered-text");
+  } finally {
+    service.close();
+  }
+});
+
+it("does not borrow a missing revision from a different profile or an unverified batch", () => {
+  const linked = batch({
+    ...ref("message", "reply"),
+    at: 1,
+    text: "private-link",
+    role: "owner",
+    links: [ref("document", document.id)],
+  });
+  const foreign = { ...batch(document), profile: second.profile };
+  const unverified = { ...batch(document), verifiedOwner: undefined };
+  const report = inventoryHistory(owner, [linked, foreign, unverified]);
+  expect(report.gaps.map((gap) => gap.reason).sort()).toEqual([
+    "missing-reference",
+    "unverified-owner",
+  ]);
+  expect(report.items[0].references).toEqual([report.gaps[0].key]);
+  expect(report.items.slice(1).map((item) => item.source)).not.toContain(report.gaps[0].key);
+  expect(report.capacity.originalBytes).toBeNull();
+});

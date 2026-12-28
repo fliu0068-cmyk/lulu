@@ -872,6 +872,22 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### E2E-LULU-PERSONAL-INVENTORY
+
+From `apps/agentherd`, run `node packages/personal-service/bin/check-inventory.ts`.
+It reads two in-memory synthetic profiles and prints only aggregate counts.
+Expect 46 rows, two duplicates, 42 ready versions and two deletion markers
+across eight groups. The originals occupy 72 bytes across all versions
+and 31 bytes when counted once per distinct digest. Capacity allowances and the full peak remain unknown.
+
+In `packages/personal-service/test/inventory.test.ts`, check unchanged source
+records and SQLite change counts with writes disabled. Observe zero actions,
+intake, notifications or model calls. Separately import the same fixtures twice
+into an isolated writer and compare the audit proofs. Check exact links, changed
+text, conflicting identities, disputed ownership, equal-length corruption,
+partial uploads, terminal deletions, gaps across profiles and unsafe totals.
+These checks never open an existing profile or measure real archive sizes.
+
 ### Extended personal scenarios
 
 - In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a
