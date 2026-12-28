@@ -872,6 +872,22 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### E2E-LULU-SCOPED-MEMORY
+
+Use the synthetic owners, isolated SQLite databases and scripted Pi stream in
+`packages/personal-service/test/memory.test.ts`. Link four copies to one original and
+reject a cross-owner link. Change a desktop condition on the simulated phone. Check the
+same turn, folded context, restart, source rebuild and a history search for the old
+value. Vary the speaker, quotation, deletion, scope and expiry independently. Re-import
+after a forget and check a neighboring span remains usable.
+
+Hold extraction past the completed answer. Interrupt a second job, reopen the writer
+and compare its watermark and attempts. Return a stale result after an owner edit.
+Script a tool-free public question, a private one, an empty response and a tool call.
+Check that labels cannot revive a stopped question and that an offline turn or
+ambiguous target cannot expand authority. These fixtures do not measure language
+understanding, production migration, remote delivery or actual provider access.
+
 ### Extended personal scenarios
 
 - In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a

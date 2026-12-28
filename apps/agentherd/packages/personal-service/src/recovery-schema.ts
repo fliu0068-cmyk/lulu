@@ -4,6 +4,7 @@ import { addModelUsage } from "./host-model.ts";
 import { installReceiveOrder } from "./inbox.ts";
 import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
+import { OwnerMemory } from "./memory.ts";
 import { Presence } from "./presence.ts";
 import { Research } from "./research.ts";
 import { PersonalService } from "./run.ts";
@@ -17,7 +18,7 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName = "memory" | "order" | "model" | "presence" | "interests" | "research" | "mail";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -48,6 +49,8 @@ function references() {
     });
     const mail = objects(service.store.db);
     addModelUsage(service.store.db);
+    const model = objects(service.store.db);
+    new OwnerMemory(service.store, service.timeline).close();
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
       ["order", added(required, order)],
@@ -55,7 +58,8 @@ function references() {
       ["interests", added(presence, interestsSchema)],
       ["research", added(interestsSchema, research)],
       ["mail", added(research, mail)],
-      ["model", added(mail, supported)],
+      ["model", added(mail, model)],
+      ["memory", added(model, supported)],
     ];
     return { required, supported, groups };
   } finally {

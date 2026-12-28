@@ -5,9 +5,12 @@ import { Delivery } from "./delivery.ts";
 import { DeviceApi } from "./device-api.ts";
 import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
 import { HistoryImport, type ImportSnapshot } from "./import.ts";
+import { messageId } from "./import-types.ts";
 import { type Batch, Inbox } from "./inbox.ts";
 import { hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
+import { type MemoryOptions, OwnerMemory } from "./memory.ts";
+import type { ImportedMemoryOrigin, MemoryDirective, MemoryQuery } from "./memory-facts.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
@@ -22,6 +25,8 @@ export type Interpretation = {
   save?: { message: string; title: string };
   pickup?: PickupRequest;
   interests?: readonly InterestDirective[];
+  memory?: readonly MemoryDirective[];
+  recall?: Omit<MemoryQuery, "through">;
   noResearch?: boolean;
 };
 export interface PersonalOptions extends StoreOptions {
@@ -31,6 +36,7 @@ export interface PersonalOptions extends StoreOptions {
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
   proactive?: ProactiveOptions;
+  memory?: MemoryOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
   interpret?: (turn: Turn) => Promise<Interpretation>;
   modelTimeoutMs?: number;
@@ -47,6 +53,7 @@ export class PersonalService {
   readonly archive: HistoryImport;
   readonly mail?: PersonalMail;
   readonly proactive?: Proactive;
+  readonly memory?: OwnerMemory;
   readonly pickups: OwnerPickups;
   private readonly answer?: Conversation;
   private readonly options: PersonalOptions;
@@ -64,7 +71,8 @@ export class PersonalService {
         options.conversation ||
         options.interpret ||
         options.mail ||
-        options.proactive)
+        options.proactive ||
+        options.memory)
     )
       throw Error("managed service requires a read-only model");
     this.options = options;
@@ -76,6 +84,31 @@ export class PersonalService {
       try {
         this.proactive = new Proactive(this.store, this.timeline, options.proactive);
       } catch (error) {
+        this.store.close();
+        throw error;
+      }
+    }
+    // Retain the prompt suppression rules even when background extraction is disabled.
+    if (
+      options.memory ||
+      this.store.db
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_memory_markers'",
+        )
+        .get()
+    ) {
+      try {
+        this.memory = new OwnerMemory(
+          this.store,
+          this.timeline,
+          {
+            ...options.memory,
+            available: options.memory?.available ?? options.proactive?.available,
+          },
+          this.proactive?.interests,
+        );
+      } catch (error) {
+        this.proactive?.close();
         this.store.close();
         throw error;
       }
@@ -106,13 +139,20 @@ export class PersonalService {
       (options.model &&
         createConversation({
           ...options.model,
-          lookup: ({ owner, through, query }) => this.timeline.search(owner, query, through),
+          lookup: ({ owner, through, query }) => {
+            const rows = this.timeline.search(owner, query, through);
+            return this.memory?.visible(rows) ?? rows;
+          },
           lookupArtifacts: (request) => documentEvidence(this.store, this.artifacts, request),
         }));
   }
 
   /** Trusted, offline import entry. No sender, device credential or action is passed in. */
-  importHistory(owner: string, snapshot: ImportSnapshot) {
+  importHistory(
+    owner: string,
+    snapshot: ImportSnapshot,
+    memoryOrigins: readonly ImportedMemoryOrigin[] = [],
+  ) {
     return this.store.write(() => {
       this.store.ensure(owner);
       const result = this.archive.run(owner, snapshot);
@@ -147,6 +187,31 @@ export class PersonalService {
             replyTo: id,
           });
       }
+      // Only a trusted mapping from this verified import can establish identity.
+      // Historical rows themselves remain non-actionable, including on re-import.
+      if (this.memory && memoryOrigins.length && snapshot.verifiedOwner === owner) {
+        const imported = new Set(
+          snapshot.rows
+            .filter((row) => row.type === "message" && row.role === "owner" && !row.deleted)
+            .map((row) => messageId(owner, snapshot.profile, row.id, row.version)),
+        );
+        for (const { id, version, origin } of memoryOrigins) {
+          const copy = messageId(owner, snapshot.profile, id, version);
+          if (!imported.has(copy) || origin.owner !== owner) continue;
+          const archived = this.timeline.get(owner, copy);
+          const original = this.timeline.get(owner, origin.id);
+          if (
+            archived?.source === "history" &&
+            archived.role === "owner" &&
+            archived.kind !== "deleted" &&
+            archived.version === version &&
+            original &&
+            archived.at === original.at &&
+            archived.text === original.text
+          )
+            this.memory.link(owner, { kind: "import", id: copy }, origin);
+        }
+      }
       return result;
     });
   }
@@ -173,6 +238,13 @@ export class PersonalService {
       (newTurn || (recovering && this.inbox.pending(batch.owner).length))
     )
       this.schedule(batch.owner);
+    if (
+      recovering &&
+      !this.inbox.binding(batch.owner)?.recovering &&
+      !newTurn &&
+      !this.inbox.pending(batch.owner).length
+    )
+      this.memory?.schedule(batch.owner);
     return added;
   }
   schedule(owner: string) {
@@ -197,7 +269,10 @@ export class PersonalService {
   }
   /** Resolve interrupted read-only turns after the recovery barrier. Never replay actions. */
   resume(owner: string) {
-    if (!this.inbox.binding(owner)?.recovering) this.schedule(owner);
+    if (!this.inbox.binding(owner)?.recovering) {
+      if (!this.inbox.pending(owner).length) this.memory?.schedule(owner);
+      this.schedule(owner);
+    }
     return this.idle(owner);
   }
 
@@ -239,7 +314,12 @@ export class PersonalService {
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
     const fixed = this.timeline.recent(owner, input.seq);
     const reference = input.replyTo ? this.timeline.get(owner, input.replyTo) : undefined;
-    const turn: Turn = { input, history: fixed, reference, signal: controller.signal };
+    const turn: Turn = {
+      input,
+      history: this.memory?.visible(fixed, input.seq) ?? fixed,
+      reference,
+      signal: controller.signal,
+    };
     const active = () =>
       !this.closed &&
       this.store.head(owner).latest === input.seq &&
@@ -280,7 +360,9 @@ export class PersonalService {
         if (!prior || !active() || controller.signal.aborted) return;
         const earlier: Turn = {
           input: prior,
-          history: this.timeline.recent(owner, row.seq),
+          history:
+            this.memory?.visible(this.timeline.recent(owner, row.seq), row.seq) ??
+            this.timeline.recent(owner, row.seq),
           reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
           signal: controller.signal,
         };
@@ -370,6 +452,18 @@ export class PersonalService {
           : decision.pending === "uncertain"
             ? "uncertain"
             : (impact ?? (this.options.interpret ? "unrelated" : undefined));
+      if (
+        decision.memory?.length &&
+        (!this.memory ||
+          !this.options.memory ||
+          !last.actionable ||
+          decision.pending !== "unrelated" ||
+          decision.pickup)
+      )
+        throw Error("unavailable memory change");
+      if (this.memory && decision.recall && last.actionable && decision.pending === "unrelated") {
+        turn.memory = this.memory.preview(input, decision.recall, decision.memory);
+      }
       if (decision.pending === "unrelated" && "pickup" in decision && decision.pickup) {
         const pickup = decision.pickup;
         if (!last.actionable || decision.save) throw Error("Conflicting original request");
@@ -381,8 +475,14 @@ export class PersonalService {
           this.inbox.resolve(owner, input.seq, "unrelated");
           if (decision.interests?.length) {
             if (!this.proactive) throw Error("attention unavailable");
-            const receipt = this.proactive.apply(input, decision.interests);
-            this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
+            const receipt = this.proactive.apply(
+              input,
+              decision.interests,
+              false,
+              decision.noResearch,
+            );
+            if (receipt)
+              this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
           }
           this.pickups.prepare(input, pickup);
         });
@@ -442,6 +542,10 @@ export class PersonalService {
         }
         // A batch may contain an amended request. Respond once, to the complete ordered batch.
         this.inbox.resolve(owner, input.seq, "unrelated");
+        if (decision.memory?.length && this.memory) {
+          const note = this.memory.apply(owner, input.id, decision.memory);
+          if (note) receipt += `\n${note}`;
+        }
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)
@@ -452,7 +556,12 @@ export class PersonalService {
             (!last.actionable && last.reason !== "recovered")
           )
             throw Error("unavailable interest control");
-          const note = this.proactive.apply(input, decision.interests, !last.actionable);
+          const note = this.proactive.apply(
+            input,
+            decision.interests,
+            !last.actionable,
+            decision.noResearch,
+          );
           if (note) receipt += `\n${note}`;
         }
         const reply = this.timeline.publish(
@@ -463,9 +572,21 @@ export class PersonalService {
           input.id,
         );
         if (saved) linkOriginal(this.store, owner, reply.id, saved);
+        if (
+          last.actionable &&
+          decision.pending === "unrelated" &&
+          !decision.noResearch &&
+          !decision.memory?.length &&
+          !decision.interests?.length &&
+          !decision.save
+        )
+          this.memory?.enqueue(input);
       });
-      if (last.actionable && decision.pending === "unrelated" && !decision.noResearch)
-        this.proactive?.observe(input);
+      if (last.actionable && decision.pending === "unrelated" && !decision.noResearch) {
+        if (this.options.memory?.extract) this.memory?.schedule(owner);
+        else if (!decision.memory?.length && !decision.interests?.length)
+          this.proactive?.observe(input);
+      }
       // A normal turn can release earlier, unsent work only after a distinct judgment
       // about that work. Do not infer permission from a successful chat response.
       if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
@@ -519,6 +640,7 @@ export class PersonalService {
     if (this.closed) return;
     this.closed = true;
     this.proactive?.close();
+    this.memory?.close();
     for (const controller of this.running.values()) controller.abort();
   }
 
@@ -542,5 +664,21 @@ export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export {
+  type MemoryExtraction,
+  type MemoryExtractor,
+  type MemoryOptions,
+  OwnerMemory,
+} from "./memory.ts";
+export type {
+  ImportedMemoryOrigin,
+  MemoryCopy,
+  MemoryDirective,
+  MemoryOrigin,
+  MemoryProposal,
+  MemoryQuery,
+  MemorySlot,
+} from "./memory-facts.ts";
+export { createMemoryExtractor } from "./memory-model.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";

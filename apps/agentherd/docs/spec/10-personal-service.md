@@ -86,6 +86,41 @@ sends active through an import. Verify [delivery scenarios](07-delivery.md) befo
 a switch. Real rollout requires a separate, authorized source inventory, capacity check,
 single-listener handover, backup and delta recovery, and phone test.
 
+### Scoped owner memory
+
+Enable the optional memory module on the personal writer. A resolved, actionable owner
+message supplies the original ID, version, time, sequence and half-open UTF-16 span.
+Store the span and its scope, key and matter. A sync copy, summary, verified import or
+index may link to that original. Equal words alone do not establish identity. On import,
+require an explicit original mapping and check the owner, source time, text and versions.
+Historical rows remain visible in the archive and cannot authorize extraction.
+
+An interpreter can request a scope and specific keys, and attach explicit edits to the
+current input. Preview a correction for that answer and commit the change and receipt
+together. Read at most eight live excerpts. Recheck their originals before applying the
+limit. Hide tracked facts, historical copies and their replies from automatic recent
+context and general history search. The archive and explicit quotes retain the original
+conversation. A conflict, expiry, deletion or withdrawal never restores an older value.
+A scoped forget removes revisions and links and keeps opaque replay markers. It does
+not edit the chat, existing backups or external copies.
+
+Queue only eligible inputs with their committed answers. Record the source sequence and
+version, extractor revision, attempt, start, finish and a bounded failure reason. On a
+healthy resume, retry unfinished work in order. A pass reads at most 32 jobs. A host
+can start hourly maintenance explicitly. Opening the database starts no provider or
+timer. A source gap suspends inferred research while preserving explicit watches and
+ordinary conversation. A later input cancels an outstanding proposal. Background facts
+are suggestions only. A recheck cannot extend the original time or owner deadline.
+
+The optional model extractor sees one permitted source with no tools or owner ID. It
+can return nothing, an observation, a temporary public question or an unfinished topic.
+Require a supported owner span and a separate local public-terms check before making a
+model-proposed question researchable. Keep exclusions local. A model cannot create an
+explicit mandate. A no-research turn cannot start or resume a watch. Check a supplied
+matter and version against the same topic. Ask for a missing object and pause only the
+affected topic. A stop survives relabeling. A forget blocks reuse of overlapping evidence
+even if labels change. A new explicit watch needs a fresh owner source.
+
 ## Optional attention and phone delivery
 
 An injected interpreter may attach a watch, a question about the original evidence or
