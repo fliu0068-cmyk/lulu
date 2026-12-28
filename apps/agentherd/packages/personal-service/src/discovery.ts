@@ -27,6 +27,7 @@ import {
   type ResearchReport,
   type ResearchSession,
   researchBudget,
+  type ScheduledResearch,
 } from "./public-research.ts";
 import type { Research, ResearchOptions } from "./research.ts";
 import { digest } from "./store.ts";
@@ -212,17 +213,11 @@ export class Discovery {
           round,
         );
         if (choice.action !== "research") return;
-        const originals: InspectedSource[] = [];
-        const report = await investigate(
-          t,
-          provider,
-          run,
-          (url) => this.interests.resolved(owner, topic, url),
-          { budget, originals },
-        );
+        const schedule: ScheduledResearch = { budget, originals: [] };
+        const resolved = (url: string) => this.interests.resolved(owner, topic, url);
+        const report = await investigate(t, provider, run, resolved, schedule);
         result = report.reason;
-        const source = report.evidence;
-        const latest = source ?? report.sources.at(-1);
+        const latest = report.evidence ?? report.sources.at(-1);
         if (latest) {
           gaps = latest.unknown;
           edition = latest.version;
@@ -230,20 +225,20 @@ export class Discovery {
         const stopped = run.stopped();
         if (stopped && (stopped !== "deadline" || !run.canRetain())) return;
         if (result === "cancelled" || result === "offline") return;
-        if (stopped || ["deadline", "unavailable", "budget", "invalid"].includes(result)) {
-          this.reconcile(t, originals, undefined, "veto");
+        const source = !stopped && result === "selected" ? report.evidence : undefined;
+        const incomplete = !stopped && result === "unverified" ? schedule.incomplete : undefined;
+        const reviewed = source ?? incomplete;
+        if (reviewed && (resolved(reviewed.url) || excluded(t, reviewed))) {
+          this.reconcile(t, schedule.originals);
+          result = "excluded";
           return;
         }
-        const issue = this.reconcile(t, originals, source);
+        const issue = this.reconcile(t, schedule.originals, source, incomplete);
         if (issue) {
           result = issue;
           return;
         }
         if (!source) return;
-        if (excluded(t, source)) {
-          result = "excluded";
-          return;
-        }
         const id = this.stage(t, source);
         if (id) return { id, started, attempts: budget.attempts };
       } catch (error) {
@@ -267,15 +262,20 @@ export class Discovery {
     t: Topic,
     originals: InspectedSource[],
     incoming?: SourceEvidence,
-    mode: "checked" | "veto" = "checked",
+    incomplete?: SourceEvidence,
   ) {
     if (!originals.length) return;
     const { store } = this.interests;
     const { db } = store;
     return store.write(() => {
       const assertions = discoveryAssertions(db, t);
-      for (const { evidence, assertions: passage } of originals)
+      for (const { evidence, assertions: passage } of originals) {
+        // Only the selected original can correct an edition. Other checked passages
+        // may identify an exact historical proof without gaining replacement rights.
+        const recover = (incoming && !evidence.issue) || evidence === incomplete;
+        const mode = evidence === incoming ? "checked" : recover ? "recover" : "veto";
         assertions.record(evidence, passage, mode);
+      }
       const rows = db
         .prepare(`SELECT id,original FROM personal_discovery_candidates
         WHERE owner=? AND topic=? AND version=? AND original IS NOT NULL
@@ -299,7 +299,7 @@ export class Discovery {
         }
       }
       if (incoming) return assertions.issue(incoming);
-      if (conflict) return "conflict";
+      if (incomplete && conflict) return "conflict";
     });
   }
 

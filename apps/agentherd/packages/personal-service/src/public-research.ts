@@ -160,13 +160,20 @@ export function researchBudget(run: ResearchSession, units = 24, attempts: Attem
   return { check, attempt, fetch, attempts };
 }
 
+export interface ScheduledResearch {
+  budget: ReturnType<typeof researchBudget>;
+  originals: InspectedSource[];
+  /** An explicitly reviewed partial passage can identify a missing historical proof. */
+  incomplete?: SourceEvidence;
+}
+
 export async function investigate(
   watch: Topic,
   provider: PublicResearchProvider,
   run: ResearchSession,
   resolved: (url: string) => boolean,
   // A scheduled draft is checked only after a successful timing and wording decision.
-  schedule?: { budget: ReturnType<typeof researchBudget>; originals: InspectedSource[] },
+  schedule?: ScheduledResearch,
 ): Promise<ResearchReport> {
   const { version, units = 24 } = provider;
   const goal = publicGoal(watch);
@@ -236,6 +243,7 @@ export async function investigate(
         const selected = sources.findLast((s) => s.url === step.url);
         if (!selected || resolved(selected.url)) return finish("unverified");
         const issue = sourceIssue(selected, originals);
+        if (schedule && issue === "incomplete") schedule.incomplete = selected;
         if (issue) return finish(issue === "conflict" ? "conflict" : "unverified");
         if (schedule) return finish("selected", selected);
         const checked = await read(selected.url, "recheck");

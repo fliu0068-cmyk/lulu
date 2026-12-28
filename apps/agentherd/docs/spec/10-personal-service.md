@@ -221,12 +221,19 @@ asserted value of each requested field. A disagreement blocks that subject
 and field across restarts, even if only the old URL still works. A different
 job in the same watch stays eligible. A clause omitted by extraction can veto
 a finding. It cannot supply a fact, reach the model or clear another veto.
-Only a complete checked correction from the same publisher can replace its
-named edition. Other disputed editions remain in force. Forgetting the watch
-also removes these records. Older discovery databases can import their saved
-candidate facts. Keep a prior dispute on the affected subject and fields
-even if the opposing text was lost. A new read must match the missing
+Only the complete, eligible original selected by a successful scan can
+replace a named edition from its own publisher. An inconclusive choice,
+a missing URL, a stalled search, an unselected sibling or a changed final
+read cannot supply that authority. Other disputed editions remain in force.
+Forgetting the watch also removes these records. Older discovery databases
+can import their saved candidate facts. Keep a prior dispute on the affected
+subject and fields even if the opposing text was lost. A new read must match the missing
 original's recorded proof before its checked assertions can replace that hold.
+A successful scan may match checked siblings to these proofs. If the policy
+explicitly names an incomplete passage, compare only that passage with the
+historical proofs. This can account for fields the passage lacks. It cannot
+authorize a correction or stage a finding.
+
 Keep each disputed candidate and conflict round separate. Compare the exact
 passage with the candidate's saved field values from that round. An agreement,
 a later finding, a superseded assertion or a disagreement from another round

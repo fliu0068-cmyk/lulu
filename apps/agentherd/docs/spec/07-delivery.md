@@ -957,7 +957,14 @@ disputed fact. Reject a late reply or an inspection that ends at the cutoff.
 Repeat during cancellation, owner stop, pause, expiry, loss of availability
 and forgetting. Check the remaining assertions, attempts and round records.
 A correction read alongside a timeout, a failed request or an exhausted
-retry cannot lift an earlier dispute.
+retry cannot lift an earlier dispute. Read a named correction and then
+return no choice, stop without a URL, repeat the same query or select
+a different URL. Also try a temporary sibling and its one retry. Keep the
+comparison rows but require zero replacements and no opening after a scheduler
+restart with only the old URL. Change the original during its final check.
+Only a later successful selection of the correction may replace the old edition.
+For a partial historical passage, compare an inconclusive choice with an
+explicit review of the same proof. Only the review can account for old fields.
 
 Start with two disputed editions and no queued finding. Retry one alone
 before and after a restart. Require silence until a checked correction names the opposing

@@ -144,12 +144,16 @@ export function discoveryAssertions(
   function record(
     evidence: SourceEvidence,
     checkedPassage?: readonly PublicFact[],
-    mode: "checked" | "veto" = "checked",
+    mode: "checked" | "recover" | "veto" = "checked",
   ) {
     const subject = digest(normalize(evidence.subject));
     const key = edition(evidence.publisher, evidence.version);
     // A failed round can add a veto, but cannot release an old hold or authorize a correction.
-    if (mode === "checked" && checkedPassage && validProof.test(evidence.proof))
+    if (
+      (mode === "checked" || mode === "recover") &&
+      checkedPassage &&
+      validProof.test(evidence.proof)
+    )
       recoverPassage(subject, evidence, checkedPassage);
     // A passage omitted by extraction can veto. It cannot remove an earlier veto.
     const replaces =

@@ -707,6 +707,19 @@ test.each([
 const slow = "https://slow.example/study";
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+async function restartCycle(f: ReturnType<typeof fixture>) {
+  if (!f.options.proactive?.investigation) throw Error("missing scheduler");
+  // A missing veto would now have enough units to publish the old finding again.
+  f.options.proactive.investigation.units = 24;
+  f.p.close();
+  const restarted = new Proactive(f.service.store, f.service.timeline, f.options.proactive);
+  try {
+    await restarted.cycle(owner);
+  } finally {
+    restarted.close();
+  }
+}
+
 test.each([
   { timer: true, slowFirst: true, omitted: true, value: "99" },
   { timer: true, slowFirst: false, omitted: false, value: "99" },
@@ -771,16 +784,7 @@ test.each([
     expect(f.decide).toHaveBeenCalledTimes(conflict ? 0 : 1);
     if (!conflict) expect(f.read.mock.calls.at(-1)?.[0].url).toBe(url);
     f.advance(16 * minute);
-    if (!f.options.proactive?.investigation) throw Error("missing scheduler");
-    // A missing veto would now have enough units to publish the old finding again.
-    f.options.proactive.investigation.units = 24;
-    f.p.close();
-    const restarted = new Proactive(f.service.store, f.service.timeline, f.options.proactive);
-    try {
-      await restarted.cycle(owner);
-    } finally {
-      restarted.close();
-    }
+    await restartCycle(f);
     expect(f.search).toHaveBeenCalledTimes(3);
     expect(f.decide).toHaveBeenCalledTimes(conflict ? 0 : 1);
     expect(candidate.all()).toEqual([{ state: conflict ? "conflict" : "published" }]);
@@ -888,6 +892,101 @@ test.each(["deadline", "budget", "unavailable"])(
   },
 );
 
+test.each([
+  { decision: "null", temporary: false },
+  { decision: "no URL", temporary: false },
+  { decision: "stall", temporary: false },
+  { decision: "null", temporary: true },
+  { decision: "stall", temporary: true },
+  { decision: "other URL", temporary: false },
+  { decision: "correction", temporary: false },
+])(
+  "correction authority requires the selected passage ($decision, temporary $temporary)",
+  async ({ decision, temporary }) => {
+    const f = fixture({
+      provider: {
+        choose: async (view, signal) => {
+          if (!view.sources.some((source) => source.url === correction))
+            return compare(view, signal);
+          if (decision === "null") return null;
+          if (decision === "no URL") return { kind: "stop" };
+          if (decision === "stall") return { kind: "search", terms: view.goal.terms };
+          return { kind: "stop", url: decision === "other URL" ? url : correction };
+        },
+      },
+    });
+    f.read.mockImplementation(async ({ url: link }) => {
+      if (link === slow) return "temporary";
+      if (link === competing) return edition(f.now(), link, "99", "v2");
+      if (link === correction) return edition(f.now(), link, "32", "v3", "v2");
+      return edition(f.now(), link, "32", "v1");
+    });
+    await f.send(watch);
+    f.search.mockResolvedValue([{ url }, { url: competing }]);
+    await f.cycle();
+    const db = f.service.store.db;
+    const latest = db.prepare("SELECT result FROM personal_discovery_rounds ORDER BY rowid DESC");
+    expect(latest.get()?.result).toBe("conflict");
+    const pair = temporary
+      ? [slow, correction]
+      : decision === "other URL"
+        ? [url, correction]
+        : [correction];
+    f.search.mockResolvedValue(pair.map((url) => ({ url })));
+    f.advance(16 * minute);
+    await f.cycle();
+    const selected = decision === "correction";
+    const reason =
+      selected || decision === "other URL"
+        ? "selected"
+        : decision === "stall"
+          ? "no-progress"
+          : "unverified";
+    const attempts = f.p.research.attempts(owner, "Aurora");
+    expect(attempts.findLast((a) => a.kind === "finish")?.result).toBe(reason);
+    expect(attempts.filter((a) => a.kind === "retry")).toHaveLength(temporary ? 1 : 0);
+    const rows = db.prepare("SELECT replaces FROM personal_discovery_assertions").all();
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((row) => row.replaces)).toHaveLength(selected ? 1 : 0);
+    expect(latest.get()?.result).toBe(decision === "other URL" ? "conflict" : reason);
+    expect(f.read.mock.calls.filter(([r]) => r.url === correction)).toHaveLength(selected ? 2 : 1);
+    if (selected) expect(openings(f.service)[0]?.text).toContain("v3 更正了 v2");
+    f.search.mockResolvedValue([{ url }]);
+    f.advance(16 * minute);
+    await restartCycle(f);
+    expect(f.read.mock.calls.at(-1)?.[0].url).toBe(url);
+    expect(f.decide).toHaveBeenCalledTimes(selected ? 1 : 0);
+    expect(openings(f.service)).toHaveLength(selected ? 1 : 0);
+  },
+);
+
+test("a changed final read cannot authorize a correction until a later selection", async () => {
+  const f = fixture({ provider: { choose: compare } });
+  const v1 = () => edition(f.now(), url, "32", "v1");
+  const revision = () => edition(f.now(), url, "99", "v2", "v1");
+  f.search.mockResolvedValue([{ url }]);
+  f.read.mockImplementationOnce(async () => v1()).mockImplementationOnce(async () => revision());
+  await f.send(watch);
+  f.advance(11 * minute);
+  await f.cycle();
+  const db = f.service.store.db;
+  const replacements = db.prepare(
+    "SELECT replaces FROM personal_discovery_assertions WHERE replaces <> ''",
+  );
+  expect(replacements.all()).toEqual([]);
+  expect(openings(f.service)).toEqual([]);
+  f.advance(16 * minute);
+  f.read.mockImplementation(async () => v1());
+  await f.cycle();
+  expect(f.decide).toHaveBeenCalledOnce();
+  expect(openings(f.service)).toEqual([]);
+  f.advance(16 * minute);
+  f.read.mockImplementation(async () => revision());
+  expect((await f.cycle())?.text).toContain("v2 更正了 v1");
+  expect(replacements.all()).toHaveLength(1);
+  expect(openings(f.service)).toHaveLength(1);
+});
+
 test.each([true, false])(
   "an upgraded dispute requires the missing edition and a checked correction (trace %s)",
   async (keepTrace) => {
@@ -958,7 +1057,14 @@ test.each([true, false])(
 );
 
 test("an upgraded dispute releases only the recovered passage across all checked fields", async () => {
-  const f = fixture({ provider: { choose: compare }, fields: ["cohort", "duration"] });
+  let review = true;
+  const f = fixture({
+    provider: {
+      choose: async (view, signal) =>
+        !review && view.sources.length ? null : compare(view, signal),
+    },
+    fields: ["cohort", "duration"],
+  });
   const other = "https://third.example/duration";
   const revised = "https://third.example/correction";
   const duration = { field: "duration", value: "5", quote: "duration: 5" };
@@ -1006,6 +1112,10 @@ test("an upgraded dispute releases only the recovered passage across all checked
       .all()
       .map((row) => row.field);
   expect(holds()).toEqual(["cohort", "cohort", "duration", "duration"]);
+  review = false;
+  await scan(competing);
+  expect(holds()).toEqual(["cohort", "cohort", "duration", "duration"]);
+  review = true;
   await scan(competing);
   expect(holds()).toEqual(["cohort", "duration"]);
   await scan(correction);
