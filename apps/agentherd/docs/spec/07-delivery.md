@@ -930,6 +930,27 @@ These checks never open an existing profile or measure real archive sizes.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-OFFLINE-RECOVERY
+
+Run `node packages/personal-service/bin/check-recovery.ts` from `apps/agentherd`.
+Check both synthetic source profiles, the eight history groups, exact mappings
+and a zero-addition replay. Interrupt the encrypted transfer after two verified
+chunks and resume it. Use a synthetic attachment larger than 16 MiB. Check old
+references, deleted history, accepted and unknown submissions, stopped work
+and revoked device credentials in a fresh isolated copy. Inject a stop in the
+backlog. Edit the old draft and withdraw new unsent work after takeover. Restore
+the reverse delta into a third fresh directory and check both versions, the
+stop, the receipts and the final sequence again. Count actual provider callbacks
+during replay. The expected count is zero.
+
+In `packages/personal-service/test/offline-recovery.test.ts`, reject an incorrect
+key, missing or reordered blocks, a changed same-size packet, an old checkpoint,
+a changed receipt, an incomplete upload, a missing module, a different account,
+an obsolete term, a discontinuous cursor and an incompatible counter range.
+Verify that no partial image is published and that the old writer cannot act.
+The directories simulate machines. Do not use these results as evidence of
+physical failover, real phone delivery, full migration or live listener exclusion.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

@@ -195,13 +195,70 @@ Unknown submission results need independent evidence before resolution.
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
-The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
-inventory proving source completeness are separate rollout requirements.
+The original base-plus-one-delta exercise remains limited to 16 MiB. The separate
+[offline rehearsal](#encrypted-offline-rehearsal) verifies a longer encrypted chain.
 
 Build each experiment in a new explicit directory outside normal package inputs.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
+
+### Encrypted offline rehearsal
+
+Run `node packages/personal-service/bin/check-recovery.ts` from `apps/agentherd`
+on Node 24. It takes no arguments. It creates two synthetic SQLite sources and
+private temporary directories on the same machine. The command prints aggregate
+counts, byte totals, recovery times and writer transitions. It opens no user
+profile, real device, provider, scheduled job, host or listener.
+
+`offline-import.ts` reads only explicit query-only connections. Read the visible
+`herder_turns` rows under one transaction. Do not treat model logs as owner
+messages. A trusted caller supplies the separate ownership decision. A second
+adapter reads one personal import profile and its verified originals across all
+eight groups. Keep the original profile, version and source position. Inspect
+the combined inventory before writing an empty, unbound target. Import and
+replay in one transaction, compare each mapping and link, then rebuild indexes.
+A held row, undisclosed owner, changed source proof, extra mapping, notification,
+pending action or replay difference must prevent completion.
+
+`captureArchive` takes a paused writer for one owner, a fresh private destination,
+an independently generated 32-byte key and an optional prior archive point.
+SQLite makes a consistent copy. The staging image is plaintext in a separate
+private working directory and is removed on normal return or exception.
+Do not transport it. The rehearsal limits an image to 96 MiB and the encrypted
+manifest to 4 MiB. It reads the image in 256 KiB chunks. Each changed chunk
+and the manifest use AES-256-GCM with a fresh random nonce. Bind each chunk to
+its ordinal, predecessor, index and SHA-256. Verify each stored packet before
+publishing the manifest. Keep the key and the latest detached checkpoint away
+from the archive. An older archive and a matching old checkpoint cannot prove
+freshness. This exercise has no external key vault or freshness service.
+
+`transferArchive` can stop after a chunk budget. It checks the same manifest
+and authenticates each reused block before continuing. `restoreArchive` needs
+the base and every ordered delta through the detached checkpoint. Rebuild and
+check every intermediate image, then check the exact schema, installed modules,
+single owner, continuous timeline, links, original bytes, receipts, stops,
+deletions and usage counters. Unresolved uploads and unsupported tables block
+the rehearsal. A later source cannot drop an earlier deduplication key,
+terminal receipt, withdrawal or deletion. Deactivate and verify the isolated
+copy before publishing it as `personal.sqlite`. A process crash can leave a
+private partial file. Never open that file as a service or reuse a failed
+restore directory.
+
+`OfflineHandover` models a single polling slot. Fence the old writer before
+capturing the last delta. Close it before any takeover. A new writer term
+keeps the same verified account, binding generation and cursor. Require a
+compatible cumulative-counter range and continuous backlog ending with an
+empty drain. Use the actual inbox transaction to apply stops and deduplicate
+input before enabling new edits. Read exact versions through both the paired
+device and account APIs. Returning to the primary side requires a reverse
+delta and a new verified database, including the later edits and withdrawals.
+
+This coordinator runs in one process. It cannot fence another machine or stop
+an OS supervisor. A complete source inventory including Git history, backups
+and uncommitted files, a real capacity study, independent custody, a second
+physical machine, a compatible deployed reader and an authorized cutover are
+separate requirements. A successful rehearsal never enables a live switch.
 
 ## Standalone host
 
