@@ -81,6 +81,13 @@ async function exercise(tar: string) {
   );
   npm("install", resolve(tar));
   assert(existsSync(join(packageRoot, "device.mjs")));
+  for (const guide of ["README.md", "README.zh-CN.md"]) {
+    assert.deepEqual(
+      readFileSync(join(packageRoot, guide)),
+      readFileSync(join(import.meta.dirname, "..", guide)),
+      `installed guide differs from source: ${guide}`,
+    );
+  }
   const child = spawn(
     process.execPath,
     ["--permission", `--allow-fs-read=${device}`, `--allow-fs-write=${device}`, "worker.mjs"],

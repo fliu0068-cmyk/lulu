@@ -1,5 +1,7 @@
 # Optional Lulu project device
 
+[简体中文](README.zh-CN.md)
+
 This local package implements the device side of the personal project protocol.
 Node 24 or later is required. There are no third-party runtime dependencies,
 install hooks, executables to discover, automatic retries or background listeners.
@@ -8,7 +10,9 @@ The personal client and its conversation service work without this package.
 ## Build and remove an isolated copy
 
 Run at the AgentHerd workspace root. Choose a new build directory and an empty
-test project. Keep the device journal in a separate, private directory.
+test project. Set `NEW_PACKAGE` to the new directory path, `ARCHIVES` to an
+existing output directory and `EMPTY_TEST_PROJECT` to the empty project.
+Keep the device journal in a separate, private directory.
 
 ```sh
 node packages/project-extension/bin/build.ts "$NEW_PACKAGE"
@@ -20,7 +24,8 @@ npm uninstall --prefix "$EMPTY_TEST_PROJECT" --no-audit --no-fund --offline --ig
 For an isolated install test, run
 `node packages/project-extension/bin/check-installed.ts "$ARCHIVES/lulu-project-device-0.1.0.tgz"`.
 The check installs in a new temporary project, starts a separate Node process with a
-restricted filesystem and an empty environment, verifies a result, removes the package,
+restricted filesystem and an empty environment, checks both installed guides against
+the sources, verifies a result, removes the package,
 and opens the personal database again to check the retained patch with Git.
 
 ## Connect one approved task

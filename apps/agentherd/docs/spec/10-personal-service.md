@@ -423,4 +423,5 @@ local redaction and artifact readback before linking the immutable result to a
 service message. The device never receives the timeline, device credentials,
 local paths or unrelated project contents. The personal service never imports
 the optional package. See [ADR 0174](../adr/0174-optional-project-device.md)
-and the [device guide](../../packages/project-extension/README.md).
+and the bundled device guide in [English](../../packages/project-extension/README.md)
+or [Simplified Chinese](../../packages/project-extension/README.zh-CN.md).

@@ -3,6 +3,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
+const guides = ["README.md", "README.zh-CN.md"];
 const [destination, ...extra] = process.argv.slice(2);
 if (!destination || destination.startsWith("-") || extra.length)
   throw Error("Pass a new output directory");
@@ -22,11 +23,11 @@ writeFileSync(
       private: true,
       engines: meta.engines,
       exports: "./device.mjs",
-      files: ["device.mjs", "README.md"],
+      files: ["device.mjs", ...guides],
     },
     null,
     2,
   )}\n`,
   { flag: "wx" },
 );
-copyFileSync(join(root, "README.md"), join(destination, "README.md"));
+for (const guide of guides) copyFileSync(join(root, guide), join(destination, guide));
