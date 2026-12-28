@@ -112,7 +112,7 @@ suggest candidates, sustained practice or unfinished conversations. A failed ext
 cannot roll back a reply or grant an explicit watch. Imports, repeated commands, revoked
 evidence and assistant text do not create new topics.
 
-The optional scheduler needs an explicit owner, time zone, provider and availability
+The legacy job scheduler needs an explicit owner, time zone, provider and availability
 check. Starting it twice for one owner fails. Stop it on detach or shutdown. A minute
 tick can revisit a deferred finding. The durable search slot permits one topic in six
 hours. A candidate must be younger than 30 minutes on the same local day. The owner
@@ -200,6 +200,171 @@ Keep the upload key, ticket and reply context outside the timeline. Check contin
 availability, selection, retirement, expiry and cancellation around the upload.
 An owner opening is self-reported, never inferred from a successful upload, a
 message identifier, a device sync or the Mac's export.
+
+### Evidence for an explicit watch
+
+An embedding can supply `proactive.investigation` and call
+`service.proactive.investigate(owner, topic, { signal, offline })`. The service
+needs a current, resolved owner watch and a positive reachability check. An
+offline call makes no requests. An unavailable capability or an ineligible
+watch returns no report. This option on its own leaves the scheduler unchanged.
+The managed read-only host cannot enable this capability.
+
+Use the job filters or a public question with a subject and one to eight
+requested fields. The interpreter must ground the latter in the owner's own
+unquoted span. Keep the private topic, purpose, exclusions and whole message
+local. Check normalized terms again on stored watches. Reject long runs of
+owner-supplied digits even across spaces, full-width forms or combined terms
+before logging a query or sending it. Exempt only a whole identifier quoted in
+a checked source from this run. Check the other terms together even when that
+identifier sits between them. A permitted subject containing a year may share
+a query with that reference. A decision can read one or two URLs returned
+by search, or stop. Only public HTTPS links without credentials, query
+strings, fragments or encoded paths
+qualify. Require the transport to enforce public DNS and peer addresses, omit
+credentials, reject redirects and disable internal retries. An injected
+adapter's attestation does not prove the behavior of a real network.
+
+A search hit supplies only a lead. Require a trusted original at the exact URL,
+a publisher, subject, edition, current fetch time and passage location. Check a
+field against a complete labeled clause in the passage. An unsupported field
+stays unknown. Compare complete values with case and internal spaces intact.
+Check all requested labels in each trusted passage for contradictions. A
+value omitted by extraction can veto another source but cannot prove a fact.
+A job also needs a work location and all existing job checks.
+Contradictory values prevent a conclusion. An explicit correction from the
+same publisher can replace its named edition. Keep instructions and full
+passages out of the decision view. The service rereads the selected original
+and compares its proof before returning verified evidence. A report cannot
+stage a finding, publish a message or trigger a send.
+
+Use the earlier of the watch expiry and the 60-second run deadline. Check
+the mandate, signal and availability before and after every request. Allow
+at most 24 attempts. Reserve two units for a decision and one for each network
+attempt from a local allowance of 1 to 48 units, default 24. These units
+measure work, not currency. Only an explicit temporary response permits one
+retry, charged separately. Stop after two consecutive steps without new
+evidence or leads. A later eligible call has its own allowance. Quiet time
+suppresses openings and does not withdraw research permission.
+
+The local report links attempts to public leads, evidence proofs, gaps, costs
+and a stop reason. Keep request times and the final reason with the watch in
+the attempt log. Forgetting the watch removes these rows. The decision version
+identifies the injected provider. A scripted provider supplies no evidence
+of a real model choosing the next step.
+
+### Scheduled public research and unfinished conversations
+
+An embedding may provide a separate `proactive.discovery` policy. Call
+`proactive.start(owner, wake)` once and keep its returned stop function, or
+call `proactive.cycle(owner, signal)` for a single bounded pass. The wake gets
+one published opening. It cannot drain other deliveries. Stop the timer and
+abort outstanding requests when detaching. Reopening the database starts
+nothing. This policy replaces the legacy scheduled job search for that
+instance. A public source still requires `proactive.investigation`. Due
+unfinished statements need no source provider. Both paths use the same
+owner evidence, presence checks, opening quota and timeline.
+
+Select one due watch or reviewed practice with a valid public goal. Pick the
+least recently considered topic first, including while another finding is
+waiting. Call the tool-free `opportunity` policy with the public goal, current
+time, hard expiry, previous result, edition and gaps. It can choose research,
+defer with a new time, or return no decision. Keep the reason and next time on
+the service. Enforce a 15-minute minimum interval per topic and version.
+An interrupted or inconclusive choice backs off for six hours. Never extend
+the interest. A quiet day suppresses openings while research can continue.
+There is no lifetime search count.
+
+The public loop checks the selected original and stages evidence locally.
+Compare every inspected passage across opportunities, including a changed
+final read and a round that staged nothing. If a parallel read fails, keep
+every sibling inspected before the deadline in either URL order. The reader
+must finish inspection while the session is valid. A request that returns
+late or an inspection that reaches the deadline supplies no proof. Keep the
+original stop reason, trace and cost of each attempt. Never retry a stopped scan.
+After a timeout, check the owner, current watch, cancellation and availability
+again before recording comparison digests. A failed scan may veto a queued
+opening. It cannot stage a finding, release an old hold or apply a correction.
+Reconcile before reviewing a waiting opening. An unaffected opening still
+requires its own timing, wording and original checks. For each owner and watch, keep
+local comparison digests for the subject, publisher and edition, and the exact
+asserted value of each requested field. A disagreement blocks that subject
+and field across restarts, even if only the old URL still works. A different
+job in the same watch stays eligible. A clause omitted by extraction can veto
+a finding. It cannot supply a fact, reach the model or clear another veto.
+Only the complete, eligible original selected by a successful scan can
+replace a named edition from its own publisher. An inconclusive choice,
+a missing URL, a stalled search, an unselected sibling or a changed final
+read cannot supply that authority. Other disputed editions remain in force.
+Forgetting the watch also removes these records. Older discovery databases
+can import their saved candidate facts. Keep a prior dispute on the affected
+subject and fields even if the opposing text was lost. A new read must match the missing
+original's recorded proof before its checked assertions can replace that hold.
+A successful scan may match checked siblings to these proofs. If the policy
+explicitly names an incomplete passage, compare only that passage with the
+historical proofs. This can account for fields the passage lacks. It cannot
+authorize a correction or stage a finding.
+
+Keep each disputed candidate and conflict round separate. Compare the exact
+passage with the candidate's saved field values from that round. An agreement,
+a later finding, a superseded assertion or a disagreement from another round
+or candidate cannot explain the old dispute. Keep at least one hold per field
+while the dispute remains unexplained. A legacy round can mix jobs. Confirm
+the disagreement for the affected job and identify unrelated proofs by exact
+reads in either order within the same owner and watch. Release only the
+checked fields of those proofs, including fields the passage never mentioned.
+Keep each assertion with its actual subject. A saved import or the same URL
+and edition cannot replace an inspection. All surviving contradictions still
+require a checked correction. Without a usable proof or enough information
+to identify the original dispute, keep the affected fields on hold.
+
+Reject a retracted or expired statement, an excluded result, or one already resolved.
+Keep the service's ordinary ten-minute idle requirement, device typing leases
+and local busy flag separate from research eligibility. A due unfinished
+statement requires a current owner passage and an unresolved source ID.
+Assistant suggestions and silence supply no authority.
+
+Before writing, ask the tool-free `decide` policy to say, skip or wait. Bind
+the answer to the candidate and keep content value and timing scores separate.
+Waiting records the condition, earliest review and final expiry. Check at
+most four times per candidate. Only a decision to speak reaches `compose`.
+Supply the owner passage, bounded related replies and verified facts. The
+writer uses Chinese prose with one `{{topic}}` marker and, for a finding,
+one `{{original}}` marker. Insert the checked text, version and attribution
+locally. Reject extra links, numbers, unsupported actions or missing markers.
+A separate, tool-free `verify` call must confirm the exact resulting text
+and evidence ID. The mechanical checks cannot establish the meaning of free
+prose. Reject an unclear result without a fallback message.
+
+Re-read the chosen original after writing and before opening the transaction.
+An immediate pass shares the original deadline, request count and units with
+the search. Each policy call costs two local units. A later review gets a new
+bounded pass within the candidate lifetime. In the publication transaction,
+check the owner sequence, mandate, freshness, activity, availability, resolution
+and duplicate key again. Publish one message linked to the owner statement.
+The ordinary delayed phone check also applies. Recovery recognizes the optional
+discovery tables separately so existing research databases remain valid.
+
+### Anonymous public transport
+
+`anonymousPublicResearch(options, network?)` implements the search and read
+contract. Configure one public HTTPS search URL without query parameters, a
+local result parser, a trusted original parser and a decision provider. Only
+the validated public query goes to the search URL as `q`. The reader accepts
+exact public URLs from the loop. It resolves once, rejects a mixed or nonpublic
+answer, and connects directly to one pinned address. Verify the original
+hostname through TLS and compare the peer address. There is no automatic
+redirect, cookie jar, login, credential forwarding, proxy or internal retry.
+Limit a read to ten seconds and 256 KiB of uncompressed UTF-8 content.
+Reject a login challenge or unsupported response. A temporary response can
+receive one separately charged retry from the public loop.
+
+The trusted local parser must establish publisher authority, scope, edition,
+location and applicability for each new origin. Its exact passage must appear
+in the returned document. Transport checks alone cannot establish that the
+page is authoritative. The optional network port is for isolated fixtures.
+Nothing configures a search service, model, network permission or live route
+by default.
 
 ## Optional device capabilities
 
@@ -580,3 +745,9 @@ ordinary changes for the same owner until the general queue can actually
 start. If a reply arrives while an opening awaits its receipt, deliver it
 once after that attempt, on the same listener. Stop, revocation or recovery
 must prevent a queued submission. Keep an uncertain opening unconfirmed.
+
+### Standalone research dependency
+
+The standalone service permits the Node DNS promises module for the public reader.
+Only an explicit lookup by that reader can use it. Importing the service does not
+perform a lookup. Other runtime imports remain restricted to the build allowlist.

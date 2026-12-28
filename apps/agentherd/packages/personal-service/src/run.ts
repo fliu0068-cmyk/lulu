@@ -760,3 +760,28 @@ export { interpretOriginals } from "./original-commands.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
 export type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";
+
+// Optional public research contracts. No provider starts on import.
+
+export {
+  type AnonymousNetwork,
+  type AnonymousResearchOptions,
+  anonymousPublicResearch,
+} from "./anonymous-research.ts";
+export type {
+  DiscoveryPolicy,
+  ExpressionView,
+  OpeningDecision,
+  OpeningView,
+  Opportunity,
+  OpportunityView,
+  VerificationView,
+} from "./discovery-policy.ts";
+export type { PublicQuestion } from "./interest-evidence.ts";
+export type { PublicFact, PublicOriginal, SourceEvidence } from "./public-evidence.ts";
+export type {
+  PublicResearchProvider,
+  ResearchDecision,
+  ResearchReport,
+  ResearchView,
+} from "./public-research.ts";

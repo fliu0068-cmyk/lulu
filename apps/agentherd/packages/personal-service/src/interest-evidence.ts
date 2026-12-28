@@ -9,6 +9,10 @@ export interface JobFilters {
   direct: boolean;
   exclude?: readonly string[];
 }
+export interface PublicQuestion {
+  subject: string;
+  fields: readonly string[];
+}
 export interface Evidence {
   topic: string;
   /** A stable semantic family. The visible topic can change without changing the subject. */
@@ -20,6 +24,8 @@ export interface Evidence {
   until?: number;
   due?: number;
   filters?: JobFilters;
+  /** Public terms in the owner's explicit watch. Never derive these from the private topic label. */
+  question?: PublicQuestion;
   reviewed?: boolean;
   reported?: boolean;
   tense?: "past" | "current" | "future";
@@ -46,15 +52,38 @@ export function validLabel(s: unknown): s is string {
     /^[\p{L}\p{N} .+#_-]+$/u.test(s)
   );
 }
-function validTerm(s: unknown): s is string {
-  return validLabel(s) && s.length <= 32 && !/[0-9]{5}|\.{2}|[.][a-z]{2,}\b/iu.test(s);
+export function sensitiveNumber(text: string) {
+  return /\p{Nd}{5}/u.test(normalize(text).replace(/[._+#-]/gu, ""));
+}
+
+export function validPublicTerms(terms: readonly string[]) {
+  if (
+    !terms.every(
+      (s) => validLabel(s) && s.length <= 32 && !/\.{2}|[.][a-z]{2,}\b/iu.test(normalize(s)),
+    )
+  )
+    return false;
+  // Check the whole projection as well as numeric fragments separated by field names.
+  return (
+    !sensitiveNumber(terms.join(" ")) &&
+    !sensitiveNumber(terms.filter((s) => !/\p{L}/u.test(s)).join(" "))
+  );
+}
+
+export function validQuestion(q: PublicQuestion) {
+  return (
+    !!q &&
+    Array.isArray(q.fields) &&
+    q.fields.length > 0 &&
+    q.fields.length <= 8 &&
+    validPublicTerms([q.subject, ...q.fields]) &&
+    new Set(q.fields.map(normalize)).size === q.fields.length
+  );
 }
 export function validFilters(f: JobFilters) {
   return (
     !!f &&
-    validTerm(f.city) &&
-    validTerm(f.role) &&
-    validTerm(f.position) &&
+    validPublicTerms([f.city, f.role, f.position]) &&
     typeof f.direct === "boolean" &&
     (f.exclude === undefined ||
       (Array.isArray(f.exclude) && f.exclude.length <= 100 && f.exclude.every(validLabel)))
@@ -186,6 +215,16 @@ export function validEvidence(m: Message, e: Evidence) {
     )
   )
     return false;
+  if (e.question !== undefined) {
+    const q = e.question;
+    if (
+      e.kind !== "watch" ||
+      e.filters !== undefined ||
+      !validQuestion(q) ||
+      ![q.subject, ...q.fields].every((s) => stated.includes(normalize(s)))
+    )
+      return false;
+  }
   if (e.until !== undefined && (!Number.isSafeInteger(e.until) || e.until <= m.at)) return false;
   if (e.kind === "watch" && e.until === undefined) return false;
   if (

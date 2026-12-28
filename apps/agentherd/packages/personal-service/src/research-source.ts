@@ -1,4 +1,4 @@
-import { type JobFilters, normalize, validLabel } from "./interest-evidence.ts";
+import { type JobFilters, normalize, validLabel, validPublicTerms } from "./interest-evidence.ts";
 import { clean, digest } from "./store.ts";
 
 /** The isolated reader attests authority, transport checks, exact coordinates and extracted facts.
@@ -154,6 +154,7 @@ export function sameOpening(a: Original, b: Original) {
   );
 }
 export function queries(f: JobFilters) {
+  if (!validPublicTerms([f.city, f.role, f.position])) return [];
   return [
     [f.city, f.role, f.position],
     [f.role, f.position],

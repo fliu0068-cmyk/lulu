@@ -958,6 +958,110 @@ half upload with progress and no save button. Complete it and list the new
 version. Run a separately authorized phone and native Mac check before claiming
 that a person actually received or opened any original.
 
+### E2E-LULU-PERSONAL-PUBLIC-RESEARCH
+
+In [public-research.test.ts](../../packages/personal-service/test/public-research.test.ts),
+admit a synthetic watch through the paired device client. Use a scripted
+decision provider and isolated search and read adapters. Keep the goal fixed.
+Replace the first original with one containing a fresh identifier. Expect
+a changed query only when needed, then a separate read of the chosen edition.
+Inspect the report, request arguments, attempt rows and empty opening queue.
+
+Use the same interface for a corrected public study and a job. Reject a bare
+title, missing origin, unsupported quote, conflicting values, headquarters
+address, expired job, changed edition or ambiguous correction. Omit one
+conflicting field from extraction and vary the case of a unit. Neither can
+produce a verified result. Try spaced and full-width identifiers in a watch,
+then combine numeric fragments in one query. Check for zero exposure at each
+boundary, including when a fresh public reference separates the fragments.
+Allow the same whole reference with a permitted subject containing a year.
+Keep private notes,
+exclusions and page instructions out of tool requests. Verify offline
+and out-of-scope calls make no network request. Charge simultaneous reads,
+a temporary failure, its retry and the final check individually. Exercise
+repeated evidence, an exhausted allowance, the next eligible run, timeout,
+quiet time, an owner stop, resolution and forgetting during a read. Late
+results cannot become verified evidence. Test real model selection, public
+network enforcement and delivery separately.
+
+### E2E-LULU-PERSONAL-DISCOVERY
+
+In [discovery.test.ts](../../packages/personal-service/test/discovery.test.ts),
+use a scripted policy, a virtual clock, SQLite and a simulated phone. Keep the
+owner question fixed. Return a complete original, a fresh random reference,
+a changed edition or only a title. Check the queries, citations, decision
+order, request budget, source checks and the number of visible openings.
+Replace the original across rounds with a conflicting report or a named
+correction. A working old URL cannot clear the conflict. Queue a finding,
+then fail one of two parallel reads in either URL order. A contrary sibling
+must block the opening now and on a later retry, even if extraction omitted
+its claim. An agreeing sibling still allows the usual final check. In the
+public research test, verify that a rejected read or an exhausted retry
+keeps the inspected source, the original stop reason and the attempt costs.
+
+Repeat with a stalled sibling. Trigger the session timer and separately
+advance the service clock. Check both URL orders and omitted extractions.
+Keep the on-time proof and the deadline result. Restart the scheduler on
+the same database and retry only the old URL. Require no opening for the
+disputed fact. Reject a late reply or an inspection that ends at the cutoff.
+Repeat during cancellation, owner stop, pause, expiry, loss of availability
+and forgetting. Check the remaining assertions, attempts and round records.
+A correction read alongside a timeout, a failed request or an exhausted
+retry cannot lift an earlier dispute. Read a named correction and then
+return no choice, stop without a URL, repeat the same query or select
+a different URL. Also try a temporary sibling and its one retry. Keep the
+comparison rows but require zero replacements and no opening after a scheduler
+restart with only the old URL. Change the original during its final check.
+Only a later successful selection of the correction may replace the old edition.
+For a partial historical passage, compare an inconclusive choice with an
+explicit review of the same proof. Only the review can account for old fields.
+
+Start with two disputed editions and no queued finding. Retry one alone
+before and after a restart. Require silence until a checked correction names the opposing
+edition. Try another publisher and a correction with no extracted fact.
+Omit a contrary field at a later scan and at the final read. It must still
+veto the finding without entering a model view. Keep an unrelated job in
+the same watch eligible. Forget the watch and check that the comparison
+records are gone. Upgrade a database with saved candidates and no comparison
+table. Compare a normal pending candidate with a disputed one. Retry the
+unchanged first source, a named correction alone, then altered text at the
+opposing URL and version. Keep the dispute until the original proof matches
+and the correction resolves it. Repeat without a saved proof and require
+silence. Upgrade a two-field finding with two opposing passages, each about
+one field. Recover the exact passages separately. Keep any unchecked field
+on hold after a narrower read. Require both publishers' named corrections
+before a single opening. Mix two jobs in one old round. Recover the unrelated
+job and the disputed passage in both orders. Only a checked correction may
+publish the first job. Repeat with only the unrelated proof and require
+silence. Alter its text at the same URL and version, then check another owner,
+another watch and a dispute without a trace. None may lose its hold.
+Lose the opposing proof but retain a passage agreeing with the candidate.
+Replay that passage before and after correcting a later disagreement. Repeat
+with just the agreement, a second conflict round and another disputed candidate
+for the same job. Check the exact residual holds and require silence on an
+unchanged retry. A backup series that already had the table must retain it.
+
+Keep one finding waiting while a second topic gets a turn. Repeat empty
+rounds, introduce new evidence and pass the owner's deadline. Compare typing,
+busy, quiet, offline, explicit deferral, withdrawal, chat during wording and
+idle states. Try invented text, a mismatched ID and a missing verification.
+Only a due statement from the owner may continue without news. Reopen the
+database behind recovery and compare the schema with an older installation.
+Mark an opening seen or change its source during a delayed phone check.
+
+For a job, deliver the opening once without a server ID. Ask an unquoted
+phone question, exclude the employer and save the answer. Verify the exact
+saved bytes, the desktop backlog and an empty action queue. The scripted
+answer checks continuity only. Test real model choice and actual receipt
+separately.
+
+In [anonymous-research.test.ts](../../packages/personal-service/test/anonymous-research.test.ts),
+inject DNS and HTTPS replies. Check the pinned host, address and request path.
+Reject nonpublic answers, peer changes, redirects, login pages, large responses,
+unattested text or a cancelled read. In the service test, connect this same
+adapter to the public loop and check that private context stays out of the
+search request. These fixtures do not contact the public internet.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
@@ -1190,3 +1294,9 @@ exactly one ordinary drain must pick up the reply without another poll.
 Repeat with stop, revocation, a gap and a revoked selection during SDK backoff.
 In the managed capability tests, copy, edit or fail a save before a due reminder.
 Only an unresolved withdrawal may keep that unrelated appointment on hold.
+
+### E2E-LULU-BUILT-READER
+
+Build the standalone service and run personal-service/bin/check-built.mjs on its
+installed directory. Use a synthetic resolver and HTTP reply. A valid result
+makes one request to the selected address. An empty resolution makes none.

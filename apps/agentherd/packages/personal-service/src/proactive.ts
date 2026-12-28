@@ -1,7 +1,10 @@
+import { Discovery } from "./discovery.ts";
+import type { DiscoveryPolicy } from "./discovery-policy.ts";
 import { type Account, matches, receiveContinuityMs } from "./inbox.ts";
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
+import type { PublicResearchProvider } from "./public-research.ts";
 import { Research, type ResearchProvider } from "./research.ts";
 import type { PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -9,7 +12,12 @@ import type { Message } from "./types.ts";
 
 export interface ProactiveOptions {
   zone: string;
-  provider: ResearchProvider;
+  /** Existing job-only scheduler. Optional when the new policy is supplied. */
+  provider?: ResearchProvider;
+  /** Opt in to reviewed watches, public evidence and unfinished owner statements. */
+  discovery?: DiscoveryPolicy;
+  /** A watch can use this explicitly. Scheduled use also requires the discovery policy. */
+  investigation?: PublicResearchProvider;
   /** An explicit reachability gate for the injected providers. Unknown means offline. */
   available: (owner: string) => boolean;
   /** No tools. Explicit mandates and later corrections belong to the foreground turn. */
@@ -27,9 +35,11 @@ type Wake = (message: Readonly<Message>) => Promise<void>;
 export class Proactive {
   readonly interests: Interests;
   readonly research: Research;
+  private readonly discovery?: Discovery;
   private readonly store: PersonalStore;
   private readonly options: ProactiveOptions;
   private readonly observers = new Map<string, Job>();
+  private readonly shutdown = new AbortController();
   private readonly cycles = new Map<string, AbortController>();
   private readonly reviews = new Map<string, AbortController>();
   private readonly justPublished = new Map<string, { id: string; at: number }>();
@@ -51,9 +61,16 @@ export class Proactive {
     this.options = options;
     this.interests = new Interests(store, timeline, options.zone);
     // Recheck availability between search, read, decision and the final source check.
+    const offline = async (): Promise<never> => {
+      throw Error("Legacy research unavailable");
+    };
     this.research = new Research(
       this.interests,
-      options.provider,
+      options.provider ?? {
+        search: offline,
+        read: offline,
+        decide: offline,
+      },
       undefined,
       account
         ? {
@@ -68,6 +85,8 @@ export class Proactive {
           }
         : undefined,
     );
+    if (options.discovery)
+      this.discovery = new Discovery(this.research, options.discovery, options.investigation);
     this.unsubscribe = store.subscribe((owner) => {
       if (!this.working(owner)) return;
       const head = store.head(owner);
@@ -251,7 +270,7 @@ export class Proactive {
   }
 
   eligible = (m: Message) => {
-    const choice = this.research.eligible(m);
+    const choice = this.discovery?.eligible(m) ?? this.research.eligible(m);
     return choice === "send" && !this.online(m.owner) ? "later" : choice;
   };
 
@@ -266,10 +285,10 @@ export class Proactive {
       const controller = new AbortController();
       this.reviews.set(owner, controller);
       try {
-        return await this.research.recheck(message, {
-          signal: controller.signal,
-          available: () => this.online(owner),
-        });
+        const options = { signal: controller.signal, available: () => this.online(owner) };
+        if (this.discovery?.eligible(message))
+          return (await this.discovery.recheck(message, options)) ?? "skip";
+        return await this.research.recheck(message, options);
       } finally {
         this.reviews.delete(owner);
         this.disarmIfIdle(owner);
@@ -277,7 +296,24 @@ export class Proactive {
     };
   }
 
-  /** One due work item, with a persisted six-hour search slot and one shared daily opening. */
+  /** No scheduler, posting, mail, or delivery authority crosses this boundary. */
+  async investigate(
+    owner: string,
+    topic: string,
+    options: { signal?: AbortSignal; offline?: boolean } = {},
+  ) {
+    const provider = this.options.investigation;
+    if (!provider || options.offline || !this.online(owner)) return;
+    const signal = options.signal
+      ? AbortSignal.any([this.shutdown.signal, options.signal])
+      : this.shutdown.signal;
+    return this.research.investigate(owner, topic, provider, {
+      signal,
+      available: () => this.online(owner),
+    });
+  }
+
+  /** One scheduler per owner. Both policies share the ordinary daily opening slot. */
   async cycle(owner: string, external?: AbortSignal): Promise<Message | undefined> {
     if (
       external?.aborted ||
@@ -292,6 +328,13 @@ export class Proactive {
     this.cycles.set(owner, abort);
     try {
       const opts = { signal, available: () => this.online(owner) };
+      if (this.discovery) {
+        const message = await this.discovery.cycle(owner, opts);
+        if (message && !this.closed)
+          this.justPublished.set(owner, { id: message.id, at: message.at });
+        return message;
+      }
+      if (!this.options.provider) return;
       const candidate = this.research.waiting(owner) ?? (await this.research.tick(owner, opts));
       if (signal.aborted || !this.online(owner)) return;
       if (candidate) {
@@ -336,6 +379,7 @@ export class Proactive {
 
   close() {
     this.closed = true;
+    this.shutdown.abort();
     clearTimeout(this.expiry);
     for (const controller of this.admitted) controller.abort();
     this.unsubscribe();
