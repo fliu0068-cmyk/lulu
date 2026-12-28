@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -62,4 +70,27 @@ it("rejects an added executor, link and extra package even in a warm tree", () =
   const root = client();
   symlinkSync(join(root, "main.js"), join(root, "renderer/assets/cached.js"));
   expect(() => verifyPersonalClient(root, false)).toThrow(/Invalid/);
+});
+
+it.each(["renderer", "renderer/assets"])("rejects a linked %s with identical files", (folder) => {
+  const root = client();
+  const outside = mkdtempSync(join(tmpdir(), "personal-outside-"));
+  onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+  const target = join(outside, "original");
+  renameSync(join(root, folder), target);
+  symlinkSync(target, join(root, folder), "dir");
+  expect(() => verifyPersonalClient(root, false)).toThrow(/directory/);
+  expect(() => personalInventory(root, ["electron"], false)).toThrow(/directory/);
+});
+
+it("requires execute permission on the Mac prompt at build time and after copying", () => {
+  const root = client();
+  const helper = join(root, "lulu-private-prompt");
+  writeFileSync(helper, "test", { mode: 0o700 });
+  const manifest = personalInventory(root, ["electron"], true);
+  writeFileSync(join(root, inventoryName), JSON.stringify(manifest));
+  expect(verifyPersonalClient(root, true).inventory).toEqual(manifest);
+  chmodSync(helper, 0o600);
+  expect(() => verifyPersonalClient(root, true)).toThrow(/executable/);
+  expect(() => personalInventory(root, ["electron"], true)).toThrow(/executable/);
 });

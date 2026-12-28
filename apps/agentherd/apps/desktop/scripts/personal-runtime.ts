@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 // SSR treats dependencies as external by default. They never appear in chunk.modules.
 const external = new Set([
@@ -35,17 +35,22 @@ export function personalInventory(directory: string, imports: Iterable<string>, 
   if (mac) required.add("lulu-private-prompt");
   const entries: { path: string; size: number; sha256: string }[] = [];
   function visit(folder: string) {
-    const root = join(directory, folder);
+    // A trailing slash makes lstat follow a directory symlink on POSIX.
+    const root = resolve(directory, folder);
     if (!lstatSync(root).isDirectory()) throw Error("Invalid personal client directory");
     for (const entry of readdirSync(root).sort()) {
-      const path = folder + entry;
+      const path = folder ? `${folder}/${entry}` : entry;
       if (path === "renderer" || path === "renderer/assets") {
-        visit(`${path}/`);
+        visit(path);
         continue;
       }
       const info = lstatSync(join(directory, path));
       if (!info.isFile() || info.nlink !== 1 || info.size < 1)
         throw Error(`Invalid personal file: ${path}`);
+      if (mac && path === "lulu-private-prompt") {
+        if (!(info.mode & 0o100)) throw Error("Personal prompt is not executable by its owner");
+        accessSync(join(directory, path), constants.X_OK);
+      }
       if (path === inventoryName) continue;
       if (!required.delete(path) && !asset.test(path))
         throw Error(`Unexpected personal file: ${path}`);

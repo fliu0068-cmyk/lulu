@@ -199,9 +199,13 @@ node packages/personal-service/bin/check-weixin-host.mjs "$SERVICE"
 node scripts/build-personal.ts "$CLIENT"
 node scripts/package-personal-mac.ts "$CLIENT" "$LOCAL_ELECTRON_ZIP" "$NEW_OUTPUT"
 codesign --verify --deep --strict "$NEW_OUTPUT/Lulu Personal.app"
-node test/check-personal-client.mjs "$ELECTRON" "$NEW_OUTPUT/Lulu Personal.app/Contents/Resources/app" "$PREVIOUS_CLIENT"
+node test/check-personal-client.mjs "$ELECTRON" "$NEW_OUTPUT/Lulu Personal.app/Contents/Resources/app" "$PREVIOUS_CLIENT" "$PRE_ONGOING_CLIENT"
 ```
 
-最后一步使用独立 Electron 可执行文件和上一版客户端目录，临时创建模拟连接。它先打开全新窗口，再用旧版配对，检查升级、停止、回退和重装。两份程序轮换使用同一份合成资料。实际使用时保留原资料目录，先退出旧应用。遇到文件校验失败、计数异常或无法继续原对话时停止切换，恢复上一份兼容程序。不要回滚档案或重发旧指令。
+打包时会拒绝指向包外的渲染目录或资源目录，也会拒绝没有执行权限的原生提示程序。最后一步使用独立 Electron 和模拟连接。可分别从 `c42ba99` 和 `e374c6a` 构建兼容前版 `PREVIOUS_CLIENT` 与持续模式上线前的 `PRE_ONGOING_CLIENT`。省略第四个参数就没有不兼容旧版的对照证据。
+
+检查先打开全新窗口，再用兼容前版配对，升级并停止一次。回退前，两个候选程序分别在未配对的临时目录读取同一组模拟数据。旧版只能读出 9 次模型请求，无法显示 12 条累计提交，必须在替换程序之前拦下。检查会比对原安装目录、构建编号、配对资料和计数，再用兼容前版完成回退，最后重装新程序并验证一问一答。
+
+这项检查只覆盖隔离的 Mac 客户端，服务端回退还要另验档案兼容性。实际切换前先退出旧应用，保留原资料目录。遇到文件校验失败、计数异常或无法继续原对话时停止切换。不要回滚档案或重发旧指令。
 
 `build.json` 记录版本、运行时校验值和本次构建编号。`personal-runtime.json` 列出应用文件和运行时依赖。临时签名只用于本机验证，未经过公证或正式发布。

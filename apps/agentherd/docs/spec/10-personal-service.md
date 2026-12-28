@@ -334,13 +334,22 @@ prompt and the fixed SSH transport.
 For a local macOS build, supply the exact Electron archive for the pinned desktop
 dependency and current architecture. The packager checks the archive against the
 installed checksums, requires a new destination, verifies the client before and after
-copying, and verifies an ad-hoc signature. Keep the runtime notices with the local
-build. An inventory detects changes to trusted inputs. It does not authenticate a
+copying, and verifies an ad-hoc signature. During inventory creation and verification,
+require real renderer and asset directories. A link to identical files outside the
+package is invalid. Require owner execute permission and executable access to the
+native Mac prompt. Keep the runtime notices with the local build. An inventory
+detects changes to trusted inputs. It does not authenticate a
 replacement inventory. This is a local test package only.
 
 Replace the application independently of the user profile. Stop on a changed payload,
 incompatible policy counters or a failed smoke test. Restore a compatible earlier
 application without copying back its profile or replaying previous work.
+Before switching the test installation, open the candidate in a fresh unpaired home
+and send it the ongoing status over the simulated control pipe. Check the mode, both
+counts, limits and readiness through the candidate's own preload. A pre-ongoing Mac
+can still display a request count while losing the submission count. Block that
+rollback and leave the installed program and owner record in place. This check
+covers the Mac reader. Service rollback still requires a compatible vault and database.
 
 ## Private Mac connection
 

@@ -6,6 +6,7 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -144,9 +145,64 @@ function server() {
   server.emit("connection", Duplex.from({ readable: process.stdin, writable: process.stdout }));
 }
 
+function launch(runtime, root, build, trial, frame) {
+  const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
+    cwd: root,
+    timeout: 22000,
+    input: frame ? JSON.stringify(frame) : "",
+    env: {
+      HOME: root,
+      TMPDIR: root,
+      PATH: "/usr/bin:/bin",
+      XDG_CONFIG_HOME: root,
+      XDG_CACHE_HOME: root,
+    },
+    encoding: "utf8",
+  });
+  if (result.status !== 0 || !result.stdout.includes("PASSED")) {
+    const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
+    throw Error(`Failed ${trial} at ${stage}`);
+  }
+  return result.stdout;
+}
+
+// Check the candidate's actual IPC reader in a disposable, unpaired home.
+// Never give the candidate the installed profile before it passes this check.
+function rollback(runtime, root, candidate) {
+  const probe = mkdtempSync(join(root, "reader-"));
+  const frame = fixtures(probe);
+  const counters = readFileSync(join(root, "ongoing"));
+  writeFileSync(join(probe, "ongoing"), counters);
+  const output = launch(runtime, probe, candidate, "reader", frame);
+  for (const name of ["invitations", "stops", "sends", "unexpected"])
+    assert(!existsSync(join(probe, name)));
+  const lines = output.split("\n").filter((line) => line.startsWith("READER "));
+  assert.equal(lines.length, 1);
+  const observed = JSON.parse(lines[0].slice("READER ".length));
+  const expected = JSON.parse(counters);
+  if (
+    observed.attempts !== expected.attempts ||
+    observed.usagePolicy !== expected.usagePolicy ||
+    observed.submissions !== expected.submissions ||
+    observed.canSend !== expected.ongoingCanSend ||
+    observed.limit !== expected.limit ||
+    observed.remainingSends !== expected.remainingSends
+  )
+    throw Object.assign(Error("Rollback blocked before switch: incompatible ongoing reader"), {
+      observed,
+    });
+  const installed = join(root, "installed");
+  renameSync(installed, join(root, "new"));
+  renameSync(candidate, installed);
+}
+
 async function main() {
-  const [runtime, build, previous] = process.argv.slice(2).map((p) => resolve(p));
+  const [runtime, build, previous, incompatible, ...extra] = process.argv
+    .slice(2)
+    .map((p) => resolve(p));
+  assert.equal(extra.length, 0);
   assert(existsSync(runtime) && existsSync(join(build, "main.js")));
+  const { verifyPersonalClient } = await import("../scripts/personal-runtime.ts");
   const root = mkdtempSync(join(tmpdir(), "smoke-"));
   try {
     const frame = fixtures(root);
@@ -155,7 +211,6 @@ async function main() {
     const rounds = ["empty", "pipe", "resume"];
     if (previous) {
       // Exercise the same local profile across a real payload change, rollback and removal.
-      const { verifyPersonalClient } = await import("../scripts/personal-runtime.ts");
       verifyPersonalClient(build);
       assert(existsSync(join(previous, "main.js")));
       assert.notEqual(resolve(previous), resolve(build));
@@ -176,8 +231,35 @@ async function main() {
         cpSync(build, installed, { recursive: true });
       }
       if (trial === "rollback") {
-        renameSync(installed, join(root, "new"));
-        renameSync(join(root, "old"), installed);
+        if (incompatible) {
+          const candidate = join(root, "unsupported");
+          cpSync(incompatible, candidate, { recursive: true });
+          const current = verifyPersonalClient(installed).buildId;
+          const inode = lstatSync(installed).ino;
+          const files = [
+            "Lulu Personal/owner/connection.json",
+            "ongoing",
+            "invitations",
+            "stops",
+          ].map((name) => join(root, name));
+          const before = files.map((path) => readFileSync(path));
+          assert.throws(() => rollback(runtime, root, candidate), {
+            message: "Rollback blocked before switch: incompatible ongoing reader",
+            // The pre-ongoing Mac reads requests, drops submissions and reports no readiness.
+            observed: { attempts: 9, canSend: false, limit: null, remainingSends: null },
+          });
+          assert.equal(lstatSync(installed).ino, inode);
+          assert.equal(verifyPersonalClient(installed).buildId, current);
+          assert(!existsSync(join(root, "new")));
+          assert(existsSync(candidate));
+          assert(!existsSync(join(root, "sends")));
+          for (const [index, path] of files.entries())
+            assert(readFileSync(path).equals(before[index]));
+          console.log(
+            "Blocked incompatible reader before rollback. Preserved payload, profile and counters.",
+          );
+        }
+        rollback(runtime, root, join(root, "old"));
       }
       if (trial === "reinstall") {
         rmSync(installed, { recursive: true });
@@ -185,28 +267,25 @@ async function main() {
         assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
         renameSync(join(root, "new"), installed);
       }
-      if (trial === "resume") writeFileSync(join(root, "ongoing"), "");
-      const result = childProcess.spawnSync(
+      if (trial === "resume")
+        writeFileSync(
+          join(root, "ongoing"),
+          JSON.stringify({
+            usagePolicy: "ongoing",
+            ongoingCanSend: true,
+            attempts: 9,
+            limit: null,
+            submissions: 12,
+            remainingSends: null,
+          }),
+        );
+      launch(
         runtime,
-        [script, previous ? installed : build, process.execPath, trial],
-        {
-          cwd: root,
-          timeout: 22000,
-          input: trial === "pipe" ? JSON.stringify(frame) : "",
-          env: {
-            HOME: root,
-            TMPDIR: root,
-            PATH: "/usr/bin:/bin",
-            XDG_CONFIG_HOME: root,
-            XDG_CACHE_HOME: root,
-          },
-          encoding: "utf8",
-        },
+        root,
+        previous ? installed : build,
+        trial,
+        trial === "pipe" ? frame : undefined,
       );
-      if (result.status !== 0 || !result.stdout.includes("PASSED")) {
-        const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
-        throw Error(`Failed ${trial} at ${stage}`);
-      }
       if (previous) {
         assert.equal(readFileSync(join(legacy, "approvals.json"), "utf8"), '["awaiting-owner"]');
         assert.equal(
@@ -223,7 +302,7 @@ async function main() {
 }
 
 async function electron() {
-  const { app, BrowserWindow } = await import("electron");
+  const { app, BrowserWindow, dialog } = await import("electron");
   const [build, node, trial] = process.argv.slice(2);
   const root = process.cwd();
   assert(existsSync(join(root, "local.cnf")));
@@ -266,10 +345,12 @@ async function electron() {
     assert.equal(executable, "/usr/bin/ssh");
     assert.equal(args.at(-2), "ubuntu@192.0.2.1");
     const command = args.at(-1);
+    if (trial === "reader" && command !== "lulu-control") unexpected();
     assert(["lulu-tunnel", "lulu-control"].includes(command));
     return spawn(node, [script, command], { env: {}, cwd: root, stdio: "pipe" });
   };
   syncBuiltinESMExports();
+  dialog.showOpenDialog = dialog.showSaveDialog = unexpected;
   BrowserWindow.prototype.show = () => {};
   const step = (name) => console.log(`CHECK ${name}`);
   step("launch");
@@ -302,7 +383,15 @@ async function electron() {
   await until(() => run("!!document.querySelector('main')"));
   assert.equal(app.getName(), "Lulu Personal");
   assert.equal(app.getPath("userData"), join(root, "Lulu Personal"));
-  if (trial === "empty") {
+  if (trial === "reader") {
+    step("reader");
+    await until(() => run("window.luluOwner.read().then(s => s.status?.weixin === 'polling')"));
+    const reading = await run(`window.luluOwner.read().then(({ status }) => {
+      const { usagePolicy, submissions, attempts, canSend, limit, remainingSends } = status;
+      return { usagePolicy, submissions, attempts, canSend, limit, remainingSends };
+    })`);
+    console.log(`READER ${JSON.stringify(reading)}`);
+  } else if (trial === "empty") {
     await until(() => has("选择连接文件夹"));
     assert(await fits());
     assert(
@@ -421,16 +510,7 @@ else if (process.argv[2] === "lulu-control") {
             attempts: 0,
             limit: 20,
             remainingSends: 6,
-            ...(existsSync("ongoing")
-              ? {
-                  usagePolicy: "ongoing",
-                  ongoingCanSend: true,
-                  attempts: 9,
-                  limit: null,
-                  submissions: 12,
-                  remainingSends: null,
-                }
-              : {}),
+            ...(existsSync("ongoing") ? JSON.parse(readFileSync("ongoing", "utf8")) : {}),
           };
     process.stdout.write(`${JSON.stringify({ ok: true, ...data })}\n`);
   });
