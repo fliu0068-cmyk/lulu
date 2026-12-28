@@ -1,4 +1,5 @@
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
+import { heldInterestTarget, settleHeldInterest } from "./interest-holds.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
 import { Research, type ResearchProvider } from "./research.ts";
@@ -85,6 +86,7 @@ export class Proactive {
       if (d.op === "watch" && d.evidence.kind === "watch") {
         const topic = this.interests.record(owner, id, d.evidence);
         if (!topic) throw Error("invalid watch");
+        settleHeldInterest(this.interests.timeline, input, d);
         receipts.push(`已关注「${topic.topic}」，截止 ${this.interests.date(topic.until)}。`);
         continue;
       }
@@ -126,14 +128,16 @@ export class Proactive {
           .run(owner, input.seq);
         if (limited.changes !== 1) throw Error("untrusted interest control");
       }
+      // A successful forget removes the evidence used to identify this topic.
+      const target = narrowOnly ? undefined : heldInterestTarget(this.store.db, owner, d.topic);
       const updated = this.interests.change(owner, id, d.topic, changes, d.span);
+      if (
+        !updated &&
+        (changes.length !== 1 || changes[0].kind !== "forget" || this.interests.get(owner, d.topic))
+      )
+        throw Error("unresolved interest control");
+      if (target) settleHeldInterest(this.interests.timeline, input, { ...d, changes }, target);
       if (!updated) {
-        if (
-          changes.length !== 1 ||
-          changes[0].kind !== "forget" ||
-          this.interests.get(owner, d.topic)
-        )
-          throw Error("unresolved interest control");
         receipts.push("已忘掉这项兴趣和派生记录。原对话、已有备份和外部副本仍保留。");
         continue;
       }

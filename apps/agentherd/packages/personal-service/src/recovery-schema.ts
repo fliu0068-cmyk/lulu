@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ArtifactStore } from "./artifacts.ts";
 import { addModelUsage } from "./host-model.ts";
 import { installReceiveOrder } from "./inbox.ts";
+import { installInterestHolds } from "./interest-holds.ts";
 import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { OwnerMemory } from "./memory.ts";
@@ -18,7 +19,15 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "memory" | "order" | "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName =
+  | "memory"
+  | "memoryInterestHolds"
+  | "order"
+  | "model"
+  | "presence"
+  | "interests"
+  | "research"
+  | "mail";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -51,6 +60,8 @@ function references() {
     addModelUsage(service.store.db);
     const model = objects(service.store.db);
     new OwnerMemory(service.store, service.timeline).close();
+    const memory = objects(service.store.db);
+    installInterestHolds(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
       ["order", added(required, order)],
@@ -59,7 +70,8 @@ function references() {
       ["research", added(interestsSchema, research)],
       ["mail", added(research, mail)],
       ["model", added(mail, model)],
-      ["memory", added(model, supported)],
+      ["memory", added(model, memory)],
+      ["memoryInterestHolds", added(memory, supported)],
     ];
     return { required, supported, groups };
   } finally {
@@ -103,6 +115,8 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
       .get()
   )
     throw Error("Missing model usage");
+  if (installed.has("memoryInterestHolds") && !installed.has("memory"))
+    throw Error("Recovery module memoryInterestHolds requires memory");
   if (installed.has("research")) {
     for (const dependency of ["presence", "interests"] as const) {
       if (!installed.has(dependency))

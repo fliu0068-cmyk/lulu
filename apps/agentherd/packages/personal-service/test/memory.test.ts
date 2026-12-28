@@ -1316,3 +1316,385 @@ test.each([
     check(again);
   },
 );
+
+function mixedRecovery() {
+  const path = file();
+  const account = { owner, generation: 1, bot: "bot", sender: "sender" };
+  let cursor = "";
+  let decision: Awaited<ReturnType<NonNullable<PersonalOptions["interpret"]>>> = {
+    pending: "unrelated",
+  };
+  const open = () => fixture({ path, interpret: async () => decision });
+  let h = open();
+  const proposal = (source: string) => ({
+    source,
+    step: "mail",
+    target: "recipient",
+    object: "body",
+    version: 1,
+    mandate: "send",
+    revision: 1,
+  });
+  const prior = h.service.actions.prepare(owner, proposal(h.input("Original request").id));
+  for (const [key, value] of [
+    ["city", "Nanjing"],
+    ["role", "Engineer"],
+  ]) {
+    const m = h.input(value);
+    h.memory.apply(owner, m.id, [{ ...fact(m), key }]);
+  }
+  for (const topic of ["Rust", "Swift", "Go"]) {
+    const m = h.input(`Track ${topic}`);
+    h.interests.record(owner, m.id, {
+      ...practice(m),
+      topic,
+      family: topic,
+      kind: "watch",
+      until: start + day,
+    });
+    if (topic !== "Go")
+      h.interests.change(owner, h.input(`Stop ${topic}`).id, topic, { kind: "stop" });
+  }
+  h.service.inbox.bind(account);
+  function edit(m: Message, key: string, op: "correct" | "forget"): MemoryDirective {
+    return {
+      ...fact(m, op),
+      key,
+      span: [op === "forget" ? m.text.indexOf("forget my") : 0, m.text.length],
+    };
+  }
+  return {
+    get current() {
+      return h;
+    },
+    prior,
+    proposal,
+    async recover(text: string, interests: InterestDirective[], key: string | string[] = "city") {
+      h.service.inbox.suspend(account);
+      const next = String(Number(cursor) + 1);
+      const [m] = h.service.inbox.receive({
+        ...account,
+        continuous: true,
+        previous: cursor,
+        next,
+        messages: [{ ...account, text, direct: true, at: start, id: next }],
+      });
+      cursor = next;
+      decision = {
+        pending: "unrelated",
+        memory: [key].flat().map((k) => edit(m, k, "forget")),
+        interests,
+      };
+      await h.service.resume(owner);
+      return m;
+    },
+    async send(
+      text: string,
+      replyTo?: string,
+      interests?: InterestDirective[],
+      key?: string,
+      offline = false,
+      conflict = false,
+    ) {
+      const m = h.service.inbox.desktop(owner, randomUUID(), text, replyTo);
+      if (!m) throw Error("Missing clarification");
+      decision = {
+        pending: "unrelated",
+        memory: key
+          ? [{ ...edit(m, key, "correct"), op: conflict ? "conflict" : "correct" }]
+          : undefined,
+        interests,
+        noResearch: offline,
+      };
+      h.service.schedule(owner);
+      await h.service.idle(owner);
+      return m;
+    },
+    async reopen() {
+      h.service.close();
+      h = open();
+      const next = String(Number(cursor) + 1);
+      h.service.receive({ ...account, continuous: true, previous: cursor, next, messages: [] });
+      cursor = next;
+      await h.service.idle(owner);
+    },
+    held: () => h.service.inbox.pending(owner).map((r) => r.seq),
+    city: () => h.memory.recall(owner, { scope: "jobs", keys: ["city"] }).map((r) => r.text),
+  };
+}
+
+function control(topic: string, kind: "resume" | "stop" | "quiet" | "forget" | "clarify", at = 0) {
+  return {
+    op: "change" as const,
+    topic,
+    span: [at, at + kind.length + 1 + topic.length] as const,
+    changes: [{ kind }],
+  };
+}
+
+test.each(["city", "watch"] as const)(
+  "a verified reply settles a recovered watch and city independently, %s first",
+  async (first) => {
+    const h = mixedRecovery();
+    const rust = control("Rust", "resume");
+    const source = await h.recover("Resume Rust and forget my city", [rust]);
+    const correct = () => h.send("Beijing", undefined, undefined, "city");
+    const resume = () => h.send("Resume Rust", source.id, [rust]);
+    const one = await (first === "city" ? correct() : resume());
+    expect(h.held()).toEqual([source.seq]);
+    expect(h.city()).toEqual(first === "city" ? ["Beijing"] : []);
+    expect(h.current.interests.get(owner, "Rust")?.state).toBe(
+      first === "city" ? "stopped" : "active",
+    );
+    expect(h.current.service.actions.pauseReason(owner)).toBeDefined();
+    await h.reopen();
+    expect(h.held()).toEqual([source.seq]);
+    const two = await (first === "city" ? resume() : correct());
+    const resumed = first === "city" ? two : one;
+    expect(h.city()).toEqual(["Beijing"]);
+    expect(h.current.interests.get(owner, "Rust")).toMatchObject({
+      state: "active",
+      control: { source: resumed.id, span: rust.span },
+    });
+    const fresh = await h.send("Independent request");
+    const { actions } = h.current.service;
+    const id = actions.prepare(owner, h.proposal(fresh.id));
+    const send = vi.fn(async () => ({ state: "accepted" as const }));
+    expect((await actions.submit(owner, id, send)).state).toBe("accepted");
+    expect(h.held()).toEqual([]);
+    await h.reopen();
+    expect(h.held()).toEqual([]);
+    expect(h.current.interests.valid(h.current.interests.get(owner, "Rust"))).toBe(true);
+    expect(() => h.current.service.actions.prepare(owner, h.proposal(source.id))).toThrow(
+      "inactive",
+    );
+    expect(
+      h.current.interests.change(owner, source.id, "Swift", { kind: "resume" }),
+    ).toBeUndefined();
+    expect(h.current.interests.change(owner, source.id, "Go", { kind: "stop" })).toBeUndefined();
+    expect(h.current.interests.get(owner, "Go")?.state).toBe("active");
+    expect((await h.current.service.actions.submit(owner, h.prior, send)).state).toBe("ready");
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("a verified reply settles only matching controls and preserves the recovered mute", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const swift = control("Swift", "resume");
+  const mixed = "Resume Rust and resume Swift and quiet Go and forget my city";
+  const mute = control("Go", "quiet", mixed.indexOf("quiet"));
+  const source = await h.recover(mixed, [
+    rust,
+    control("Swift", "resume", mixed.indexOf("resume")),
+    mute,
+  ]);
+  const notice = h.current.service.timeline
+    .page(owner, source.seq)
+    .messages.find((m) => m.replyTo === source.id);
+  expect(notice?.kind).toBe("status");
+  await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Resume Rust", source.id, [rust]);
+  await h.reopen();
+  expect(h.held()).toEqual([source.seq]);
+  expect(h.current.interests.get(owner, "Rust")?.state).toBe("active");
+  expect(h.current.interests.get(owner, "Swift")?.state).toBe("stopped");
+  await h.send("Quiet Swift", source.id, [control("Swift", "quiet")]);
+  await h.send("Clarify Swift", source.id, [control("Swift", "clarify")]);
+  await h.send("Resume Swift", source.id, [swift], undefined, true);
+  expect(h.held()).toEqual([source.seq]);
+  expect(h.current.interests.get(owner, "Swift")?.state).toBe("stopped");
+  await h.send("Resume Swift", notice?.id, [swift]);
+  expect(h.held()).toEqual([]);
+  const go = h.current.interests.get(owner, "Go");
+  expect(go).toMatchObject({
+    quietDay: h.current.interests.date(start),
+    control: { source: source.id, span: mute.span },
+  });
+  expect(h.current.interests.valid(go)).toBe(true);
+  expect(h.current.interests.change(owner, source.id, "Rust", { kind: "stop" })).toBeUndefined();
+  expect(h.current.interests.change(owner, source.id, "Go", { kind: "resume" })).toBeUndefined();
+});
+
+test("a verified reply distinguishes competing originals and never falls back from a wrong reference", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const a = await h.recover("Resume Rust and forget my city", [rust]);
+  const b = await h.recover("Resume Rust and forget my role", [rust], "role");
+  const city = await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Designer", undefined, undefined, "role");
+  await h.send("Resume Rust", undefined, [rust]);
+  expect(h.held()).toEqual([a.seq, b.seq]);
+  await h.send("Resume Rust", city.id, [rust]);
+  expect(h.held()).toEqual([a.seq, b.seq]);
+  await h.send("Resume Rust", b.id, [rust]);
+  expect(h.held()).toEqual([a.seq]);
+  await h.reopen();
+  await h.send("Resume Rust", b.id, [rust]);
+  expect(h.held()).toEqual([a.seq]);
+  await h.send("Resume Rust", a.id, [rust]);
+  expect(h.held()).toEqual([]);
+});
+
+test("a verified reply cannot settle an ambiguous fact in a multi-slot request", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const source = await h.recover(
+    "Resume Rust and forget my city and role",
+    [rust],
+    ["city", "role"],
+  );
+  await h.send("Resume Rust", source.id, [rust]);
+  await h.send("Beijing", undefined, undefined, "city");
+  expect(h.held()).toEqual([source.seq]);
+  await h.send("Undecided", undefined, undefined, "role", false, true);
+  expect(h.held()).toEqual([source.seq]);
+  await h.reopen();
+  h.current.memory.rebuild(owner);
+  await h.send("Designer", undefined, undefined, "role");
+  expect(h.held()).toEqual([]);
+  expect(h.city()).toEqual(["Beijing"]);
+});
+
+test("a verified reply only settles the indicated matter after validating the fresh change", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const scoped = { ...rust, matter: "parser" };
+  const source = await h.recover("Resume Rust and forget my city", [scoped]);
+  await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Resume Rust", source.id, [rust]);
+  expect(h.held()).toEqual([source.seq]);
+  const failed = await h.send("Resume Rust", source.id, [{ ...scoped, expectedVersion: 999 }]);
+  expect(h.held()).toEqual([source.seq, failed.seq]);
+  const fresh = await h.send("Resume Rust", undefined, [scoped]);
+  expect(h.held()).toEqual([failed.seq]);
+  expect(h.current.interests.get(owner, "Rust")?.control?.source).toBe(fresh.id);
+});
+
+test("a verified reply can settle an unexecuted watch and forget together, without replaying either", async () => {
+  const h = mixedRecovery();
+  const watch: InterestDirective = {
+    op: "watch",
+    evidence: {
+      kind: "watch",
+      subject: "self",
+      matter: "editions",
+      topic: "Zig",
+      span: [0, 9],
+      until: start + day,
+    },
+  };
+  const forget = control("Rust", "forget", 14);
+  const source = await h.recover("Watch Zig and forget Rust and forget my city", [watch, forget]);
+  await h.send("Beijing", undefined, undefined, "city");
+  expect(h.current.interests.get(owner, "Rust")?.state).toBe("stopped");
+  expect(h.current.interests.get(owner, "Zig")).toBeUndefined();
+  const fresh = await h.send("Watch Zig and forget Rust", source.id, [watch, forget]);
+  expect(h.held()).toEqual([]);
+  await h.reopen();
+  expect(h.current.interests.get(owner, "Rust")).toBeUndefined();
+  expect(h.current.interests.support(owner, "Zig").map((e) => e.source)).toEqual([fresh.id]);
+});
+
+test("a verified reply cannot discharge an ungrounded sibling", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const malformed = { ...control("Swift", "resume"), span: [0, 0] as const };
+  const source = await h.recover("Resume Rust and resume Swift and forget my city", [
+    rust,
+    malformed,
+  ]);
+  await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Resume Rust", source.id, [rust]);
+  await h.send("Resume Swift", source.id, [control("Swift", "resume")]);
+  await h.reopen();
+  expect(h.held()).toEqual([source.seq]);
+  expect(h.current.service.actions.pauseReason(owner)).toBeDefined();
+});
+
+test("a verified reply cannot substitute a new watch that reuses a forgotten name", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const source = await h.recover("Resume Rust and forget my city", [rust]);
+  await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Forget Rust", undefined, [control("Rust", "forget")]);
+  await h.send("Track Rust", undefined, [
+    {
+      op: "watch",
+      evidence: {
+        topic: "Rust",
+        family: "game",
+        matter: "new",
+        subject: "self",
+        kind: "watch",
+        until: start + day,
+        span: [0, 10],
+      },
+    },
+  ]);
+  await h.send("Resume Rust", source.id, [rust]);
+  expect(h.current.interests.get(owner, "Rust")?.state).toBe("active");
+  expect(h.held()).toEqual([source.seq]);
+});
+
+test("a verified reply never settles a turn whose later changes fail validation", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const source = await h.recover("Resume Rust and forget my city", [rust]);
+  await h.send("Beijing", undefined, undefined, "city");
+  const bad = await h.send("Resume Rust and stop Unknown", source.id, [
+    rust,
+    control("Unknown", "stop", 16),
+  ]);
+  expect(h.held()).toEqual([source.seq, bad.seq]);
+  expect(h.current.interests.get(owner, "Rust")?.state).toBe("stopped");
+  await h.reopen();
+  await h.send("Resume Rust", source.id, [rust]);
+  expect(h.held()).toEqual([bad.seq]);
+});
+
+test("a verified reply cannot infer a control from a legacy hold lacking item evidence", async () => {
+  const h = mixedRecovery();
+  const rust = control("Rust", "resume");
+  const source = await h.recover("Resume Rust and forget my city", [rust]);
+  h.current.service.store.db.exec("DROP TABLE personal_memory_interest_holds");
+  expect(verifyDatabase(h.current.service.store.db).has("memory")).toBe(true);
+  await h.reopen();
+  await h.send("Beijing", undefined, undefined, "city");
+  await h.send("Resume Rust", source.id, [rust]);
+  expect(h.held()).toEqual([source.seq]);
+});
+
+test("only an executed part of a fresh compound change settles the same topic", async () => {
+  const h = mixedRecovery();
+  const both = {
+    ...control("Rust", "resume"),
+    span: [0, 27] as const,
+    changes: [{ kind: "resume" as const }, { kind: "forget" as const }],
+  };
+  const source = await h.recover("Resume Rust and forget Rust and forget my city", [both]);
+  await h.send("Beijing", undefined, undefined, "city");
+  const fresh = await h.send("Resume Rust and forget Rust", source.id, [both], undefined, true);
+  expect(h.current.interests.get(owner, "Rust")).toBeUndefined();
+  expect(h.held()).toEqual([source.seq]);
+  expect(
+    h.current.service.store.db
+      .prepare(`SELECT settledBy FROM personal_memory_interest_holds
+    WHERE owner=? AND seq=? AND kind='interest' ORDER BY part`)
+      .all(owner, source.seq),
+  ).toEqual([{ settledBy: null }, { settledBy: fresh.seq }]);
+});
+
+test("a verified reply can settle a stale stop but a second recovered stop cannot", async () => {
+  const h = mixedRecovery();
+  const stop = control("Go", "stop");
+  const source = await h.recover("Stop Go and forget my city", [{ ...stop, expectedVersion: 999 }]);
+  await h.send("Beijing", undefined, undefined, "city");
+  expect(h.current.interests.get(owner, "Go")?.state).toBe("active");
+  const second = await h.recover("Stop Go and forget my role", [stop], "role");
+  await h.send("Designer", undefined, undefined, "role");
+  expect(h.current.interests.get(owner, "Go")?.control?.source).toBe(second.id);
+  expect(h.held()).toEqual([source.seq]);
+  await h.send("Stop Go", source.id, [stop]);
+  expect(h.held()).toEqual([]);
+});

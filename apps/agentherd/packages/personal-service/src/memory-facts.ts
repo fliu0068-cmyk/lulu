@@ -1,4 +1,5 @@
 import { normalize, ownerSpan, validLabel } from "./interest-evidence.ts";
+import { settleHeldFacts } from "./interest-holds.ts";
 import { derivedCopy, ownerSource } from "./owner-source.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -487,6 +488,7 @@ export class MemoryFacts {
         }
         const rows = this.affected(owner, d);
         if (rows.some((r) => r.seq >= m.seq)) throw Error("stale memory change");
+        if (d.op !== "conflict") settleHeldFacts(db, m, [{ scope, key: name }, ...rows]);
         for (const r of rows)
           if (r.state === "conflict" && r.endedBy !== null) holds.add(r.endedBy);
         if (d.op === "forget") {

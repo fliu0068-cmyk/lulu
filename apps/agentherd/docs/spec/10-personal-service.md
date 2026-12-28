@@ -120,6 +120,23 @@ If two changes compete for the same topic and source sequence, check the stop
 first. Keep rejected changes pending independently of any later fact correction.
 The receipt distinguishes applied controls, suspended memory and unexecuted work.
 
+For a mixed hold, record each disputed fact slot and each rejected watch change
+against the original owner, sequence and version. Keep source offsets and opaque
+identities for the topic evidence, matter and operation. A new owner instruction
+can settle only the parts it successfully applies. Match a direct reply to the
+original or its pause notice. Without a reference, require a single matching part.
+Never fall back from a wrong reference. A question, an ambiguous fact, an offline
+resume, a recovered restriction and a newly created watch with a reused name
+cannot settle the original request. Keep malformed or legacy holds without
+enough evidence paused. A standalone stop can cancel outstanding work.
+
+Persist each settlement with its fresh sequence. After all parts are settled,
+new work can proceed. The original remains non-actionable. Its applied restrictions
+can still be verified, but it cannot issue another control. Keep separate holds
+on actions that were already waiting. The optional recovery table is installed
+on the first mixed hold and requires the memory module. In a restored copy the
+inbox is inactive and these links confer no authority.
+
 A conflict, expiry, deletion or withdrawal never restores an older value. Retire
 existing aliases that share the owner, scope, original version, matter and overlapping
 span, even when the recall query names only an alias. A scoped forget removes those

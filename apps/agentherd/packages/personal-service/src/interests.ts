@@ -208,7 +208,16 @@ export class Interests {
     // A retracted change (especially a resume) is no longer an owner mandate.
     for (const seq of new Set([current.seq, current.version, current.mandateSeq])) {
       const control = this.timeline.at(t.owner, seq);
-      if (!control || !this.source(t.owner, control.id, seq !== current.mandateSeq)) return false;
+      if (
+        !control ||
+        !ownerSource(
+          this.timeline,
+          t.owner,
+          control.id,
+          seq !== current.mandateSeq ? "control" : "resolved",
+        )
+      )
+        return false;
     }
     const last = this.store.db
       .prepare(`SELECT source,version,kind,at,localDay FROM personal_interest_evidence

@@ -895,6 +895,13 @@ Recover a request to resume a stopped watch and forget a city. Check both batch
 positions, the next prompt and a city-only correction. Mix a valid stop with a
 stale version, a bad span or target, an invalid parameter and a competing mute.
 The stop and memory hold survive. Rejected changes stay pending after restart.
+Restate the watch and city in either order, reopening the writer between them.
+Check that one new simulated submission succeeds and old requests stay blocked.
+Vary the source reference, matter, duplicate topic, reused name and number of
+disputed slots. Keep an independent mute verifiable. Drop a filtered resume from
+a compound change and roll back a later failed change. Use
+`recovery-checkpoints.test.ts` to restore an older memory base with the new
+hold records. Verify their inactive state and reject a missing installed table.
 Create overlapping aliases before forgetting a fact or interest. Retain an
 adjacent span, a separate scope and a newer independent source. A prior resume
 cannot revive an older source when the latest support was forgotten.

@@ -8,6 +8,7 @@ import { HistoryImport, type ImportSnapshot } from "./import.ts";
 import { messageId } from "./import-types.ts";
 import { type Batch, Inbox } from "./inbox.ts";
 import { validLabel } from "./interest-evidence.ts";
+import { recordInterestHolds } from "./interest-holds.ts";
 import { type Change, hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
 import { type MemoryOptions, OwnerMemory } from "./memory.ts";
@@ -290,9 +291,9 @@ export class PersonalService {
   private narrowDuringHold(input: Turn["input"], restrictions: readonly InterestDirective[]) {
     const { proactive, store } = this;
     if (!proactive || !Array.isArray(restrictions) || restrictions.length > 12)
-      return { receipt: "", unresolved: true };
+      return { receipt: "", rejected: [undefined] };
     const receipts: string[] = [];
-    let unresolved = false;
+    const rejected: (InterestDirective | undefined)[] = [];
     const apply = (directive: InterestDirective) => {
       store.db.exec("SAVEPOINT held_interest");
       try {
@@ -304,7 +305,6 @@ export class PersonalService {
         store.db.exec("ROLLBACK TO held_interest; RELEASE held_interest");
         // A database failure invalidates the writer transaction, not just this control.
         if (error instanceof Error && "code" in error) throw error;
-        unresolved = true;
         return false;
       }
     };
@@ -326,17 +326,24 @@ export class PersonalService {
         !d.changes.length ||
         d.changes.length > 12
       ) {
-        unresolved = true;
+        rejected.push(d);
         continue;
       }
       const changes = d.changes.filter((c: Change) => c?.kind !== "resume" && c?.kind !== "forget");
-      if (changes.length !== d.changes.length) unresolved = true;
+      const deferred = d.changes.filter(
+        (c: Change) => c?.kind === "resume" || c?.kind === "forget",
+      );
+      if (deferred.length) rejected.push({ ...d, changes: deferred });
       if (!changes.length || apply({ ...d, changes })) continue;
       // A valid stop can stand alone even if a sibling change has invalid parameters.
-      if (changes.length > 1 && changes.some((c: Change) => c?.kind === "stop"))
+      const stopped =
+        changes.length > 1 &&
+        changes.some((c: Change) => c?.kind === "stop") &&
         apply({ ...d, changes: [{ kind: "stop" }] });
+      const rest = stopped ? changes.filter((c: Change) => c?.kind !== "stop") : changes;
+      if (rest.length) rejected.push({ ...d, changes: rest });
     }
-    return { receipt: receipts.join("\n"), unresolved };
+    return { receipt: receipts.join("\n"), rejected };
   }
 
   private holdMemory(
@@ -358,7 +365,10 @@ export class PersonalService {
         // Validate the restriction on the admitted row before closing it to all actions.
         // The transaction publishes only the final held state and the narrowed topic.
         this.inbox.resolve(owner, seq, "unrelated");
-        ({ receipt, unresolved } = this.narrowDuringHold(input, restrictions));
+        const result = this.narrowDuringHold(input, restrictions);
+        receipt = result.receipt;
+        unresolved = result.rejected.length > 0;
+        if (unresolved) recordInterestHolds(this.store.db, input, result.rejected);
         this.actions.assess(owner, seq, "uncertain");
       } else this.inbox.resolve(owner, seq, "uncertain");
       this.store.db
@@ -374,7 +384,7 @@ export class PersonalService {
         [
           receipt,
           "这项记忆已暂停使用。请重新说明要更正或忘记的内容。",
-          unresolved ? "另有关注变更未执行，请重新说明。" : "",
+          unresolved ? "另有关注变更未执行，请回复原消息或这条提示，说明要变更的关注和操作。" : "",
         ]
           .filter(Boolean)
           .join("\n"),
