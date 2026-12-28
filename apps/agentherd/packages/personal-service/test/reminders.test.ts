@@ -21,6 +21,8 @@ type Channel = {
     messages: unknown[];
     more?: boolean;
   }) => Message[];
+  canSend: () => boolean;
+  poll: (signal?: AbortSignal) => Promise<Message[]>;
   startReminders: () => () => void;
   flush: (eligible?: () => "send") => Promise<number>;
   close: () => void;
@@ -74,6 +76,10 @@ function fixture() {
   const sent: string[] = [];
   let serial = 10;
   let saved: unknown;
+  const available = vi.fn(() => true);
+  const updates = vi.fn(async (): Promise<unknown> => {
+    throw Error("unexpected poll");
+  });
   const submit = vi.fn(async (): Promise<unknown> => ({ ret: 0 }));
   function open(enabled = true) {
     const s = new PersonalService({
@@ -84,6 +90,8 @@ function fixture() {
     services.push(s);
     if (!s.inbox.binding(owner)) s.inbox.bind(account, start);
     const channel = personalChannel(s, account, {
+      updates,
+      available,
       context: {
         invalidate: () => {
           saved = undefined;
@@ -135,7 +143,7 @@ function fixture() {
     };
     return { s, channel, send, page, raw, history, openings, close };
   }
-  return { open, decisions, interpret, reminders, conversation, sent, submit };
+  return { open, decisions, interpret, reminders, conversation, sent, submit, updates, available };
 }
 
 test("a protected reminder entry is opt-in, owner-bound and independent of managed chat", () => {
@@ -702,4 +710,192 @@ test("a held replacement during a no-context wait prevents an ordinary flush fro
   expect(a.s.delivery.parts(owner, alert.id)).toMatchObject([{ state: "ready", attempts: 0 }]);
   await a.send("停止");
   expect(a.s.delivery.parts(owner, alert.id)).toMatchObject([{ state: "cancelled", attempts: 0 }]);
+});
+
+test.each(["failed poll", "malformed poll", "malformed direct page", "aborted poll"])(
+  "%s suspends deadline and ordinary flush until a complete successful drain",
+  async (failure) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    await a.send(request);
+    const cursor = a.s.inbox.cursor(owner);
+    if (failure === "failed poll") {
+      const fault = Error("offline");
+      h.updates.mockRejectedValueOnce(fault);
+      await expect(a.channel.poll()).rejects.toBe(fault);
+    } else if (failure === "malformed direct page") {
+      expect(() =>
+        a.channel.receive({
+          previous: cursor ?? "",
+          next: "bad",
+          continuous: true,
+          messages: null as never,
+        }),
+      ).toThrow("invalid poll");
+    } else if (failure === "aborted poll") {
+      const controller = new AbortController();
+      const reason = Error("poll aborted");
+      controller.abort(reason);
+      h.updates.mockResolvedValueOnce({ next: "aborted", continuous: true, messages: [] });
+      await expect(a.channel.poll(controller.signal)).rejects.toBe(reason);
+    } else {
+      h.updates.mockResolvedValueOnce({ next: "bad", continuous: true, messages: {} });
+      await expect(a.channel.poll()).rejects.toThrow("invalid poll");
+    }
+    expect(a.s.inbox.binding(owner)).toMatchObject({ cursor, recovering: 1 });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(a.openings()).toHaveLength(0);
+    expect(await a.channel.flush(() => "send")).toBe(0);
+    expect(h.sent).toEqual([]);
+    h.updates.mockResolvedValueOnce({
+      next: "partial",
+      continuous: true,
+      more: true,
+      messages: [],
+    });
+    await a.channel.poll();
+    expect(a.s.inbox.binding(owner)).toMatchObject({ cursor: "partial", recovering: 1 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(a.openings()).toHaveLength(0);
+    expect(h.sent).toEqual([]);
+    h.updates.mockResolvedValueOnce({ next: "drained", continuous: true, messages: [] });
+    await a.channel.poll();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(a.openings()).toHaveLength(1);
+    expect(h.sent).toEqual([body]);
+    expect(a.s.delivery.parts(owner, a.openings()[0].id)).toMatchObject([
+      { attempts: 1, state: "accepted" },
+    ]);
+  },
+);
+
+test("a cancellation later in the backlog wins across poll loss and restart", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  h.updates.mockRejectedValueOnce(Error("offline"));
+  await expect(a.channel.poll()).rejects.toThrow("offline");
+  expect(a.s.inbox.binding(owner)?.recovering).toBe(1);
+  a.close();
+  const b = h.open();
+  expect(b.channel.restore()).toBe(true);
+  b.channel.startReminders();
+  await vi.advanceTimersByTimeAsync(40_000);
+  h.updates.mockResolvedValueOnce({
+    next: "first",
+    continuous: true,
+    messages: [b.raw("What day is it?")],
+  });
+  await b.channel.poll();
+  await b.s.idle(owner);
+  expect(b.s.inbox.binding(owner)?.recovering).toBe(1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(b.openings()).toHaveLength(0);
+  expect(await b.channel.flush()).toBe(0);
+  h.updates.mockResolvedValueOnce({ next: "stop", continuous: true, messages: [b.raw("先别发")] });
+  await b.channel.poll();
+  h.updates.mockResolvedValueOnce({ next: "drained", continuous: true, messages: [] });
+  await b.channel.poll();
+  await b.s.idle(owner);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(b.s.inbox.binding(owner)).toMatchObject({ cursor: "drained", recovering: 0 });
+  expect(b.s.reminders?.list()).toMatchObject([{ reason: "stopped" }]);
+  expect(b.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a delayed poll failure cannot suspend a replacement generation", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  let rejectPoll: (error: Error) => void = () => {
+    throw Error("missing poll");
+  };
+  h.updates.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      rejectPoll = reject;
+    }),
+  );
+  const failing = a.channel.poll();
+  const current = { ...account, generation: 2 };
+  a.s.inbox.bind(current);
+  const replacement = personalChannel(a.s, current, {});
+  channels.push(replacement);
+  replacement.startReminders();
+  const fault = Error("old listener");
+  rejectPoll(fault);
+  await expect(failing).rejects.toBe(fault);
+  expect(a.s.inbox.binding(owner)).toMatchObject({ generation: 2, recovering: 0 });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a silent listener past the continuity limit cannot use a stale context", async () => {
+  const h = fixture();
+  const a = h.open();
+  const decision = schedule();
+  if (decision.op !== "schedule") throw Error("unexpected fixture");
+  decision.due = start + 660_000;
+  h.decisions.set(request, decision);
+  a.channel.startReminders();
+  await a.send(request);
+  await vi.advanceTimersByTimeAsync(700_000);
+  expect(a.channel.canSend()).toBe(false);
+  expect(await a.channel.flush()).toBe(0);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+  a.page([], true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  a.page([]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.sent).toEqual([body]);
+});
+
+test("a previously published but unclaimed reminder stays queued during a failed poll", async () => {
+  const h = fixture();
+  h.available.mockReturnValue(false);
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const [opening] = a.openings();
+  expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([{ state: "ready", attempts: 0 }]);
+  h.updates.mockRejectedValueOnce(Error("offline"));
+  await expect(a.channel.poll()).rejects.toThrow("offline");
+  h.available.mockReturnValue(true);
+  expect(await a.channel.flush(() => "send")).toBe(0);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([{ state: "ready", attempts: 0 }]);
+  expect(h.sent).toEqual([]);
+  a.page([]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(a.openings()).toHaveLength(1);
+  expect(h.sent).toEqual([body]);
+  expect(a.s.delivery.parts(owner, opening.id)).toMatchObject([{ state: "accepted", attempts: 1 }]);
+});
+
+test("a failed barrier write retires the listener without replacing the original poll error", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  const failure = Error("incoming fault");
+  h.updates.mockRejectedValueOnce(failure);
+  vi.spyOn(a.s.inbox, "suspend").mockImplementationOnce(() => {
+    throw Error("writer failed");
+  });
+  await expect(a.channel.poll()).rejects.toBe(failure);
+  expect(a.channel.canSend()).toBe(false);
+  await expect(a.channel.flush()).rejects.toThrow("inactive binding");
+  const sameWriter = personalChannel(a.s, account, {});
+  channels.push(sameWriter);
+  expect(() => sameWriter.startReminders()).toThrow(/schedule/);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
 });

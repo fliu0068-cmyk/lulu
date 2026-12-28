@@ -35,24 +35,63 @@ export function personalChannel(service, account, transport) {
   let polling = false;
   const active = () => slots.get(bot) === handle && live();
   const scope = JSON.stringify([owner, sender, bot, generation]);
+  const afterGap = (row, now) => !!row.recovering || now - row.checked > 600_000;
+  const usableContext = () => {
+    if (!context) return false;
+    const row = active();
+    return !!row && (!service.reminders || !afterGap(row, service.store.now()));
+  };
 
   const checkpoint = () => service.inbox.receivedCheckpoint(owner, generation);
   const usable = (token) => typeof token === "string" && token.length <= 8192 &&
     !!token.trim() && !/[\0\r\n]/u.test(token);
   const later = (a, b) => !b || a.at > b.at || (a.at === b.at && BigInt(a.id) > BigInt(b.id));
 
-  function receive({ previous, next, messages, continuous, more = false }) {
+  // Only this live appointment listener may suspend its generation. A late rejection
+  // from a detached listener must leave its replacement alone.
+  function interruptIntake(error) {
+    if (service.reminders && slots.get(bot) === handle) {
+      try {
+        if (service.store.db.isOpen && active()) service.inbox.suspend(binding);
+      } catch {
+        // An unrecorded barrier cannot survive reattachment. Require a writer restart.
+        if (slots.get(bot) === handle) {
+          service.reminders.close();
+          context = undefined;
+          slots.delete(bot);
+        }
+      }
+    }
+    throw error;
+  }
+
+  function receive(page) {
+    try {
+      return admit(page);
+    } catch (error) {
+      interruptIntake(error);
+    }
+  }
+
+  function admit({ previous, next, messages, continuous, more = false }) {
     const current = active();
     if (!current) throw Error("inactive binding");
     if (typeof previous !== "string" || typeof next !== "string" || !Array.isArray(messages) ||
         typeof continuous !== "boolean" || typeof more !== "boolean") throw Error("invalid poll");
     const now = service.store.now();
+    const gap = afterGap(current, now);
+    // After a loss, even a page with no admitted owner items can precede a cancellation.
+    // Only a continuous, empty drain releases a reminder.
+    if (service.reminders && gap) {
+      if (!current.recovering) service.inbox.suspend(binding);
+      more = more || messages.length > 0;
+    }
     let candidate;
     const events = [];
     for (const raw of messages) {
       if (raw?.to_user_id !== bot || raw?.from_user_id !== sender) continue;
       const at = Number(raw.create_time_ms);
-      const recoverable = (current.recovering || now - current.checked > 600_000) && at >= current.checked && at <= now;
+      const recoverable = gap && at >= current.checked && at <= now;
       const envelope = { owner: sender, bot, since: current.since };
       const clock = recoverable ? at : now;
       const entry = inbound(raw, envelope, clock, true, true);
@@ -114,7 +153,7 @@ export function personalChannel(service, account, transport) {
   async function flush(eligible, openingId, schedule) {
     if (!active()) throw Error("inactive binding");
     const sent = await service.delivery.flush(binding, {
-      available: () => !schedule?.aborted && !!context && !!active() && (transport.available?.() ?? true),
+      available: () => !schedule?.aborted && usableContext() && (transport.available?.() ?? true),
       eligible, openingId,
       send: async (part, signal) => {
         if (!active() || !context) return { state: "unknown" };
@@ -132,7 +171,7 @@ export function personalChannel(service, account, transport) {
     });
     if (openingId !== undefined || !active() || !service.pickups) return sent;
     return sent + await service.pickups.flush(binding, {
-      available: () => !!context && !!active() && typeof transport.sendOriginal === "function",
+      available: () => usableContext() && typeof transport.sendOriginal === "function",
       send: async (id, original, signal) => {
         if (!active() || !context) return { state: "unknown" };
         signal.throwIfAborted();
@@ -146,7 +185,7 @@ export function personalChannel(service, account, transport) {
 
   return {
     receive, restore,
-    canSend: () => !!context && !!active() && !live().recovering && (transport.available?.() ?? true),
+    canSend: () => usableContext() && !live().recovering && (transport.available?.() ?? true),
     async poll(signal) {
       if (polling) throw Error("poll already in progress");
       if (!active()) throw Error("inactive binding");
@@ -156,7 +195,9 @@ export function personalChannel(service, account, transport) {
         const result = await transport.updates({ previous, signal });
         signal?.throwIfAborted();
         if (!active()) throw Error("inactive binding");
-        return receive({ ...result, previous });
+        return admit({ ...result, previous });
+      } catch (error) {
+        interruptIntake(error);
       } finally {
         polling = false;
       }

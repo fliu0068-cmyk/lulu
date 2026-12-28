@@ -945,8 +945,11 @@ profiles separate. Schedule a direct owner reminder across local midnight, move
 it on a paired device and restart before drain. Verify one full timeline entry,
 one claim per part and no submission of an unrelated queued reply. Repeat with
 a same-page stop, a recovered cancellation followed by small talk, late or mixed
-input, missing context, a stale revision and a disabled interpreter. Stop during
-a split send. Fail the receipt transaction after provider acceptance. Reopen
+input, missing context, a stale revision and a disabled interpreter. Fail or
+abort a poll before the deadline, return malformed data, or let the listener
+fall silent. Check a partial page and a cancellation across restart. Only an
+empty drain can release still-valid work. A previous listener's failure cannot
+suspend a new generation. Stop during a split send. Fail the receipt transaction after provider acceptance. Reopen
 after rejection, acceptance with or without an ID, contradictory evidence and
 timeout. Check the original part keys, attempts and history. Revoke the timer
 on detach and binding replacement and verify a restored copy is inactive.

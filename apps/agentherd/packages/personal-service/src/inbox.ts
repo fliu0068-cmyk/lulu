@@ -4,6 +4,7 @@ import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
 
+export const receiveContinuityMs = 600_000;
 export type Account = { owner: string; bot: string; sender: string; generation: number };
 export type Inbound = {
   id?: string;
@@ -300,8 +301,10 @@ export class Inbox {
           : undefined;
       for (const m of messages) {
         const withinGap =
-          (b.recovering === 1 || now - b.checked > 600_000) && m.at >= b.checked && m.at <= now;
-        if (m.at < now - 600_000 && !withinGap) continue;
+          (b.recovering === 1 || now - b.checked > receiveContinuityMs) &&
+          m.at >= b.checked &&
+          m.at <= now;
+        if (m.at < now - receiveContinuityMs && !withinGap) continue;
         const stable = typeof m.id === "string" && !!m.id.trim() && m.id.length <= 256;
         const token = stable ? ["id", m.id] : ["weak", m.at, digest(m.text)];
         const eventKey = `weixin:${generation}:${digest(JSON.stringify(token))}`;

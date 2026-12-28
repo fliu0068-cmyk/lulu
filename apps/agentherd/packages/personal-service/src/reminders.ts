@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { type Account, matches } from "./inbox.ts";
+import { type Account, matches, receiveContinuityMs } from "./inbox.ts";
 import { ownerSpan } from "./interest-evidence.ts";
 import { minute } from "./presence.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
@@ -337,6 +337,7 @@ export class Reminders {
       !binding ||
       binding.blocked ||
       binding.recovering ||
+      this.store.now() - binding.checked > receiveContinuityMs ||
       binding.generation !== row.generation ||
       row.reason ||
       row.seq <= this.store.head(owner).stopped ||

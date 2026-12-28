@@ -189,8 +189,11 @@ cancels it with no model. Preserve accepted, submitted and unknown facts.
 
 The bound channel explicitly starts one timer with `startReminders()`. Pause it
 with the returned function. Detach, quiesce and rebinding release its lease. Wait
-for recovery and unresolved input before claiming an occurrence. Commit the full
-opening and its phone parts together. A scheduled wake can flush only that opening.
+for recovery and unresolved input before claiming an occurrence. A failed or
+malformed poll suspends only its still-attached binding. After a loss or more
+than ten minutes without a completed poll, require a continuous, successful
+empty drain. Never release on a partial page or on a restored reply credential
+alone. Commit the full opening and its phone parts together. A scheduled wake can flush only that opening.
 Recheck the lease, owner, source, generation and pending input before each part.
 A missing context permits a later first submission. Without the capability or the
 active lease even a transport override cannot send it. Preserve a lost receipt as
