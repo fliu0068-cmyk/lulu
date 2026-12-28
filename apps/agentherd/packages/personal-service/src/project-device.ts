@@ -57,17 +57,18 @@ export async function projectCommand(
   actionable: boolean,
   current: () => boolean,
   signal: AbortSignal,
+  shutdown: AbortSignal,
 ) {
   if (!/^\/project(?:\s|$)/u.test(input.text)) return false;
   const { owner } = input;
   const { store, timeline, inbox, artifacts } = service;
   const binding = inbox.binding(owner);
-  const live = () =>
-    !signal.aborted &&
-    current() &&
-    !inbox.binding(owner)?.blocked &&
-    !inbox.binding(owner)?.recovering &&
-    inbox.binding(owner)?.generation === binding?.generation;
+  const connected = () => {
+    const now = inbox.binding(owner);
+    return !now?.blocked && !now?.recovering && now?.generation === binding?.generation;
+  };
+  const withdrawn = new AbortController();
+  const live = () => !signal.aborted && !withdrawn.signal.aborted && current() && connected();
   const note = (text: string) => {
     if (!signal.aborted && current())
       store.write(() => {
@@ -77,6 +78,8 @@ export async function projectCommand(
     return true;
   };
   const parsed = operation.exec(input.text);
+  if (parsed?.[2] && !actionable)
+    return note("项目任务未提交，也不会自动执行。需要时请重新发送指令。");
   if (!parsed || !actionable || !live() || input.role !== "owner" || input.source === "history")
     return note("项目指令未执行。请单独说明项目和已配置的操作。");
   const [, project, start, control] = parsed;
@@ -103,11 +106,45 @@ export async function projectCommand(
   if (!start && !saved) return note("没有可核实的项目任务记录。");
   const target: Target = { version: 1, device: route.device, project, task };
   const request = digest(JSON.stringify(["lulu-project", owner, source.id, source.version]));
+  if (start) {
+    // Only this invocation may launch. A drain or crash can revisit this row for a
+    // non-submission receipt, but it must never obtain fresh execution authority.
+    const claimed = store.db
+      .prepare(`UPDATE personal_inbox SET actionable=0,reason='project not submitted'
+      WHERE owner=? AND seq=? AND status='processing' AND actionable=1 AND reason IS NULL`)
+      .run(owner, input.seq);
+    if (!claimed.changes) return note("项目任务未提交，也不会自动执行。");
+  }
+  const stopped = store.db.prepare("SELECT status FROM personal_inbox WHERE owner=? AND seq=?");
+  const unwatch = store.subscribe((changed) => {
+    if (changed !== owner || withdrawn.signal.aborted) return;
+    if (
+      !connected() ||
+      store.head(owner).stopped >= input.seq ||
+      stopped.get(owner, source.seq)?.status === "stopped"
+    )
+      withdrawn.abort();
+  });
+  let dispatched = false;
   const call = async (frame: ProjectFrame) =>
     fields(
       await bounded(
-        (abort) => route.exchange(Object.freeze(frame), abort),
-        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        (wait) => {
+          const body = Object.freeze(frame);
+          if (frame.op !== "run") return route.exchange(body, wait);
+          // New chat can stop waiting for a reply. Only withdrawal, shutdown or
+          // the ticket deadline can stop the submitted job through this signal.
+          const left = frame.expiresAt - store.now();
+          if (left <= 0 || left > maximumAge) throw Error("Expired project request");
+          const execution = AbortSignal.any([
+            withdrawn.signal,
+            shutdown,
+            AbortSignal.timeout(left),
+          ]);
+          dispatched = true;
+          return bounded((abort) => route.exchange(body, abort), execution).finally(unwatch);
+        },
+        AbortSignal.any([signal, withdrawn.signal, AbortSignal.timeout(15_000)]),
       ),
     );
   let reserved = !!saved;
@@ -129,6 +166,9 @@ export async function projectCommand(
       if (!validTime()) return note("项目指令已过期，没有执行。");
       store.write(() => {
         inbox.resolve(owner, input.seq, "unrelated");
+        store.db
+          .prepare("UPDATE personal_inbox SET reason=NULL WHERE owner=? AND seq=?")
+          .run(owner, input.seq);
         timeline.append(owner, {
           eventKey: reservedKey,
           role: "assistant",
@@ -197,5 +237,7 @@ export async function projectCommand(
     return true;
   } catch {
     return note(reserved ? uncertain : unavailable);
+  } finally {
+    if (!dispatched) unwatch();
   }
 }

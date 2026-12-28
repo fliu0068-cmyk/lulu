@@ -54,6 +54,8 @@ export class PersonalService {
   private readonly options: PersonalOptions;
   private jobs = new Map<string, Promise<void>>();
   private running = new Map<string, AbortController>();
+  private readonly projectLifetime = new AbortController();
+  private projectBlockedThrough = 0;
   private requested = new Set<string>();
   private readonly desktop = new Map<string, number>();
   private closed = false;
@@ -75,6 +77,15 @@ export class PersonalService {
     this.timeline = new Timeline(this.store);
     this.actions = new Actions(this.store);
     this.inbox = new Inbox(this.store, this.timeline, this.actions, managed);
+    // A gap can open and drain before the scheduler even starts a turn. Remember
+    // the last input at the barrier. Reopening the store also strips pending authority.
+    if (options.project)
+      this.store.subscribe((owner) => {
+        if (owner !== options.project?.owner) return;
+        const binding = this.inbox.binding(owner);
+        if (binding?.recovering || binding?.blocked)
+          this.projectBlockedThrough = this.store.head(owner).latest;
+      });
     if (options.proactive) {
       try {
         this.proactive = new Proactive(this.store, this.timeline, options.proactive);
@@ -334,9 +345,13 @@ export class PersonalService {
           this,
           this.options.project,
           input,
-          !!last.actionable && !last.reason && pending.length === 1,
+          !!last.actionable &&
+            !last.reason &&
+            pending.length === 1 &&
+            input.seq > this.projectBlockedThrough,
           active,
           controller.signal,
+          this.projectLifetime.signal,
         );
         return;
       }
@@ -532,6 +547,7 @@ export class PersonalService {
   quiesce() {
     if (this.closed) return;
     this.closed = true;
+    this.projectLifetime.abort();
     this.proactive?.close();
     for (const controller of this.running.values()) controller.abort();
   }

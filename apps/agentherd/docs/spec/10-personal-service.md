@@ -394,11 +394,21 @@ does not accept a project route. Normal questions still use the ordinary convers
 A protocol 1 hello contains only the device, project and task. The response must
 echo them, declare the device online and return the installation session. Run,
 status and cancel frames add that session, an opaque request ID and an expiry
-five minutes after the owner's input. A failed handshake is never queued. A
-registration records the exact ticket fingerprint before dispatch. Quote the
-registration or original command and send `/project sample status` or
-`/project sample cancel` to address the same ticket. A timeout preserves uncertainty.
-An explicit lookup can recover an already completed result after expiry.
+five minutes after the owner's input. Consume launch authority durably before
+hello. Only that live turn may continue. A command waiting at the recovery
+barrier or interrupted during hello stays unsubmitted. This holds even if an
+empty page restores the connection before the scheduler or hello returns.
+A registration records the exact ticket fingerprint before a single dispatch.
+Quote the registration or original command and send `/project sample status` or
+`/project sample cancel` to address the same ticket.
+
+A status query or new chat can interrupt the wait for a reply without cancelling
+a submitted job. Keep watching for owner stop, withdrawal, binding loss, shutdown
+and expiry until the job settles. The device honors an explicit cancel even when
+it arrives before the run. It first records a terminal cancellation against the
+validated ticket fingerprint. A late run, duplicate or device restart cannot
+reopen the request. Preserve any completed result. After a timeout, use an
+explicit lookup to verify the outcome, including completion before expiry.
 
 Accept at most 128 KiB of nonempty UTF-8 text. Check the echoed ticket, digest,
 local redaction and artifact readback before linking the immutable result to a

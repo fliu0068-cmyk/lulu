@@ -346,3 +346,224 @@ test("changed instructions discard an in-flight result and leave ordinary chat u
   await send(s, "03", "Can we keep talking?");
   expect(s.timeline.recent("owner", 200).at(-1)?.text).toBe("ordinary chat");
 });
+
+const account = { owner: "owner", sender: "phone", bot: "bot", generation: 1 };
+function paired(s: PersonalService) {
+  s.inbox.bind(account);
+  const { token } = s.devices.pair(s.devices.invite(account.owner));
+  return {
+    send: (requestId: string, text: string, replyTo?: string) =>
+      s.devices.send(token, { requestId, text, replyTo }),
+    stop: () => s.devices.stop(token, "stop"),
+  };
+}
+
+test.each(["before", "after"])(
+  "an empty recovery page %s a delayed hello settles never replays the command",
+  async (drain) => {
+    let calls = 0;
+    const device = open({
+      preview: async () => {
+        calls++;
+        return "unexpected";
+      },
+    });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const ops: string[] = [];
+    const s = service(async (body, stop) => {
+      ops.push(body.op);
+      const result = await device.exchange(body, stop);
+      if (body.op === "hello") {
+        started.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+    const client = paired(s);
+    const source = client.send("one", run);
+    await started.promise;
+    const claim = s.inbox.pending("owner").find((r) => r.seq === source?.seq);
+    s.inbox.suspend(account);
+    const recover = () =>
+      s.receive({ ...account, previous: "", next: "1", continuous: true, messages: [] });
+    if (drain === "before") recover();
+    release.resolve();
+    await s.idle("owner");
+    if (drain === "after") recover();
+    await s.idle("owner");
+    await s.resume("owner");
+    expect({ ops, calls }).toEqual({ ops: ["hello"], calls: 0 });
+    expect(claim?.actionable ?? 0).toBe(0);
+    expect(s.inbox.pending("owner")).toEqual([]);
+    expect(s.artifacts.list("owner")).toEqual([]);
+    expect(s.timeline.recent("owner", 100).at(-1)?.text).toMatch(/未执行|没有创建|未提交/);
+  },
+);
+
+test("a verified cancel before delivery blocks the original run even after device restart", async () => {
+  const journal = join(temp(), "jobs.db");
+  let calls = 0;
+  const tasks = {
+    preview: async () => {
+      calls++;
+      return "late";
+    },
+  };
+  const first = open(tasks, { journal });
+  let delayed: ProjectFrame | undefined;
+  let current = first;
+  const s = service(async (body, stop) => {
+    if (body.op === "run") {
+      delayed = body;
+      throw Error("delivery uncertain");
+    }
+    return current.exchange(body, stop);
+  });
+  const client = paired(s);
+  const source = client.send("one", run);
+  await s.idle("owner");
+  client.send("two", "/project sample cancel", source?.id);
+  await s.idle("owner");
+  const receipt = s.timeline.recent("owner", 100).at(-1);
+  if (delayed?.op !== "run") throw Error("No run in transit");
+  const late = await first.exchange(delayed, signal());
+  first.close();
+  current = open(tasks, { journal });
+  const duplicate = await current.exchange(delayed, signal());
+  client.send("three", "/project sample status", source?.id);
+  await s.idle("owner");
+  expect(calls).toBe(0);
+  expect(receipt?.text).toContain("已确认取消");
+  expect(late).toMatchObject({ state: "cancelled" });
+  expect(duplicate).toMatchObject({ state: "cancelled" });
+  await expect(
+    current.exchange({ ...delayed, expiresAt: delayed.expiresAt - 1 }, signal()),
+  ).rejects.toThrow("identity");
+  expect(s.timeline.recent("owner", 100).at(-1)?.text).toContain("已确认取消");
+  expect(s.artifacts.list("owner")).toEqual([]);
+});
+
+test("invalid cancel tickets cannot claim a request and late cancellation preserves completion", async () => {
+  const device = open({ preview: async () => "completed" });
+  const ticket = await frame(device);
+  const cancel = { ...ticket, op: "cancel" };
+  for (const expiresAt of [500, 300501])
+    expect(await device.exchange({ ...cancel, expiresAt }, signal())).toMatchObject({
+      state: "rejected",
+    });
+  await expect(device.exchange({ ...cancel, session: "changed" }, signal())).rejects.toThrow();
+  expect(await device.exchange({ ...ticket, op: "status" }, signal())).toMatchObject({
+    state: "absent",
+  });
+  expect(await device.exchange(ticket, signal())).toMatchObject({ state: "done" });
+  expect(await device.exchange(cancel, signal())).toMatchObject({
+    state: "done",
+    output: "completed",
+  });
+});
+
+function busyProject() {
+  const started = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<string>();
+  const settled = Promise.withResolvers<void>();
+  const ops: string[] = [];
+  const device = open({
+    preview: async ({ signal }) => {
+      started.resolve(signal);
+      return release.promise;
+    },
+  });
+  const s = service(async (body, stop) => {
+    ops.push(body.op);
+    const result = await device.exchange(body, stop);
+    if (body.op === "run") settled.resolve();
+    return result;
+  });
+  const client = paired(s);
+  const source = client.send("one", run);
+  return { s, client, ops, started, release, settled, source };
+}
+
+test.each(["/project sample status", "ordinary question"])(
+  "%s interrupts only the old wait and a later lookup saves one result",
+  async (next) => {
+    const { s, client, ops, started, release, settled, source } = busyProject();
+    const execution = await started.promise;
+    const registration = s.timeline.recent("owner", 100).at(-1);
+    client.send("two", next, next.startsWith("/") ? registration?.id : undefined);
+    await s.idle("owner");
+    const reply = s.timeline.recent("owner", 100).at(-1);
+    const interrupted = execution.aborted;
+    release.resolve("verified output");
+    await settled.promise;
+    expect(interrupted).toBe(false);
+    expect(reply?.text).toContain(next.startsWith("/") ? "正在执行" : "ordinary chat");
+    expect(s.artifacts.list("owner")).toEqual([]);
+    client.send("three", "/project sample status", source?.id);
+    await s.idle("owner");
+    client.send("four", "/project sample status", registration?.id);
+    await s.idle("owner");
+    expect(s.artifacts.list("owner")).toHaveLength(1);
+    expect(ops.filter((op) => op === "run")).toHaveLength(1);
+    expect(ops).not.toContain("cancel");
+  },
+);
+
+test.each(["cancel", "stop", "correction", "offline", "shutdown"])(
+  "%s still interrupts a device task after an unrelated chat took over the turn",
+  async (act) => {
+    const { s, client, started, release, settled, source } = busyProject();
+    const execution = await started.promise;
+    client.send("two", "ordinary question");
+    await s.idle("owner");
+    const before = execution.aborted;
+    if (act === "cancel") client.send("three", "/project sample cancel", source?.id);
+    if (act === "stop") client.stop();
+    if (act === "offline") s.inbox.suspend(account);
+    if (act === "shutdown") s.quiesce();
+    if (act === "correction")
+      s.timeline.append("owner", {
+        eventKey: "amend",
+        source: "desktop",
+        role: "owner",
+        kind: "correction",
+        text: "Withdraw this",
+        replyTo: source?.id,
+      });
+    await s.idle("owner");
+    release.resolve("late");
+    await settled.promise;
+    expect(before).toBe(false);
+    expect(execution.aborted).toBe(true);
+    if (act === "cancel")
+      expect(s.timeline.recent("owner", 100).at(-1)?.text).toContain("已确认取消");
+    expect(s.artifacts.list("owner")).toEqual([]);
+  },
+);
+
+test.each(["before", "during"])(
+  "a command accepted %s an inbox gap cannot start for the first time on reconnect",
+  async (arrival) => {
+    const device = open({ preview: async () => "unexpected" });
+    const ops: string[] = [];
+    const s = service(async (body, stop) => {
+      ops.push(body.op);
+      return device.exchange(body, stop);
+    });
+    const client = paired(s);
+    if (arrival === "before") client.send("one", run);
+    s.inbox.suspend(account);
+    if (arrival === "during") client.send("one", run);
+    await s.idle(account.owner);
+    expect(ops).toEqual([]);
+    s.receive({ ...account, previous: "", next: "1", continuous: true, messages: [] });
+    await s.idle(account.owner);
+    expect(ops).toEqual([]);
+    expect(s.artifacts.list("owner")).toEqual([]);
+    client.send("two", run);
+    await s.idle(account.owner);
+    expect(ops).toEqual(["hello", "run"]);
+    expect(s.artifacts.list("owner")).toHaveLength(1);
+  },
+);

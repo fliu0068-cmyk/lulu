@@ -126,9 +126,7 @@ export function openProjectDevice(options: DeviceOptions) {
     !closed && options.online() === true && jobs.has(task) && options.permitted(task) === true;
   const permitted = (ticket: Ticket) => eligible(ticket.task) && now() < ticket.expiresAt;
   const lookup = db.prepare("SELECT * FROM lulu_project_requests WHERE request=?");
-  const reserve = db.prepare(
-    "INSERT OR IGNORE INTO lulu_project_requests VALUES(?,?,'running',NULL,NULL)",
-  );
+  const reserve = db.prepare("INSERT OR IGNORE INTO lulu_project_requests VALUES(?,?,?,NULL,NULL)");
   const finish = db.prepare(
     "UPDATE lulu_project_requests SET state=?,output=?,sha256=? WHERE request=? AND state='running'",
   );
@@ -156,19 +154,23 @@ export function openProjectDevice(options: DeviceOptions) {
     if (!ticket || ticket.session !== session) throw Error("Stale installation");
     const { request, task } = ticket;
     const known = result(ticket);
-    if (parsed.op === "cancel") {
+    if (parsed.op === "status") return known;
+    if (known.state !== "absent") {
       const handler = active.get(request);
-      if (handler) {
+      if (parsed.op === "cancel" && handler) {
         finish.run("cancelled", null, null, request);
         handler.abort();
+        return result(ticket);
       }
-      return result(ticket);
+      return known;
     }
-    if (parsed.op === "status" || known.state !== "absent") return known;
     const left = ticket.expiresAt - now();
     if (left <= 0 || left > 300_000 || !Number.isSafeInteger(left))
       return { ...ticket, state: "rejected" };
-    if (!reserve.run(request, sha256(JSON.stringify(ticket))).changes) return result(ticket);
+    // A cancel can overtake its run. Claim the same key atomically, even on first delivery.
+    const state = parsed.op === "cancel" ? "cancelled" : "running";
+    const claim = reserve.run(request, sha256(JSON.stringify(ticket)), state);
+    if (!claim.changes || state === "cancelled") return result(ticket);
     const controller = new AbortController();
     active.set(request, controller);
     const abort = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(left)]);

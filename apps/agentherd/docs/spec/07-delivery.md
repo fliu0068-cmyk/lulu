@@ -1080,5 +1080,14 @@ check that it applies to the source and ask another ordinary question. No code
 change is made to the user's project. Run
 [device tests](../../packages/project-extension/test/device.test.ts) for duplicate
 requests, cancellation, corrupt receipts, recovery, device replacement, version
-mismatch, expired authority and a changed file. No external account or production
-project is needed.
+mismatch, expired authority and a changed file. Interrupt hello and drain an
+empty page both before and after the delayed reply. Expect one hello and no run.
+Also queue an input just before and during a gap. Only a fresh command after
+recovery may perform a handshake.
+Deliver a valid cancel before the run, reopen the device journal and deliver the
+same run again. Expect no execution. A cancelled ticket cannot replace an existing
+completion. Query a running task and send ordinary chat through a paired device.
+Verify that the job continues and two later lookups save one result. Repeat with
+explicit cancellation, owner stop, correction, binding loss and shutdown. Verify
+that each interrupts the active job. No external account or production project
+is needed.
