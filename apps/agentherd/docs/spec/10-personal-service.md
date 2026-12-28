@@ -237,8 +237,12 @@ draft and any independently requested, verifiable private copy intact.
 Report the outage without opening a recipient question. An explicit full
 address needs no directory lookup.
 
-Only an empty set of matching records means an unknown contact. Before
-using any match, check every entry for this owner with that exact name.
+Only an empty set of matching records means an unknown contact. Ignore
+blank names and unrelated malformed labels when checking another target.
+If a damaged label could overlap the destination after removing line breaks,
+null characters or outer whitespace, hold delivery. Never use that cleaned
+spelling to select an address. Before using any match, check every entry
+for this owner with that exact name.
 Require verification, a complete address, a valid identifier and qualifier,
 and a unique identifier and qualifier within the set. A broken or mixed
 set makes the destination unavailable. It cannot open a free address

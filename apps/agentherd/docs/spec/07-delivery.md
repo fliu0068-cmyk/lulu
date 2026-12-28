@@ -988,6 +988,11 @@ a reply. Try empty and duplicate identifiers and an empty qualifier.
 Verify that the chat draft and private copy survive, no free replacement
 address is accepted and the directory problem is visible. Compare a real
 empty result and invalid records for another owner or another name.
+Add blank, whitespace-only and unrelated malformed names before selection,
+a conditional retry and a weekly occurrence. The original target must
+receive one envelope and the standing rule must survive. Compare a broken
+matching label and an unverified namesake. Neither can permit a different
+address or a submission.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,

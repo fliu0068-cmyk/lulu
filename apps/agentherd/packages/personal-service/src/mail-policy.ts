@@ -236,8 +236,8 @@ export function mailDirectory(options: MailOptions, owner: string) {
         try {
           snapshot = options
             .contacts(owner)
-            .filter((c) => c.owner === owner)
-            .map((c) => ({ ...c, name: key(c.name) }));
+            .filter((c) => c?.owner === owner)
+            .map((c) => ({ ...c }));
         } catch {
           snapshot = null;
         }
@@ -270,7 +270,12 @@ export function nameEvidence(
   if (!contacts) return "unavailable";
   const matches: MailContact[] = [];
   for (const c of contacts) {
-    if (!text.startsWith(c.name)) continue;
+    // A blank or unrelated label cannot invalidate a different mandate.
+    // Use a damaged label only to veto an overlap, never to select a target.
+    if (typeof c.name !== "string") continue;
+    const visible = c.name.replace(/[\r\n\0]/gu, "").trim();
+    if (!visible || !text.startsWith(visible)) continue;
+    if (visible !== c.name) return "unavailable";
     if (
       c.name.length > literal.length ||
       (word.kind === "name" && Array.from(literal.slice(c.name.length)).length > 1)

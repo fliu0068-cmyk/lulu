@@ -1526,8 +1526,18 @@ test.each([
   "outage",
   "sole-file",
   "reply-file",
+  "blank-name",
+  "spaces",
+  "broken-name",
+  "same-name",
 ] as const)("admission checks the weekly recipient before the occurrence: %s", async (mode) => {
-  const x = mode === "attachment" ? pair("张三", "张三附图") : pair();
+  const unrelated = mode === "blank-name" || mode === "spaces" || mode === "broken-name";
+  const directoryCase = unrelated || mode === "same-name";
+  const x = directoryCase
+    ? pair("李老师", "王老师")
+    : mode === "attachment"
+      ? pair("张三", "张三附图")
+      : pair();
   const at = Date.parse("2026-12-28T01:00:00Z");
   x.clock(at - 86400000);
   const viaReply = mode === "follow-up" || mode === "reply-file";
@@ -1578,9 +1588,22 @@ test.each([
     x.directory.mockImplementation(() => {
       throw Error("No directory");
     });
+  if (directoryCase)
+    x.contacts.push({
+      ...contact,
+      id: "incomplete",
+      name: { "same-name": x.b.name, spaces: "  ", "blank-name": "", "broken-name": "李\n老师" }[
+        mode
+      ],
+      qualifier: "历史",
+      address: "irrelevant@example.invalid",
+      verified: false,
+    });
   await x.mail.tick(owner);
   await x.mail.tick(owner);
-  const sent = mode === "valid" || mode === "follow-up";
+  const sent = mode === "valid" || mode === "follow-up" || unrelated;
+  if (directoryCase)
+    expect(x.mail.result(owner, first.message.id)?.state).toBe(sent ? "scheduled" : "cancelled");
   expect(x.s.actions.list(owner)).toHaveLength(held ? 0 : sent ? 2 : 1);
   expect(x.mail.occurrences(owner, first.message.id)).toHaveLength(Number(sent));
   expect(x.send).toHaveBeenCalledTimes(Number(sent));
@@ -1993,5 +2016,70 @@ test.each(["mixed", "bad-id", "other-owner", "other-name"] as const)(
     expect(x.send).toHaveBeenCalledTimes(Number(sent));
     expect(x.mail.result(owner, first.message.id)?.state).toBe(sent ? "accepted" : "cancelled");
     if (sent) expect(x.send.mock.calls[0][0].to).toBe(contact.address);
+  },
+);
+
+const directoryNames = ["", "  ", "李\n老师", "李".repeat(257), "李老师", "张三"];
+test.each(directoryNames.flatMap((name) => [[name, false] as const, [name, true] as const]))(
+  "directory scope for %j, deferred=%s",
+  async (name, deferred) => {
+    const unrelated = name !== "张三";
+    const bad = {
+      ...contact,
+      id: "bad",
+      qualifier: "其他",
+      name,
+      verified: false,
+      address: "bad@example.invalid",
+    };
+    const x = setup();
+    const target = deferred ? contact : { ...contact, name: "张三" };
+    x.contacts[0] = target;
+    if (!deferred) x.contacts.push(bad);
+    const first = await x.turn(
+      deferred ? "审核通过后，写好就发给王老师。" : "写信，另存为《副本》，发给张三。",
+      "compose-send",
+      deferred ? ["compose", "send"] : ["compose", "save", "send"],
+      {
+        draft: "Fixed draft.",
+        recipient: { name: target.name },
+        ...(deferred ? { when: "审核通过" } : { saveAs: "副本" }),
+      },
+    );
+    if (deferred) {
+      expect(first.result?.state).toBe("ready");
+      x.contacts.push({ ...bad, name: unrelated ? name : target.name });
+      x.satisfy();
+      await x.mail.submit(owner, first.message.id);
+      await x.mail.submit(owner, first.message.id);
+    } else {
+      expect(first.result?.saved?.title).toBe("副本");
+      expect(x.s.artifacts.list(owner)).toHaveLength(1);
+    }
+    expect(x.mail.result(owner, first.message.id)?.state).toBe(
+      unrelated ? "accepted" : deferred ? "cancelled" : "unavailable",
+    );
+    expect(x.send).toHaveBeenCalledTimes(Number(unrelated));
+    if (unrelated)
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: target.address, body: "Fixed draft." });
+  },
+);
+
+test.each(["李老师\n", "李\0老师"] as const)(
+  "directory scope does not turn a damaged matching label into a missing contact: %j",
+  async (name) => {
+    const x = setup();
+    x.contacts[0] = { ...contact, name };
+    const first = await x.turn("写好就发给李老师。", "compose-send", ["compose", "send"], {
+      draft: "Keep the destination.",
+      recipient: { name: "李老师" },
+    });
+    expect(first.result?.state).toBe("unavailable");
+    await x.turn("replacement@example.invalid。", "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { address: "replacement@example.invalid" },
+    });
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
   },
 );
