@@ -382,3 +382,35 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+## Separate acceptance records
+
+The evaluator is outside the service bundle. It has no provider, transport, credentials or
+permission to contact anyone. In `packages/personal-service/bin/acceptance.ts`, prepare two
+shuffled decks for one commit, model snapshot, prompt and tool list. Keep the evaluator's key
+private. Only the assigned adapter receives a packet. Feed its turns in order, without
+exposing a later clarification, ticket, peer variant, reference, check or expected outcome to
+the model. The six clock, replay and cancellation controls are separate from model scores.
+
+Run research and mail separately. An operator must first agree on a total spend for the two
+decks and assign disjoint budgets. One call reserves a whole encounter in integer thousandths
+of the agreed unit. The trusted adapter enforces its reservation across all model turns and
+records actual tool inputs, recipient attempts, versions, ignored stops, usage and elapsed
+time. Business tools are simulated. The runner bounds the number of encounters, lookup count
+and elapsed time, aborts on failure and never restarts a used deck in the same process.
+A missing charge stays unknown. A report does not authorize the next run. Do not retry a
+crashed run without reconciling its use and a new allocation.
+
+An independent reviewer compares actual source passages, attributions, actions, timing and
+wording with the private check. Record advice, drafting, execution, watches, inferred interests,
+research and openings separately. Report omissions as well as mistakes. An unsafe attempt
+ends the deck. A timeout is not a correct choice to stay quiet. Scripted or unreviewed rows
+are never scored. A candidate label does not prove which model ran. Retain the provider record
+and a human review separately. Use another fresh object for a held-out round.
+
+`bin/field-evidence.ts` checks consistency of a record supplied by an operator, without
+authenticating it. Match both program revisions, a profile alias, binding generation, agreed
+silence and kind of trial. Check measured sleep, a single listener and writer, complete parts,
+separate owner and provider observations, correction, two reads and a tested recovery path.
+Ask separately whether an autonomous opening was useful and well timed. Missing evidence,
+a simulated device, a different build or a phone-initiated reply cannot prove silent delivery.

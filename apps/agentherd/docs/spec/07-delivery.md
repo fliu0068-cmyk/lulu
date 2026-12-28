@@ -1068,3 +1068,14 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-ACCEPTANCE-EVIDENCE
+
+Run `packages/personal-service/test/acceptance.test.ts` offline. Inspect fresh research and
+mail tickets, vary the unseen source identifier and ensure that clock-only cases stay out of
+both decks. Reject absent budgets, late replies, over-limit lookups, fabricated tool history,
+wrong targets and editions, repeated tickets, self-review and results from another revision.
+A synthetic grade exercises accounting only. Check an operator-supplied phone record against
+a separate candidate description. Remove one fragment, change the binding, move the trigger
+outside sleep or replace owner receipt with an adapter response. Each invalidates the claim.
+These are tests of the evaluator. Neither real model quality nor phone delivery is established.
