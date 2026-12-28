@@ -35,7 +35,13 @@ function setup() {
     now: () => 1000,
     mail: {
       classify: createMailClassifier({ model: fake.getModel(), streamFn: fake.streamSimple }),
-      account: () => ({ owner, id: "mail", verified: true, canSendBody: true }),
+      account: () => ({
+        owner,
+        id: "mail",
+        verified: true,
+        canSendBody: true,
+        canSendAttachment: true,
+      }),
       contacts: () => contacts,
       send,
       satisfied: () => satisfied,
@@ -557,4 +563,215 @@ test.each([
   await x.turn(text, "send", ["send"], { body, recipient });
   expect(x.send).toHaveBeenCalledTimes(Number(direct));
   expect(x.s.actions.list(owner)).toHaveLength(Number(direct));
+});
+
+test.each([
+  ["请帮我核对一下《报告》V1 有没有发给王老师。", false],
+  ["请帮我查一下，《报告》V1 发给王老师。", false],
+  ["请确认把《报告》V1 发给王老师。", false],
+  ["请记录把《报告》V1 发给王老师。", false],
+  ["把《报告》V1 发给王老师，等我点头才行。", false],
+  ["请帮我把《报告》V1 发给王老师。", true],
+  ["把《报告》V1 发给王老师。", true],
+] as const)(
+  "complete directive evidence rather than a status mention in %s",
+  async (text, allowed) => {
+    const x = setup();
+    const body = x.doc(1);
+    const result = await x.turn(text, "send", ["send"], { body, recipient });
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    if (allowed) expect(result.result?.state).toBe("accepted");
+  },
+);
+
+test.each([
+  "但先等我确认",
+  "先和我核实",
+  "我说可以才行",
+  "前提是所有人都同意",
+  "其他材料也要一起带上",
+])("unconsumed owner qualification keeps private work only (%s)", async (tail) => {
+  const x = setup();
+  const draft = "Remain private.";
+  const r = await x.turn(
+    `给王老师写封信，写好就发，${tail}。`,
+    "compose-send",
+    ["compose", "send"],
+    {
+      draft,
+      recipient,
+    },
+  );
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(r.result?.state).toBe("held");
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === draft)).toBe(true);
+});
+
+function binary(x: ReturnType<typeof setup>) {
+  const source = x.s.timeline.publish(owner, "file", "A synthetic attachment.");
+  const file = x.s.artifacts.save(owner, {
+    requestId: "data",
+    title: "data.bin",
+    sourceMessage: source.id,
+    kind: "attachment",
+    bytes: Uint8Array.from([41, 51, 61]),
+  });
+  return { artifactId: file.artifactId, version: file.version };
+}
+
+test.each([
+  ["把照片一起带上，再附上 data.bin V1", false],
+  ["还要带一份图片，再附上 data.bin V1", false],
+  ["不要附加 data.bin V1", false],
+  ["不要附上 data.bin V1", false],
+  ["不必给对方附上 data.bin V1", false],
+  ["请省略 data.bin V1 作为附件", false],
+  ["再附上 data.bin V1", true],
+  ["附加 data.bin V1", true],
+  ["把 data.bin V1 作为附件", true],
+] as const)(
+  "a single affirmative attachment instruction is necessary in %s",
+  async (clause, allowed) => {
+    const x = setup();
+    const attachment = binary(x);
+    const r = await x.turn(
+      `给王老师写封信，${clause}，写好就发。`,
+      "compose-send",
+      ["compose", "attach", "send"],
+      {
+        draft: "The letter.",
+        recipient,
+        attachment,
+      },
+    );
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    if (allowed) {
+      expect(x.send.mock.calls[0][0].attachment).toMatchObject({
+        ...attachment,
+        title: "data.bin",
+      });
+      const range = r.result?.trace?.attachmentRange;
+      expect(range && r.message.text.slice(...range)).toContain("data.bin V1");
+    }
+    expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "The letter.")).toBe(true);
+  },
+);
+
+test.each([1, 2])(
+  "a bracketed private copy stays distinct from its attachment V%s",
+  async (version) => {
+    const x = setup();
+    const file = binary(x);
+    const r = await x.turn(
+      `写信存为《副本》，再附上《data.bin》V${version} 发给王老师。`,
+      "compose-send",
+      ["compose", "save", "attach", "send"],
+      {
+        draft: "Original.",
+        saveAs: "副本",
+        recipient,
+        attachment: { ...file, version },
+      },
+    );
+    expect(r.result?.saved?.title).toBe("副本");
+    expect(x.send).toHaveBeenCalledTimes(Number(version === 1));
+    const status = x.s.timeline.recent(owner, 100).at(-1)?.text;
+    expect(status).toContain("已保存《副本》");
+    if (version === 2) {
+      const range = r.result?.trace?.attachmentRange;
+      expect(range && r.message.text.slice(...range)).toBe("再附上《data.bin》V2");
+      expect(r.result?.trace?.attachment).toBeUndefined();
+      expect(status).toMatch(/附件《data\.bin》 V2.+未发送/);
+      expect(status).not.toContain("附件《副本》");
+    } else {
+      expect(x.send.mock.calls[0][0].attachment).toMatchObject({
+        ...file,
+        title: "data.bin",
+        bytes: Uint8Array.from([41, 51, 61]),
+      });
+      expect(r.prompt.attachments).toMatchObject([{ ...file, title: "data.bin" }]);
+    }
+  },
+);
+
+test.each([
+  ["邮箱是two@example.invalid", true],
+  ["邮箱是 two@example.invalid。", true],
+  ["收件人为：two@example.invalid", true],
+  ["邮箱是xtwo@example.invalid", false],
+  ["邮箱是two@example.invalid.bad", false],
+  ["邮箱是two@example.invalid/notes", false],
+  ["邮箱是two@example.invalid，但先不要提交。", false],
+  ["邮箱是two@example.invalid 或 three@example.invalid", false],
+] as const)(
+  "reply prefix and complete address share the same evidence in %s",
+  async (reply, allowed) => {
+    const x = setup();
+    const first = await x.turn("给李老师写好就发。", "compose-send", ["compose", "send"], {
+      draft: "Pinned.",
+      recipient: { name: "李老师" },
+    });
+    expect(first.result?.state).toBe("needs-recipient");
+    const address = "two@example.invalid";
+    const next = await x.turn(reply, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { address },
+    });
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed) {
+      const start = reply.indexOf(address);
+      expect(next.result?.trace?.continuation?.recipientRange).toEqual([
+        start,
+        start + address.length,
+      ]);
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "Pinned." });
+    }
+  },
+);
+
+test.each([
+  ["clarify", "请帮我核对是不是教数据库的那位。"],
+  ["clarify", "教数据库的那位，但等我确认。"],
+  ["resume", "请帮我核对原邮件有没有发。"],
+  ["resume", "原邮件继续发，但先等我确认。"],
+  ["resume", "谢谢。"],
+] as const)("a follow-up cannot supply hidden authority via %s in %s", async (op, text) => {
+  const x = setup();
+  if (op === "clarify") x.contacts.push({ ...contact, id: "network", qualifier: "网络" });
+  const first = await x.turn(
+    op === "clarify" ? "写好发给王老师。" : "通过后再给王老师写好就发。",
+    "compose-send",
+    ["compose", "send"],
+    { draft: "Do not release.", recipient, ...(op === "resume" ? { when: "通过" } : {}) },
+  );
+  expect(first.result?.state).toBe(op === "clarify" ? "needs-recipient" : "ready");
+  x.satisfy();
+  await x.turn(text, op, [op], {
+    request: first.message.id,
+    ...(op === "clarify" ? { qualifier: contact.qualifier } : {}),
+  });
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each(["带图", "附图", "加图"])(
+  "an unverified %s requirement cannot be absorbed into a letter genre",
+  async (modifier) => {
+    const x = setup();
+    await x.turn(`给王老师写封${modifier}邮件，写好就发。`, "compose-send", ["compose", "send"], {
+      draft: "Body only.",
+      recipient,
+    });
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("an unmarked title cannot consume the entire omitted prerequisite", async () => {
+  const x = setup();
+  const body = x.doc(1, "审核通过后");
+  await x.turn("审核通过后发给王老师。", "send", ["send"], { body, recipient });
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
 });

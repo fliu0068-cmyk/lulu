@@ -1,14 +1,7 @@
 import { digest as bytesDigest } from "./artifact-storage.ts";
 import { documentEvidence } from "./evidence.ts";
-import { singleAttachment } from "./mail-evidence.ts";
-import {
-  type AttachmentProof,
-  type AttachmentRef,
-  editionEvidence,
-  type MailBody,
-  ownerWords,
-  plain,
-} from "./mail-policy.ts";
+import { attachmentMention } from "./mail-evidence.ts";
+import { type AttachmentProof, type AttachmentRef, type MailBody, plain } from "./mail-policy.ts";
 import { originalsAt } from "./originals.ts";
 import type { PersonalService } from "./run.ts";
 import { digest, key } from "./store.ts";
@@ -45,13 +38,19 @@ export function verifiedFile(service: MailService, owner: string, expected: Atta
   return file;
 }
 
-export function attachmentAt(service: MailService, input: Message, ref: AttachmentRef) {
-  // A quoted draft fixes the body. A separately named attachment still uses this turn's cutoff.
-  const named = originalsAt(
+export function attachmentCandidates(service: MailService, input: Message) {
+  const file = attachmentMention(input.text);
+  if (!file) return [];
+  // A quoted body and a private save title are separate from this file.
+  return originalsAt(
     service.store,
-    { ...input, replyTo: undefined },
-    { named: true, version: ref.version },
+    { ...input, text: input.text.slice(...file.range), replyTo: undefined },
+    { title: file.title, version: file.version },
   );
+}
+
+export function attachmentAt(service: MailService, input: Message, ref: AttachmentRef) {
+  const named = attachmentCandidates(service, input);
   if (
     named.length !== 1 ||
     named[0].artifactId !== ref.artifactId ||
@@ -59,19 +58,6 @@ export function attachmentAt(service: MailService, input: Message, ref: Attachme
   )
     throw Error("Ambiguous attachment");
   const { title, length, digest, sourceMessage, kind } = named[0];
-  if (!input.text.includes(title) || /[\\/\r\n\0]/u.test(title) || title === "." || title === "..")
-    throw Error("Invalid attachment title");
-  const start = input.text.indexOf(title);
-  const end = start + title.length;
-  if (
-    (start > 0 && !/[\s《，,：:（(]/u.test(input.text[start - 1])) ||
-    (end < input.text.length && !/[\s》，,。；;）)]/u.test(input.text[end]))
-  )
-    throw Error("Partial attachment title");
-  const words = ownerWords(input.text.replace(title, " "));
-  const editions = editionEvidence(words);
-  if (editions.length !== 1 || editions[0] !== ref.version || !singleAttachment(input.text, title))
-    throw Error("Missing attachment instruction");
   const proof: AttachmentProof = {
     artifactId: ref.artifactId,
     version: ref.version,

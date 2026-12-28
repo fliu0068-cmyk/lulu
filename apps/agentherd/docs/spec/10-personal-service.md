@@ -163,11 +163,14 @@ arguments, an omitted ending or an unsupported step order. The stored trace uses
 zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
 classifier can omit evidence and receives a full-turn range in its trace.
 
-The writer independently locates a delivery verb inside the cited instruction.
-It checks the full turn for restrictions and complete prerequisites, including
-conditions before the citation. A model echo and a proposed step order alone
-cannot arm delivery. These checks only narrow the model's proposal. They never
-choose an operation. Keep a valid private draft when delivery is unsupported.
+The writer checks the proposed operation against the full turn in source order.
+Account for each condition, reference, private step, file, destination and
+delivery directive. The directive must fall inside the cited instruction.
+Unconsumed words, including a status inquiry, another file, a negation or a
+late condition, block delivery. Never search ahead for a convenient command
+after an unknown clause. This check only narrows a model proposal. The writer
+does not infer an operation from these patterns. Keep a valid private draft
+when delivery is unsupported.
 The current implementation recognizes a limited set of direct wording and
 conditional clauses, primarily in Chinese. Other phrasings can be held. A
 one-shot request cannot stand in for a future clock time or a recurring rule.
@@ -176,14 +179,22 @@ Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
 supply a name or complete address when the directory had no verified match.
 An ambiguous directory result still needs one of the original choices. Store the
-reply's own recipient range on the continuation. An intervening owner turn,
+reply's own recipient range on the continuation. Use the same verified span
+for the complete address at selection and claim, including a short explicit
+prefix without a separating space. A qualifier must directly answer the
+original choice. A resume needs a separate affirmative instruction. A question
+about a prior send cannot release a pending step. An intervening owner turn,
 changed contact or withdrawn request prevents continuation. A resume keeps the
 original body, target and condition. At selection and claim, exclude resolved
 titles and conditions from recipient evidence. A title, author or signer alone
 cannot provide a destination. An embedded pause also blocks a clarification.
 
-A file request needs exactly one complete attachment clause. A sole match in the
-store cannot account for a missing second file. Weekly delivery supports bodies
+A file request needs exactly one complete, affirmative attachment clause.
+Use the title and edition in that clause for the model's candidate list, both
+file checks and the failure receipt. A private copy title cannot substitute for
+the filename. The trace's `attachmentRange` records the owner wording when
+available. Only `attachment` carries a verified file manifest. An isolated
+catalog match cannot account for a missing second file. Weekly delivery supports bodies
 only. Hold an incomplete set or unsupported weekly attachment before creating any
 action. On an invalid attachment, retain an independently requested draft or
 private copy and link the receipt to the saved original for owner pickup. Report

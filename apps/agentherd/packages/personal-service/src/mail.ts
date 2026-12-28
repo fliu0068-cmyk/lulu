@@ -1,6 +1,13 @@
 import { bounded } from "./bounded.ts";
-import { attachmentAt, type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts";
-import { attachmentLabel, deliveryRange, recipientRange } from "./mail-evidence.ts";
+import {
+  attachmentAt,
+  attachmentCandidates,
+  type MailService,
+  type PinnedBody,
+  pin,
+  readBody,
+} from "./mail-body.ts";
+import { attachmentLabel, attachmentMention, deliveryEvidence } from "./mail-evidence.ts";
 import {
   type AttachmentProof,
   asksForAttachment,
@@ -12,9 +19,9 @@ import {
   type MailOptions,
   type MailResult,
   type MailTurn,
-  ownerWords,
   plain,
   type Recipient,
+  recipientReply,
   type Selection,
   select,
   type Target,
@@ -57,6 +64,7 @@ interface Request {
   created: number;
   pinned?: PinnedBody;
   recipient?: Recipient;
+  originalRecipient?: Recipient;
   account?: string;
   choices?: Choice[];
   clarification?: { id: string; proof: string; qualifier?: string };
@@ -217,7 +225,7 @@ export class PersonalMail {
       const candidates = named.length
         ? named
         : originalsAt(store, input, { kind: "document", referencedCopy: true });
-      const attachments = originalsAt(store, { ...input, replyTo: undefined }, { named: true });
+      const attachments = attachmentCandidates(this.#s, input);
       const decision = await interpret(this.#options, {
         input: Object.freeze({ ...input }),
         history: timeline.recent(owner, input.seq),
@@ -352,7 +360,7 @@ export class PersonalMail {
             throw Error("Cannot replace an existing recipient");
           pending.recipient = d.recipient;
           pending.clarification = { id: input.id, proof: proof(input) };
-          choice = select(this.#options, input, d.recipient);
+          choice = select(this.#options, recipientReply(input, d.recipient), d.recipient);
         } else {
           if (!pending.choices?.length) throw Error("No current choices");
           choice = select(this.#options, instruction, pending.recipient, {
@@ -423,11 +431,15 @@ export class PersonalMail {
 
   #blocked(input: Message, row: Request, attachment: boolean) {
     row.result.state = "held";
+    if (attachment && row.result.trace)
+      row.result.trace.attachmentRange = attachmentMention(input.text)?.range;
     this.#publish(
       input.owner,
       row.result,
       attachment
-        ? `无法核实或不支持${attachmentLabel(input.text)}，未发送。`
+        ? row.pinned?.attachment
+          ? "未能核实完整的附件清单和发送要求，未发送。"
+          : `无法核实或不支持${attachmentLabel(input.text)}，未发送。`
         : "未能核实明确的发送要求和全部条件，未发送。",
     );
     return this.#record(input.owner, row);
@@ -449,31 +461,21 @@ export class PersonalMail {
       if (!manifest) return;
       title = manifest.title;
     }
-    const copy = result.saved?.title;
-    const savedTitle = copy && input.text.includes(`存为${copy}`) ? copy : undefined;
-    const words = ownerWords(input.text, title, pinned?.attachment?.title, savedTitle);
-    if (asksForAttachment(input.text) && !pinned?.attachment) return;
-    const when = weekly?.rule.when ?? row.when;
-    const literal =
-      row.recipient && (!row.clarification || row.clarification.qualifier)
-        ? "name" in row.recipient
-          ? row.recipient.name
-          : row.recipient.address
-        : undefined;
-    const delivery = deliveryRange(words, evidence, when, !!weekly, literal);
-    if (!delivery) return;
-    evidence.delivery = delivery;
-    if (when) {
-      const start = words.indexOf(when);
-      if (start < 0) return;
-      evidence.condition = [start, start + when.length];
-    }
-    if (literal) {
-      evidence.recipientRange = recipientRange(words, literal, evidence);
-      if (!evidence.recipientRange)
-        return { ...input, text: words.replaceAll(literal, " ".repeat(literal.length)) };
-    }
-    return { ...input, text: words };
+    const original =
+      row.originalRecipient ??
+      (row.clarification && !row.clarification.qualifier ? undefined : row.recipient);
+    const checked = deliveryEvidence(input.text, {
+      trace: evidence,
+      title,
+      savedTitle: result.saved?.title,
+      attachment: pinned?.attachment,
+      weekly: weekly?.rule,
+      when: row.when,
+      recipient: original && ("name" in original ? original.name : original.address),
+    });
+    if (!checked) return;
+    Object.assign(evidence, checked);
+    return { owner: input.owner, text: input.text, recipientRange: checked.recipientRange };
   }
 
   #start(input: Message, row: Request) {
@@ -505,7 +507,10 @@ export class PersonalMail {
       result.state = "needs-recipient";
       row.choices = selection.choices;
       // A literal without a verified match is a suggestion, never a bound target.
-      if (!selection.choices.length) row.recipient = undefined;
+      if (!selection.choices.length) {
+        row.originalRecipient = row.recipient;
+        row.recipient = undefined;
+      }
       const list = selection.choices.map((c) => c.qualifier).join("、");
       const question = list
         ? `你指的是教哪门课的那位（${list}）？`
@@ -635,7 +640,10 @@ export class PersonalMail {
     if (clarification) {
       const reply = this.#input(owner, clarification.id, "resolved");
       if (!reply || clarification.proof !== proof(reply)) return;
-      if (!clarification.qualifier) recipientInput = reply;
+      if (!clarification.qualifier) {
+        if (!row.recipient) return;
+        recipientInput = recipientReply(reply, row.recipient);
+      }
     }
     const resolution = select(
       this.#options,
@@ -793,7 +801,9 @@ export class PersonalMail {
     if (!instruction) return;
     const selection = select(
       this.#options,
-      reply && !clarification?.qualifier ? reply : instruction,
+      reply && !clarification?.qualifier && row.recipient
+        ? recipientReply(reply, row.recipient)
+        : instruction,
       row.recipient,
       clarification?.qualifier && choices
         ? { choices, qualifier: clarification.qualifier }

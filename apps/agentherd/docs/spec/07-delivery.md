@@ -922,6 +922,14 @@ a prerequisite. Check that the draft survives with no pending delivery. Place
 the same name in an unmarked title, a condition and the real destination. Check
 the exact source span. Supply a complete address after an unknown name. Repeat
 with actual directory choices, an unrelated address and a pause in the reply.
+Repeat with a direct prefix joined to an address, a different local part, a
+domain suffix, a path and a second address. Compare status inquiries with
+affirmative directives. Try to release a conditional step through a status
+question or a qualified clarification. Check that neither creates a submission.
+Exclude an attachment explicitly and request another file in a separate clause.
+Bracket both a saved copy and a file title. Inspect the model candidates and
+verify the attached bytes for the requested edition. With a missing edition,
+check the precise file label on the receipt and the original source range.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,

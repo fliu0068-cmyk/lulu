@@ -67,6 +67,7 @@ export interface MailTrace {
   recipientRange?: [number, number];
   condition?: [number, number];
   delivery?: [number, number];
+  attachmentRange?: [number, number];
   body?: MailBody;
   attachment?: AttachmentProof;
   continuation?: Pick<MailTrace, "op" | "instruction" | "recipientRange"> & { source: string };
@@ -183,13 +184,8 @@ export function plain(text: string) {
 }
 
 // Preserve offsets while excluding document titles from recipient and condition evidence.
-export function ownerWords(text: string, ...titles: (string | undefined)[]) {
-  let words = text.replace(/《[^《》]*》/gu, (title) => " ".repeat(title.length));
-  for (const title of titles) {
-    if (title && !text.includes(`《${title}》`))
-      words = words.replaceAll(title, " ".repeat(title.length));
-  }
-  return words;
+function ownerWords(text: string) {
+  return text.replace(/《[^《》]*》/gu, (title) => " ".repeat(title.length));
 }
 
 const attachmentMarker = /附上|附带|附加|随附|另附|附件|\battach(?:ments?|ed|ing)?\b/iu;
@@ -201,6 +197,26 @@ function range(text: string, exact: string): [number, number] {
   const start = text.indexOf(exact);
   if (start < 0 || !exact.trim()) throw Error("Missing owner evidence");
   return [start, start + exact.length];
+}
+
+type RecipientSource = Pick<Message, "owner" | "text"> & {
+  recipientRange: [number, number] | undefined;
+};
+
+// Reply parsing, trace and contact selection all use the same complete token.
+// Do not relax token boundaries in arbitrary prose, links or a second address.
+export function recipientReply(input: Message, recipient: Recipient): RecipientSource {
+  const literal = "name" in recipient ? recipient.name : recipient.address;
+  const { owner, text } = input;
+  const span = range(text, key(literal));
+  if (
+    !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to)[：:]?)?\s*$/iu.test(
+      text.slice(0, span[0]),
+    ) ||
+    !/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(text.slice(span[1]))
+  )
+    throw Error("Expected a direct recipient reply");
+  return { owner, text, recipientRange: span };
 }
 
 // The adapter proposes a sequence. Rebuild the supported sequence locally before any step.
@@ -229,10 +245,8 @@ export function trace(input: Message, d: MailDecision): MailTrace {
       throw Error("Unbound mail sequence");
   }
   const result: MailTrace = { op: d.op, instruction: range(text, instruction), order };
-  if (d.op === "supply-recipient" && d.recipient) {
-    const value = "name" in d.recipient ? d.recipient.name : d.recipient.address;
-    if (ownerWords(text).includes(value)) result.recipientRange = range(ownerWords(text), value);
-  }
+  if (d.op === "supply-recipient" && d.recipient)
+    result.recipientRange = recipientReply(input, d.recipient).recipientRange;
   if ("when" in d && d.when !== undefined) result.condition = range(ownerWords(text), d.when);
   return result;
 }
@@ -304,17 +318,18 @@ export function checkDecision(input: Message, d: MailDecision) {
     throw Error("A withdrawal cannot complete a delivery");
   if (d.op === "resume") {
     key(d.request);
-    // A reported remark cannot resume a suspended operation. Admit a separate
-    // direct clause only after a balanced quotation, never a quoted suffix.
-    const tail =
-      input.text
-        .replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, "\0")
-        .split("\0")
-        .at(-1) ?? "";
+    // Reported words may precede a separate direct instruction. Replacing
+    // the quote must still leave a complete affirmative continuation.
+    const words = input.text.replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, "\0");
+    const direct = words.replace(
+      /^(?:\p{L}{1,4}(?:原话是|说|写道))?[：:]?\0[。！!，,\s]+(?:这(?:条|句|段)(?:话)?(?:别|不要|不用)(?:照做|采纳|执行)[，,\s]+)?/u,
+      "",
+    );
     if (
-      mixed.test(tail) ||
-      !/[\p{L}\p{N}]/u.test(tail) ||
-      mixed.test(input.text.replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, ""))
+      mixed.test(direct) ||
+      !/^\s*(?:请)?(?:(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第[一二三四五六七八九十0-9]+封(?:邮件)?|原邮件)[，, ]*)?(?:按原(?:来)?(?:的)?(?:条件|计划|要求))?(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?|寄出)(?:吧)?[。！!\s]*$/u.test(
+        direct,
+      )
     )
       throw Error("Unclear continuation");
     return;
@@ -324,17 +339,6 @@ export function checkDecision(input: Message, d: MailDecision) {
   if (d.op === "supply-recipient") {
     key(d.request);
     checkRecipient(d.recipient);
-    const literal = "name" in d.recipient ? d.recipient.name : d.recipient.address;
-    const reply = ownerWords(input.text);
-    const start = reply.indexOf(literal);
-    if (
-      start < 0 ||
-      !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to)[：:]?)?\s*$/iu.test(
-        reply.slice(0, start),
-      ) ||
-      !/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(reply.slice(start + literal.length))
-    )
-      throw Error("Expected a direct recipient reply");
     return;
   }
   if (d.op === "weekly") {
@@ -369,7 +373,12 @@ export function checkDecision(input: Message, d: MailDecision) {
     return;
   }
   if (d.op === "clarify") {
-    if (!input.text.includes(key(d.qualifier))) throw Error("Missing owner clarification");
+    const span = range(input.text, key(d.qualifier));
+    if (
+      !/^\s*(?:就)?(?:是)?(?:教|负责)?\s*$/u.test(input.text.slice(0, span[0])) ||
+      !/^\s*(?:的)?(?:那位|那个|这位)?[。！!.\s]*$/u.test(input.text.slice(span[1]))
+    )
+      throw Error("Missing direct owner clarification");
     return;
   }
   if (d.op === "send" || d.op === "compose-send") {
@@ -447,29 +456,18 @@ function choice(contact: MailContact): Choice {
 
 export function select(
   options: MailOptions,
-  input: Message,
+  input: RecipientSource,
   recipient?: Recipient,
   prior?: { choices: Choice[]; qualifier: string },
 ): Selection {
   const missing = { choices: [] };
-  const words = ownerWords(input.text);
-  if (!recipient) return missing;
+  if (!recipient || !input.recipientRange) return missing;
+  const token = input.text.slice(...input.recipientRange);
   if ("address" in recipient) {
-    const value = recipient.address;
-    // Compare the full token, including any local-part prefix or domain suffix.
-    const at = words.indexOf(value);
-    if (!address(value) || at < 0 || words.split("@").length !== 2) return missing;
-    const before = input.text.slice(0, at);
-    const after = input.text.slice(at + value.length);
-    // Neither a path segment nor a query parameter is an owner-supplied address.
-    if (
-      (before && !/[\s，。；：、（(]$/u.test(before)) ||
-      (after && !/^(?:[\s，。；、！）),;!]|\.(?:\s|$))/u.test(after))
-    )
-      return missing;
-    return { target: { to: value } };
+    if (!address(recipient.address) || token !== recipient.address) return missing;
+    return { target: { to: recipient.address } };
   }
-  if (!words.includes(key(recipient.name))) return missing;
+  if (token !== key(recipient.name)) return missing;
   let matches: MailContact[];
   try {
     matches = options

@@ -616,3 +616,17 @@ test("an omitted attachment edition cannot undo a separately quoted private copy
   expect(x.send).not.toHaveBeenCalled();
   expect(x.s.actions.list(owner)).toHaveLength(0);
 });
+
+test.each([true, false])(
+  "a complete English weekly instruction preserves the whole prerequisite, complete=%s",
+  async (complete) => {
+    const x = setup();
+    const r = await x.issue(
+      `Every Monday 09:00, send the finalized${complete ? "" : " and approved"} 《周报》 to 王老师.`,
+      { ...rule, when: "finalized" },
+    );
+    expect(r.state).toBe(complete ? "scheduled" : "held");
+    expect(x.s.actions.list(owner)).toHaveLength(Number(complete));
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
