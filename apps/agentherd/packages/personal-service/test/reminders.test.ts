@@ -82,10 +82,10 @@ function fixture() {
     throw Error("unexpected poll");
   });
   const submit = vi.fn(async (): Promise<unknown> => ({ ret: 0 }));
-  function open(enabled = true) {
+  function open(enabled = true, chat: Conversation | null = conversation) {
     const s = new PersonalService({
       path,
-      conversation,
+      conversation: chat ?? undefined,
       reminders: enabled ? reminders : undefined,
     });
     services.push(s);
@@ -979,6 +979,130 @@ test("an in-flight abort and late response leave a replacement binding alone", a
   await vi.advanceTimersByTimeAsync(60_000);
   expect(a.s.inbox.binding(owner)).toMatchObject({ generation: 2, cursor: "", recovering: 0 });
   expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test.each(["absent", "rejected", "timeout", "empty"])(
+  "a completed unrelated judgment survives an %s chat answer independently of two alerts",
+  async (mode) => {
+    const h = fixture();
+    if (mode === "rejected") h.conversation.mockRejectedValue(Error("offline"));
+    if (mode === "timeout") h.conversation.mockImplementation(() => new Promise(() => {}));
+    if (mode === "empty") h.conversation.mockResolvedValue("");
+    const a = h.open(true, mode === "absent" ? null : h.conversation);
+    a.channel.startReminders();
+    await a.send(request);
+    const other = "Bring water.";
+    const second = `Remind me at midnight. ${other}`;
+    h.decisions.set(second, schedule(second, other));
+    await a.send(second);
+    const [chat] = a.page([a.raw("How is the weather?")]);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(a.s.inbox.pending(owner)).toEqual([]);
+    expect(h.sent.sort()).toEqual([body, other].sort());
+    await vi.advanceTimersByTimeAsync(20_000);
+    await a.s.idle(owner);
+    const outcomes = a.history().filter((item) => item.replyTo === chat.id);
+    expect(outcomes).toMatchObject([{ kind: "status", text: expect.stringContaining("聊天回复") }]);
+    expect(outcomes[0].text).not.toContain("暂停");
+    expect(a.s.delivery.parts(owner, outcomes[0].id)[0].state).toBe("ready");
+    expect(a.openings()).toHaveLength(2);
+    for (const message of a.openings())
+      expect(a.s.delivery.parts(owner, message.id)).toMatchObject([
+        { attempts: 1, state: "accepted" },
+      ]);
+    a.close();
+    const b = h.open();
+    expect(b.channel.restore()).toBe(true);
+    b.channel.startReminders();
+    b.page([]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.sent).toHaveLength(2);
+    expect(b.openings()).toHaveLength(2);
+    expect(b.history().filter((item) => item.replyTo === chat.id)).toHaveLength(1);
+  },
+);
+
+test("an ambiguous earlier change records a single linked hold without hiding the later answer", async () => {
+  const h = fixture();
+  h.decisions.set("Change something.", { op: "uncertain" });
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  const page = [a.raw("Change something."), a.raw("How are you?")];
+  const [change, chat] = a.page(page);
+  await a.s.idle(owner);
+  expect(a.history().filter((item) => item.replyTo === change.id)).toMatchObject([
+    { kind: "status", text: expect.stringContaining("暂停") },
+  ]);
+  expect(a.history().filter((item) => item.replyTo === chat.id)).toMatchObject([{ kind: "chat" }]);
+  expect(a.s.inbox.pending(owner)).toMatchObject([{ seq: change.seq, status: "held" }]);
+  expect(a.page(page)).toHaveLength(0);
+  a.close();
+  const b = h.open();
+  b.channel.startReminders();
+  b.channel.restore();
+  b.page([]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(b.history().filter((item) => item.replyTo === change.id)).toHaveLength(1);
+  expect(b.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("an unrelated reminder judgment cannot authorize a legacy pending step", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  const input = await a.send(request);
+  const id = a.s.actions.prepare(owner, {
+    source: input.id,
+    step: "legacy",
+    target: "fixture",
+    object: "draft",
+    version: 1,
+    mandate: "old-request",
+    revision: 1,
+  });
+  await a.send("How are you?");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.s.inbox.pending(owner)).toMatchObject([{ status: "held" }]);
+  expect(a.s.actions.pauseReason(owner, id)).toBeTruthy();
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a stop while unrelated chat stalls still cancels an agreed deadline", async () => {
+  const h = fixture();
+  h.conversation.mockImplementation(() => new Promise(() => {}));
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  a.page([a.raw("How are you?")]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.conversation).toHaveBeenCalledTimes(1);
+  await a.send("停止");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(a.s.reminders?.list()[0].reason).toBe("stopped");
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("a failed reminder interpretation is not a completed unrelated judgment", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  h.interpret.mockRejectedValueOnce(Error("cannot interpret"));
+  const change = await a.send("Could we move that?");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(a.s.inbox.pending(owner)).toMatchObject([{ seq: change.seq, status: "held" }]);
+  expect(a.history().at(-1)).toMatchObject({
+    replyTo: change.id,
+    kind: "status",
+    text: expect.stringContaining("暂停"),
+  });
+  expect(h.conversation).not.toHaveBeenCalled();
   expect(a.openings()).toHaveLength(0);
   expect(h.sent).toEqual([]);
 });

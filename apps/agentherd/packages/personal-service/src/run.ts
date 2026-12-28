@@ -5,7 +5,7 @@ import { Delivery } from "./delivery.ts";
 import { DeviceApi } from "./device-api.ts";
 import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
 import { HistoryImport, type ImportSnapshot } from "./import.ts";
-import { type Batch, Inbox } from "./inbox.ts";
+import { type Batch, Inbox, matches } from "./inbox.ts";
 import { hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
 import { linkOriginal } from "./originals.ts";
@@ -268,6 +268,7 @@ export class PersonalService {
       return this.inbox.holdInterrupted(owner, input.seq);
     const controller = new AbortController();
     let interrupted = false;
+    let reminderReviewed = false;
     let unwatch: (() => void) | undefined;
     this.running.set(owner, controller);
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
@@ -327,6 +328,13 @@ export class PersonalService {
           this.store.write(() => {
             if (decision.op !== "unrelated" && decision.op !== "cancel") {
               this.inbox.resolve(owner, prior.seq, "uncertain");
+              this.timeline.publish(
+                owner,
+                `paused:${prior.id}`,
+                "前一条消息尚未判断，相关操作已暂停。",
+                "status",
+                prior.id,
+              );
               return;
             }
             this.inbox.resolve(owner, prior.seq, "unrelated");
@@ -431,6 +439,33 @@ export class PersonalService {
         return;
       }
       if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      // The reminder interpreter has already settled this turn. A separate chat
+      // outage must not turn that judgment into a hold or release other work.
+      if (
+        this.reminders &&
+        binding &&
+        this.options.reminders?.owner === owner &&
+        decision.pending === "unrelated" &&
+        !hasEffects
+      ) {
+        reminderReviewed = this.store.write(() => {
+          const current = this.inbox.binding(owner);
+          if (
+            !active() ||
+            controller.signal.aborted ||
+            !matches(current, binding) ||
+            current?.blocked ||
+            !this.inbox
+              .pending(owner)
+              .some((row) => row.seq === input.seq && row.status === "processing")
+          )
+            return false;
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+          return true;
+        });
+        if (!reminderReviewed || !active() || controller.signal.aborted) return;
+      }
       const previousImpact =
         typeof impact === "object"
           ? impact
@@ -508,8 +543,7 @@ export class PersonalService {
           receipt += `\n已另存《${version.title}》第 ${version.version} 版。`;
         }
         // A batch may contain an amended request. Respond once, to the complete ordered batch.
-        this.inbox.resolve(owner, input.seq, "unrelated");
-        this.reminders?.reviewed(input);
+        if (!reminderReviewed) this.inbox.resolve(owner, input.seq, "unrelated");
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)
@@ -546,6 +580,16 @@ export class PersonalService {
     } catch {
       if (!interrupted && active())
         this.store.write(() => {
+          if (reminderReviewed) {
+            this.timeline.publish(
+              owner,
+              `chat-failed:${input.id}`,
+              "这次聊天回复未能完成。请稍后重新提问。",
+              "status",
+              input.id,
+            );
+            return;
+          }
           this.inbox.resolve(owner, input.seq, "uncertain");
           this.timeline.publish(
             owner,

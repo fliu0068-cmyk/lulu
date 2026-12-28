@@ -945,7 +945,12 @@ profiles separate. Schedule a direct owner reminder across local midnight, move
 it on a paired device and restart before drain. Verify one full timeline entry,
 one claim per part and no submission of an unrelated queued reply. Repeat with
 a same-page stop, a recovered cancellation followed by small talk, late or mixed
-input, missing context, a stale revision and a disabled interpreter. Fail or
+input, missing context, a stale revision and a disabled interpreter. An ambiguous
+change before small talk gets one linked pause status across replay and restart.
+After an unrelated judgment, fail, omit, stall or blank the chat answer. Both
+previously agreed alerts still appear once and only their own parts are claimed.
+Keep an unresolved interpretation, a pending legacy step or a newer stop closed.
+Fail or
 abort a poll before the deadline, return malformed data, or let the listener
 fall silent. Hold an aborted transport past the due time and then return a
 late page. Expect no submission before the return and no recovery from that

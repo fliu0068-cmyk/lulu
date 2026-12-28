@@ -184,7 +184,11 @@ Store the original event, body version and offsets, binding generation, due time
 zone, revision and occurrence key. A change names an exact owner revision. Retire
 its pending confirmation and phone parts in the same transaction. A recovered or
 superseded turn may cancel but cannot create or move an appointment. A late input
-or a turn missed by the interpreter freezes prior work. A standalone stop still
+or a turn missed by the interpreter freezes prior work. Link one pause status to
+an unresolved earlier change even if the latest question gets an answer. Commit
+a completed unrelated reminder judgment before waiting for ordinary chat. A
+missing, failed or stalled chat answer receives its own failure status. It cannot
+block an agreed appointment or release any separate hold. A standalone stop still
 cancels it with no model. Preserve accepted, submitted and unknown facts.
 
 The bound channel explicitly starts one timer with `startReminders()`. Pause it
