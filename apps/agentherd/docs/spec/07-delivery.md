@@ -1049,6 +1049,12 @@ identity or history, or catch-up after an accepted send. Advance the paired
 Mac poll with a fake clock. An empty or already-consumed page must restore
 the window's ordered history. Preserve its draft, quote and unknown outcome.
 Check a deliberate retry's key and reject late polls after closure or revocation.
+In `personal-stop-receipt.test.ts`, drop the response after the SQLite commit.
+Read the original stop and linked status exactly once, then catch up again with
+no changes. In `personal-client.test.ts`, omit a middle page twice. A repaired
+gap with no confirmation must leave the outcome unknown. In the isolated Electron
+resume check, verify selection direction, focus, quote and the last page after
+a delayed identity reply. Never submit a second stop.
 
 In `personal-owner-session.test.ts`, start with a paired Mac and a running
 service. When Weixin is `offline`, ask the owner to wait, refresh and investigate

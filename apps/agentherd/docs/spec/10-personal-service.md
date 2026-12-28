@@ -404,7 +404,11 @@ with its pin for restart. On revocation, clear chat state and require a new
 owner action. Settings and a temporary outage preserve the current draft.
 After a failed send, stop, identity or history read, a healthy poll prompts an
 offline window to verify the device and read from its last continuous sequence.
-An empty poll is sufficient. A lost send or stop acknowledgment stays uncertain.
+An empty poll is sufficient. After verifying the same identity, restore the
+draft, quote and focused text selection unless focus has moved elsewhere.
+A missing page temporarily hides an uncertain action. Closing the gap alone
+cannot settle it. A new owner turn retires the previous stop key. For a recorded
+stop, show its linked status in the conversation after catch-up.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
