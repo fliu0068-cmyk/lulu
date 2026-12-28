@@ -37,6 +37,10 @@ export interface ResearchOptions {
   offline?: boolean;
   available?: () => boolean;
 }
+interface Admission {
+  available: (owner: string) => boolean;
+  track: (owner: string, controller: AbortController) => () => void;
+}
 interface Run extends ResearchSession {
   check: () => boolean;
   request: <T>(
@@ -70,7 +74,14 @@ export class Research {
   private provider: ResearchProvider;
   private timeout: number;
   private busy = new Set<string>();
-  constructor(interests: Interests, provider: ResearchProvider, timeoutMs = 60_000) {
+  private readonly admission?: Admission;
+  constructor(
+    interests: Interests,
+    provider: ResearchProvider,
+    timeoutMs = 60_000,
+    admission?: Admission,
+  ) {
+    this.admission = admission;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000)
       throw Error("invalid research timeout");
     this.interests = interests;
@@ -87,7 +98,11 @@ export class Research {
       .all(owner, topic);
   }
   private ready(t: Topic) {
-    return this.interests.valid(t) && !this.presence.pending(t.owner);
+    return (
+      this.interests.valid(t) &&
+      !this.presence.pending(t.owner) &&
+      (!this.admission || this.admission.available(t.owner))
+    );
   }
   private audible(t: Topic) {
     const current = this.interests.get(t.owner, t.topic);
@@ -123,6 +138,7 @@ export class Research {
     const { db } = store;
     const until = Math.min(store.now() + this.timeout, t.until, options.deadline ?? Infinity);
     const controller = new AbortController();
+    const release = this.admission?.track(owner, controller);
     let expired = false;
     const timer = setTimeout(
       () => {
@@ -194,6 +210,7 @@ export class Research {
       return undefined;
     } finally {
       clearTimeout(timer);
+      release?.();
       unsubscribe();
       this.busy.delete(key);
     }

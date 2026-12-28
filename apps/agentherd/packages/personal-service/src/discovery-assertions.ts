@@ -7,6 +7,11 @@ import { digest } from "./store.ts";
 
 // A missing edition never matches an edition digest, even when a correction names a plausible version.
 const missing = (proof: string) => `missing:${proof}`;
+function assertionSubject(source: SourceEvidence) {
+  return digest(
+    source.publication ? JSON.stringify(["publication", source.url]) : normalize(source.subject),
+  );
+}
 const validProof = /^[a-f0-9]{64}$/u;
 const originalValue = (value: string) => `expected:${digest(value)}`;
 
@@ -91,7 +96,7 @@ export function discoveryAssertions(
     WHERE owner=? AND topic=? AND subject=? AND replaces=?`);
 
   function hold(source: SourceEvidence, proof: string, candidate = source.proof, round = "") {
-    const subject = digest(normalize(source.subject));
+    const subject = assertionSubject(source);
     const trace = proof ? `trace:${digest(JSON.stringify([candidate, round, source.proof]))}` : "";
     for (const { field, value } of source.facts)
       insert.run(
@@ -146,7 +151,7 @@ export function discoveryAssertions(
     checkedPassage?: readonly PublicFact[],
     mode: "checked" | "recover" | "veto" = "checked",
   ) {
-    const subject = digest(normalize(evidence.subject));
+    const subject = assertionSubject(evidence);
     const key = edition(evidence.publisher, evidence.version);
     // A failed round can add a veto, but cannot release an old hold or authorize a correction.
     if (
@@ -165,7 +170,7 @@ export function discoveryAssertions(
   }
 
   function issue(source: SourceEvidence) {
-    const subject = digest(normalize(source.subject));
+    const subject = assertionSubject(source);
     const key = edition(source.publisher, source.version);
     for (const { field, value } of source.facts) {
       const rows = find.all(owner, topic, subject, normalize(field));

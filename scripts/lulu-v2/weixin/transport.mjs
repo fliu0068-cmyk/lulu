@@ -1,5 +1,6 @@
 // Tencent's MIT plugin owns QR login, polling and replies. Only its OpenClaw
 // account lookup and verbose on-disk logger are replaced in this process.
+import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -30,6 +31,9 @@ const { startWeixinLoginWithQr, waitForWeixinLogin } = await import(
 );
 const { sendMessage, getUploadUrl, apiPostFetch, buildBaseInfo, parseWeixinApiJson } =
 	await import(new URL("api/api.js", base));
+const { encryptAesEcb } = await import(new URL("cdn/aes-ecb.js", base));
+const { buildCdnUploadUrl } = await import(new URL("cdn/cdn-url.js", base));
+const { MessageItemType, UploadMediaType } = await import(new URL("api/types.js", base));
 hooks.deregister();
 // getUpdates in SDK 2.4.10 turns a client AbortError into a successful empty
 // result. Use the same SDK request and lossless parser one level below it so
@@ -88,4 +92,51 @@ export async function login(showQr) {
 	} finally {
 		clearTimeout(deadline);
 	}
+}
+
+// Keep the original and credentials in memory. A CDN ticket can only identify
+// an upload on the SDK's fixed host. It never gets a session token or a retry.
+export async function uploadPersonalOriginal({ api = nativeTransport, account, original, current, signal }) {
+  const { title, kind, bytes, length, digest } = original;
+  const extension = { html: "html", document: "md", attachment: "bin" }[kind];
+  if (!extension || typeof title !== "string" || !title.trim() || title !== title.trim() ||
+      /[\p{Cc}\p{Cf}<>:"/\\|?*]|^\.|\.$/u.test(title) || Buffer.byteLength(title) > 200 ||
+      !(bytes instanceof Uint8Array) || bytes.length !== length || !length || length > 8 * 1024 * 1024 ||
+      createHash("sha256").update(bytes).digest("hex") !== digest)
+    throw Error("invalid original");
+  const name = title.includes(".") ? title : `${title}.${extension}`;
+  const allowed = { document: /\.(?:txt|md)$/iu, html: /\.html?$/iu,
+    attachment: /\.(?:pdf|docx|pptx|xlsx|txt|md|png|jpe?g|csv|bin)$/iu };
+  if (!allowed[kind].test(name) || signal.aborted || !current()) throw Error("unavailable original");
+  const key = randomBytes(16);
+  const filekey = randomBytes(16).toString("hex");
+  const encrypted = encryptAesEcb(bytes, key);
+  const ticket = await api.getUploadUrl({
+    baseUrl: account.baseUrl, token: account.token, timeoutMs: 7000, filekey,
+    media_type: UploadMediaType.FILE, to_user_id: account.owner,
+    rawsize: length, rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+    filesize: encrypted.length, no_need_thumb: true, aeskey: key.toString("hex"),
+  });
+  if (signal.aborted || !current() || !ticket || ticket.ret || ticket.errcode || ticket.error || ticket.errmsg ||
+      (ticket.upload_full_url !== undefined ? typeof ticket.upload_full_url !== "string" || !ticket.upload_full_url :
+        typeof ticket.upload_param !== "string" || !ticket.upload_param))
+    throw Error("upload unavailable");
+  const cdn = "https://novac2c.cdn.weixin.qq.com";
+  const url = new URL(ticket.upload_full_url || buildCdnUploadUrl({
+    cdnBaseUrl: `${cdn}/c2c`, uploadParam: ticket.upload_param, filekey,
+  }));
+  if (url.origin !== cdn || url.pathname !== "/c2c/upload" || url.username || url.password || url.hash)
+    throw Error("invalid upload target");
+  const response = await (api.uploadFetch ?? fetch)(url, {
+    method: "POST", redirect: "error", credentials: "omit", headers: { "Content-Type": "application/octet-stream" },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(18000)]), body: encrypted,
+  });
+  const param = response.headers.get("x-encrypted-param");
+  await response.body?.cancel();
+  if (response.status !== 200 || !param || param.length > 8192 || signal.aborted || !current())
+    throw Error("upload unconfirmed");
+  return { type: MessageItemType.FILE, file_item: {
+    media: { encrypt_query_param: param, aes_key: Buffer.from(key.toString("hex")).toString("base64"), encrypt_type: 1 },
+    file_name: name, len: String(length),
+  } };
 }

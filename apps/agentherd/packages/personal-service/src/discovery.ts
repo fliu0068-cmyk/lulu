@@ -464,7 +464,7 @@ export class Discovery {
     const { value, item } = await budget.fetch(
       "recheck",
       saved.url,
-      (signal) => provider.read({ ...publicRequest, url: saved.url }, signal),
+      (signal) => provider.read({ ...publicRequest, url: saved.url }, signal, publicGoal(t)),
       () => !this.interests.resolved(c.owner, c.topic, c.item),
     );
     if (value === "temporary") throw new Halt("unavailable");
@@ -531,7 +531,8 @@ export class Discovery {
           return;
         }
         const recent = timeline
-          .recent(owner, seq, 8)
+          .context(owner, seq)
+          .slice(-8)
           .filter((m) => m.replyTo === c.source && m.text.length <= 240 && m.source !== "history")
           .slice(-2)
           .map(({ role, text }) => ({ role, text }));

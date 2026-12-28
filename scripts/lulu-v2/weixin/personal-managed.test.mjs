@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
+import { managedCapabilities, profileBinding } from "../../../apps/agentherd/packages/personal-service/src/managed-capabilities.ts";
 import { PersonalService } from "../../../apps/agentherd/packages/personal-service/src/run.ts";
 import { managedChannel } from "./personal/managed-channel.mjs";
 
@@ -14,7 +18,7 @@ const question = { from_user_id:account.sender, to_user_id:account.bot, message_
   item_list:[{type:1,text_item:{text:"question"}}] };
 const lost = new TypeError("fetch failed", {cause:{code:"ECONNRESET"}});
 
-async function fixture(t, responses, sendResult) {
+async function fixture(t, responses, sendResult, selection) {
   // Exercise the wrapper, the real SDK and SQLite. Only time and HTTP are synthetic.
   t.mock.timers.enable({apis:["setTimeout"]});
   syncBuiltinESMExports();
@@ -44,9 +48,8 @@ async function fixture(t, responses, sendResult) {
       return next instanceof Response ? next : Response.json(next);
     } finally { stats.active--; }
   });
-  const service = new PersonalService({path:":memory:",now:()=>100,conversation:async()=>{
-    stats.answers++; return "reply";
-  }});
+  const conversation = async () => { stats.answers++; return "reply"; };
+  const service = new PersonalService({path:":memory:",now:()=>100,...(selection ?? {conversation})});
   service.inbox.bind(account,1);
   const binding = () => service.inbox.binding(account.owner);
   const channel = managedChannel(vault,false,state=>stats.states.push(state));
@@ -54,7 +57,10 @@ async function fixture(t, responses, sendResult) {
   let last;
   const unsubscribe = service.store.subscribe(()=>{
     const state = binding().blocked ? "offline" : binding().recovering ? "recovering" : "polling";
-    if (last !== state) channel.onState(last=state);
+    if (last !== state) {
+      last = state;
+      channel.onState(state);
+    }
   });
   const listener = channel.attach(service,account);
   t.after(async()=>{
@@ -129,7 +135,7 @@ for (const [reason,response,state="offline"] of [
   ["missing cursor",{ret:0,msgs:[]}],
   ["erased cursor",page("")],
   ["stalled cursor",page("a",question)],
-]) test("a managed poll stops on " + reason,async t=>{
+]) test(`a managed poll stops on ${reason}`,async t=>{
   const {stats,tick,binding,channel,vault} = await fixture(t,[page("a"),response,page("b")]);
   await tick(25);
   await tick(120000);
@@ -199,4 +205,28 @@ test("an interrupted backlog resets the delay without releasing delivery",async 
   assert.equal(stats.states.at(-1),"polling");
   assert.equal(stats.answers,1);
   assert.equal(stats.sends,1);
+});
+
+test("revoking a managed selection during backoff prevents the next SDK read", async t => {
+  const root = mkdtempSync(join(tmpdir(),"managed-retry-"));
+  t.after(() => rmSync(root,{recursive:true,force:true}));
+  const file = join(root,"capabilities.json");
+  writeFileSync(file,JSON.stringify({
+    version:1, binding:profileBinding(account), zone:"UTC", enable:["reminders"],
+  }),{mode:0o600});
+  const model = {model:{},streamFn:()=>assert.fail("no model request")};
+  const capabilities = managedCapabilities(root,account,model);
+  const {stats,tick,binding,channel} = await fixture(t,[lost,page("late")],undefined,{model,capabilities});
+  assert.equal(binding().recovering,1);
+  assert.deepEqual(stats.polls,[""]);
+  await tick(499);
+  writeFileSync(file,"{}");
+  await tick(1);
+  await tick(120000);
+  assert.deepEqual(stats.polls,[""]);
+  assert.equal(capabilities.current(),false);
+  assert.equal(binding().recovering,1);
+  assert.equal(binding().cursor,"");
+  assert.equal(channel.canSend(),false);
+  assert.equal(stats.states.at(-1),"offline");
 });

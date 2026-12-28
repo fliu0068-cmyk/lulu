@@ -4,7 +4,7 @@ import { BlockList, isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { bounded } from "./bounded.ts";
 import { type PublicOriginal, publicLink } from "./public-evidence.ts";
-import type { PublicResearchProvider } from "./public-research.ts";
+import type { PublicResearchProvider, ResearchView } from "./public-research.ts";
 
 type Extraction = Omit<
   PublicOriginal,
@@ -15,15 +15,28 @@ export interface AnonymousResearchOptions
   /** One fixed anonymous search endpoint. Only the q parameter varies. */
   searchUrl: string;
   parseSearch: (body: string) => readonly { url: string }[];
+  /** Public pages share the outer deadline even on a slow connection. */
+  articleTimeoutMs?: 18_000;
+  /** Optional fixed API for recent links. Its parameters do not come from a model. */
+  recent?: { url: string; parse: (body: string) => readonly { url: string }[] };
   /** Trusted local adapter. Attest the actual publisher of this URL and the exact passage. */
-  parseOriginal: (document: { url: string; text: string; type: string }) => Extraction | undefined;
+  parseOriginal: (document: {
+    url: string;
+    text: string;
+    type: string;
+    goal?: ResearchView["goal"];
+    now: number;
+  }) => Extraction | undefined;
   now?: () => number;
+  /** Recheck the pinned permission after DNS, immediately before connecting. */
+  current?: () => boolean;
 }
 
 interface Request {
   address: string;
   hostname: string;
   path: string;
+  gzip?: true;
 }
 interface Response {
   address: string;
@@ -76,11 +89,34 @@ function publicAddress(address: string) {
 }
 
 const maximum = 256 * 1024;
+
+/** Bound both the download and the expanded document. Never decode a partial stream. */
+export async function expandPublicPage(data: Uint8Array, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (data.byteLength > maximum) throw Error("Public response too large");
+  const input = new Blob([Uint8Array.from(data)]).stream();
+  const reader = input.pipeThrough(new DecompressionStream("gzip"), { signal }).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return Buffer.concat(chunks);
+      size += value.byteLength;
+      if (size > maximum) throw Error("Public response too large");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 // Pin the checked address instead of resolving again inside an HTTP client.
 // A one-use agent has no browser session, credential store, proxy or retry loop.
 const direct: AnonymousNetwork = {
   resolve: async (host) => (await lookup(`${host}.`, { all: true })).map((r) => r.address),
-  get: ({ address, hostname, path }, signal) =>
+  get: ({ address, hostname, path, gzip }, signal) =>
     new Promise((resolve, reject) => {
       const req = request(
         {
@@ -95,8 +131,9 @@ const direct: AnonymousNetwork = {
           maxHeaderSize: 16 * 1024,
           headers: {
             host: hostname,
+            "user-agent": "LuluPersonal/1.0",
             accept: "application/json, text/html, text/plain",
-            "accept-encoding": "identity",
+            "accept-encoding": gzip ? "gzip, identity" : "identity",
           },
         },
         (res) => {
@@ -106,7 +143,7 @@ const direct: AnonymousNetwork = {
           const encoding = res.headers["content-encoding"];
           if (
             peer !== address ||
-            (encoding && encoding !== "identity") ||
+            (encoding && encoding !== "identity" && !(gzip && encoding === "gzip")) ||
             Number(res.headers["content-length"] ?? 0) > maximum
           ) {
             res.destroy();
@@ -126,7 +163,12 @@ const direct: AnonymousNetwork = {
           });
           res.on("end", () => {
             if (!res.complete) return reject(Error("Incomplete public response"));
-            resolve({ address, status, type, body: Buffer.concat(chunks) });
+            const data = Buffer.concat(chunks);
+            if (encoding !== "gzip") return resolve({ address, status, type, body: data });
+            expandPublicPage(data, signal).then(
+              (body) => resolve({ address, status, type, body }),
+              reject,
+            );
           });
         },
       );
@@ -140,20 +182,41 @@ export function anonymousPublicResearch(
   network: AnonymousNetwork = direct,
 ): PublicResearchProvider {
   const { searchUrl, parseSearch, parseOriginal, now = Date.now } = options;
-  if (!publicLink(searchUrl)) throw Error("Invalid public search endpoint");
-  async function get(url: URL, signal: AbortSignal) {
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  if (!publicLink(searchUrl) || (options.recent && !publicLink(options.recent.url)))
+    throw Error("Invalid public search endpoint");
+  async function get(url: URL, signal: AbortSignal, ms = 10_000) {
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
     timeout.throwIfAborted();
+    if (options.current && !options.current()) return;
     const addresses = await bounded(() => network.resolve(url.hostname), timeout);
     timeout.throwIfAborted();
-    if (!addresses.length || !addresses.every(publicAddress)) return;
+    if (
+      !addresses.length ||
+      !addresses.every(publicAddress) ||
+      (options.current && !options.current())
+    )
+      return;
     const address = addresses[0];
     const reply = await bounded(
-      (s) => network.get({ address, hostname: url.hostname, path: url.pathname + url.search }, s),
+      (s) =>
+        network.get(
+          {
+            address,
+            hostname: url.hostname,
+            path: url.pathname + url.search,
+            ...(options.recent ? { gzip: true as const } : {}),
+          },
+          s,
+        ),
       timeout,
     );
     timeout.throwIfAborted();
-    if (reply.address !== address || !publicAddress(reply.address)) return;
+    if (
+      (options.current && !options.current()) ||
+      reply.address !== address ||
+      !publicAddress(reply.address)
+    )
+      return;
     if (reply.status === 429 || reply.status >= 500) return "temporary" as const;
     if (
       reply.status !== 200 ||
@@ -166,31 +229,54 @@ export function anonymousPublicResearch(
       return;
     return { text: new TextDecoder("utf-8", { fatal: true }).decode(reply.body), type: reply.type };
   }
+  let webAvailable = 0;
   return {
     version: options.version,
     units: options.units,
     choose: options.choose,
-    async search({ query }, signal) {
-      const url = new URL(searchUrl);
-      url.searchParams.set("q", query);
+    async search({ query, index }, signal) {
+      const recent = index === "recent" ? options.recent : undefined;
+      if (index === "recent" && !recent) throw Error("Unavailable index");
+      if (!recent && options.recent) {
+        // Anonymous general search has a per-IP one-request-per-second limit.
+        // Do not spin, use another credential or retry within a single reservation.
+        const at = now();
+        if (at < webAvailable) throw Error("Index cooling down");
+        webAvailable = at + 1000;
+      }
+      const url = new URL(recent?.url ?? searchUrl);
+      if (recent) {
+        url.searchParams.set("query", query);
+        url.searchParams.set("tags", "story");
+        url.searchParams.set("hitsPerPage", "15");
+      } else url.searchParams.set("q", query);
       const document = await get(url, signal);
-      if (!document) return [];
+      if (!document) {
+        if (options.recent) throw Error("Search response unavailable");
+        return [];
+      }
       if (document === "temporary") return document;
-      return parseSearch(document.text)
+      if (options.recent && !/^application\/json(?:;|$)/iu.test(document.type))
+        throw Error("Invalid index response");
+      return (recent?.parse ?? parseSearch)(document.text)
         .slice(0, 20)
         .filter((hit) => publicLink(hit?.url))
         .map(({ url }) => ({ url }));
     },
-    async read({ url }, signal) {
+    async read({ url }, signal, goal) {
       if (!publicLink(url)) return;
-      const document = await get(new URL(url), signal);
+      const document = await get(
+        new URL(url),
+        signal,
+        options.articleTimeoutMs === 18_000 ? 18_000 : 10_000,
+      );
       if (!document || document === "temporary") return document;
       if (
         /^text\/html/iu.test(document.type) &&
         /<input\b[^>]*\btype\s*=\s*["']?password\b/iu.test(document.text)
       )
         return;
-      const page = parseOriginal({ ...document, url });
+      const page = parseOriginal({ ...document, url, goal, now: now() });
       if (!page?.trusted || !page.excerpt || !document.text.includes(page.excerpt)) return;
       return {
         ...page,
