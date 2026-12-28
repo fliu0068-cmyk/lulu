@@ -930,6 +930,14 @@ Exclude an attachment explicitly and request another file in a separate clause.
 Bracket both a saved copy and a file title. Inspect the model candidates and
 verify the attached bytes for the requested edition. With a missing edition,
 check the precise file label on the receipt and the original source range.
+Extend a proposed private copy name across a status question, a prerequisite
+or a missing photo, with and without punctuation. Preserve the chat draft
+without storing the false title or creating a delivery step. Compare a marked
+free-form name and a short copy name. Supply an address whose local part starts
+with `to`. Try the full address, a truncated proposal and a separate English
+prefix. Check the exact envelope and continuation range. Offer a date, duration
+or cadence to the one-shot workflow. Even a positive condition snapshot must
+leave zero steps. Keep a date inside a marked title and address literal.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
@@ -939,7 +947,10 @@ have an independent named attachment. Request two files with only one in
 storage. Omit a requested edition or disable attachment support. Verify zero
 mail claims and retrieve the exact independently saved bytes through a fake
 owner pickup. Request a weekly attachment, advance to a matching final and
-check that no body-only schedule or submission exists. Inject a local clock, repeated ticks,
+check that no body-only schedule or submission exists. Repeat with the file
+instruction hidden in the proposed title or condition. A matching final under
+the false title cannot trigger a submission. Verify an ordinary unmarked title
+and a marked title about attachments. Inject a local clock, repeated ticks,
 an absent or conflicting final, different time zones, revised rules, a stop,
 a gap, interruption before claim and timeout after claim. Reopen the writer.
 Inspect receipts and count actual submissions across recovery. Retain the

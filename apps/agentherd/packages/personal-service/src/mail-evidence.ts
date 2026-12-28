@@ -1,5 +1,6 @@
 import {
   type AttachmentProof,
+  asksForAttachment,
   editionEvidence,
   type MailTrace,
   type WeeklyRule,
@@ -49,8 +50,14 @@ class Source {
     this.space();
     return [start, start + size];
   }
+  // A proposed save or weekly title has no prior catalog identity. Read a
+  // complete, self-delimited label first. Free-form prose needs title marks.
   title(title: string) {
-    return this.take(`《${title}》`) ?? this.take(title);
+    const label =
+      /^(?:《([^《》\r\n]{1,256})》|副本|备份|原稿|草稿|定稿|终稿|(?:项目|工作|学习|进度)?(?:报告|周报|月报|日报|年报|简报|总结|计划|记录)|[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*)/iu.exec(
+        this.rest,
+      );
+    if (label && (label[1] ?? label[0]) === title) return this.take(label[0]);
   }
   separator() {
     this.take(/^[，,；;。]/u);
@@ -101,7 +108,26 @@ export function attachmentLabel(text: string) {
   return file ? `附件《${file.title}》 V${file.version}` : "完整的附件清单和版本";
 }
 
+// Only a workflow condition can go to the generic satisfaction callback.
+// Check the condition itself so dates in a file title or address stay literal.
+function timedCondition(when: string) {
+  const value = when.normalize("NFKC");
+  const compact = value.replace(/\s+/gu, "");
+  return (
+    /每|隔天|翌日|次日|周末|(?:今|明|后|次)(?:天|日|晚|早|晨|夜|午)|(?:上|下|这|本)(?:个)?(?:周|月|季度|年|星期|礼拜)|(?:周|星期|礼拜)[一二三四五六日天]|上午|中午|下午|晚上|早上|傍晚|凌晨/u.test(
+      compact,
+    ) ||
+    /[0-9〇零一二三四五六七八九十两半]+(?:个)?(?:小时|年|月|周|日|号|天|点|时|分|秒|刻)|\d[:./-]\d/u.test(
+      compact,
+    ) ||
+    /\b(?:today|tomorrow|tonight|midnight|noon|every|each|next|daily|weekly|monthly|yearly|hourly|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|minutes?|hours?|days?|weeks?|months?|years?)\b|\d\s*(?:a\.?m|p\.?m)\b/iu.test(
+      value,
+    )
+  );
+}
+
 function prerequisite(r: Source, when: string) {
+  if (timedCondition(when)) return;
   const opener = r.take(
     /^(?:仅在|只有在|如果|若是|若|等到|等|待到|待|当|在|(?:only\s+)?(?:if|after|when|once)\b)/iu,
   );
@@ -136,7 +162,13 @@ function readReference(r: Source, p: Proposal) {
   if (!introduced && !p.title) return;
   r.take(/^(?:已保存的|已存的|已存)/u);
   if (p.recipient) r.take(`${p.recipient}写的`);
-  const title = p.title && r.title(p.title);
+  // A catalog title also has independent identity and edition evidence.
+  const title =
+    p.title &&
+    (r.title(p.title) ??
+      (/^[\p{L}\p{N}_. -]+$/u.test(p.title) &&
+        edition.test(r.rest.slice(p.title.length).trimStart()) &&
+        r.take(p.title)));
   const direct =
     !title && r.take(/^(?:(?:这|那)(?:一)?版|这份旧稿|这份稿子|刚才那版|当前版本|原稿|稿子|正文)/u);
   const version = r.take(edition);
@@ -154,8 +186,20 @@ function readReference(r: Source, p: Proposal) {
 
 function readSave(r: Source, title: string) {
   if (r.take(/^(?:先)?(?:另存|保存|存)一份/u)) return true;
-  if (!r.take(/^(?:先)?(?:另存|保存|存)(?:为|成)/u)) return false;
-  return !!r.title(title);
+  const start = r.at;
+  if (r.take(/^(?:先)?(?:另存|保存|存)(?:为|成)/u) && r.title(title)) return true;
+  r.at = start;
+  return false;
+}
+
+// A private copy can survive a later file or delivery failure. Validate its
+// own name before saving. A catalog entry created by this turn is no proof.
+export function requestedCopy(text: string, title: string) {
+  for (const part of text.matchAll(/《[^《》]*》|(?:另存|保存|存)(?:一份|为|成)/gu)) {
+    if (part[0].startsWith("《")) continue;
+    return readSave(new Source(text, part.index), title);
+  }
+  return false;
 }
 
 function destination(r: Source, value?: string) {
@@ -192,7 +236,7 @@ export function deliveryEvidence(text: string, p: Proposal) {
   r.take(/^(?:请|麻烦你|麻烦|please\b|kindly\b)/iu);
   const englishDay = p.weekly && r.take(/^every [a-z]+\b/iu);
   if (p.weekly) {
-    if (p.attachment || p.savedTitle) return;
+    if (p.attachment || p.savedTitle || asksForAttachment(text)) return;
     if (englishDay) {
       const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
       if (

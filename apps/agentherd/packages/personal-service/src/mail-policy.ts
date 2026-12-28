@@ -210,7 +210,7 @@ export function recipientReply(input: Message, recipient: Recipient): RecipientS
   const { owner, text } = input;
   const span = range(text, key(literal));
   if (
-    !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to)[：:]?)?\s*$/iu.test(
+    !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to(?=\s|[：:]))[：:]?)?\s*$/iu.test(
       text.slice(0, span[0]),
     ) ||
     !/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(text.slice(span[1]))

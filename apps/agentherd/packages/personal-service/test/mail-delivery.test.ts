@@ -630,3 +630,43 @@ test.each([true, false])(
     expect(x.send).not.toHaveBeenCalled();
   },
 );
+
+test.each([
+  ["周报作为附件", "周报作为附件", false],
+  ["周报当作附件", "周报当作附件", false],
+  ["周报并带上图表", "周报并带上图表", false],
+  ["周报，等我确认后", "周报，等我确认后", false],
+  ["周报", "周报", true],
+  ["周报作为正文", "周报", true],
+  ["《附件处理指南》", "附件处理指南", true],
+] as const)("a weekly title has its own source boundary in %s", async (source, title, allowed) => {
+  const x = setup();
+  const r = await x.issue(`每周一 09:00，把本周已定稿的${source}发给王老师。`, { ...rule, title });
+  x.clock(scheduled);
+  const final = x.file(title, Buffer.from("Matching final."), "document");
+  x.finals.push({
+    ...final,
+    owner,
+    source: r.source,
+    period: "2026-12-28",
+    when: rule.when,
+    finalizedAt: scheduled,
+  });
+  await x.mail.tick(owner);
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  expect(r.state).toBe(allowed ? "scheduled" : "held");
+  expect(x.s.actions.list(owner)).toHaveLength(allowed ? 2 : 0);
+  if (allowed)
+    expect(x.send.mock.calls[0][0]).toMatchObject({ to: teacher.address, body: "Matching final." });
+});
+
+test.each([
+  ["每周一 09:00，把本周已定稿并附上数据的《周报》发给王老师。", "已定稿并附上数据"],
+  ["Every Monday 09:00, send the finalized attachment 《周报》 to 王老师.", "finalized attachment"],
+] as const)("an attachment cannot hide in a weekly prerequisite in %s", async (text, when) => {
+  const x = setup();
+  const r = await x.issue(text, { ...rule, when });
+  expect(r.state).toBe("held");
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});

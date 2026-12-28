@@ -81,7 +81,9 @@ export function readBody(
 ) {
   const { owner } = input;
   if (body.kind === "message") {
-    if (!privateCopy && !attachment && /[《》]/u.test(input.text))
+    // A newly composed chat body is pinned below by its source turn. The
+    // instruction verifier still has to account for each marked copy title.
+    if (!composed && !privateCopy && !attachment && /[《》]/u.test(input.text))
       throw Error("Named document requires an exact original");
     const m = service.timeline.get(owner, body.id);
     if (

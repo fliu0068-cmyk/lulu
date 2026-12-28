@@ -174,6 +174,16 @@ when delivery is unsupported.
 The current implementation recognizes a limited set of direct wording and
 conditional clauses, primarily in Chinese. Other phrasings can be held. A
 one-shot request cannot stand in for a future clock time or a recurring rule.
+Check a proposed prerequisite for calendar dates, clock times, intervals and
+cadence before creating a step, even if the workflow says it is satisfied.
+A date in a marked document title or a direct address stays literal.
+
+Read a new copy or weekly title from the source before comparing it with the
+proposal. Accept one pair of title marks, a supported short document label or
+a single Latin identifier. Use title marks for free-form names. An ambiguous
+copy name leaves the chat draft intact without creating the proposed copy or
+a delivery step. A new private copy cannot prove its own title boundary. For an
+existing document, a separate edition can also bind a literal catalog name.
 
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
@@ -181,7 +191,8 @@ supply a name or complete address when the directory had no verified match.
 An ambiguous directory result still needs one of the original choices. Store the
 reply's own recipient range on the continuation. Use the same verified span
 for the complete address at selection and claim, including a short explicit
-prefix without a separating space. A qualifier must directly answer the
+Chinese prefix without a separating space. English `to` needs whitespace or a
+colon. Preserve the complete local part of a bare address. A qualifier must directly answer the
 original choice. A resume needs a separate affirmative instruction. A question
 about a prior send cannot release a pending step. An intervening owner turn,
 changed contact or withdrawn request prevents continuation. A resume keeps the
@@ -195,7 +206,8 @@ file checks and the failure receipt. A private copy title cannot substitute for
 the filename. The trace's `attachmentRange` records the owner wording when
 available. Only `attachment` carries a verified file manifest. An isolated
 catalog match cannot account for a missing second file. Weekly delivery supports bodies
-only. Hold an incomplete set or unsupported weekly attachment before creating any
+only. Check for a file request outside marked titles independently of the proposed
+weekly title and condition. Hold an incomplete set or unsupported weekly attachment before creating any
 action. On an invalid attachment, retain an independently requested draft or
 private copy and link the receipt to the saved original for owner pickup. Report
 the requested file and edition when known. Never retry as a body-only submission.

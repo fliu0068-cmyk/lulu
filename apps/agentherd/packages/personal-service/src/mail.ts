@@ -7,7 +7,12 @@ import {
   pin,
   readBody,
 } from "./mail-body.ts";
-import { attachmentLabel, attachmentMention, deliveryEvidence } from "./mail-evidence.ts";
+import {
+  attachmentLabel,
+  attachmentMention,
+  deliveryEvidence,
+  requestedCopy,
+} from "./mail-evidence.ts";
 import {
   type AttachmentProof,
   asksForAttachment,
@@ -406,11 +411,13 @@ export class PersonalMail {
       }
       blockedAttachment = !attachment;
     }
+    const blockedCopy =
+      d.op !== "save" && d.saveAs !== undefined && !requestedCopy(input.text, d.saveAs);
     const { pinned, saved } = pin(
       this.#s,
       input,
       body,
-      d.op === "save" ? d.title : d.saveAs,
+      d.op === "save" ? d.title : blockedCopy ? undefined : d.saveAs,
       d.op === "compose-send",
       d.op === "save" || (blockedAttachment && (d.op === "compose-send" || !!input.replyTo)),
       attachment,
@@ -425,7 +432,7 @@ export class PersonalMail {
     }
     row.recipient = d.recipient;
     row.when = d.when;
-    if (blockedAttachment) return this.#blocked(input, row, true);
+    if (blockedCopy || blockedAttachment) return this.#blocked(input, row, blockedAttachment);
     return this.#start(input, row);
   }
 

@@ -775,3 +775,145 @@ test("an unmarked title cannot consume the entire omitted prerequisite", async (
   expect(x.s.actions.list(owner)).toHaveLength(0);
   expect(x.send).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["副本，先等我确认后", false],
+  ["副本，老师问有没有", false],
+  ["副本等我确认后", false],
+  ["副本等我核实后，", false],
+  ["副本等我确认后 ", false],
+  ["《副本》，先等我确认后，另存为《另一份》", false],
+  ["副本", true],
+  ["副本，", true],
+  ["Copy-2，", true],
+  ["《项目副本，待归档》", true],
+] as const)("the owner defines the private title boundary in %s", async (source, allowed) => {
+  const x = setup();
+  const draft = "Private copy.";
+  const saveAs = source.startsWith("《") ? source.slice(1, -1) : source.trim().replace(/，$/u, "");
+  const r = await x.turn(
+    `写信存为${source}发给王老师。`,
+    "compose-send",
+    ["compose", "save", "send"],
+    {
+      draft,
+      saveAs,
+      recipient,
+    },
+  );
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+  expect(r.result?.state).toBe(allowed ? "accepted" : "held");
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === draft)).toBe(true);
+  if (allowed) {
+    expect(r.result?.saved?.title).toBe(saveAs);
+    expect(x.send.mock.calls[0][0]).toMatchObject({ to: contact.address, body: draft });
+  } else {
+    expect(r.result?.saved).toBeUndefined();
+    expect(x.s.artifacts.list(owner)).toHaveLength(0);
+  }
+});
+
+test.each([
+  ["副本，把照片一起带上", false],
+  ["副本以及照片一起带上", false],
+  ["副本", true],
+] as const)(
+  "a proposed private title cannot consume a second file in %s",
+  async (saveAs, allowed) => {
+    const x = setup();
+    const attachment = binary(x);
+    const r = await x.turn(
+      `写信存为${saveAs}，再附上 data.bin V1，发给王老师。`,
+      "compose-send",
+      ["compose", "save", "attach", "send"],
+      { draft: "Saved separately.", saveAs, recipient, attachment },
+    );
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(r.result?.state).toBe(allowed ? "accepted" : "held");
+    expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Saved separately.")).toBe(true);
+    if (allowed) {
+      expect(r.result?.saved?.title).toBe("副本");
+      expect(x.send.mock.calls[0][0].attachment).toMatchObject(attachment);
+    } else {
+      expect(r.result?.saved).toBeUndefined();
+      expect(x.s.artifacts.list(owner)).toHaveLength(1);
+    }
+  },
+);
+
+test.each([
+  ["TOm@example.invalid", "m@example.invalid", false],
+  ["totwo@example.invalid", "two@example.invalid", false],
+  ["TOm@example.invalid", "TOm@example.invalid", true],
+  ["totwo@example.invalid", "totwo@example.invalid", true],
+  ["to two@example.invalid", "two@example.invalid", true],
+  ["TO:two@example.invalid", "two@example.invalid", true],
+  ["to： to@example.invalid", "to@example.invalid", true],
+] as const)(
+  "an English prefix cannot split the address in %s as %s",
+  async (reply, address, allowed) => {
+    const x = setup();
+    const first = await x.turn("给李老师写好就发。", "compose-send", ["compose", "send"], {
+      draft: "Pinned.",
+      recipient: { name: "李老师" },
+    });
+    expect(first.result?.state).toBe("needs-recipient");
+    const next = await x.turn(reply, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { address },
+    });
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    if (allowed) {
+      const start = reply.indexOf(address);
+      expect(next.result?.trace?.continuation?.recipientRange).toEqual([
+        start,
+        start + address.length,
+      ]);
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "Pinned." });
+    }
+  },
+);
+
+test.each([
+  ["明天九点", false],
+  ["明天九点", true],
+  ["每周一 09:00", true],
+  ["每月月底", true],
+  ["下星期五", true],
+  ["2027-01-04", true],
+  ["12月31日", true],
+  ["三小时", true],
+  ["审核通过且明早九点", true],
+  ["tomorrow", true],
+  ["every Friday", true],
+] as const)("a one-shot condition cannot schedule %s, satisfied=%s", async (when, satisfied) => {
+  const x = setup();
+  if (satisfied) x.satisfy();
+  const r = await x.turn(`${when}后再给王老师写好就发。`, "compose-send", ["compose", "send"], {
+    draft: "Wait.",
+    recipient,
+    when,
+  });
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+  expect(r.result?.state).toBe("held");
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Wait.")).toBe(true);
+});
+
+test("a one-shot condition checks the workflow, leaving a dated title and address intact", async () => {
+  const x = setup();
+  x.satisfy();
+  const body = x.doc(1, "明天九点");
+  const address = "tomorrow@example.invalid";
+  const r = await x.turn(`审核通过后，把《明天九点》V1 发给${address}。`, "send", ["send"], {
+    body,
+    recipient: { address },
+    when: "审核通过",
+  });
+  expect(r.result?.state).toBe("accepted");
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "body 1" });
+});
