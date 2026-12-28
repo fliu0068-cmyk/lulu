@@ -112,7 +112,30 @@ export function heldInterestTarget(db: DatabaseSync, owner: string, topic: strin
   return evidence ? digest(JSON.stringify([evidence.source, evidence.version])) : undefined;
 }
 
-export function recordInterestHolds(
+// Older ordinary holds were recorded only on frozen revisions. Recover the
+// still-identifiable slots before maintenance can invalidate their source.
+export function restoreFactHolds(timeline: Timeline) {
+  const { db } = timeline.store;
+  const rows = db
+    .prepare(`SELECT i.owner,i.seq FROM personal_inbox i
+    WHERE i.status='held' AND i.reason IN ('memory unresolved','memory unresolved with interest restriction')
+    AND EXISTS (SELECT 1 FROM personal_memory_facts f WHERE f.owner=i.owner
+      AND f.endedBy=i.seq AND f.state IN ('conflict','expired'))`)
+    .all();
+  for (const row of rows) {
+    if (
+      installed(db) &&
+      db
+        .prepare("SELECT 1 FROM personal_memory_interest_holds WHERE owner=? AND seq=?")
+        .get(row.owner, row.seq)
+    )
+      continue;
+    const input = timeline.at(String(row.owner), Number(row.seq));
+    if (input?.role === "owner" && input.kind !== "deleted") recordMemoryHolds(db, input, []);
+  }
+}
+
+export function recordMemoryHolds(
   db: DatabaseSync,
   input: Message,
   rejected: readonly (InterestDirective | undefined)[],
@@ -126,7 +149,7 @@ export function recordInterestHolds(
   // or the owner says it is still uncertain. Only an actual edit can settle it.
   for (const { scope, key } of db
     .prepare(`SELECT DISTINCT scope,key FROM personal_memory_facts
-    WHERE owner=? AND state='conflict' AND endedBy=?`)
+    WHERE owner=? AND state IN ('conflict','expired') AND endedBy=?`)
     .all(owner, seq))
     insert.run(
       owner,
@@ -157,8 +180,12 @@ export function recordInterestHolds(
 }
 
 function finish(db: DatabaseSync, owner: string, seq: number) {
-  db.prepare(`UPDATE personal_inbox SET status='resolved',actionable=0,reason='settled memory and interest'
-    WHERE owner=? AND seq=? AND status='held' AND reason='interest unresolved'
+  db.prepare(`UPDATE personal_inbox SET status='resolved',actionable=0,reason=CASE reason
+      WHEN 'interest unresolved' THEN 'settled memory and interest'
+      WHEN 'memory unresolved with interest restriction' THEN 'interest restriction'
+      ELSE 'settled memory' END
+    WHERE owner=? AND seq=? AND status='held'
+    AND reason IN ('memory unresolved','memory unresolved with interest restriction','interest unresolved')
     AND NOT EXISTS (SELECT 1 FROM personal_memory_interest_holds
       WHERE owner=? AND seq=? AND settledBy IS NULL)`).run(owner, seq, owner, seq);
 }
@@ -174,7 +201,8 @@ export function settleHeldFact(
   const update = db.prepare(`UPDATE personal_memory_interest_holds SET settledBy=?
     WHERE owner=? AND seq<? AND kind='fact' AND control=? AND settledBy IS NULL
       AND (? IS NULL OR seq=?)
-      AND seq IN (SELECT seq FROM personal_inbox WHERE owner=? AND status='held' AND reason='interest unresolved')
+      AND seq IN (SELECT seq FROM personal_inbox WHERE owner=? AND status='held'
+        AND reason IN ('memory unresolved','memory unresolved with interest restriction','interest unresolved'))
       RETURNING seq`);
   const target = digest(JSON.stringify([slot.scope, slot.key]));
   for (const row of update.all(seq, owner, seq, target, heldBy, heldBy, owner))

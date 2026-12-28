@@ -120,9 +120,13 @@ If two changes compete for the same topic and source sequence, check the stop
 first. Keep rejected changes pending independently of any later fact correction.
 The receipt distinguishes applied controls, suspended memory and unexecuted work.
 
-For a mixed hold, record each disputed fact slot and each rejected watch change
-against the original owner, sequence and version. Keep source offsets and opaque
-identities for the topic evidence, matter and operation. A new owner instruction
+For every reviewed memory hold, record an opaque identity for each disputed
+scope and key against the original owner, sequence and version. Store no fact
+text in the hold. Expiry, rebuilding the index and removing a derived alias
+cannot settle an outstanding slot. A scoped forget removes matching derivatives
+even when an expired alias cannot answer a separate pending question.
+For a mixed hold, also record each rejected watch change. Keep source offsets
+and opaque identities for the topic evidence, matter and operation. A new owner instruction
 can settle only the parts it successfully applies. Match a direct reply to the
 original or its pause notice. Without a reference, require a single matching part.
 Never fall back from a wrong reference. A question, an ambiguous fact, an offline
@@ -138,9 +142,11 @@ A shared past value cannot settle a separate current dispute.
 Persist each settlement with its fresh sequence. After all parts are settled,
 new work can proceed. The original remains non-actionable. Its applied restrictions
 can still be verified, but it cannot issue another control. Keep separate holds
-on actions that were already waiting. The optional recovery table is installed
-on the first mixed hold and requires the memory module. In a restored copy the
-inbox is inactive and these links confer no authority.
+on actions that were already waiting. The first reviewed hold installs the
+optional recovery table. It requires the memory module. When opening an older
+database, recover ordinary pending slots still linked to their freezing input
+by a conflict or expired revision. Never infer a missing watch change. In a
+restored copy the inbox is inactive and these links confer no authority.
 
 A conflict, expiry, deletion or withdrawal never restores an older value. Retire
 existing aliases that share the owner, scope, original version, matter and overlapping

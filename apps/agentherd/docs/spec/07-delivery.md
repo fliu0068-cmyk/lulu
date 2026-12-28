@@ -887,6 +887,13 @@ Correct it, forget it and reopen the writer. Check recent prompts and actual
 or two successive corrections before a final question. Check the final answer,
 source sequence and lack of action authority. Recover an interrupted edit and
 verify that only the disputed slot is held until a fresh owner correction.
+Freeze home and office from one assertion without a watch. Expire office, then
+rebuild before or after correcting or forgetting home. Reopen the writer. Require
+zero simulated submissions until the owner edits office, then one for fresh work.
+Repeat with a live alias, a new conflict and an older expired revision. In
+`recovery-checkpoints.test.ts`, restore an older base plus the partially settled
+hold. Compare the two opaque slots and their settlement sequences. The forgotten
+derivatives stay absent and the restored inbox stays inactive.
 Recover one message that stops a Rust watch and asks to forget the city. Test
 it both before a new question and as the final request. Check that the first
 visible hold already includes the stop. Restate only the city and reopen the

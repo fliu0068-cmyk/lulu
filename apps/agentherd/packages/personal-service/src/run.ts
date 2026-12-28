@@ -8,7 +8,7 @@ import { HistoryImport, type ImportSnapshot } from "./import.ts";
 import { messageId } from "./import-types.ts";
 import { type Batch, Inbox } from "./inbox.ts";
 import { validLabel } from "./interest-evidence.ts";
-import { recordInterestHolds } from "./interest-holds.ts";
+import { recordMemoryHolds } from "./interest-holds.ts";
 import { type Change, hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
 import { type MemoryOptions, OwnerMemory } from "./memory.ts";
@@ -356,7 +356,7 @@ export class PersonalService {
       if (!this.memory?.hold(input, edits)) return false;
       const { owner, seq, id } = input;
       let receipt = "";
-      let unresolved = false;
+      let rejected: (InterestDirective | undefined)[] = [];
       if (
         reviewed &&
         restrictions !== undefined &&
@@ -367,10 +367,11 @@ export class PersonalService {
         this.inbox.resolve(owner, seq, "unrelated");
         const result = this.narrowDuringHold(input, restrictions);
         receipt = result.receipt;
-        unresolved = result.rejected.length > 0;
-        if (unresolved) recordInterestHolds(this.store.db, input, result.rejected);
+        rejected = result.rejected;
         this.actions.assess(owner, seq, "uncertain");
       } else this.inbox.resolve(owner, seq, "uncertain");
+      if (reviewed) recordMemoryHolds(this.store.db, input, rejected);
+      const unresolved = rejected.length > 0;
       this.store.db
         .prepare(`UPDATE personal_inbox SET status='held',actionable=0,reason=CASE
           WHEN ? THEN 'interest unresolved'

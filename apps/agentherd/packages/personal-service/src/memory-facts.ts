@@ -1,5 +1,5 @@
 import { normalize, ownerSpan, validLabel } from "./interest-evidence.ts";
-import { settleHeldFact } from "./interest-holds.ts";
+import { restoreFactHolds, settleHeldFact } from "./interest-holds.ts";
 import { derivedCopy, ownerSource } from "./owner-source.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -103,6 +103,7 @@ export class MemoryFacts {
     this.store = store;
     this.timeline = timeline;
     store.db.exec(schema);
+    store.write(() => restoreFactHolds(timeline));
   }
 
   private mark(owner: string, id: string, through: number) {
@@ -221,13 +222,14 @@ export class MemoryFacts {
     const direct = matching.find(
       (r) => r.key === name && r.state === "conflict" && r.endedBy !== null && live(r),
     );
-    return matching.filter(
+    const editable = matching.filter(
       (r) =>
         r.key === name ||
         r.state !== "conflict" ||
         r.endedBy === null ||
         (direct && r.seq === direct.seq && r.endedBy === direct.endedBy && live(r)),
     );
+    return { editable, matching };
   }
 
   recall(owner: string, query: MemoryQuery) {
@@ -295,7 +297,9 @@ export class MemoryFacts {
     const edits = changes.filter(
       (d) => supported(m, d) && d.op !== "why" && normalize(d.scope) === normalize(query.scope),
     );
-    const omitted = new Set(edits.flatMap((d) => this.affected(owner, d).map(revisionKey)));
+    const omitted = new Set(
+      edits.flatMap((d) => this.affected(owner, d).editable.map(revisionKey)),
+    );
     const current = this.select(owner, { ...query, through: seq }, omitted);
     return [
       ...edits.flatMap((d) => {
@@ -422,7 +426,7 @@ export class MemoryFacts {
     let held = false;
     for (const d of directives) {
       if (!supported(source, d) || d.op === "why") continue;
-      for (const row of this.affected(owner, d)) {
+      for (const row of this.affected(owner, d).editable) {
         if (row.seq < seq && update.run(seq, owner, row.scope, row.key, row.seq).changes)
           held = true;
       }
@@ -479,7 +483,6 @@ export class MemoryFacts {
       const { db } = this.store;
       const receipts: string[] = [];
       const seen = new Set<string>();
-      const holds = new Set<number>();
       for (const d of directives) {
         if (!supported(m, d)) continue;
         if (
@@ -501,15 +504,16 @@ export class MemoryFacts {
           );
           continue;
         }
-        const rows = this.affected(owner, d);
+        const { editable, matching } = this.affected(owner, d);
+        const rows = d.op === "forget" ? matching : editable;
         if (rows.some((r) => r.seq >= m.seq)) throw Error("stale memory change");
         // An explicit edit can still answer its slot after a rebuild or a new
         // conflict. An alias can answer only the hold that froze this revision.
-        if (d.op !== "conflict") settleHeldFact(db, m, { scope, key: name });
-        for (const r of rows) {
-          if (r.state !== "conflict" || r.endedBy === null) continue;
-          holds.add(r.endedBy);
-          if (d.op !== "conflict" && r.key !== name) settleHeldFact(db, m, r, r.endedBy);
+        if (d.op !== "conflict") {
+          settleHeldFact(db, m, { scope, key: name });
+          for (const r of editable)
+            if (r.key !== name && r.state === "conflict" && r.endedBy !== null)
+              settleHeldFact(db, m, r, r.endedBy);
         }
         if (d.op === "forget") {
           for (const row of rows) {
@@ -556,18 +560,6 @@ export class MemoryFacts {
           );
         }
       }
-      // A recovered multi-slot instruction stays held until all affected slots are settled.
-      for (const seq of holds)
-        db.prepare(`UPDATE personal_inbox SET status='resolved', reason=CASE
-          WHEN reason='memory unresolved with interest restriction' THEN 'interest restriction' ELSE reason END
-          WHERE owner=? AND seq=? AND status='held'
-          AND reason IN ('memory unresolved','memory unresolved with interest restriction') AND NOT EXISTS (
-            SELECT 1 FROM personal_memory_facts WHERE owner=? AND state='conflict' AND endedBy=?)`).run(
-          owner,
-          seq,
-          owner,
-          seq,
-        );
       this.store.changedFor(owner);
       return receipts.join("\n");
     });

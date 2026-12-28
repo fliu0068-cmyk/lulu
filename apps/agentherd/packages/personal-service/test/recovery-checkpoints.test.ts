@@ -436,6 +436,74 @@ test("a prior profile gains an order checkpoint without rewriting the base or re
   );
 });
 
+test("restores an ordinary hold with an erased alias and one outstanding slot as inactive evidence", async ({
+  fixture,
+}) => {
+  const { dir, service } = fixture;
+  let now = 100;
+  const slot = { scope: "work", matter: "address", subject: "self" as const, reported: false };
+  const s = new PersonalService({
+    path: join(dir, "memory.sqlite"),
+    now: () => now,
+    memory: {},
+    conversation: async () => "Acknowledged",
+    interpret: async ({ input }) => ({
+      pending: "unrelated",
+      memory: [{ ...slot, key: "office", op: "forget", span: [0, input.text.length] }],
+    }),
+  });
+  try {
+    const original = s.inbox.desktop(owner, "city", "Nanjing");
+    if (!original || !s.memory) throw Error("Missing synthetic memory");
+    s.inbox.resolve(owner, original.seq, "unrelated");
+    s.memory.apply(owner, original.id, [
+      { ...slot, key: "home", op: "remember", span: [0, 7] },
+      { ...slot, key: "office", op: "remember", span: [0, 7], until: 101 },
+    ]);
+    s.inbox.bind(account);
+    const base = await beginRecovery(s.store, join(dir, "base"));
+    s.inbox.suspend(account);
+    const [source] = s.inbox.receive({
+      ...account,
+      continuous: true,
+      previous: "",
+      next: "next",
+      messages: [{ ...account, direct: true, id: "1", at: now, text: "Forget my office" }],
+    });
+    await s.resume(owner);
+    now += 2;
+    const home = s.inbox.desktop(owner, "forget", "Forget my home");
+    if (!home) throw Error("Missing owner edit");
+    s.inbox.resolve(owner, home.seq, "unrelated");
+    s.memory.apply(owner, home.id, [{ ...slot, key: "home", op: "forget", span: [0, 14] }]);
+    s.memory.rebuild(owner);
+    const { proof, changePath } = await base.captureChanges(join(dir, "delta"));
+    const copy = service(restoreRecovery(base.basePath, changePath, proof, join(dir, "copy")).path);
+    const parts = (active: PersonalService) =>
+      active.store.db
+        .prepare(`SELECT * FROM personal_memory_interest_holds WHERE owner=? AND seq=?
+          ORDER BY settledBy`)
+        .all(owner, source.seq);
+    const held = parts(s);
+    expect(held).toMatchObject([
+      { kind: "fact", settledBy: null, matter: null },
+      { kind: "fact", settledBy: home.seq, matter: null },
+    ]);
+    expect(JSON.stringify(held)).not.toMatch(/home|office|Nanjing|address|work/);
+    expect(parts(copy)).toEqual(held);
+    expect(s.inbox.pending(owner)).toMatchObject([{ status: "held", seq: source.seq }]);
+    expect(copy.inbox.pending(owner)).toEqual([]);
+    expect(
+      copy.store.db
+        .prepare("SELECT status,actionable FROM personal_inbox WHERE owner=? AND seq=?")
+        .get(owner, source.seq),
+    ).toEqual({ status: "stopped", actionable: 0 });
+    expect(copy.store.db.prepare("SELECT * FROM personal_memory_facts").all()).toEqual([]);
+  } finally {
+    s.close();
+  }
+});
+
 test("restores an older memory base plus new disputed controls as inactive evidence", async ({
   fixture,
 }) => {

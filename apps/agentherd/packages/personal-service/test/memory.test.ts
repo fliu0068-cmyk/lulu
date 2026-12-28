@@ -952,6 +952,154 @@ test.each(["Forget", "Shanghai"])(
   },
 );
 
+function ordinaryHold(path: string, now: () => number) {
+  return fixture({
+    path,
+    now,
+    interpret: async ({ input }) => {
+      const edit = (key: string, op: MemoryDirective["op"]) => ({
+        ...fact(input, op),
+        scope: "work",
+        key,
+      });
+      const edits: Record<string, MemoryDirective> = {
+        "Forget my office": edit("office", "forget"),
+        "Forget my home": edit("home", "forget"),
+        "Home is Beijing": edit("home", "correct"),
+        "Office is Shanghai": edit("office", "correct"),
+        "Office is uncertain": edit("office", "conflict"),
+      };
+      const change = edits[input.text];
+      return { pending: "unrelated", memory: change ? [change] : undefined };
+    },
+  });
+}
+
+const recoveryAccount = { owner, bot: "bot", sender: "sender", generation: 1 };
+async function freezeAddresses(h: ReturnType<typeof ordinaryHold>, expires = true) {
+  const original = h.input("Nanjing");
+  h.memory.apply(owner, original.id, [
+    { ...fact(original), scope: "work", key: "office", until: expires ? start + 1 : undefined },
+    { ...fact(original), scope: "work", key: "home" },
+  ]);
+  h.service.inbox.bind(recoveryAccount);
+  h.service.inbox.suspend(recoveryAccount);
+  const [source] = h.service.inbox.receive({
+    ...recoveryAccount,
+    continuous: true,
+    previous: "",
+    next: "done",
+    messages: [{ ...recoveryAccount, direct: true, at: start, id: "1", text: "Forget my office" }],
+  });
+  await h.service.resume(owner);
+  expect(h.service.inbox.pending(owner)).toMatchObject([
+    { seq: source.seq, status: "held", reason: "memory unresolved", actionable: 0 },
+  ]);
+  return source;
+}
+
+async function reopenAddresses(path: string, now: () => number) {
+  const h = ordinaryHold(path, now);
+  h.service.receive({
+    ...recoveryAccount,
+    continuous: true,
+    previous: "done",
+    next: "next",
+    messages: [],
+  });
+  await h.service.idle(owner);
+  return h;
+}
+
+test.each([
+  { rebuild: "before", home: "Home is Beijing" },
+  { rebuild: "after", home: "Home is Beijing" },
+  { rebuild: "before", home: "Forget my home" },
+  { rebuild: "after", home: "Forget my home" },
+])(
+  "ordinary hold survives a rebuild $rebuild $home until an explicit office edit",
+  async ({ rebuild, home }) => {
+    const path = file();
+    let now = start;
+    const h = ordinaryHold(path, () => now);
+    const source = await freezeAddresses(h);
+    now += 2;
+    if (rebuild === "before") h.memory.rebuild(owner);
+    await h.send(home);
+    if (rebuild === "after") h.memory.rebuild(owner);
+    expect(h.service.inbox.pending(owner).map((row) => row.seq)).toEqual([source.seq]);
+    if (home === "Forget my home") {
+      for (const key of ["office", "home"])
+        expect(h.memory.explain(owner, { scope: "work", key })).toEqual([]);
+    }
+    h.service.close();
+    const again = await reopenAddresses(path, () => now);
+    const { actions } = again.service;
+    const callback = vi.fn(async () => ({ state: "accepted" as const }));
+    const submit = async () => {
+      const fresh = await again.send("Fresh request");
+      const id = actions.prepare(owner, {
+        source: fresh.id,
+        step: "mail",
+        target: "recipient",
+        object: "body",
+        version: 1,
+        mandate: "send",
+        revision: 1,
+      });
+      return (await actions.submit(owner, id, callback)).state;
+    };
+    expect(await submit()).toBe("ready");
+    expect(callback).not.toHaveBeenCalled();
+    await again.send("Office is Shanghai");
+    expect(again.memory.recall(owner, { scope: "work" }).map((row) => row.text)).toEqual(
+      home === "Forget my home" ? ["Office is Shanghai"] : ["Office is Shanghai", home],
+    );
+    expect(again.service.inbox.pending(owner)).toEqual([]);
+    expect(await submit()).toBe("accepted");
+    expect(callback).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("ordinary hold distinguishes a current alias from a new conflict", async () => {
+  for (const conflict of [true, false]) {
+    const h = ordinaryHold(file(), () => start);
+    const source = await freezeAddresses(h, false);
+    if (conflict) await h.send("Office is uncertain");
+    h.memory.rebuild(owner);
+    await h.send("Home is Beijing");
+    expect(h.service.inbox.pending(owner).map((row) => row.seq)).toEqual(
+      conflict ? [source.seq] : [],
+    );
+    if (conflict) await h.send("Forget my office");
+    expect(h.service.inbox.pending(owner)).toEqual([]);
+  }
+});
+
+test.each([false, true])(
+  "ordinary hold restores a legacy expired slot with its table installed (%s)",
+  async (installed) => {
+    const path = file();
+    let now = start;
+    const h = ordinaryHold(path, () => now);
+    const source = await freezeAddresses(h);
+    now += 2;
+    await h.send("Home is Beijing");
+    h.memory.rebuild(owner);
+    h.service.store.db.exec(
+      installed
+        ? "DELETE FROM personal_memory_interest_holds"
+        : "DROP TABLE personal_memory_interest_holds",
+    );
+    expect(verifyDatabase(h.service.store.db).has("memoryInterestHolds")).toBe(installed);
+    h.service.close();
+    const again = await reopenAddresses(path, () => now);
+    expect(again.service.inbox.pending(owner).map((row) => row.seq)).toEqual([source.seq]);
+    await again.send("Office is Shanghai");
+    expect(again.service.inbox.pending(owner)).toEqual([]);
+  },
+);
+
 test("a scoped forget removes preexisting fact aliases but retains neighboring and independent evidence", () => {
   const path = file();
   const s = fixture({ path });
