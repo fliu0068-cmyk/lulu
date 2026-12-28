@@ -774,3 +774,56 @@ test("separate numeric fields cannot jointly expose an identifier to a decision 
   expect(s.search).not.toHaveBeenCalled();
   expect(s.attempts()).toEqual([]);
 });
+
+test("a subject year and a whole reference from this run can share a follow-up query", async () => {
+  const subject = "Aurora2026";
+  const clue = "A-12345678";
+  const s = await setup(
+    {
+      choose: async (v, signal) =>
+        v.sources.length && v.leads.length === 1
+          ? { kind: "search", terms: [subject, ...v.sources[0].references] }
+          : v.leads.length === 2
+            ? { kind: "stop" }
+            : simple(v, signal),
+      search: async ({ query }) => [{ url: query === subject ? first : second }],
+      read: async ({ url }) => ({
+        ...page(url, {}, subject),
+        excerpt: `${subject} ${clue}`,
+        references: [clue],
+      }),
+    },
+    { question: { subject, fields: ["threshold"] } },
+    `Follow ${subject} threshold`,
+  );
+  await s.investigate();
+  expect(s.search.mock.calls.map(([request]) => request.query)).toEqual([
+    subject,
+    `${subject} ${clue}`,
+  ]);
+});
+
+test.each(["123", "１２３", "1 23"])(
+  "an attested reference cannot mask repeated owner digits %s",
+  async (fragment) => {
+    const clue = "A-12345678";
+    const s = await setup(
+      {
+        choose: async (v, signal) =>
+          v.sources.length
+            ? { kind: "search", terms: [fragment, ...v.sources[0].references, fragment] }
+            : simple(v, signal),
+        read: async ({ url }) => ({
+          ...page(url, {}),
+          excerpt: `Aurora ${clue}`,
+          references: [clue],
+        }),
+      },
+      { question: { subject: "Aurora", fields: [fragment] } },
+      `Follow Aurora ${fragment}`,
+    );
+    expect((await s.investigate())?.reason).toBe("invalid");
+    expect(s.search.mock.calls.map(([request]) => request.query)).toEqual(["Aurora"]);
+    expect(s.attempts().filter((a) => a.kind === "query")).toHaveLength(1);
+  },
+);

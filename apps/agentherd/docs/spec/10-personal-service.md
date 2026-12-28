@@ -144,8 +144,10 @@ requested fields. The interpreter must ground the latter in the owner's own
 unquoted span. Keep the private topic, purpose, exclusions and whole message
 local. Check normalized terms again on stored watches. Reject long runs of
 owner-supplied digits even across spaces, full-width forms or combined terms
-before logging a query or sending it. A decision can combine public terms,
-use an identifier quoted in a checked source, read one or two URLs returned
+before logging a query or sending it. Exempt only a whole identifier quoted in
+a checked source from this run. Check the other terms together even when that
+identifier sits between them. A permitted subject containing a year may share
+a query with that reference. A decision can read one or two URLs returned
 by search, or stop. Only public HTTPS links without credentials, query
 strings, fragments or encoded paths
 qualify. Require the transport to enforce public DNS and peer addresses, omit

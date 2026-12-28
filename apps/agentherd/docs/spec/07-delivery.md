@@ -923,7 +923,9 @@ address, expired job, changed edition or ambiguous correction. Omit one
 conflicting field from extraction and vary the case of a unit. Neither can
 produce a verified result. Try spaced and full-width identifiers in a watch,
 then combine numeric fragments in one query. Check for zero exposure at each
-boundary while allowing a fresh public reference. Keep private notes,
+boundary, including when a fresh public reference separates the fragments.
+Allow the same whole reference with a permitted subject containing a year.
+Keep private notes,
 exclusions and page instructions out of tool requests. Verify offline
 and out-of-scope calls make no network request. Charge simultaneous reads,
 a temporary failure, its retry and the final check individually. Exercise

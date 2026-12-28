@@ -1,5 +1,5 @@
 import { bounded } from "./bounded.ts";
-import { sensitiveNumber, validLabel } from "./interest-evidence.ts";
+import { validLabel, validPublicTerms } from "./interest-evidence.ts";
 import type { Topic } from "./interests.ts";
 import {
   type InspectedSource,
@@ -237,17 +237,13 @@ export async function investigate(
           !step.terms.every((term) => terms.has(term))
         )
           return finish("invalid");
+        // Exempt only complete IDs attested by the reader in this run. Check the
+        // remaining terms together so an interleaved ID cannot hide owner fragments.
+        const ownerTerms = step.terms.filter(
+          (term) => !sources.some((source) => source.references.includes(term)),
+        );
+        if (!validPublicTerms(ownerTerms)) return finish("invalid");
         const query = step.terms.join(" ");
-        // A long ID must be attributable to the reader. Never assemble it from owner terms.
-        if (
-          sensitiveNumber(query) &&
-          step.terms.some(
-            (term) =>
-              /\p{Nd}/u.test(term.normalize("NFKC")) &&
-              !sources.some((s) => s.references.includes(term)),
-          )
-        )
-          return finish("invalid");
         const { value, item } = await requestsForRun.fetch("query", query, (signal) =>
           provider.search({ ...policy, query }, signal),
         );
