@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { bounded } from "./bounded.ts";
 import type { Interests, Topic } from "./interests.ts";
 import { day, freshness, Presence } from "./presence.ts";
+import { publicGoal } from "./public-evidence.ts";
+import {
+  investigate,
+  type PublicResearchProvider,
+  type ResearchSession,
+} from "./public-research.ts";
 import {
   type Continuation,
   type Original,
@@ -30,8 +36,7 @@ interface Options {
   offline?: boolean;
   available?: () => boolean;
 }
-interface Run {
-  signal: AbortSignal;
+interface Run extends ResearchSession {
   check: () => boolean;
   request: <T>(
     kind: "query" | "read" | "recheck" | "decide",
@@ -103,33 +108,47 @@ export class Research {
     const { db } = store;
     const until = Math.min(store.now() + this.timeout, t.until);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(1, until - store.now()));
+    let expired = false;
+    const timer = setTimeout(
+      () => {
+        expired = true;
+        controller.abort();
+      },
+      Math.max(1, until - store.now()),
+    );
     const signal = options.signal
       ? AbortSignal.any([options.signal, controller.signal])
       : controller.signal;
     const unsubscribe = store.subscribe((changed) => {
       if (changed === owner && !this.interests.valid(t)) controller.abort();
     });
-    const check = () =>
-      !signal.aborted &&
-      store.now() < until &&
-      this.ready(t) &&
-      (!options.available || options.available() === true);
-    let latest: string | undefined;
-    let requests = 0;
-    const result = (reason: string) => {
-      if (latest && db.isOpen)
-        db.prepare(
-          "UPDATE personal_research_attempts SET result=?,ended=? WHERE owner=? AND id=?",
-        ).run(reason, store.now(), owner, latest);
+    const stopped: ResearchSession["stopped"] = () => {
+      if (expired || store.now() >= until) return "deadline";
+      if (signal.aborted || !this.ready(t)) return "cancelled";
+      if (options.available && options.available() !== true) return "offline";
     };
+    const check = () => !stopped();
+    const start: ResearchSession["start"] = (kind, target) => {
+      const id = randomUUID();
+      // Forgetting a watch cascades its attempts, including an in-flight request.
+      if (db.isOpen && (kind !== "finish" || this.interests.get(owner, topic)))
+        db.prepare(`INSERT INTO personal_research_attempts(owner,topic,version,id,kind,target,started)
+        VALUES(?,?,?,?,?,?,?)`).run(owner, topic, version, id, kind, target, store.now());
+      return (reason) => {
+        if (db.isOpen)
+          db.prepare(
+            "UPDATE personal_research_attempts SET result=?,ended=? WHERE owner=? AND id=?",
+          ).run(reason, store.now(), owner, id);
+      };
+    };
+    let latest: ((reason: string) => void) | undefined;
+    let requests = 0;
+    const result = (reason: string) => latest?.(reason);
     const request: Run["request"] = async (kind, target, call) => {
       if (!check() || requests >= 8) throw Error("inactive research");
       if (kind === "decide" && !this.canDecide(owner, target)) throw Error("decision limit");
       requests++;
-      latest = randomUUID();
-      db.prepare(`INSERT INTO personal_research_attempts(owner,topic,version,id,kind,target,started)
-        VALUES(?,?,?,?,?,?,?)`).run(owner, topic, version, latest, kind, target, store.now());
+      latest = start(kind, target);
       try {
         const value = await bounded(call, signal);
         if (!check()) throw Error("inactive research");
@@ -141,7 +160,16 @@ export class Research {
       }
     };
     try {
-      return await fn({ check, request, signal, result });
+      return await fn({
+        check,
+        request,
+        signal,
+        result,
+        stopped,
+        start,
+        now: store.now,
+        date: this.presence.date,
+      });
     } catch {
       return undefined;
     } finally {
@@ -149,6 +177,21 @@ export class Research {
       unsubscribe();
       this.busy.delete(key);
     }
+  }
+
+  /** Explicit watches only. The caller receives a report, never a staged opening. */
+  async investigate(
+    owner: string,
+    topic: string,
+    provider: PublicResearchProvider,
+    options: Options & { available: () => boolean },
+  ) {
+    if (!options?.available) return;
+    const watch = this.interests.get(owner, topic);
+    if (watch?.kind !== "watch" || !publicGoal(watch)) return;
+    return this.withRun(watch, "scan", options, (run) =>
+      investigate(watch, provider, run, (url) => this.interests.resolved(owner, topic, url)),
+    );
   }
 
   /** A scheduler can call tick often. The service claims one topic per six-hour interval. */

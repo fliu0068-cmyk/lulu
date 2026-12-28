@@ -1,6 +1,7 @@
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
+import type { PublicResearchProvider } from "./public-research.ts";
 import { Research, type ResearchProvider } from "./research.ts";
 import type { PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -9,6 +10,8 @@ import type { Message } from "./types.ts";
 export interface ProactiveOptions {
   zone: string;
   provider: ResearchProvider;
+  /** Optional, explicit public research. The scheduled selector remains independent. */
+  investigation?: PublicResearchProvider;
   /** An explicit reachability gate for the injected providers. Unknown means offline. */
   available: (owner: string) => boolean;
   /** No tools. Explicit mandates and later corrections belong to the foreground turn. */
@@ -29,6 +32,7 @@ export class Proactive {
   private readonly store: PersonalStore;
   private readonly options: ProactiveOptions;
   private readonly observers = new Map<string, Job>();
+  private readonly shutdown = new AbortController();
   private readonly cycles = new Map<string, AbortController>();
   private readonly reviews = new Map<string, AbortController>();
   private readonly justPublished = new Map<string, { id: string; at: number }>();
@@ -204,6 +208,23 @@ export class Proactive {
     };
   }
 
+  /** No scheduler, posting, mail, or delivery authority crosses this boundary. */
+  async investigate(
+    owner: string,
+    topic: string,
+    options: { signal?: AbortSignal; offline?: boolean } = {},
+  ) {
+    const provider = this.options.investigation;
+    if (!provider || options.offline || !this.online(owner)) return;
+    const signal = options.signal
+      ? AbortSignal.any([this.shutdown.signal, options.signal])
+      : this.shutdown.signal;
+    return this.research.investigate(owner, topic, provider, {
+      signal,
+      available: () => this.online(owner),
+    });
+  }
+
   /** One due work item, with a persisted six-hour search slot and one shared daily opening. */
   async cycle(owner: string, external?: AbortSignal): Promise<Message | undefined> {
     if (
@@ -262,6 +283,7 @@ export class Proactive {
 
   close() {
     this.closed = true;
+    this.shutdown.abort();
     this.unsubscribe();
     for (const stop of this.timers.values()) stop();
     for (const job of this.observers.values()) job.abort.abort();

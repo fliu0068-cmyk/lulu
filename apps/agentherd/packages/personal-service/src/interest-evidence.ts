@@ -9,6 +9,10 @@ export interface JobFilters {
   direct: boolean;
   exclude?: readonly string[];
 }
+export interface PublicQuestion {
+  subject: string;
+  fields: readonly string[];
+}
 export interface Evidence {
   topic: string;
   /** A stable semantic family. The visible topic can change without changing the subject. */
@@ -20,6 +24,8 @@ export interface Evidence {
   until?: number;
   due?: number;
   filters?: JobFilters;
+  /** Public terms in the owner's explicit watch. Never derive these from the private topic label. */
+  question?: PublicQuestion;
   reviewed?: boolean;
   reported?: boolean;
   tense?: "past" | "current" | "future";
@@ -186,6 +192,21 @@ export function validEvidence(m: Message, e: Evidence) {
     )
   )
     return false;
+  if (e.question !== undefined) {
+    const q = e.question;
+    if (
+      !q ||
+      e.kind !== "watch" ||
+      e.filters !== undefined ||
+      !validTerm(q.subject) ||
+      !Array.isArray(q.fields) ||
+      !q.fields.length ||
+      q.fields.length > 8 ||
+      ![q.subject, ...q.fields].every((s) => validTerm(s) && stated.includes(normalize(s))) ||
+      new Set(q.fields.map(normalize)).size !== q.fields.length
+    )
+      return false;
+  }
   if (e.until !== undefined && (!Number.isSafeInteger(e.until) || e.until <= m.at)) return false;
   if (e.kind === "watch" && e.until === undefined) return false;
   if (

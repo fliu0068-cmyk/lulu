@@ -544,3 +544,14 @@ export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interest
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";
+
+// Optional public research contracts. No provider starts on import.
+
+export type { PublicQuestion } from "./interest-evidence.ts";
+export type { PublicFact, PublicOriginal, SourceEvidence } from "./public-evidence.ts";
+export type {
+  PublicResearchProvider,
+  ResearchDecision,
+  ResearchReport,
+  ResearchView,
+} from "./public-research.ts";

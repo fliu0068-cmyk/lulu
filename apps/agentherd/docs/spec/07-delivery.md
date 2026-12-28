@@ -908,6 +908,26 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-PERSONAL-PUBLIC-RESEARCH
+
+In [public-research.test.ts](../../packages/personal-service/test/public-research.test.ts),
+admit a synthetic watch through the paired device client. Use a scripted
+decision provider and isolated search and read adapters. Keep the goal fixed.
+Replace the first original with one containing a fresh identifier. Expect
+a changed query only when needed, then a separate read of the chosen edition.
+Inspect the report, request arguments, attempt rows and empty opening queue.
+
+Use the same interface for a corrected public study and a job. Reject a bare
+title, missing origin, unsupported quote, conflicting values, headquarters
+address, expired job, changed edition or ambiguous correction. Keep private
+notes, exclusions and page instructions out of tool requests. Verify offline
+and out-of-scope calls make no network request. Charge simultaneous reads,
+a temporary failure, its retry and the final check individually. Exercise
+repeated evidence, an exhausted allowance, the next eligible run, timeout,
+quiet time, an owner stop, resolution and forgetting during a read. Late
+results cannot become verified evidence. Test real model selection, public
+network enforcement and delivery separately.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

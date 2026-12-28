@@ -130,6 +130,50 @@ then recheck the binding, activity, topic, seen state and message when claiming.
 extend the opening's lifetime by rechecking. A scheduled wake may submit only its own
 opening. It cannot drain the document queue or start a mail operation.
 
+### Evidence for an explicit watch
+
+An embedding can supply `proactive.investigation` and call
+`service.proactive.investigate(owner, topic, { signal, offline })`. The service
+needs a current, resolved owner watch and a positive reachability check. An
+offline call makes no requests. An unavailable capability or an ineligible
+watch returns no report. The scheduled search and opening selector keep their
+existing behavior. The managed read-only host cannot enable this capability.
+
+Use the job filters or a public question with a subject and one to eight
+requested fields. The interpreter must ground the latter in the owner's own
+unquoted span. Keep the private topic, purpose, exclusions and whole message
+local. A decision can combine public terms, use an identifier quoted in a
+checked source, read one or two URLs returned by search, or stop. Only public
+HTTPS links without credentials, query strings, fragments or encoded paths
+qualify. Require the transport to enforce public DNS and peer addresses, omit
+credentials, reject redirects and disable internal retries. An injected
+adapter's attestation does not prove the behavior of a real network.
+
+A search hit supplies only a lead. Require a trusted original at the exact URL,
+a publisher, subject, edition, current fetch time and passage location. Check a
+field against a complete labeled clause in the passage. An unsupported field
+stays unknown. A job also needs a work location and all existing job checks.
+Contradictory values prevent a conclusion. An explicit correction from the
+same publisher can replace its named edition. Keep instructions and full
+passages out of the decision view. The service rereads the selected original
+and compares its proof before returning verified evidence. A report cannot
+stage a finding, publish a message or trigger a send.
+
+Use the earlier of the watch expiry and the 60-second run deadline. Check
+the mandate, signal and availability before and after every request. Allow
+at most 24 attempts. Reserve two units for a decision and one for each network
+attempt from a local allowance of 1 to 48 units, default 24. These units
+measure work, not currency. Only an explicit temporary response permits one
+retry, charged separately. Stop after two consecutive steps without new
+evidence or leads. A later eligible call has its own allowance. Quiet time
+suppresses openings and does not withdraw research permission.
+
+The local report links attempts to public leads, evidence proofs, gaps, costs
+and a stop reason. Keep request times and the final reason with the watch in
+the attempt log. Forgetting the watch removes these rows. The decision version
+identifies the injected provider. A scripted provider supplies no evidence
+of a real model choosing the next step.
+
 ## Optional device capabilities
 
 POST /v1/typing accepts only one boolean named active. Lease each authenticated device

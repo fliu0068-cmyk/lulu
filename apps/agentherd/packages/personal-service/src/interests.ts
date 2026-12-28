@@ -7,6 +7,7 @@ import {
   type JobFilters,
   normalize,
   ownerSpan,
+  type PublicQuestion,
   semanticJobFamily,
   validEvidence,
   validLabel,
@@ -34,6 +35,7 @@ export interface Topic {
   quietDay?: string;
   due?: number;
   filters?: JobFilters;
+  question?: PublicQuestion;
 }
 interface EvidenceRow {
   source: string;
@@ -304,6 +306,7 @@ export class Interests {
         until,
         quietDay: prior?.quietDay,
         due: e.due,
+        question: e.question && { subject: e.question.subject, fields: [...e.question.fields] },
         filters: e.filters
           ? {
               city: e.filters.city,
