@@ -174,3 +174,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0168](0168-private-mac-connection.md) | Open the private Mac client before pairing | Local implementation |
 | [0169](0169-signed-personal-update.md) | Sign the program separately from the private service connection | Local implementation |
 | [0170](0170-managed-usage-policy.md) | Let a local operator select ongoing managed usage | Local implementation |
+| [0174](0174-optional-project-device.md) | Keep project execution on a separately installed device | Local implementation |

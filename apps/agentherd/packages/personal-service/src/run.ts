@@ -11,6 +11,7 @@ import { type MailOptions, PersonalMail } from "./mail.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
+import { type ProjectRoute, projectCommand } from "./project-device.ts";
 import { clean, PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
 import type { Conversation } from "./types.ts";
@@ -30,6 +31,7 @@ export interface PersonalOptions extends StoreOptions {
   conversation?: Conversation;
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
+  project?: ProjectRoute;
   proactive?: ProactiveOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
   interpret?: (turn: Turn) => Promise<Interpretation>;
@@ -64,6 +66,7 @@ export class PersonalService {
         options.conversation ||
         options.interpret ||
         options.mail ||
+        options.project ||
         options.proactive)
     )
       throw Error("managed service requires a read-only model");
@@ -326,6 +329,17 @@ export class PersonalService {
             );
         });
       }
+      if (/^\/project(?:\s|$)/u.test(input.text)) {
+        await projectCommand(
+          this,
+          this.options.project,
+          input,
+          !!last.actionable && !last.reason && pending.length === 1,
+          active,
+          controller.signal,
+        );
+        return;
+      }
       let ordinary = false;
       let impact: PendingImpact | undefined;
       if (this.mail && last.actionable) {
@@ -543,4 +557,5 @@ export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
+export type { ProjectFrame, ProjectRoute } from "./project-device.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";

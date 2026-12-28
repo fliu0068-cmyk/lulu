@@ -1068,3 +1068,17 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-PROJECT-DEVICE
+
+In an isolated directory, build and install the
+[optional package](../../packages/project-extension/README.md) offline. Before
+installation, confirm that chat works and a project request cannot run. Register
+one read-only patch task on one device with a private journal. Assert that only a
+hello and one run cross the boundary. Read the exact patch after uninstalling,
+check that it applies to the source and ask another ordinary question. No code
+change is made to the user's project. Run
+[device tests](../../packages/project-extension/test/device.test.ts) for duplicate
+requests, cancellation, corrupt receipts, recovery, device replacement, version
+mismatch, expired authority and a changed file. No external account or production
+project is needed.

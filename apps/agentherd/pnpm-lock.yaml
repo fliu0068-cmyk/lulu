@@ -293,6 +293,8 @@ importers:
         specifier: 1.5.0
         version: 1.5.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/signature-v4@5.7.5)(undici@7.30.1)(ws@8.22.1)(zod@4.6.7)
 
+  packages/project-extension: {}
+
   packages/protocol: {}
 
   packages/rules:

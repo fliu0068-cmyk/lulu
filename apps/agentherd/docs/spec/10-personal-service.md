@@ -382,3 +382,27 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+## Optional project route
+
+A new explicit owner message of the form `/project sample run preview` can use an
+operator-configured route. Project and task names are lower-case ASCII aliases
+of at most 48 characters. Quoted runs, unreviewed input, recovery backlog, missing
+routes and an unavailable device cannot start work. The managed read-only pilot
+does not accept a project route. Normal questions still use the ordinary conversation.
+
+A protocol 1 hello contains only the device, project and task. The response must
+echo them, declare the device online and return the installation session. Run,
+status and cancel frames add that session, an opaque request ID and an expiry
+five minutes after the owner's input. A failed handshake is never queued. A
+registration records the exact ticket fingerprint before dispatch. Quote the
+registration or original command and send `/project sample status` or
+`/project sample cancel` to address the same ticket. A timeout preserves uncertainty.
+An explicit lookup can recover an already completed result after expiry.
+
+Accept at most 128 KiB of nonempty UTF-8 text. Check the echoed ticket, digest,
+local redaction and artifact readback before linking the immutable result to a
+service message. The device never receives the timeline, device credentials,
+local paths or unrelated project contents. The personal service never imports
+the optional package. See [ADR 0174](../adr/0174-optional-project-device.md)
+and the [device guide](../../packages/project-extension/README.md).
