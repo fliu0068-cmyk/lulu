@@ -52,15 +52,38 @@ export function validLabel(s: unknown): s is string {
     /^[\p{L}\p{N} .+#_-]+$/u.test(s)
   );
 }
-function validTerm(s: unknown): s is string {
-  return validLabel(s) && s.length <= 32 && !/[0-9]{5}|\.{2}|[.][a-z]{2,}\b/iu.test(s);
+export function sensitiveNumber(text: string) {
+  return /\p{Nd}{5}/u.test(normalize(text).replace(/[._+#-]/gu, ""));
+}
+
+export function validPublicTerms(terms: readonly string[]) {
+  if (
+    !terms.every(
+      (s) => validLabel(s) && s.length <= 32 && !/\.{2}|[.][a-z]{2,}\b/iu.test(normalize(s)),
+    )
+  )
+    return false;
+  // Check the whole projection as well as numeric fragments separated by field names.
+  return (
+    !sensitiveNumber(terms.join(" ")) &&
+    !sensitiveNumber(terms.filter((s) => !/\p{L}/u.test(s)).join(" "))
+  );
+}
+
+export function validQuestion(q: PublicQuestion) {
+  return (
+    !!q &&
+    Array.isArray(q.fields) &&
+    q.fields.length > 0 &&
+    q.fields.length <= 8 &&
+    validPublicTerms([q.subject, ...q.fields]) &&
+    new Set(q.fields.map(normalize)).size === q.fields.length
+  );
 }
 export function validFilters(f: JobFilters) {
   return (
     !!f &&
-    validTerm(f.city) &&
-    validTerm(f.role) &&
-    validTerm(f.position) &&
+    validPublicTerms([f.city, f.role, f.position]) &&
     typeof f.direct === "boolean" &&
     (f.exclude === undefined ||
       (Array.isArray(f.exclude) && f.exclude.length <= 100 && f.exclude.every(validLabel)))
@@ -195,15 +218,10 @@ export function validEvidence(m: Message, e: Evidence) {
   if (e.question !== undefined) {
     const q = e.question;
     if (
-      !q ||
       e.kind !== "watch" ||
       e.filters !== undefined ||
-      !validTerm(q.subject) ||
-      !Array.isArray(q.fields) ||
-      !q.fields.length ||
-      q.fields.length > 8 ||
-      ![q.subject, ...q.fields].every((s) => validTerm(s) && stated.includes(normalize(s))) ||
-      new Set(q.fields.map(normalize)).size !== q.fields.length
+      !validQuestion(q) ||
+      ![q.subject, ...q.fields].every((s) => stated.includes(normalize(s)))
     )
       return false;
   }

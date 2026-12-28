@@ -919,8 +919,12 @@ Inspect the report, request arguments, attempt rows and empty opening queue.
 
 Use the same interface for a corrected public study and a job. Reject a bare
 title, missing origin, unsupported quote, conflicting values, headquarters
-address, expired job, changed edition or ambiguous correction. Keep private
-notes, exclusions and page instructions out of tool requests. Verify offline
+address, expired job, changed edition or ambiguous correction. Omit one
+conflicting field from extraction and vary the case of a unit. Neither can
+produce a verified result. Try spaced and full-width identifiers in a watch,
+then combine numeric fragments in one query. Check for zero exposure at each
+boundary while allowing a fresh public reference. Keep private notes,
+exclusions and page instructions out of tool requests. Verify offline
 and out-of-scope calls make no network request. Charge simultaneous reads,
 a temporary failure, its retry and the final check individually. Exercise
 repeated evidence, an exhausted allowance, the next eligible run, timeout,

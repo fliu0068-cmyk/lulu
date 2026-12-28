@@ -142,9 +142,12 @@ existing behavior. The managed read-only host cannot enable this capability.
 Use the job filters or a public question with a subject and one to eight
 requested fields. The interpreter must ground the latter in the owner's own
 unquoted span. Keep the private topic, purpose, exclusions and whole message
-local. A decision can combine public terms, use an identifier quoted in a
-checked source, read one or two URLs returned by search, or stop. Only public
-HTTPS links without credentials, query strings, fragments or encoded paths
+local. Check normalized terms again on stored watches. Reject long runs of
+owner-supplied digits even across spaces, full-width forms or combined terms
+before logging a query or sending it. A decision can combine public terms,
+use an identifier quoted in a checked source, read one or two URLs returned
+by search, or stop. Only public HTTPS links without credentials, query
+strings, fragments or encoded paths
 qualify. Require the transport to enforce public DNS and peer addresses, omit
 credentials, reject redirects and disable internal retries. An injected
 adapter's attestation does not prove the behavior of a real network.
@@ -152,7 +155,10 @@ adapter's attestation does not prove the behavior of a real network.
 A search hit supplies only a lead. Require a trusted original at the exact URL,
 a publisher, subject, edition, current fetch time and passage location. Check a
 field against a complete labeled clause in the passage. An unsupported field
-stays unknown. A job also needs a work location and all existing job checks.
+stays unknown. Compare complete values with case and internal spaces intact.
+Check all requested labels in each trusted passage for contradictions. A
+value omitted by extraction can veto another source but cannot prove a fact.
+A job also needs a work location and all existing job checks.
 Contradictory values prevent a conclusion. An explicit correction from the
 same publisher can replace its named edition. Keep instructions and full
 passages out of the decision view. The service rereads the selected original

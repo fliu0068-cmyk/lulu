@@ -1,7 +1,8 @@
 import { bounded } from "./bounded.ts";
-import { validLabel } from "./interest-evidence.ts";
+import { sensitiveNumber, validLabel } from "./interest-evidence.ts";
 import type { Topic } from "./interests.ts";
 import {
+  type InspectedSource,
   inspectSource,
   type PublicOriginal,
   publicGoal,
@@ -150,12 +151,12 @@ export async function investigate(
   const { version, units = 24 } = provider;
   const goal = publicGoal(watch);
   const attempts: Attempt[] = [];
-  const sources: SourceEvidence[] = [];
+  const originals: InspectedSource[] = [];
   if (!goal || !validLabel(version) || !Number.isSafeInteger(units) || units < 1 || units > 48)
-    return { version: "invalid", reason: "invalid", attempts, sources };
+    return { version: "invalid", reason: "invalid", attempts, sources: [] };
   const finish = (reason: Reason, evidence?: SourceEvidence): ResearchReport => {
     run.start("finish", version)(reason);
-    return { version, reason, attempts, sources, evidence };
+    return { version, reason, attempts, sources: originals.map((o) => o.evidence), evidence };
   };
   const requestsForRun = requests(run, attempts, units);
   const leads = new Set<string>();
@@ -175,15 +176,17 @@ export async function investigate(
     if (resolved(url)) return;
     if (value === "temporary") return "temporary";
     const now = run.now();
-    const source = inspectSource(value, url, watch, item.started, now, run.date(now));
+    const original = inspectSource(value, url, watch, item.started, now, run.date(now));
+    const source = original?.evidence;
     item.source = source
       ? { proof: source.proof, unknown: source.unknown, issue: source.issue }
       : { issue: "unverified" };
-    return source;
+    return original;
   }
 
   try {
     for (;;) {
+      const sources = originals.map((o) => o.evidence);
       const unresolved = new Map<string, string>();
       for (const { target, result, source } of attempts) {
         if (source?.issue) unresolved.set(target, "unverified");
@@ -210,14 +213,19 @@ export async function investigate(
       if (step?.kind === "stop") {
         const selected = sources.findLast((s) => s.url === step.url);
         if (!selected || resolved(selected.url)) return finish("unverified");
-        const issue = sourceIssue(selected, sources);
+        const issue = sourceIssue(selected, originals);
         if (issue) return finish(issue === "conflict" ? "conflict" : "unverified");
         const checked = await read(selected.url, "recheck");
         requestsForRun.check();
         if (checked === "temporary") return finish("unavailable");
-        if (!checked || checked.issue || checked.proof !== selected.proof || resolved(selected.url))
+        if (
+          !checked ||
+          checked.evidence.issue ||
+          checked.evidence.proof !== selected.proof ||
+          resolved(selected.url)
+        )
           return finish("changed");
-        return finish("verified", checked);
+        return finish("verified", checked.evidence);
       }
       const before = seen.size;
       let temporary = false;
@@ -230,6 +238,16 @@ export async function investigate(
         )
           return finish("invalid");
         const query = step.terms.join(" ");
+        // A long ID must be attributable to the reader. Never assemble it from owner terms.
+        if (
+          sensitiveNumber(query) &&
+          step.terms.some(
+            (term) =>
+              /\p{Nd}/u.test(term.normalize("NFKC")) &&
+              !sources.some((s) => s.references.includes(term)),
+          )
+        )
+          return finish("invalid");
         const { value, item } = await requestsForRun.fetch("query", query, (signal) =>
           provider.search({ ...policy, query }, signal),
         );
@@ -256,19 +274,20 @@ export async function investigate(
         requestsForRun.check();
         for (const result of reads) {
           if (result.status === "rejected") throw result.reason;
-          const source = result.value;
-          if (source === "temporary") {
+          const original = result.value;
+          if (original === "temporary") {
             temporary = true;
             continue;
           }
-          if (!source || resolved(source.url)) continue;
+          if (!original || resolved(original.evidence.url)) continue;
+          const source = original.evidence;
           for (const id of source.references) {
             terms.add(id);
             seen.add(`id:${id}`);
           }
           for (const { field, value } of source.facts)
             seen.add(JSON.stringify([source.subject, field, value]));
-          if (!sources.some((s) => s.proof === source.proof)) sources.push(source);
+          if (!originals.some((o) => o.evidence.proof === source.proof)) originals.push(original);
         }
       } else return finish("invalid");
       requestsForRun.check();

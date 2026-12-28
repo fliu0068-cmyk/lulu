@@ -74,6 +74,7 @@ const simple: PublicResearchProvider["choose"] = async (view) => {
 async function setup(
   overrides: Partial<PublicResearchProvider> = {},
   watch: Pick<Evidence, "question" | "filters"> = { question },
+  stated?: string,
 ) {
   let now = start;
   let online = true;
@@ -145,9 +146,10 @@ async function setup(
     await service.idle(owner);
   };
   await send(
-    watch.filters
-      ? "南京 Java 实习，不要甲公司。private notes"
-      : "Follow Aurora threshold cohort, private notes",
+    stated ??
+      (watch.filters
+        ? "南京 Java 实习，不要甲公司。private notes"
+        : "Follow Aurora threshold cohort, private notes"),
   );
   const proactive = service.proactive;
   if (!proactive) throw Error("missing proactive service");
@@ -628,4 +630,147 @@ test("a labeled work location in the original stands separately from headquarter
   p.excerpt = p.excerpt.replace("workplace: 南京", `总部：上海；${quote}`);
   const s = await setup({ read: async () => p }, { filters: jobs });
   expect((await s.investigate())?.reason).toBe("verified");
+});
+
+const compareBoth: PublicResearchProvider["choose"] = async (view) => {
+  if (!view.leads.length) return { kind: "search", terms: view.goal.terms };
+  if (!view.sources.length) return { kind: "read", urls: view.leads };
+  return { kind: "stop", url: first };
+};
+
+test("an omitted field can veto a different original but cannot prove a positive claim", async () => {
+  for (const corrected of [false, true]) {
+    const s = await setup({
+      choose: compareBoth,
+      search: async () => [{ url: first }, { url: second }],
+      read: async ({ url }) => {
+        if (url === first) {
+          const a = page(url);
+          return corrected
+            ? { ...a, version: "v2", supersedes: "v1", excerpt: `${a.excerpt}\nrevises v1` }
+            : a;
+        }
+        const b = page(url, { threshold: "16", cohort: "adults" });
+        return { ...b, facts: b.facts.filter((f) => f.field !== "threshold") };
+      },
+    });
+    const result = await s.investigate();
+    expect(result?.reason).toBe(corrected ? "verified" : "conflict");
+    expect(result?.sources[1].unknown).toEqual(["threshold"]);
+    expect(result?.sources[1].facts.map((f) => f.field)).toEqual(["cohort"]);
+    const shown = s.choose.mock.calls.at(-1)?.[0].sources[1];
+    expect(shown?.facts).toEqual([{ field: "cohort", value: "adults" }]);
+    expect(shown).not.toHaveProperty("assertions");
+    expect(s.read).toHaveBeenCalledTimes(corrected ? 3 : 2);
+  }
+});
+
+test("generic field support preserves case and internal spaces in units", async () => {
+  for (const extracted of ["1 MW", "1mW", "1 mW"]) {
+    const source = page(first, { power: "1 mW" });
+    source.facts = source.facts.map((f) => ({ ...f, value: extracted }));
+    const s = await setup(
+      { read: async () => source },
+      { question: { subject: "Aurora", fields: ["power"] } },
+      "Follow Aurora power",
+    );
+    const report = await s.investigate();
+    expect(report?.reason).toBe(extracted === "1 mW" ? "verified" : "conflict");
+  }
+});
+
+test("different case-sensitive units across two originals are a conflict", async () => {
+  const s = await setup(
+    {
+      choose: compareBoth,
+      search: async () => [{ url: first }, { url: second }],
+      read: async ({ url }) => page(url, { power: url === first ? "1 mW" : "1 MW" }),
+    },
+    { question: { subject: "Aurora", fields: ["power"] } },
+    "Follow Aurora power",
+  );
+  expect((await s.investigate())?.reason).toBe("conflict");
+  expect(s.read).toHaveBeenCalledTimes(2);
+});
+
+test.each(["123 4567 8901", "１２３４５６７８９０１", "１２３ ４５６７ ８９０１"])(
+  "owner identifiers cannot enter a public question or decision view (%s)",
+  async (number) => {
+    for (const candidate of [
+      { subject: number, fields: ["threshold"] },
+      { subject: "Aurora", fields: [number] },
+    ]) {
+      const s = await setup(
+        {},
+        { question: candidate },
+        "Follow Aurora threshold, private number 12345678901",
+      );
+      await s.investigate();
+      expect(s.service.proactive?.interests.get(owner, topic)).toBeUndefined();
+      expect(s.choose).not.toHaveBeenCalled();
+      expect(s.search).not.toHaveBeenCalled();
+      expect(s.read).not.toHaveBeenCalled();
+      expect(s.attempts()).toEqual([]);
+    }
+  },
+);
+
+test("a query cannot concatenate individually permitted terms into a private identifier", async () => {
+  const s = await setup(
+    { choose: async () => ({ kind: "search", terms: ["123", "123", "123"] }) },
+    { question: { subject: "Aurora", fields: ["123"] } },
+    "Follow Aurora 123",
+  );
+  expect((await s.investigate())?.reason).toBe("invalid");
+  expect(s.search).not.toHaveBeenCalled();
+  expect(s.attempts().some((a) => a.kind === "query")).toBe(false);
+});
+
+test("a fresh public reference with a long digit run remains usable as an ID", async () => {
+  const clue = `A-12345678-${randomUUID().slice(0, 8)}`;
+  const s = await setup({
+    choose: async (v, signal) =>
+      v.sources.length && v.leads.length === 1
+        ? { kind: "search", terms: v.sources[0].references }
+        : v.leads.length === 2
+          ? { kind: "stop" }
+          : simple(v, signal),
+    search: async ({ query }) => [{ url: query === clue ? second : first }],
+    read: async ({ url }) => ({ ...page(url, {}), excerpt: `Aurora ${clue}`, references: [clue] }),
+  });
+  await s.investigate();
+  expect(s.search.mock.calls.map(([request]) => request.query)).toEqual(["Aurora", clue]);
+});
+
+test("revalidate persisted watches before projecting either provider view", async () => {
+  for (const jobWatch of [true, false]) {
+    const s = await setup({}, jobWatch ? { filters: jobs } : { question });
+    const t = s.service.proactive?.interests.get(owner, topic);
+    if (!t) throw Error("missing watch");
+    const digits = "１２３ ４５６７ ８９０１";
+    if (t.filters) t.filters.city = digits;
+    else if (t.question) t.question.subject = digits;
+    s.service.store.db
+      .prepare("UPDATE personal_interests SET body=? WHERE owner=? AND topic=?")
+      .run(JSON.stringify(t), owner, topic);
+    await s.investigate();
+    await s.service.proactive?.research.scan(owner, topic);
+    expect(s.fallback).not.toHaveBeenCalled();
+    expect(s.choose).not.toHaveBeenCalled();
+    expect(s.search).not.toHaveBeenCalled();
+    expect(s.read).not.toHaveBeenCalled();
+    expect(s.attempts()).toEqual([]);
+  }
+});
+
+test("separate numeric fields cannot jointly expose an identifier to a decision provider", async () => {
+  const s = await setup(
+    {},
+    { question: { subject: "Aurora", fields: ["123", "threshold", "4567", "8901"] } },
+    "Follow Aurora threshold, private number 12345678901",
+  );
+  await s.investigate();
+  expect(s.choose).not.toHaveBeenCalled();
+  expect(s.search).not.toHaveBeenCalled();
+  expect(s.attempts()).toEqual([]);
 });

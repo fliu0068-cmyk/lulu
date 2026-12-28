@@ -2,7 +2,9 @@ import {
   type JobFilters,
   normalize,
   type PublicQuestion,
+  validFilters,
   validLabel,
+  validQuestion,
 } from "./interest-evidence.ts";
 import { publicOriginal, rejection } from "./research-source.ts";
 import { clean, digest } from "./store.ts";
@@ -49,8 +51,8 @@ export interface SourceEvidence {
 const jobFields = ["workplace", "role", "position", "employer", "contract", "deadline"];
 export function publicGoal(watch: { filters?: JobFilters; question?: PublicQuestion }) {
   const f = watch.filters;
-  if (f) return { terms: [f.city, f.role, f.position], fields: [...jobFields] };
-  if (watch.question)
+  if (f && validFilters(f)) return { terms: [f.city, f.role, f.position], fields: [...jobFields] };
+  if (!f && watch.question && validQuestion(watch.question))
     return { terms: [watch.question.subject], fields: [...watch.question.fields] };
 }
 
@@ -78,27 +80,35 @@ function clauses(excerpt: string) {
   return excerpt.split(/[\r\n;；。]/u).map((line) => line.trim());
 }
 
-function support(fact: PublicFact, lines: string[], fields: readonly string[], job: boolean) {
+/** Keep passage assertions local. A missing extraction may veto but never prove a fact. */
+export interface InspectedSource {
+  evidence: SourceEvidence;
+  assertions: PublicFact[];
+}
+
+function assertionsIn(excerpt: string, fields: readonly string[], job: boolean) {
+  const assertions: PublicFact[] = [];
+  for (const quote of clauses(excerpt)) {
+    const at = quote.search(/[:：]/u);
+    if (at < 1) continue;
+    const label = quote.slice(0, at).trim();
+    const key = job ? (jobLabels.get(label) ?? label) : label;
+    const field = fields.find((f) => normalize(f) === normalize(key));
+    if (field) assertions.push({ field, value: quote.slice(at + 1).trim(), quote });
+  }
+  return assertions;
+}
+
+function support(fact: PublicFact, assertions: readonly PublicFact[]) {
   if (
     !fact ||
-    !fields.includes(fact.field) ||
     !validLabel(fact.value) ||
     !text(fact.quote) ||
-    !lines.includes(fact.quote)
+    !assertions.some((a) => a.field === fact.field && a.quote === fact.quote)
   )
     return "unsupported";
-  // Check complete labeled clauses, including ones a reader omitted from the extraction.
-  // A headquarters address cannot stand in for the workplace.
-  let supported = false;
-  for (const line of lines) {
-    const [key, value, extra] = line.split(/[:：]/u);
-    if (!value) continue;
-    const field = job ? (jobLabels.get(key.trim()) ?? key) : key;
-    if (normalize(field) !== normalize(fact.field)) continue;
-    if (extra !== undefined || normalize(value) !== normalize(fact.value)) return "conflict";
-    if (line === fact.quote) supported = true;
-  }
-  return supported ? undefined : "unsupported";
+  // Topic matching can ignore case. Units and whitespace in an asserted value can change its meaning.
+  if (assertions.some((a) => a.field === fact.field && a.value !== fact.value)) return "conflict";
 }
 
 function correction(excerpt: string, version: string) {
@@ -141,7 +151,7 @@ export function inspectSource(
   started: number,
   now: number,
   localDay: string,
-): SourceEvidence | undefined {
+): InspectedSource | undefined {
   const goal = publicGoal(watch);
   if (
     !p ||
@@ -180,10 +190,10 @@ export function inspectSource(
       p.excerpt.includes(id),
   );
   const facts: PublicFact[] = [];
-  const lines = clauses(p.excerpt);
+  const assertions = assertionsIn(p.excerpt, goal.fields, !!watch.filters);
   let issue: string | undefined;
   for (const fact of p.facts) {
-    const problem = support(fact, lines, goal.fields, !!watch.filters);
+    const problem = support(fact, assertions);
     if (problem) {
       if (issue !== "conflict") issue = problem;
       continue;
@@ -206,18 +216,21 @@ export function inspectSource(
     references,
   };
   return {
-    ...edition,
-    fetchedAt: p.fetchedAt,
-    unknown,
-    issue,
-    proof: digest(JSON.stringify([edition, p.excerpt])),
+    assertions,
+    evidence: {
+      ...edition,
+      fetchedAt: p.fetchedAt,
+      unknown,
+      issue,
+      proof: digest(JSON.stringify([edition, p.excerpt])),
+    },
   };
 }
 
 /** A new date or a different URL alone cannot resolve competing originals. */
-export function sourceIssue(selected: SourceEvidence, sources: readonly SourceEvidence[]) {
+export function sourceIssue(selected: SourceEvidence, sources: readonly InspectedSource[]) {
   if (selected.issue || selected.unknown.length) return selected.issue ?? "incomplete";
-  for (const other of sources) {
+  for (const { evidence: other, assertions } of sources) {
     if (other === selected || normalize(other.subject) !== normalize(selected.subject)) continue;
     if (other.publisher === selected.publisher) {
       if (other.supersedes === selected.version) return "superseded";
@@ -225,11 +238,7 @@ export function sourceIssue(selected: SourceEvidence, sources: readonly SourceEv
     }
     if (
       other.issue === "conflict" ||
-      other.facts.some((f) =>
-        selected.facts.some(
-          (s) => f.field === s.field && normalize(f.value) !== normalize(s.value),
-        ),
-      )
+      assertions.some((f) => selected.facts.some((s) => f.field === s.field && f.value !== s.value))
     )
       return "conflict";
   }
