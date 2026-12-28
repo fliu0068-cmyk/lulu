@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { installMailHoldOrder } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { addModelUsage } from "./host-model.ts";
 import { installReceiveOrder } from "./inbox.ts";
@@ -17,7 +18,7 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail" | "mailOrder";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -40,6 +41,8 @@ function references() {
     const interestsSchema = objects(service.store.db);
     new Research(interests, { search: offline, read: offline, decide: offline });
     const research = objects(service.store.db);
+    installMailHoldOrder(service.store.db);
+    const mailOrder = objects(service.store.db);
     new PersonalMail(service, {
       classify: offline,
       contacts: offline,
@@ -54,7 +57,8 @@ function references() {
       ["presence", added(order, presence)],
       ["interests", added(presence, interestsSchema)],
       ["research", added(interestsSchema, research)],
-      ["mail", added(research, mail)],
+      ["mailOrder", added(research, mailOrder)],
+      ["mail", added(mailOrder, mail)],
       ["model", added(mail, supported)],
     ];
     return { required, supported, groups };

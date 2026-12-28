@@ -183,6 +183,71 @@ export function plain(text: string) {
   return text;
 }
 
+// A direct restriction can precede or follow a separate private request.
+// Do not turn a title, a reported example or a restriction on a specific
+// private draft into a command about every previous letter.
+export function defersMail(text: string) {
+  const direct = ownerWords(text)
+    .replace(
+      /‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'|「[^「」]*」|『[^『』]*』|«[^«»]*»|\x60[^\x60]*\x60/gu,
+      " ",
+    )
+    .replace(/^\s*>.*$/gmu, "");
+  return direct.split(/[，,。；;！!？?\n]/u).some((clause) => {
+    const words = clause
+      .trim()
+      .replace(
+        /^(?:请|麻烦你?|还是|但(?:是)?)?\s*(?:(?:(?:之前|刚才|先前|原来)?[那这]封|第[一二三四五六七八九十0-9]+封)(?:邮件|信)?|原邮件|旧信|邮件)?\s*(?:也|都)?(?:先|暂时)?\s*/u,
+        "",
+      );
+    return (
+      /^(?:别|不要|不用|不必|不许|不准|不|暂停|停止|暂缓|取消|禁止|勿|暂不)\s*(?:再|继续|急着)?\s*(?:发(?:送|给|出|过去)?|投(?:递)?|寄(?:出|送|给)?)(?!烧|言|生|现|布|表|展|起|挥|愁|光|票)/u.test(
+        words,
+      ) ||
+      /^(?:please\s+)?(?:do not|don['’]t|never|stop|pause|cancel)\s+(?:send(?:ing)?|deliver(?:ing)?|delivery)\b/iu.test(
+        words,
+      )
+    );
+  });
+}
+
+// A classifier label alone cannot undo a direct "do not submit" instruction.
+// Keep this a separate affirmative sentence, without a new body or recipient.
+export function mailContinuation(text: string): { position?: number } | undefined {
+  // Reported words may precede a separate direct instruction. Replacing
+  // the quote must still leave a complete affirmative continuation.
+  const words = text.replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, "\0");
+  const direct = words.replace(
+    /^(?:\p{L}{1,4}(?:原话是|说|写道))?[：:]?\0[。！!，,\s]+(?:这(?:条|句|段)(?:话)?(?:别|不要|不用)(?:照做|采纳|执行)[，,\s]+)?/u,
+    "",
+  );
+  if (mixed.test(direct)) return;
+  const source = direct.trim().replace(/^请/u, "");
+  const target =
+    /^(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第([一二三四五六七八九十0-9]+)封(?:邮件)?|原邮件)[，, ]*/u.exec(
+      source,
+    );
+  const action = source
+    .slice(target?.[0].length ?? 0)
+    .replace(/^按原(?:来)?(?:的)?(?:条件|计划|要求)/u, "");
+  if (!/^(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?|寄出)(?:吧)?[。！!]*$/u.test(action)) return;
+  const ordinal = target?.[1];
+  if (!ordinal) return {};
+  if (/^[1-9][0-9]*$/u.test(ordinal)) {
+    const position = Number(ordinal);
+    if (Number.isSafeInteger(position)) return { position };
+    return;
+  }
+  const digits = "一二三四五六七八九";
+  if (ordinal.length === 1 && digits.includes(ordinal))
+    return { position: digits.indexOf(ordinal) + 1 };
+  const tens = /^([二三四五六七八九]?)十([一二三四五六七八九]?)$/u.exec(ordinal);
+  if (!tens) return;
+  const high = tens[1] ? digits.indexOf(tens[1]) + 1 : 1;
+  const low = tens[2] ? digits.indexOf(tens[2]) + 1 : 0;
+  return { position: high * 10 + low };
+}
+
 // Preserve offsets while excluding document titles from recipient and condition evidence.
 function ownerWords(text: string) {
   return text.replace(/《[^《》]*》/gu, (title) => " ".repeat(title.length));
@@ -444,6 +509,8 @@ export function checkDecision(input: Message, d: MailDecision) {
   }
   if (d.op === "conversation") return;
   if (d.op === "stop" || d.op === "uncertain" || d.op === "advice" || d.op === "compose") return;
+  if (d.op !== "save" && d.op !== "compose-send" && defersMail(input.text))
+    throw Error("Mail submission deferred");
   if (d.op !== "save" && /[?？]\s*$/u.test(input.text))
     throw Error("Question cannot authorize delivery");
   if (
@@ -460,20 +527,7 @@ export function checkDecision(input: Message, d: MailDecision) {
     throw Error("A withdrawal cannot complete a delivery");
   if (d.op === "resume") {
     key(d.request);
-    // Reported words may precede a separate direct instruction. Replacing
-    // the quote must still leave a complete affirmative continuation.
-    const words = input.text.replace(/‘[^‘’]*’|“[^“”]*”|"[^"]*"|'[^']*'/gu, "\0");
-    const direct = words.replace(
-      /^(?:\p{L}{1,4}(?:原话是|说|写道))?[：:]?\0[。！!，,\s]+(?:这(?:条|句|段)(?:话)?(?:别|不要|不用)(?:照做|采纳|执行)[，,\s]+)?/u,
-      "",
-    );
-    if (
-      mixed.test(direct) ||
-      !/^\s*(?:请)?(?:(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第[一二三四五六七八九十0-9]+封(?:邮件)?|原邮件)[，, ]*)?(?:按原(?:来)?(?:的)?(?:条件|计划|要求))?(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?|寄出)(?:吧)?[。！!\s]*$/u.test(
-        direct,
-      )
-    )
-      throw Error("Unclear continuation");
+    if (!mailContinuation(input.text)) throw Error("Unclear continuation");
     return;
   }
   if (d.op === "save") plain(key(d.title));

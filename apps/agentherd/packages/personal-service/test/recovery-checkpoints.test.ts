@@ -393,6 +393,62 @@ test("does not mistake a known installed module's total removal for a fresh data
   expect(existsSync(join(missing, "snapshot.sqlite"))).toBe(false);
 });
 
+test("legacy mail holds restore without invented positions and a newly captured order cannot disappear", async ({
+  fixture,
+}) => {
+  const { dir, service } = fixture;
+  const s = service();
+  const { PersonalMail } = await import("../src/mail.ts");
+  const offline = (): never => {
+    throw Error("Unexpected test call");
+  };
+  const install = (service: PersonalService) =>
+    new PersonalMail(service, {
+      classify: offline,
+      contacts: offline,
+      account: offline,
+      send: offline,
+    });
+  install(s);
+  const { proposal } = step(s, "mail");
+  const id = s.actions.prepare(owner, { ...proposal, step: "mail:body" });
+  s.inbox.desktop(owner, "defer", "先别投，只写一版简历");
+  s.store.db.exec("DROP TABLE personal_mail_hold_order");
+  const capture = await beginRecovery(s.store, join(dir, "old-mail"));
+  const old = await capture.captureChanges(join(dir, "old-delta"));
+  const restored = restoreRecovery(
+    capture.basePath,
+    old.changePath,
+    old.proof,
+    join(dir, "old-restored"),
+  );
+  const prior = service(restored.path);
+  expect(prior.actions.get(owner, id).state).toBe("cancelled");
+  install(prior);
+  expect(prior.store.db.prepare("SELECT * FROM personal_mail_hold_order").all()).toEqual([]);
+  expect(prior.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
+
+  install(s);
+  expect(s.store.db.prepare("SELECT * FROM personal_mail_hold_order").all()).toEqual([]);
+  const later = s.inbox.desktop(owner, "again", "先别投，只写一版简历");
+  const upgraded = await capture.captureChanges(join(dir, "new-delta"));
+  const copy = restoreRecovery(
+    capture.basePath,
+    upgraded.changePath,
+    upgraded.proof,
+    join(dir, "new-restored"),
+  );
+  const current = service(copy.path);
+  expect(
+    current.store.db.prepare("SELECT id,seq,position FROM personal_mail_hold_order").all(),
+  ).toEqual([{ id, seq: later?.seq, position: 1 }]);
+  expect(current.actions.get(owner, id).state).toBe("cancelled");
+  s.store.db.exec("DROP TABLE personal_mail_hold_order");
+  await expect(capture.captureChanges(join(dir, "lost-order"))).rejects.toThrow(
+    /Incomplete.*mailOrder/i,
+  );
+});
+
 test("a prior profile gains an order checkpoint without rewriting the base or reactivating a late question", async ({
   fixture,
 }) => {

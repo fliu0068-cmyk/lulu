@@ -12,6 +12,7 @@ import {
 } from "./mail-policy.ts";
 
 type Range = [number, number];
+export type BodyReference = { title?: string; version?: number };
 type FileMention = { title: string; version?: number; range: Range };
 type Proposal = {
   trace: MailTrace;
@@ -201,10 +202,10 @@ function readReference(r: Source, p: Proposal) {
     r.at = saved;
     return;
   }
-  if (version && editionEvidence(r.text.slice(...version))[0] !== p.trace.body?.version)
-    return false;
+  const number = version && editionEvidence(r.text.slice(...version))[0];
+  if (version && number !== p.trace.body?.version) return false;
   r.take(/^(?:作为|作)正文/u);
-  return true;
+  return { title: title ? p.title : undefined, version: number };
 }
 
 function readSave(r: Source, p: Proposal) {
@@ -228,16 +229,17 @@ function readSave(r: Source, p: Proposal) {
 // Verify the whole instruction before writing a copy. A file mention proves
 // only the wording here. Delivery still requires the independently read bytes.
 export function requestedCopy(text: string, p: Proposal) {
-  if (p.weekly) return false;
-  if (p.trace.op !== "save") return !!sequence(text, p, fileClauses(text, p.trace));
+  if (p.weekly) return;
+  if (p.trace.op !== "save") return sequence(text, p, fileClauses(text, p.trace));
 
   const r = new Source(text);
   r.take(/^(?:请|麻烦你|麻烦)/u);
   r.take(/^(?:之前|刚才|先前)?[那这]封(?:邮件)?先别发[，,]/u);
   r.take(/^(?:帮我|替我|代我)/u);
-  if (!r.take(/^(?:把|将)这份(?=(?:先)?(?:另存|保存|存))/u) && readReference(r, p) === false)
-    return false;
-  return readSave(r, p) && r.done();
+  const reference = r.take(/^(?:把|将)这份(?=(?:先)?(?:另存|保存|存))/u)
+    ? undefined
+    : readReference(r, p);
+  if (reference !== false && readSave(r, p) && r.done()) return { reference };
 }
 
 function destination(r: Source, p: Proposal, salutation = false) {
@@ -287,6 +289,7 @@ export function deliveryEvidence(text: string, p: Proposal) {
 
 function sequence(text: string, p: Proposal, files: FileMention[]) {
   const r = new Source(text);
+  let reference: BodyReference | undefined;
   let attachmentRange: Range | undefined;
   let recipientRange: Range | undefined;
   let condition: Range | undefined;
@@ -336,6 +339,7 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
     r.take(/^(?:请)?(?:帮我|替我|代我)/u);
     r.take(/^(?:现在|直接|马上|立即|尽快)/u);
     let saved = false;
+    let writing = false;
     if (p.trace.op !== "compose-send" && readSave(r, p)) {
       saved = true;
       r.separator();
@@ -348,10 +352,15 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
           /^(?:写|拟|起草)(?:一封|一份|封|份)?(?:(?:工作|项目|进展|进度|汇报|申请|通知|感谢|邀请|回复)?邮件|信|稿子|说明|正文)/u,
         )
       ) {
+        writing = true;
         takeDestination();
         r.separator();
       } else if (p.savedTitle) return;
-    } else if (readReference(r, p) === false) return;
+    } else {
+      const resolved = readReference(r, p);
+      if (resolved === false) return;
+      reference = resolved;
+    }
     if (p.savedTitle && !saved) {
       if (!readSave(r, p)) return;
       r.separator();
@@ -364,7 +373,11 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
     }
     takeFiles();
     takeDestination();
-    r.take(/^(?:写好|写完|存好|起草好)(?:之后|以后|后)?/u);
+    const completion = r.take(/^(?:写好|写完|起草好)(?:之后|以后|后)?/u);
+    if (!completion) r.take(/^存好(?:之后|以后|后)?/u);
+    // A direct send must keep the specified body. A new composition needs
+    // its own writing clause. Recheck both directions at every claim.
+    if ((p.trace.op === "compose-send") !== (writing || !!completion)) return;
     r.take(/^(?:就|再|然后|直接|立即|马上)/u);
   }
   const delivery = r.take(
@@ -383,5 +396,5 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
     takeFiles();
   }
   if (!r.done() || nextFile !== files.length) return;
-  return { delivery, condition, recipientRange, attachmentRange };
+  return { delivery, condition, recipientRange, attachmentRange, reference };
 }

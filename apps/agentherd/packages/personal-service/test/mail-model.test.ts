@@ -2083,3 +2083,121 @@ test.each(["李老师\n", "李\0老师"] as const)(
     expect(x.send).not.toHaveBeenCalled();
   },
 );
+
+test.each([
+  ["把刚才那版发给王老师。", "older", false],
+  ["发给王老师。", "older", false],
+  ["把刚才那版发给王老师。", "latest", true],
+  ["发给王老师。", "quoted", true],
+  ["发给王老师。", "substitute", false],
+  ["发给王老师。", "invent", false],
+  ["发给王老师。", "unrequested", false],
+  ["写好就发给王老师。", "invent", true],
+  ["写好就发给王老师。", "older", false],
+] as const)("independent draft selection for %s (%s)", async (text, mode, allowed) => {
+  const x = setup();
+  const compose = async (draft: string) => {
+    await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft });
+    const msg = x.s.timeline.page(owner, 0).messages.at(-1);
+    if (msg?.text !== draft) throw Error("Missing composition");
+    return { kind: "message", id: msg.id, version: msg.version };
+  };
+  const older = await compose("Internal only");
+  const latest = await compose("Corrected for teacher");
+  const quoted =
+    mode === "quoted" ? older.id : ["substitute", "invent"].includes(mode) ? latest.id : undefined;
+  const writing = mode === "invent" || mode === "unrequested";
+  if (writing)
+    await x.turn(
+      text,
+      "compose-send",
+      ["compose", "send"],
+      { recipient, draft: "New text" },
+      quoted,
+    );
+  else
+    await x.turn(
+      text,
+      "send",
+      ["send"],
+      { recipient, body: mode === "latest" ? latest : older },
+      quoted,
+    );
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+  if (allowed)
+    expect(x.send.mock.calls[0][0].body).toBe(
+      writing ? "New text" : quoted ? "Internal only" : "Corrected for teacher",
+    );
+});
+
+test.each([
+  ["把当前版本发给王老师。", 1, false],
+  ["把《报告》发给王老师。", 1, false],
+  ["把当前版本发给王老师。", 2, true],
+  ["把《报告》发给王老师。", 2, true],
+  ["把《报告》V1 发给王老师。", 1, true],
+  ["把《报告》V2 发给王老师。", 1, false],
+] as const)("independent edition selection for %s (V%s)", async (text, version, allowed) => {
+  const x = setup();
+  const body = { ...x.doc(2), version };
+  await x.turn(text, "send", ["send"], { recipient, body });
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+  if (allowed) expect(x.send.mock.calls[0][0].body).toBe(`body ${version}`);
+});
+
+test("a condition plus a send cannot authorize a new draft", async () => {
+  const x = setup();
+  x.doc(2);
+  x.satisfy();
+  await x.turn("通过后发给王老师", "compose-send", ["compose", "send"], {
+    draft: "Unrequested",
+    when: "通过",
+    recipient,
+  });
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Unrequested")).toBe(false);
+  expect(x.s.actions.list(owner)).toEqual([]);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("neither a new draft nor an address can select an older document", async () => {
+  const x = setup();
+  const latest = x.doc(2);
+  await x.turn("写一封信。", "compose", ["compose"], { draft: "A later draft" });
+  await x.turn("把刚才那版发给王老师。", "send", ["send"], { body: latest, recipient });
+  expect(x.send).not.toHaveBeenCalled();
+  const y = setup();
+  const old = { ...y.doc(2), version: 1 };
+  await y.turn("把《报告》发给 v1@example.invalid。", "send", ["send"], {
+    body: old,
+    recipient: { address: "v1@example.invalid" },
+  });
+  expect(y.send).not.toHaveBeenCalled();
+});
+
+test("a saved copy cannot silently use the previous edition", async () => {
+  const x = setup();
+  const body = { ...x.doc(2), version: 1 };
+  await x.turn("将当前版本另存一份，再发给王老师。", "send", ["save", "send"], {
+    body,
+    recipient,
+    saveAs: "副本",
+  });
+  expect(x.s.artifacts.list(owner)).toHaveLength(2);
+  expect(x.s.actions.list(owner)).toEqual([]);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("the chat origin cannot substitute for a different published version", async () => {
+  const x = setup();
+  x.doc(2);
+  const msg = x.s.timeline.page(owner, 0).messages.at(-1);
+  if (!msg) throw Error("Missing origin");
+  await x.turn("把当前版本发给王老师。", "send", ["send"], {
+    recipient,
+    body: { kind: "message", id: msg.id, version: msg.version },
+  });
+  expect(x.s.actions.list(owner)).toEqual([]);
+  expect(x.send).not.toHaveBeenCalled();
+});

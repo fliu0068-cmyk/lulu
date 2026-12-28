@@ -1,8 +1,10 @@
+import { installMailHoldOrder } from "./actions.ts";
 import { bounded } from "./bounded.ts";
 import {
   attachmentAt,
   attachmentCandidates,
   type MailService,
+  matchesBody,
   type PinnedBody,
   pin,
   readBody,
@@ -20,6 +22,7 @@ import {
   type Choice,
   checkDecision,
   conflictingLabel,
+  defersMail,
   type MailDecision,
   type MailDirectory,
   type MailEnvelope,
@@ -27,6 +30,7 @@ import {
   type MailOptions,
   type MailResult,
   type MailTurn,
+  mailContinuation,
   mailDirectory,
   plain,
   type Recipient,
@@ -113,6 +117,7 @@ export class PersonalMail {
     )
       throw Error("Invalid mail timeout");
     this.#options = options;
+    installMailHoldOrder(store.db);
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS personal_mail_requests (
         owner TEXT NOT NULL, source TEXT NOT NULL, record TEXT NOT NULL,
@@ -302,6 +307,68 @@ export class PersonalMail {
     return result;
   }
 
+  #checkContinuation(input: Message, request: string) {
+    const { owner, replyTo } = input;
+    const { store, timeline } = this.#s;
+    const rows = store.db
+      .prepare(`SELECT a.id,a.step,a.source,h.seq,m.kind,m.text,p.position FROM personal_actions a
+        LEFT JOIN personal_action_holds h USING(owner,id)
+        LEFT JOIN personal_mail_hold_order p ON p.owner=h.owner AND p.id=h.id AND p.seq=h.seq
+        LEFT JOIN personal_messages m ON m.owner=h.owner AND m.seq=h.seq
+        WHERE a.owner=? AND a.step IN ('mail:body','mail:attachment','mail:weekly') AND a.state='ready' AND a.seq<?`)
+      .all(owner, input.seq);
+    const deferred = rows.filter(
+      (r) =>
+        r.seq !== null && (r.position !== null || r.kind !== "chat" || defersMail(String(r.text))),
+    );
+    const pending = this.#request(owner, request);
+    const id = pending?.result.actionId;
+    const step = pending?.weekly
+      ? "mail:weekly"
+      : pending?.pinned?.attachment
+        ? "mail:attachment"
+        : "mail:body";
+    const matching = rows.filter((r) => r.source === request);
+    if (!id || !matching.length || matching.some((r) => r.id !== id || r.step !== step))
+      throw Error("No unique pending mail action");
+    const event = pending.weekly
+      ? `assistant:mail-scheduled:${request}`
+      : `assistant:mail-result:${request}:ready`;
+    const instruction = mailContinuation(input.text);
+    if (!instruction) throw Error("Missing direct continuation");
+    if (replyTo && replyTo !== request) {
+      const receipt = timeline.get(owner, replyTo);
+      if (
+        receipt?.kind !== "status" ||
+        receipt.role !== "assistant" ||
+        receipt.source !== "service" ||
+        receipt.replyTo !== request ||
+        timeline.findEvent(owner, event)?.id !== replyTo ||
+        store.db
+          .prepare(
+            `SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'`,
+          )
+          .get(owner, replyTo)
+      )
+        throw Error("Unrelated mail reference");
+    }
+    if (instruction.position !== undefined) {
+      // A missing position on a waiting sibling could have matched this ordinal.
+      // Losing old evidence must never make a previously ambiguous choice unique.
+      const target = deferred.filter((r) => r.source === request);
+      if (
+        !target.length ||
+        deferred.some((r) => !Number.isSafeInteger(r.position) || Number(r.position) < 1) ||
+        target.some((r) => r.position !== instruction.position) ||
+        deferred.some((r) => r.source !== request && r.position === instruction.position)
+      )
+        throw Error("Conflicting mail position");
+    } else if (!replyTo && rows.some((r) => r.source !== request)) {
+      throw Error("Ambiguous mail continuation");
+    }
+    return id;
+  }
+
   #apply(input: Message, d: MailDecision): MailResult {
     const { owner, id: source } = input;
     const { inbox, timeline, store, actions } = this.#s;
@@ -323,12 +390,8 @@ export class PersonalMail {
       row.result.state = "stopped";
       return this.#record(owner, row);
     }
-    const note = actions.assess(
-      owner,
-      input.seq,
-      d.pending,
-      d.op === "resume" ? d.request : undefined,
-    );
+    const resumeId = d.op === "resume" ? this.#checkContinuation(input, d.request) : undefined;
+    const note = actions.assess(owner, input.seq, d.pending, resumeId);
     inbox.resolve(owner, input.seq, "unrelated");
     if (note) timeline.publish(owner, `mail-pending:${source}`, note, "status", source);
     if (d.op === "advice" || d.op === "compose") {
@@ -419,6 +482,13 @@ export class PersonalMail {
     }
     if (d.op !== "save" && d.op !== "send" && d.op !== "compose-send")
       throw Error("Unsupported request");
+    // Do not publish an invented replacement into the next turn's draft history.
+    // Full clause and order checks still gate storage and delivery below.
+    if (
+      d.op === "compose-send" &&
+      !/(?:写|拟|起草)/u.test(input.text.replace(/《[^《》]*》/gu, ""))
+    )
+      return this.#blocked(input, row, false);
     const body = d.op === "compose-send" ? this.#compose(input, d.draft) : d.body;
     let attachment: AttachmentProof | undefined;
     let blockedAttachment = false;
@@ -439,27 +509,40 @@ export class PersonalMail {
       this.#publish(owner, row.result, unclearLabel);
       return this.#record(owner, row);
     }
-    if (
-      copy !== undefined &&
-      (!evidence ||
-        !requestedCopy(input.text, {
-          trace: evidence,
-          title:
-            body.kind === "document"
-              ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
-              : undefined,
-          savedTitle: copy,
-          recipient,
-          directory,
-          when: d.op === "save" ? undefined : d.when,
-        }))
-    ) {
+    const proposal = evidence && {
+      trace: evidence,
+      title:
+        body.kind === "document"
+          ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
+          : undefined,
+      savedTitle: copy,
+      recipient,
+      directory,
+      when: d.op === "save" ? undefined : d.when,
+      attachment,
+    };
+    const checked =
+      proposal &&
+      (copy !== undefined
+        ? requestedCopy(input.text, proposal)
+        : d.op === "send"
+          ? deliveryEvidence(input.text, proposal)
+          : undefined);
+    if (copy !== undefined && !checked) {
       this.#publish(
         owner,
         row.result,
         d.op === "save"
           ? "未能核实另存要求或完整名称，未保存。"
           : "未能核实另存要求或完整名称，未保存，也未发送。",
+      );
+      return this.#record(owner, row);
+    }
+    if (d.op !== "compose-send" && !matchesBody(this.#s, input, body, checked?.reference)) {
+      this.#publish(
+        owner,
+        row.result,
+        "请指明要用的文稿和版本，或直接引用原稿。未保存，也未发送。",
       );
       return this.#record(owner, row);
     }
@@ -530,8 +613,13 @@ export class PersonalMail {
       recipient: original,
       directory,
     });
-    if (!checked) return;
-    Object.assign(evidence, checked);
+    if (
+      !checked ||
+      (body && !pinned?.composed && !matchesBody(this.#s, input, body, checked.reference))
+    )
+      return;
+    const { reference: _reference, ...ranges } = checked;
+    Object.assign(evidence, ranges);
     if (directory.unavailable) return;
     const source = { owner: input.owner, text: input.text, recipientRange: checked.recipientRange };
     if (row.originalRecipient && checked.recipientRange) {

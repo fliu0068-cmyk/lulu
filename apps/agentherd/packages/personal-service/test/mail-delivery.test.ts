@@ -617,6 +617,45 @@ test("an omitted attachment edition cannot undo a separately quoted private copy
   expect(x.s.actions.list(owner)).toHaveLength(0);
 });
 
+test.each([
+  ["attachment", "先别投，只写一版简历"],
+  ["weekly", "先别投，只写一版简历"],
+  ["attachment", "写一封信，别发。"],
+  ["weekly", "先暂停发送。"],
+] as const)("deferring a submission at intake also holds a due %s after %s", async (kind, text) => {
+  let ready = false;
+  const x = setup({ satisfied: () => ready });
+  const v = x.file();
+  const result =
+    kind === "attachment"
+      ? await x.issue("通过后给王老师写好就发，附上《data.bin》V1。", {
+          op: "compose-send",
+          draft: "Report",
+          recipient,
+          when: "通过",
+          attachment: { artifactId: v.artifactId, version: 1 },
+        })
+      : await x.issue(weeklyText, rule);
+  expect(result.state).toBe(kind === "attachment" ? "ready" : "scheduled");
+  const restriction = x.s.inbox.desktop(owner, "defer", text);
+  if (!restriction) throw Error("missing restriction");
+  // Even an unrelated classification cannot remove a restriction installed at intake.
+  x.s.inbox.resolve(owner, restriction.seq, "unrelated");
+  ready = true;
+  x.clock(scheduled);
+  if (kind === "weekly") x.finish(result.source);
+  else await x.mail.submit(owner, result.source);
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  const step = x.s.actions.list(owner).find((a) => a.source === result.source);
+  expect(step?.step).toBe(`mail:${kind}`);
+  expect(x.s.actions.pauseReason(owner, step?.id)).toBeTruthy();
+  const wrong = await x.issue("谢谢。", { op: "resume", request: result.source });
+  expect(wrong.state).toBe("held");
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
 test.each([true, false])(
   "a complete English weekly instruction preserves the whole prerequisite, complete=%s",
   async (complete) => {

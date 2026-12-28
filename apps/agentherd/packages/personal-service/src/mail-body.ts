@@ -1,6 +1,6 @@
 import { digest as bytesDigest } from "./artifact-storage.ts";
 import { documentEvidence } from "./evidence.ts";
-import { attachmentMention } from "./mail-evidence.ts";
+import { attachmentMention, type BodyReference } from "./mail-evidence.ts";
 import { type AttachmentProof, type AttachmentRef, type MailBody, plain } from "./mail-policy.ts";
 import { originalsAt } from "./originals.ts";
 import type { PersonalService } from "./run.ts";
@@ -71,6 +71,46 @@ export function attachmentAt(service: MailService, input: Message, ref: Attachme
   return { proof, bytes: Uint8Array.from(file.bytes) };
 }
 
+// Select without constraining the catalog by the proposed ID or edition.
+// Only a version in the parsed body clause can select an older publication.
+export function matchesBody(
+  service: MailService,
+  input: Message,
+  body: MailBody,
+  reference?: BodyReference,
+) {
+  if (input.replyTo) return body.kind === "document" || input.replyTo === body.id;
+  const previous = service.timeline.at(input.owner, input.seq - 1);
+  if (body.kind === "message") {
+    if (previous?.id !== body.id || reference?.version) return false;
+    // A chat origin can describe a file whose published bytes differ. It
+    // cannot stand in for that file or for one of its later revisions.
+    const linked = originalsAt(
+      service.store,
+      { ...input, text: "", replyTo: previous.id },
+      { kind: "document" },
+    );
+    return !linked.length;
+  }
+  const candidates = originalsAt(service.store, input, {
+    kind: "document",
+    title: reference?.title,
+    version: reference?.version,
+    current: !reference?.version,
+  });
+  const [selected] = candidates;
+  if (
+    candidates.length !== 1 ||
+    selected.artifactId !== body.artifactId ||
+    selected.version !== body.version
+  )
+    return false;
+  if (reference?.title || reference?.version) return true;
+  // With no name or edition the current document must also be the one in focus.
+  // A newer chat draft cannot be replaced by an older file, even a unique one.
+  return previous?.id === selected.sourceMessage;
+}
+
 export function readBody(
   service: MailService,
   input: Message,
@@ -90,7 +130,12 @@ export function readBody(
       m?.role !== "assistant" ||
       m.source !== "service" ||
       m.kind !== "chat" ||
-      m.version !== body.version
+      m.version !== body.version ||
+      service.store.db
+        .prepare(
+          "SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'",
+        )
+        .get(owner, m.id)
     )
       throw Error("No intact draft");
     if (composed) {
@@ -101,9 +146,7 @@ export function readBody(
         throw Error("Unrelated composition");
     } else if (
       m.seq >= input.seq ||
-      (input.replyTo
-        ? input.replyTo !== m.id
-        : !service.timeline.recent(owner, input.seq).some((old) => old.id === m.id))
+      (input.replyTo ? input.replyTo !== m.id : m.seq !== input.seq - 1)
     )
       throw Error("Draft outside request");
     return plain(m.text);
@@ -133,16 +176,14 @@ export function readBody(
   const original = verifiedFile(service, owner, manifest);
   if (rows.length !== 1 || !Buffer.from(rows[0].text).equals(original.bytes))
     throw Error("Unavailable or altered original");
-  if (!input.replyTo) {
-    const named = originalsAt(service.store, input, { kind: "document", named: true });
-    const matches = originalsAt(service.store, input, {
-      kind: "document",
-      title: original.title,
-      version,
-    });
-    if (matches.length !== 1 || (named.length > 0 && !input.text.includes(original.title)))
-      throw Error("Ambiguous or unrelated original");
-  }
+  const quoted = input.replyTo && service.timeline.get(owner, input.replyTo);
+  if (
+    quoted &&
+    quoted.source === "service" &&
+    quoted.kind === "chat" &&
+    quoted.text !== rows[0].text
+  )
+    throw Error("Different quoted draft");
   return plain(rows[0].text);
 }
 

@@ -163,6 +163,31 @@ arguments, an omitted ending or an unsupported step order. The stored trace uses
 zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
 classifier can omit evidence and receives a full-turn range in its trace.
 
+Choose the body from the owner's wording before saving a copy or preparing
+delivery. Repeat the check against the original intake cutoff at claim. A
+direct reply identifies the quoted message or the exact edition linked to
+its receipt. Without a reply, a chat draft must immediately precede the
+request. Do not fall back to a different turn or substitute a chat origin
+for a published document. Resolve a document title and edition from the
+body clause alone. With no edition, use the highest published version of
+each matching document at intake. A later publication cannot change it.
+Require a unique match. Without either a title or an edition, its source
+must also be the preceding message. Ask for the document or an exact
+reference if the proposed selection does not match. Only an independent
+writing clause such as `写好就发` permits a new composition and delivery.
+A direct send cannot replace that writing step with an old draft.
+
+At intake, hold every earlier ready mail root on a direct restriction such
+as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂停发送。`.
+Check separate clauses outside quoted examples and marked titles. Keep
+private work available. A later chat in the same batch, an unrelated
+classification, a satisfied condition, a manual retry, restart or clock
+tick cannot remove the hold. Require a separate direct continuation.
+Match a single waiting root, its exact request or waiting receipt, or a
+consistent position frozen at intake. A missing position cannot support
+an ordinal. Older profiles may lack the optional mail order table.
+Retain existing holds and never invent their order on upgrade.
+
 The writer checks the proposed operation against the full turn in source order.
 Account for each condition, reference, private step, file, destination and
 delivery directive. The directive must fall inside the cited instruction.

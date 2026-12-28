@@ -908,6 +908,25 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-MAIL-DRAFT-AND-DEFERRAL
+
+In `packages/personal-service/test/mail-model.test.ts`, use the Pi test
+stream to write A and then B. Propose A for “刚才那版”, C for a direct
+reply to B, and an old edition for a current or unnumbered report.
+Check that no wrong body is saved or submitted. Verify the latest draft,
+a direct quote of A, an explicit old edition and an independent writing
+request by inspecting the submitted bytes. A version in an address
+cannot select a document revision.
+
+In `mail-service.test.ts`, make an earlier condition true while the
+classifier labels a direct pause as unrelated conversation. Repeat with
+a later message in the same batch. Compare a reported pause, a title,
+a private draft, a new independent request and a targeted continuation.
+In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
+reopening and ticking a due week. Count zero submissions while held.
+In `recovery-checkpoints.test.ts`, recover holds with and without the
+optional order table and reject loss of a recorded order.
+
 ### E2E-LULU-PERSONAL-MAIL
 
 Use the isolated [Pi stream tests](../../packages/personal-service/test/mail-model.test.ts)
