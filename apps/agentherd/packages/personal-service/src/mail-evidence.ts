@@ -2,8 +2,10 @@ import {
   type AttachmentProof,
   asksForAttachment,
   editionEvidence,
+  type MailDirectory,
   type MailTrace,
   matchesRecipient,
+  nameEvidence,
   type Recipient,
   recipientWord,
   type WeeklyRule,
@@ -17,7 +19,7 @@ type Proposal = {
   when?: string;
   weekly?: WeeklyRule;
   recipient?: Recipient;
-  listed: (name: string) => boolean;
+  directory: MailDirectory;
   attachment?: AttachmentProof;
   savedTitle?: string;
 };
@@ -180,7 +182,7 @@ function readReference(r: Source, p: Proposal) {
     author &&
     author.kind !== "address" &&
     r.rest.startsWith(`${author.literal}写的`) &&
-    (author.kind === "salutation" || p.listed(author.literal))
+    (author.kind === "salutation" || nameEvidence(p.directory, r.rest, author) === "listed")
   )
     r.take(`${author.literal}写的`);
   // A catalog title also has independent identity and edition evidence.
@@ -244,10 +246,14 @@ function destination(r: Source, p: Proposal, salutation = false) {
   const mailbox = r.take(/^(?:这个)?邮箱[：:]/u);
   const word = recipientWord(r.rest);
   if (word && (!mailbox || word.kind === "address")) {
+    const status = nameEvidence(p.directory, r.rest, word);
+    // A complete literal can still ground an independent private copy during
+    // an outage. Only a readable directory can admit a named delivery.
     if (
       p.recipient &&
       matchesRecipient(word, p.recipient) &&
-      (word.kind !== "name" || p.listed(word.literal))
+      status !== "ambiguous" &&
+      (word.kind !== "name" || status === "listed" || status === "unavailable")
     )
       return r.take(word.literal);
     // A missing proposal may leave an unknown salutation before a writing
@@ -257,7 +263,7 @@ function destination(r: Source, p: Proposal, salutation = false) {
       salutation &&
       word.kind === "salutation" &&
       /^(?:写|起草)/u.test(r.rest.slice(word.literal.length)) &&
-      !p.listed(word.literal)
+      status === "missing"
     ) {
       r.take(word.literal);
       return;

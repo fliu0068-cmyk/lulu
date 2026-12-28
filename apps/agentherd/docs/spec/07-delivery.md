@@ -962,6 +962,21 @@ try to replace the choices with an address. Compare a verified short name,
 a complete address and a genuine unknown salutation followed by a direct
 answer. Check both source ranges and the actual envelope.
 
+Give the scripted Pi model two verified contacts with overlapping names and
+different addresses. End the longer name with a delivery verb. Propose both
+names for the same writing-only request. Expect only the chat draft. Add a
+separate directive before or after the full name, then try a separated
+short name. Inspect the exact destination, evidence ranges and submission
+count. Repeat as a direct reply and a weekly mandate with a matching final.
+Try to hide a date, denial or enclosure in a matching label. Check for zero
+copies, actions, occurrences and submissions. Make directory lookup throw
+before selection. Check the outage message and the bytes of an independent
+copy, then try a replacement address. Compare a direct address during the
+outage. Add a newly matching contact before a reply or a longer label over
+the only delivery verb before retry. Change or lose the target before a
+weekly occurrence. Neither retry nor a repeated tick can submit the old
+interpretation.
+
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
 then corrupt, retire or rename the source, revoke support and change the account.

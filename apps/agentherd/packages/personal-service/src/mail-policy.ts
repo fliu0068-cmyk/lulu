@@ -208,19 +208,70 @@ const addressPrefix =
 
 type RecipientWord = { literal: string; kind: "address" | "salutation" | "name" };
 
-// Read forward without the model's literal or length. A salutation has its own
-// ending. Other short names also need an exact owner directory entry. The
-// caller must check the entire remainder against the next supported clause.
+// A bare name ends at a separator, the end of the turn or a writing frame.
+// Never split a delivery or save verb off its end. In particular, the last
+// character of a person's name cannot establish a positive instruction.
 export function recipientWord(text: string): RecipientWord | undefined {
   const mailbox = addressPrefix.exec(text)?.[0];
   if (mailbox) return mailbox.length <= 254 ? { kind: "address", literal: mailbox } : undefined;
   const salutation = /^(?:\p{Script=Han}(?:老师|教授|先生|女士)|导师|负责人)/u.exec(text)?.[0];
   if (salutation) return { kind: "salutation", literal: salutation };
+  // Keep the unmarked Han form short enough that a two-character
+  // destination plus another phrase is never a single token. A detached
+  // negative particle cannot finish the name before a save or delivery.
   const name =
-    /^(?:\p{Script=Han}{1,4}?|[a-z][a-z-]{0,63})(?=$|[\s，,。；;！!.]|写|拟|起草|发|寄|投递|另存|保存|(?:就|再)发|(?:吧|即可)[。！!.\s]*$)/iu.exec(
+    /^\p{Script=Han}{1,3}?(?=$|[\s，,。；;！!.]|写|拟|起草|(?:吧|即可)[。！!.\s]*$)/u.exec(
       text,
-    )?.[0];
-  if (name) return { kind: "name", literal: name };
+    )?.[0] ?? /^[a-z][a-z-]{0,63}(?=$|[\s，,。；;！!.]|\p{Script=Han})/iu.exec(text)?.[0];
+  if (name && !/[不别勿莫]$/u.test(name)) return { kind: "name", literal: name };
+}
+
+// Take one owner-scoped snapshot per admission. Both the source boundary and
+// the selected address must refer to that snapshot. Reopen it at the next claim.
+export function mailDirectory(options: MailOptions, owner: string) {
+  let snapshot: MailContact[] | null | undefined;
+  return {
+    get entries() {
+      if (snapshot === undefined) {
+        try {
+          snapshot = options
+            .contacts(owner)
+            .filter((c) => c.owner === owner)
+            .map((c) => ({ ...c }));
+        } catch {
+          snapshot = null;
+        }
+      }
+      return snapshot;
+    },
+    get unavailable() {
+      return snapshot === null;
+    },
+  };
+}
+
+export type MailDirectory = ReturnType<typeof mailDirectory>;
+
+// An exact lookup cannot prove where the owner's words end. Reject a longer
+// label across a proposed boundary. A shorter contact followed by a whole
+// phrase is ambiguous too, even if the combined text is also in the directory.
+// One final character can complete a short name, never supply a second action.
+export function nameEvidence(directory: MailDirectory, text: string, word: RecipientWord) {
+  if (word.kind === "address") return "literal";
+  const contacts = directory.entries;
+  if (!contacts) return "unavailable";
+  const { literal } = word;
+  let listed = false;
+  for (const c of contacts) {
+    if (!c.name || !text.startsWith(c.name)) continue;
+    if (
+      c.name.length > literal.length ||
+      (word.kind === "name" && Array.from(literal.slice(c.name.length)).length > 1)
+    )
+      return "ambiguous";
+    if (c.name === literal && c.verified === true) listed = true;
+  }
+  return listed ? "listed" : "missing";
 }
 
 export function matchesRecipient(word: RecipientWord, recipient: Recipient) {
@@ -481,7 +532,7 @@ function choice(contact: MailContact): Choice {
 }
 
 export function select(
-  options: MailOptions,
+  directory: MailDirectory,
   input: RecipientSource,
   recipient?: Recipient,
   prior?: { choices: Choice[]; qualifier: string },
@@ -494,14 +545,12 @@ export function select(
     return { target: { to: recipient.address } };
   }
   if (token !== key(recipient.name)) return missing;
-  let matches: MailContact[];
-  try {
-    matches = options
-      .contacts(input.owner)
-      .filter((c) => c.owner === input.owner && c.name === recipient.name);
-  } catch {
-    return { unavailable: true };
-  }
+  const rest = input.text.slice(input.recipientRange[0]);
+  const word = recipientWord(rest);
+  if (!word || !matchesRecipient(word, recipient)) return { unavailable: true };
+  const status = nameEvidence(directory, rest, word);
+  if (status === "unavailable" || status === "ambiguous") return { unavailable: true };
+  const matches = directory.entries?.filter((c) => c.name === recipient.name) ?? [];
   if (!matches.length || matches.some((c) => c.verified !== true || !address(c.address)))
     return missing;
   if (prior) {

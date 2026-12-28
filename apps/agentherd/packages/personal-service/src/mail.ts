@@ -20,11 +20,13 @@ import {
   type Choice,
   checkDecision,
   type MailDecision,
+  type MailDirectory,
   type MailEnvelope,
   type MailOccurrence,
   type MailOptions,
   type MailResult,
   type MailTurn,
+  mailDirectory,
   plain,
   type Recipient,
   recipientReply,
@@ -358,7 +360,8 @@ export class PersonalMail {
       } else {
         if (this.#previous(input)?.original.id !== d.request)
           throw Error("No current clarification");
-        const instruction = this.#instruction(original, pending);
+        const directory = mailDirectory(this.#options, owner);
+        const instruction = this.#instruction(original, pending, directory);
         if (!instruction) throw Error("No verified delivery instruction");
         let choice: Selection;
         if (d.op === "supply-recipient") {
@@ -366,10 +369,10 @@ export class PersonalMail {
             throw Error("Cannot replace an existing recipient");
           pending.recipient = d.recipient;
           pending.clarification = { id: input.id, proof: proof(input) };
-          choice = select(this.#options, recipientReply(input, d.recipient), d.recipient);
+          choice = select(directory, recipientReply(input, d.recipient), d.recipient);
         } else {
           if (!pending.choices?.length) throw Error("No current choices");
-          choice = select(this.#options, instruction, pending.recipient, {
+          choice = select(directory, instruction, pending.recipient, {
             choices: pending.choices,
             qualifier: d.qualifier,
           });
@@ -412,6 +415,7 @@ export class PersonalMail {
       }
       blockedAttachment = !attachment;
     }
+    const directory = mailDirectory(this.#options, owner);
     const copy = d.op === "save" ? d.title : d.saveAs;
     const recipient = d.op === "save" ? undefined : d.recipient;
     const evidence = row.result.trace;
@@ -427,7 +431,7 @@ export class PersonalMail {
               : undefined,
           savedTitle: copy,
           recipient,
-          listed: (name) => this.#listed(owner, name),
+          directory,
           when: d.op === "save" ? undefined : d.when,
         }))
     ) {
@@ -459,7 +463,7 @@ export class PersonalMail {
     row.recipient = d.recipient;
     row.when = d.when;
     if (blockedAttachment) return this.#blocked(input, row, true);
-    return this.#start(input, row);
+    return this.#start(input, row, directory);
   }
 
   #blocked(input: Message, row: Request, attachment: boolean) {
@@ -478,15 +482,9 @@ export class PersonalMail {
     return this.#record(input.owner, row);
   }
 
-  #listed(owner: string, name: string) {
-    return this.#options
-      .contacts(owner)
-      .some((c) => c.owner === owner && c.verified === true && c.name === name);
-  }
-
   // Rebuild the same destination and authority evidence at selection, clarification
   // and claim. A title may contain a contact, a condition or the delivery verb.
-  #instruction(input: Message, row: Request) {
+  #instruction(input: Message, row: Request, directory: MailDirectory) {
     const { pinned, weekly, result } = row;
     const evidence = result.trace;
     if (!evidence) return;
@@ -511,17 +509,30 @@ export class PersonalMail {
       weekly: weekly?.rule,
       when: row.when,
       recipient: original,
-      listed: (name) => this.#listed(input.owner, name),
+      directory,
     });
     if (!checked) return;
     Object.assign(evidence, checked);
-    return { owner: input.owner, text: input.text, recipientRange: checked.recipientRange };
+    if (directory.unavailable) return;
+    const source = { owner: input.owner, text: input.text, recipientRange: checked.recipientRange };
+    if (row.originalRecipient && checked.recipientRange) {
+      // A missing contact allowed a direct answer. That answer cannot replace
+      // a newly resolvable destination or bypass a new set of choices.
+      const current = select(directory, source, row.originalRecipient);
+      if (!("choices" in current) || current.choices.length) return;
+    }
+    return source;
   }
 
-  #start(input: Message, row: Request) {
-    const instruction = this.#instruction(input, row);
+  #start(input: Message, row: Request, directory = mailDirectory(this.#options, input.owner)) {
+    const instruction = this.#instruction(input, row, directory);
+    if (directory.unavailable) {
+      row.result.state = "unavailable";
+      this.#publish(input.owner, row.result, "暂时无法读取通讯录，未发送。");
+      return this.#record(input.owner, row);
+    }
     if (!instruction) return this.#blocked(input, row, asksForAttachment(input.text));
-    return this.#prepare(input, row, select(this.#options, instruction, row.recipient));
+    return this.#prepare(input, row, select(directory, instruction, row.recipient));
   }
 
   #compose(input: Message, text: string) {
@@ -675,7 +686,8 @@ export class PersonalMail {
     )
       return;
     const { clarification, choices } = row;
-    let recipientInput = this.#instruction(input, row);
+    const directory = mailDirectory(this.#options, owner);
+    let recipientInput = this.#instruction(input, row, directory);
     if (!recipientInput) return;
     if (clarification) {
       const reply = this.#input(owner, clarification.id, "resolved");
@@ -686,7 +698,7 @@ export class PersonalMail {
       }
     }
     const resolution = select(
-      this.#options,
+      directory,
       recipientInput,
       row.recipient,
       clarification?.qualifier && choices
@@ -847,10 +859,11 @@ export class PersonalMail {
       return;
     const reply = clarification && this.#input(owner, clarification.id, "resolved");
     if (clarification && (!reply || clarification.proof !== proof(reply))) return;
-    const instruction = this.#instruction(input, row);
+    const directory = mailDirectory(this.#options, owner);
+    const instruction = this.#instruction(input, row, directory);
     if (!instruction) return;
     const selection = select(
-      this.#options,
+      directory,
       reply && !clarification?.qualifier && row.recipient
         ? recipientReply(reply, row.recipient)
         : instruction,

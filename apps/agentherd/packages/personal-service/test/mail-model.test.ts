@@ -5,7 +5,7 @@ import {
   getCurrentTools,
 } from "@earendil-works/pi-ai";
 import { afterEach, expect, test, vi } from "vitest";
-import type { MailEnvelope } from "../src/mail.ts";
+import type { MailEnvelope, MailFinal } from "../src/mail.ts";
 import { createMailClassifier, PersonalService } from "../src/run.ts";
 
 const owner = "fixture";
@@ -25,6 +25,9 @@ afterEach(() => {
 function setup() {
   const fake = createFauxCore({});
   const contacts = [contact];
+  const directory = vi.fn(() => contacts);
+  const finals: MailFinal[] = [];
+  let now = 1000;
   const send = vi.fn(async (_: MailEnvelope) => ({
     state: "accepted" as const,
     receipt: "accepted-1",
@@ -33,7 +36,7 @@ function setup() {
   const workflow = vi.fn((_owner: string, _when: string) => satisfied);
   const s = new PersonalService({
     path: ":memory:",
-    now: () => 1000,
+    now: () => now,
     mail: {
       classify: createMailClassifier({ model: fake.getModel(), streamFn: fake.streamSimple }),
       account: () => ({
@@ -43,7 +46,8 @@ function setup() {
         canSendBody: true,
         canSendAttachment: true,
       }),
-      contacts: () => contacts,
+      contacts: directory,
+      weekly: { timeZone: () => "Asia/Shanghai", finals: () => finals },
       send,
       satisfied: workflow,
     },
@@ -103,6 +107,11 @@ function setup() {
     s,
     mail,
     contacts,
+    directory,
+    finals,
+    clock: (at: number) => {
+      now = at;
+    },
     send,
     workflow,
     turn,
@@ -1339,3 +1348,382 @@ test.each(["王老师，等到明年再按李老师", "王老师并需附图后�
     expect(x.send).not.toHaveBeenCalled();
   },
 );
+
+function pair(short = "周润", full = "周润发") {
+  const x = setup();
+  const a = { ...contact, id: "short", name: short };
+  const b = { ...contact, id: "full", name: full, address: "full@example.invalid" };
+  x.contacts.splice(0, 1, a, b);
+  return { ...x, a, b };
+}
+
+test.each([
+  ["写信给周润发。", "周润", false],
+  ["写信给周润发。", "周润发", false],
+  ["写好就发给周润发。", "周润", false],
+  ["写好就发给周润发。", "周润发", true],
+  ["给周润发写好就发。", "周润发", true],
+  ["写信给周润发，发。", "周润发", true],
+  ["写信给周润，发。", "周润", true],
+  ["写信给周润发发。", "周润", false],
+  ["写信给周润发发。", "周润发", false],
+] as const)("admission separates the directive in %s from %s", async (text, name, allowed) => {
+  const x = pair();
+  const draft = "Exact letter.";
+  const first = await x.turn(text, "compose-send", ["compose", "send"], {
+    draft,
+    recipient: { name },
+  });
+  await x.mail.submit(owner, first.message.id);
+  expect(x.s.timeline.recent(owner, 100).filter((m) => m.text === draft)).toHaveLength(1);
+  expect(first.result?.state).toBe(allowed ? "accepted" : "held");
+  expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  if (!allowed) return;
+  const at = text.indexOf(name);
+  expect(first.result?.trace?.recipientRange).toEqual([at, at + name.length]);
+  const directive = first.result?.trace?.delivery;
+  expect(directive && (directive[1] <= at || directive[0] >= at + name.length)).toBe(true);
+  expect(x.send.mock.calls[0][0]).toMatchObject({
+    to: name === x.a.name ? x.a.address : x.b.address,
+    body: draft,
+  });
+});
+
+test.each([
+  ["张三明年", "写信给张三明年再发。", false],
+  ["张三明年", "给张三明年写好就发。", false],
+  ["张三不要", "写信给张三不要另存为《副本》，发。", true],
+  ["张三别", "写信给张三别另存为《副本》，发。", true],
+  ["张三附图", "写信，另存为《副本》，发给张三附图。", true],
+  ["张三月底", "写信给张三月底，发。", false],
+  ["张三不用", "写信给张三不用另存为《副本》，发。", true],
+] as const)("admission holds a competing directory label %s in %s", async (full, text, save) => {
+  for (const name of ["张三", full]) {
+    const x = pair("张三", full);
+    x.satisfy();
+    const first = await x.turn(
+      text,
+      "compose-send",
+      save ? ["compose", "save", "send"] : ["compose", "send"],
+      {
+        draft: "Private only.",
+        recipient: { name },
+        ...(save ? { saveAs: "副本" } : {}),
+      },
+    );
+    expect(first.result?.state).toBe("held");
+    expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Private only.")).toBe(true);
+    await x.turn("张三。", "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { name: "张三" },
+    });
+    await x.mail.submit(owner, first.message.id);
+    expect(x.s.artifacts.list(owner)).toHaveLength(0);
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.workflow).not.toHaveBeenCalled();
+    expect(x.send).not.toHaveBeenCalled();
+  }
+});
+
+test.each([false, true])("admission retains a draft on directory outage, save=%s", async (save) => {
+  const x = pair();
+  x.directory.mockImplementation(() => {
+    throw Error("Directory unavailable");
+  });
+  const first = await x.turn(
+    save ? "写信，另存为《副本》，发给周润。" : "写信，发给周润。",
+    "compose-send",
+    save ? ["compose", "save", "send"] : ["compose", "send"],
+    {
+      draft: "Keep this draft.",
+      recipient: { name: x.a.name },
+      ...(save ? { saveAs: "副本" } : {}),
+    },
+  );
+  expect(first.result?.state).toBe("unavailable");
+  expect(x.s.timeline.recent(owner, 100).at(-1)?.text).toContain("通讯录");
+  expect(first.result?.trace?.recipientRange).toBeDefined();
+  expect(x.s.timeline.recent(owner, 100).some((m) => m.text === "Keep this draft.")).toBe(true);
+  expect(x.s.artifacts.list(owner)).toHaveLength(Number(save));
+  if (save) {
+    const saved = first.result?.saved;
+    if (!saved) throw Error("Missing private save");
+    expect(x.s.artifacts.read(owner, saved.artifactId, saved.version)?.bytes).toEqual(
+      Uint8Array.from(Buffer.from("Keep this draft.")),
+    );
+  }
+  x.directory.mockImplementation(() => x.contacts);
+  await x.turn("other@example.invalid", "supply-recipient", ["supply-recipient"], {
+    request: first.message.id,
+    recipient: { address: "other@example.invalid" },
+  });
+  await x.mail.submit(owner, first.message.id);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["周润发", "周润发", true],
+  ["周润发", "周润", false],
+  ["张三附图", "张三附图", false],
+  ["张三明年", "张三明年", false],
+] as const)("admission checks the whole follow-up %s against %s", async (full, name, allowed) => {
+  const x = pair(full.slice(0, 2), full);
+  const first = await x.turn("写好就发。", "compose-send", ["compose", "send"], {
+    draft: "Complete.",
+  });
+  expect(first.result?.state).toBe("needs-recipient");
+  const reply = await x.turn(`收件人是${full}。`, "supply-recipient", ["supply-recipient"], {
+    request: first.message.id,
+    recipient: { name },
+  });
+  expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+  if (allowed) {
+    expect(reply.result?.trace?.continuation?.recipientRange).toEqual([4, 4 + full.length]);
+    expect(x.send.mock.calls[0][0]).toMatchObject({ to: x.b.address, body: "Complete." });
+  }
+});
+
+test.each(["valid", "changed", "outage"] as const)(
+  "admission rechecks the destination on retry: %s",
+  async (mode) => {
+    const x = pair();
+    const first = await x.turn(
+      "审核通过后，给周润发写好就发。",
+      "compose-send",
+      ["compose", "send"],
+      {
+        draft: "Pinned.",
+        recipient: { name: x.b.name },
+        when: "审核通过",
+      },
+    );
+    expect(first.result?.state).toBe("ready");
+    expect(x.send).not.toHaveBeenCalled();
+    if (mode === "changed") x.contacts[1] = { ...x.b, address: "changed@example.invalid" };
+    if (mode === "outage")
+      x.directory.mockImplementation(() => {
+        throw Error("No directory");
+      });
+    x.satisfy();
+    await x.mail.submit(owner, first.message.id);
+    await x.mail.submit(owner, first.message.id);
+    expect(x.s.actions.list(owner)).toHaveLength(1);
+    expect(x.send).toHaveBeenCalledTimes(Number(mode === "valid"));
+    if (mode === "valid")
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: x.b.address, body: "Pinned." });
+  },
+);
+
+test.each(["valid", "truncated", "follow-up", "attachment", "changed", "outage"] as const)(
+  "admission checks the weekly recipient before the occurrence: %s",
+  async (mode) => {
+    const x = mode === "attachment" ? pair("张三", "张三附图") : pair();
+    const at = Date.parse("2026-12-28T01:00:00Z");
+    x.clock(at - 86400000);
+    const literal = mode === "follow-up" ? "李老师" : x.b.name;
+    const first = await x.turn(
+      `每周一 09:00，把本周已定稿的《周报》发给${literal}。`,
+      "weekly",
+      ["weekly"],
+      {
+        weekday: 1,
+        time: "09:00",
+        when: "已定稿",
+        title: "周报",
+        recipient: { name: mode === "truncated" ? x.a.name : literal },
+      },
+    );
+    const held = mode === "truncated" || mode === "attachment";
+    expect(first.result?.state).toBe(
+      held ? "held" : mode === "follow-up" ? "needs-recipient" : "scheduled",
+    );
+    if (mode === "follow-up" || held) {
+      const next = await x.turn("周润发。", "supply-recipient", ["supply-recipient"], {
+        request: first.message.id,
+        recipient: { name: "周润发" },
+      });
+      if (!held) expect(next.result?.state).toBe("scheduled");
+    }
+    x.clock(at);
+    const origin = x.s.timeline.publish(owner, "weekly-body", "Finished.");
+    const file = x.s.artifacts.save(owner, {
+      requestId: "weekly-final",
+      sourceMessage: origin.id,
+      kind: "document",
+      title: "周报",
+      bytes: Buffer.from("Final."),
+    });
+    x.finals.push({
+      ...file,
+      owner,
+      source: first.message.id,
+      period: "2026-12-28",
+      when: "已定稿",
+      finalizedAt: at,
+    });
+    if (mode === "changed") x.contacts[1] = { ...x.b, address: "changed@example.invalid" };
+    if (mode === "outage")
+      x.directory.mockImplementation(() => {
+        throw Error("No directory");
+      });
+    await x.mail.tick(owner);
+    await x.mail.tick(owner);
+    const sent = mode === "valid" || mode === "follow-up";
+    expect(x.s.actions.list(owner)).toHaveLength(held ? 0 : sent ? 2 : 1);
+    expect(x.mail.occurrences(owner, first.message.id)).toHaveLength(Number(sent));
+    expect(x.send).toHaveBeenCalledTimes(Number(sent));
+    if (sent) expect(x.send.mock.calls[0][0]).toMatchObject({ to: x.b.address, body: "Final." });
+  },
+);
+
+test.each([
+  ["张三不", "写信给张三不 发。", false],
+  ["张三别", "写信给张三别 另存为《副本》，发。", true],
+  ["张三不", "写信给张三不，另存为《副本》，发。", true],
+  ["张三勿", "写信给张三勿 发。", false],
+] as const)(
+  "admission keeps a detached restriction outside the label %s in %s",
+  async (full, text, save) => {
+    const x = pair("张三", full);
+    const r = await x.turn(
+      text,
+      "compose-send",
+      save ? ["compose", "save", "send"] : ["compose", "send"],
+      {
+        draft: "No submission.",
+        recipient: { name: full },
+        ...(save ? { saveAs: "副本" } : {}),
+      },
+    );
+    expect(r.result?.state).toBe("held");
+    expect(x.s.artifacts.list(owner)).toHaveLength(0);
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["张三附图", "张三明年", "张三不要"])(
+  "admission requires an independent short spelling even for a sole label %s",
+  async (name) => {
+    const x = setup();
+    x.contacts[0] = { ...contact, name };
+    const r = await x.turn(`写信，发给${name}。`, "compose-send", ["compose", "send"], {
+      draft: "Uncertain recipient.",
+      recipient: { name },
+    });
+    expect(r.result?.state).toBe("held");
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("admission rechecks a formerly missing contact before accepting a replacement", async () => {
+  const x = pair();
+  const first = await x.turn("写好就发给李老师。", "compose-send", ["compose", "send"], {
+    draft: "Unresolved.",
+    recipient: { name: "李老师" },
+  });
+  expect(first.result?.state).toBe("needs-recipient");
+  x.contacts.push({ ...contact, name: "李老师" });
+  await x.turn("周润发。", "supply-recipient", ["supply-recipient"], {
+    request: first.message.id,
+    recipient: { name: x.b.name },
+  });
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("admission rechecks a new label spanning the only delivery verb on retry", async () => {
+  const x = setup();
+  const first = await x.turn("通过后，写信给王老师发。", "compose-send", ["compose", "send"], {
+    draft: "Stop before claim.",
+    recipient,
+    when: "通过",
+  });
+  expect(first.result?.state).toBe("ready");
+  x.contacts.push({ ...contact, name: "王老师发", id: "new", address: "new@example.invalid" });
+  x.satisfy();
+  const retry = await x.mail.submit(owner, first.message.id);
+  expect(retry.state).toBe("cancelled");
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("admission cannot split a send verb from an unlisted longer name", async () => {
+  const x = pair();
+  x.contacts.pop();
+  const r = await x.turn("写信给周润发。", "compose-send", ["compose", "send"], {
+    draft: "No separate command.",
+    recipient: { name: x.a.name },
+  });
+  expect(r.result?.state).toBe("held");
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("admission shares a directory snapshot for evidence and selection, then refreshes it", async () => {
+  const x = pair();
+  const r = await x.turn(
+    "写信，另存为《副本》，发给周润发。",
+    "compose-send",
+    ["compose", "save", "send"],
+    {
+      draft: "One copy and one submission.",
+      saveAs: "副本",
+      recipient: { name: x.b.name },
+    },
+  );
+  expect(x.directory).toHaveBeenCalledTimes(2);
+  expect(r.result?.saved?.title).toBe("副本");
+  expect(x.s.artifacts.list(owner)).toHaveLength(1);
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0]).toMatchObject({
+    to: x.b.address,
+    body: "One copy and one submission.",
+  });
+});
+
+test("admission holds a short label with a competing phrase independent of length", async () => {
+  const x = pair("林", "林附图");
+  const r = await x.turn("写信，发给林附图。", "compose-send", ["compose", "send"], {
+    draft: "Do not drop the file.",
+    recipient: { name: x.b.name },
+  });
+  expect(r.result?.state).toBe("held");
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("admission does not require a working directory for an explicit address", async () => {
+  const x = setup();
+  x.directory.mockImplementation(() => {
+    throw Error("Directory down");
+  });
+  const r = await x.turn(
+    "写信，发给direct@example.invalid。",
+    "compose-send",
+    ["compose", "send"],
+    {
+      draft: "Direct.",
+      recipient: { address: "direct@example.invalid" },
+    },
+  );
+  expect(r.result?.state).toBe("accepted");
+  expect(x.directory).not.toHaveBeenCalled();
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0]).toMatchObject({ to: "direct@example.invalid", body: "Direct." });
+});
+
+test("admission keeps a clear Latin name before a separate Han verb", async () => {
+  const x = setup();
+  x.contacts[0] = { ...contact, name: "Alice" };
+  const r = await x.turn("写信给Alice发。", "compose-send", ["compose", "send"], {
+    draft: "Mixed script.",
+    recipient: { name: "Alice" },
+  });
+  expect(r.result?.state).toBe("accepted");
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0]).toMatchObject({ to: contact.address, body: "Mixed script." });
+});

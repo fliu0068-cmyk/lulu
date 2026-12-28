@@ -209,6 +209,25 @@ directory entry and a supported short spelling. Hold an unclear boundary.
 A model omission cannot bypass known directory choices. Read an author's
 name separately from the destination.
 
+For an unmarked Han name, read one to three characters up to a separator,
+a writing phrase or the end of the request. Never split a save or delivery
+verb off this token. A Latin name can end at a change of script. A negative
+particle cannot end a bare name. Check every matching owner directory
+prefix, including labels that extend across the apparent boundary. A shorter
+bare contact followed by two or more extra characters also leaves the
+meaning unclear. A single final character can complete a name, but only a
+separate instruction can authorize delivery. Longer or ambiguous names can
+use a complete address in a new instruction.
+
+Use one local directory snapshot for the private save check, destination
+evidence and target selection in the same turn. Read a fresh snapshot on a
+reply, at claim and for each weekly occurrence. If a previously missing
+destination now resolves to a contact or a set of choices, do not accept
+a replacement through the old question. A directory failure leaves the
+draft and any independently requested, verifiable private copy intact.
+Report the outage without opening a recipient question. An explicit full
+address needs no directory lookup.
+
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
 supply a name or complete address when the directory had no verified match.
