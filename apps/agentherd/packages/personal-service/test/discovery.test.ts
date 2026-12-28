@@ -653,6 +653,56 @@ function edition(at: number, link: string, value: string, version: string, super
   };
 }
 
+test.each([
+  { failedFirst: true, value: "99", omitted: false },
+  { failedFirst: false, value: "99", omitted: false },
+  { failedFirst: true, value: "99", omitted: true },
+  { failedFirst: true, value: "32", omitted: false },
+])(
+  "parallel read failure before a queued opening (failed first $failedFirst, cohort $value, omitted $omitted)",
+  async ({ failedFirst, value, omitted }) => {
+    const f = fixture({ provider: { choose: compare } });
+    const broken = "https://unavailable.example/study";
+    const pair = failedFirst ? [broken, competing] : [competing, broken];
+    f.search
+      .mockResolvedValueOnce([{ url }])
+      .mockResolvedValueOnce(pair.map((url) => ({ url })))
+      .mockResolvedValue([{ url }]);
+    f.read.mockImplementation(async ({ url: link }) => {
+      if (link === broken) throw Error("unavailable");
+      if (link === url) return edition(f.now(), url, "32", "v1");
+      const source = edition(f.now(), link, value, "v2");
+      return omitted ? { ...source, facts: [] } : source;
+    });
+    await f.send(watch);
+    await f.cycle();
+    const db = f.service.store.db;
+    const candidate = db.prepare("SELECT state FROM personal_discovery_candidates");
+    expect(candidate.all()).toEqual([{ state: "waiting" }]);
+    f.advance(16 * minute);
+    const message = await f.cycle();
+    const conflict = value !== "32";
+    if (conflict) {
+      expect(message).toBeUndefined();
+      expect(f.decide).not.toHaveBeenCalled();
+      expect(f.compose).not.toHaveBeenCalled();
+    } else {
+      expect(message?.text).toContain("cohort: 32");
+      expect(f.read.mock.calls.at(-1)?.[0].url).toBe(url);
+    }
+    expect(candidate.all()).toEqual([{ state: conflict ? "conflict" : "published" }]);
+    expect(db.prepare("SELECT field FROM personal_discovery_assertions").all()).toEqual([
+      { field: "cohort" },
+      { field: "cohort" },
+    ]);
+    const attempts = f.p.research.attempts(owner, "Aurora");
+    expect(attempts.findLast((a) => a.kind === "finish")?.result).toBe("unavailable");
+    f.advance(16 * minute);
+    await f.cycle();
+    expect(openings(f.service)).toHaveLength(conflict ? 0 : 1);
+  },
+);
+
 test.each([true, false])(
   "an upgraded dispute requires the missing edition and a checked correction (trace %s)",
   async (keepTrace) => {

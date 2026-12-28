@@ -289,7 +289,7 @@ export async function investigate(
         const reads = await Promise.allSettled(step.urls.map((url) => read(url, "read")));
         requestsForRun.check();
         for (const result of reads) {
-          if (result.status === "rejected") throw result.reason;
+          if (result.status === "rejected") continue;
           const original = result.value;
           if (original === "temporary") {
             temporary = true;
@@ -305,6 +305,9 @@ export async function investigate(
             seen.add(JSON.stringify([source.subject, field, value]));
           if (!originals.some((o) => o.evidence.proof === source.proof)) originals.push(original);
         }
+        // Even a failed round can contradict a waiting finding. Keep every inspected sibling.
+        const failure = reads.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
       } else return finish("invalid");
       requestsForRun.check();
       failed = temporary && before === seen.size ? failed + 1 : 0;

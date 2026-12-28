@@ -438,6 +438,30 @@ test("PA07A: duplicate evidence and transient source failures have distinct stop
   expect(t.read).not.toHaveBeenCalled();
 });
 
+test.each(["unavailable", "budget"])(
+  "a parallel read failure retains the inspected sibling and stops with %s",
+  async (reason) => {
+    const s = await setup({
+      units: 7,
+      search: async () => [{ url: first }, { url: second }],
+      choose: async (v) =>
+        !v.leads.length ? { kind: "search", terms: v.goal.terms } : { kind: "read", urls: v.leads },
+      read: async ({ url }) => {
+        if (url === second) return page(url);
+        if (reason === "budget") return "temporary";
+        throw Error("unavailable");
+      },
+    });
+    const report = await s.investigate();
+    expect(report?.reason).toBe(reason);
+    expect(report?.evidence).toBeUndefined();
+    expect(report?.attempts.map((a) => a.remaining)).toEqual([5, 4, 2, 1, 0]);
+    expect(s.read).toHaveBeenCalledTimes(2);
+    expect(s.choose).toHaveBeenCalledTimes(2);
+    expect(report?.sources.map((source) => source.url)).toEqual([second]);
+  },
+);
+
 test("a transient primary, parallel backup and retry each reserve a distinct attempt", async () => {
   let primary = 0;
   const s = await setup({

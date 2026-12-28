@@ -206,7 +206,10 @@ There is no lifetime search count.
 
 The public loop checks the selected original and stages evidence locally.
 Compare every inspected passage across opportunities, including a changed
-final read and a round that staged nothing. For each owner and watch, keep
+final read and a round that staged nothing. If a parallel read fails, keep
+every inspected sibling in either URL order. Report the original failure
+and count each attempt against the budget. Reconcile the inspected passages
+before considering a waiting opening. For each owner and watch, keep
 local comparison digests for the subject, publisher and edition, and the exact
 asserted value of each requested field. A disagreement blocks that subject
 and field across restarts, even if only the old URL still works. A different

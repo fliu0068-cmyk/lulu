@@ -942,9 +942,15 @@ owner question fixed. Return a complete original, a fresh random reference,
 a changed edition or only a title. Check the queries, citations, decision
 order, request budget, source checks and the number of visible openings.
 Replace the original across rounds with a conflicting report or a named
-correction. A working old URL cannot clear the conflict. Start with two
-disputed editions and no queued finding. Retry one alone before and after a
-restart. Require silence until a checked correction names the opposing
+correction. A working old URL cannot clear the conflict. Queue a finding,
+then fail one of two parallel reads in either URL order. A contrary sibling
+must block the opening now and on a later retry, even if extraction omitted
+its claim. An agreeing sibling still allows the usual final check. In the
+public research test, verify that a rejected read or an exhausted retry
+keeps the inspected source, the original stop reason and the attempt costs.
+
+Start with two disputed editions and no queued finding. Retry one alone
+before and after a restart. Require silence until a checked correction names the opposing
 edition. Try another publisher and a correction with no extracted fact.
 Omit a contrary field at a later scan and at the final read. It must still
 veto the finding without entering a model view. Keep an unrelated job in
