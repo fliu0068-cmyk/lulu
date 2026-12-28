@@ -205,10 +205,19 @@ the interest. A quiet day suppresses openings while research can continue.
 There is no lifetime search count.
 
 The public loop checks the selected original and stages evidence locally.
-A conflicting later original can block a pending finding even when the old
-URL still works. An explicit correction from the same publisher can replace
-its named version. Compare the evidence across opportunities. Reject a
-retracted or expired statement, an excluded result, or one already resolved.
+Compare every inspected passage across opportunities, including a changed
+final read and a round that staged nothing. For each owner and watch, keep
+local comparison digests for the subject, publisher and edition, and the exact
+asserted value of each requested field. A disagreement blocks that subject
+and field across restarts, even if only the old URL still works. A different
+job in the same watch stays eligible. A clause omitted by extraction can veto
+a finding. It cannot supply a fact, reach the model or clear another veto.
+Only a complete checked correction from the same publisher can replace its
+named edition. Other disputed editions remain in force. Forgetting the watch
+also removes these records. Older discovery databases can import their saved
+candidate facts. They cannot recover clauses that were never retained.
+
+Reject a retracted or expired statement, an excluded result, or one already resolved.
 Keep the service's ordinary ten-minute idle requirement, device typing leases
 and local busy flag separate from research eligibility. A due unfinished
 statement requires a current owner passage and an unresolved source ID.

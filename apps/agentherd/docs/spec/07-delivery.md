@@ -942,7 +942,15 @@ owner question fixed. Return a complete original, a fresh random reference,
 a changed edition or only a title. Check the queries, citations, decision
 order, request budget, source checks and the number of visible openings.
 Replace the original across rounds with a conflicting report or a named
-correction. A working old URL cannot clear the conflict.
+correction. A working old URL cannot clear the conflict. Start with two
+disputed editions and no queued finding. Retry one alone before and after a
+restart. Require silence until a checked correction names the opposing
+edition. Try another publisher and a correction with no extracted fact.
+Omit a contrary field at a later scan and at the final read. It must still
+veto the finding without entering a model view. Keep an unrelated job in
+the same watch eligible. Forget the watch and check that the comparison
+records are gone. Upgrade a database with saved candidates and no comparison
+table. A backup series that already had the table must retain it.
 
 Keep one finding waiting while a second topic gets a turn. Repeat empty
 rounds, introduce new evidence and pass the owner's deadline. Compare typing,

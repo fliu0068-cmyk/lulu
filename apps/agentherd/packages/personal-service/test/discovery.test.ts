@@ -568,10 +568,18 @@ test("recovery accepts both the new optional module and an older writer, then bl
     const f = fixture({ path: join(dir, "source.db") });
     await f.send(watch);
     await f.cycle();
-    expect(verifyDatabase(f.service.store.db).has("discovery")).toBe(true);
+    const db = f.service.store.db;
+    const installed = verifyDatabase(db);
+    expect(installed.has("discovery")).toBe(true);
+    expect(installed.has("discoveryAssertions")).toBe(true);
+    db.exec("DROP TABLE personal_discovery_assertions");
+    expect(verifyDatabase(db).has("discovery")).toBe(true);
+    expect(verifyDatabase(db).has("discoveryAssertions")).toBe(false);
+    expect(() => verifyDatabase(db, installed)).toThrow("discoveryAssertions");
     f.service.close();
     const s = new PersonalService(f.options);
     services.push(s);
+    expect(s.store.db.prepare("SELECT * FROM personal_discovery_assertions").all()).toHaveLength(1);
     f.advance(11 * minute);
     expect(await s.proactive?.cycle(owner)).toBeUndefined();
     expect(f.read).toHaveBeenCalledOnce();
@@ -614,6 +622,218 @@ test("a conflicting new edition vetoes a waiting finding even while its original
   await f.cycle();
   expect(openings(f.service)).toHaveLength(0);
   expect(f.compose).not.toHaveBeenCalled();
+});
+
+const compare: PublicResearchProvider["choose"] = async (view) => {
+  if (!view.leads.length) return { kind: "search", terms: view.goal.terms };
+  if (!view.sources.length) return { kind: "read", urls: view.leads };
+  return { kind: "stop", url: view.sources[0].url };
+};
+
+const competing = "https://another.example/update";
+const correction = "https://another.example/correction";
+function edition(at: number, link: string, value: string, version: string, supersedes?: string) {
+  const source = original(at, "Aurora", value);
+  return {
+    ...source,
+    url: link,
+    version,
+    supersedes,
+    excerpt: [
+      "Aurora",
+      source.facts[0].quote,
+      ...(supersedes ? [`revises ${supersedes}`] : []),
+    ].join("\n"),
+  };
+}
+
+test.each([false, true])(
+  "a first-round dispute survives a single-source retry (restart %s) until a named correction",
+  async (restart) => {
+    const dir = restart ? mkdtempSync(join(process.cwd(), ".private-dispute-")) : undefined;
+    try {
+      const f = fixture({ path: dir && join(dir, "source.db"), provider: { choose: compare } });
+      f.search.mockResolvedValueOnce([{ url }, { url: competing }]).mockResolvedValue([{ url }]);
+      f.read.mockImplementation(async ({ url: link }) => {
+        if (link === competing) return edition(f.now(), link, "51", "v2");
+        if (link === correction) return edition(f.now(), link, "32", "v3", "v2");
+        return edition(f.now(), link, "32", "v1");
+      });
+      await f.send(watch);
+      await f.cycle();
+      expect(
+        f.service.store.db.prepare("SELECT result FROM personal_discovery_rounds").get()?.result,
+      ).toBe("conflict");
+      expect(
+        f.service.store.db.prepare("SELECT id FROM personal_discovery_candidates").get(),
+      ).toBeUndefined();
+      let service = f.service;
+      if (restart) {
+        service.close();
+        service = new PersonalService(f.options);
+        services.push(service);
+        service.receive({ ...account, continuous: true, previous: "", next: "1", messages: [] });
+        await service.idle(owner);
+      }
+      f.advance(16 * minute);
+      await service.proactive?.cycle(owner);
+      expect(openings(service)).toHaveLength(0);
+      expect(f.decide).not.toHaveBeenCalled();
+      f.advance(16 * minute);
+      f.search.mockResolvedValue([{ url: correction }]);
+      const message = await service.proactive?.cycle(owner);
+      expect(message?.text).toContain("v3 更正了 v2");
+      expect(message?.text).toContain("cohort: 32");
+      expect(openings(service)).toHaveLength(1);
+    } finally {
+      for (const service of services.splice(0)) service.close();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a veto-only passage blocks a queued fact and later retries without becoming model evidence", async () => {
+  const choose = vi.fn(compare);
+  const f = fixture({ provider: { choose } });
+  f.search.mockResolvedValue([{ url }]);
+  f.read.mockImplementation(async ({ url: link }) => {
+    if (link === competing) return { ...edition(f.now(), link, "51", "v2"), facts: [] };
+    if (link === correction) return edition(f.now(), link, "32", "v3", "v2");
+    return edition(f.now(), link, "32", "v1");
+  });
+  await f.send(watch);
+  await f.cycle();
+  f.advance(16 * minute);
+  f.search.mockResolvedValueOnce([{ url: competing }]);
+  await f.cycle();
+  expect(openings(f.service)).toHaveLength(0);
+  expect(f.compose).not.toHaveBeenCalled();
+  const view = choose.mock.calls.at(-1)?.[0].sources[0];
+  expect(view).toMatchObject({ facts: [], unknown: ["cohort"] });
+  expect(view).not.toHaveProperty("assertions");
+  expect(JSON.stringify(view)).not.toContain('"51"');
+  f.advance(16 * minute);
+  await f.cycle();
+  expect(f.decide).not.toHaveBeenCalled();
+  f.advance(16 * minute);
+  f.search.mockResolvedValue([{ url: correction }]);
+  expect((await f.cycle())?.text).toContain("v3 更正了 v2");
+  expect(openings(f.service)).toHaveLength(1);
+});
+
+test("a veto-only first passage cannot prove a fact or be withdrawn by another publisher", async () => {
+  const f = fixture({ provider: { choose: compare } });
+  f.search.mockResolvedValueOnce([{ url: competing }]).mockResolvedValue([{ url: correction }]);
+  f.read.mockImplementation(async ({ url: link }) => {
+    if (link === competing) return { ...edition(f.now(), link, "51", "v2"), facts: [] };
+    return { ...edition(f.now(), link, "32", "v3", "v2"), publisher: "Elsewhere" };
+  });
+  await f.send(watch);
+  f.advance(11 * minute);
+  await f.cycle();
+  expect(f.decide).not.toHaveBeenCalled();
+  f.advance(16 * minute);
+  await f.cycle();
+  expect(openings(f.service)).toHaveLength(0);
+  expect(f.decide).not.toHaveBeenCalled();
+});
+
+test("a contrary clause at the final read survives a later scan and is removed on forgetting", async () => {
+  const f = fixture({ provider: { choose: compare } });
+  f.search.mockResolvedValue([{ url }]);
+  let reads = 0;
+  f.read.mockImplementation(async () =>
+    ++reads === 2
+      ? { ...edition(f.now(), url, "51", "v2"), facts: [] }
+      : edition(f.now(), url, "32", "v1"),
+  );
+  await f.send(watch);
+  f.advance(11 * minute);
+  await f.cycle();
+  expect(f.decide).toHaveBeenCalledOnce();
+  expect(openings(f.service)).toHaveLength(0);
+  f.advance(16 * minute);
+  await f.cycle();
+  expect(f.decide).toHaveBeenCalledOnce();
+  expect(openings(f.service)).toHaveLength(0);
+  const claims = f.service.store.db.prepare("SELECT * FROM personal_discovery_assertions");
+  expect(claims.all()).toHaveLength(2);
+  const forget = await f.send("forget Aurora");
+  if (!forget) throw Error("missing instruction");
+  f.p.interests.change(owner, forget.id, "Aurora", { kind: "forget" });
+  expect(claims.all()).toHaveLength(0);
+});
+
+test("a correction omitted by extraction cannot retract a conflicting edition", async () => {
+  const f = fixture({ provider: { choose: compare } });
+  f.search
+    .mockResolvedValueOnce([{ url }, { url: competing }])
+    .mockResolvedValueOnce([{ url: correction }])
+    .mockResolvedValue([{ url }]);
+  f.read.mockImplementation(async ({ url: link }) => {
+    if (link === competing) return edition(f.now(), link, "51", "v2");
+    if (link === correction) return { ...edition(f.now(), link, "32", "v3", "v2"), facts: [] };
+    return edition(f.now(), link, "32", "v1");
+  });
+  await f.send(watch);
+  await f.cycle();
+  f.advance(16 * minute);
+  await f.cycle();
+  f.advance(16 * minute);
+  await f.cycle();
+  expect(openings(f.service)).toHaveLength(0);
+  expect(f.decide).not.toHaveBeenCalled();
+});
+
+test("conflicting editions of another job cannot veto a queued job in the same watch", async () => {
+  const f = fixture({
+    provider: { choose: compare },
+    interpret: async ({ input }) => ({
+      pending: "unrelated",
+      interests: [
+        {
+          op: "watch",
+          evidence: {
+            topic: "南京实习",
+            kind: "watch",
+            subject: "self",
+            matter: "jobs",
+            span: [0, input.text.length],
+            until: input.at + day,
+            filters: { city: "南京", role: "Java", position: "实习", direct: true },
+          },
+        },
+      ],
+    }),
+  });
+  f.search
+    .mockResolvedValueOnce([{ url }])
+    .mockResolvedValue([{ url: competing }, { url: correction }]);
+  f.read.mockImplementation(async ({ url: link }) => {
+    const subject = link === url ? "J1" : "J2";
+    const facts = Object.entries({
+      workplace: "南京",
+      role: "Java",
+      position: "实习",
+      employer: "乙公司",
+      contract: "直接签约",
+      deadline: link === correction ? "2027-01-13" : "2027-01-15",
+    }).map(([field, value]) => ({ field, value, quote: `${field}: ${value}` }));
+    return {
+      ...original(f.now(), subject),
+      url: link,
+      supersedes: undefined,
+      excerpt: [subject, ...facts.map((f) => f.quote)].join("\n"),
+      facts,
+    };
+  });
+  await f.send("接下来几天留意南京 Java 实习。");
+  await f.cycle();
+  f.advance(16 * minute);
+  const message = await f.cycle();
+  expect(message?.text).toContain("J1");
+  expect(message?.text).not.toContain("J2");
+  expect(openings(f.service)).toHaveLength(1);
 });
 
 test("a new owner message during expression releases the writer and prevents a stale publication", async () => {

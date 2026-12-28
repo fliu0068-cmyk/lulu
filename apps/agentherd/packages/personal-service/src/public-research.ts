@@ -164,19 +164,19 @@ export async function investigate(
   run: ResearchSession,
   resolved: (url: string) => boolean,
   // A scheduled draft is checked only after a successful timing and wording decision.
-  schedule?: ReturnType<typeof researchBudget>,
+  schedule?: { budget: ReturnType<typeof researchBudget>; originals: InspectedSource[] },
 ): Promise<ResearchReport> {
   const { version, units = 24 } = provider;
   const goal = publicGoal(watch);
-  const attempts: Attempt[] = schedule?.attempts ?? [];
-  const originals: InspectedSource[] = [];
+  const attempts: Attempt[] = schedule?.budget.attempts ?? [];
+  const originals: InspectedSource[] = schedule?.originals ?? [];
   if (!goal || !validLabel(version) || !Number.isSafeInteger(units) || units < 1 || units > 48)
     return { version: "invalid", reason: "invalid", attempts, sources: [] };
   const finish = (reason: Reason, evidence?: SourceEvidence): ResearchReport => {
     run.start("finish", version)(reason);
     return { version, reason, attempts, sources: originals.map((o) => o.evidence), evidence };
   };
-  const requestsForRun = schedule ?? researchBudget(run, units, attempts);
+  const requestsForRun = schedule?.budget ?? researchBudget(run, units, attempts);
   const leads = new Set<string>();
   const terms = new Set([...goal.terms, ...(watch.question?.fields ?? [])]);
   const seen = new Set<string>();

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { discoveryAssertions, installDiscoveryAssertions } from "./discovery-assertions.ts";
 import {
   type DiscoveryPolicy,
   groundedText,
@@ -12,11 +13,11 @@ import { normalize, validLabel } from "./interest-evidence.ts";
 import type { Interests, Topic } from "./interests.ts";
 import { day, freshness, minute } from "./presence.ts";
 import {
+  type InspectedSource,
   inspectSource,
   publicGoal,
   publicLink,
   type SourceEvidence,
-  sourceIssue,
 } from "./public-evidence.ts";
 import {
   Halt,
@@ -122,6 +123,7 @@ export class Discovery {
     this.policy = policy;
     this.provider = provider;
     installDiscovery(this.interests.store.db);
+    this.interests.store.write(() => installDiscoveryAssertions(this.interests.store.db));
   }
 
   private busy(owner: string) {
@@ -210,12 +212,13 @@ export class Discovery {
           round,
         );
         if (choice.action !== "research") return;
+        const originals: InspectedSource[] = [];
         const report = await investigate(
           t,
           provider,
           run,
           (url) => this.interests.resolved(owner, topic, url),
-          budget,
+          { budget, originals },
         );
         result = report.reason;
         const source = report.evidence;
@@ -225,7 +228,7 @@ export class Discovery {
           edition = latest.version;
         }
         if (run.stopped()) return;
-        const issue = this.reconcile(t, report);
+        const issue = this.reconcile(t, originals, source);
         if (issue) {
           result = issue;
           return;
@@ -253,38 +256,40 @@ export class Discovery {
     });
   }
 
-  /** An unchanged URL alone cannot clear a contradiction seen on a later opportunity. */
-  private reconcile(t: Topic, report: ResearchReport) {
-    if (!report.sources.length) return;
-    const { db } = this.interests.store;
-    const rows = db
-      .prepare(`SELECT id,original FROM personal_discovery_candidates
-      WHERE owner=? AND topic=? AND version=? AND original IS NOT NULL
-        AND state IN ('waiting','published','conflict')`)
-      .all(t.owner, t.topic, t.version);
-    const peers = report.sources.map((evidence) => ({ evidence, assertions: evidence.facts }));
-    const update = db.prepare(
-      "UPDATE personal_discovery_candidates SET state=? WHERE owner=? AND id=?",
-    );
-    let veto: string | undefined;
-    for (const row of rows) {
-      const old: SourceEvidence = JSON.parse(String(row.original));
-      const incoming = report.evidence;
-      const issue = sourceIssue(old, peers);
-      const next = incoming && sourceIssue(incoming, [{ evidence: old, assertions: old.facts }]);
-      if (issue === "conflict" || next === "conflict" || report.reason === "conflict") {
-        update.run("conflict", t.owner, row.id);
-        veto = "conflict";
-      } else if (next) {
-        veto ??= next;
-      } else if (
-        issue === "superseded" ||
-        (incoming && incoming.url === old.url && incoming.proof !== old.proof)
-      ) {
-        update.run("changed", t.owner, row.id);
+  /** Keep even a first-round dispute with no candidate. A veto applies only to matching fields. */
+  private reconcile(t: Topic, originals: InspectedSource[], incoming?: SourceEvidence) {
+    if (!originals.length) return;
+    const { store } = this.interests;
+    const { db } = store;
+    return store.write(() => {
+      const assertions = discoveryAssertions(db, t);
+      for (const { evidence, assertions: passage } of originals)
+        assertions.record(evidence, passage);
+      const rows = db
+        .prepare(`SELECT id,original FROM personal_discovery_candidates
+        WHERE owner=? AND topic=? AND version=? AND original IS NOT NULL
+          AND state IN ('waiting','published','conflict')`)
+        .all(t.owner, t.topic, t.version);
+      const update = db.prepare(
+        "UPDATE personal_discovery_candidates SET state=? WHERE owner=? AND id=?",
+      );
+      let conflict = false;
+      for (const row of rows) {
+        const old: SourceEvidence = JSON.parse(String(row.original));
+        const issue = assertions.issue(old);
+        if (issue === "conflict") {
+          update.run("conflict", t.owner, row.id);
+          conflict = true;
+        } else if (
+          issue === "superseded" ||
+          (incoming && incoming.url === old.url && incoming.proof !== old.proof)
+        ) {
+          update.run("changed", t.owner, row.id);
+        }
       }
-    }
-    return veto;
+      if (incoming) return assertions.issue(incoming);
+      if (conflict) return "conflict";
+    });
   }
 
   private evidence(t: Topic) {
@@ -348,7 +353,7 @@ export class Discovery {
       ON CONFLICT(owner,id) DO UPDATE SET
         original=excluded.original,item=excluded.item,found=excluded.found,nextAt=excluded.nextAt,
         state='waiting',expires=excluded.expires,policy=excluded.policy,reviews=0,condition=NULL
-      WHERE message IS NULL AND original IS NOT NULL AND (state='changed' OR
+      WHERE message IS NULL AND original IS NOT NULL AND (state IN ('changed','conflict') OR
         (state IN ('waiting','budget') AND condition IS NULL AND expires<=excluded.found))`).run(
       owner,
       topic,
@@ -453,8 +458,10 @@ export class Discovery {
     );
     if (value === "temporary") throw new Halt("unavailable");
     const now = run.now();
-    const current = inspectSource(value, saved.url, t, item.started, now, run.date(now))?.evidence;
+    const inspected = inspectSource(value, saved.url, t, item.started, now, run.date(now));
+    const current = inspected?.evidence;
     const matches = !!current && !current.issue && current.proof === saved.proof;
+    if (!matches && inspected && !run.stopped()) this.reconcile(t, [inspected]);
     item.source = matches ? { proof: current.proof } : { issue: "changed" };
     return matches;
   }
