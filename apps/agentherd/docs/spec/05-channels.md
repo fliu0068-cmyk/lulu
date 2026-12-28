@@ -1,5 +1,8 @@
 # 05. Channels
 
+For the separate Lulu personal entry, see [the service boundary](10-personal-service.md).
+The existing Host behavior on this page still applies to coding sessions.
+
 Applied ADRs: [0005](../adr/0005-channel-abstraction-feishu-first.md), [0019](../adr/0019-relay-verbatim-board-and-reports.md),
 [0115](../adr/0115-outside-actions-are-recorded.md), [0134](../adr/0134-lulu-native-weixin.md), [0135](../adr/0135-retire-phone-runtime.md).
 

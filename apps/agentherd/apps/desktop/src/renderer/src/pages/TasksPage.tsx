@@ -12,7 +12,7 @@ import {
 } from "react";
 import { EmptyState } from "../components/ui";
 import { devOpen } from "../dev-bridge";
-import { call, type ItemSummary, useApp } from "../store";
+import { type ItemSummary, useApp } from "../store";
 import {
   filterTasks,
   fitTasksSplit,
@@ -47,6 +47,7 @@ function saveSplit(pct: number): void {
 
 export function TasksPage() {
   const view = useApp((s) => s.tasks);
+  const service = useApp((s) => s.taskService);
   const weixin = useApp((s) => s.status?.channel.weixin);
   const pet = useApp((s) => s.pet);
   const noAgent = useApp((s) => s.status?.profiles.length === 0);
@@ -68,11 +69,6 @@ export function TasksPage() {
   const dragRef = useRef<{ startX: number; startPct: number; width: number } | undefined>(
     undefined,
   );
-
-  // Load pet view once so open approval cards expose direct approve/deny buttons right here.
-  useEffect(() => {
-    void call((h) => h.pet()).then((next) => next !== undefined && useApp.setState({ pet: next }));
-  }, []);
 
   // The pet asked to show a specific task (ADR 0072).
   useEffect(() => {
@@ -180,6 +176,18 @@ export function TasksPage() {
     activeSelection?.kind === "task" ? tasks.find((t) => t.id === activeSelection.id) : undefined;
   const selectedOrphan =
     activeSelection?.kind === "item" ? items.find((i) => i.id === activeSelection.id) : undefined;
+
+  if (service !== "available" && view === undefined) {
+    return (
+      <div className="flex h-full items-center justify-center text-ink-muted">
+        {service === "absent"
+          ? "任务扩展未安装，仍可在桌宠里聊天。"
+          : service === "unavailable"
+            ? "任务服务暂时不可用，仍可在桌宠里聊天。"
+            : "正在加载任务…"}
+      </div>
+    );
+  }
 
   if (tasks.length === 0 && items.length === 0) {
     return (

@@ -860,3 +860,211 @@ scheduled check at 14:00. Never click Check or Digest.
 [Evidence tests](../../packages/host/test/discovery-opportunities.test.ts) ·
 [Conversation tests](../../packages/host/test/discovery-conversation.test.ts) ·
 [Decision](../adr/0164-lulu-offline-job-invitation.md)
+
+## E2E-LULU-PERSONAL
+
+Use an empty, isolated database and a scripted stream. Complete one grounded read and
+cancel another turn. Omit task and executor endpoints. Admit simultaneous phone and
+desktop input once. Stop in the same batch and across restart. Reject an old binding,
+device and quote. Reconnect twice without another reminder. Simulate no context, timeout,
+acceptance without an ID, partial delivery and lookup. Import two owners with equal
+document names, edit one version, recover a partial file and compare exact bytes.
+The tests live in [personal-service](../../packages/personal-service/test). A passing
+simulation is not a claim about a sleeping Mac or a real Weixin account.
+
+### Extended personal scenarios
+
+- In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a
+  direct owner event with text and an image or an unsupported payload. Expect no mail
+  submission in the same batch or after a restart. A group or different sender cannot
+  put the owner's valid instruction on hold.
+- In `proactive-service.test.ts`, recover an exclusion followed by small talk after
+  restart or a long polling gap. Keep the exclusion. Reject a recovered resume, a
+  shorter pause and a new watch. Hold an unresolved change even if the scheduler
+  and interpreter are temporarily absent on reopen. In `interests.test.ts`
+  and the service test, deliberately mislabel quoted words as the owner's own. Check
+  quoted watches, changes and an independent unquoted clause in the same message.
+  With a fresh in-memory store for each case, create one active watch through the
+  device interface. Script the interpreter to select a forget command inside a JSON
+  string with escaped double quotes and inside a tilde fence. Keep both watches.
+  An ordinary paired quotation must also keep the watch. An independent instruction
+  outside the quotation must remove it. These four checks passed on the corrected
+  local module. They do not measure a real model's interpretation.
+
+- Hold a verified finding through restart, recovery and two simultaneous typing leases.
+  Let the leases expire. A missing phone context produces no submission. Restore it,
+  re-read the edition and accept once only if it is unchanged. Stop during that read.
+  The database must still accept the stop. The scheduled wake in the outer
+  `personal-channel.test.mjs` must not submit another pending message or original.
+- In the desktop `personal-originals.test.ts` and `personal-presence.test.ts`, list two
+  versions, save the earlier one via a fake dialog and reject an injected destination,
+  altered bytes, an existing file and a revoked selection. Report only typing state.
+  The main process and renderer must both drop a selection on connection loss.
+- In `mail-service.test.ts` and `pickup.test.ts`, separate an owner pickup from a
+  third-party submission. Stop a pending step without losing a private draft. A stale
+  title or a quoted address cannot substitute a different body or recipient.
+- In `recovery-checkpoints.test.ts`, restore a consistent synthetic base plus changes.
+  Reject incomplete histories, altered original bytes and missing installed module
+  tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
+  reject defaults, existing paths and aliases into the regular desktop package.
+
+### E2E-LULU-PERSONAL-HOST
+
+Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
+Use two clients with independent invitations and an isolated TLS leaf. Check duplicate
+sends, stopping an in-flight answer, a saved edition, revocation, a partial handshake and
+clean exit. Reconnect the other client and fetch exactly the missing rows twice. Interrupt
+the child during a read-only turn and verify the original survives, the turn resumes once
+and an unrelated submitted action stays unknown. Reject insecure paths, invalid settings,
+a second writer or listener and an untrusted certificate. After `quit` the port must be free.
+
+In `host-model.test.ts` inspect the actual provider request with a fake HTTP response.
+Check the output cap, target, tools, interrupted requests, errors and budget after restart.
+In the outer `personal-listener.test.mjs` simulate backlog, a stop during inference,
+an unavailable poller, unrelated traffic and an uncertain one-shot submission. Record
+provider acceptance and owner confirmation separately. A local connection test cannot
+satisfy the closed-lid or prolonged-silence scenarios.
+
+In `host-recovery.test.ts` lose the first poll in a real loopback host. Redeem an
+invitation over TLS after loss, then quit normally. Exercise an authenticated desktop
+question and a stop with a pending phone batch. Require no phone submission, write tool
+or second model call. Recover during an answer and supersede another answer with a new
+phone page. Check the visible hold and the latest reply. Restart with a rejected binding.
+Reject a different sender, bot or generation and an ordinary restart. A verified renewal
+must retain the original device, cursor and downloads without replaying old work.
+Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
+a late result. Count one model call and one visible hold. Reject a delivery while the
+listener stays attached and require the offline notification before the next poll.
+
+### Private owner controller
+
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY` from the
+workspace against the built Node 24 service and locked optional SDK. Use only the
+isolated fake HTTP fixture. Run the outer `transport-layout.test.mjs` against a
+release directory that links to the installed locked SDK. Its transport must load
+with network access disabled. Prove management is available before chat, a second
+daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
+one, reject a wrong login and retry a verification prompt. Accept a matching scan
+only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
+Abort a real SQLite device deletion. Expect `storage` and a working token. Repair
+the write and retry, then require HTTP 401 and `device` on a repeat. Change the
+host request limit while paused and compare the active count. Restart between
+renewal and activation and require a new scan in both status and start.
+
+Check the redirect mode on every provider request. Simulate a redirect on the first
+phone answer. Require one charged submission and one unknown receipt. Crash the
+daemon and resume automatically after an empty drain with no new input or repeat
+submission. A deliberate pause must survive restart. Check two additional lost replies, malformed pilot settings and the six-part
+durable cap across renewal. Return three HTTP 503 responses. Keep device access
+and report a failed model response independently. Restore the provider and require
+automatic polling with the same exhausted cap. Reject a wrong generation, missing database,
+symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
+
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --usage`
+with the same isolated providers. Reject missing, partial, duplicate, oversized,
+linked and public configurations. Reject a management setter. Change the running
+pilot to ongoing, kill the daemon and require a deliberate pause before admission.
+Keep the original login. In separate expired-login restarts, try login before
+status and status before login. Reject both scans without opening a QR worker.
+Expose a failed service with an explicit pause on the Mac. Pause, renew, start
+and verify the original counters and device in both cases.
+Cross the original model and six-part limits, lose two
+send results, restart and fail a model request. Deny both transports after a live
+policy fault. Return to the pilot with both limits exhausted. Check that chat
+cannot opt in, the last safe reservation succeeds and neither counter can wrap.
+Check paused and running totals and the conservative legacy fields.
+
+In the outer [managed listener test](../../../../scripts/lulu-v2/weixin/personal-managed.test.mjs),
+advance a synthetic clock through two outages longer than three failed reads.
+Check the capped delays, reset after a good page, one active poll, the exact
+committed cursor and no answer before an empty drain. Lose a send receipt and
+replay the input. Expect one submission. Stop during a read and during backoff,
+advance the clock and require no wake. Reject malformed responses, missing cursors,
+expired or blocked bindings, failed reservations and failed page commits.
+
+In the outer `personal-channel.test.mjs`, reverse receipt order, fail a replacement
+write and present a stale checkpoint. A replay after renewal cannot restore sending.
+Reverse a question and a stop, correction or follow-up within a page, across a
+drain and across restart. Include equal timestamps with large decimal IDs, weak
+input, a later live question and a late arrival during inference. Check zero old
+answers and unchanged committed rows. Stop before the first reply credential
+and while the first part is in flight. Only claimed parts, the stop receipt and
+later sync may be sent. In `recovery-checkpoints.test.ts` restore a base with no
+order record plus a delta that includes the first checkpoint and a late input.
+These checks do not establish unattended uptime or real phone receipt.
+
+In the managed order cases in `personal-channel.test.mjs`, interrupt polling
+and accept a desktop stop or correction. Deliver an older phone question
+before and after the desktop answer completes. Verify one history row, the
+original reply target, model calls, the cursor, the receipt checkpoint and
+no duplicate submissions after drain. Test one millisecond before, at and
+after the desktop time. Keep a late standalone stop effective. Reopen the
+same store between pages, reverse two questions within one page and hold
+an old tie without a numeric position. Check another owner, a new binding
+and the unmanaged path.
+
+### E2E-LULU-PRIVATE-MAC
+
+Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.
+Accept legacy pilot fields and validate the ongoing signal separately. Reject
+unknown policy, incomplete or contradictory counts and an inactive sender.
+In the Electron check, reconnect to the ongoing fixture. Show cumulative counts
+and the actual reply state without a fabricated remaining allowance.
+Check invalid settings, private permissions, no-input startup and old device
+input. Replace the host key, cancel a verification, change the owner and lose a
+status response. Reject stale IPC and a pairing response after disconnect.
+Keep the same device after a failed revoke, refresh and retry. Revoke a device
+and refresh without inviting it. Require an explicit new pair. Disconnect an
+ephemeral session without clearing a saved managed connection.
+
+In `personal-recovery.test.ts`, lose a send or stop acknowledgment, initial
+identity or history, or catch-up after an accepted send. Advance the paired
+Mac poll with a fake clock. An empty or already-consumed page must restore
+the window's ordered history. Preserve its draft, quote and unknown outcome.
+Check a deliberate retry's key and reject late polls after closure or revocation.
+
+In `personal-owner-session.test.ts`, start with a paired Mac and a running
+service. When Weixin is `offline`, ask the owner to wait, refresh and investigate
+a lasting outage. Refresh must read only status. Keep refresh during catch-up.
+When login is `expired`, require an explicit pause followed by a scan with the
+original account once the service stops.
+
+Use local child pipes and throwaway certificates. Reject a different leaf even
+when the chain is valid. Lose a mutation reply and count one request. Retire
+extra pooled pipes after concurrent requests without an unhandled error.
+Abort a pending request on disconnect. Check the AppKit protocol as described
+in [the helper notes](../../apps/desktop/native/personal/NOTES.md).
+
+On a Mac, run `node apps/desktop/test/check-personal-client.mjs ELECTRON CLIENT`
+with the isolated Electron executable and built client directory. The harness
+replaces SSH with synthetic child processes. Open settings at 320 px, bootstrap
+from a private pipe, use Enter to pair and inspect the same timeline after
+restart. Check the draft across settings and count one invitation. No real SSH
+endpoint, provider, phone, normal desktop profile or system trust change is
+required. Verify real provider and device behavior separately.
+
+### E2E-LULU-INSTALLED-CONTINUITY
+
+Use the [assembled layout checks](../../../../scripts/lulu-v2/personal-update/README.md).
+On Linux x86_64, assemble the frozen workspace, standalone production dependencies
+and separately locked SDK before entering a loopback-only network namespace.
+Reject links out of either tree. Run the default manager check, `--continuity`
+and `--usage` in sequence inside that namespace. Reject a misspelled mode.
+The built manager must refuse fixture options. Check compiled
+preload IPC here and run the separate Electron smoke on eligible Mac runners.
+
+In `check-manager.mjs BUILT_DIRECTORY --continuity`, admit one verified synthetic
+phone message. Pair a device through a pinned private pipe. Read the question and
+answer in the desktop store, then catch up again with no new rows or notifications.
+Ask from the desktop using the earlier context. Check four distinct ordered rows,
+two provider calls and three submissions to the expected recipient and context.
+Pause, restart, resume with no new input and verify the same device, rows and counts.
+Revoke the device and refuse both history and submission. Break a child pipe during
+a mutation and require a fresh connection for the next read without retrying the write.
+
+Use ephemeral signing material and a synthetic site. Reject an altered signature,
+wrong runtime, incompatible base, changed dependency inputs, missing or extra program
+entries, absent dependencies, broken imports and old envelopes. Race two activations.
+Check one winner and a freshly signed rollback, preserving profile contents, permissions
+and file identities. This does not verify Linux boot, real provider acceptance, phone
+receipt, power-loss recovery or a sleeping Mac.

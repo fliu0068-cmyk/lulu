@@ -1,8 +1,8 @@
 # 00. Baseline
 
-- Baseline version: 0.2.0
-- Status: Frozen on 2026-11-04 (version 0.2.0). Approved by the maintainer.
-- Date: 2026-11-04
+- Baseline version: 0.3.0 (Lulu personal entry)
+- Status: Local Lulu revision. The original AgentHerd 0.2.0 baseline stays frozen.
+- Date: 2026-12-27
 
 ## What the baseline is
 
@@ -20,10 +20,32 @@ baseline is frozen, a change to a frozen decision needs a new ADR and a baseline
 | [05-channels.md](05-channels.md) | How AgentHerd reaches the user; Feishu is the first channel |
 | [06-security.md](06-security.md) | Trust boundaries, secrets, failure behavior |
 | [07-delivery.md](07-delivery.md) | Milestones, testing, acceptance criteria |
+| [10-personal-service.md](10-personal-service.md) | Separate Lulu owner service, optional providers, recovery and clients |
 | [glossary.md](glossary.md) | Terms used in code, UI and docs |
 | [open-questions.md](open-questions.md) | Questions that block or shape later work |
 
 Accepted decisions are in [../adr/README.md](../adr/README.md).
+
+## Lulu personal entry (0.3.0)
+
+Only the [personal entry](10-personal-service.md) follows [ADR 0165](../adr/0165-lulu-personal-service.md).
+Its [optional host](../adr/0166-personal-service-host.md) uses Node 24 and owns one service-side timeline without a desktop or a task executor.
+The [private owner controller](../adr/0167-private-owner-controller.md) adds an opt-in management socket outside device chat.
+Its single Weixin listener retries temporary receive failures with capped delays.
+Only a successful drain allows delivery again. A paired Mac offers refresh when
+receiving goes offline and calls for investigation if the outage persists.
+Standalone listeners still stop on failure.
+In managed chat, a verified phone question created strictly before a newer desktop
+input in the same binding stays in history. A standalone stop can still cancel work.
+The [private Mac connection](../adr/0168-private-mac-connection.md) can manage the opt-in profile before pairing.
+After a temporary device request failure, the paired Mac uses its next healthy poll
+to verify the connection and catch up without repeating the owner's action.
+A [signed program update](../adr/0169-signed-personal-update.md) can replace compatible code while retaining the private profile.
+An [operator-selected usage policy](../adr/0170-managed-usage-policy.md) can lift both
+pilot limits on the managed profile. Both counters remain durable. An update alone
+cannot change the policy. An expired login during automatic resume still requires
+an explicit pause before renewal. The standalone host keeps its configured request limit.
+The personal entry never handles agent approvals. The original product retains all defaults below.
 
 ## Frozen defaults (0.2.0)
 
@@ -52,5 +74,6 @@ These defaults hold until an ADR changes them.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.3.0 | 2026-12-27 | Separate Lulu personal service and owner devices (ADR 0165) |
 | 0.2.0 | 2026-11-04 | One Herder as secretary on a light model, separate approval pipeline with Reviewer, relay, verbatim rule, board and reports (ADR 0018, 0019) |
 | 0.1.0 | 2026-11-04 | Frozen. Maintainer decisions on platform, decision surface, ACP-only runtime, rule export, resident Herder, model, rule scope, signing |

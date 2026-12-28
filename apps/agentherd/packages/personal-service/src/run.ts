@@ -1,0 +1,546 @@
+import { Actions, type PendingImpact } from "./actions.ts";
+import { ArtifactStore } from "./artifacts.ts";
+import { type ConversationOptions, createConversation } from "./conversation.ts";
+import { Delivery } from "./delivery.ts";
+import { DeviceApi } from "./device-api.ts";
+import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
+import { HistoryImport, type ImportSnapshot } from "./import.ts";
+import { type Batch, Inbox } from "./inbox.ts";
+import { hasStoredInterests } from "./interests.ts";
+import { type MailOptions, PersonalMail } from "./mail.ts";
+import { linkOriginal } from "./originals.ts";
+import { OwnerPickups, type PickupRequest } from "./pickup.ts";
+import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
+import { clean, PersonalStore, type StoreOptions } from "./store.ts";
+import { Timeline } from "./timeline.ts";
+import type { Conversation } from "./types.ts";
+
+export type Turn = Parameters<Conversation>[0];
+export type Interpretation = {
+  /** This decision concerns pending effects, not whether to answer the conversation. */
+  pending: "stop" | "unrelated" | "uncertain";
+  save?: { message: string; title: string };
+  pickup?: PickupRequest;
+  interests?: readonly InterestDirective[];
+  noResearch?: boolean;
+};
+export interface PersonalOptions extends StoreOptions {
+  /** Only authenticated device submissions can start a read-only turn during recovery. */
+  managedReadOnly?: boolean;
+  conversation?: Conversation;
+  /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
+  mail?: MailOptions;
+  proactive?: ProactiveOptions;
+  model?: Pick<ConversationOptions, "model" | "streamFn">;
+  interpret?: (turn: Turn) => Promise<Interpretation>;
+  modelTimeoutMs?: number;
+}
+
+export class PersonalService {
+  readonly store: PersonalStore;
+  readonly timeline: Timeline;
+  readonly actions: Actions;
+  readonly inbox: Inbox;
+  readonly delivery: Delivery;
+  readonly devices: DeviceApi;
+  readonly artifacts: ArtifactStore;
+  readonly archive: HistoryImport;
+  readonly mail?: PersonalMail;
+  readonly proactive?: Proactive;
+  readonly pickups: OwnerPickups;
+  private readonly answer?: Conversation;
+  private readonly options: PersonalOptions;
+  private jobs = new Map<string, Promise<void>>();
+  private running = new Map<string, AbortController>();
+  private requested = new Set<string>();
+  private readonly desktop = new Map<string, number>();
+  private closed = false;
+
+  constructor(options: PersonalOptions) {
+    const managed = options.managedReadOnly === true;
+    if (
+      managed &&
+      (!options.model ||
+        options.conversation ||
+        options.interpret ||
+        options.mail ||
+        options.proactive)
+    )
+      throw Error("managed service requires a read-only model");
+    this.options = options;
+    this.store = new PersonalStore(options);
+    this.timeline = new Timeline(this.store);
+    this.actions = new Actions(this.store);
+    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed);
+    if (options.proactive) {
+      try {
+        this.proactive = new Proactive(this.store, this.timeline, options.proactive);
+      } catch (error) {
+        this.store.close();
+        throw error;
+      }
+    }
+    this.delivery = new Delivery(this.store, this.timeline, this.proactive);
+    this.artifacts = new ArtifactStore(this.store.db);
+    this.archive = new HistoryImport(this.store.db);
+    installEvidenceCutoff(this.store);
+    this.pickups = new OwnerPickups(this);
+    if (options.mail) this.mail = new PersonalMail(this, options.mail);
+    this.devices = new DeviceApi(
+      this.store,
+      this.timeline,
+      this.inbox,
+      this.artifacts,
+      (owner, seq) => {
+        if (managed) {
+          this.supersedeDesktop(owner);
+          this.desktop.set(owner, seq);
+        }
+        this.schedule(owner);
+      },
+      (device, active) =>
+        this.proactive?.research.presence.device(device.ownerId, device.deviceId, active),
+    );
+    this.answer =
+      options.conversation ??
+      (options.model &&
+        createConversation({
+          ...options.model,
+          lookup: ({ owner, through, query }) => this.timeline.search(owner, query, through),
+          lookupArtifacts: (request) => documentEvidence(this.store, this.artifacts, request),
+        }));
+  }
+
+  /** Trusted, offline import entry. No sender, device credential or action is passed in. */
+  importHistory(owner: string, snapshot: ImportSnapshot) {
+    return this.store.write(() => {
+      this.store.ensure(owner);
+      const result = this.archive.run(owner, snapshot);
+      const history = this.archive.history(owner);
+      for (const item of history) {
+        if (this.timeline.get(owner, item.id)) continue;
+        this.timeline.append(owner, {
+          ...item,
+          eventKey: `archive:${item.id}`,
+          source: "history",
+          kind: "chat",
+          replyTo: undefined,
+        });
+      }
+      // Source times may be out of order. Bind a reference only after both versions exist.
+      const link =
+        this.store.db.prepare(`UPDATE personal_messages SET replyTo=? WHERE owner=? AND id=?
+        AND source='history' AND kind!='deleted' AND replyTo IS NOT ?`);
+      for (const item of history)
+        link.run(item.replyTo ?? null, owner, item.id, item.replyTo ?? null);
+      for (const { message, original } of this.archive.references(owner))
+        linkOriginal(this.store, owner, message, original);
+      for (const id of this.archive.removed(owner)) {
+        const source = this.timeline.get(owner, id);
+        if (source && source.kind !== "deleted")
+          this.timeline.append(owner, {
+            eventKey: `archive-removed:${id}`,
+            source: "history",
+            role: source.role,
+            kind: "deleted",
+            text: "",
+            replyTo: id,
+          });
+      }
+      return result;
+    });
+  }
+  private supersedeDesktop(owner: string) {
+    const seq = this.desktop.get(owner);
+    if (seq === undefined) return;
+    this.desktop.delete(owner);
+    this.running.get(owner)?.abort();
+    this.inbox.holdInterrupted(owner, seq, true);
+  }
+
+  receive(batch: Batch) {
+    const recovering = this.inbox.binding(batch.owner)?.recovering;
+    const added = this.inbox.receive(batch);
+    const latest = this.store.head(batch.owner).latest;
+    const newTurn = added.some((message) => message.seq === latest);
+    if (this.desktop.has(batch.owner)) {
+      // An empty poll or a late history row must not interrupt a newer desktop request.
+      if (!newTurn) return added;
+      this.supersedeDesktop(batch.owner);
+    }
+    if (
+      !this.inbox.binding(batch.owner)?.recovering &&
+      (newTurn || (recovering && this.inbox.pending(batch.owner).length))
+    )
+      this.schedule(batch.owner);
+    return added;
+  }
+  schedule(owner: string) {
+    if (this.closed) return;
+    this.requested.add(owner);
+    this.running.get(owner)?.abort();
+    if (this.jobs.has(owner)) return;
+    const work = Promise.resolve()
+      .then(async () => {
+        while (!this.closed && this.requested.delete(owner)) await this.process(owner);
+      })
+      .finally(() => {
+        this.jobs.delete(owner);
+        if (!this.closed && this.requested.has(owner)) this.schedule(owner);
+      });
+    this.jobs.set(owner, work);
+    // A caller can await idle() for its own diagnostics. Never leak raw provider errors to logs.
+    void work.catch(() => {});
+  }
+  async idle(owner: string) {
+    while (this.jobs.has(owner)) await this.jobs.get(owner);
+  }
+  /** Resolve interrupted read-only turns after the recovery barrier. Never replay actions. */
+  resume(owner: string) {
+    if (!this.inbox.binding(owner)?.recovering) this.schedule(owner);
+    return this.idle(owner);
+  }
+
+  private async process(owner: string) {
+    const seq = this.desktop.get(owner);
+    try {
+      await this.processTurn(owner, seq);
+    } finally {
+      if (this.desktop.get(owner) === seq) this.desktop.delete(owner);
+    }
+  }
+
+  private async processTurn(owner: string, submitted?: number) {
+    const binding = this.inbox.binding(owner);
+    if (binding?.recovering && submitted === undefined) return;
+    const rows = this.inbox.pending(owner);
+    const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
+    if (!pending.length) return;
+    const last = pending[pending.length - 1];
+    const unreviewed = (row: (typeof pending)[number]) =>
+      row.reason === "recovered" &&
+      (!this.options.interpret || !this.proactive) &&
+      hasStoredInterests(this.store, owner);
+    const input = this.timeline.at(owner, last.seq);
+    if (!input || input.kind === "deleted" || this.store.head(owner).latest !== input.seq) return;
+    const isolated =
+      submitted === input.seq &&
+      input.source === "desktop" &&
+      last.status === "pending" &&
+      last.actionable === 1 &&
+      !last.reason;
+    if (binding?.recovering && !isolated) return;
+    if (this.options.managedReadOnly === true && input.source === "desktop" && !isolated)
+      return this.inbox.holdInterrupted(owner, input.seq);
+    const controller = new AbortController();
+    let interrupted = false;
+    let unwatch: (() => void) | undefined;
+    this.running.set(owner, controller);
+    const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
+    const fixed = this.timeline.recent(owner, input.seq);
+    const reference = input.replyTo ? this.timeline.get(owner, input.replyTo) : undefined;
+    const turn: Turn = { input, history: fixed, reference, signal: controller.signal };
+    const active = () =>
+      !this.closed &&
+      this.store.head(owner).latest === input.seq &&
+      this.store.head(owner).stopped < input.seq &&
+      (isolated
+        ? this.inbox.binding(owner)?.generation === binding?.generation
+        : !this.inbox.binding(owner)?.recovering) &&
+      this.timeline.get(owner, input.id)?.kind !== "deleted" &&
+      (!reference || this.timeline.get(owner, reference.id)?.kind !== "deleted");
+    this.store.db
+      .prepare(
+        "UPDATE personal_inbox SET status='processing' WHERE owner=? AND seq=? AND status='pending'",
+      )
+      .run(owner, input.seq);
+    try {
+      if (isolated) {
+        // No interpreter, action or permission to classify earlier messages. A successful
+        // answer is never a mandate, even after the transport becomes available again.
+        this.store.write(() => {
+          this.store.db
+            .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+            .run(owner, input.seq);
+          this.actions.assess(owner, input.seq, "uncertain");
+        });
+        if (!this.answer) throw Error("model unavailable");
+        const output = await abortable(this.answer(turn), controller.signal);
+        if (!active() || controller.signal.aborted || !output.trim()) throw Error("interrupted");
+        this.store.write(() => {
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.timeline.publish(owner, `reply:${input.id}`, output, "chat", input.id);
+        });
+        return;
+      }
+      // Classify earlier messages individually, including those outside the prompt window.
+      // They may narrow an existing mandate, but only the latest turn can start new work.
+      for (const row of pending.slice(0, -1)) {
+        const prior = this.timeline.at(owner, row.seq);
+        if (!prior || !active() || controller.signal.aborted) return;
+        const earlier: Turn = {
+          input: prior,
+          history: this.timeline.recent(owner, row.seq),
+          reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
+          signal: controller.signal,
+        };
+        const open = this.actions
+          .list(owner)
+          .some((a) => a.state === "ready" || a.state === "submitting");
+        let meaning: Interpretation["pending"] = open ? "uncertain" : "unrelated";
+        let restrictions: readonly InterestDirective[] | undefined;
+        if (this.options.interpret) {
+          const result = await abortable(this.options.interpret(earlier), controller.signal);
+          restrictions = result?.interests;
+          meaning =
+            result?.pending === "stop"
+              ? "stop"
+              : result?.pending === "unrelated"
+                ? "unrelated"
+                : "uncertain";
+        }
+        if (!active() || controller.signal.aborted) return;
+        if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
+        this.store.write(() => {
+          this.inbox.resolve(owner, row.seq, meaning);
+          if (
+            meaning === "unrelated" &&
+            restrictions !== undefined &&
+            (!Array.isArray(restrictions) || restrictions.length)
+          ) {
+            if (!this.proactive) throw Error("attention unavailable");
+            const receipt = this.proactive.apply(prior, restrictions, true);
+            if (receipt)
+              this.timeline.publish(owner, `interest:${prior.id}`, receipt, "status", prior.id);
+          }
+          this.store.db
+            .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+            .run(owner, row.seq);
+          if (meaning === "uncertain")
+            this.timeline.publish(
+              owner,
+              `paused:${prior.id}`,
+              "前一条消息尚未判断，相关操作已暂停。",
+              "status",
+              prior.id,
+            );
+        });
+      }
+      let ordinary = false;
+      let impact: PendingImpact | undefined;
+      if (this.mail && last.actionable) {
+        const result = await this.mail.handle(owner, input.id, controller.signal);
+        if (result.state !== "conversation") {
+          if (
+            result.state === "held" &&
+            active() &&
+            this.inbox.pending(owner).some((r) => r.seq === input.seq && r.status === "processing")
+          )
+            throw Error("No complete mail decision");
+          return;
+        }
+        if (!active() || controller.signal.aborted) return;
+        ordinary = true;
+        impact = result.impact;
+      }
+      const hasEffects = this.actions
+        .list(owner)
+        .some((a) => a.state === "ready" || a.state === "submitting");
+      const decision: Interpretation = this.options.interpret
+        ? await abortable(this.options.interpret(turn), controller.signal)
+        : { pending: hasEffects && !ordinary ? ("uncertain" as const) : ("unrelated" as const) };
+      if (!active() || controller.signal.aborted) return;
+      if (decision.pending === "stop") {
+        this.store.write(() => {
+          this.inbox.resolve(owner, input.seq, "stop");
+          this.timeline.publish(
+            owner,
+            `stop:${input.id}`,
+            "已停止尚未提交的操作。",
+            "status",
+            input.id,
+          );
+        });
+        return;
+      }
+      if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      const previousImpact =
+        typeof impact === "object"
+          ? impact
+          : decision.pending === "uncertain"
+            ? "uncertain"
+            : (impact ?? (this.options.interpret ? "unrelated" : undefined));
+      if (decision.pending === "unrelated" && "pickup" in decision && decision.pickup) {
+        const pickup = decision.pickup;
+        if (!last.actionable || decision.save) throw Error("Conflicting original request");
+        this.store.write(() => {
+          if (ordinary && hasEffects) {
+            const note = this.actions.assess(owner, input.seq, previousImpact);
+            if (note) this.timeline.publish(owner, `prior:${input.id}`, note, "status", input.id);
+          }
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          if (decision.interests?.length) {
+            if (!this.proactive) throw Error("attention unavailable");
+            const receipt = this.proactive.apply(input, decision.interests);
+            this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
+          }
+          this.pickups.prepare(input, pickup);
+        });
+        return;
+      }
+      if (
+        (decision.pending !== "unrelated" && !(ordinary && decision.pending === "uncertain")) ||
+        !this.answer
+      )
+        throw Error("cannot safely interpret");
+      // Remember even a brief gap. An empty poll may reopen the barrier before a
+      // submitted answer settles, but it cannot guarantee that work was unpaid.
+      if (binding)
+        unwatch = this.store.subscribe((changed) => {
+          if (changed !== owner || interrupted || this.closed) return;
+          const current = this.inbox.binding(owner);
+          if (!current?.recovering && !current?.blocked) return;
+          interrupted = true;
+          controller.abort();
+        });
+      const output = await abortable(this.answer(turn), controller.signal);
+      unwatch?.();
+      unwatch = undefined;
+      if (!active() || controller.signal.aborted) return;
+      if (!output?.trim()) throw Error("empty answer");
+      this.store.write(() => {
+        if (!active()) return;
+        let receipt = "";
+        if (ordinary && hasEffects) {
+          const note = this.actions.assess(owner, input.seq, previousImpact);
+          if (note) receipt = `\n${note}`;
+        }
+        let saved: import("./artifacts.ts").ArtifactVersion | undefined;
+        if (decision.pending === "unrelated" && "save" in decision && decision.save) {
+          const selected = this.timeline.get(owner, decision.save.message);
+          if (
+            !last.actionable ||
+            !selected ||
+            selected.role !== "assistant" ||
+            selected.kind === "deleted" ||
+            selected.kind === "status" ||
+            selected.seq >= input.seq ||
+            (input.replyTo
+              ? input.replyTo !== selected.id
+              : !fixed.some((m) => m.id === selected.id))
+          )
+            throw Error("unavailable selection");
+          const version = this.artifacts.save(owner, {
+            requestId: `save:${input.id}`,
+            kind: "document",
+            title: clean(decision.save.title),
+            bytes: new TextEncoder().encode(selected.text),
+            sourceMessage: selected.id,
+          });
+          saved = version;
+          receipt += `\n已另存《${version.title}》第 ${version.version} 版。`;
+        }
+        // A batch may contain an amended request. Respond once, to the complete ordered batch.
+        this.inbox.resolve(owner, input.seq, "unrelated");
+        if (
+          decision.interests !== undefined &&
+          (!Array.isArray(decision.interests) || decision.interests.length)
+        ) {
+          if (
+            !this.proactive ||
+            decision.pending !== "unrelated" ||
+            (!last.actionable && last.reason !== "recovered")
+          )
+            throw Error("unavailable interest control");
+          const note = this.proactive.apply(input, decision.interests, !last.actionable);
+          if (note) receipt += `\n${note}`;
+        }
+        const reply = this.timeline.publish(
+          owner,
+          `reply:${input.id}`,
+          output + receipt,
+          "chat",
+          input.id,
+        );
+        if (saved) linkOriginal(this.store, owner, reply.id, saved);
+      });
+      if (last.actionable && decision.pending === "unrelated" && !decision.noResearch)
+        this.proactive?.observe(input);
+      // A normal turn can release earlier, unsent work only after a distinct judgment
+      // about that work. Do not infer permission from a successful chat response.
+      if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
+        for (const step of this.actions.list(owner)) {
+          if (!active() || controller.signal.aborted || this.actions.pauseReason(owner)) break;
+          if (step.step === "mail:body" && step.state === "ready")
+            await this.mail.submit(owner, step.source);
+        }
+      }
+    } catch {
+      if (!interrupted && active())
+        this.store.write(() => {
+          this.inbox.resolve(owner, input.seq, "uncertain");
+          this.timeline.publish(
+            owner,
+            `paused:${input.id}`,
+            "暂时无法判断这条消息，相关操作已暂停。可以继续说明，或直接说“停止”。",
+            "status",
+            input.id,
+          );
+        });
+    } finally {
+      unwatch?.();
+      clearTimeout(timer);
+      if (this.running.get(owner) === controller) this.running.delete(owner);
+      // Commit the hold before the scheduler can process a drain for this owner.
+      if (interrupted && !this.closed) this.inbox.holdInterrupted(owner, input.seq);
+    }
+  }
+
+  /** A binding-scoped read. Expired legacy pickup instructions never get replayed. */
+  original(
+    account: Pick<Batch, "owner" | "sender" | "bot" | "generation">,
+    artifactId: string,
+    version: number,
+  ) {
+    const b = this.inbox.binding(account.owner);
+    if (
+      !b ||
+      b.bot !== account.bot ||
+      b.sender !== account.sender ||
+      b.generation !== account.generation ||
+      b.blocked
+    )
+      throw Error("inactive binding");
+    return this.artifacts.read(account.owner, artifactId, version);
+  }
+
+  /** Stop model work first. A channel can still finish its last receipt on the writer. */
+  quiesce() {
+    if (this.closed) return;
+    this.closed = true;
+    this.proactive?.close();
+    for (const controller of this.running.values()) controller.abort();
+  }
+
+  close() {
+    this.quiesce();
+    this.store.close();
+  }
+}
+
+function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(Error("cancelled"));
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+export { createProviderStream } from "./conversation.ts";
+export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts";
+export { personalHttps } from "./https.ts";
+export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
+export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
+export type { Continuation, Original, ResearchProvider } from "./research.ts";

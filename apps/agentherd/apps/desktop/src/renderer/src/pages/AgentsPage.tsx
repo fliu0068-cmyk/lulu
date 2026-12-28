@@ -270,6 +270,18 @@ function AgentRow({ agent }: { agent: AgentView }) {
 
 export function AgentsPage() {
   const agents = useApp((s) => s.agents);
+  const coding = useApp((s) => s.coding);
+  if (coding !== "available") {
+    return (
+      <div className="text-ink-muted">
+        {coding === "absent"
+          ? "编程扩展未安装，仍可在桌宠里聊天。"
+          : coding === "unavailable"
+            ? "编程扩展暂时不可用，仍可在桌宠里聊天。"
+            : "正在加载编程扩展…"}
+      </div>
+    );
+  }
   const ready = agents.filter((a) => a.state === "ready").length;
   return (
     <div className="flex flex-col gap-7">

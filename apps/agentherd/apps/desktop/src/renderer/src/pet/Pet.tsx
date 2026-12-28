@@ -364,8 +364,9 @@ export function Pet() {
     h.status()
       .then(onStatus)
       .catch(() => undefined);
-    h.tasks()
-      .then((t) => setTasks(t.tasks))
+    void Promise.resolve()
+      .then(() => h.tasks?.())
+      .then((t) => t && setTasks(t.tasks))
       .catch(() => undefined);
     const offEvent = bridge.onEvent((e) => {
       if (e.topic === "pet") apply(e.data, false);

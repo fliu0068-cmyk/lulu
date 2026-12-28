@@ -1,0 +1,101 @@
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { build, type Plugin } from "vite";
+import { modelPackages, serviceMetadata } from "./build-personal-service-lock.ts";
+import { personalBuildDestination } from "./personal-build-destination.ts";
+
+const workspace = resolve(import.meta.dirname, "../../..");
+const root = join(workspace, "packages/personal-service");
+const destination = personalBuildDestination(process.argv.slice(2));
+
+const modules = new Set<string>();
+const imports = new Set<string>();
+const allowed = new Set<string>([
+  ...modelPackages,
+  "@earendil-works/pi-ai/compat",
+  "@earendil-works/pi-ai/providers/all",
+  "node:crypto",
+  "node:fs",
+  "node:https",
+  "node:path",
+  "node:sqlite",
+  "node:tls",
+  "node:net",
+  "node:util",
+]);
+function localModule(id: string) {
+  const name = relative(workspace, id).split(sep).join("/");
+  if (
+    !/^packages\/(personal-service|herder-loop)\/src\/[\w-]+\.ts$/u.test(name) &&
+    name !== "packages/rules/src/redact.ts"
+  )
+    throw Error(`Unexpected source module in personal service: ${name}`);
+  return name;
+}
+const boundary: Plugin = {
+  name: "personal-service-boundary",
+  moduleParsed(info) {
+    localModule(info.id);
+  },
+  generateBundle(_options, outputs) {
+    for (const output of Object.values(outputs)) {
+      if (output.type !== "chunk" || output.fileName !== "run.mjs")
+        throw Error(`Unexpected service output: ${output.fileName}`);
+      for (const [id, module] of Object.entries(output.modules)) {
+        const name = localModule(id);
+        if (module.renderedLength > 0) modules.add(name);
+      }
+      for (const id of [...output.imports, ...output.dynamicImports]) {
+        if (!allowed.has(id)) throw Error(`Unexpected runtime import: ${id}`);
+        imports.add(id);
+      }
+    }
+  },
+};
+const meta = serviceMetadata(workspace);
+const result = await build({
+  root,
+  configFile: false,
+  envFile: false,
+  publicDir: false,
+  plugins: [boundary],
+  logLevel: "error",
+  ssr: { noExternal: true },
+  build: {
+    ssr: join(root, "src/entry.ts"),
+    target: "node24",
+    write: false,
+    minify: false,
+    rollupOptions: {
+      external: (id) => allowed.has(id),
+      output: { format: "es", entryFileNames: "run.mjs", inlineDynamicImports: true },
+    },
+  },
+});
+if (Array.isArray(result) || !("output" in result) || result.output.length !== 1)
+  throw Error("Expected one standalone ESM entry");
+const [entry] = result.output;
+if (entry.type !== "chunk" || !modules.size || !imports.size)
+  throw Error("Missing service module evidence");
+
+// Claim the name only after compilation and lock validation. Never empty an existing directory.
+mkdirSync(dirname(destination), { recursive: true });
+mkdirSync(destination, { mode: 0o700 });
+const write = (name: string, content: string) =>
+  writeFileSync(join(destination, name), content, { flag: "wx" });
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+write("run.mjs", entry.code);
+copyFileSync(join(root, "bin/host.mjs"), join(destination, "host.mjs"));
+write("package.json", json(meta.manifest));
+write("pnpm-lock.yaml", meta.lock);
+write("modules.json", json({ sources: [...modules].sort(), imports: [...imports].sort() }));
+mkdirSync(join(destination, "licenses"));
+for (const [source, notice] of [
+  ["LICENSE", "AgentHerd-MIT.txt"],
+  ["packages/herder-loop/LICENSE", "Pi-agent-loop-MIT.txt"],
+]) {
+  copyFileSync(join(workspace, source), join(destination, "licenses", notice));
+}
+console.log(
+  `Built run.mjs from ${modules.size} source modules with ${imports.size} runtime imports.`,
+);

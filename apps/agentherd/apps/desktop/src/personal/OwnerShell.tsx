@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import portrait from "../../../../../../desktop/renderer/lulu.png";
+import { PersonalConversation } from "../renderer/src/PersonalConversation.tsx";
+import { createPersonalStore, type PersonalStore } from "../renderer/src/personal-store.ts";
+import type { OwnerAction, OwnerBridge, OwnerState } from "../shared/personal-owner.ts";
+import { guidance, nextStep, pending } from "./owner-guidance.ts";
+import "./owner.css";
+
+const service = { running: "运行中", stopped: "已暂停", starting: "启动中", failed: "启动失败" };
+const usage = { pilot: "试用模式", ongoing: "持续模式", unavailable: "用量配置待核对" };
+const model = {
+  missing: "未设置",
+  configured: "已配置",
+  exhausted: "次数已用完",
+  unavailable: "暂不可用",
+};
+const weixin = {
+  unbound: "未登录",
+  scanning: "等待扫码",
+  recovering: "正在补收",
+  polling: "正在收信",
+  offline: "未收取",
+  expired: "登录已失效",
+};
+const timeline = {
+  online: "已同步",
+  offline: "离线",
+  connecting: "正在同步",
+  revoked: "配对已撤销",
+};
+
+function Timeline({ session }: { session: PersonalStore }) {
+  const { phase } = useSyncExternalStore(session.subscribe, session.getState);
+  return <>{timeline[phase]}</>;
+}
+
+function Settings({
+  state,
+  session,
+  act,
+  back,
+}: {
+  state: OwnerState;
+  session?: PersonalStore;
+  act: (action: OwnerAction) => void;
+  back: () => void;
+}) {
+  const { status, busy, error, checked, configured, revoked, legacy } = state;
+  const [confirm, setConfirm] = useState<"forget" | "pause" | "revoke">();
+  const title = useRef<HTMLHeadingElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (confirm) cancel.current?.focus();
+  }, [confirm]);
+  useEffect(() => {
+    title.current?.focus();
+  }, []);
+  const [action, label, help, heading] = nextStep(state);
+  function button(type: OwnerAction, text: string, primary = false) {
+    const allowed = type === "cancel" || type === "forget";
+    return (
+      <button
+        type="button"
+        className={primary ? "owner-primary" : undefined}
+        disabled={!!confirm || (!!busy && !allowed)}
+        onClick={() => {
+          if (type === "forget" || type === "revoke" || type === "pause") setConfirm(type);
+          else act(type);
+        }}
+      >
+        {text}
+      </button>
+    );
+  }
+  const pause = status?.service === "stopped";
+  return (
+    <main className="lulu-personal owner-settings">
+      <header>
+        <img src={portrait} alt="" width={44} height={44} />
+        <div>
+          <h1 ref={title} tabIndex={-1}>
+            {configured || session ? "连接设置" : "连接噜噜"}
+          </h1>
+          <small>
+            {legacy
+              ? "临时设备连接"
+              : configured
+                ? "私人服务 · 这台 Mac"
+                : "在 Mac 和微信继续同一段对话"}
+          </small>
+        </div>
+        {session && (
+          <button type="button" onClick={back}>
+            返回对话
+          </button>
+        )}
+      </header>
+      <section aria-label="私人连接">
+        {revoked && <p role="alert">这台 Mac 的配对已撤销。重新配对前不会读取对话。</p>}
+        {error && <p role="alert">{guidance[error]}</p>}
+        {!legacy && (
+          <div className="owner-step">
+            <h2>{busy ? pending[busy] : heading}</h2>
+            <p role="status">
+              {busy
+                ? busy === "login"
+                  ? "请在微信中确认。若扫错账号，请取消后重试。"
+                  : "请稍候，完成后会更新此页。"
+                : help}
+            </p>
+            {busy === "login" || busy === "model"
+              ? button("cancel", "取消操作")
+              : button(action, label, true)}
+          </div>
+        )}
+        {(configured || session) && (
+          <>
+            <div className="owner-heading">
+              <h2>连接状态</h2>
+              {!legacy && action !== "refresh" && button("refresh", "刷新状态")}
+            </div>
+            <dl>
+              {!legacy && (
+                <>
+                  <div>
+                    <dt>私人服务</dt>
+                    <dd>
+                      {status ? service[status.service] : "待核对"}
+                      {status?.usagePolicy && <small>{usage[status.usagePolicy]}</small>}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>模型</dt>
+                    <dd>
+                      {status ? model[status.model] : "待核对"}
+                      {status && status.attempts !== null && (
+                        <small>
+                          已请求 {status.attempts}
+                          {status.limit !== null ? ` / ${status.limit}` : ""} 次
+                        </small>
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>微信接收</dt>
+                    <dd>{status ? weixin[status.weixin] : "待核对"}</dd>
+                  </div>
+                  <div>
+                    <dt>微信回复</dt>
+                    <dd>
+                      {status ? (status.canSend ? "具备发送条件" : "暂不能发送") : "待核对"}
+                      {status?.submissions != null && (
+                        <small>累计提交 {status.submissions} 条</small>
+                      )}
+                      {status &&
+                        status.usagePolicy !== "unavailable" &&
+                        status.remainingSends !== null && (
+                          <small>试用剩余 {status.remainingSends} 条</small>
+                        )}
+                    </dd>
+                  </div>
+                </>
+              )}
+              <div>
+                <dt>本机对话</dt>
+                <dd>
+                  {session ? <Timeline session={session} /> : revoked ? "已撤销" : "尚未配对"}
+                </dd>
+              </div>
+            </dl>
+            {checked && (
+              <small>
+                上次核对 {new Date(checked).toLocaleTimeString()} · 配置模型后，请通过对话验证回复。
+              </small>
+            )}
+          </>
+        )}
+        {confirm ? (
+          <div className="owner-confirm">
+            <p role="alert">
+              {confirm === "pause"
+                ? "暂停会中断微信收发和 Mac 对话，也会暂停自动恢复。"
+                : confirm === "revoke"
+                  ? "撤销后会清空本窗口的消息和草稿。私人服务保留历史对话。"
+                  : legacy
+                    ? "将断开这次临时连接并清空窗口草稿。已保存的私人连接会保留，重新打开个人版即可恢复。"
+                    : "将清空本机连接和窗口草稿。远端服务和设备授权仍保留。若需取消授权，请先撤销配对。"}
+            </p>
+            <button ref={cancel} type="button" onClick={() => setConfirm(undefined)}>
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!!busy && confirm !== "forget"}
+              onClick={() => {
+                setConfirm(undefined);
+                act(confirm);
+              }}
+            >
+              确认{confirm === "pause" ? "暂停" : confirm === "revoke" ? "撤销" : "断开"}
+            </button>
+          </div>
+        ) : (
+          <div className="owner-options">
+            {pause && action !== "model" && button("model", "更换模型密钥")}
+            {pause && action !== "login" && button("login", "重新扫码")}
+            {status?.service === "running" && action !== "pause" && button("pause", "暂停服务")}
+            {!legacy &&
+              session &&
+              status?.service === "running" &&
+              button("revoke", "撤销本机配对")}
+            {(configured ||
+              session ||
+              error === "storage" ||
+              error === "folder" ||
+              error === "pair") &&
+              button("forget", legacy ? "断开临时连接" : "断开本机")}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
+
+export function OwnerShell({ owner }: { owner: OwnerBridge }) {
+  const [state, setState] = useState<OwnerState>();
+  const [settings, setSettings] = useState(false);
+  const [error, setError] = useState(false);
+  const scope = state?.scope;
+  const paired = state?.paired;
+  const session = useMemo(
+    () => (paired && scope !== undefined ? createPersonalStore(owner.chat(scope)) : undefined),
+    [owner, scope, paired],
+  );
+  const receive = useCallback((value: OwnerState) => {
+    setState((previous) => (!previous || previous.revision < value.revision ? value : previous));
+    setError(false);
+  }, []);
+  useEffect(() => {
+    const off = owner.watch(receive);
+    void owner.read().then(receive, () => setError(true));
+    return off;
+  }, [owner, receive]);
+  const show = settings || !session;
+  useEffect(() => {
+    if (!show || !state?.configured || state.busy || state.error) return;
+    const timer = setTimeout(
+      () => {
+        void owner.act(state.scope, "refresh").then(receive, () => setError(true));
+      },
+      Math.max(0, 25000 - (Date.now() - (state.checked ?? 0))),
+    );
+    return () => clearTimeout(timer);
+  }, [show, state, owner, receive]);
+  if (!state || error)
+    return (
+      <main className="lulu-personal owner-settings">
+        <section>
+          <p role="status">
+            {error ? "无法读取连接状态，请重新打开个人版。" : "正在打开个人对话…"}
+          </p>
+        </section>
+      </main>
+    );
+  function act(action: OwnerAction) {
+    if (scope === undefined) return;
+    void owner.act(scope, action).then(
+      (next) => {
+        receive(next);
+        if (action === "connect" && next.paired && !next.error) setSettings(false);
+      },
+      () => setError(true),
+    );
+  }
+  return (
+    <>
+      {session && (
+        <div hidden={show}>
+          <PersonalConversation
+            key={scope}
+            session={session}
+            onSettings={() => setSettings(true)}
+            active={!show}
+          />
+        </div>
+      )}
+      {show && (
+        <Settings
+          key={scope}
+          state={state}
+          session={session}
+          act={act}
+          back={() => setSettings(false)}
+        />
+      )}
+    </>
+  );
+}

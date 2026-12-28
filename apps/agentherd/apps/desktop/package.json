@@ -6,6 +6,8 @@
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "node scripts/build-voice.ts && node scripts/brand-dev-electron.ts && electron-vite dev",
+    "build:personal": "node scripts/build-personal.ts",
+    "build:personal-service": "node scripts/build-personal-service.ts",
     "build": "electron-vite build && node scripts/build-voice.ts",
     "build:rest-preview": "electron-vite build --mode lulu-rest-preview && node scripts/build-voice.ts",
     "start": "node scripts/brand-dev-electron.ts && electron-vite preview",
@@ -34,6 +36,7 @@
     "react-dom": "^19.2.8",
     "tailwindcss": "^4.3.3",
     "vite": "^7.3.6",
+    "yaml": "2.9.1",
     "zustand": "^5.0.15"
   }
 }

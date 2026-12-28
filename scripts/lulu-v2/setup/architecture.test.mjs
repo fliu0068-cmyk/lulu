@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { openState } from "../weixin/bridge.mjs";
 
-test("the only Weixin runtime belongs to the desktop Host", () => {
+test("the normal desktop package keeps its one legacy listener and excludes the personal service", () => {
   const modules = readdirSync(new URL("../weixin/", import.meta.url))
     .filter(name => name.endsWith(".mjs") && !name.endsWith(".test.mjs")).sort();
-  assert.deepEqual(modules, ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs", "window-request.mjs"]);
+  const legacy = ["bridge.mjs", "media.mjs", "native-channel.mjs", "spoken-decisions.mjs", "transport.mjs", "window-request.mjs"];
+  assert.deepEqual(modules, [...legacy, "personal-channel.mjs"].sort());
+  const packageScript = readFileSync(new URL("./package.sh", import.meta.url), "utf8");
+  const copied = packageScript.match(/^cp scripts\/lulu-v2\/weixin\/\{([^}]+)\}\.mjs /mu);
+  assert.deepEqual(copied?.[1].split(",").map((name) => name + ".mjs").sort(), legacy);
+  assert.doesNotMatch(packageScript, /weixin\/(?:personal|\*)/u);
   for (const path of ["../weixin-supervisor/listener.mjs", "../../../desktop/main.cjs",
     "../../../src/mini_harness/lulu/service.py"]) {
     assert.equal(existsSync(new URL(path, import.meta.url)), false, path);

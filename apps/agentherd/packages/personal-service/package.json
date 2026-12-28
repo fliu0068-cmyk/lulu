@@ -1,0 +1,23 @@
+{
+  "name": "@agentherd/personal-service",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/run.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run --root ../.. packages/personal-service",
+    "demo": "node bin/demo.ts"
+  },
+  "dependencies": {
+    "@agentherd/herder-loop": "workspace:*",
+    "@agentherd/rules": "workspace:*",
+    "@earendil-works/pi-ai": "1.5.0",
+    "@earendil-works/pi-schema": "1.5.0"
+  }
+}

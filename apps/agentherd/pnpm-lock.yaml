@@ -75,6 +75,9 @@ importers:
       vite:
         specifier: ^7.3.6
         version: 7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)(yaml@2.9.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       zustand:
         specifier: ^5.0.15
         version: 5.0.16(@types/react@19.3.0)(react@19.3.1)
@@ -258,6 +261,21 @@ importers:
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+
+  packages/personal-service:
+    dependencies:
+      '@agentherd/herder-loop':
+        specifier: workspace:*
+        version: link:../herder-loop
+      '@agentherd/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@earendil-works/pi-ai':
+        specifier: 1.5.0
+        version: 1.5.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/signature-v4@5.7.5)(undici@7.30.1)(ws@8.22.1)(zod@4.6.7)
+      '@earendil-works/pi-schema':
+        specifier: 1.5.0
+        version: 1.5.0
 
   packages/pi-acp:
     dependencies:

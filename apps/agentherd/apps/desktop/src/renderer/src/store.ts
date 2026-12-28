@@ -57,7 +57,12 @@ export interface Toast {
   text: string;
 }
 
+type ExtensionState = "loading" | "available" | "absent" | "unavailable";
+
 interface AppState {
+  coding: ExtensionState;
+  taskService: ExtensionState;
+  lastSyncAt: number | undefined;
   connected: boolean;
   loaded: boolean;
   status: HostStatus | undefined;
@@ -141,6 +146,9 @@ function hashPage(): Page | undefined {
 export const useApp = create<AppState>()((set, get) => ({
   connected: false,
   loaded: false,
+  coding: "loading",
+  taskService: "loading",
+  lastSyncAt: undefined,
   status: undefined,
   tasks: undefined,
   pet: undefined,
@@ -234,16 +242,18 @@ function applyEvent(event: HostEvent): void {
       useApp.setState({ status: event.data });
       break;
     case "tasks":
-      useApp.setState({ tasks: event.data });
+      ++taskRevision;
+      useApp.setState({ tasks: event.data, taskService: "available" });
       break;
     case "pet":
-      useApp.setState({ pet: event.data });
+      useApp.setState({ pet: event.data, lastSyncAt: Date.now() });
       break;
     case "models":
       useApp.setState({ models: event.data });
       break;
     case "agents":
-      useApp.setState({ agents: event.data });
+      ++agentRevision;
+      useApp.setState({ agents: event.data, coding: "available" });
       break;
     case "apps":
       useApp.setState({ apps: event.data });
@@ -290,29 +300,67 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
-/** Loads everything from the host. Shows a toast on failure unless `quiet`. */
+// Extension calls can be missing, throw before returning a promise or hang. Never
+// block the conversation on them or overwrite a newer event with an older reply.
+let taskRevision = 0;
+let agentRevision = 0;
+let pollingTasks = false;
+
+async function loadTasks(h: RemoteHost): Promise<void> {
+  const revision = ++taskRevision;
+  if (typeof h.tasks !== "function") {
+    useApp.setState({ tasks: undefined, taskService: "absent" });
+    return;
+  }
+  pollingTasks = true;
+  try {
+    const tasks = await h.tasks();
+    if (revision === taskRevision) useApp.setState({ tasks, taskService: "available" });
+  } catch {
+    if (revision === taskRevision) useApp.setState({ taskService: "unavailable" });
+  } finally {
+    pollingTasks = false;
+  }
+}
+
+async function loadAgents(h: RemoteHost): Promise<void> {
+  const revision = ++agentRevision;
+  if (typeof h.agents !== "function") {
+    useApp.setState({ agents: [], coding: "absent" });
+    return;
+  }
+  try {
+    const agents = await h.agents();
+    if (revision === agentRevision) useApp.setState({ agents, coding: "available" });
+  } catch {
+    if (revision === agentRevision) useApp.setState({ coding: "unavailable" });
+  }
+}
+
+/** Load the full installation's shell and conversation, then refresh optional extensions. */
 export async function loadAll(quiet = false): Promise<boolean> {
   try {
     const h = host();
-    const [status, tasks, models, providers, setup, agents] = await Promise.all([
+    const previous = useApp.getState().pet;
+    const [status, pet, models, providers, setup] = await Promise.all([
       h.status(),
-      h.tasks(),
+      h.pet(),
       h.models(),
       h.providers(),
       h.setupState(),
-      h.agents(),
     ]);
     const first = !useApp.getState().loaded;
     useApp.setState({
       status,
-      tasks,
+      ...(previous === useApp.getState().pet ? { pet, lastSyncAt: Date.now() } : {}),
       models,
       providers,
       setup,
-      agents,
       connected: true,
       loaded: true,
     });
+    void loadTasks(h);
+    void loadAgents(h);
     // The first run opens by itself once, when setup is not finished. A page in the hash is a
     // preview of that page, so it does not.
     if (first && window.location.hash === "" && needsOnboarding(status, models) && !firstRunDone())
@@ -346,12 +394,7 @@ export function startStore(): void {
     else void loadAll(true);
   }, 2000);
   setInterval(() => {
-    if (!useApp.getState().loaded) return;
-    host()
-      .tasks()
-      .then((tasks) => useApp.setState({ tasks }))
-      .catch(() => {
-        // Poll failures are expected while the host restarts; the banner covers it.
-      });
+    const { loaded, connected, taskService } = useApp.getState();
+    if (loaded && connected && !pollingTasks && taskService !== "absent") void loadTasks(host());
   }, 5000);
 }

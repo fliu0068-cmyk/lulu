@@ -1,0 +1,271 @@
+// Run with Node 24, an isolated Electron runtime and a fresh personal build.
+// The harness is never bundled. It blocks all production child processes.
+import assert from "node:assert/strict";
+import childProcess, { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Duplex } from "node:stream";
+import { setTimeout as wait } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const script = fileURLToPath(import.meta.url);
+const origin = "https://127.0.0.1:4433";
+const auth = { ownerId: "sample", deviceId: "10c4459c-6bc2-4c7c-847f-90d8a838689f", generation: 1 };
+
+function fixtures(root) {
+  const connectionDirectory = join(root, "private");
+  mkdirSync(connectionDirectory, { mode: 0o700 });
+  for (const [name, data] of Object.entries({
+    target: "192.0.2.1",
+    identity: "sample",
+    known_hosts: "192.0.2.1 ssh-ed25519 AAAA",
+  }))
+    writeFileSync(join(connectionDirectory, name), data, { mode: 0o600 });
+  writeFileSync(
+    join(root, "local.cnf"),
+    "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=local\n[dn]\nCN=test\n[local]\nsubjectAltName=IP:127.0.0.1\n",
+  );
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-new",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-config",
+      "local.cnf",
+      "-keyout",
+      "leaf.key",
+      "-x509",
+      "-out",
+      "leaf.crt",
+    ],
+    { cwd: root, stdio: "ignore" },
+  );
+  return { connectionDirectory };
+}
+
+function server() {
+  const server = createServer(
+    { key: readFileSync("leaf.key"), cert: readFileSync("leaf.crt") },
+    async (req, res) => {
+      for await (const _ of req) {
+        /* Drain this synthetic request. */
+      }
+      assert.equal(req.headers.authorization, `Bearer ${"x".repeat(43)}`);
+      const page = {
+        latest: 1,
+        messages: [
+          {
+            id: "m1",
+            seq: 1,
+            version: 1,
+            at: 1,
+            owner: auth.ownerId,
+            role: "assistant",
+            source: "service",
+            text: "合成对话",
+          },
+        ],
+      };
+      const reply = {
+        "/v1/pair": { ...auth, token: "x".repeat(43) },
+        "/v1/identity": auth,
+        "/v1/history": page,
+        "/v1/ack": {},
+        "/v1/typing": {},
+      };
+      assert(Object.hasOwn(reply, req.url));
+      res.end(JSON.stringify(reply[req.url]));
+    },
+  );
+  server.emit("connection", Duplex.from({ readable: process.stdin, writable: process.stdout }));
+}
+
+async function main() {
+  const [runtime, build] = process.argv.slice(2).map((p) => resolve(p));
+  assert(existsSync(runtime) && existsSync(join(build, "main.js")));
+  const root = mkdtempSync(join(tmpdir(), "smoke-"));
+  try {
+    const frame = fixtures(root);
+    for (const trial of ["empty", "pipe", "resume"]) {
+      if (trial === "resume") writeFileSync(join(root, "ongoing"), "");
+      const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
+        cwd: root,
+        timeout: 22000,
+        input: trial === "pipe" ? JSON.stringify(frame) : "",
+        env: {
+          HOME: root,
+          TMPDIR: root,
+          PATH: "/usr/bin:/bin",
+          XDG_CONFIG_HOME: root,
+          XDG_CACHE_HOME: root,
+        },
+        encoding: "utf8",
+      });
+      if (result.status !== 0 || !result.stdout.includes("PASSED")) {
+        const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
+        throw Error(`Failed ${trial} at ${stage}`);
+      }
+      console.log(`Passed personal Electron ${trial}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function electron() {
+  const { app, BrowserWindow } = await import("electron");
+  const [build, node, trial] = process.argv.slice(2);
+  const root = process.cwd();
+  assert(existsSync(join(root, "local.cnf")));
+  app.commandLine.appendSwitch("use-mock-keychain");
+  app.commandLine.appendSwitch("disable-background-networking");
+  app.setPath("appData", root);
+  app.setPath("userData", root);
+  app.setPath("sessionData", root);
+  const spawn = childProcess.spawn;
+
+  childProcess.spawn = (executable, args) => {
+    assert.equal(executable, "/usr/bin/ssh");
+    assert.equal(args.at(-2), "ubuntu@192.0.2.1");
+    const command = args.at(-1);
+    assert(["lulu-tunnel", "lulu-control"].includes(command));
+    return spawn(node, [script, command], { env: {}, cwd: root, stdio: "pipe" });
+  };
+  syncBuiltinESMExports();
+  BrowserWindow.prototype.show = () => {};
+  const step = (name) => console.log(`CHECK ${name}`);
+  step("launch");
+  await import(pathToFileURL(join(build, "main.js")).href);
+  await app.whenReady();
+  const until = async (test) => {
+    for (let i = 0; i < 100; i++) {
+      if (await test()) return;
+      await wait(50);
+    }
+    throw Error("deadline");
+  };
+  await until(() => BrowserWindow.getAllWindows().length === 1);
+  const window = BrowserWindow.getAllWindows()[0];
+  const web = window.webContents;
+  window.setContentSize(320, 560);
+  const run = (source) => web.executeJavaScript(source);
+  const has = (text) => run(`document.body?.innerText.includes(${JSON.stringify(text)})`);
+  const click = (text) =>
+    run(
+      "Array.from(document.querySelectorAll('button')).find(b=>b.textContent===" +
+        JSON.stringify(text) +
+        ")?.click()",
+    );
+  const fits = () =>
+    run(
+      "Array.from(document.querySelectorAll('main,header,section,footer')).filter(e=>e.offsetWidth).every(e=>e.scrollWidth<=e.clientWidth+1)",
+    );
+  step("shell");
+  await until(() => run("!!document.querySelector('main')"));
+  assert.equal(app.getName(), "Lulu Personal");
+  assert.equal(app.getPath("userData"), join(root, "Lulu Personal"));
+  if (trial === "empty") {
+    await until(() => has("选择连接文件夹"));
+    assert(await fits());
+    assert(
+      await run("typeof window.require==='undefined' && !window.agentherd && !window.luluPersonal"),
+    );
+  } else {
+    if (trial === "pipe") {
+      step("setup");
+      await until(() => has("连接这台 Mac"));
+      assert(await has("本机尚未配对"));
+      assert(await has("正在收信"));
+      assert(await fits());
+      assert(await run("Object.keys(window.luluOwner).sort().join(',')==='act,chat,read,watch'"));
+      assert(
+        await run(
+          "window.luluOwner.read().then(s=>!JSON.stringify(s).includes('192.0.2.1') && s.status?.weixin==='polling')",
+        ),
+      );
+      step("keyboard");
+      await run("document.querySelector('button.owner-primary').focus()");
+      web.debugger.attach("1.3");
+      for (const type of ["keyDown", "char", "keyUp"])
+        await web.debugger.sendCommand("Input.dispatchKeyEvent", {
+          type,
+          key: "Enter",
+          code: "Enter",
+          text: "\r",
+          windowsVirtualKeyCode: 13,
+        });
+      web.debugger.detach();
+    }
+    step("chat");
+    await until(() => has("合成对话"));
+    assert(await fits());
+    await run(`const area=document.querySelector('textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'仅此窗口保留');
+      area.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await click("设置");
+    step("settings");
+    await until(() => has("微信接收"));
+    if (trial === "resume") {
+      await until(() => has("微信已具备回复条件"));
+      assert(await has("持续模式"));
+      assert(await has("累计提交 12 条"));
+      assert(await has("已请求 9 次"));
+      assert(!(await has("试用剩余")));
+    } else await until(() => has("等待微信发来消息"));
+    assert(await fits());
+    await click("返回对话");
+    await until(() => has("合成对话"));
+    assert(await run("document.querySelector('textarea').value==='仅此窗口保留'"));
+    assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
+    const invitations = readFileSync("invitations", "utf8").length;
+    assert.equal(invitations, 1);
+  }
+  console.log("PASSED");
+  window.close();
+}
+
+if (process.versions.electron) {
+  void electron().catch(async () => {
+    (await import("electron")).app.exit(1);
+  });
+} else if (process.argv[2] === "lulu-tunnel") server();
+else if (process.argv[2] === "lulu-control") {
+  const { appendFileSync } = await import("node:fs");
+  const { createInterface } = await import("node:readline");
+  createInterface({ input: process.stdin }).once("line", (line) => {
+    const { op } = JSON.parse(line);
+    assert(["status", "invite"].includes(op));
+    if (op === "invite") appendFileSync("invitations", "1");
+    const data =
+      op === "invite"
+        ? { origin, cert: readFileSync("leaf.crt", "utf8"), invite: "x".repeat(43) }
+        : {
+            service: "running",
+            model: "configured",
+            weixin: "polling",
+            canSend: false,
+            attempts: 0,
+            limit: 20,
+            remainingSends: 6,
+            ...(existsSync("ongoing")
+              ? {
+                  usagePolicy: "ongoing",
+                  ongoingCanSend: true,
+                  attempts: 9,
+                  limit: null,
+                  submissions: 12,
+                  remainingSends: null,
+                }
+              : {}),
+          };
+    process.stdout.write(`${JSON.stringify({ ok: true, ...data })}\n`);
+  });
+} else await main();

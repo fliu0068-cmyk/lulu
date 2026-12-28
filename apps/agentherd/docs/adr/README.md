@@ -168,3 +168,9 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0162](0162-lulu-academic-originals.md) | Compare owner-shared study originals and verify official admission rounds | Local implementation |
 | [0163](0163-lulu-discovery-conversation.md) | Keep discovery conversation separate from owner commands | Local implementation |
 | [0164](0164-lulu-offline-job-invitation.md) | Offer one offline internship when the conversation is idle | Offline demo only |
+| [0165](0165-lulu-personal-service.md) | One owner conversation in a separate Lulu service | Local implementation |
+| [0166](0166-personal-service-host.md) | Run the personal service without a desktop process | Local implementation |
+| [0167](0167-private-owner-controller.md) | Manage one private profile independently of chat | Local implementation |
+| [0168](0168-private-mac-connection.md) | Open the private Mac client before pairing | Local implementation |
+| [0169](0169-signed-personal-update.md) | Sign the program separately from the private service connection | Local implementation |
+| [0170](0170-managed-usage-policy.md) | Let a local operator select ongoing managed usage | Local implementation |

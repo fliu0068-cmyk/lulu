@@ -177,9 +177,9 @@ export function LuluAssistant({
   const bridge = window.agentherd;
   useEffect(() => {
     window.speechSynthesis?.getVoices();
-    void bridge.host
-      .agents()
-      .then(setAgents)
+    void Promise.resolve()
+      .then(() => bridge.host.agents?.())
+      .then((agents) => (agents ? setAgents(agents) : setFeedback("编程扩展未安装")))
       .catch(() => setFeedback("无法读取执行器"));
     return () => window.speechSynthesis?.cancel();
   }, []);

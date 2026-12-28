@@ -1,5 +1,8 @@
 # 01. Product
 
+For the separate Lulu personal entry, see [the service boundary](10-personal-service.md).
+The existing Host behavior on this page still applies to coding sessions.
+
 ## 1. Problem
 
 A developer who runs several coding agents at the same time (Claude Code, Codex, OpenCode,
