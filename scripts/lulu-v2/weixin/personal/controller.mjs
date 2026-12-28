@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkDatabase, hostFiles, managedHost, modelAttempts } from "../../run.mjs";
+import { checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
 import { checkPrivate, openVault, validModel } from "./vault.mjs";
@@ -102,7 +102,8 @@ export function controller(root, adapters) {
       const verified = renewal;
       renewal = false;
       channel = managedChannel(vault,verified,state => { weixin = state; });
-      if (files.capabilities) channel.adapters = adapters;
+      // The host reads the current selection on each start, including after a pause.
+      channel.adapters = { interpret: interpretOriginals, ...adapters };
       channel.onModelResponse = available => { unavailable = !available; };
       const opened = await managedHost("serve",root,key,channel);
       if (!opened) throw Error("startup");

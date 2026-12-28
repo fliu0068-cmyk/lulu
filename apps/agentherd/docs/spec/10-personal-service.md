@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -130,6 +130,77 @@ then recheck the binding, activity, topic, seen state and message when claiming.
 extend the opening's lifetime by rechecking. A scheduled wake may submit only its own
 opening. It cannot drain the document queue or start a mail operation.
 
+## Exact saves and owner pickup
+
+The opt-in `interpretOriginals` adapter parses a complete owner instruction. It has
+no file paths, mail sender, model tools or task launcher. Select `save` and `pickup`
+separately on a capability-enabled host. The default read-only entry stays closed.
+A caller with a different interpreter must still pass the admission, version and
+source checks. These supported owner phrases also serve as test fixtures.
+
+| Owner input | Effect |
+| --- | --- |
+| `保存刚才那版为《周报.md》` | Save the quoted draft or immediately preceding chat answer. Without a title the copy has a generic name. |
+| `把这份另存为《周报.md》` | When quoting a save receipt, read its exact original. Even the same name gets a new identity. |
+| `更新《周报.md》第1版为：新的正文` | Take the text after the delimiter verbatim. Match the exact base at intake. Require a quote for a conflict or duplicate name. |
+| `把2026-12-26的《报告.html》第1版发到我的微信` | Return the one matching historical original. The date is optional. |
+| `把这个原件发回我的微信` | Quote a receipt to select one particular edition. |
+| `我看到了原件` or `我已打开原件` | Quote the corresponding accepted result from the current phone binding. Record the owner's statement. |
+
+Display and match dates in Beijing time (fixed UTC+08:00), regardless of the Mac's
+current locale. A day starts at 16:00:00 UTC on the preceding date and excludes
+16:00:00 UTC on the named date. Use the historical object's own timestamp, then
+the save request time for new work, or the original draft timestamp for older
+unlabelled rows. An unknown date cannot satisfy a dated request. An imported
+HTML file keeps its original mapping. The personal service invents no past decision.
+
+A save uses `save:<owner-message-id>` within the owner's namespace. Check the
+admitted input, source version, exact bytes, length and SHA-256. Publish and
+read back in the writer transaction before linking a receipt. A stale base
+creates a conflict copy. When the latest two pending inputs are explicit edits
+from different devices against the same original and base, retain both branches.
+Earlier chat in the batch and an enabled mailbox do not discard either edit.
+Both inputs must be actionable. Commit only if the latest request is still valid
+and any mail classifier has returned the turn to conversation. A stop, correction,
+missing reference or recovered message cannot create the earlier branch.
+A failed write keeps the prior version, records no successful save and cannot
+authorize a send. No mail is sent by the file interpreter.
+
+At intake, a direct owner instruction starting with `先别投，` places a durable
+hold on each earlier unsent mail step. A draft or a private save can still run.
+This restriction applies even when a later message in the same batch becomes the
+only turn answered. Ordinary chat, a satisfied condition and a submission retry
+cannot release these holds. A separate explicit continuation can resume only its
+specified step. After this restriction, require a direct continuation such as
+`之前那封按原条件继续发。` in the owner text, in addition to the classifier's
+request selection. A label on `谢谢` is insufficient. No claim is made about
+recalling a request already submitted.
+
+For a deferred mail, match the classifier's request to independent owner evidence
+before lifting any hold. An unqualified continuation needs just one waiting mail
+for that owner. With several, require an exact reply to the original request or
+its current waiting receipt, or an ordinal such as `第二封按原条件继续发。`.
+Number the waiting mail steps in original request order when pausing them.
+Completing or cancelling one does not renumber its siblings. All supplied
+references and ordinals must agree. Reject missing positions, conflicting orders
+across repeated holds, stale or corrected receipts and unrelated quotes.
+An ordinal requires a known position for every explicit hold on every waiting
+mail for that owner. A missing older position could identify the same numbered
+mail. A direct reply without an ordinal can still select its exact request.
+Finished or cancelled competitors do not block an otherwise unique position.
+Only the matching mail step can resume. Keep other steps under the same request
+and other owners' holds intact.
+
+Require current direct phone input and a 15-minute pickup step. Bind the step to
+the owner, bot, sender, generation, version, byte count and digest. The phone path
+accepts up to 8 MiB. New text documents use a plain title, .md or .txt. Restrict
+historical attachments to the supported suffixes. Never accept path components.
+The provider file wire item carries the real encrypted upload reference and size.
+Keep the upload key, ticket and reply context outside the timeline. Check continuity,
+availability, selection, retirement, expiry and cancellation around the upload.
+An owner opening is self-reported, never inferred from a successful upload, a
+message identifier, a device sync or the Mac's export.
+
 ## Optional device capabilities
 
 POST /v1/typing accepts only one boolean named active. Lease each authenticated device
@@ -144,6 +215,22 @@ selection and device, create exclusively and never auto-open an attachment. Offl
 revoked or replaced sessions lose their selections. Revocation and a local write cannot
 form one distributed transaction.
 
+The optional `{ "catalog": true }` request to `/v1/originals` adds source times
+and separates pending title, kind, received and total size from published rows.
+A pending upload has no selectable version. Older servers can still return just
+the original array. When verifying a selection the current server reads back the
+specified ID and positive version again. Filter rows locally by date, title or
+short ID. Keep the destination, digest and content out of renderer IPC.
+
+The Mac uses the native save dialog from its main process. Before publication
+it verifies the open staging file byte for byte and rechecks the remote version,
+credentials and local selection. Create the final name by a non-replacing hard
+link. A collision leaves the existing file or symlink untouched. On normal
+failure remove only the staging inode created by this operation. An abrupt
+process or machine failure can leave an owner-only staging file. Unsupported
+filesystems fail closed. A revocation after the final identity check can still
+race the local link. See [ADR 0172](../adr/0172-personal-original-pickup.md).
+
 ## Mail, recovery and distribution
 
 Mail is optional. Explicitly distinguish advice, drafting, private save and body
@@ -155,6 +242,9 @@ Unknown submission results need independent evidence before resolution.
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
+Treat deferred mail positions as a separate optional schema group. Accept older
+checkpoints without that group and never infer past positions. Once installed,
+the group must remain complete through subsequent captures.
 The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
 inventory proving source completeness are separate rollout requirements.
 
@@ -408,7 +498,11 @@ with its pin for restart. On revocation, clear chat state and require a new
 owner action. Settings and a temporary outage preserve the current draft.
 After a failed send, stop, identity or history read, a healthy poll prompts an
 offline window to verify the device and read from its last continuous sequence.
-An empty poll is sufficient. A lost send or stop acknowledgment stays uncertain.
+An empty poll is sufficient. After verifying the same identity, restore the
+draft, quote and focused text selection unless focus has moved elsewhere.
+A missing page temporarily hides an uncertain action. Closing the gap alone
+cannot settle it. A new owner turn retires the previous stop key. For a recorded
+stop, show its linked status in the conversation after catch-up.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
@@ -420,14 +514,22 @@ configuration. Keep the ordinary managed profile read-only. For a candidate,
 set `capabilities` to 1 in the private host configuration and provide a private
 `capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
 an IANA `zone` and a nonempty `enable` array of unique capability names.
-The managed controller owns the fixed account. A change detected in either
-file invalidates the selection until a new start.
+The managed controller owns the fixed account. The host reads the current
+configuration on each service start. An operator can pause the service, change
+the selection and start it again in the same manager. Providing an adapter
+alone grants no capability. A change detected in either file while running
+invalidates the selection until a new start.
 
 The built-in `reminders` interpreter receives the current message, time,
 zone and appointment targets. It has no tools and uses the host's metered
 stream. The existing reminder validator checks the complete source and actual
-revision. Operator-injected `research`, `save` and `pickup` require a matching
-foreground interpreter. A research adapter must match the zone and provide
+revision. The private controller supplies the built-in original interpreter.
+Select `save` and `pickup` separately. Neither enables the other. A managed
+file reply requires a selected pickup, the original owner context and the
+same live binding through the upload and final message. A missing profile or
+wrong generation prevents startup. Recheck the selection during SDK backoff.
+A trusted embedding may supply a different interpreter for a combined
+research profile. A research adapter must match the zone and provide
 `available`, `provider.search`, `provider.read` and `provider.decide`. An optional
 `classify` must be callable. Reject an incomplete adapter before attaching the
 listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
@@ -438,8 +540,9 @@ For a combined profile, first interpret the whole owner turn for pending work.
 A stop wins before any new appointment. Apply a specific interest restriction
 before creating the appointment in the same transaction. Earlier or recovered
 input can narrow existing work. Hold any superseded appointment or unresolved
-combination. A completed pickup advances the unrelated appointment review
-in its transaction, including a missing or ambiguous original.
+combination. A resolved save or pickup advances the unrelated appointment review
+in its transaction, including a failed save or a missing or ambiguous original.
+An unresolved withdrawal still keeps the appointment on hold.
 
 Share one listener and one writer. Start schedules after recovery, never while
 draining backlog. Stop schedules before detaching and on a broken receive
@@ -469,3 +572,11 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+### Managed file delivery during a scheduled opening
+
+A scheduled opening must not drain unrelated replies or pickups. Coalesce
+ordinary changes for the same owner until the general queue can actually
+start. If a reply arrives while an opening awaits its receipt, deliver it
+once after that attempt, on the same listener. Stop, revocation or recovery
+must prevent a queued submission. Keep an uncertain opening unconfirmed.

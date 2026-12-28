@@ -16,6 +16,7 @@ export function providerReceipt(value) {
 }
 
 const attached = new WeakMap();
+const immediately = (deliver) => deliver();
 export function personalChannel(service, account, transport) {
   const { owner, sender, bot, generation } = account;
   const binding = Object.freeze({ owner, sender, bot, generation });
@@ -175,12 +176,17 @@ export function personalChannel(service, account, transport) {
     if (openingId !== undefined || !active() || !service.pickups ||
         (service.capabilities && !service.capabilities.allows("pickup"))) return sent;
     return sent + await service.pickups.flush(binding, {
-      available: () => usableContext() && typeof transport.sendOriginal === "function",
+      available: () => usableContext() && typeof transport.sendOriginal === "function" &&
+        (transport.available?.() ?? true),
       send: async (id, original, signal) => {
         if (!active() || !context) return { state: "unknown" };
         signal.throwIfAborted();
+        const pinned = context;
+        const current = () => !signal.aborted && pinned === context && usableContext() &&
+          (transport.available?.() ?? true) && service.pickups.current(binding, id, original);
+        if (!current()) return { state: "unknown" };
         const receipt = providerReceipt(await transport.sendOriginal({
-          id, to: sender, context: context.token, original, signal,
+          id, to: sender, context: pinned.token, original, signal, current,
         }));
         return { state: receipt.state, receipt: receipt.serverId };
       },
@@ -226,11 +232,11 @@ export function personalChannel(service, account, transport) {
       return Promise.race([read(), cancelled]);
     },
     flush: (eligible) => flush(eligible),
-    startReminders() {
+    startReminders(enqueue = immediately) {
       if (!active() || !service.reminders || stopReminders) throw Error("reminder schedule unavailable");
-      const stop = service.reminders.start(binding, async (id, signal) => {
-        if (active()) await flush(undefined, id, signal);
-      });
+      const stop = service.reminders.start(binding, (id, signal) => enqueue(async () => {
+        if (!signal.aborted && stopReminders === release && active()) await flush(undefined, id, signal);
+      }));
       function release() {
         if (stopReminders !== release) return;
         stopReminders = undefined;
@@ -239,11 +245,11 @@ export function personalChannel(service, account, transport) {
       stopReminders = release;
       return release;
     },
-    startOpenings() {
+    startOpenings(enqueue = immediately) {
       if (!active() || !service.proactive || stopOpenings) throw Error("schedule unavailable");
-      const stop = service.proactive.start(owner, async (message) => {
-        if (active()) await flush(undefined, message.id);
-      });
+      const stop = service.proactive.start(owner, (message) => enqueue(async () => {
+        if (stopOpenings === release && active()) await flush(undefined, message.id);
+      }));
       const detach = service.store.subscribe((changed) => {
         if (changed === owner && !active()) release();
       });

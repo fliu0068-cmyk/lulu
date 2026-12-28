@@ -76,14 +76,17 @@ CREATE INDEX IF NOT EXISTS personal_waiting ON personal_inbox(owner,status,seq);
 CREATE INDEX IF NOT EXISTS personal_ready ON personal_delivery(owner,generation,state,seq,part);
 `;
 
+type ChangeScope = "general" | "opening";
+type StoreListener = (owner: string, scope: ChangeScope) => void;
+
 /** One local writer. No provider or model is called while write() holds a transaction. */
 export class PersonalStore {
   readonly db: DatabaseSync;
   readonly now: () => number;
   private closed = false;
   private writing = false;
-  private listeners = new Set<(owner: string) => void>();
-  private changed = new Set<string>();
+  private listeners = new Set<StoreListener>();
+  private changed = new Map<string, ChangeScope>();
 
   constructor(options: StoreOptions) {
     this.now = options.now ?? Date.now;
@@ -138,10 +141,11 @@ export class PersonalStore {
       | Binding
       | undefined;
   }
-  changedFor(owner: string) {
-    this.changed.add(owner);
+  changedFor(owner: string, scope: ChangeScope = "general") {
+    // A separate owner turn in the same commit still deserves its ordinary wake.
+    if (this.changed.get(owner) !== "general") this.changed.set(owner, scope);
   }
-  subscribe(listener: (owner: string) => void) {
+  subscribe(listener: StoreListener) {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -165,10 +169,10 @@ export class PersonalStore {
     }
     const owners = [...this.changed];
     this.changed.clear();
-    for (const owner of owners)
+    for (const [owner, scope] of owners)
       for (const listener of this.listeners) {
         try {
-          listener(owner);
+          listener(owner, scope);
         } catch {
           /* A disconnected subscriber cannot undo a commit. */
         }

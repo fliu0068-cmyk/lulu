@@ -1,4 +1,5 @@
 // One poller per verified binding. Network I/O never runs inside the SQLite write.
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { personalChannel } from "../personal-channel.mjs";
 
@@ -45,7 +46,7 @@ export function listenPersonal(service, account, credentials, api, options = {})
   let timeoutMs = 35000;
   const channel = personalChannel(service, account, {
     context: options.context,
-    available: options.available,
+    available: () => !signal.aborted && (options.available?.() ?? true),
     async updates({previous}) {
       current();
       const response = await api.getUpdates({ baseUrl,token,get_updates_buf:previous,timeoutMs,abortSignal:signal });
@@ -56,6 +57,20 @@ export function listenPersonal(service, account, credentials, api, options = {})
         timeoutMs = Math.max(5000, Math.min(55000, response.longpolling_timeout_ms));
       return result;
     },
+    // The default chat transport supplies neither an upload callback nor file authority.
+    sendOriginal: typeof api.uploadPersonalOriginal !== "function" ? undefined :
+      async ({ to, context, original, signal: part, current: valid }) => {
+        const abortSignal = AbortSignal.any([part, signal]);
+        const eligible = () => !abortSignal.aborted && to === auth.owner && !current().recovering &&
+          (!service.capabilities || service.capabilities.allows("pickup")) && valid();
+        if (!eligible()) throw Error("inactive pickup");
+        const item = await api.uploadPersonalOriginal({ account: auth, original, current: eligible, signal: abortSignal });
+        if (!eligible() || item?.type !== 4 || !item.file_item) throw Error("inactive pickup");
+        return api.sendPersonalText({ baseUrl, token, abortSignal, body: { msg: {
+          from_user_id: "", to_user_id: auth.owner, client_id: randomUUID(), message_type: 2,
+          message_state: 2, item_list: [item], context_token: context, run_id: randomUUID(),
+        } } });
+      },
     async send({ signal: part, body }) {
       current();
       const abortSignal = AbortSignal.any([part, signal]);
@@ -79,13 +94,13 @@ export function listenPersonal(service, account, credentials, api, options = {})
   }
   function schedule() {
     if (scheduled || signal.aborted || current().recovering) return;
-    if (service.reminders) stopAppointments = channel.startReminders();
-    if (service.proactive) stopResearch = channel.startOpenings();
+    if (service.reminders) stopAppointments = channel.startReminders(wake);
+    if (service.proactive) stopResearch = channel.startOpenings(wake);
     scheduled = true;
   }
   signal.addEventListener("abort", disarm, {once:true});
   let queued = false;
-  let sending;
+  let sending = Promise.resolve();
   let failed = false;
   function fault() {
     if (!signal.aborted) {
@@ -93,34 +108,31 @@ export function listenPersonal(service, account, credentials, api, options = {})
       controller.abort();
     }
   }
-  function wake() {
-    if (signal.aborted) return;
-    queued = true;
-    if (sending) return;
-    sending = Promise.resolve().then(async () => {
-      while (queued && !signal.aborted) {
-        queued = false;
-        if (!current().recovering) {
-          const submitted = await channel.flush();
-          if (submitted >= 32) queued = true;
-          current();
-        }
-      }
-    }).catch(fault).finally(() => {
-      sending = undefined;
-      if (queued && !signal.aborted) wake();
-    });
+  // One queue per listener. Coalesce ordinary wakes until their turn actually
+  // starts. An opening keeps its own delivery scope and never creates a general wake.
+  function wake(opening) {
+    if (signal.aborted || (!opening && queued)) return;
+    if (!opening) queued = true;
+    sending = sending.then(async () => {
+      if (!opening) queued = false;
+      if (signal.aborted || current().recovering) return;
+      if (opening) await opening();
+      else if ((await channel.flush()) >= 32) wake();
+      if (!signal.aborted) current();
+    }).catch(fault);
+    return sending;
   }
   const done = (async () => {
     let detach;
     try {
       barrier();
       if (options.context) channel.restore();
-      detach = service.store.subscribe((changed) => {
+      detach = service.store.subscribe((changed, scope) => {
         if (changed !== owner || signal.aborted) return;
         try {
           if (current().recovering) disarm();
-          else wake();
+          // The scheduler already wakes its own message. Do not drain replies or files here.
+          else if (scope !== "opening") wake();
         } catch { fault(); }
       });
       while (!signal.aborted) {

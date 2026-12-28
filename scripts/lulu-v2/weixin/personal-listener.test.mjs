@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay, setImmediate as settle } from "node:timers/promises";
+import { createFauxCore, fauxAssistantMessage } from "../../../apps/agentherd/packages/personal-service/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { managedCapabilities, profileBinding } from "../../../apps/agentherd/packages/personal-service/src/managed-capabilities.ts";
 import { PersonalService } from "../../../apps/agentherd/packages/personal-service/src/run.ts";
 import { listenPersonal, pollPage, validateLogin } from "./personal/listener.mjs";
@@ -199,3 +200,188 @@ test("a policy change during the delay prevents the next poll", async t => {
   assert.equal(reads,1);
   assert.equal(capabilities.current(),false);
 });
+
+async function pendingOpening(t, schedule, {backlog = false, managed = false} = {}) {
+  const { owner } = account;
+  let now = Date.parse("2026-12-27T02:00:00Z");
+  const appointment = schedule === "reminder";
+  const text = appointment ? "Please remind me to read notes" : "上次还没想好怎么练项目介绍。";
+  const interpret = async ({input}) => input.text === text
+    ? {op:"schedule",span:[0,text.length],body:[text.indexOf("read"),text.length],due:now+30_000}
+    : {op:"unrelated"};
+  let revoke;
+  let options;
+  if (managed) {
+    const root = mkdtempSync(join(tmpdir(),"pending-delivery-"));
+    t.after(() => rmSync(root,{recursive:true,force:true}));
+    const file = join(root,"capabilities.json");
+    writeFileSync(file,JSON.stringify({
+      version:1, binding:profileBinding(account), zone:"UTC", enable:["reminders"],
+    }),{mode:0o600});
+    const fake = createFauxCore({});
+    fake.setResponses([fauxAssistantMessage("new response")]);
+    const model = {model:fake.getModel(),streamFn:fake.streamSimple};
+    options = {model, capabilities:managedCapabilities(root,account,model,{appointment:interpret})};
+    revoke = () => writeFileSync(file,"{}");
+  } else {
+    options = {
+      conversation:async ({input})=>input.text===text ? "prior response" : "new response",
+      reminders:appointment ? {owner,zone:"UTC",interpret} : undefined,
+      proactive:appointment ? undefined : {
+        zone:"Asia/Shanghai", available:()=>true,
+        classify:async m=>m.text!==text ? [] : [{topic:"项目介绍",subject:"self",kind:"unfinished",matter:"interview",
+          span:[0,m.text.length],due:m.at+60_000}],
+        provider:{search:async()=>assert.fail("no search"),read:async()=>assert.fail("no read"),decide:async()=>"say"},
+      },
+    };
+  }
+  const service = new PersonalService({path:":memory:",now:()=>now,...options});
+  service.inbox.bind(account,now-1);
+  // Hold the first tick until the owner turn is complete and the next poll is in flight.
+  const scheduler = service.reminders ?? service.proactive;
+  const start = scheduler.start.bind(scheduler);
+  let arm;
+  scheduler.start = (...args) => {
+    let stop;
+    arm = () => { stop = start(...args); };
+    return () => stop?.();
+  };
+  const polling = Promise.withResolvers();
+  const nextPage = Promise.withResolvers();
+  const afterPage = Promise.withResolvers();
+  const submitted = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  let reads = 0, available = !backlog, armed = false, id = 600;
+  const sent = [];
+  const listener = listenPersonal(service,account,auth,{
+    async getUpdates({abortSignal}) {
+      if (++reads === 1) return page("drained");
+      if (reads === 2) return page("live",{...event(text),create_time_ms:now});
+      if (reads === 3) {
+        polling.resolve();
+        return Promise.race([nextPage.promise,waiting(abortSignal)]);
+      }
+      if (reads === 4) return page("fresh");
+      afterPage.resolve();
+      return waiting(abortSignal);
+    },
+    async sendPersonalText({body}) {
+      const message_id = String(++id);
+      sent.push(body.msg.item_list[0].text_item.text);
+      if (armed && sent.length === 1) {
+        submitted.resolve();
+        await receipt.promise;
+      }
+      return {ret:0,message_id};
+    },
+  }, {available:()=>available});
+  t.after(async () => {
+    receipt.resolve();
+    try {
+      if (managed && !service.capabilities.current()) await listener.stop().catch(()=>{});
+      else await listener.stop();
+    } finally {
+      service.close();
+    }
+  });
+  const timeout = delay(2000,null,{ref:false}).then(()=>{throw Error("test timed out");});
+  await Promise.race([polling.promise,timeout]);
+  await service.idle(owner);
+  await service.proactive?.settled(owner);
+  const prior = service.timeline.page(owner,0).messages.at(-1);
+  assert.equal(service.delivery.parts(owner,prior.id)[0].state,backlog ? "ready" : "accepted");
+  const scopes = [];
+  const flush = service.delivery.flush.bind(service.delivery);
+  service.delivery.flush = (binding,route) => {
+    scopes.push(route.openingId);
+    return flush(binding,route);
+  };
+  const pickups = t.mock.method(service.pickups,"flush");
+  now += appointment ? 30_001 : 11*60_000;
+  // Keep the long poll continuous when the synthetic clock jumps to a continuation.
+  service.receive({...account,previous:"live",next:"live",continuous:true,messages:[]});
+  available = true;
+  sent.length = 0;
+  armed = true;
+  arm();
+  await Promise.race([submitted.promise,timeout]);
+  const opening = service.timeline.page(owner,0).messages.at(-1);
+  assert.equal(reads,3);
+  assert.equal(opening.kind,"opening");
+  assert.equal(service.delivery.parts(owner,opening.id)[0].state,"submitting");
+  async function input(source) {
+    if (source === "phone") {
+      nextPage.resolve(page("new",{...event("Hi","43"),create_time_ms:now}));
+      await Promise.race([afterPage.promise,timeout]);
+    } else {
+      const {token} = service.devices.pair(service.devices.invite(owner));
+      service.devices.send(token,{requestId:"desktop",text:"Hi"});
+    }
+    await service.idle(owner);
+    await settle();
+    assert.equal(service.timeline.page(owner,0).messages.at(-1).text,"new response");
+  }
+  return {service,listener,opening,prior,scopes,sent,pickups,input,revoke,reads:()=>reads,
+    async release() { receipt.resolve(); await settle(); }};
+}
+
+for (const schedule of ["reminder", "continuation"]) {
+  test(`a ${schedule} wake does not drain older replies through the listener`, async t => {
+    const h = await pendingOpening(t,schedule,{backlog:true});
+    const {service,opening,prior,sent,scopes,pickups} = h;
+    const {owner} = account;
+    // A different owner's change during the wait does not authorize a general delivery.
+    service.timeline.publish("another","other","elsewhere");
+    await h.release();
+    assert.deepEqual(sent,[opening.text]);
+    assert.deepEqual(scopes,[opening.id]);
+    assert.equal(pickups.mock.callCount(),0);
+    assert.equal(service.delivery.parts(owner,opening.id)[0].state,"accepted");
+    assert.equal(service.delivery.parts(owner,prior.id)[0].state,"ready");
+    await h.input("desktop");
+    assert.equal(h.reads(),3);
+    assert.equal(service.delivery.parts(owner,prior.id)[0].state,"accepted");
+    assert.equal(sent.filter(body=>body===opening.text).length,1);
+    assert.ok(sent.includes("你在电脑上说「Hi」"));
+  });
+
+  for (const source of ["desktop","phone"]) {
+    test(`${source} during a pending ${schedule} is delivered within the same poll`, async t => {
+      const h = await pendingOpening(t,schedule);
+      await h.input(source);
+      assert.deepEqual(h.sent,[h.opening.text]);
+      const reads = h.reads();
+      await h.release();
+      assert.equal(h.reads(),reads);
+      const messages = source === "desktop" ? ["你在电脑上说「Hi」","new response"] : ["new response"];
+      assert.deepEqual(h.sent,[h.opening.text,...messages]);
+      assert.deepEqual(h.scopes,[h.opening.id,undefined]);
+      assert.equal(h.pickups.mock.callCount(),1);
+      const last = h.service.timeline.page(account.owner,0).messages.at(-1);
+      assert.equal(h.service.delivery.parts(account.owner,last.id)[0].state,"accepted");
+    });
+  }
+}
+
+for (const barrier of ["stop","revocation","receive gap"]) {
+  test(`a ${barrier} clears the queued wake behind a pending reminder`, async t => {
+    const h = await pendingOpening(t,"reminder",{managed:barrier==="revocation"});
+    await h.input("desktop");
+    let stopping;
+    if (barrier === "stop") stopping = h.listener.stop();
+    if (barrier === "revocation") h.revoke();
+    if (barrier === "receive gap") h.service.inbox.suspend(account);
+    await h.release();
+    await stopping;
+    if (barrier === "revocation") {
+      assert.equal(h.listener.canSend(),false);
+      await assert.rejects(Promise.race([h.listener.done,delay(500,null,{ref:false})]),/channel unavailable/u);
+    }
+    assert.deepEqual(h.sent,[h.opening.text]);
+    assert.deepEqual(h.scopes,[h.opening.id]);
+    assert.equal(h.pickups.mock.callCount(),0);
+    assert.equal(h.listener.canSend(),false);
+    const last = h.service.timeline.page(account.owner,0).messages.at(-1);
+    assert.equal(h.service.delivery.parts(account.owner,last.id)[0].state,"ready");
+  });
+}
