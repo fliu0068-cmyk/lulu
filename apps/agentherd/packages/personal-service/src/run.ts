@@ -5,10 +5,15 @@ import { Delivery } from "./delivery.ts";
 import { DeviceApi } from "./device-api.ts";
 import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
 import { HistoryImport, type ImportSnapshot } from "./import.ts";
+import { messageId } from "./import-types.ts";
 import { type Batch, Inbox, matches } from "./inbox.ts";
-import { hasStoredInterests } from "./interests.ts";
+import { validLabel } from "./interest-evidence.ts";
+import { recordMemoryHolds } from "./interest-holds.ts";
+import { type Change, hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
 import { composeCapabilities, type ManagedCapabilities } from "./managed-capabilities.ts";
+import { type MemoryOptions, OwnerMemory } from "./memory.ts";
+import type { ImportedMemoryOrigin, MemoryDirective, MemoryQuery } from "./memory-facts.ts";
 import {
   concurrentEdit,
   draftOnly,
@@ -36,6 +41,8 @@ export type Interpretation = {
   save?: SaveRequest;
   pickup?: PickupRequest;
   interests?: readonly InterestDirective[];
+  memory?: readonly MemoryDirective[];
+  recall?: Omit<MemoryQuery, "through">;
   noResearch?: boolean;
 };
 export interface PersonalOptions extends StoreOptions {
@@ -46,6 +53,7 @@ export interface PersonalOptions extends StoreOptions {
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
   proactive?: ProactiveOptions;
+  memory?: MemoryOptions;
   /** Standalone appointments are exclusive. Managed composition requires a pinned selection. */
   reminders?: ReminderOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
@@ -65,6 +73,7 @@ export class PersonalService {
   readonly archive: HistoryImport;
   readonly mail?: PersonalMail;
   readonly proactive?: Proactive;
+  readonly memory?: OwnerMemory;
   readonly reminders?: Reminders;
   readonly pickups: OwnerPickups;
   private readonly answer?: Conversation;
@@ -87,6 +96,7 @@ export class PersonalService {
         options.interpret ||
         options.mail ||
         options.proactive ||
+        options.memory ||
         options.reminders !== undefined)
     )
       throw Error("managed service requires a read-only model");
@@ -155,6 +165,31 @@ export class PersonalService {
         throw error;
       }
     }
+    // Retain the prompt suppression rules even when background extraction is disabled.
+    if (
+      options.memory ||
+      this.store.db
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_memory_markers'",
+        )
+        .get()
+    ) {
+      try {
+        this.memory = new OwnerMemory(
+          this.store,
+          this.timeline,
+          {
+            ...options.memory,
+            available: options.memory?.available ?? options.proactive?.available,
+          },
+          this.proactive?.interests,
+        );
+      } catch (error) {
+        this.proactive?.close();
+        this.store.close();
+        throw error;
+      }
+    }
     this.delivery = new Delivery(this.store, this.timeline, this.proactive, this.reminders);
     this.artifacts = new ArtifactStore(this.store.db);
     this.archive = new HistoryImport(this.store.db);
@@ -181,13 +216,20 @@ export class PersonalService {
       (options.model &&
         createConversation({
           ...options.model,
-          lookup: ({ owner, through, query }) => this.timeline.search(owner, query, through),
+          lookup: ({ owner, through, query }) => {
+            const rows = this.timeline.search(owner, query, through);
+            return this.memory?.visible(rows) ?? rows;
+          },
           lookupArtifacts: (request) => documentEvidence(this.store, this.artifacts, request),
         }));
   }
 
   /** Trusted, offline import entry. No sender, device credential or action is passed in. */
-  importHistory(owner: string, snapshot: ImportSnapshot) {
+  importHistory(
+    owner: string,
+    snapshot: ImportSnapshot,
+    memoryOrigins: readonly ImportedMemoryOrigin[] = [],
+  ) {
     return this.store.write(() => {
       this.store.ensure(owner);
       const result = this.archive.run(owner, snapshot);
@@ -222,6 +264,31 @@ export class PersonalService {
             replyTo: id,
           });
       }
+      // Only a trusted mapping from this verified import can establish identity.
+      // Historical rows themselves remain non-actionable, including on re-import.
+      if (this.memory && memoryOrigins.length && snapshot.verifiedOwner === owner) {
+        const imported = new Set(
+          snapshot.rows
+            .filter((row) => row.type === "message" && row.role === "owner" && !row.deleted)
+            .map((row) => messageId(owner, snapshot.profile, row.id, row.version)),
+        );
+        for (const { id, version, origin } of memoryOrigins) {
+          const copy = messageId(owner, snapshot.profile, id, version);
+          if (!imported.has(copy) || origin.owner !== owner) continue;
+          const archived = this.timeline.get(owner, copy);
+          const original = this.timeline.get(owner, origin.id);
+          if (
+            archived?.source === "history" &&
+            archived.role === "owner" &&
+            archived.kind !== "deleted" &&
+            archived.version === version &&
+            original &&
+            archived.at === original.at &&
+            archived.text === original.text
+          )
+            this.memory.link(owner, { kind: "import", id: copy }, origin);
+        }
+      }
       return result;
     });
   }
@@ -248,6 +315,13 @@ export class PersonalService {
       (newTurn || (recovering && this.inbox.pending(batch.owner).length))
     )
       this.schedule(batch.owner);
+    if (
+      recovering &&
+      !this.inbox.binding(batch.owner)?.recovering &&
+      !newTurn &&
+      !this.inbox.pending(batch.owner).length
+    )
+      this.memory?.schedule(batch.owner);
     return added;
   }
   schedule(owner: string) {
@@ -272,7 +346,10 @@ export class PersonalService {
   }
   /** Resolve interrupted read-only turns after the recovery barrier. Never replay actions. */
   resume(owner: string) {
-    if (!this.inbox.binding(owner)?.recovering) this.schedule(owner);
+    if (!this.inbox.binding(owner)?.recovering) {
+      if (!this.inbox.pending(owner).length) this.memory?.schedule(owner);
+      this.schedule(owner);
+    }
     return this.idle(owner);
   }
 
@@ -283,6 +360,115 @@ export class PersonalService {
     } finally {
       if (this.desktop.get(owner) === seq) this.desktop.delete(owner);
     }
+  }
+
+  /** A rejected replay must not undo a sibling stop or the enclosing fact hold. */
+  private narrowDuringHold(input: Turn["input"], restrictions: readonly InterestDirective[]) {
+    const { proactive, store } = this;
+    if (!proactive || !Array.isArray(restrictions) || restrictions.length > 12)
+      return { receipt: "", rejected: [undefined] };
+    const receipts: string[] = [];
+    const rejected: (InterestDirective | undefined)[] = [];
+    const apply = (directive: InterestDirective) => {
+      store.db.exec("SAVEPOINT held_interest");
+      try {
+        const receipt = proactive.apply(input, [directive], true);
+        store.db.exec("RELEASE held_interest");
+        if (receipt) receipts.push(receipt);
+        return true;
+      } catch (error) {
+        store.db.exec("ROLLBACK TO held_interest; RELEASE held_interest");
+        // A database failure invalidates the writer transaction, not just this control.
+        if (error instanceof Error && "code" in error) throw error;
+        return false;
+      }
+    };
+    // A topic accepts one change per original sequence. A weaker request in that
+    // same message must not consume the sequence before its independently verified stop.
+    const stops = (d: InterestDirective) =>
+      Number(
+        d?.op === "change" &&
+          Array.isArray(d.changes) &&
+          d.changes.length <= 12 &&
+          d.changes.some((c: Change) => c?.kind === "stop"),
+      );
+    for (const d of [...restrictions].sort((a, b) => stops(b) - stops(a))) {
+      if (d?.op === "why") continue;
+      if (
+        d?.op !== "change" ||
+        !validLabel(d.topic) ||
+        !Array.isArray(d.changes) ||
+        !d.changes.length ||
+        d.changes.length > 12
+      ) {
+        rejected.push(d);
+        continue;
+      }
+      const changes = d.changes.filter((c: Change) => c?.kind !== "resume" && c?.kind !== "forget");
+      const deferred = d.changes.filter(
+        (c: Change) => c?.kind === "resume" || c?.kind === "forget",
+      );
+      if (deferred.length) rejected.push({ ...d, changes: deferred });
+      if (!changes.length || apply({ ...d, changes })) continue;
+      // A valid stop can stand alone even if a sibling change has invalid parameters.
+      const stopped =
+        changes.length > 1 &&
+        changes.some((c: Change) => c?.kind === "stop") &&
+        apply({ ...d, changes: [{ kind: "stop" }] });
+      const rest = stopped ? changes.filter((c: Change) => c?.kind !== "stop") : changes;
+      if (rest.length) rejected.push({ ...d, changes: rest });
+    }
+    return { receipt: receipts.join("\n"), rejected };
+  }
+
+  private holdMemory(
+    input: Turn["input"],
+    edits: readonly MemoryDirective[],
+    restrictions: readonly InterestDirective[] | undefined,
+    reviewed: boolean,
+  ) {
+    return this.store.write(() => {
+      if (!this.memory?.hold(input, edits)) return false;
+      const { owner, seq, id } = input;
+      let receipt = "";
+      let rejected: (InterestDirective | undefined)[] = [];
+      if (
+        reviewed &&
+        restrictions !== undefined &&
+        (!Array.isArray(restrictions) || restrictions.length)
+      ) {
+        // Validate the restriction on the admitted row before closing it to all actions.
+        // The transaction publishes only the final held state and the narrowed topic.
+        this.inbox.resolve(owner, seq, "unrelated");
+        const result = this.narrowDuringHold(input, restrictions);
+        receipt = result.receipt;
+        rejected = result.rejected;
+        this.actions.assess(owner, seq, "uncertain");
+      } else this.inbox.resolve(owner, seq, "uncertain");
+      if (reviewed) recordMemoryHolds(this.store.db, input, rejected);
+      const unresolved = rejected.length > 0;
+      this.store.db
+        .prepare(`UPDATE personal_inbox SET status='held',actionable=0,reason=CASE
+          WHEN ? THEN 'interest unresolved'
+          WHEN reason='interest restriction' THEN 'memory unresolved with interest restriction'
+          WHEN ? THEN 'memory unresolved' ELSE 'meaning unresolved' END
+        WHERE owner=? AND seq=? AND status IN ('held','resolved')`)
+        .run(Number(unresolved), Number(reviewed), owner, seq);
+      this.timeline.publish(
+        owner,
+        `memory-pause:${id}`,
+        [
+          receipt,
+          "这项记忆已暂停使用。请重新说明要更正或忘记的内容。",
+          unresolved ? "另有关注变更未执行，请回复原消息或这条提示，说明要变更的关注和操作。" : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        "status",
+        id,
+      );
+      return true;
+    });
   }
 
   private async processTurn(owner: string, submitted?: number) {
@@ -321,7 +507,12 @@ export class PersonalService {
     const timer = setTimeout(() => controller.abort(), this.options.modelTimeoutMs ?? 60_000);
     const fixed = this.timeline.recent(owner, input.seq);
     const reference = input.replyTo ? this.timeline.get(owner, input.replyTo) : undefined;
-    const turn: Turn = { input, history: fixed, reference, signal: controller.signal };
+    const turn: Turn = {
+      input,
+      history: this.memory?.visible(fixed, input.seq) ?? fixed,
+      reference,
+      signal: controller.signal,
+    };
     const active = () =>
       !this.closed &&
       (!selected || (selected.current() && matches(this.inbox.binding(owner), selected.account))) &&
@@ -364,7 +555,9 @@ export class PersonalService {
         if (!prior || !active() || controller.signal.aborted) return;
         const earlier: Turn = {
           input: prior,
-          history: this.timeline.recent(owner, row.seq),
+          history:
+            this.memory?.visible(this.timeline.recent(owner, row.seq), row.seq) ??
+            this.timeline.recent(owner, row.seq),
           reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
           signal: controller.signal,
         };
@@ -374,6 +567,7 @@ export class PersonalService {
         let meaning: Interpretation["pending"] =
           open && !this.reminders ? "uncertain" : "unrelated";
         let restrictions: readonly InterestDirective[] | undefined;
+        let edits: readonly MemoryDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
           // Only the adjacent private edit can share the latest save. Keep its
@@ -381,6 +575,7 @@ export class PersonalService {
           if (result && row === pending.at(-2) && row.actionable && last.actionable)
             peer = concurrentEdit(this, earlier, result, turn);
           restrictions = result?.interests;
+          edits = result?.memory;
           meaning =
             result?.pending === "stop"
               ? "stop"
@@ -398,6 +593,16 @@ export class PersonalService {
         const heldAppointment =
           appointment && appointment.op !== "unrelated" && appointment.op !== "cancel";
         this.store.write(() => {
+          const editable = meaning === "unrelated" && row.actionable && this.options.memory;
+          if (
+            edits?.length &&
+            meaning !== "stop" &&
+            !editable &&
+            this.holdMemory(prior, edits, restrictions, meaning === "unrelated")
+          )
+            return;
+          const applied =
+            editable && edits?.length && this.memory?.applyEarlier(prior, input.seq, edits);
           this.inbox.resolve(owner, row.seq, meaning);
           if (appointment && !heldAppointment) this.reminders?.apply(prior, appointment, true);
           if (
@@ -417,8 +622,9 @@ export class PersonalService {
             meaning = "uncertain";
           }
           this.store.db
-            .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
-            .run(owner, row.seq);
+            .prepare(`UPDATE personal_inbox SET actionable=0,reason=COALESCE(reason,?)
+              WHERE owner=? AND seq=?`)
+            .run(applied ? "memory restriction" : null, owner, row.seq);
           if (meaning === "uncertain")
             this.timeline.publish(
               owner,
@@ -429,6 +635,8 @@ export class PersonalService {
             );
         });
       }
+      // Earlier edits may now hide inputs that were visible when the batch arrived.
+      if (this.memory && pending.length > 1) turn.history = this.memory.visible(fixed, input.seq);
       let ordinary = false;
       let impact: PendingImpact | undefined;
       if (this.mail && last.actionable) {
@@ -547,8 +755,112 @@ export class PersonalService {
           : decision.pending === "uncertain"
             ? "uncertain"
             : (impact ?? (this.options.interpret ? "unrelated" : undefined));
+      if (
+        decision.memory?.length &&
+        (!this.memory ||
+          !this.options.memory ||
+          !last.actionable ||
+          decision.pending !== "unrelated" ||
+          decision.pickup)
+      ) {
+        if (
+          this.holdMemory(
+            input,
+            decision.memory,
+            decision.interests,
+            decision.pending === "unrelated" && !unreviewed(last),
+          )
+        )
+          return;
+        throw Error("unavailable memory change");
+      }
+      if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      // Only a settled foreground decision can release a second domain. A global
+      // stop above wins without spending another model call on an appointment.
+      if (this.reminders) {
+        if (this.options.interpret && decision.pending !== "unrelated")
+          throw Error("unresolved owner instruction");
+        const appointment = await abortable(
+          this.reminders.decide(input, controller.signal),
+          controller.signal,
+        );
+        if (!active() || controller.signal.aborted) return;
+        if (appointment.op !== "unrelated") {
+          this.store.write(() => {
+            this.inbox.resolve(owner, input.seq, "unrelated");
+            if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
+            if (decision.memory?.length && this.memory)
+              this.memory.apply(owner, input.id, decision.memory);
+            const hold =
+              !!decision.pickup ||
+              !!decision.save ||
+              appointment.op === "uncertain" ||
+              (!last.actionable && appointment.op !== "cancel");
+            if (decision.interests !== undefined) {
+              if (!this.proactive) throw Error("attention unavailable");
+              const note = this.proactive.apply(
+                input,
+                decision.interests,
+                hold || !last.actionable,
+              );
+              if (note)
+                this.timeline.publish(owner, `interest:${input.id}`, note, "status", input.id);
+            }
+            if (hold) {
+              this.inbox.holdResolved(owner, input.seq);
+              this.timeline.publish(
+                owner,
+                `paused:${input.id}`,
+                "这条消息还有未判断的操作，已暂停。",
+                "status",
+                input.id,
+              );
+              return;
+            }
+            if (appointment.op !== "cancel")
+              this.reminders?.apply(input, appointment, !last.actionable);
+          });
+          return;
+        }
+      }
+      // The reminder interpreter has already settled this turn. A separate chat
+      // outage must not turn that judgment into a hold or release other work.
+      if (
+        this.reminders &&
+        !this.options.interpret &&
+        binding &&
+        this.options.reminders?.owner === owner &&
+        decision.pending === "unrelated" &&
+        !hasEffects
+      ) {
+        reminderReviewed = this.store.write(() => {
+          const current = this.inbox.binding(owner);
+          if (
+            !active() ||
+            controller.signal.aborted ||
+            !matches(current, binding) ||
+            current?.blocked ||
+            !this.inbox
+              .pending(owner)
+              .some((row) => row.seq === input.seq && row.status === "processing")
+          )
+            return false;
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+          return true;
+        });
+        if (!reminderReviewed || !active() || controller.signal.aborted) return;
+      }
+      if (this.memory && decision.recall && last.actionable && decision.pending === "unrelated") {
+        turn.memory = this.memory.preview(input, decision.recall, decision.memory);
+      }
       if (decision.pending === "unrelated" && decision.save?.mode) {
-        if (!last.actionable || decision.pickup || decision.interests?.length)
+        if (
+          !last.actionable ||
+          decision.pickup ||
+          decision.interests?.length ||
+          decision.memory?.length
+        )
           throw Error("Conflicting save request");
         const saving = decision.save;
         // The response is a transaction receipt. Model output cannot attest to a write.
@@ -596,8 +908,14 @@ export class PersonalService {
           this.inbox.resolve(owner, input.seq, "unrelated");
           if (decision.interests?.length) {
             if (!this.proactive) throw Error("attention unavailable");
-            const receipt = this.proactive.apply(input, decision.interests);
-            this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
+            const receipt = this.proactive.apply(
+              input,
+              decision.interests,
+              false,
+              decision.noResearch,
+            );
+            if (receipt)
+              this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
           }
           this.pickups.prepare(input, pickup);
           this.reminders?.reviewed(input);
@@ -645,6 +963,10 @@ export class PersonalService {
           this.inbox.resolve(owner, input.seq, "unrelated");
           this.reminders?.reviewed(input);
         }
+        if (decision.memory?.length && this.memory) {
+          const note = this.memory.apply(owner, input.id, decision.memory);
+          if (note) receipt += `\n${note}`;
+        }
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)
@@ -655,7 +977,12 @@ export class PersonalService {
             (!last.actionable && last.reason !== "recovered")
           )
             throw Error("unavailable interest control");
-          const note = this.proactive.apply(input, decision.interests, !last.actionable);
+          const note = this.proactive.apply(
+            input,
+            decision.interests,
+            !last.actionable,
+            decision.noResearch,
+          );
           if (note) receipt += `\n${note}`;
         }
         const reply = this.timeline.publish(
@@ -665,10 +992,28 @@ export class PersonalService {
           "chat",
           input.id,
         );
+        if (
+          turn.memory?.length ||
+          decision.memory?.length ||
+          decision.interests?.some((d) => d.op === "why")
+        )
+          this.memory?.omitFromContext(reply);
         if (saved) linkOriginal(this.store, owner, reply.id, saved);
+        if (
+          last.actionable &&
+          decision.pending === "unrelated" &&
+          !decision.noResearch &&
+          !decision.memory?.length &&
+          !decision.interests?.length &&
+          !decision.save
+        )
+          this.memory?.enqueue(input);
       });
-      if (last.actionable && decision.pending === "unrelated" && !decision.noResearch)
-        this.proactive?.observe(input);
+      if (last.actionable && decision.pending === "unrelated" && !decision.noResearch) {
+        if (this.options.memory?.extract) this.memory?.schedule(owner);
+        else if (!decision.memory?.length && !decision.interests?.length)
+          this.proactive?.observe(input);
+      }
       // A normal turn can release earlier, unsent work only after a distinct judgment
       // about that work. Do not infer permission from a successful chat response.
       if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
@@ -733,6 +1078,7 @@ export class PersonalService {
     this.closed = true;
     this.proactive?.close();
     this.reminders?.close();
+    this.memory?.close();
     for (const controller of this.running.values()) controller.abort();
   }
 
@@ -756,6 +1102,22 @@ export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
 export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export {
+  type MemoryExtraction,
+  type MemoryExtractor,
+  type MemoryOptions,
+  OwnerMemory,
+} from "./memory.ts";
+export type {
+  ImportedMemoryOrigin,
+  MemoryCopy,
+  MemoryDirective,
+  MemoryOrigin,
+  MemoryProposal,
+  MemoryQuery,
+  MemorySlot,
+} from "./memory-facts.ts";
+export { createMemoryExtractor } from "./memory-model.ts";
 export { interpretOriginals } from "./original-commands.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
 export type { ReminderDecision, ReminderOptions } from "./reminders.ts";

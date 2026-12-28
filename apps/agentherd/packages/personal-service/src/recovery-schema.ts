@@ -5,8 +5,10 @@ import { installDiscovery } from "./discovery.ts";
 import { installDiscoveryAssertions } from "./discovery-assertions.ts";
 import { addModelUsage } from "./host-model.ts";
 import { installReceiveOrder } from "./inbox.ts";
+import { installInterestHolds } from "./interest-holds.ts";
 import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
+import { OwnerMemory } from "./memory.ts";
 import { Presence } from "./presence.ts";
 import { hasReminders, installReminders } from "./reminders.ts";
 import { Research } from "./research.ts";
@@ -22,6 +24,8 @@ function objects(db: DatabaseSync) {
 }
 
 type ModuleName =
+  | "memory"
+  | "memoryInterestHolds"
   | "order"
   | "model"
   | "presence"
@@ -29,8 +33,8 @@ type ModuleName =
   | "research"
   | "discovery"
   | "discoveryAssertions"
-  | "mail"
   | "mailOrder"
+  | "mail"
   | "reminders";
 
 function added(before: Set<string>, after: Set<string>) {
@@ -70,6 +74,10 @@ function references() {
     installReminders(service.store.db);
     const reminders = objects(service.store.db);
     addModelUsage(service.store.db);
+    const model = objects(service.store.db);
+    new OwnerMemory(service.store, service.timeline).close();
+    const memory = objects(service.store.db);
+    installInterestHolds(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
       ["order", added(required, order)],
@@ -81,7 +89,9 @@ function references() {
       ["mailOrder", added(assertions, mailOrder)],
       ["mail", added(mailOrder, mail)],
       ["reminders", added(mail, reminders)],
-      ["model", added(reminders, supported)],
+      ["model", added(reminders, model)],
+      ["memory", added(model, memory)],
+      ["memoryInterestHolds", added(memory, supported)],
     ];
     return { required, supported, groups };
   } finally {
@@ -129,6 +139,8 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
     throw Error("Recovery module discoveryAssertions requires discovery");
   if (installed.has("discovery") && !installed.has("research"))
     throw Error("Recovery module discovery requires research");
+  if (installed.has("memoryInterestHolds") && !installed.has("memory"))
+    throw Error("Recovery module memoryInterestHolds requires memory");
   if (installed.has("research")) {
     for (const dependency of ["presence", "interests"] as const) {
       if (!installed.has(dependency))
@@ -149,10 +161,28 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
 // Only the private backup is changed. Historical receipts, stop positions,
 // cursor values, conflicting versions and per-device progress remain evidence.
 export function deactivateBackup(db: DatabaseSync) {
+  // Preserve admission only for evidence already tied to a resolved source. Never
+  // infer it from a non-actionable row, including a previously interrupted turn.
+  // A later explicit resolution can leave the earlier uncertainty reason in place.
+  const memorySources = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_memory_facts'")
+    .get()
+    ? `UPDATE personal_inbox SET reason='restored memory source'
+       WHERE status='resolved' AND actionable=1
+         AND (reason IS NULL OR reason='meaning unresolved') AND (owner,seq) IN (
+         SELECT f.owner,f.seq FROM personal_memory_facts f JOIN personal_messages m
+           ON m.owner=f.owner AND m.id=f.source AND m.seq=f.seq AND m.version=f.version AND m.at=f.at
+           WHERE f.state IN ('active','conflict','suggested')
+         UNION ALL
+         SELECT m.owner,m.seq FROM personal_memory_links l JOIN personal_messages m
+           ON m.owner=l.owner AND m.id=l.source AND m.version=l.version
+       );`
+    : "";
   db.exec(`
     PRAGMA secure_delete=ON;
     BEGIN IMMEDIATE;
     ${hasReminders(db) ? "UPDATE personal_reminders SET reason='restored' WHERE reason IS NULL;" : ""}
+    ${memorySources}
     UPDATE personal_inbox SET actionable=0,
       status=CASE WHEN status IN ('pending','processing','held') THEN 'stopped' ELSE status END
       WHERE actionable!=0 OR status IN ('pending','processing','held');

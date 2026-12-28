@@ -872,6 +872,59 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### E2E-LULU-SCOPED-MEMORY
+
+Use the synthetic owners, isolated SQLite databases and scripted Pi stream in
+`packages/personal-service/test/memory.test.ts`. Link four copies to one original and
+reject a cross-owner link. Change a desktop condition on the simulated phone. Check the
+same turn, folded context, restart, source rebuild and a history search for the old
+value. Vary the speaker, quotation, deletion, scope and expiry independently. Re-import
+after a forget and check a neighboring span remains usable.
+
+Ask why a city was remembered and get a separate ordinary answer using the city.
+Correct it, forget it and reopen the writer. Check recent prompts and actual
+`lookup_history` results against the archived replies at each step. Queue a forget
+or two successive corrections before a final question. Check the final answer,
+source sequence and lack of action authority. Recover an interrupted edit and
+verify that only the disputed slot is held until a fresh owner correction.
+Freeze home and office from one assertion without a watch. Expire office, then
+rebuild before or after correcting or forgetting home. Reopen the writer. Require
+zero simulated submissions until the owner edits office, then one for fresh work.
+Repeat with a live alias, a new conflict and an older expired revision. In
+`recovery-checkpoints.test.ts`, restore an older base plus the partially settled
+hold. Compare the two opaque slots and their settlement sequences. The forgotten
+derivatives stay absent and the restored inbox stays inactive.
+Recover one message that stops a Rust watch and asks to forget the city. Test
+it both before a new question and as the final request. Check that the first
+visible hold already includes the stop. Restate only the city and reopen the
+writer. The watch stays stopped. Repeat with a mute and retain its original day.
+Recover a request to resume a stopped watch and forget a city. Check both batch
+positions, the next prompt and a city-only correction. Mix a valid stop with a
+stale version, a bad span or target, an invalid parameter and a competing mute.
+The stop and memory hold survive. Rejected changes stay pending after restart.
+Restate the watch and city in either order, reopening the writer between them.
+Check that one new simulated submission succeeds and old requests stay blocked.
+Give home and office the same original, then correct them separately. Recover a
+watch resume and an office dispute. Restate the watch and home in either order,
+reopening the writer between them. Require zero simulated submissions until an
+office edit arrives. Repeat with expired, replaced and deleted evidence. Contrast
+overlapping aliases still frozen together, a separate scope and a second hold.
+Vary the source reference, matter, duplicate topic, reused name and number of
+disputed slots. Keep an independent mute verifiable. Drop a filtered resume from
+a compound change and roll back a later failed change. Use
+`recovery-checkpoints.test.ts` to restore an older memory base with the new
+hold records. Verify their inactive state and reject a missing installed table.
+Create overlapping aliases before forgetting a fact or interest. Retain an
+adjacent span, a separate scope and a newer independent source. A prior resume
+cannot revive an older source when the latest support was forgotten.
+
+Hold extraction past the completed answer. Interrupt a second job, reopen the writer
+and compare its watermark and attempts. Return a stale result after an owner edit.
+Script a tool-free public question, a private one, an empty response and a tool call.
+Check that labels cannot revive a stopped question and that an offline turn or
+ambiguous target cannot expand authority. These fixtures do not measure language
+understanding, production migration, remote delivery or actual provider access.
+
 ### Extended personal scenarios
 
 - In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a

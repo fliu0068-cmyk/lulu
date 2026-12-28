@@ -86,6 +86,94 @@ sends active through an import. Verify [delivery scenarios](07-delivery.md) befo
 a switch. Real rollout requires a separate, authorized source inventory, capacity check,
 single-listener handover, backup and delta recovery, and phone test.
 
+### Scoped owner memory
+
+Enable the optional memory module on the personal writer. A resolved, actionable owner
+message supplies the original ID, version, time, sequence and half-open UTF-16 span.
+Store the span and its scope, key and matter. A sync copy, summary, verified import or
+index may link to that original. Equal words alone do not establish identity. On import,
+require an explicit original mapping and check the owner, source time, text and versions.
+Historical rows remain visible in the archive and cannot authorize extraction.
+
+An interpreter can request a scope and specific keys, and attach explicit edits to the
+current input. Preview a correction for that answer and commit the change and receipt
+together. Read at most eight live excerpts. Recheck their originals before applying the
+limit. In the reply transaction, mark responses that used recalled facts or explained
+their sources. Exclude those responses, owner edits, tracked facts, historical copies
+and their reply chains from automatic recent context and general history search.
+Keep the original conversation in the archive and in explicit quotes.
+
+Process earlier verified corrections, withdrawals, conflicts and forget requests in
+the same batch in service order. Preserve each original sequence and refresh recent
+context before interpreting the final request. An earlier correction can support that
+fact only. It cannot authorize extraction, another action or a watch. If a recovered
+request would change an existing fact, hold the affected slots for clarification.
+Keep their old values out of recall without replaying a replacement or deletion.
+A fresh owner edit can resolve the hold. Other slots remain available.
+When the same recovered message also restricts a watch, commit the verified
+restriction and the memory hold together, before any later question. Keep its
+original source and offsets. Clarifying the fact cannot resume a stopped watch,
+cancel a mute, resolve a separate uncertainty or grant action authority.
+Check each recovered change separately. A rejected resume, a request to erase a
+watch or an invalid target cannot roll back an independent stop or the fact hold.
+If two changes compete for the same topic and source sequence, check the stop
+first. Keep rejected changes pending independently of any later fact correction.
+The receipt distinguishes applied controls, suspended memory and unexecuted work.
+
+For every reviewed memory hold, record an opaque identity for each disputed
+scope and key against the original owner, sequence and version. Store no fact
+text in the hold. Expiry, rebuilding the index and removing a derived alias
+cannot settle an outstanding slot. A scoped forget removes matching derivatives
+even when an expired alias cannot answer a separate pending question.
+For a mixed hold, also record each rejected watch change. Keep source offsets
+and opaque identities for the topic evidence, matter and operation. A new owner instruction
+can settle only the parts it successfully applies. Match a direct reply to the
+original or its pause notice. Without a reference, require a single matching part.
+Never fall back from a wrong reference. A question, an ambiguous fact, an offline
+resume, a recovered restriction and a newly created watch with a reused name
+cannot settle the original request. Keep malformed or legacy holds without
+enough evidence paused. A standalone stop can cancel outstanding work.
+
+A direct edit can settle its named slot after a rebuild or a further conflict.
+An alias can settle another slot only when both still refer to the same valid
+assertion and the same input froze both revisions. Match that input's sequence.
+A shared past value cannot settle a separate current dispute.
+
+Persist each settlement with its fresh sequence. After all parts are settled,
+new work can proceed. The original remains non-actionable. Its applied restrictions
+can still be verified, but it cannot issue another control. Keep separate holds
+on actions that were already waiting. The first reviewed hold installs the
+optional recovery table. It requires the memory module. When opening an older
+database, recover ordinary pending slots still linked to their freezing input
+by a conflict or expired revision. Never infer a missing watch change. In a
+restored copy the inbox is inactive and these links confer no authority.
+
+A conflict, expiry, deletion or withdrawal never restores an older value. Retire
+existing aliases that share the owner, scope, original version, matter and overlapping
+span, even when the recall query names only an alias. A scoped forget removes those
+revisions and links and keeps opaque replay markers. It preserves independent scopes
+and adjacent evidence, the original chat, existing backups and external copies.
+
+Queue only eligible inputs with their committed answers. Record the source sequence and
+version, extractor revision, attempt, start, finish and a bounded failure reason. On a
+healthy resume, retry unfinished work in order. A pass reads at most 32 jobs. A host
+can start hourly maintenance explicitly. Opening the database starts no provider or
+timer. A source gap suspends inferred research while preserving explicit watches and
+ordinary conversation. A later input cancels an outstanding proposal. Background facts
+are suggestions only. A recheck cannot extend the original time or owner deadline.
+
+The optional model extractor sees one permitted source with no tools or owner ID. It
+can return nothing, an observation, a temporary public question or an unfinished topic.
+Require a supported owner span and a separate local public-terms check before making a
+model-proposed question researchable. Keep exclusions local. A model cannot create an
+explicit mandate. A no-research turn cannot start or resume a watch. Check a supplied
+matter and version against the same topic. Ask for a missing object and pause only the
+affected topic. A stop survives relabeling. A forget blocks reuse of overlapping evidence
+even if labels change. Remove existing aliases supported by the same matter and
+overlapping span of that original version. Keep independent evidence. If the latest
+support was removed, a prior resume cannot reactivate an older mandate. A new
+explicit watch needs a fresh owner source.
+
 ## Optional attention and phone delivery
 
 An injected interpreter may attach a watch, a question about the original evidence or

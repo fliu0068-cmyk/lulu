@@ -2,6 +2,7 @@ import { Discovery } from "./discovery.ts";
 import type { DiscoveryPolicy } from "./discovery-policy.ts";
 import { type Account, matches, receiveContinuityMs } from "./inbox.ts";
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
+import { heldInterestTarget, settleHeldInterest } from "./interest-holds.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
 import type { PublicResearchProvider } from "./public-research.ts";
@@ -27,7 +28,14 @@ export interface ProactiveOptions {
 export type InterestDirective =
   | { op: "watch"; evidence: Evidence & { kind: "watch" } }
   | { op: "why"; topic: string }
-  | { op: "change"; topic: string; span: readonly [number, number]; changes: readonly Change[] };
+  | {
+      op: "change";
+      topic: string;
+      expectedVersion?: number;
+      matter?: string;
+      span: readonly [number, number];
+      changes: readonly Change[];
+    };
 
 type Job = { abort: AbortController; done: Promise<void> };
 type Wake = (message: Readonly<Message>) => Promise<void>;
@@ -151,16 +159,23 @@ export class Proactive {
   }
 
   /** Apply only within the transaction resolving this admitted owner input. */
-  apply(input: Message, directives: readonly InterestDirective[], narrowOnly = false) {
+  apply(
+    input: Message,
+    directives: readonly InterestDirective[],
+    narrowOnly = false,
+    offline = false,
+  ) {
     if (!Array.isArray(directives) || directives.length > 12)
       throw Error("invalid interest decisions");
     const { owner, id } = input;
     const receipts: string[] = [];
     for (const d of directives) {
       if (narrowOnly && (d.op === "watch" || d.op === "why")) continue;
+      if (offline && d.op === "watch") continue;
       if (d.op === "watch" && d.evidence.kind === "watch") {
         const topic = this.interests.record(owner, id, d.evidence);
         if (!topic) throw Error("invalid watch");
+        settleHeldInterest(this.interests.timeline, input, d);
         receipts.push(`已关注「${topic.topic}」，截止 ${this.interests.date(topic.until)}。`);
         continue;
       }
@@ -168,13 +183,7 @@ export class Proactive {
       const current = this.interests.get(owner, d.topic);
       if (!current) throw Error("unknown topic");
       if (d.op === "why") {
-        const evidence = this.interests
-          .why(owner, d.topic)
-          .reverse()
-          .find((item) => {
-            const source = this.interests.timeline.get(owner, item.source);
-            return source && source.kind !== "deleted" && source.version === item.version;
-          });
+        const evidence = this.interests.support(owner, d.topic).at(-1);
         const original = evidence && this.interests.timeline.get(owner, evidence.source);
         receipts.push(
           evidence && original
@@ -191,6 +200,13 @@ export class Proactive {
       }
       if (!Array.isArray(d.changes) || !d.changes.length || !Array.isArray(d.span))
         throw Error("missing interest changes or source span");
+      if (
+        (d.expectedVersion !== undefined && current.version !== d.expectedVersion) ||
+        (d.matter !== undefined && !this.interests.hasMatter(owner, d.topic, d.matter))
+      )
+        throw Error("stale interest target");
+      const changes = offline ? d.changes.filter((c: Change) => c.kind !== "resume") : d.changes;
+      if (!changes.length) continue;
       if (narrowOnly) {
         // An earlier or recovered turn can restrict a topic in this transaction. It
         // never becomes a source for extraction, a renewed watch or an external action.
@@ -201,19 +217,23 @@ export class Proactive {
           .run(owner, input.seq);
         if (limited.changes !== 1) throw Error("untrusted interest control");
       }
-      const updated = this.interests.change(owner, id, d.topic, d.changes, d.span);
+      // A successful forget removes the evidence used to identify this topic.
+      const target = narrowOnly ? undefined : heldInterestTarget(this.store.db, owner, d.topic);
+      const updated = this.interests.change(owner, id, d.topic, changes, d.span);
+      if (
+        !updated &&
+        (changes.length !== 1 || changes[0].kind !== "forget" || this.interests.get(owner, d.topic))
+      )
+        throw Error("unresolved interest control");
+      if (target) settleHeldInterest(this.interests.timeline, input, { ...d, changes }, target);
       if (!updated) {
-        if (
-          d.changes.length !== 1 ||
-          d.changes[0].kind !== "forget" ||
-          this.interests.get(owner, d.topic)
-        )
-          throw Error("unresolved interest control");
         receipts.push("已忘掉这项兴趣和派生记录。原对话、已有备份和外部副本仍保留。");
         continue;
       }
-      const changed = d.changes.map((c: Change) => {
+      const changed = changes.map((c: Change) => {
         switch (c.kind) {
+          case "clarify":
+            return "已暂停相关操作。你指的是哪一项？";
           case "stop":
             return "已停止";
           case "pause":
@@ -223,7 +243,7 @@ export class Proactive {
           case "resume":
             return "已恢复";
           case "exclude":
-            return `已排除${c.employer}`;
+            return `已排除${"employer" in c ? c.employer : c.item}`;
           case "resolve":
             return "此项已处理";
           default:
@@ -249,7 +269,8 @@ export class Proactive {
         async (m, signal) => {
           const results = await classify(m, signal);
           if (!Array.isArray(results) || results.length > 12 || !this.online(owner)) return [];
-          return results.filter((item) => item?.kind !== "watch");
+          // The legacy classifier has no independent policy for new public questions.
+          return results.filter((item) => item?.kind !== "watch" && item?.question === undefined);
         },
         abort.signal,
       )
