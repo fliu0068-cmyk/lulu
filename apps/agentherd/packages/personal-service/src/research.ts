@@ -31,7 +31,8 @@ export interface Candidate {
   fact: Original;
   found: number;
 }
-interface Options {
+export interface ResearchOptions {
+  deadline?: number;
   signal?: AbortSignal;
   offline?: boolean;
   available?: () => boolean;
@@ -99,14 +100,28 @@ export class Research {
       WHERE owner=? AND kind='decide' AND target=? AND started>? LIMIT 1 OFFSET 3`)
       .get(owner, target, store.now() - freshness);
   }
-  private async withRun<T>(t: Topic, task: string, options: Options, fn: (run: Run) => Promise<T>) {
+  /** Share the same owner, timeout and cancellation checks with the opt-in scheduler. */
+  session<T>(
+    t: Topic,
+    task: string,
+    options: ResearchOptions,
+    work: (session: ResearchSession) => Promise<T>,
+  ) {
+    return this.withRun(t, task, options, work);
+  }
+  private async withRun<T>(
+    t: Topic,
+    task: string,
+    options: ResearchOptions,
+    fn: (run: Run) => Promise<T>,
+  ) {
     const { owner, topic, version } = t;
     const key = JSON.stringify([owner, topic, task]);
     if (options.offline || options.signal?.aborted || this.busy.has(key) || !this.ready(t)) return;
     this.busy.add(key);
     const { store } = this.interests;
     const { db } = store;
-    const until = Math.min(store.now() + this.timeout, t.until);
+    const until = Math.min(store.now() + this.timeout, t.until, options.deadline ?? Infinity);
     const controller = new AbortController();
     let expired = false;
     const timer = setTimeout(
@@ -122,10 +137,14 @@ export class Research {
     const unsubscribe = store.subscribe((changed) => {
       if (changed === owner && !this.interests.valid(t)) controller.abort();
     });
+    const restriction: ResearchSession["stopped"] = () => {
+      if (!db.isOpen || options.signal?.aborted || !this.ready(t)) return "cancelled";
+      if (options.available && options.available() !== true) return "offline";
+    };
     const stopped: ResearchSession["stopped"] = () => {
       if (expired || store.now() >= until) return "deadline";
-      if (signal.aborted || !this.ready(t)) return "cancelled";
-      if (options.available && options.available() !== true) return "offline";
+      if (signal.aborted) return "cancelled";
+      return restriction();
     };
     const check = () => !stopped();
     const start: ResearchSession["start"] = (kind, target) => {
@@ -166,6 +185,7 @@ export class Research {
         signal,
         result,
         stopped,
+        canRetain: () => !restriction(),
         start,
         now: store.now,
         date: this.presence.date,
@@ -184,7 +204,7 @@ export class Research {
     owner: string,
     topic: string,
     provider: PublicResearchProvider,
-    options: Options & { available: () => boolean },
+    options: ResearchOptions & { available: () => boolean },
   ) {
     if (!options?.available) return;
     const watch = this.interests.get(owner, topic);
@@ -195,7 +215,7 @@ export class Research {
   }
 
   /** A scheduler can call tick often. The service claims one topic per six-hour interval. */
-  async tick(owner: string, options: Options = {}) {
+  async tick(owner: string, options: ResearchOptions = {}) {
     const { store } = this.interests;
     if (options.offline || options.signal?.aborted || this.presence.pending(owner)) return;
     const topic = this.interests
@@ -235,7 +255,11 @@ export class Research {
     return rows.some((r) => sameOpening(JSON.parse(String(r.fact)) as Original, fact));
   }
 
-  async scan(owner: string, topic: string, options: Options = {}): Promise<Candidate | undefined> {
+  async scan(
+    owner: string,
+    topic: string,
+    options: ResearchOptions = {},
+  ): Promise<Candidate | undefined> {
     const t = this.interests.get(owner, topic);
     if (!t?.filters) return;
     const f = t.filters;
@@ -357,7 +381,11 @@ export class Research {
       if (t?.filters && c && this.fresh(t, c)) return c;
     }
   }
-  async publish(owner: string, id: string, options: Options = {}): Promise<Message | undefined> {
+  async publish(
+    owner: string,
+    id: string,
+    options: ResearchOptions = {},
+  ): Promise<Message | undefined> {
     const c = this.finding(owner, id);
     if (!c) return;
     const t = this.interests.get(owner, c.topic);
@@ -423,7 +451,7 @@ export class Research {
   }
 
   /** Rank due owner statements locally. One tick asks for at most one decision. */
-  async continueNext(owner: string, options: Options) {
+  async continueNext(owner: string, options: ResearchOptions) {
     const due = this.interests
       .list(owner)
       .filter(
@@ -443,7 +471,7 @@ export class Research {
     if (t) return this.continuation(t, { signal });
   }
 
-  private continuation(t: Topic, options: Options) {
+  private continuation(t: Topic, options: ResearchOptions) {
     const { owner, topic } = t;
     const { store, timeline } = this.interests;
     if (
@@ -533,7 +561,7 @@ export class Research {
   };
 
   /** A deferred phone submission needs the same source edition, not just the same URL. */
-  async recheck(m: Message, options: Options) {
+  async recheck(m: Message, options: ResearchOptions) {
     const local = this.eligible(m);
     if (local !== "send") return local;
     const { store } = this.interests;

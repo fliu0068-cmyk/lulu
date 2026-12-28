@@ -17,6 +17,8 @@ export interface ResearchSession {
   date: (at: number) => string;
   signal: AbortSignal;
   stopped: () => Stop | undefined;
+  /** Only for local comparisons of inspections that finished on time. */
+  canRetain: () => boolean;
   start: (kind: string, target: string) => (result: string) => void;
 }
 
@@ -35,15 +37,20 @@ export interface ResearchView {
   })[];
 }
 
-const policy = { credentials: "omit", redirect: "error", network: "public", retries: 0 } as const;
-type Request = typeof policy;
+export const publicRequest = {
+  credentials: "omit",
+  redirect: "error",
+  network: "public",
+  retries: 0,
+} as const;
+type Request = typeof publicRequest;
 /** Each callback performs at most one request. The transport must reject nonpublic DNS
  * answers and connections, disable ambient authentication and never follow redirects. */
 export interface PublicResearchProvider {
   version: string;
   /** Per investigation. These are local reservation units, not a currency estimate. */
   units?: number;
-  choose: (view: ResearchView, signal: AbortSignal) => Promise<ResearchDecision>;
+  choose: (view: ResearchView, signal: AbortSignal) => Promise<ResearchDecision | null>;
   search: (
     request: Request & { query: string },
     signal: AbortSignal,
@@ -63,9 +70,19 @@ type Reason =
   | "unverified"
   | "conflict"
   | "changed"
+  | "selected"
   | "verified";
 interface Attempt {
-  kind: "choose" | "query" | "read" | "recheck" | "retry";
+  kind:
+    | "opportunity"
+    | "choose"
+    | "query"
+    | "read"
+    | "recheck"
+    | "retry"
+    | "decide"
+    | "compose"
+    | "verify";
   target: string;
   started: number;
   ended: number;
@@ -82,7 +99,7 @@ export interface ResearchReport {
   evidence?: SourceEvidence;
 }
 
-class Halt {
+export class Halt {
   readonly reason: Reason;
   constructor(reason: Reason) {
     this.reason = reason;
@@ -90,8 +107,9 @@ class Halt {
 }
 
 /** One run owns all reservations, including parallel reads, the sole retry and the recheck. */
-function requests(run: ResearchSession, attempts: Attempt[], units: number) {
-  let remaining = units;
+export function researchBudget(run: ResearchSession, units = 24, attempts: Attempt[] = []) {
+  if (!Number.isSafeInteger(units) || units < 1 || units > 48) throw new Halt("invalid");
+  let remaining = attempts.at(-1)?.remaining ?? units;
   const check = () => {
     const reason = run.stopped();
     if (reason) throw new Halt(reason);
@@ -102,7 +120,7 @@ function requests(run: ResearchSession, attempts: Attempt[], units: number) {
     call: (signal: AbortSignal) => Promise<T>,
   ) {
     check();
-    const cost = kind === "choose" ? 2 : 1;
+    const cost = ["opportunity", "choose", "decide", "compose", "verify"].includes(kind) ? 2 : 1;
     if (remaining < cost || attempts.length >= 24) throw new Halt("budget");
     remaining -= cost;
     const started = run.now();
@@ -139,7 +157,14 @@ function requests(run: ResearchSession, attempts: Attempt[], units: number) {
     const first = await attempt(kind, target, call);
     return first.value !== "temporary" || !mayRetry() ? first : attempt("retry", target, call);
   }
-  return { check, attempt, fetch };
+  return { check, attempt, fetch, attempts };
+}
+
+export interface ScheduledResearch {
+  budget: ReturnType<typeof researchBudget>;
+  originals: InspectedSource[];
+  /** An explicitly reviewed partial passage can identify a missing historical proof. */
+  incomplete?: SourceEvidence;
 }
 
 export async function investigate(
@@ -147,18 +172,20 @@ export async function investigate(
   provider: PublicResearchProvider,
   run: ResearchSession,
   resolved: (url: string) => boolean,
+  // A scheduled draft is checked only after a successful timing and wording decision.
+  schedule?: ScheduledResearch,
 ): Promise<ResearchReport> {
   const { version, units = 24 } = provider;
   const goal = publicGoal(watch);
-  const attempts: Attempt[] = [];
-  const originals: InspectedSource[] = [];
+  const attempts: Attempt[] = schedule?.budget.attempts ?? [];
+  const originals: InspectedSource[] = schedule?.originals ?? [];
   if (!goal || !validLabel(version) || !Number.isSafeInteger(units) || units < 1 || units > 48)
     return { version: "invalid", reason: "invalid", attempts, sources: [] };
   const finish = (reason: Reason, evidence?: SourceEvidence): ResearchReport => {
     run.start("finish", version)(reason);
     return { version, reason, attempts, sources: originals.map((o) => o.evidence), evidence };
   };
-  const requestsForRun = requests(run, attempts, units);
+  const requestsForRun = schedule?.budget ?? researchBudget(run, units, attempts);
   const leads = new Set<string>();
   const terms = new Set([...goal.terms, ...(watch.question?.fields ?? [])]);
   const seen = new Set<string>();
@@ -170,13 +197,14 @@ export async function investigate(
     const { value, item } = await requestsForRun.fetch(
       kind,
       url,
-      (signal) => provider.read({ ...policy, url }, signal),
+      (signal) => provider.read({ ...publicRequest, url }, signal),
       () => !resolved(url),
     );
     if (resolved(url)) return;
     if (value === "temporary") return "temporary";
     const now = run.now();
     const original = inspectSource(value, url, watch, item.started, now, run.date(now));
+    requestsForRun.check();
     const source = original?.evidence;
     item.source = source
       ? { proof: source.proof, unknown: source.unknown, issue: source.issue }
@@ -210,11 +238,14 @@ export async function investigate(
         provider.choose(view, signal),
       );
       requestsForRun.check();
+      if (step === null) return finish("unverified");
       if (step?.kind === "stop") {
         const selected = sources.findLast((s) => s.url === step.url);
         if (!selected || resolved(selected.url)) return finish("unverified");
         const issue = sourceIssue(selected, originals);
+        if (schedule && issue === "incomplete") schedule.incomplete = selected;
         if (issue) return finish(issue === "conflict" ? "conflict" : "unverified");
+        if (schedule) return finish("selected", selected);
         const checked = await read(selected.url, "recheck");
         requestsForRun.check();
         if (checked === "temporary") return finish("unavailable");
@@ -245,7 +276,7 @@ export async function investigate(
         if (!validPublicTerms(ownerTerms)) return finish("invalid");
         const query = step.terms.join(" ");
         const { value, item } = await requestsForRun.fetch("query", query, (signal) =>
-          provider.search({ ...policy, query }, signal),
+          provider.search({ ...publicRequest, query }, signal),
         );
         if (value === "temporary") temporary = true;
         else if (Array.isArray(value)) {
@@ -267,9 +298,10 @@ export async function investigate(
         )
           return finish("invalid");
         const reads = await Promise.allSettled(step.urls.map((url) => read(url, "read")));
-        requestsForRun.check();
+        const stopped = run.stopped();
+        if (stopped && (stopped !== "deadline" || !run.canRetain())) throw new Halt(stopped);
         for (const result of reads) {
-          if (result.status === "rejected") throw result.reason;
+          if (result.status === "rejected") continue;
           const original = result.value;
           if (original === "temporary") {
             temporary = true;
@@ -285,6 +317,10 @@ export async function investigate(
             seen.add(JSON.stringify([source.subject, field, value]));
           if (!originals.some((o) => o.evidence.proof === source.proof)) originals.push(original);
         }
+        // A timely sibling can still veto a waiting finding. Never resume a stopped scan.
+        if (stopped) throw new Halt(stopped);
+        const failure = reads.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
       } else return finish("invalid");
       requestsForRun.check();
       failed = temporary && before === seen.size ? failed + 1 : 0;

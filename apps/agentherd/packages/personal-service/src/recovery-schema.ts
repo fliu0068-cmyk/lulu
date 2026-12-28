@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ArtifactStore } from "./artifacts.ts";
+import { installDiscovery } from "./discovery.ts";
+import { installDiscoveryAssertions } from "./discovery-assertions.ts";
 import { addModelUsage } from "./host-model.ts";
 import { installReceiveOrder } from "./inbox.ts";
 import { Interests } from "./interests.ts";
@@ -17,7 +19,15 @@ function objects(db: DatabaseSync) {
   );
 }
 
-type ModuleName = "order" | "model" | "presence" | "interests" | "research" | "mail";
+type ModuleName =
+  | "order"
+  | "model"
+  | "presence"
+  | "interests"
+  | "research"
+  | "discovery"
+  | "discoveryAssertions"
+  | "mail";
 
 function added(before: Set<string>, after: Set<string>) {
   return [...after].filter((row) => !before.has(row));
@@ -40,6 +50,10 @@ function references() {
     const interestsSchema = objects(service.store.db);
     new Research(interests, { search: offline, read: offline, decide: offline });
     const research = objects(service.store.db);
+    installDiscovery(service.store.db);
+    const discovery = objects(service.store.db);
+    installDiscoveryAssertions(service.store.db);
+    const assertions = objects(service.store.db);
     new PersonalMail(service, {
       classify: offline,
       contacts: offline,
@@ -54,7 +68,9 @@ function references() {
       ["presence", added(order, presence)],
       ["interests", added(presence, interestsSchema)],
       ["research", added(interestsSchema, research)],
-      ["mail", added(research, mail)],
+      ["discovery", added(research, discovery)],
+      ["discoveryAssertions", added(discovery, assertions)],
+      ["mail", added(assertions, mail)],
       ["model", added(mail, supported)],
     ];
     return { required, supported, groups };
@@ -99,6 +115,10 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
       .get()
   )
     throw Error("Missing model usage");
+  if (installed.has("discoveryAssertions") && !installed.has("discovery"))
+    throw Error("Recovery module discoveryAssertions requires discovery");
+  if (installed.has("discovery") && !installed.has("research"))
+    throw Error("Recovery module discovery requires research");
   if (installed.has("research")) {
     for (const dependency of ["presence", "interests"] as const) {
       if (!installed.has(dependency))

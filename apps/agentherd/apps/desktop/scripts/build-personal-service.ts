@@ -15,6 +15,7 @@ const allowed = new Set<string>([
   "@earendil-works/pi-ai/compat",
   "@earendil-works/pi-ai/providers/all",
   "node:crypto",
+  "node:dns/promises",
   "node:fs",
   "node:https",
   "node:path",
