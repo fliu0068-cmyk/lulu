@@ -23,12 +23,12 @@ export interface ResearchSession {
 }
 
 export type ResearchDecision =
-  | { kind: "search"; terms: readonly string[] }
+  | { kind: "search"; terms: readonly string[]; index?: "web" | "recent" }
   | { kind: "read"; urls: readonly string[] }
   | { kind: "stop"; url?: string };
 
 export interface ResearchView {
-  goal: { terms: readonly string[]; fields: readonly string[] };
+  goal: { terms: readonly string[]; fields: readonly string[]; publication?: true };
   tools: readonly ResearchDecision["kind"][];
   leads: readonly string[];
   unresolved: readonly { target: string; issue: string }[];
@@ -52,12 +52,14 @@ export interface PublicResearchProvider {
   units?: number;
   choose: (view: ResearchView, signal: AbortSignal) => Promise<ResearchDecision | null>;
   search: (
-    request: Request & { query: string },
+    request: Request & { query: string; index?: "web" | "recent" },
     signal: AbortSignal,
   ) => Promise<readonly { url: string }[] | "temporary">;
   read: (
     request: Request & { url: string },
     signal: AbortSignal,
+    /** Local extraction hint. Never part of the HTTP request. */
+    goal?: ResearchView["goal"],
   ) => Promise<PublicOriginal | undefined | "temporary">;
 }
 
@@ -197,7 +199,7 @@ export async function investigate(
     const { value, item } = await requestsForRun.fetch(
       kind,
       url,
-      (signal) => provider.read({ ...publicRequest, url }, signal),
+      (signal) => provider.read({ ...publicRequest, url }, signal, structuredClone(goal)),
       () => !resolved(url),
     );
     if (resolved(url)) return;
@@ -262,6 +264,7 @@ export async function investigate(
       let temporary = false;
       if (step?.kind === "search") {
         if (
+          (step.index !== undefined && step.index !== "web" && step.index !== "recent") ||
           !Array.isArray(step.terms) ||
           !step.terms.length ||
           step.terms.length > 6 ||
@@ -276,7 +279,10 @@ export async function investigate(
         if (!validPublicTerms(ownerTerms)) return finish("invalid");
         const query = step.terms.join(" ");
         const { value, item } = await requestsForRun.fetch("query", query, (signal) =>
-          provider.search({ ...publicRequest, query }, signal),
+          provider.search(
+            { ...publicRequest, query, ...(step.index ? { index: step.index } : {}) },
+            signal,
+          ),
         );
         if (value === "temporary") temporary = true;
         else if (Array.isArray(value)) {

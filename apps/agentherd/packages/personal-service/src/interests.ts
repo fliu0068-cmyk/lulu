@@ -378,7 +378,11 @@ export class Interests {
         until,
         quietDay: prior?.quietDay,
         due: e.due,
-        question: e.question && { subject: e.question.subject, fields: [...e.question.fields] },
+        question: e.question && {
+          subject: e.question.subject,
+          fields: [...e.question.fields],
+          ...(e.question.publication ? { publication: true } : {}),
+        },
         exclusions:
           e.exclusions || prior?.exclusions
             ? [...new Set([...(prior?.exclusions ?? []), ...(e.exclusions ?? [])])]

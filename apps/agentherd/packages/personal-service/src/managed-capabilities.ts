@@ -12,6 +12,7 @@ import { sourceCatalogue } from "./profile-sources.ts";
 import type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 import type { Interpretation, PersonalOptions } from "./run.ts";
 import { digest, key } from "./store.ts";
+import { eligiblePublicContext } from "./web-sources.ts";
 
 // The normal library retains the legacy v1 adapter. The operator-only build
 // also removes its implementation from the bundle.
@@ -209,15 +210,16 @@ export function managedCapabilities(
       native && catalogue
         ? {
             async extract(source, signal) {
-              const proposals = await createMemoryExtractor(model)(source, signal);
+              const proposals = await createMemoryExtractor(model, catalogue.web)(source, signal);
               return {
                 interests: proposals.interests?.filter((item) =>
                   personalActivity(source.text, item.span),
                 ),
               };
             },
-            revision: "private-1",
-            publicTerms: (_source, question) => catalogue.allowed(question),
+            revision: catalogue.web ? "public-web-1" : "private-1",
+            publicTerms: (source, question) =>
+              (!catalogue.web || eligiblePublicContext(source.text)) && catalogue.allowed(question),
           }
         : adapters.memory;
     if (

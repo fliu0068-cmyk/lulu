@@ -464,7 +464,7 @@ export class Discovery {
     const { value, item } = await budget.fetch(
       "recheck",
       saved.url,
-      (signal) => provider.read({ ...publicRequest, url: saved.url }, signal),
+      (signal) => provider.read({ ...publicRequest, url: saved.url }, signal, publicGoal(t)),
       () => !this.interests.resolved(c.owner, c.topic, c.item),
     );
     if (value === "temporary") throw new Halt("unavailable");

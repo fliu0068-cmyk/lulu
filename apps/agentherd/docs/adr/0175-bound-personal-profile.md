@@ -15,7 +15,8 @@ configuration or adding another listener.
 Keep the absent selection read-only. Version 1 retains the external adapter
 contract. Version 2 builds its controls from a closed set of feature names.
 Use the existing owner binding and model counter. Accept public lookups only
-through a separately supplied catalogue. Never infer a subscription from a
+through a separately selected policy. The fixed catalogue remains available.
+[ADR 0176](0176-public-web-discovery.md) adds optional open discovery. Never infer a subscription from a
 catalogue entry. The selected owner can narrow a watch even during recovery.
 
 Ship the offline preparation command in an operator directory, separate from

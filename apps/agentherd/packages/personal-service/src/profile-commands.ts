@@ -7,6 +7,7 @@ import type { SourceCatalogue } from "./profile-sources.ts";
 import type { Interpretation, Turn } from "./run.ts";
 import { clean, digest } from "./store.ts";
 import type { Message } from "./types.ts";
+import { eligiblePublicContext, publicPhrase } from "./web-sources.ts";
 
 /** Only the private, built-in parser can mark a complete owner control.
  * A model decision, an embedding's object or a quoted message cannot forge this identity. */
@@ -85,6 +86,66 @@ function attention(
   const { text } = input;
   const span = [0, text.length] as const;
   if (!ownerSpan(text, span)) return;
+  if (catalogue.web) {
+    const direct =
+      /^(?:请)?(?:帮我)?(?:关注|留意)(?:一下)?([^，,。！？!?\r\n]+?)(?:[，,]持续([1-9]\d{0,2})天)?[。！!]?$/u.exec(
+        text,
+      );
+    if (direct && !direct[1].includes("时排除")) {
+      const phrase = direct[1].trim();
+      if (/(?:先别|不要|停止|取消|撤回|暂停|别再|不发|别发|算了)/u.test(phrase))
+        throw Error("mixed watch");
+      const decline = "没有找到可以单独公开查询的明确条件。我没有开始查询，也没有修改原来的关注。";
+      if (
+        !eligiblePublicContext(phrase) ||
+        /(?:[吗么呢吧]|然后|的话|如何|什么意思|怎么样|是什么|是什么时候)$/u.test(phrase)
+      )
+        return decline;
+      const until = input.at + Number(direct[2] ?? 7) * day;
+      if (!Number.isSafeInteger(until)) return decline;
+      const base = {
+        matter: digest(JSON.stringify(["watch", input.id, input.version])),
+        kind: "watch" as const,
+        subject: "self" as const,
+        reported: false,
+        span,
+        until,
+      };
+      const job =
+        /^([\p{Script=Han}]{2,6}?)\s*(前端开发|后端开发|前端|后端|客户端开发|软件开发|算法|测试开发|产品经理|数据分析|数据开发|运营|设计|研发|开发|[A-Za-z+#][A-Za-z+# ]{0,16})\s*(实习|校招|全职)$/u.exec(
+          phrase,
+        ) ?? /^([^ ]+) +([^ ]+) +(实习|校招|全职)$/u.exec(phrase);
+      if (job) {
+        const [, city, role, position] = job;
+        if (
+          ![city, role.trim(), position].every(publicPhrase) ||
+          /(?:只|除|不要|不含|或|以及|和|之外|附近|远程)/u.test(phrase)
+        )
+          return decline;
+        return {
+          op: "watch",
+          evidence: {
+            ...base,
+            topic: phrase,
+            family: phrase,
+            filters: { city, role: role.trim(), position, direct: true },
+          },
+        };
+      }
+      const parts = phrase.split("的");
+      if (parts.length > 2) return decline;
+      const subject = parts[0].trim();
+      const question =
+        parts.length === 1
+          ? catalogue.question(subject)
+          : { subject, fields: parts[1].split(/[、和]/u).map((field) => field.trim()) };
+      if (!question || !catalogue.allowed(question)) return decline;
+      return {
+        op: "watch",
+        evidence: { ...base, topic: subject, family: subject, question, until },
+      };
+    }
+  }
   const watch =
     /^(?:请)?(?:帮我)?(?:关注|留意)([^，,\r\n]+)[，,]持续([1-9]\d{0,2})天[。！!]?$/u.exec(text);
   if (watch?.[1].includes("的")) {

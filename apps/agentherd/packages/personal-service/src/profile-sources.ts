@@ -3,6 +3,7 @@ import { normalize, type PublicQuestion, validLabel, validQuestion } from "./int
 import { publicLink } from "./public-evidence.ts";
 import type { ResearchView } from "./public-research.ts";
 import { clean } from "./store.ts";
+import { publicWeb } from "./web-sources.ts";
 
 export function exact(value: unknown, names: string): value is Record<string, unknown> {
   return (
@@ -17,6 +18,8 @@ const metadata = ["主题", "版本", "位置", "编号", "更正版本"];
 /** A local catalogue describes public questions and publishing authorities.
  * It is not a list of interests and does not start a watch. */
 export function sourceCatalogue(config: unknown) {
+  if (config && typeof config === "object" && !Array.isArray(config) && "mode" in config)
+    return publicWeb(config as Record<string, unknown>);
   if (
     !exact(config, "publishers,questions,searchUrl") ||
     !publicLink(config.searchUrl) ||
@@ -63,10 +66,17 @@ export function sourceCatalogue(config: unknown) {
   }
   function allowed(q: PublicQuestion) {
     const entry = question(q.subject);
-    return !!entry && validQuestion(q) && q.fields.every((k) => entry.fields.includes(k));
+    return (
+      !!entry &&
+      !q.publication &&
+      validQuestion(q) &&
+      q.fields.every((k) => entry.fields.includes(k))
+    );
   }
   function goal(g: ResearchView["goal"]) {
-    return g.terms.length === 1 && allowed({ subject: g.terms[0], fields: g.fields });
+    return (
+      !g.publication && g.terms.length === 1 && allowed({ subject: g.terms[0], fields: g.fields })
+    );
   }
   function approved(url: unknown): url is string {
     return publicLink(url) && publishers.has(new URL(url).origin);
@@ -124,6 +134,16 @@ export function sourceCatalogue(config: unknown) {
       supersedes,
     };
   };
-  return { searchUrl, question, allowed, goal, approved, parseSearch, parseOriginal };
+  return {
+    web: false as const,
+    recent: undefined,
+    searchUrl,
+    question,
+    allowed,
+    goal,
+    approved,
+    parseSearch,
+    parseOriginal,
+  };
 }
 export type SourceCatalogue = ReturnType<typeof sourceCatalogue>;

@@ -1374,6 +1374,16 @@ Capture a simulated answer and check the exact selected field. Repeat after a
 quote and after deletion. Save a desktop draft and apply a simulated phone
 correction in that same conversation. Check original bytes and disabled pickup.
 
+### E2E-LULU-WEB-DISCOVERY
+
+Select the web policy without a catalogue. Use `profile-research.test.ts` to
+start a topic without supplying a field or deadline, pause it, deny a private
+projection and preserve a job's scope. In `web-sources.test.ts`, move from a
+general or recent index to an unseen publisher. Check a second read, a changed
+paragraph, an unrelated article, a conflicting edition, missing body evidence,
+expired dates, origin narrowing and compressed response limits. Record real
+network reads, real model decisions and delivery evidence separately.
+
 ### E2E-LULU-PRIVATE-RESEARCH
 
 `packages/personal-service/test/profile-research.test.ts` exercises the built-in

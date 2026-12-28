@@ -33,17 +33,22 @@ const instruction = [
 ].join("\n");
 
 /** One bounded completion. No history, tools, owner ID, delivery or executor. */
-export function createMemoryExtractor({
-  model,
-  streamFn,
-}: Pick<ConversationOptions, "model" | "streamFn">): MemoryExtractor {
+export function createMemoryExtractor(
+  { model, streamFn }: Pick<ConversationOptions, "model" | "streamFn">,
+  publications = false,
+): MemoryExtractor {
+  const prompt =
+    instruction +
+    (publications
+      ? " If the owner did not name specific fields, use question:{subject,fields:[],publication:true} for a new public article on the exact subject. The subject must be an unambiguous public topic, never a name, account, private project or identifier. Do not convert job requirements into an article interest. When in doubt omit the question and use candidate."
+      : "");
   return async (m, signal) => {
     signal.throwIfAborted();
     if (clean(m.text) !== m.text) return {};
     const content = JSON.stringify({ at: m.at, text: m.text });
     const maxTokens = Math.min(768, model.maxTokens);
     if (
-      Buffer.byteLength(content) + Buffer.byteLength(instruction) + maxTokens + 512 >
+      Buffer.byteLength(content) + Buffer.byteLength(prompt) + maxTokens + 512 >
       Math.min(model.contextWindow, 24_000)
     )
       throw Error("incomplete extraction context");
@@ -52,7 +57,7 @@ export function createMemoryExtractor({
         model,
         normalizeContext({
           messages: [
-            { role: "system", content: instruction, timestamp: m.at },
+            { role: "system", content: prompt, timestamp: m.at },
             { role: "user", content, timestamp: m.at },
           ],
         }),
@@ -98,6 +103,7 @@ export function createMemoryExtractor({
       !Number.isSafeInteger(item.until) ||
       item.until > m.at + 14 * day ||
       (item.kind === "practice" && !item.question) ||
+      (item.question?.publication !== undefined && !publications) ||
       !validEvidence(m, item)
     )
       return {};

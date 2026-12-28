@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -436,14 +436,17 @@ discovery tables separately so existing research databases remain valid.
 ### Anonymous public transport
 
 `anonymousPublicResearch(options, network?)` implements the search and read
-contract. Configure one public HTTPS search URL without query parameters, a
+contract. The catalogue uses one public HTTPS search URL without query parameters, a
 local result parser, a trusted original parser and a decision provider. Only
 the validated public query goes to the search URL as `q`. The reader accepts
 exact public URLs from the loop. It resolves once, rejects a mixed or nonpublic
 answer, and connects directly to one pinned address. Verify the original
 hostname through TLS and compare the peer address. There is no automatic
 redirect, cookie jar, login, credential forwarding, proxy or internal retry.
-Limit a read to ten seconds and 256 KiB of uncompressed UTF-8 content.
+Limit a catalogue read and each index request to ten seconds. An opted-in
+web article may take up to eighteen seconds within the same sixty-second
+round. Limit both wire and expanded content to 256 KiB. Only the web path
+also requests gzip. Reject partial streams and invalid UTF-8.
 Reject a login challenge or unsupported response. A temporary response can
 receive one separately charged retry from the public loop.
 
@@ -871,11 +874,41 @@ own does not enable background research or additional model calls.
 
 ### Research in a version 2 selection
 
-Only the research selection accepts an extra `research` object. It requires
+Only the research selection accepts an extra `research` object. Choose one
+of two policies. Neither grants a watch or changes an existing permission.
+
+For dynamic discovery use `{"mode":"public-web"}`. The optional `origins`
+list limits original reads to those exact HTTPS origins. No topic, field,
+publisher or subscription is required at setup. The owner can name a topic
+alone. Without an explicit duration, a direct watch lasts seven days and
+its receipt states the deadline. A current independently reviewed practice
+can suggest a shorter-lived public question. A proposal alone cannot
+create a permanent watch. Terms must be present in the owner's exact span.
+Reject private context, account-like strings, ambiguous commands and
+sensitive numeric fragments. The model must confirm a public projection
+and select a single index. A search can use only the goal terms, requested
+fields, or references verified in this run. A general search sends only
+`q` to Mwmbl. A recent search sends `query` with fixed story filters to
+Hacker News Search. Only links can become leads. One step cannot send a
+query to both services. The search limit is shared with all reads, model
+steps and retries. A provider failure cannot establish absence of news.
+
+For a field-free publication the service supplies two output labels. These
+are not search terms. Require a self-identifying canonical page, a matching
+heading and page title, an exact relevant body paragraph and an unambiguous
+date in the last fourteen days. A headline alone is insufficient. Only the
+title and date are reportable. Limit authority to a publisher's own record.
+Compare assertions per article, and bind the paragraph to the final recheck.
+Reject articles as proof of job or other explicit requirements. A specific
+question still needs a labelled notice, with date, subject, edition, location
+and exact values. Reject job claims missing any required field. Keep local
+exclusions, owner controls, silence, expiry and conflict checks in both paths.
+
+For a restricted catalogue use
 one anonymous HTTPS `searchUrl`, a nonempty `publishers` array of exact
 origin and name pairs, and a nonempty `questions` array of public subjects
 and fields. This is the operator's public vocabulary, never an interest or
-permission to send a message. A direct watch must name the subject, fields
+permission to send a message. A catalogue watch must name the subject, fields
 and number of days. A new owner instruction can change the deadline. Replay
 cannot renew it. Explain, pause, resume, mute for today, exclude, stop and
 forget use the original owner's message without a model call. An unsupported
@@ -890,7 +923,7 @@ guard the metered model, lookup and read. Recheck the lease between DNS and
 the connection. Keep the normal drain, one writer, daily opening limit,
 hard cutoff, per-round budget and cancellation fences.
 
-The search endpoint receives one GET parameter named `q`. It returns an
+The catalogue search endpoint receives one GET parameter named `q`. It returns an
 object containing only a `results` array of hits with a URL. Discard snippets
 and unlisted origins before a read. Each publisher supplies a short UTF-8
 plain-text notice. Use one labelled line each for subject, edition, passage
@@ -905,8 +938,8 @@ The model decides opportunity, each search/read/stop step, timing, composition
 and a separate verification. These calls share the host's metered model,
 without execution tools, registry, transport or credentials. Recheck source
 bytes through the existing original-evidence checks before publishing.
-A declined, stale or malformed result is silent. There is no live endpoint
-or default subscription in the distribution.
+A declined, stale or malformed result is silent. There is no default
+subscription. An installation without a selected policy makes no search.
 
 ### Prepare a candidate without activating it
 
@@ -922,7 +955,7 @@ The installed operator command is
 Use Node 24, absolute paths and an owner-only parent for the new directory.
 Use an established, paused, separately authorized candidate. The request is
 an owner-only JSON file with `enable`, `zone` and, only for research, the
-catalogue above. Omit version, binding, credentials and file paths. The
+selected policy above. Omit version, binding, credentials and file paths. The
 command reads the single local binding from a read-only database handle,
 validates the selection with the same parser as the host, and exclusively
 creates two private files in a new directory. It never overwrites the active

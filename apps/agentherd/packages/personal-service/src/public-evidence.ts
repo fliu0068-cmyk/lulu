@@ -8,6 +8,7 @@ import {
 } from "./interest-evidence.ts";
 import { publicOriginal, rejection } from "./research-source.ts";
 import { clean, digest } from "./store.ts";
+import { inspectedPublication } from "./web-publication.ts";
 
 export interface PublicFact {
   field: string;
@@ -34,6 +35,8 @@ export interface PublicOriginal {
 }
 
 export interface SourceEvidence {
+  /** Each article speaks for its own publication, never for a different URL. */
+  publication?: true;
   url: string;
   publisher: string;
   version: string;
@@ -52,6 +55,12 @@ const jobFields = ["workplace", "role", "position", "employer", "contract", "dea
 export function publicGoal(watch: { filters?: JobFilters; question?: PublicQuestion }) {
   const f = watch.filters;
   if (f && validFilters(f)) return { terms: [f.city, f.role, f.position], fields: [...jobFields] };
+  if (!f && watch.question?.publication && validQuestion(watch.question))
+    return {
+      terms: [watch.question.subject],
+      fields: ["标题", "发布日期"],
+      publication: true as const,
+    };
   if (!f && watch.question && validQuestion(watch.question))
     return { terms: [watch.question.subject], fields: [...watch.question.fields] };
 }
@@ -172,7 +181,7 @@ export function inspectSource(
     p.fetchedAt > now ||
     !Array.isArray(p.facts) ||
     p.facts.length > 16 ||
-    !p.excerpt.includes(p.subject) ||
+    (!watch.question?.publication && !p.excerpt.includes(p.subject)) ||
     (watch.question && normalize(p.subject) !== normalize(watch.question.subject)) ||
     (p.supersedes !== undefined &&
       (!validLabel(p.supersedes) ||
@@ -180,6 +189,7 @@ export function inspectSource(
         !correction(p.excerpt, p.supersedes)))
   )
     return;
+  if (watch.question?.publication) return inspectedPublication(p, watch.question.subject, now);
   const refs = p.references ?? [];
   if (!Array.isArray(refs) || refs.length > 8) return;
   const references = refs.filter(
@@ -232,6 +242,7 @@ export function sourceIssue(selected: SourceEvidence, sources: readonly Inspecte
   if (selected.issue || selected.unknown.length) return selected.issue ?? "incomplete";
   for (const { evidence: other, assertions } of sources) {
     if (other === selected || normalize(other.subject) !== normalize(selected.subject)) continue;
+    if ((other.publication || selected.publication) && other.url !== selected.url) continue;
     if (other.publisher === selected.publisher) {
       if (other.supersedes === selected.version) return "superseded";
       if (selected.supersedes === other.version) continue;

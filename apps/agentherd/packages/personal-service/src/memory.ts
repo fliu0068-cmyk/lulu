@@ -234,6 +234,7 @@ export class OwnerMemory extends MemoryFacts {
           if (item.question) {
             const question = Object.freeze({
               subject: item.question.subject,
+              ...(item.question.publication ? { publication: true as const } : {}),
               fields: Object.freeze([...item.question.fields]),
             });
             if (this.options.publicTerms?.(m, question) !== true) {

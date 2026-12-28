@@ -478,3 +478,27 @@ test("match exactly one configured subject even when it contains a possessive pa
   const { send } = open();
   expect(await send("关注我的公开课的时间，持续3天")).toContain("已关注");
 });
+
+test("an optional open web selection needs no configured subject, field or publisher", async () => {
+  const { open, write, model } = fixture();
+  write({ research: { mode: "public-web" } });
+  const { s, send } = open();
+  expect(await send("帮我留意一下天文观测")).toContain("已关注");
+  expect(s.proactive?.interests.get(owner, "天文观测")).toMatchObject({
+    kind: "watch",
+    until: now0 + 7 * day,
+    question: { subject: "天文观测", fields: [], publication: true },
+  });
+  expect(await send("暂停关注天文观测")).toContain("已暂停");
+  expect(await send("关注内部项目，持续3天")).toContain("没有开始查询");
+  expect(s.proactive?.interests.get(owner, "内部项目")).toBeUndefined();
+  expect(await send("留意南京后端实习")).toContain("已关注");
+  expect(s.proactive?.interests.get(owner, "南京后端实习")?.filters).toMatchObject({
+    city: "南京",
+    role: "后端",
+    position: "实习",
+    direct: true,
+  });
+  expect(model.streamFn).not.toHaveBeenCalled();
+  expect(network.resolve).not.toHaveBeenCalled();
+});

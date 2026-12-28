@@ -10,6 +10,8 @@ export interface JobFilters {
   exclude?: readonly string[];
 }
 export interface PublicQuestion {
+  /** Only the existence of a recent, dated publication. No inferred owner fields. */
+  publication?: true;
   subject: string;
   fields: readonly string[];
 }
@@ -79,7 +81,9 @@ export function validQuestion(q: PublicQuestion) {
   return (
     !!q &&
     Array.isArray(q.fields) &&
-    q.fields.length > 0 &&
+    (q.publication === true
+      ? q.fields.length === 0
+      : q.publication === undefined && q.fields.length > 0) &&
     q.fields.length <= 8 &&
     validPublicTerms([q.subject, ...q.fields]) &&
     new Set(q.fields.map(normalize)).size === q.fields.length
