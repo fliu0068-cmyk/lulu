@@ -1083,11 +1083,17 @@ requests, cancellation, corrupt receipts, recovery, device replacement, version
 mismatch, expired authority and a changed file. Interrupt hello and drain an
 empty page both before and after the delayed reply. Expect one hello and no run.
 Also queue an input just before and during a gap. Only a fresh command after
-recovery may perform a handshake.
+recovery may perform a handshake. On the final recovery page, deliver an old
+run dated before, at and after the last successful poll. Check for zero frames
+across restart, a normal chat reply and one fresh run after recovery.
 Deliver a valid cancel before the run, reopen the device journal and deliver the
 same run again. Expect no execution. A cancelled ticket cannot replace an existing
 completion. Query a running task and send ordinary chat through a paired device.
 Verify that the job continues and two later lookups save one result. Repeat with
 explicit cancellation, owner stop, correction, binding loss and shutdown. Verify
-that each interrupts the active job. No external account or production project
-is needed.
+that each interrupts the active job. Send a quoted cancellation and chat in
+both orders, then send chat during each cancellation exchange. Check that chat
+can finish while the exchange waits. Repeat with a late phone cancellation,
+two tickets, duplicate input, a withdrawn control, an unrelated quote and a
+different owner. Only the cited active tickets may stop. No external account
+or production project is needed.

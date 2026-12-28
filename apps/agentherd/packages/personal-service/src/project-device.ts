@@ -48,6 +48,42 @@ function original(service: PersonalService, input: Message) {
   return source;
 }
 
+/** Only a first-seen, verified cancellation may bypass the latest-turn check.
+ * A late phone message can narrow a registered job without taking over chat. */
+export function claimProjectCancellation(
+  service: PersonalService,
+  route: ProjectRoute,
+  input: Message,
+  lifetime: AbortSignal,
+  late = false,
+) {
+  const { owner, seq } = input;
+  if (route.owner !== owner || operation.exec(input.text)?.[3] !== "cancel") return;
+  const { store, timeline } = service;
+  const binding = store.binding(owner);
+  if (lifetime.aborted || binding?.blocked || binding?.recovering || store.db.isTransaction) return;
+  const claimed = store.db
+    .prepare(`UPDATE personal_inbox SET status='resolved',actionable=0,reason='project cancellation'
+      WHERE owner=? AND seq=? AND status=? AND actionable=? AND reason IS ?
+        AND (generation IS NULL OR generation=?)`)
+    .run(
+      owner,
+      seq,
+      late ? "resolved" : "pending",
+      late ? 0 : 1,
+      late ? "superseded" : null,
+      binding?.generation ?? null,
+    );
+  if (!claimed.changes) return;
+  const active = store.db.prepare("SELECT status FROM personal_inbox WHERE owner=? AND seq=?");
+  const current = () =>
+    !lifetime.aborted &&
+    store.head(owner).stopped < seq &&
+    active.get(owner, seq)?.status === "resolved" &&
+    (!input.replyTo || timeline.get(owner, input.replyTo)?.kind !== "deleted");
+  return projectCommand(service, route, input, true, current, lifetime, lifetime);
+}
+
 /** A reserved command is an explicit owner control. The interpreter, quotes and
  * assistant replies never create a second authorization. No extension is imported. */
 export async function projectCommand(
@@ -120,6 +156,7 @@ export async function projectCommand(
     if (changed !== owner || withdrawn.signal.aborted) return;
     if (
       !connected() ||
+      (control === "cancel" && !current()) ||
       store.head(owner).stopped >= input.seq ||
       stopped.get(owner, source.seq)?.status === "stopped"
     )

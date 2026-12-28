@@ -567,3 +567,373 @@ test.each(["before", "during"])(
     expect(s.artifacts.list("owner")).toHaveLength(1);
   },
 );
+
+const cancel = "/project sample cancel";
+
+test.each(["cancel first", "chat first", "during hello", "during cancel"])(
+  "%s keeps a quoted cancellation independent of chat and ignores replay",
+  async (order) => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<string>();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const device = open({
+      preview: async ({ signal }) => {
+        started.resolve(signal);
+        return release.promise;
+      },
+    });
+    const ops: string[] = [];
+    const s = service(async (frame, stop) => {
+      ops.push(frame.op);
+      if (ops.length > 2 && order === `during ${frame.op}`) {
+        paused.resolve();
+        await resume.promise;
+      }
+      return device.exchange(frame, stop);
+    });
+    const client = paired(s);
+    const source = client.send("start", run);
+    const work = await started.promise;
+    const registration = s.timeline.recent("owner", 100).at(-1);
+    const ref = order === "chat first" ? registration?.id : source?.id;
+    if (order === "chat first") client.send("chat", "What is new?");
+    const control = client.send("cancel", cancel, ref);
+    if (order.startsWith("during")) await paused.promise;
+    const answered = Promise.withResolvers<void>();
+    const unwatch = s.store.subscribe(() => {
+      if (s.timeline.recent("owner", 100).at(-1)?.text === "ordinary chat") answered.resolve();
+    });
+    if (order !== "chat first") client.send("chat", "What is new?");
+    if (order.startsWith("during")) await answered.promise;
+    unwatch();
+    resume.resolve();
+    await s.idle("owner");
+    const interrupted = work.aborted;
+    release.resolve("late");
+    expect(client.send("cancel", cancel, ref)).toBeUndefined();
+    await s.resume("owner");
+    expect(ops).toEqual(["hello", "run", "hello", "cancel"]);
+    expect(interrupted).toBe(true);
+    const history = s.timeline.recent("owner", 100);
+    expect(
+      history.filter((m) => m.replyTo === control?.id && m.text.includes("已确认取消")),
+    ).toHaveLength(1);
+    if (order !== "chat first") expect(history.some((m) => m.text === "ordinary chat")).toBe(true);
+    client.send("status", "/project sample status", source?.id);
+    await s.idle("owner");
+    expect(s.artifacts.list("owner")).toEqual([]);
+  },
+);
+
+test("a cancelled request does not stop another job or authorize a run in the same batch", async () => {
+  const starts = [Promise.withResolvers<AbortSignal>(), Promise.withResolvers<AbortSignal>()];
+  const release = Promise.withResolvers<string>();
+  let calls = 0;
+  const device = open({
+    preview: async ({ signal }) => {
+      starts[calls++]?.resolve(signal);
+      return release.promise;
+    },
+  });
+  const ops: string[] = [];
+  const s = service(async (frame, stop) => {
+    ops.push(frame.op);
+    return device.exchange(frame, stop);
+  });
+  const client = paired(s);
+  const source = client.send("start", run);
+  const first = await starts[0].promise;
+  const secondSource = client.send("second", run);
+  const second = await starts[1].promise;
+  client.send("chat", "normal question");
+  await s.idle("owner");
+  const unrelated = s.timeline.recent("owner", 100).at(-1);
+  client.send("bad-ref", cancel, unrelated?.id);
+  client.send("wrong-project", "/project other cancel", source?.id);
+  client.send("unquoted", cancel);
+  client.send("example", "Please explain /project sample cancel", source?.id);
+  await s.idle("owner");
+  expect([first.aborted, second.aborted]).toEqual([false, false]);
+  expect(ops).toEqual(["hello", "run", "hello", "run"]);
+  client.send("cancel", cancel, source?.id);
+  client.send("third", run);
+  await s.idle("owner");
+  const stopped = [first.aborted, second.aborted];
+  release.resolve("second result");
+  expect(stopped).toEqual([true, false]);
+  expect(calls).toBe(2);
+  client.send("lookup", "/project sample status", secondSource?.id);
+  await s.idle("owner");
+  expect(s.artifacts.list("owner").map((f) => f.sourceMessage)).toEqual([secondSource?.id]);
+});
+
+test("a late verified phone cancellation still narrows the cited job and cannot replay", async () => {
+  const { s, source, ops, started, release, settled } = busyProject();
+  const work = await started.promise;
+  await s.delivery.flush(account, {
+    available: () => true,
+    send: async (part) => ({
+      state: "accepted",
+      serverId: part.message === source?.id ? "17" : "18",
+    }),
+  });
+  const phone = { sender: "phone", bot: "bot", direct: true, at: 500 };
+  const page = { ...account, continuous: true };
+  s.receive({ ...page, previous: "", next: "a", messages: [{ ...phone, id: "31", text: "chat" }] });
+  await s.idle("owner");
+  const latest = s.store.head("owner").latest;
+  const control = { ...phone, id: "30", text: cancel, quote: "18" };
+  s.receive({
+    ...page,
+    previous: "a",
+    next: "b",
+    messages: [
+      { ...control, sender: "other" },
+      { ...control, direct: false },
+      { ...control, id: "24", quote: "19" },
+      { ...control, id: "25", transcribed: true },
+      { ...control, id: "26", media: true },
+    ],
+  });
+  await s.idle("owner");
+  expect(work.aborted).toBe(false);
+  expect(ops).toEqual(["hello", "run"]);
+  const late = { ...page, previous: "b", next: "c", messages: [control] };
+  s.receive(late);
+  await s.idle("owner");
+  const interrupted = work.aborted;
+  release.resolve("late");
+  await settled.promise;
+  s.receive(late);
+  s.receive({ ...late, previous: "c", next: "d" });
+  await s.idle("owner");
+  expect(interrupted).toBe(true);
+  expect(s.store.head("owner").latest).toBe(latest);
+  expect(ops).toEqual(["hello", "run", "hello", "cancel"]);
+  expect(s.artifacts.list("owner")).toEqual([]);
+});
+
+test.each([480, 500, 515])(
+  "a run first seen at %i on the final recovery page cannot start or replay after restart",
+  async (at) => {
+    let now = 100;
+    const path = join(temp(), "profile.db");
+    const ops: string[] = [];
+    const device = open({ preview: async () => "only the fresh result" }, { now: () => now });
+    const setup = () => {
+      const s = new PersonalService({
+        path,
+        now: () => now,
+        conversation: async () => "ordinary chat",
+        project: {
+          owner: "owner",
+          project: "sample",
+          device: "desk",
+          exchange: async (frame, stop) => {
+            ops.push(frame.op);
+            return device.exchange(frame, stop);
+          },
+        },
+      });
+      onTestFinished(() => s.close());
+      return s;
+    };
+    const before = setup();
+    before.inbox.bind(account);
+    const page = { ...account, continuous: true };
+    now = 500;
+    before.receive({ ...page, previous: "", next: "a", messages: [] });
+    now = 520;
+    before.inbox.suspend(account);
+    now = 530;
+    const message = { sender: "phone", bot: "bot", direct: true, at, id: "20", text: run };
+    before.receive({ ...page, previous: "a", next: "b", messages: [message] });
+    await before.idle("owner");
+    expect(ops).toEqual([]);
+    expect(before.artifacts.list("owner")).toEqual([]);
+    before.close();
+    const after = setup();
+    after.receive({ ...page, previous: "b", next: "c", messages: [message] });
+    await after.resume("owner");
+    expect(ops).toEqual([]);
+    after.receive({
+      ...page,
+      previous: "c",
+      next: "d",
+      messages: [{ ...message, at: now, id: "21", text: "chat" }],
+    });
+    await after.idle("owner");
+    expect(after.timeline.recent("owner", 100).at(-1)?.text).toBe("ordinary chat");
+    after.receive({
+      ...page,
+      previous: "d",
+      next: "e",
+      messages: [{ ...message, at: now, id: "22" }],
+    });
+    await after.idle("owner");
+    expect(ops).toEqual(["hello", "run"]);
+    expect(after.artifacts.list("owner")).toHaveLength(1);
+  },
+);
+
+test.each(["correction", "deleted", "disconnect", "shutdown"])(
+  "%s during cancellation hello invalidates the control even after chat",
+  async (change) => {
+    const device = open({ preview: async () => "unused" });
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const ops: string[] = [];
+    const s = service(async (frame, stop) => {
+      ops.push(frame.op);
+      if (frame.op === "run") throw Error("unknown delivery");
+      if (ops.length === 3) {
+        paused.resolve();
+        await resume.promise;
+      }
+      return device.exchange(frame, stop);
+    });
+    const client = paired(s);
+    const source = client.send("start", run);
+    await s.idle("owner");
+    const control = client.send("cancel", cancel, source?.id);
+    await paused.promise;
+    client.send("chat", "What is new?");
+    if (change === "disconnect") {
+      s.inbox.suspend(account);
+      s.receive({ ...account, previous: "", next: "a", messages: [], continuous: true });
+    } else if (change === "shutdown") {
+      s.quiesce();
+    } else {
+      s.timeline.append("owner", {
+        eventKey: "withdraw-control",
+        kind: change === "deleted" ? "deleted" : "correction",
+        role: "owner",
+        source: "desktop",
+        text: change === "deleted" ? "" : "Ignore the cancel",
+        replyTo: control?.id,
+      });
+    }
+    resume.resolve();
+    await s.idle("owner");
+    await s.resume("owner");
+    expect(ops).toEqual(["hello", "run", "hello"]);
+    expect(s.timeline.recent("owner", 100).some((m) => m.text.includes("已确认取消"))).toBe(false);
+  },
+);
+
+test("each of two cancellations in one batch stops only its own delayed ticket across restarts", async () => {
+  const dir = temp();
+  const path = join(dir, "profile.db");
+  const journal = join(dir, "jobs.db");
+  let calls = 0;
+  const tasks = {
+    preview: async () => {
+      calls++;
+      return "unexpected";
+    },
+  };
+  let device = open(tasks, { journal });
+  const delayed: ProjectFrame[] = [];
+  const cancelled: string[] = [];
+  const exchange: ProjectRoute["exchange"] = async (frame, stop) => {
+    if (frame.op === "run") {
+      delayed.push(frame);
+      throw Error("dropped response");
+    }
+    if (frame.op === "cancel") cancelled.push(frame.request);
+    return device.exchange(frame, stop);
+  };
+  const first = service(exchange, path);
+  const client = paired(first);
+  const a = client.send("run-a", run);
+  await first.idle("owner");
+  const b = client.send("run-b", run);
+  await first.idle("owner");
+  client.send("cancel-b", cancel, b?.id);
+  client.send("chat", "What is new?");
+  client.send("cancel-a", cancel, a?.id);
+  await first.idle("owner");
+  expect(delayed).toHaveLength(2);
+  expect(cancelled).toHaveLength(2);
+  expect(new Set(cancelled).size).toBe(2);
+  first.close();
+  device.close();
+  device = open(tasks, { journal });
+  const next = service(exchange, path);
+  next.receive({ ...account, previous: "", next: "a", continuous: true, messages: [] });
+  const again = paired(next);
+  expect(again.send("cancel-a", cancel, a?.id)).toBeUndefined();
+  expect(again.send("cancel-b", cancel, b?.id)).toBeUndefined();
+  await next.resume("owner");
+  for (const ticket of delayed)
+    expect(await device.exchange(ticket, signal())).toMatchObject({ state: "cancelled" });
+  expect(cancelled).toHaveLength(2);
+  expect(calls).toBe(0);
+  expect(next.artifacts.list("owner")).toEqual([]);
+});
+
+test("weak phone input and a different paired owner cannot cancel the cited job", async () => {
+  const { s, source, ops, started, release, settled, client } = busyProject();
+  const work = await started.promise;
+  await s.delivery.flush(account, {
+    available: () => true,
+    send: async (part) => ({
+      state: "accepted",
+      serverId: part.message === source?.id ? "17" : "18",
+    }),
+  });
+  s.receive({
+    ...account,
+    previous: "",
+    next: "a",
+    continuous: true,
+    messages: [{ sender: "phone", bot: "bot", direct: true, at: 500, text: cancel, quote: "18" }],
+  });
+  const other = s.devices.pair(s.devices.invite("different"));
+  expect(() =>
+    s.devices.send(other.token, { requestId: "x", text: cancel, replyTo: source?.id }),
+  ).toThrow("reference");
+  const unrelated = s.devices.send(other.token, { requestId: "other-start", text: run });
+  s.devices.send(other.token, { requestId: "other-cancel", text: cancel, replyTo: unrelated?.id });
+  await s.idle("different");
+  expect(work.aborted).toBe(false);
+  expect(ops).toEqual(["hello", "run"]);
+  client.send("own-cancel", cancel, source?.id);
+  await s.idle("owner");
+  expect(work.aborted).toBe(true);
+  release.resolve("late");
+  await settled.promise;
+  expect(ops).toEqual(["hello", "run", "hello", "cancel"]);
+});
+
+test("an ordinary question older than checked keeps its original recovery behavior", async () => {
+  const ops: string[] = [];
+  const s = service(async (frame) => {
+    ops.push(frame.op);
+    throw Error("unexpected device call");
+  });
+  s.inbox.bind(account, 100);
+  s.receive({ ...account, previous: "", next: "a", continuous: true, messages: [] });
+  s.inbox.suspend(account);
+  s.receive({
+    ...account,
+    previous: "a",
+    next: "b",
+    continuous: true,
+    messages: [
+      {
+        sender: "phone",
+        bot: "bot",
+        direct: true,
+        id: "42",
+        at: 480,
+        text: "Explain /project sample run preview",
+      },
+    ],
+  });
+  expect(s.inbox.pending("owner")).toMatchObject([{ actionable: 1, reason: null }]);
+  await s.idle("owner");
+  expect(s.timeline.recent("owner", 100).at(-1)?.text).toBe("ordinary chat");
+  expect(ops).toEqual([]);
+});

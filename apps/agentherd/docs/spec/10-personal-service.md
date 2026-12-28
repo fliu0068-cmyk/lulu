@@ -398,13 +398,21 @@ five minutes after the owner's input. Consume launch authority durably before
 hello. Only that live turn may continue. A command waiting at the recovery
 barrier or interrupted during hello stays unsubmitted. This holds even if an
 empty page restores the connection before the scheduler or hello returns.
+A project command first seen on the final recovery page also stays unsubmitted,
+even if its creation time precedes the last successful check.
 A registration records the exact ticket fingerprint before a single dispatch.
 Quote the registration or original command and send `/project sample status` or
 `/project sample cancel` to address the same ticket.
 
 A status query or new chat can interrupt the wait for a reply without cancelling
 a submitted job. Keep watching for owner stop, withdrawal, binding loss, shutdown
-and expiry until the job settles. The device honors an explicit cancel even when
+and expiry until the job settles. Claim each verified cancellation once, before
+interpreting adjacent messages. A cancellation still addresses its original
+ticket when another question arrives during the handshake or exchange. A late
+verified phone cancellation can narrow that ticket without replacing the current
+turn. It needs the same owner, quote, route and installation checks. A withdrawn
+control cannot finish a pending handshake. No cancellation can make an adjacent
+run eligible to start. The device honors an explicit cancel even when
 it arrives before the run. It first records a terminal cancellation against the
 validated ticket fingerprint. A late run, duplicate or device restart cannot
 reopen the request. Preserve any completed result. After a timeout, use an

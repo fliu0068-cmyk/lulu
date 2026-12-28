@@ -11,10 +11,10 @@ import { type MailOptions, PersonalMail } from "./mail.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
-import { type ProjectRoute, projectCommand } from "./project-device.ts";
+import { claimProjectCancellation, type ProjectRoute, projectCommand } from "./project-device.ts";
 import { clean, PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
-import type { Conversation } from "./types.ts";
+import type { Conversation, Message } from "./types.ts";
 
 export type Turn = Parameters<Conversation>[0];
 export type Interpretation = {
@@ -56,6 +56,7 @@ export class PersonalService {
   private running = new Map<string, AbortController>();
   private readonly projectLifetime = new AbortController();
   private projectBlockedThrough = 0;
+  private readonly projectCancellations = new Set<Promise<boolean>>();
   private requested = new Set<string>();
   private readonly desktop = new Map<string, number>();
   private closed = false;
@@ -172,9 +173,22 @@ export class PersonalService {
     this.inbox.holdInterrupted(owner, seq, true);
   }
 
+  private cancelProject(input: Message, late = false) {
+    const route = this.options.project;
+    if (!route || input.seq <= this.projectBlockedThrough) return false;
+    const work = claimProjectCancellation(this, route, input, this.projectLifetime.signal, late);
+    if (!work) return false;
+    this.projectCancellations.add(work);
+    const done = () => this.projectCancellations.delete(work);
+    void work.then(done, done);
+    return true;
+  }
+
   receive(batch: Batch) {
     const recovering = this.inbox.binding(batch.owner)?.recovering;
     const added = this.inbox.receive(batch);
+    if (!recovering && this.options.project?.owner === batch.owner)
+      for (const message of added) this.cancelProject(message, true);
     const latest = this.store.head(batch.owner).latest;
     const newTurn = added.some((message) => message.seq === latest);
     if (this.desktop.has(batch.owner)) {
@@ -207,7 +221,9 @@ export class PersonalService {
     void work.catch(() => {});
   }
   async idle(owner: string) {
-    while (this.jobs.has(owner)) await this.jobs.get(owner);
+    const controls = this.options.project?.owner === owner ? this.projectCancellations : undefined;
+    while (this.jobs.has(owner) || controls?.size)
+      await Promise.all([this.jobs.get(owner), ...(controls ?? [])]);
   }
   /** Resolve interrupted read-only turns after the recovery barrier. Never replay actions. */
   resume(owner: string) {
@@ -230,6 +246,15 @@ export class PersonalService {
     const rows = this.inbox.pending(owner);
     const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
     if (!pending.length) return;
+    // Claim every exact cancellation before any model work. Keep the original
+    // batch size so handling a cancellation never promotes a neighbouring run.
+    const controls = new Set<number>();
+    if (this.options.project?.owner === owner) {
+      for (const row of pending) {
+        const message = this.timeline.at(owner, row.seq);
+        if (message && this.cancelProject(message)) controls.add(row.seq);
+      }
+    }
     const last = pending[pending.length - 1];
     const unreviewed = (row: (typeof pending)[number]) =>
       row.reason === "recovered" &&
@@ -290,6 +315,7 @@ export class PersonalService {
       // Classify earlier messages individually, including those outside the prompt window.
       // They may narrow an existing mandate, but only the latest turn can start new work.
       for (const row of pending.slice(0, -1)) {
+        if (controls.has(row.seq)) continue;
         const prior = this.timeline.at(owner, row.seq);
         if (!prior || !active() || controller.signal.aborted) return;
         const earlier: Turn = {
@@ -340,6 +366,7 @@ export class PersonalService {
             );
         });
       }
+      if (controls.has(input.seq)) return;
       if (/^\/project(?:\s|$)/u.test(input.text)) {
         await projectCommand(
           this,
