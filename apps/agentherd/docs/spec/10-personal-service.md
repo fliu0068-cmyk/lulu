@@ -110,6 +110,10 @@ fact only. It cannot authorize extraction, another action or a watch. If a recov
 request would change an existing fact, hold the affected slots for clarification.
 Keep their old values out of recall without replaying a replacement or deletion.
 A fresh owner edit can resolve the hold. Other slots remain available.
+When the same recovered message also restricts a watch, commit the verified
+restriction and the memory hold together, before any later question. Keep its
+original source and offsets. Clarifying the fact cannot resume a stopped watch,
+cancel a mute, resolve a separate uncertainty or grant action authority.
 
 A conflict, expiry, deletion or withdrawal never restores an older value. Retire
 existing aliases that share the owner, scope, original version, matter and overlapping

@@ -536,8 +536,10 @@ export class MemoryFacts {
       }
       // A recovered multi-slot instruction stays held until all affected slots are settled.
       for (const seq of holds)
-        db.prepare(`UPDATE personal_inbox SET status='resolved' WHERE owner=? AND seq=?
-          AND status='held' AND reason='memory unresolved' AND NOT EXISTS (
+        db.prepare(`UPDATE personal_inbox SET status='resolved', reason=CASE
+          WHEN reason='memory unresolved with interest restriction' THEN 'interest restriction' ELSE reason END
+          WHERE owner=? AND seq=? AND status='held'
+          AND reason IN ('memory unresolved','memory unresolved with interest restriction') AND NOT EXISTS (
             SELECT 1 FROM personal_memory_facts WHERE owner=? AND state='conflict' AND endedBy=?)`).run(
           owner,
           seq,

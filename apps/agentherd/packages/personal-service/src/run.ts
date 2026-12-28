@@ -285,19 +285,34 @@ export class PersonalService {
     }
   }
 
-  private holdMemory(input: Turn["input"], edits: readonly MemoryDirective[]) {
+  private holdMemory(
+    input: Turn["input"],
+    edits: readonly MemoryDirective[],
+    restrictions: readonly InterestDirective[] | undefined,
+    reviewed: boolean,
+  ) {
     return this.store.write(() => {
       if (!this.memory?.hold(input, edits)) return false;
       const { owner, seq, id } = input;
-      this.inbox.resolve(owner, seq, "uncertain");
+      let receipt = "";
+      if (reviewed && restrictions?.length) {
+        if (!this.proactive) throw Error("attention unavailable");
+        // Validate the restriction on the admitted row before closing it to all actions.
+        // The transaction publishes only the final held state and the narrowed topic.
+        this.inbox.resolve(owner, seq, "unrelated");
+        receipt = this.proactive.apply(input, restrictions, true);
+        this.actions.assess(owner, seq, "uncertain");
+      } else this.inbox.resolve(owner, seq, "uncertain");
       this.store.db
-        .prepare(`UPDATE personal_inbox SET actionable=0,reason='memory unresolved'
-        WHERE owner=? AND seq=? AND status='held'`)
-        .run(owner, seq);
+        .prepare(`UPDATE personal_inbox SET status='held',actionable=0,reason=CASE
+          WHEN reason='interest restriction' THEN 'memory unresolved with interest restriction'
+          WHEN ? THEN 'memory unresolved' ELSE 'meaning unresolved' END
+        WHERE owner=? AND seq=? AND status IN ('held','resolved')`)
+        .run(Number(reviewed), owner, seq);
       this.timeline.publish(
         owner,
         `memory-pause:${id}`,
-        "这项记忆已暂停使用。请重新说明要更正或忘记的内容。",
+        [receipt, "这项记忆已暂停使用。请重新说明要更正或忘记的内容。"].filter(Boolean).join("\n"),
         "status",
         id,
       );
@@ -407,7 +422,12 @@ export class PersonalService {
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
         this.store.write(() => {
           const editable = meaning === "unrelated" && row.actionable && this.options.memory;
-          if (edits?.length && meaning !== "stop" && !editable && this.holdMemory(prior, edits))
+          if (
+            edits?.length &&
+            meaning !== "stop" &&
+            !editable &&
+            this.holdMemory(prior, edits, restrictions, meaning === "unrelated")
+          )
             return;
           const applied =
             editable && edits?.length && this.memory?.applyEarlier(prior, input.seq, edits);
@@ -490,7 +510,15 @@ export class PersonalService {
           decision.pending !== "unrelated" ||
           decision.pickup)
       ) {
-        if (this.holdMemory(input, decision.memory)) return;
+        if (
+          this.holdMemory(
+            input,
+            decision.memory,
+            decision.interests,
+            decision.pending === "unrelated",
+          )
+        )
+          return;
         throw Error("unavailable memory change");
       }
       if (this.memory && decision.recall && last.actionable && decision.pending === "unrelated") {

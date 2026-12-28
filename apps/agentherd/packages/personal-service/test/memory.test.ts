@@ -1070,3 +1070,116 @@ test.each(["older", "newer"])(
     expect(s.interests.valid(s.interests.get(owner, "Language"))).toBe(order === "newer");
   },
 );
+
+test.each([
+  { position: "earlier", kind: "stop" },
+  { position: "last", kind: "stop" },
+  { position: "last", kind: "quiet" },
+] as const)(
+  "a recovered $position city hold also applies the Rust $kind through clarification and restart",
+  async ({ position, kind }) => {
+    const path = file();
+    const account = { owner, bot: "bot", sender: "sender", generation: 1 };
+    const command = kind === "stop" ? "Stop Rust" : "Mute Rust";
+    const mixed = `${command} and forget my city`;
+    const s = fixture({
+      path,
+      interpret: async ({ input }) => ({
+        pending: "unrelated",
+        memory:
+          input.text === mixed
+            ? [{ ...fact(input, "forget"), span: [mixed.indexOf("forget"), mixed.length] }]
+            : input.text === "Beijing"
+              ? [fact(input, "correct")]
+              : undefined,
+        interests:
+          input.text === mixed
+            ? [
+                {
+                  op: "change",
+                  topic: "Rust",
+                  span: [0, command.length],
+                  changes: [{ kind }],
+                },
+              ]
+            : undefined,
+      }),
+    });
+    const city = s.input("Nanjing");
+    s.memory.apply(owner, city.id, [fact(city)]);
+    const watch = s.input("Track Rust releases");
+    const initial = s.interests.record(owner, watch.id, {
+      ...practice(watch),
+      kind: "watch",
+      until: start + day,
+    });
+    expect(s.interests.valid(initial)).toBe(true);
+    s.service.inbox.bind(account);
+    s.service.inbox.suspend(account);
+    const [source] = s.service.inbox.receive({
+      ...account,
+      continuous: true,
+      previous: "",
+      next: "done",
+      messages: [{ ...account, text: mixed, direct: true, id: "1", at: start }],
+    });
+    const observed: number[] = [];
+    const unsubscribe = s.service.store.subscribe(() => {
+      if (
+        s.service.inbox
+          .pending(owner)
+          .some((row) => row.seq === source.seq && row.status === "held")
+      )
+        observed.push(s.interests.get(owner, "Rust")?.seq ?? -1);
+    });
+    if (position === "earlier") await s.send("Fresh");
+    else await s.service.resume(owner);
+    unsubscribe();
+    expect(new Set(observed)).toEqual(new Set([source.seq]));
+    const check = (h: typeof s) => {
+      const topic = h.interests.get(owner, "Rust");
+      expect(topic).toMatchObject({
+        state: kind === "stop" ? "stopped" : "active",
+        seq: source.seq,
+        control: { source: source.id, span: [0, command.length] },
+      });
+      if (kind === "quiet") expect(topic?.quietDay).toBe(h.interests.date(start));
+    };
+    expect(s.memory.recall(owner, { scope: "jobs" })).toEqual([]);
+    expect(s.service.inbox.pending(owner)).toMatchObject([
+      { seq: source.seq, status: "held", actionable: 0 },
+    ]);
+    check(s);
+    await s.send("Beijing");
+    expect(s.memory.recall(owner, { scope: "jobs" }).map((row) => row.text)).toEqual(["Beijing"]);
+    expect(s.service.inbox.pending(owner)).toEqual([]);
+    check(s);
+    expect(s.interests.valid(s.interests.get(owner, "Rust"))).toBe(kind === "quiet");
+    s.service.close();
+    const again = fixture({ path });
+    again.service.receive({
+      ...account,
+      continuous: true,
+      previous: "done",
+      next: "next",
+      messages: [],
+    });
+    await again.service.idle(owner);
+    check(again);
+    expect(again.interests.valid(again.interests.get(owner, "Rust"))).toBe(kind === "quiet");
+    expect(again.service.inbox.pending(owner)).toEqual([]);
+    expect(again.service.actions.list(owner)).toEqual([]);
+    expect(again.interests.change(owner, source.id, "Rust", { kind: "resume" })).toBeUndefined();
+    expect(() =>
+      again.service.actions.prepare(owner, {
+        source: source.id,
+        step: "mail",
+        target: "recipient",
+        object: "body",
+        version: 1,
+        mandate: "send",
+        revision: 1,
+      }),
+    ).toThrow("inactive owner request");
+  },
+);
