@@ -222,16 +222,16 @@ test.each([
   },
 );
 
-test("a private instruction holds every waiting body at intake and releases only the requested one", async () => {
+async function deferredMail(drafts = ["First", "Second"]) {
   let ready = false;
   const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
-  for (const draft of ["First", "Second"]) {
+  for (const draft of drafts) {
     x.queue.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
     x.s.receive(x.batch(`通过后把${draft}发给王老师`));
     await x.s.idle(owner);
   }
   const steps = x.s.actions.list(owner);
-  expect(steps.map((s) => s.state)).toEqual(["ready", "ready"]);
+  expect(steps.map((s) => s.state)).toEqual(drafts.map(() => "ready"));
   ready = true;
   x.queue.push({ op: "conversation", pending: "unrelated" });
   const [restriction] = x.s.receive(x.batch("先别投，只写一版简历", "谢谢"));
@@ -242,6 +242,12 @@ test("a private instruction holds every waiting body at intake and releases only
   await x.s.idle(owner);
   for (const step of steps) await x.s.mail?.submit(owner, step.source);
   expect(x.send).not.toHaveBeenCalled();
+  return { ...x, steps, restriction };
+}
+
+test("a private instruction holds every waiting body at intake and releases only the requested one", async () => {
+  const x = await deferredMail();
+  const { steps } = x;
   x.queue.push({ op: "resume", request: steps[1].source });
   await x.client.send({ requestId: "resume-second", text: "第二封按原条件继续发。" });
   await x.s.idle(owner);
@@ -251,6 +257,180 @@ test("a private instruction holds every waiting body at intake and releases only
     expect.any(AbortSignal),
   );
   expect(x.s.actions.list(owner).map((s) => s.state)).toEqual(["ready", "accepted"]);
+});
+
+test.each([
+  { text: "第二封按原条件继续发。" },
+  { text: "第九封按原条件继续发。" },
+  { text: "第0封继续发。" },
+  { text: "第一二封继续发。" },
+  { text: "继续发。" },
+  { text: "之前那封按原条件继续发。" },
+  { text: "第一封继续发。", reference: "second" },
+  { text: "第二封继续发。", reference: "first" },
+  { text: "继续发。", reference: "second" },
+  { text: "第一封继续发。", reference: "unrelated" },
+])(
+  "a deferred request stays held on a mismatched or ambiguous target: $text / $reference",
+  async ({ text, reference }) => {
+    const x = await deferredMail();
+    const [first, second] = x.steps;
+    const replyTo =
+      reference === "first"
+        ? first.source
+        : reference === "second"
+          ? second.source
+          : reference === "unrelated"
+            ? x.restriction.id
+            : undefined;
+    x.queue.push({ op: "resume", request: first.source });
+    await x.client.send({ requestId: "mismatch", text, replyTo });
+    await x.s.idle(owner);
+    for (const step of x.steps) {
+      await x.s.mail?.submit(owner, step.source);
+      expect(x.s.actions.pauseReason(owner, step.id)).toBe("specific instruction unresolved");
+    }
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner).map((step) => step.state)).toEqual(["ready", "ready"]);
+  },
+);
+
+test.each(["request", "receipt", "both"] as const)(
+  "a matching deferred mail %s authorizes only the referenced request",
+  async (reference) => {
+    const x = await deferredMail();
+    const [first, second] = x.steps;
+    const replyTo =
+      reference === "receipt"
+        ? x.s.timeline.findEvent(owner, `assistant:mail-result:${second.source}:ready`)?.id
+        : second.source;
+    expect(replyTo).toBeTruthy();
+    x.queue.push({ op: "resume", request: second.source });
+    await x.client.send({
+      requestId: "referenced",
+      text: reference === "both" ? "第2封邮件，按原条件继续发。" : "继续发。",
+      replyTo,
+    });
+    await x.s.idle(owner);
+    expect(x.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: "Second" }),
+      expect.any(AbortSignal),
+    );
+    expect(x.s.actions.pauseReason(owner, first.id)).toBe("specific instruction unresolved");
+  },
+);
+
+test.each(["ordinal", "quote", "receipt"] as const)(
+  "a released first request cannot retarget the second by a stale %s",
+  async (mode) => {
+    const x = await deferredMail();
+    const [first, second] = x.steps;
+    x.queue.push({ op: "resume", request: first.source });
+    await x.client.send({ requestId: "first", text: "第一封继续发。" });
+    await x.s.idle(owner);
+    expect(x.send).toHaveBeenCalledOnce();
+    x.queue.push({ op: "resume", request: second.source });
+    await x.client.send({
+      requestId: "stale",
+      text: mode === "ordinal" ? "第一封继续发。" : "继续发。",
+      replyTo:
+        mode === "ordinal"
+          ? undefined
+          : mode === "quote"
+            ? first.source
+            : x.s.timeline.findEvent(owner, `assistant:mail-result:${first.source}:ready`)?.id,
+    });
+    await x.s.idle(owner);
+    await x.s.mail?.submit(owner, second.source);
+    expect(x.send).toHaveBeenCalledTimes(1);
+    expect(x.s.actions.pauseReason(owner, second.id)).toBe("specific instruction unresolved");
+    x.queue.push({ op: "resume", request: second.source });
+    await x.client.send({ requestId: "second", text: "第二封继续发。" });
+    await x.s.idle(owner);
+    expect(x.send).toHaveBeenCalledTimes(2);
+    expect(x.s.actions.list(owner).map((step) => step.state)).toEqual(["accepted", "accepted"]);
+  },
+);
+
+test("a corrected waiting receipt cannot select a deferred mail", async () => {
+  const x = await deferredMail(["Only"]);
+  const [step] = x.steps;
+  const receipt = x.s.timeline.findEvent(owner, `assistant:mail-result:${step.source}:ready`);
+  if (!receipt) throw Error("missing receipt");
+  x.s.timeline.publish(owner, "correct-ready", "Corrected", "correction", receipt.id);
+  x.queue.push({ op: "resume", request: step.source });
+  await x.client.send({ requestId: "corrected", text: "继续发。", replyTo: receipt.id });
+  await x.s.idle(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.pauseReason(owner, step.id)).toBe("specific instruction unresolved");
+});
+
+test("after cancellation and a second hold, conflicting positions require a direct reference", async () => {
+  const x = await deferredMail();
+  const [first, second] = x.steps;
+  x.s.timeline.publish(owner, "withdraw", "", "deleted", first.source);
+  expect(x.s.actions.get(owner, first.id).state).toBe("cancelled");
+  x.queue.push({ op: "conversation", pending: "unrelated" });
+  x.s.receive(x.batch("先别投，只写一版简历"));
+  await x.s.idle(owner);
+  x.queue.push({ op: "resume", request: second.source });
+  await x.client.send({ requestId: "renumbered", text: "第一封继续发。" });
+  await x.s.idle(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.pauseReason(owner, second.id)).toBe("specific instruction unresolved");
+  x.queue.push({ op: "resume", request: second.source });
+  await x.client.send({ requestId: "pinned", text: "继续发。", replyTo: second.source });
+  await x.s.idle(owner);
+  expect(x.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "Second" }),
+    expect.any(AbortSignal),
+  );
+});
+
+test("a deferred mail continuation cannot release another step under the same request", async () => {
+  const x = await deferredMail(["Only"]);
+  const [mail] = x.steps;
+  const pickup = x.s.actions.prepare(owner, {
+    source: mail.source,
+    step: "pickup:original",
+    object: "synthetic-copy",
+    version: 1,
+    target: "owner-phone",
+    mandate: "separate-pickup",
+    revision: 1,
+  });
+  x.s.actions.assess(owner, x.restriction.seq, "uncertain");
+  x.queue.push({ op: "resume", request: mail.source, pending: "unrelated" });
+  await x.client.send({ requestId: "mail-only", text: "继续发。" });
+  await x.s.idle(owner);
+  expect(x.send).toHaveBeenCalledOnce();
+  expect(x.s.actions.pauseReason(owner, pickup)).toBe("specific instruction unresolved");
+});
+
+test("a sole deferred request stays addressable without counting another owner's steps", async () => {
+  const x = await deferredMail(["Only"]);
+  const other = "other-owner";
+  const original = x.s.inbox.desktop(other, "other-mail", "通过后发给王老师");
+  if (!original) throw Error("missing original");
+  x.s.inbox.resolve(other, original.seq, "unrelated");
+  const id = x.s.actions.prepare(other, {
+    source: original.id,
+    step: "mail:body",
+    object: "other-copy",
+    version: 1,
+    target: "other-recipient",
+    mandate: "other-mandate",
+    revision: 1,
+  });
+  x.s.inbox.desktop(other, "other-hold", "先别投，只写一版简历");
+  x.queue.push({ op: "resume", request: x.steps[0].source });
+  await x.client.send({ requestId: "sole", text: "之前那封按原条件继续发。" });
+  await x.s.idle(owner);
+  expect(x.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "Only" }),
+    expect.any(AbortSignal),
+  );
+  expect(x.s.actions.pauseReason(other, id)).toBe("specific instruction unresolved");
 });
 
 test.each(["先别投，只写一版简历", "谢谢"])(

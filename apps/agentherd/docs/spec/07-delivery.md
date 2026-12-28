@@ -927,8 +927,17 @@ Mark the condition satisfied, then receive `先别投，只写一版简历` or
 `先别投，只保存刚才那版为《简历.md》`, alone and before `谢谢` in one batch.
 Require zero submissions through the next chat, a mistaken continuation label
 and a direct retry. Check that an explicit continuation releases only its
-selected step. Reopen the database in `mail.test.ts` and verify that a resolved
-private turn still holds the mail when no other barrier applies.
+selected step. Pause two requests and try to send the first when the owner
+names the second, an absent position or no target. Check a mismatched quote,
+a stale or corrected receipt and a second hold after cancellation. A matching
+ordinal or direct reply can release the named mail only. Count submissions and
+inspect the other mail, an independent pickup and a second owner's holds.
+Reopen the database in `mail.test.ts` and verify that a resolved private turn
+still holds the mail when no other barrier applies. Without stored positions,
+require an unambiguous continuation and never guess an ordinal.
+In `recovery-checkpoints.test.ts`, restore an old mail checkpoint before and
+after installing the optional order table. Keep old work inactive, retain only
+the newly recorded position and reject a subsequent loss of the table.
 
 In the outer `scripts/lulu-v2/weixin/personal-originals.test.mjs`, decrypt the
 synthetic SDK upload, verify exact bytes, destination and ticket scope, and

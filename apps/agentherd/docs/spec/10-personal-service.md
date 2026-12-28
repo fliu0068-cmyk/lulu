@@ -176,6 +176,17 @@ specified step. After this restriction, require a direct continuation such as
 request selection. A label on `谢谢` is insufficient. No claim is made about
 recalling a request already submitted.
 
+For a deferred mail, match the classifier's request to independent owner evidence
+before lifting any hold. An unqualified continuation needs just one waiting mail
+for that owner. With several, require an exact reply to the original request or
+its current waiting receipt, or an ordinal such as `第二封按原条件继续发。`.
+Number the waiting mail steps in original request order when pausing them.
+Completing or cancelling one does not renumber its siblings. All supplied
+references and ordinals must agree. Reject missing positions, conflicting orders
+across repeated holds, stale or corrected receipts and unrelated quotes.
+Only the matching mail step can resume. Keep other steps under the same request
+and other owners' holds intact.
+
 Require current direct phone input and a 15-minute pickup step. Bind the step to
 the owner, bot, sender, generation, version, byte count and digest. The phone path
 accepts up to 8 MiB. New text documents use a plain title, .md or .txt. Restrict
@@ -227,6 +238,9 @@ Unknown submission results need independent evidence before resolution.
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
+Treat deferred mail positions as a separate optional schema group. Accept older
+checkpoints without that group and never infer past positions. Once installed,
+the group must remain complete through subsequent captures.
 The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
 inventory proving source completeness are separate rollout requirements.
 

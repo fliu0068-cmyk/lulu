@@ -121,16 +121,31 @@ export function defersMail(text: string) {
 
 // A classifier label alone cannot undo a direct "do not submit" instruction.
 // Keep this a separate affirmative sentence, without a new body or recipient.
-export function explicitlyContinuesMail(text: string) {
-  const instruction = text
-    .trim()
-    .replace(/^请/u, "")
-    .replace(
-      /^(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第[一二三四五六七八九十0-9]+封(?:邮件)?|原邮件)[，, ]*/u,
-      "",
-    )
+export function mailContinuation(text: string): { position?: number } | undefined {
+  const source = text.trim().replace(/^请/u, "");
+  const target =
+    /^(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第([一二三四五六七八九十0-9]+)封(?:邮件)?|原邮件)[，, ]*/u.exec(
+      source,
+    );
+  const action = source
+    .slice(target?.[0].length ?? 0)
     .replace(/^按原(?:来)?(?:的)?(?:条件|计划|要求)/u, "");
-  return /^(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?)(?:吧)?[。！!]*$/u.test(instruction);
+  if (!/^(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?)(?:吧)?[。！!]*$/u.test(action)) return;
+  const ordinal = target?.[1];
+  if (!ordinal) return {};
+  if (/^[1-9][0-9]*$/u.test(ordinal)) {
+    const position = Number(ordinal);
+    if (Number.isSafeInteger(position)) return { position };
+    return;
+  }
+  const digits = "一二三四五六七八九";
+  if (ordinal.length === 1 && digits.includes(ordinal))
+    return { position: digits.indexOf(ordinal) + 1 };
+  const tens = /^([二三四五六七八九]?)十([一二三四五六七八九]?)$/u.exec(ordinal);
+  if (!tens) return;
+  const high = tens[1] ? digits.indexOf(tens[1]) + 1 : 1;
+  const low = tens[2] ? digits.indexOf(tens[2]) + 1 : 0;
+  return { position: high * 10 + low };
 }
 
 // Inline quotation has no independent provenance. Never use it to start a new operation.

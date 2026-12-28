@@ -426,6 +426,49 @@ test("a deferred mail step survives a restart even after its inbox turn was reso
   expect(y.send).not.toHaveBeenCalled();
 });
 
+test.each([false, true])(
+  "after reopen a deferred ordinal needs durable evidence, legacy=%s",
+  async (legacy) => {
+    const path = file();
+    const x = fixture(path, { satisfied: () => false });
+    for (const draft of ["First", "Second"]) {
+      const input = x.desk(`通过后把${draft}发给王老师`);
+      x.decisions.push({
+        op: "compose-send",
+        draft,
+        recipient,
+        when: "通过",
+        pending: "unrelated",
+      });
+      expect((await x.mail.handle(owner, input.id)).state).toBe("ready");
+    }
+    const [first, second] = x.s.actions.list(owner);
+    const hold = x.desk("先别投，只写一版简历");
+    x.s.inbox.resolve(owner, hold.seq, "unrelated");
+    if (legacy) x.s.store.db.exec("DROP TABLE personal_mail_hold_order");
+    x.s.close();
+    const y = fixture(path, { satisfied: () => true });
+    const ordinal = y.s.inbox.desktop(owner, "ordinal", "第二封继续发。");
+    if (!ordinal) throw Error("missing continuation");
+    y.decisions.push({ op: "resume", request: second.source });
+    const result = await y.mail.handle(owner, ordinal.id);
+    expect(result.state).toBe(legacy ? "held" : "accepted");
+    if (legacy) {
+      expect(y.send).not.toHaveBeenCalled();
+      expect(y.s.actions.pauseReason(owner, second.id)).toBe("specific instruction unresolved");
+      const quote = y.s.inbox.desktop(owner, "quote", "继续发。", second.source);
+      if (!quote) throw Error("missing quote");
+      y.decisions.push({ op: "resume", request: second.source });
+      expect((await y.mail.handle(owner, quote.id)).state).toBe("accepted");
+    }
+    expect(y.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: "Second" }),
+      expect.any(AbortSignal),
+    );
+    expect(y.s.actions.pauseReason(owner, first.id)).toBe("specific instruction unresolved");
+  },
+);
+
 test("T13: a timeout after a successful save survives reopen, lookups cannot resend", async () => {
   const path = file();
   const send = vi.fn(async () => {
