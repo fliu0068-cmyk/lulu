@@ -531,3 +531,9 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+### Standalone research dependency
+
+The standalone service permits the Node DNS promises module for the public reader.
+Only an explicit lookup by that reader can use it. Importing the service does not
+perform a lookup. Other runtime imports remain restricted to the build allowlist.

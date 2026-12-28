@@ -1149,3 +1149,9 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-BUILT-READER
+
+Build the standalone service and run personal-service/bin/check-built.mjs on its
+installed directory. Use a synthetic resolver and HTTP reply. A valid result
+makes one request to the selected address. An empty resolution makes none.
