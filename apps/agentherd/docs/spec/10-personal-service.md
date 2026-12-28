@@ -321,6 +321,27 @@ pilot frame without the three new fields. A null limit alone never selects ongoi
 See [ADR 0170](../adr/0170-managed-usage-policy.md) and the
 [operator procedure](../../../../scripts/lulu-v2/personal-update/README.md#switch-the-managed-usage-policy).
 
+## Standalone Mac build
+
+The personal client bundles the renderer and bridge. The build checks the external
+and dynamic dependency list as well as bundled modules. The runtime inventory records
+the Electron and Node imports and a SHA-256 digest for each emitted file. The host
+retains its separate Pi-derived conversation loop and service manifest. There is no
+project executor, package installer, agent cache, approval recovery or PR callback
+reader in the client. The only subprocesses in the connection path are the native
+prompt and the fixed SSH transport.
+
+For a local macOS build, supply the exact Electron archive for the pinned desktop
+dependency and current architecture. The packager checks the archive against the
+installed checksums, requires a new destination, verifies the client before and after
+copying, and verifies an ad-hoc signature. Keep the runtime notices with the local
+build. An inventory detects changes to trusted inputs. It does not authenticate a
+replacement inventory. This is a local test package only.
+
+Replace the application independently of the user profile. Stop on a changed payload,
+incompatible policy counters or a failed smoke test. Restore a compatible earlier
+application without copying back its profile or replaying previous work.
+
 ## Private Mac connection
 
 The independent `Lulu Personal` entry opens settings with no session. Use a native

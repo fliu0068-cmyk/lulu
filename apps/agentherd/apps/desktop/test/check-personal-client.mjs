@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -82,6 +84,13 @@ function server() {
           },
         ],
       };
+      if (req.url === "/v1/send") {
+        assert(data.requestId);
+        assert.equal(data.text, "仅此窗口保留");
+        appendFileSync("sends", "1");
+        res.end(JSON.stringify({ recorded: true }));
+        return;
+      }
       if (req.url === "/v1/stop") {
         assert(data.requestId);
         appendFileSync("stops", "1");
@@ -105,6 +114,20 @@ function server() {
           );
           page.latest = 3;
         }
+        if (existsSync("sends")) {
+          page.messages.push(
+            {
+              ...initial,
+              id: "m4",
+              seq: 4,
+              role: "owner",
+              source: "desktop",
+              text: "仅此窗口保留",
+            },
+            { ...initial, id: "m5", seq: 5, replyTo: "m4", text: "隔离回复已收到" },
+          );
+          page.latest = 5;
+        }
         page.messages = page.messages.filter((m) => m.seq > data.after).slice(0, 1);
       }
       const reply = {
@@ -122,29 +145,75 @@ function server() {
 }
 
 async function main() {
-  const [runtime, build] = process.argv.slice(2).map((p) => resolve(p));
+  const [runtime, build, previous] = process.argv.slice(2).map((p) => resolve(p));
   assert(existsSync(runtime) && existsSync(join(build, "main.js")));
   const root = mkdtempSync(join(tmpdir(), "smoke-"));
   try {
     const frame = fixtures(root);
-    for (const trial of ["empty", "pipe", "resume"]) {
+    const installed = join(root, "installed");
+    const legacy = join(root, "AgentHerd");
+    const rounds = ["empty", "pipe", "resume"];
+    if (previous) {
+      // Exercise the same local profile across a real payload change, rollback and removal.
+      const { verifyPersonalClient } = await import("../scripts/personal-runtime.ts");
+      verifyPersonalClient(build);
+      assert(existsSync(join(previous, "main.js")));
+      assert.notEqual(resolve(previous), resolve(build));
+      mkdirSync(legacy);
+      writeFileSync(join(legacy, "approvals.json"), '["awaiting-owner"]');
+      writeFileSync(join(legacy, "pull-requests.json"), '["pending-callback"]');
+      cpSync(build, installed, { recursive: true });
+      rounds.push("rollback", "reinstall");
+    }
+    for (const trial of rounds) {
+      if (previous && trial === "pipe") {
+        // Pair with the previous payload only after proving that the new one opens cold.
+        renameSync(installed, join(root, "cold"));
+        cpSync(previous, installed, { recursive: true });
+      }
+      if (previous && trial === "resume") {
+        renameSync(installed, join(root, "old"));
+        cpSync(build, installed, { recursive: true });
+      }
+      if (trial === "rollback") {
+        renameSync(installed, join(root, "new"));
+        renameSync(join(root, "old"), installed);
+      }
+      if (trial === "reinstall") {
+        rmSync(installed, { recursive: true });
+        assert(!existsSync(installed));
+        assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
+        renameSync(join(root, "new"), installed);
+      }
       if (trial === "resume") writeFileSync(join(root, "ongoing"), "");
-      const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
-        cwd: root,
-        timeout: 22000,
-        input: trial === "pipe" ? JSON.stringify(frame) : "",
-        env: {
-          HOME: root,
-          TMPDIR: root,
-          PATH: "/usr/bin:/bin",
-          XDG_CONFIG_HOME: root,
-          XDG_CACHE_HOME: root,
+      const result = childProcess.spawnSync(
+        runtime,
+        [script, previous ? installed : build, process.execPath, trial],
+        {
+          cwd: root,
+          timeout: 22000,
+          input: trial === "pipe" ? JSON.stringify(frame) : "",
+          env: {
+            HOME: root,
+            TMPDIR: root,
+            PATH: "/usr/bin:/bin",
+            XDG_CONFIG_HOME: root,
+            XDG_CACHE_HOME: root,
+          },
+          encoding: "utf8",
         },
-        encoding: "utf8",
-      });
+      );
       if (result.status !== 0 || !result.stdout.includes("PASSED")) {
         const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
         throw Error(`Failed ${trial} at ${stage}`);
+      }
+      if (previous) {
+        assert.equal(readFileSync(join(legacy, "approvals.json"), "utf8"), '["awaiting-owner"]');
+        assert.equal(
+          readFileSync(join(legacy, "pull-requests.json"), "utf8"),
+          '["pending-callback"]',
+        );
+        assert(!existsSync(join(root, "unexpected")));
       }
       console.log(`Passed personal Electron ${trial}`);
     }
@@ -164,8 +233,36 @@ async function electron() {
   app.setPath("userData", root);
   app.setPath("sessionData", root);
   const spawn = childProcess.spawn;
+  function unexpected() {
+    writeFileSync(join(root, "unexpected"), "blocked");
+    throw Error("Unexpected process or external connection");
+  }
+  for (const name of ["spawnSync", "exec", "execFile", "execSync", "execFileSync", "fork"]) {
+    childProcess[name] = unexpected;
+  }
+  // TLS is carried over the synthetic SSH pipe. No TCP or DNS is needed.
+  const { default: net } = await import("node:net");
+  const { default: dns } = await import("node:dns");
+  net.Socket.prototype.connect = unexpected;
+  const { default: fs } = await import("node:fs");
+  const legacyPath =
+    /(?:^|[/\\])(?:AgentHerd|agents|\.codex|\.claude|\.pi|herd\.db|acp-client)(?:[/\\]|$)/iu;
+  for (const api of [fs, fs.promises]) {
+    for (const name of ["access", "open", "readdir", "readFile", "stat", "lstat", "exists"]) {
+      for (const key of [name, `${name}Sync`]) {
+        const original = api[key];
+        if (typeof original !== "function") continue;
+        api[key] = function checked(path, ...args) {
+          if (typeof path === "string" && legacyPath.test(path)) unexpected();
+          return original.call(this, path, ...args);
+        };
+      }
+    }
+  }
+  dns.lookup = unexpected;
 
   childProcess.spawn = (executable, args) => {
+    if (executable !== "/usr/bin/ssh") unexpected();
     assert.equal(executable, "/usr/bin/ssh");
     assert.equal(args.at(-2), "ubuntu@192.0.2.1");
     const command = args.at(-1);
@@ -269,10 +366,17 @@ async function electron() {
       })()`),
       );
     }
+    if (trial === "reinstall") {
+      await until(() => has("已停止尚未提交的操作。"));
+      await click("发送");
+      await until(() => has("隔离回复已收到"));
+      assert.equal(readFileSync("sends", "utf8"), "1");
+      assert.equal(readFileSync("stops", "utf8"), "1");
+    }
     await click("设置");
     step("settings");
     await until(() => has("微信接收"));
-    if (trial === "resume") {
+    if (["resume", "rollback", "reinstall"].includes(trial)) {
       await until(() => has("微信已具备回复条件"));
       assert(await has("持续模式"));
       assert(await has("累计提交 12 条"));
@@ -282,11 +386,15 @@ async function electron() {
     assert(await fits());
     await click("返回对话");
     await until(() => has("合成对话"));
-    assert(await run("document.querySelector('textarea').value==='仅此窗口保留'"));
+    assert.equal(
+      await run("document.querySelector('textarea').value"),
+      trial === "reinstall" ? "" : "仅此窗口保留",
+    );
     assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
     const invitations = readFileSync("invitations", "utf8").length;
     assert.equal(invitations, 1);
   }
+  assert(!existsSync(join(root, "unexpected")));
   console.log("PASSED");
   window.close();
 }

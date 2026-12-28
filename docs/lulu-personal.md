@@ -187,3 +187,21 @@ node packages/personal-service/bin/check-weixin-host.mjs "$SERVICE"
 组合检查会在子进程中替换外部网络响应，用实际依赖核对一问一答、绑定代变化与重启防重，不读取微信登录。使用真实通道时，由已获准的可信启动程序选择 `weixin/personal/start.mjs` 的 `init` 或 `serve`，在管道 4 提供已核实的 `owner`、`bot`、`baseUrl`、`token`、`generation` 组成的 JSON。启动还需独立的模型管道 3。传入的微信身份和绑定代必须与该库一致。新绑定需独立交接，不能用启动参数替换原档案的身份。仅有 SDK 不足以完成登录托管和跨机器独占。
 
 首轮和重启后先补收，等真实空响应才能放行。失联时停止本轮监听，缺少有效会话时不主动发出。微信机器人的同一账号只能使用一个监听者。取消测试时先停独立宿主，核实没有未决提交，保留专属档案与期间新增内容。若重新扫码使旧登录失效，需由本人重新连接。普通桌面程序不能直接打开新库。切换远程版本前仍需核实安全传输、备份、回退和实际手机体验。
+
+
+## 在干净目录检查个人版 Mac 包
+
+这是本地试验包。请使用已核对的个人版构建目录、桌面项目锁定版本和本机架构对应的 Electron 压缩包。构建机还需要 Node 24、已装好的项目依赖和 macOS 开发工具。打包过程不联网。请保留随包生成的许可文件。
+
+在 `apps/agentherd/apps/desktop` 下运行。把以下路径变量换成隔离目录。输出位置必须为空且尚未创建。
+
+```sh
+node scripts/build-personal.ts "$CLIENT"
+node scripts/package-personal-mac.ts "$CLIENT" "$LOCAL_ELECTRON_ZIP" "$NEW_OUTPUT"
+codesign --verify --deep --strict "$NEW_OUTPUT/Lulu Personal.app"
+node test/check-personal-client.mjs "$ELECTRON" "$NEW_OUTPUT/Lulu Personal.app/Contents/Resources/app" "$PREVIOUS_CLIENT"
+```
+
+最后一步使用独立 Electron 可执行文件和上一版客户端目录，临时创建模拟连接。它先打开全新窗口，再用旧版配对，检查升级、停止、回退和重装。两份程序轮换使用同一份合成资料。实际使用时保留原资料目录，先退出旧应用。遇到文件校验失败、计数异常或无法继续原对话时停止切换，恢复上一份兼容程序。不要回滚档案或重发旧指令。
+
+`build.json` 记录版本、运行时校验值和本次构建编号。`personal-runtime.json` 列出应用文件和运行时依赖。临时签名只用于本机验证，未经过公证或正式发布。

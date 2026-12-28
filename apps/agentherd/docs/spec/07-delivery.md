@@ -872,6 +872,17 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### Standalone personal client
+
+Reject any new runtime import outside the inventory, linked or changed client files,
+and an unpinned Mac archive. Verify the final signature. In
+[the isolated client check](../../apps/desktop/test/check-personal-client.mjs),
+open the new client cold, pair the previous payload, switch to the new one and stop
+once. Roll back on the same profile, check both ongoing counters, remove the payload
+and reinstall it. Send one question and read the reply. Only the simulated SSH
+transport may spawn. Legacy approvals and callbacks must remain untouched. Check
+[the package inventory](../../apps/desktop/test/personal-runtime.test.ts) separately.
+
 ### Extended personal scenarios
 
 - In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a
