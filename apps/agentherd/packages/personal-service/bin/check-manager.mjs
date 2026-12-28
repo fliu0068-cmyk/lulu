@@ -30,9 +30,11 @@ import { pathToFileURL } from "node:url";
 
 const continuityMode = process.argv[3] === "--continuity";
 const usageMode = process.argv[3] === "--usage";
+const originalsMode = process.argv[3] === "--originals";
 assert.ok(
-  process.argv.length === 3 || ((continuityMode || usageMode) && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity|--usage]",
+  process.argv.length === 3 ||
+    ((continuityMode || usageMode || originalsMode) && process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
@@ -141,6 +143,106 @@ async function device(path, token, cert, data = {}) {
     req.on("error", no);
     req.end(JSON.stringify(data));
   });
+}
+
+async function checkOriginals() {
+  await pass("model", { key });
+  assert.ok((await login("originals")).ok);
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  await pass("start");
+  await until(() => count("send") === 1, "synthetic phone draft");
+  const { invite, cert } = await op("invite");
+  const session = await device("pair", invite, cert);
+  assert.equal(session.status, 200);
+  const client = async (path, data) => {
+    const result = await device(path, session.token, cert, data);
+    assert.equal(result.status, 200, path);
+    return result;
+  };
+  const catalog = async () => (await client("originals", { catalog: true })).originals;
+  const draft = (await client("history", { after: 0 })).messages.at(-1);
+  assert.equal(draft.text, "合成回答");
+  const save = () =>
+    client("send", { requestId: randomUUID(), text: "保存这版为《合成.md》", replyTo: draft.id });
+  await save();
+  await until(() => count("send") === 3, "read-only chat answer");
+  assert.deepEqual(await catalog(), []);
+  assert.equal(count("model"), 2);
+  await pass("stop");
+  await halt();
+
+  // A new daemon must construct the real host and adapter from the private selection.
+  const host = JSON.parse(readFileSync(file("host.json"), "utf8"));
+  config("host.json", JSON.stringify({ ...host, capabilities: 1 }));
+  await startDaemon();
+  assert.equal((await op("start")).error, "startup", "missing capability selection");
+  await pass("stop");
+  const { profileBinding } = await import(pathToFileURL(resolve(process.argv[2], "run.mjs")).href);
+  const select = (generation) => {
+    const binding = profileBinding({
+      owner: "local-deepseek-flash",
+      bot: "fixture",
+      sender: "phone",
+      generation,
+    });
+    config(
+      "capabilities.json",
+      JSON.stringify({ version: 1, binding, zone: "Asia/Shanghai", enable: ["save", "pickup"] }),
+    );
+  };
+  select(2);
+  assert.equal((await op("start")).error, "startup", "different binding generation");
+  await pass("stop");
+  assert.equal(count("ticket"), 0);
+  assert.equal(count("upload"), 0);
+  select(1);
+  await pass("start");
+  await until(async () => (await op("status")).ongoingCanSend, "restored owner context");
+  await save();
+  await until(async () => (await catalog()).length === 1, "managed original");
+  const [first] = await catalog();
+  assert.equal(first.sourceMessage, draft.id);
+  assert.equal(first.title, "合成.md");
+  assert.equal(first.version, 1);
+  assert.equal(first.length, Buffer.byteLength(draft.text));
+  assert.equal(first.digest, createHash("sha256").update(draft.text).digest("hex"));
+  await client("send", { requestId: randomUUID(), text: "更新《合成.md》第1版为：后来的版本" });
+  await until(async () => (await catalog()).length === 2, "managed revision");
+  const [, second] = await catalog();
+  assert.equal(second.artifactId, first.artifactId);
+  assert.equal(second.version, 2);
+  assert.notEqual(second.digest, first.digest);
+  scenario("originals-pickup");
+  await until(() => count("file accepted") === 1, "first edition returned to the owner");
+  assert.equal(count("ticket"), 1);
+  assert.equal(count("upload"), 1);
+  assert.equal(count("file"), 1);
+  assert.equal((await op("status")).submissions, count("send"));
+
+  // Hold the second ticket until the operator revokes the pinned selection.
+  scenario("originals-revoke");
+  await until(() => count("ticket held") === 1, "pending second pickup");
+  renameSync(file("capabilities.json"), file("disabled.json"));
+  scenario("originals-released");
+  await until(async () => (await op("status")).weixin === "offline", "revocation observed");
+  await pass("stop");
+  await halt();
+  assert.equal(count("ticket released"), 1);
+  assert.equal(count("ticket"), 2);
+  assert.equal(count("upload"), 1);
+  assert.equal(count("file"), 1);
+  assert.equal(count("model"), 2);
+  assert.equal(count("unsafe"), 0);
+  assert.equal(count("redirect permitted"), 0);
+  console.log(
+    JSON.stringify({
+      synthetic: true,
+      readOnlyDefault: true,
+      versions: 2,
+      uploads: 1,
+      revoked: true,
+    }),
+  );
 }
 
 async function checkUsage() {
@@ -404,6 +506,7 @@ async function check() {
   scenario("normal");
   await startDaemon();
   if (usageMode) return checkUsage();
+  if (originalsMode) return checkOriginals();
   if (continuityMode) {
     const { continuity } = await import("./managed-continuity.mjs");
     await pass("model", { key });

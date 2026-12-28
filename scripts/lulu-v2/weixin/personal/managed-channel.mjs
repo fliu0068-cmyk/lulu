@@ -59,6 +59,8 @@ export function managedChannel(vault, verifiedRenewal, observe) {
           if (expired || vault.failed || !row || row.blocked || row.sender !== account.sender ||
               row.bot !== account.bot || row.generation !== account.generation || row.cursor !== cursor)
             throw Error("inactive binding");
+          // A retry remains inside this poll, beyond the outer listener's selection check.
+          if (service.capabilities && !service.capabilities.current()) throw Error("changed capabilities");
           let page;
           try {
             page = await nativeTransport.getUpdates(params);

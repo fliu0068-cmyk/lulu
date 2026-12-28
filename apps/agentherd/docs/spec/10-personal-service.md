@@ -516,8 +516,13 @@ file invalidates the selection until a new start.
 The built-in `reminders` interpreter receives the current message, time,
 zone and appointment targets. It has no tools and uses the host's metered
 stream. The existing reminder validator checks the complete source and actual
-revision. Operator-injected `research`, `save` and `pickup` require a matching
-foreground interpreter. A research adapter must match the zone and provide
+revision. The private controller supplies the built-in original interpreter.
+Select `save` and `pickup` separately. Neither enables the other. A managed
+file reply requires a selected pickup, the original owner context and the
+same live binding through the upload and final message. A missing profile or
+wrong generation prevents startup. Recheck the selection during SDK backoff.
+A trusted embedding may supply a different interpreter for a combined
+research profile. A research adapter must match the zone and provide
 `available`, `provider.search`, `provider.read` and `provider.decide`. An optional
 `classify` must be callable. Reject an incomplete adapter before attaching the
 listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
@@ -528,8 +533,9 @@ For a combined profile, first interpret the whole owner turn for pending work.
 A stop wins before any new appointment. Apply a specific interest restriction
 before creating the appointment in the same transaction. Earlier or recovered
 input can narrow existing work. Hold any superseded appointment or unresolved
-combination. A completed pickup advances the unrelated appointment review
-in its transaction, including a missing or ambiguous original.
+combination. A resolved save or pickup advances the unrelated appointment review
+in its transaction, including a failed save or a missing or ambiguous original.
+An unresolved withdrawal still keeps the appointment on hold.
 
 Share one listener and one writer. Start schedules after recovery, never while
 draining backlog. Stop schedules before detaching and on a broken receive
@@ -559,3 +565,11 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+### Managed file delivery during a scheduled opening
+
+A scheduled opening must not drain unrelated replies or pickups. Coalesce
+ordinary changes for the same owner until the general queue can actually
+start. If a reply arrives while an opening awaits its receipt, deliver it
+once after that attempt, on the same listener. Stop, revocation or recovery
+must prevent a queued submission. Keep an uncertain opening unconfirmed.

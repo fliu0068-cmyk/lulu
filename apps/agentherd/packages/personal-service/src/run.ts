@@ -570,6 +570,7 @@ export class PersonalService {
               .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
               .run(owner, input.seq);
           this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
           const note = saved
             ? `已${saved.conflict ? "保留冲突副本" : saving.mode === "edit" ? "更新" : "另存"}《${saved.title}》第 ${saved.version} 版，${saved.length} 字节。可在“我的原件”中另存。`
             : "未保存。请引用一份可用的文稿，确认标题和基础版本。原稿已保留。";

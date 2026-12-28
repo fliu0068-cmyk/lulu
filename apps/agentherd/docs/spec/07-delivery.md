@@ -1169,3 +1169,21 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-MANAGED-ORIGINALS
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --originals`
+from the workspace against the installed service and locked channel. Use the
+synthetic transport and a new private test profile. The default answers in
+chat and saves nothing. Missing selection and a different generation both
+fail to start. Select save and pickup on the matching account. Save the
+paired client's quoted draft, edit it, then use the phone to request the
+first revision. Compare its decrypted bytes, receipt and submission count.
+Remove the selection during the next ticket request. Expect no second upload.
+
+In the listener tests, queue an ordinary reply while a reminder or continuation
+is submitting. Only that opening may start on the timer. After acceptance,
+exactly one ordinary drain must pick up the reply without another poll.
+Repeat with stop, revocation, a gap and a revoked selection during SDK backoff.
+In the managed capability tests, copy, edit or fail a save before a due reminder.
+Only an unresolved withdrawal may keep that unrelated appointment on hold.

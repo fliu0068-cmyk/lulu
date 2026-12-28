@@ -10,7 +10,7 @@ import {
   profileBinding,
 } from "../src/managed-capabilities.ts";
 import { day } from "../src/presence.ts";
-import { PersonalService } from "../src/run.ts";
+import { interpretOriginals, PersonalService } from "../src/run.ts";
 
 const account = { owner: "owner", sender: "sender", bot: "bot", generation: 1 };
 const zone = "Asia/Shanghai";
@@ -98,7 +98,7 @@ const watch = "这两周留意南京 Java 后端实习，不要外包。";
 const mixed = "Stop Java and remind me to read notes";
 const initial = Date.parse("2026-12-28T00:00:00Z");
 
-function combined(enable: string[]) {
+function combined(enable: string[], foreground?: ManagedAdapters["interpret"]) {
   const { root, write, model, fake } = fixture();
   write(enable);
   let now = initial;
@@ -141,7 +141,7 @@ function combined(enable: string[]) {
     return { pending };
   });
   const capabilities = managedCapabilities(root, account, model, {
-    interpret,
+    interpret: foreground ?? interpret,
     research: { zone, available: () => true, provider },
     async appointment({ input }) {
       const start = input.text.indexOf("read notes");
@@ -334,6 +334,66 @@ test.each(["expired", "renewed", "direct"])(
       await work;
       expect(signal.aborted).toBe(true);
       expect(h.search).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["copy", "edit", "failed save", "unresolved withdrawal"])(
+  "an appointment after a managed %s follows the last resolved decision",
+  async (operation) => {
+    const h = combined(["reminders", "save"], interpretOriginals);
+    const { s } = h;
+    await h.receive(["Remind me to read notes"]);
+    await h.receive(["draft please"]);
+    if (operation === "edit") {
+      const draft = s.timeline.page(owner, 0).messages.at(-1);
+      if (!draft) throw Error("draft missing");
+      s.artifacts.save(owner, {
+        requestId: "base",
+        title: "Draft",
+        kind: "document",
+        bytes: new TextEncoder().encode(draft.text),
+        sourceMessage: draft.id,
+      });
+    }
+    const unresolved = operation === "unresolved withdrawal";
+    await h.receive([
+      operation === "edit"
+        ? "更新《Draft》第1版为：Second"
+        : operation === "failed save"
+          ? "保存这版为《Draft.exe》"
+          : unresolved
+            ? "先别保存这版"
+            : "保存这版为《Draft》",
+    ]);
+    const result = s.timeline.page(owner, 0).messages.at(-1)?.text;
+    if (unresolved) expect(s.inbox.pending(owner)).toMatchObject([{ status: "held" }]);
+    else if (operation === "failed save") expect(result).toContain("未保存");
+    else {
+      expect(result).toContain(operation === "edit" ? "已更新" : "已另存");
+      expect(s.artifacts.list(owner).at(-1)).toMatchObject({
+        title: "Draft",
+        version: operation === "edit" ? 2 : 1,
+      });
+    }
+    await h.receive(["Hello"]);
+    expect(s.inbox.pending(owner)).toHaveLength(unresolved ? 1 : 0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const wake = vi.fn(async () => {});
+      const stop = s.reminders?.start(account, wake);
+      h.advance(30_001);
+      await vi.advanceTimersByTimeAsync(30_001);
+      stop?.();
+      expect(wake).toHaveBeenCalledTimes(unresolved ? 0 : 1);
+      if (!unresolved) {
+        expect(s.reminders?.list()[0].reviewed).toBe(s.store.head(owner).latest);
+        expect(s.timeline.get(owner, s.reminders?.list()[0].message ?? "")?.text).toBe(
+          "read notes",
+        );
+      }
     } finally {
       vi.useRealTimers();
     }
