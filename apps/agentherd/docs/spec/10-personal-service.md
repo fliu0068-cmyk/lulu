@@ -157,13 +157,24 @@ HTML file keeps its original mapping. The personal service invents no past decis
 A save uses `save:<owner-message-id>` within the owner's namespace. Check the
 admitted input, source version, exact bytes, length and SHA-256. Publish and
 read back in the writer transaction before linking a receipt. A stale base
-creates a conflict copy. If exactly two actionable, explicit edits from different
-devices await one worker and both identify the same original and base, retain
-the earlier private branch as well. A stop, correction, missing reference or
-a recovered message cannot create that branch. A failed write keeps the prior
-version, records no successful save and cannot authorize a send. No mail is sent
-by the file interpreter. The draft-only phrase `先别投，只写一版简历` can still get
-a conversation answer.
+creates a conflict copy. When the latest two pending inputs are explicit edits
+from different devices against the same original and base, retain both branches.
+Earlier chat in the batch and an enabled mailbox do not discard either edit.
+Both inputs must be actionable. Commit only if the latest request is still valid
+and any mail classifier has returned the turn to conversation. A stop, correction,
+missing reference or recovered message cannot create the earlier branch.
+A failed write keeps the prior version, records no successful save and cannot
+authorize a send. No mail is sent by the file interpreter.
+
+At intake, a direct owner instruction starting with `先别投，` places a durable
+hold on each earlier unsent mail step. A draft or a private save can still run.
+This restriction applies even when a later message in the same batch becomes the
+only turn answered. Ordinary chat, a satisfied condition and a submission retry
+cannot release these holds. A separate explicit continuation can resume only its
+specified step. After this restriction, require a direct continuation such as
+`之前那封按原条件继续发。` in the owner text, in addition to the classifier's
+request selection. A label on `谢谢` is insufficient. No claim is made about
+recalling a request already submitted.
 
 Require current direct phone input and a 15-minute pickup step. Bind the step to
 the owner, bot, sender, generation, version, byte count and digest. The phone path

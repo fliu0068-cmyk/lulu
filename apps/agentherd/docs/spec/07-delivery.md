@@ -913,11 +913,22 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
 In `packages/personal-service/test/original-commands.test.ts`, save a quoted
 phone answer, replay the same device event and compare the old version, two
 successive edits and a concurrent copy. Deliver two same-base edits before a
-worker runs. Read both bodies and check zero outside actions. Reject a corrected
-draft, an invalid title and a corrupt readback. Import two same-name HTML files.
+worker runs, with and without an earlier chat or an enabled mailbox. Read both
+bodies, check each source and the conflict link, and check zero outside actions.
+Stop, replace the binding or withdraw the earlier edit during final mail
+classification. Never publish a withdrawn edit. Reject a corrected draft,
+an invalid title and a corrupt readback. Import two same-name HTML files.
 Use the source dates, test both sides of midnight in Beijing and check the
 provider state separately from the owner's quoted statements about seeing and
 opening the file. Unknown receipts must never acquire a positive confirmation.
+
+In `packages/personal-service/test/mail-service.test.ts`, start with pending mail.
+Mark the condition satisfied, then receive `先别投，只写一版简历` or
+`先别投，只保存刚才那版为《简历.md》`, alone and before `谢谢` in one batch.
+Require zero submissions through the next chat, a mistaken continuation label
+and a direct retry. Check that an explicit continuation releases only its
+selected step. Reopen the database in `mail.test.ts` and verify that a resolved
+private turn still holds the mail when no other barrier applies.
 
 In the outer `scripts/lulu-v2/weixin/personal-originals.test.mjs`, decrypt the
 synthetic SDK upload, verify exact bytes, destination and ticket scope, and

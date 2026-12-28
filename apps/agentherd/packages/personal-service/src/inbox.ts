@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Actions } from "./actions.ts";
+import { defersMail } from "./mail-policy.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
@@ -209,6 +210,10 @@ export class Inbox {
         "status",
         m.id,
       );
+    } else if (defersMail(input.text)) {
+      // Keep the private instruction actionable. Its mail restriction must outlive
+      // batching, failure, restart and an unrelated reply from either device.
+      this.actions.holdMail(owner, m.seq);
     }
     return m;
   }

@@ -125,6 +125,15 @@ export class Actions {
     });
   }
 
+  /** Persist an owner restriction before a later message can supersede this turn. */
+  holdMail(owner: string, seq: number) {
+    this.store.db
+      .prepare(`INSERT OR IGNORE INTO personal_action_holds(owner,id,seq)
+        SELECT owner,id,? FROM personal_actions
+        WHERE owner=? AND seq<? AND step='mail:body' AND state='ready'`)
+      .run(seq, owner, seq);
+  }
+
   /** Decide about *existing* work separately from the operation requested this turn. */
   assess(owner: string, seq: number, impact: PendingImpact | undefined, resume?: string) {
     return this.store.write(() => {

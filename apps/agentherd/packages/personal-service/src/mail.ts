@@ -3,6 +3,8 @@ import { type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts
 import {
   type Choice,
   checkDecision,
+  defersMail,
+  explicitlyContinuesMail,
   type MailDecision,
   type MailEnvelope,
   type MailOptions,
@@ -265,6 +267,16 @@ export class PersonalMail {
       timeline.publish(owner, `mail-stop:${source}`, `已停止后续操作。${note}`, "status", source);
       row.result.state = "stopped";
       return this.#record(owner, row);
+    }
+    if (d.op === "resume" && !explicitlyContinuesMail(input.text)) {
+      const holds = store.db
+        .prepare(`SELECT m.kind,m.text FROM personal_action_holds h
+          JOIN personal_actions a ON a.owner=h.owner AND a.id=h.id
+          LEFT JOIN personal_messages m ON m.owner=h.owner AND m.seq=h.seq
+          WHERE a.owner=? AND a.source=? AND a.step='mail:body'`)
+        .all(owner, d.request);
+      if (holds.some((h) => h.kind !== "chat" || defersMail(String(h.text))))
+        throw Error("Missing direct continuation");
     }
     const note = actions.assess(
       owner,

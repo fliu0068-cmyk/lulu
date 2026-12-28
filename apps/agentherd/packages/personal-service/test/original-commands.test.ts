@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, test, vi } from "vitest";
+import type { MailOptions } from "../src/mail.ts";
 import { originalsAt } from "../src/originals.ts";
 import { interpretOriginals, PersonalService } from "../src/run.ts";
 import { file, ref } from "./migration/snapshot.ts";
@@ -16,13 +17,29 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
-function setup() {
+function setup(mail = false) {
   let now = Date.parse("2026-12-28T04:00:00Z");
   const answer = vi.fn(async () => "Just a conversation");
+  const classify = vi.fn<MailOptions["classify"]>(async ({ input }) => ({
+    source: input.id,
+    text: input.text,
+    op: "conversation",
+    pending: "unrelated",
+  }));
   const s = new PersonalService({
     path: ":memory:",
     now: () => now,
     interpret: interpretOriginals,
+    mail: mail
+      ? {
+          account: () => ({ owner, id: "demo", verified: true, canSendBody: true }),
+          contacts: () => [],
+          classify,
+          send: async () => {
+            throw Error("Unexpected outside action");
+          },
+        }
+      : undefined,
     conversation: answer,
   });
   services.push(s);
@@ -58,7 +75,7 @@ function setup() {
     return request;
   };
   const last = () => required(s.timeline.page(owner, 0).messages.at(-1));
-  return { s, mac, phone, deliver, delivered, session, last, answer };
+  return { s, mac, phone, deliver, delivered, session, last, answer, classify };
 }
 
 test("T11: save a quoted draft, replay, edit from Mac and phone, and copy the earlier receipt", async () => {
@@ -297,17 +314,27 @@ test("a failed or unreferenced confirmation never upgrades unknown provider evid
   expect(s.pickups.status("other", action.id)).toBeUndefined();
 });
 
-test("both devices submitting edits before the worker runs keep both bodies without starting an outside action", async () => {
-  const { s, mac, session, deliver, delivered, last } = setup();
+async function editBatch(mail: boolean, extra: boolean, change?: "stop" | "rebind" | "withdraw") {
+  const { s, mac, session, deliver, delivered, last, classify } = setup(mail);
   s.timeline.publish(owner, "draft", "Base");
   await mac("save", "保存这版为《Report》");
   const receipt = last();
   await deliver();
+  if (extra) s.devices.send(session.token, { requestId: "other", text: "谢谢" });
   const first = s.devices.send(session.token, {
     text: "更新《Report》第1版为：Mac",
     requestId: "Mac",
     replyTo: receipt.id,
   });
+  if (change)
+    classify.mockImplementationOnce(async ({ input }) => {
+      const current = { source: input.id, text: input.text };
+      if (change === "stop") return { ...current, op: "stop" };
+      if (change === "rebind") s.inbox.bind({ ...account, generation: account.generation + 1 });
+      if (change === "withdraw")
+        s.timeline.publish(owner, "withdraw", "", "deleted", required(first).id);
+      return { ...current, op: "conversation", pending: "unrelated" };
+    });
   const [second] = s.receive({
     ...account,
     previous: "",
@@ -325,17 +352,52 @@ test("both devices submitting edits before the worker runs keep both bodies with
     ],
   });
   await s.idle(owner);
-  const files = s.artifacts.list(owner);
-  const bodies = files.map((row) =>
-    Buffer.from(required(s.artifacts.read(owner, row.artifactId, row.version)).bytes).toString(),
-  );
-  expect(bodies.sort()).toEqual(["Base", "Mac", "Phone"]);
-  expect(files.filter((item) => item.conflict)).toHaveLength(1);
-  expect(new Set(files.filter((v) => v.baseVersion).map((v) => v.sourceMessage))).toEqual(
-    new Set([first?.id, second.id]),
-  );
-  expect(s.actions.list(owner)).toEqual([]);
-});
+  expect(classify).toHaveBeenCalledTimes(mail ? 2 : 0);
+  return { s, first, second, last };
+}
+
+test.each([
+  { mail: false, extra: false },
+  { mail: true, extra: false },
+  { mail: false, extra: true },
+  { mail: true, extra: true },
+])(
+  "both devices keep their private edits before the worker runs (mail=$mail, extra=$extra)",
+  async ({ mail, extra }) => {
+    const { s, first, second, last } = await editBatch(mail, extra);
+    const files = s.artifacts.list(owner);
+    const bodies = files.map((row) =>
+      Buffer.from(required(s.artifacts.read(owner, row.artifactId, row.version)).bytes).toString(),
+    );
+    expect(bodies.sort()).toEqual(["Base", "Mac", "Phone"]);
+    expect(files.filter((item) => item.conflict)).toMatchObject([
+      {
+        baseVersion: 1,
+        sourceMessage: second.id,
+        conflictOf: files.find((item) => item.version === 2)?.artifactId,
+      },
+    ]);
+    expect(last().text).toContain("冲突副本");
+    expect(new Set(files.filter((v) => v.baseVersion).map((v) => v.sourceMessage))).toEqual(
+      new Set([first?.id, second.id]),
+    );
+    expect(s.actions.list(owner)).toEqual([]);
+  },
+);
+
+test.each(["stop", "rebind", "withdraw"] as const)(
+  "a %s during final classification cannot publish the earlier edit",
+  async (change) => {
+    const { s, first, second } = await editBatch(true, true, change);
+    const files = s.artifacts.list(owner);
+    expect(files.some((row) => row.sourceMessage === first?.id)).toBe(false);
+    expect(files.some((row) => row.conflict)).toBe(false);
+    expect(files).toHaveLength(change === "withdraw" ? 2 : 1);
+    if (change === "withdraw")
+      expect(files.some((row) => row.sourceMessage === second.id)).toBe(true);
+    expect(s.actions.list(owner)).toEqual([]);
+  },
+);
 
 test("an unsupported file name is rejected before a claim, even with a matching version", async () => {
   const { s, phone, last } = setup();

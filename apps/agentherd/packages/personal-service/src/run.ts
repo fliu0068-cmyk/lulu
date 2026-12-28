@@ -299,7 +299,9 @@ export class PersonalService {
         let restrictions: readonly InterestDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
-          if (result && pending.length === 2 && row.actionable && last.actionable && !this.mail)
+          // Only the adjacent private edit can share the latest save. Keep its
+          // plan tentative until the final mail and file decisions both allow it.
+          if (result && row === pending.at(-2) && row.actionable && last.actionable)
             peer = concurrentEdit(this, earlier, result, turn);
           restrictions = result?.interests;
           meaning =

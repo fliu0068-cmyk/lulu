@@ -114,6 +114,25 @@ export function plain(text: string) {
   return text;
 }
 
+// The direct prefix restricts earlier mail even when the rest asks for a private draft.
+export function defersMail(text: string) {
+  return /^\s*(?:请)?先别投(?:[，,。！!\s]|$)/u.test(text);
+}
+
+// A classifier label alone cannot undo a direct "do not submit" instruction.
+// Keep this a separate affirmative sentence, without a new body or recipient.
+export function explicitlyContinuesMail(text: string) {
+  const instruction = text
+    .trim()
+    .replace(/^请/u, "")
+    .replace(
+      /^(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第[一二三四五六七八九十0-9]+封(?:邮件)?|原邮件)[，, ]*/u,
+      "",
+    )
+    .replace(/^按原(?:来)?(?:的)?(?:条件|计划|要求)/u, "");
+  return /^(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?)(?:吧)?[。！!]*$/u.test(instruction);
+}
+
 // Inline quotation has no independent provenance. Never use it to start a new operation.
 // A separate replyTo is supplied as evidence, never concatenated with input.text.
 const mixed = /[“”‘’"'「」『』«»`]|(?:^|\n)\s*>|https?:\/\//iu;
@@ -134,6 +153,7 @@ export function checkDecision(input: Message, d: MailDecision) {
   }
   if (d.op === "conversation") return;
   if (d.op === "stop" || d.op === "uncertain" || d.op === "advice" || d.op === "compose") return;
+  if (d.op !== "save" && defersMail(input.text)) throw Error("Mail submission deferred");
   if (d.op === "resume") {
     key(d.request);
     // A reported remark cannot resume a suspended operation. Admit a separate

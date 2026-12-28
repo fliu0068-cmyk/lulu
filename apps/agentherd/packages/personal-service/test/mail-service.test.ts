@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { MailIntent, MailOptions, MailTurn } from "../src/mail.ts";
 import {
   deviceHandler,
+  interpretOriginals,
   type PersonalOptions,
   PersonalService,
   pairDevice,
@@ -188,6 +189,87 @@ test("after an unrelated message, a satisfied one-shot request continues only on
   expect(x.send).toHaveBeenCalledTimes(1);
   expect(x.s.mail?.result(owner, request.id)?.state).toBe("accepted");
 });
+
+test.each([
+  { text: "先别投，只写一版简历", batched: true },
+  { text: "先别投，只保存刚才那版为《简历.md》", batched: true },
+  { text: "先别投，只写一版简历", batched: false },
+  { text: "先别投，只保存刚才那版为《简历.md》", batched: false },
+])(
+  "a private instruction holds earlier mail through later chats ($text, batched=$batched)",
+  async ({ text, batched }) => {
+    let ready = false;
+    const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
+    x.queue.push({ op: "compose-send", draft: "Ready", recipient, when: "准备好" });
+    const [request] = x.s.receive(x.batch("准备好后把简历投给王老师"));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
+    x.s.timeline.publish(owner, "draft", "Private draft");
+    ready = true;
+    x.queue.push({ op: "conversation", pending: "unrelated" });
+    x.s.receive(x.batch(text, ...(batched ? ["谢谢"] : [])));
+    await x.s.idle(owner);
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.inbox.pending(owner)).toEqual([]);
+    if (!batched && text.includes("保存"))
+      expect(x.s.artifacts.list(owner)).toMatchObject([{ title: "简历.md" }]);
+    else expect(x.conversation).toHaveBeenCalledOnce();
+    x.queue.push({ op: "conversation", pending: "unrelated" });
+    x.s.receive(x.batch("再聊点别的"));
+    await x.s.idle(owner);
+    expect((await x.s.mail?.submit(owner, request.id))?.state).toBe("ready");
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("a private instruction holds every waiting body at intake and releases only the requested one", async () => {
+  let ready = false;
+  const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
+  for (const draft of ["First", "Second"]) {
+    x.queue.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
+    x.s.receive(x.batch(`通过后把${draft}发给王老师`));
+    await x.s.idle(owner);
+  }
+  const steps = x.s.actions.list(owner);
+  expect(steps.map((s) => s.state)).toEqual(["ready", "ready"]);
+  ready = true;
+  x.queue.push({ op: "conversation", pending: "unrelated" });
+  const [restriction] = x.s.receive(x.batch("先别投，只写一版简历", "谢谢"));
+  const held = x.s.store.db
+    .prepare("SELECT id FROM personal_action_holds WHERE owner=? AND seq=?")
+    .all(owner, restriction.seq);
+  expect(new Set(held.map((row) => row.id))).toEqual(new Set(steps.map((s) => s.id)));
+  await x.s.idle(owner);
+  for (const step of steps) await x.s.mail?.submit(owner, step.source);
+  expect(x.send).not.toHaveBeenCalled();
+  x.queue.push({ op: "resume", request: steps[1].source });
+  await x.client.send({ requestId: "resume-second", text: "第二封按原条件继续发。" });
+  await x.s.idle(owner);
+  await x.s.mail?.submit(owner, steps[0].source);
+  expect(x.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "Second" }),
+    expect.any(AbortSignal),
+  );
+  expect(x.s.actions.list(owner).map((s) => s.state)).toEqual(["ready", "accepted"]);
+});
+
+test.each(["先别投，只写一版简历", "谢谢"])(
+  "a classifier cannot resume a deferred request on %s",
+  async (text) => {
+    let ready = false;
+    const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
+    x.queue.push({ op: "compose-send", draft: "Private", recipient, when: "通过" });
+    const [request] = x.s.receive(x.batch("通过后写好发给王老师"));
+    await x.s.idle(owner);
+    ready = true;
+    x.queue.push({ op: "resume", request: request.id });
+    x.s.receive(x.batch("先别投，只保存刚才那版为《简历.md》", text));
+    await x.s.idle(owner);
+    await x.s.mail?.submit(owner, request.id);
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
+  },
+);
 
 test("a stalled submission becomes unknown without blocking the next conversation", async () => {
   const send = vi.fn(() => new Promise<never>(() => {}));

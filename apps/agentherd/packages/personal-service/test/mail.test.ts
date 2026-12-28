@@ -408,6 +408,24 @@ test.each(["other-owner", "unverified", "invalid-address"] as const)(
   },
 );
 
+test("a deferred mail step survives a restart even after its inbox turn was resolved", async () => {
+  const path = file();
+  const x = fixture(path, { satisfied: () => false });
+  const body = x.version();
+  const original = x.desk("通过后发给王老师");
+  x.decisions.push({ op: "send", recipient, body, when: "通过" });
+  const initial = await x.mail.handle(owner, original.id);
+  expect(initial.state).toBe("ready");
+  const privateTurn = x.desk("先别投，只写一版简历");
+  x.s.inbox.resolve(owner, privateTurn.seq, "unrelated");
+  x.s.close();
+  const y = fixture(path, { satisfied: () => true });
+  expect(y.s.actions.pauseReason(owner)).toBeUndefined();
+  expect(y.s.actions.pauseReason(owner, initial.actionId)).toBe("specific instruction unresolved");
+  expect((await y.mail.submit(owner, original.id)).state).toBe("ready");
+  expect(y.send).not.toHaveBeenCalled();
+});
+
 test("T13: a timeout after a successful save survives reopen, lookups cannot resend", async () => {
   const path = file();
   const send = vi.fn(async () => {
