@@ -950,7 +950,11 @@ Omit a contrary field at a later scan and at the final read. It must still
 veto the finding without entering a model view. Keep an unrelated job in
 the same watch eligible. Forget the watch and check that the comparison
 records are gone. Upgrade a database with saved candidates and no comparison
-table. A backup series that already had the table must retain it.
+table. Compare a normal pending candidate with a disputed one. Retry the
+unchanged first source, a named correction alone, then altered text at the
+opposing URL and version. Keep the dispute until the original proof matches
+and the correction resolves it. Repeat without a saved proof and require
+silence. A backup series that already had the table must retain it.
 
 Keep one finding waiting while a second topic gets a turn. Repeat empty
 rounds, introduce new evidence and pass the owner's deadline. Compare typing,

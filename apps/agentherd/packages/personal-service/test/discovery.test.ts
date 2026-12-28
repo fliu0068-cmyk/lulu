@@ -647,6 +647,75 @@ function edition(at: number, link: string, value: string, version: string, super
   };
 }
 
+test.each([true, false])(
+  "an upgraded dispute requires the missing edition and a checked correction (trace %s)",
+  async (keepTrace) => {
+    const dir = mkdtempSync(join(process.cwd(), ".private-upgrade-"));
+    try {
+      const f = fixture({ path: join(dir, "source.db"), provider: { choose: compare } });
+      f.search
+        .mockResolvedValueOnce([{ url }])
+        .mockResolvedValueOnce([{ url: competing }])
+        .mockResolvedValue([{ url }]);
+      f.read.mockImplementation(async ({ url: link }) => {
+        if (link === competing)
+          return { ...edition(f.now(), link, "51", "v2"), publisher: "Other" };
+        if (link === correction)
+          return { ...edition(f.now(), link, "32", "v3", "v2"), publisher: "Other" };
+        return edition(f.now(), link, "32", "v1");
+      });
+      await f.send(watch);
+      await f.cycle();
+      f.advance(16 * minute);
+      await f.cycle();
+      const db = f.service.store.db;
+      expect(db.prepare("SELECT state FROM personal_discovery_candidates").get()?.state).toBe(
+        "conflict",
+      );
+      db.exec("DROP TABLE personal_discovery_assertions");
+      if (!keepTrace)
+        db.exec("UPDATE personal_discovery_rounds SET trace='[]' WHERE result='conflict'");
+      f.service.close();
+
+      const restored = new PersonalService(f.options);
+      services.push(restored);
+      restored.receive({ ...account, continuous: true, previous: "", next: "1", messages: [] });
+      await restored.idle(owner);
+      const scan = async (link: string) => {
+        f.search.mockResolvedValue([{ url: link }]);
+        f.advance(16 * minute);
+        return restored.proactive?.cycle(owner);
+      };
+      await scan(url);
+      expect(openings(restored)).toHaveLength(0);
+      expect(f.decide).not.toHaveBeenCalled();
+      await scan(correction);
+      expect(openings(restored)).toHaveLength(0);
+      f.read.mockImplementationOnce(async () => ({
+        ...edition(f.now(), competing, "32", "v2"),
+        publisher: "Other",
+      }));
+      await scan(competing);
+      await scan(url);
+      expect(openings(restored)).toHaveLength(0);
+      await scan(competing);
+      expect(openings(restored)).toHaveLength(0);
+      const current = await scan(correction);
+      if (keepTrace) {
+        expect(current?.text).toContain("v3 更正了 v2");
+        expect(current?.text).toContain("cohort: 32");
+        expect(openings(restored)).toHaveLength(1);
+      } else {
+        expect(openings(restored)).toHaveLength(0);
+        expect(f.decide).not.toHaveBeenCalled();
+      }
+    } finally {
+      for (const service of services.splice(0)) service.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test.each([false, true])(
   "a first-round dispute survives a single-source retry (restart %s) until a named correction",
   async (restart) => {

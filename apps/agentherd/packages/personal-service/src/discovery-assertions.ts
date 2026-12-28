@@ -2,7 +2,22 @@ import type { DatabaseSync } from "node:sqlite";
 import { normalize } from "./interest-evidence.ts";
 import type { Topic } from "./interests.ts";
 import type { PublicFact, SourceEvidence } from "./public-evidence.ts";
+import type { ResearchReport } from "./public-research.ts";
 import { digest } from "./store.ts";
+
+// A missing edition never matches an edition digest, even when a correction names a plausible version.
+const missing = (proof: string) => `missing:${proof}`;
+
+function recordedProofs(trace: string) {
+  try {
+    const attempts: ResearchReport["attempts"] = JSON.parse(trace);
+    return attempts.flatMap(({ source }) =>
+      source?.proof && /^[a-f0-9]{64}$/u.test(source.proof) ? [source.proof] : [],
+    );
+  } catch {
+    return [];
+  }
+}
 
 export function installDiscoveryAssertions(db: DatabaseSync) {
   if (
@@ -20,12 +35,26 @@ export function installDiscoveryAssertions(db: DatabaseSync) {
     FOREIGN KEY(owner,topic) REFERENCES personal_interests(owner,topic) ON DELETE CASCADE
   ) WITHOUT ROWID`);
   // Older databases kept selected facts only. Import those once without guessing omitted clauses.
-  const previous = db.prepare(`SELECT owner,topic,original FROM personal_discovery_candidates
+  const previous =
+    db.prepare(`SELECT owner,topic,version,found,state,original FROM personal_discovery_candidates
     WHERE original IS NOT NULL AND state IN ('waiting','published','conflict')`);
+  const disputes = db.prepare(`SELECT trace FROM personal_discovery_rounds
+    WHERE owner=? AND topic=? AND version=? AND started>=? AND result='conflict'`);
   for (const row of previous.iterate()) {
     const source: SourceEvidence = JSON.parse(String(row.original));
     const scope = { owner: String(row.owner), topic: String(row.topic) };
-    discoveryAssertions(db, scope).record(source, source.facts);
+    const assertions = discoveryAssertions(db, scope);
+    assertions.record(source, source.facts);
+    if (row.state !== "conflict") continue;
+    const pending = new Set<string>();
+    for (const round of disputes.iterate(row.owner, row.topic, row.version, row.found)) {
+      const proofs = recordedProofs(String(round.trace));
+      if (!proofs.length) pending.add("");
+      for (const proof of proofs) if (proof !== source.proof) pending.add(proof);
+    }
+    // With no trace, no future read can establish the identity of the lost original.
+    if (!pending.size) pending.add("");
+    for (const proof of pending) assertions.hold(source, proof);
   }
 }
 
@@ -42,6 +71,15 @@ export function discoveryAssertions(
   const find = db.prepare(`SELECT edition,value,replaces FROM personal_discovery_assertions
     WHERE owner=? AND topic=? AND subject=? AND field=?`);
 
+  const recover = db.prepare(`DELETE FROM personal_discovery_assertions
+    WHERE owner=? AND topic=? AND subject=? AND field=? AND edition=?`);
+
+  function hold(source: SourceEvidence, proof: string) {
+    const subject = digest(normalize(source.subject));
+    for (const { field } of source.facts)
+      insert.run(owner, topic, subject, normalize(field), missing(proof), "", "");
+  }
+
   function record(evidence: SourceEvidence, assertions: readonly PublicFact[]) {
     const subject = digest(normalize(evidence.subject));
     const key = edition(evidence.publisher, evidence.version);
@@ -51,6 +89,8 @@ export function discoveryAssertions(
         ? edition(evidence.publisher, evidence.supersedes)
         : "";
     for (const { field, value } of assertions) {
+      // In the same transaction, replace a missing passage only with its exact checked assertions.
+      recover.run(owner, topic, subject, normalize(field), missing(evidence.proof));
       insert.run(owner, topic, subject, normalize(field), key, digest(value), replaces);
     }
   }
@@ -68,5 +108,5 @@ export function discoveryAssertions(
     }
   }
 
-  return { record, issue };
+  return { record, hold, issue };
 }

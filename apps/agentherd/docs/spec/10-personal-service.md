@@ -215,7 +215,12 @@ a finding. It cannot supply a fact, reach the model or clear another veto.
 Only a complete checked correction from the same publisher can replace its
 named edition. Other disputed editions remain in force. Forgetting the watch
 also removes these records. Older discovery databases can import their saved
-candidate facts. They cannot recover clauses that were never retained.
+candidate facts. Keep a prior dispute on the affected subject and fields
+even if the opposing text was lost. A new read must match the missing
+original's recorded proof before its checked assertions can replace that hold.
+A matching URL or version alone is insufficient. All surviving contradictions
+still require a checked correction. Without a usable proof the dispute stays
+unresolved for that watch.
 
 Reject a retracted or expired statement, an excluded result, or one already resolved.
 Keep the service's ordinary ten-minute idle requirement, device typing leases
