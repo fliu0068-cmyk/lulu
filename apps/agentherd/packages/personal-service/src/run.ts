@@ -39,7 +39,7 @@ export interface PersonalOptions extends StoreOptions {
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
   proactive?: ProactiveOptions;
-  /** Explicit appointments only. No mail, attention provider or generic interpreter. */
+  /** Standalone appointments are exclusive. Managed composition requires a pinned selection. */
   reminders?: ReminderOptions;
   model?: Pick<ConversationOptions, "model" | "streamFn">;
   interpret?: (turn: Turn) => Promise<Interpretation>;
@@ -120,6 +120,7 @@ export class PersonalService {
       this.timeline,
       this.actions,
       managed || !!options.reminders || !!selection,
+      !!selection,
     );
     if (options.reminders) {
       try {
@@ -136,7 +137,12 @@ export class PersonalService {
     }
     if (options.proactive) {
       try {
-        this.proactive = new Proactive(this.store, this.timeline, options.proactive);
+        this.proactive = new Proactive(
+          this.store,
+          this.timeline,
+          options.proactive,
+          selection?.account,
+        );
       } catch (error) {
         this.store.close();
         throw error;
@@ -354,38 +360,11 @@ export class PersonalService {
           reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
           signal: controller.signal,
         };
-        if (this.reminders) {
-          const decision = await abortable(
-            this.reminders.decide(prior, controller.signal),
-            controller.signal,
-          );
-          if (!active() || controller.signal.aborted) return;
-          if (decision.op !== "unrelated" || !this.options.interpret) {
-            this.store.write(() => {
-              if (decision.op !== "unrelated" && decision.op !== "cancel") {
-                this.inbox.resolve(owner, prior.seq, "uncertain");
-                this.timeline.publish(
-                  owner,
-                  `paused:${prior.id}`,
-                  "前一条消息尚未判断，相关操作已暂停。",
-                  "status",
-                  prior.id,
-                );
-                return;
-              }
-              this.inbox.resolve(owner, prior.seq, "unrelated");
-              this.reminders?.apply(prior, decision, true);
-              this.store.db
-                .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
-                .run(owner, prior.seq);
-            });
-            continue;
-          }
-        }
         const open = this.actions
           .list(owner)
           .some((a) => a.state === "ready" || a.state === "submitting");
-        let meaning: Interpretation["pending"] = open ? "uncertain" : "unrelated";
+        let meaning: Interpretation["pending"] =
+          open && !this.reminders ? "uncertain" : "unrelated";
         let restrictions: readonly InterestDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
@@ -399,9 +378,16 @@ export class PersonalService {
         }
         if (!active() || controller.signal.aborted) return;
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
+        const appointment =
+          this.reminders && meaning === "unrelated"
+            ? await abortable(this.reminders.decide(prior, controller.signal), controller.signal)
+            : undefined;
+        if (!active() || controller.signal.aborted) return;
+        const heldAppointment =
+          appointment && appointment.op !== "unrelated" && appointment.op !== "cancel";
         this.store.write(() => {
           this.inbox.resolve(owner, row.seq, meaning);
-          if (meaning === "unrelated") this.reminders?.reviewed(prior);
+          if (appointment && !heldAppointment) this.reminders?.apply(prior, appointment, true);
           if (
             meaning === "unrelated" &&
             restrictions !== undefined &&
@@ -411,6 +397,12 @@ export class PersonalService {
             const receipt = this.proactive.apply(prior, restrictions, true);
             if (receipt)
               this.timeline.publish(owner, `interest:${prior.id}`, receipt, "status", prior.id);
+          }
+          // A superseded appointment cannot create work. Preserve any independently
+          // verified restriction and keep the appointment on hold in this same commit.
+          if (heldAppointment) {
+            this.inbox.holdResolved(owner, row.seq);
+            meaning = "uncertain";
           }
           this.store.db
             .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
@@ -424,20 +416,6 @@ export class PersonalService {
               prior.id,
             );
         });
-      }
-      if (this.reminders) {
-        const decision = await abortable(
-          this.reminders.decide(input, controller.signal),
-          controller.signal,
-        );
-        if (!active() || controller.signal.aborted) return;
-        if (decision.op !== "unrelated") {
-          this.store.write(() => {
-            this.inbox.resolve(owner, input.seq, "unrelated");
-            this.reminders?.apply(input, decision, !last.actionable);
-          });
-          return;
-        }
       }
       let ordinary = false;
       let impact: PendingImpact | undefined;
@@ -477,6 +455,52 @@ export class PersonalService {
         return;
       }
       if (unreviewed(last)) throw Error("unreviewed interest restriction");
+      // Only a settled foreground decision can release a second domain. A global
+      // stop above wins without spending another model call on an appointment.
+      if (this.reminders) {
+        if (this.options.interpret && decision.pending !== "unrelated")
+          throw Error("unresolved owner instruction");
+        const appointment = await abortable(
+          this.reminders.decide(input, controller.signal),
+          controller.signal,
+        );
+        if (!active() || controller.signal.aborted) return;
+        if (appointment.op !== "unrelated") {
+          this.store.write(() => {
+            this.inbox.resolve(owner, input.seq, "unrelated");
+            if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
+            const hold =
+              !!decision.pickup ||
+              !!decision.save ||
+              appointment.op === "uncertain" ||
+              (!last.actionable && appointment.op !== "cancel");
+            if (decision.interests !== undefined) {
+              if (!this.proactive) throw Error("attention unavailable");
+              const note = this.proactive.apply(
+                input,
+                decision.interests,
+                hold || !last.actionable,
+              );
+              if (note)
+                this.timeline.publish(owner, `interest:${input.id}`, note, "status", input.id);
+            }
+            if (hold) {
+              this.inbox.holdResolved(owner, input.seq);
+              this.timeline.publish(
+                owner,
+                `paused:${input.id}`,
+                "这条消息还有未判断的操作，已暂停。",
+                "status",
+                input.id,
+              );
+              return;
+            }
+            if (appointment.op !== "cancel")
+              this.reminders?.apply(input, appointment, !last.actionable);
+          });
+          return;
+        }
+      }
       // The reminder interpreter has already settled this turn. A separate chat
       // outage must not turn that judgment into a hold or release other work.
       if (
@@ -526,6 +550,7 @@ export class PersonalService {
             this.timeline.publish(owner, `interest:${input.id}`, receipt, "status", input.id);
           }
           this.pickups.prepare(input, pickup);
+          this.reminders?.reviewed(input);
         });
         return;
       }

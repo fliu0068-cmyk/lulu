@@ -423,16 +423,30 @@ The built-in `reminders` interpreter receives the current message, time,
 zone and appointment targets. It has no tools and uses the host's metered
 stream. The existing reminder validator checks the complete source and actual
 revision. Operator-injected `research`, `save` and `pickup` require a matching
-foreground interpreter. Research also requires a separate provider with the
-same zone. Select `mail` alone with an owner-scoped mail adapter. A disabled
+foreground interpreter. A research adapter must match the zone and provide
+`available`, `provider.search`, `provider.read` and `provider.decide`. An optional
+`classify` must be callable. Reject an incomplete adapter before attaching the
+listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
 feature cannot be invoked by an interpreter. No personal approvals or coding
 processes are added.
+
+For a combined profile, first interpret the whole owner turn for pending work.
+A stop wins before any new appointment. Apply a specific interest restriction
+before creating the appointment in the same transaction. Earlier or recovered
+input can narrow existing work. Hold any superseded appointment or unresolved
+combination. A completed pickup advances the unrelated appointment review
+in its transaction, including a missing or ambiguous original.
 
 Share one listener and one writer. Start schedules after recovery, never while
 draining backlog. Stop schedules before detaching and on a broken receive
 boundary. A timer can flush only its own opening. Recheck the selection and
 binding before a transport call. A stopped or unknown request cannot be
-submitted again on reconnect.
+submitted again on reconnect. Check the selection again before each poll.
+Managed research requires a matching, unblocked binding and a drain no more
+than ten minutes old. Recheck before each source request. Interrupt pending
+research when this window expires, even if a poll never settles. After a gap,
+wait for a continuous empty page before resuming. A stale wake consumes no
+search slot.
 
 ## Signed program changes
 

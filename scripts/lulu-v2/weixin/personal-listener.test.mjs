@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { managedCapabilities, profileBinding } from "../../../apps/agentherd/packages/personal-service/src/managed-capabilities.ts";
 import { PersonalService } from "../../../apps/agentherd/packages/personal-service/src/run.ts";
 import { listenPersonal, pollPage, validateLogin } from "./personal/listener.mjs";
 import { checkPhone, phrase, response } from "./personal/phone-check.mjs";
@@ -162,4 +166,36 @@ test("one listener arms appointments only after its first drain and releases the
   }
   assert.ok(stops>=1);
   assert.ok(service.inbox.binding(account.owner).recovering);
+});
+
+test("a policy change during the delay prevents the next poll", async t => {
+  const root = mkdtempSync(join(tmpdir(),"listener-policy-"));
+  t.after(() => rmSync(root,{recursive:true,force:true}));
+  const file = join(root,"capabilities.json");
+  const zone = "UTC";
+  writeFileSync(file,JSON.stringify({
+    version:1, binding:profileBinding(account), zone, enable:["research","reminders"],
+  }),{mode:0o600});
+  const unexpected = () => { throw Error("unexpected provider call"); };
+  const model = {model:{},streamFn:unexpected};
+  const capabilities = managedCapabilities(root,account,model,{
+    appointment:unexpected,
+    interpret:unexpected,
+    research:{zone,available:()=>true,provider:{search:unexpected,read:unexpected,decide:unexpected}},
+  });
+  const service = new PersonalService({path:":memory:",model,capabilities});
+  t.after(() => service.close());
+  service.inbox.bind(account,1);
+  let reads = 0;
+  const listener = listenPersonal(service,account,auth,{
+    async getUpdates() {
+      reads++;
+      if (reads > 1) throw Error("unexpected poll");
+      setImmediate(() => writeFileSync(file,"{}"));
+      return page("drained");
+    },
+  });
+  await assert.rejects(listener.done,/personal channel unavailable/);
+  assert.equal(reads,1);
+  assert.equal(capabilities.current(),false);
 });

@@ -47,6 +47,7 @@ export function listenPersonal(service, account, credentials, api, options = {})
     context: options.context,
     available: options.available,
     async updates({previous}) {
+      current();
       const response = await api.getUpdates({ baseUrl,token,get_updates_buf:previous,timeoutMs,abortSignal:signal });
       signal.throwIfAborted();
       const row = current();

@@ -76,16 +76,19 @@ export class Inbox {
   readonly timeline: Timeline;
   readonly actions: Actions;
   private readonly compareDesktopTime: boolean;
+  private readonly requireDrain: boolean;
   constructor(
     store: PersonalStore,
     timeline: Timeline,
     actions: Actions,
     compareDesktopTime = false,
+    requireDrain = false,
   ) {
     this.store = store;
     this.timeline = timeline;
     this.actions = actions;
     this.compareDesktopTime = compareDesktopTime;
+    this.requireDrain = requireDrain;
   }
 
   bind(account: Account, since = this.store.now()) {
@@ -121,8 +124,16 @@ export class Inbox {
         this.store.changedFor(old);
       }
       db.prepare("UPDATE personal_owners SET generation=? WHERE owner=?").run(generation, owner);
-      db.prepare(`INSERT INTO personal_bindings(owner,bot,sender,generation,since,checked)
-        VALUES(?,?,?,?,?,?)`).run(owner, bot, sender, generation, since, since);
+      db.prepare(`INSERT INTO personal_bindings(owner,bot,sender,generation,since,checked,recovering)
+        VALUES(?,?,?,?,?,?,?)`).run(
+        owner,
+        bot,
+        sender,
+        generation,
+        since,
+        since,
+        Number(this.requireDrain),
+      );
       this.store.changedFor(owner);
     });
   }
@@ -366,13 +377,18 @@ export class Inbox {
           latest.id ?? null,
           received[received.length - 1].seq,
         );
+      const needsDrain =
+        this.requireDrain &&
+        batch.messages.length > 0 &&
+        (!!b.recovering || now - b.checked > receiveContinuityMs);
+      const more = !!batch.more || needsDrain;
       db.prepare("UPDATE personal_bindings SET cursor=?,recovering=?,checked=? WHERE owner=?").run(
         batch.next,
-        batch.more ? 1 : 0,
-        batch.more ? b.checked : now,
+        more ? 1 : 0,
+        more ? b.checked : now,
         owner,
       );
-      if (!!b.recovering !== !!batch.more) this.store.changedFor(owner);
+      if (!!b.recovering !== more) this.store.changedFor(owner);
       return received;
     });
     this.actions.abortStopped(batch.owner);
@@ -407,6 +423,20 @@ export class Inbox {
           original.id,
         );
     });
+  }
+  /** A second domain is still unsettled after applying restrictions in this transaction. */
+  holdResolved(owner: string, seq: number) {
+    const { db } = this.store;
+    if (
+      !db.isTransaction ||
+      db
+        .prepare(
+          "UPDATE personal_inbox SET status='processing',actionable=0 WHERE owner=? AND seq=? AND status='resolved'",
+        )
+        .run(owner, seq).changes !== 1
+    )
+      throw Error("missing joint decision");
+    this.resolve(owner, seq, "uncertain");
   }
   resolve(owner: string, seq: number, decision: "unrelated" | "stop" | "uncertain") {
     this.store.write(() => {

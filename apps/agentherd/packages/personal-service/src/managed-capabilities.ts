@@ -145,7 +145,15 @@ export function managedCapabilities(
   }
   if (enabled.has("research")) {
     const research = adapters.research;
-    if (!research || research.zone !== zone || typeof research.available !== "function")
+    if (
+      !research ||
+      research.zone !== zone ||
+      typeof research.available !== "function" ||
+      typeof research.provider?.search !== "function" ||
+      typeof research.provider?.read !== "function" ||
+      typeof research.provider?.decide !== "function" ||
+      (research.classify !== undefined && typeof research.classify !== "function")
+    )
       throw Error("missing research adapter");
     const available = research.available;
     options.proactive = {

@@ -1039,6 +1039,13 @@ model call. In `host-recovery.test.ts`, open a metered loopback candidate,
 reject concurrent startup, restart and read one original appointment without
 repeating the decision. In the outer `personal-listener.test.mjs`, drain a
 backlog before arming the only timer, deliver once and stop the listener.
+Change a combined profile between polls and check that no new request starts.
+In `managed-capabilities.test.ts`, stop a watch and request a reminder in
+one turn, then repeat before a later message in the same batch. Check global
+stop and uncertain decisions. Exercise missing, unique and ambiguous pickups
+before a due wake. Reject incomplete research adapters. Expire a drain before
+a search and between source calls. Hold a stalled request across both a
+renewed drain and an expired one. Check the next empty page restores progress.
 A synthetic receipt says nothing about a phone.
 
 ### E2E-LULU-PRIVATE-MAC

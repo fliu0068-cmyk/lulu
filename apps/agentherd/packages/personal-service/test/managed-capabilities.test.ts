@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { managedCapabilities, profileBinding } from "../src/managed-capabilities.ts";
+import { receiveContinuityMs } from "../src/inbox.ts";
+import {
+  type ManagedAdapters,
+  managedCapabilities,
+  profileBinding,
+} from "../src/managed-capabilities.ts";
+import { day } from "../src/presence.ts";
 import { PersonalService } from "../src/run.ts";
 
 const account = { owner: "owner", sender: "sender", bot: "bot", generation: 1 };
@@ -85,3 +91,251 @@ test("the appointment interpreter receives no tools or credential and cannot enr
   s.devices.stop(token, "s1");
   expect(s.reminders?.list()[0].reason).toBe("stopped");
 });
+
+const owner = account.owner;
+const topic = "南京实习";
+const watch = "这两周留意南京 Java 后端实习，不要外包。";
+const mixed = "Stop Java and remind me to read notes";
+const initial = Date.parse("2026-12-28T00:00:00Z");
+
+function combined(enable: string[]) {
+  const { root, write, model, fake } = fixture();
+  write(enable);
+  let now = initial;
+  let serial = 0;
+  const search = vi.fn(async (_query: string, _signal: AbortSignal): Promise<string[]> => []);
+  const read = vi.fn(async () => undefined);
+  const provider = { search, read, decide: async () => "skip" as const };
+  const interpret = vi.fn<NonNullable<ManagedAdapters["interpret"]>>(async ({ input }) => {
+    const pending = "unrelated";
+    if (input.text === watch)
+      return {
+        pending,
+        interests: [
+          {
+            op: "watch",
+            evidence: {
+              topic,
+              subject: "self",
+              matter: "intent",
+              kind: "watch",
+              span: [0, watch.length],
+              until: now + 14 * day,
+              filters: { city: "南京", role: "Java 后端", position: "实习", direct: true },
+            },
+          },
+        ],
+      };
+    if (input.text === mixed)
+      return {
+        pending,
+        interests: [{ op: "change", topic, span: [0, 9], changes: [{ kind: "stop" }] }],
+      };
+    if (input.text.startsWith("Stop all")) return { pending: "stop" };
+    if (input.text.startsWith("Unclear")) return { pending: "uncertain" };
+    if (input.text.startsWith("Pickup"))
+      return {
+        pending,
+        pickup: { source: input.id, text: input.text, title: "Weekly", version: 1 },
+      };
+    return { pending };
+  });
+  const capabilities = managedCapabilities(root, account, model, {
+    interpret,
+    research: { zone, available: () => true, provider },
+    async appointment({ input }) {
+      const start = input.text.indexOf("read notes");
+      if (start < 0) return { op: "unrelated" };
+      return {
+        op: "schedule",
+        span: [0, input.text.length],
+        body: [start, input.text.length],
+        due: initial + 30_000,
+      };
+    },
+  });
+  fake.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage("Received.")));
+  const s = new PersonalService({ path: ":memory:", now: () => now, model, capabilities });
+  onTestFinished(() => s.close());
+  s.inbox.bind(account, now - 1);
+  function receive(texts: string[], more = false) {
+    const previous = s.inbox.cursor(owner) ?? "";
+    const messages = texts.map((text) => ({
+      ...account,
+      id: String(++serial),
+      at: now,
+      direct: true,
+      text,
+    }));
+    s.receive({ ...account, previous, next: String(++serial), continuous: true, messages, more });
+    return s.idle(owner);
+  }
+  receive([]);
+  return {
+    s,
+    search,
+    read,
+    interpret,
+    receive,
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+test.each(["latest", "earlier"])(
+  "a mixed %s turn stops a watch before any new appointment",
+  async (position) => {
+    const h = combined(["reminders", "research"]);
+    await h.receive([watch]);
+    const interests = h.s.proactive?.interests;
+    expect(interests?.get(owner, topic)?.state).toBe("active");
+    await h.receive(position === "latest" ? [mixed] : [mixed, "Hello"]);
+    expect(interests?.get(owner, topic)?.state).toBe("stopped");
+    expect(h.interpret.mock.calls.filter(([turn]) => turn.input.text === mixed)).toHaveLength(1);
+    expect(h.s.reminders?.list()).toHaveLength(position === "latest" ? 1 : 0);
+    await h.s.proactive?.cycle(owner);
+    expect(h.search).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["Stop all", "Unclear"])(
+  "a %s decision cannot admit a simultaneous appointment",
+  async (prefix) => {
+    const h = combined(["reminders", "research"]);
+    await h.receive([watch]);
+    await h.receive([`${prefix} and remind me to read notes`]);
+    expect(h.s.reminders?.list()).toHaveLength(0);
+    if (prefix === "Stop all")
+      expect(h.s.proactive?.interests.get(owner, topic)?.state).toBe("stopped");
+    else expect(h.s.inbox.pending(owner)).toMatchObject([{ status: "held" }]);
+    await h.s.proactive?.cycle(owner);
+    expect(h.search).not.toHaveBeenCalled();
+  },
+);
+
+test.each([0, 1, 2])(
+  "a completed pickup with %i matches keeps an unrelated appointment awake",
+  async (count) => {
+    const h = combined(["reminders", "pickup"]);
+    const { s } = h;
+    for (let i = 0; i < count; i++) {
+      const source = s.timeline.publish(owner, `draft-${i}`, `Original ${i}`, "chat");
+      s.artifacts.save(owner, {
+        requestId: `draft-${i}`,
+        title: "Weekly",
+        kind: "document",
+        bytes: new TextEncoder().encode(source.text),
+        sourceMessage: source.id,
+      });
+    }
+    await h.receive(["Remind me to read notes"]);
+    await h.receive(["Pickup Weekly v1"]);
+    expect(s.actions.list(owner)).toHaveLength(Number(count === 1));
+    expect(s.timeline.page(owner, 0).messages.at(-1)?.text).toContain(
+      ["没找到", "已找到", "同名"][count],
+    );
+    await h.receive(["Hello"]);
+    expect(s.inbox.pending(owner)).toEqual([]);
+    expect(s.reminders?.list()[0].reviewed).toBe(s.store.head(owner).latest);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const wake = vi.fn(async () => {});
+      const stop = s.reminders?.start(account, wake);
+      h.advance(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      stop?.();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(s.timeline.get(owner, s.reminders?.list()[0].message ?? "")?.text).toBe("read notes");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("managed research waits through an expired drain and backlog without spending a search slot", async () => {
+  const h = combined(["research"]);
+  await h.receive([watch]);
+  h.advance(receiveContinuityMs + 1);
+  await h.s.proactive?.cycle(owner);
+  expect(h.search).not.toHaveBeenCalled();
+  await h.s.proactive?.research.tick(owner);
+  expect(h.search).not.toHaveBeenCalled();
+  await h.receive(["Hello"]);
+  expect(h.s.inbox.binding(owner)?.recovering).toBe(1);
+  await h.s.proactive?.cycle(owner);
+  expect(h.search).not.toHaveBeenCalled();
+  await h.receive([]);
+  await h.s.proactive?.cycle(owner);
+  expect(h.search).toHaveBeenCalledTimes(2);
+});
+
+test("each managed request rechecks the drain before accessing another source", async () => {
+  const h = combined(["research"]);
+  await h.receive([watch]);
+  h.advance(receiveContinuityMs - 1);
+  h.search.mockImplementationOnce(async () => {
+    h.advance(2);
+    return ["https://original.example/job"];
+  });
+  await h.s.proactive?.cycle(owner);
+  expect(h.search).toHaveBeenCalledTimes(1);
+  expect(h.read).not.toHaveBeenCalled();
+});
+
+test.each(["provider", "search", "read", "decide", "classify"])(
+  "missing or malformed research %s fails at selection",
+  (field) => {
+    const { root, write, model } = fixture();
+    write(["research"]);
+    const provider = { search: vi.fn(), read: vi.fn(), decide: vi.fn(), [field]: false };
+    const research = {
+      zone,
+      available: () => true,
+      provider: field === "provider" ? undefined : provider,
+      classify: field === "classify" ? false : undefined,
+    };
+    expect(() =>
+      managedCapabilities(root, account, model, {
+        research: research as unknown as ManagedAdapters["research"],
+        interpret: vi.fn(),
+      }),
+    ).toThrow("research adapter");
+  },
+);
+
+test.each(["expired", "renewed", "direct"])(
+  "a stalled request loses its lease at the last drain (%s)",
+  async (mode) => {
+    const renew = mode === "renewed";
+    const h = combined(["research"]);
+    await h.receive([watch]);
+    let entered!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>((resolve) => {
+      entered = resolve;
+    });
+    h.search.mockImplementationOnce(async (_query, signal) => {
+      entered(signal);
+      return new Promise<string[]>((resolve) => {
+        signal.addEventListener("abort", () => resolve([]), { once: true });
+      });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.advance(receiveContinuityMs - 10);
+      const work =
+        mode === "direct" ? h.s.proactive?.research.tick(owner) : h.s.proactive?.cycle(owner);
+      const signal = await started;
+      if (renew) await h.receive([]);
+      h.advance(11);
+      await vi.advanceTimersByTimeAsync(11);
+      expect(signal.aborted).toBe(!renew);
+      if (renew) h.s.inbox.suspend(account);
+      await work;
+      expect(signal.aborted).toBe(true);
+      expect(h.search).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

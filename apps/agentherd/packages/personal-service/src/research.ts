@@ -30,6 +30,10 @@ interface Options {
   offline?: boolean;
   available?: () => boolean;
 }
+interface Admission {
+  available: (owner: string) => boolean;
+  track: (owner: string, controller: AbortController) => () => void;
+}
 interface Run {
   signal: AbortSignal;
   check: () => boolean;
@@ -64,7 +68,14 @@ export class Research {
   private provider: ResearchProvider;
   private timeout: number;
   private busy = new Set<string>();
-  constructor(interests: Interests, provider: ResearchProvider, timeoutMs = 60_000) {
+  private readonly admission?: Admission;
+  constructor(
+    interests: Interests,
+    provider: ResearchProvider,
+    timeoutMs = 60_000,
+    admission?: Admission,
+  ) {
+    this.admission = admission;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000)
       throw Error("invalid research timeout");
     this.interests = interests;
@@ -81,7 +92,11 @@ export class Research {
       .all(owner, topic);
   }
   private ready(t: Topic) {
-    return this.interests.valid(t) && !this.presence.pending(t.owner);
+    return (
+      this.interests.valid(t) &&
+      !this.presence.pending(t.owner) &&
+      (!this.admission || this.admission.available(t.owner))
+    );
   }
   private audible(t: Topic) {
     const current = this.interests.get(t.owner, t.topic);
@@ -103,6 +118,7 @@ export class Research {
     const { db } = store;
     const until = Math.min(store.now() + this.timeout, t.until);
     const controller = new AbortController();
+    const release = this.admission?.track(owner, controller);
     const timer = setTimeout(() => controller.abort(), Math.max(1, until - store.now()));
     const signal = options.signal
       ? AbortSignal.any([options.signal, controller.signal])
@@ -146,6 +162,7 @@ export class Research {
       return undefined;
     } finally {
       clearTimeout(timer);
+      release?.();
       unsubscribe();
       this.busy.delete(key);
     }
