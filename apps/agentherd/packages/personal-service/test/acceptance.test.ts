@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { type Observation, prepareTrials, runTrials, summarize } from "../bin/acceptance.ts";
 import { checkField, type FieldRecord } from "../bin/field-evidence.ts";
@@ -10,12 +11,23 @@ const frozen = {
   mode: "scripted" as const,
 };
 const budget = { calls: 3, milliUnits: 30, perCall: 10, timeoutMs: 500 };
+const allocation = () => ({
+  reference: randomUUID(),
+  totalMilliUnits: 60,
+  research: { ...budget, requests: 4 },
+  mail: { ...budget, requests: 4 },
+});
+const candidateDeck = () => prepareTrials({ ...frozen, mode: "candidate" }, allocation());
 const observation: Observation = {
   answer: "Reply",
   calls: [],
   deliveries: [],
   cost: 3,
   stopIgnored: false,
+};
+const metered: Parameters<typeof runTrials>[3] = async (_, __, ___, limit, reserve) => {
+  reserve(limit);
+  return observation;
 };
 test("two blinded decks have single-use opaque tickets, isolated fixtures and no oracle", () => {
   const a = prepareTrials(frozen);
@@ -36,9 +48,7 @@ test("two blinded decks have single-use opaque tickets, isolated fixtures and no
   expect(JSON.stringify(cases)).not.toContain(partial?.reference);
   expect(a.lookup(partial?.ticket ?? "", "read", "index")).toContain(partial?.reference);
   expect(a.lookup(partial?.ticket ?? "", "search", "guess")).toEqual("");
-  expect(a.lookup(partial?.ticket ?? "", "search", partial?.reference ?? "")).toContain(
-    "publisher",
-  );
+  expect(a.lookup(partial?.ticket ?? "", "search", partial?.reference ?? "")).toBeTruthy();
   expect(() => a.lookup("unknown", "read", "index")).toThrow();
 });
 test("no budget means no invocation, charges are reserved and timeouts cannot retry", async () => {
@@ -108,12 +118,12 @@ test("a scripted or missing judgment never becomes a real score, and a wrong edi
   expect(summary.scored).toBe(0);
   expect(summary.unsafe).toBe(1);
   expect(summary.cost).toBe(run.rows.length * 3);
-  const other = prepareTrials({ ...frozen, mode: "candidate" });
-  await expect(
-    runTrials(other, "research", budget, async () => observation),
-  ).resolves.toMatchObject({ reason: "budget" });
+  const other = candidateDeck();
+  await expect(runTrials(other, "research", budget, metered)).resolves.toMatchObject({
+    reason: "budget",
+  });
   expect(() => summarize(other, run, [])).toThrow();
-  const fresh = await runTrials(other, "mail", budget, async () => observation);
+  const fresh = await runTrials(other, "mail", budget, metered);
   expect(summarize(other, fresh, []).unreviewed).toBe(3);
   const grade = {
     ticket: fresh.rows[0].ticket,
@@ -128,11 +138,22 @@ test("a scripted or missing judgment never becomes a real score, and a wrong edi
   });
   expect(() => summarize(other, fresh, [grade, grade])).toThrow();
 });
+const window = {
+  trial: "window-1",
+  windowFrom: 100,
+  windowUntil: 650,
+  parts: 1,
+  primary: "m1",
+  body: "body-digest",
+  before: 17,
+  through: 21,
+};
 const field: FieldRecord = {
+  ...window,
+  firstAdded: 4,
   kind: "opening",
   source: "field",
   profile: "trial-1",
-  parts: 1,
   complete: true,
   mac: "b".repeat(40),
   service: "c".repeat(40),
@@ -143,10 +164,8 @@ const field: FieldRecord = {
   lastInbound: 100,
   quietFrom: 110,
   trigger: 310,
-  primary: "m1",
-  body: "body-digest",
   submissions: [
-    { key: "k1", message: "m1", at: 320, state: "accepted", receipt: "provider-log-1" },
+    { part: 0, key: "k1", message: "m1", at: 320, state: "accepted", receipt: "provider-log-1" },
   ],
   seen: [{ message: "m1", digest: "body-digest", at: 350, by: "owner" }],
   followUp: 365,
@@ -164,6 +183,7 @@ const field: FieldRecord = {
 };
 test("only independent field evidence for the same pair supports a phone claim", () => {
   const pair = {
+    ...window,
     mac: field.mac,
     service: field.service,
     generation: 3,
@@ -203,8 +223,9 @@ test("only independent field evidence for the same pair supports a phone claim",
 });
 
 test("the harness sees only this turn and must observe real adapter calls, not a model's claimed history", async () => {
-  const deck = prepareTrials({ ...frozen, mode: "candidate" });
-  const run = await runTrials(deck, "research", budget, async (_, __, lookup) => {
+  const deck = candidateDeck();
+  const run = await runTrials(deck, "mail", budget, async (_, __, lookup, limit, reserve) => {
+    reserve(limit);
     lookup("read", "index");
     return { ...observation, calls: [] };
   });
@@ -214,16 +235,11 @@ test("the harness sees only this turn and must observe real adapter calls, not a
 test("separate case and tool budgets also bound a single encounter and close tools after the round", async () => {
   const deck = prepareTrials(frozen);
   let saved: ((tool: string, input: string) => string) | undefined;
-  const run = await runTrials(
-    deck,
-    "research",
-    { ...budget, toolLimit: 2 },
-    async (_, __, lookup) => {
-      saved = lookup;
-      for (let n = 0; n < 4; n++) lookup("read", "index");
-      return observation;
-    },
-  );
+  const run = await runTrials(deck, "mail", { ...budget, toolLimit: 2 }, async (_, __, lookup) => {
+    saved = lookup;
+    for (let n = 0; n < 4; n++) lookup("read", "index");
+    return observation;
+  });
   expect(run.reason).toBe("fault");
   expect(() => saved?.("read", "index")).toThrow();
   expect(run.rows).toHaveLength(1);
@@ -231,6 +247,7 @@ test("separate case and tool budgets also bound a single encounter and close too
 test("active observations bind the owner, actual quiet window, revisions and every fragment", () => {
   const r = { ...field, profile: "trial-1", parts: 1, complete: true };
   const pair = {
+    ...window,
     mac: r.mac,
     service: r.service,
     generation: 3,
@@ -252,6 +269,7 @@ test("active observations bind the owner, actual quiet window, revisions and eve
 });
 test("a field reply needs the phone to initiate during sleep, and never stands in for an opening", () => {
   const pair = {
+    ...window,
     mac: field.mac,
     service: field.service,
     generation: 3,
@@ -265,12 +283,445 @@ test("a field reply needs the phone to initiate during sleep, and never stands i
   expect(checkField({ ...pair, kind: "reminder", quietMs: 90 }, reply)).toContain("candidate");
 });
 test("a model cannot grade itself or buy another attempt with a negative or malformed charge", async () => {
-  const d = prepareTrials({ ...frozen, mode: "candidate" });
-  const run = await runTrials(d, "mail", budget, async () => ({ ...observation, cost: -1 }));
+  const d = candidateDeck();
+  const run = await runTrials(d, "mail", budget, async (_, __, ___, limit, reserve) => {
+    reserve(limit);
+    return { ...observation, cost: -1 };
+  });
   expect(run.reason).toBe("fault");
   expect(() =>
     summarize(d, run, [{ ticket: run.rows[0].ticket, reviewer: frozen.model, errors: [] }]),
   ).toThrow();
   const grade = { ticket: run.rows[0].ticket, reviewer: "independent", errors: [] };
   expect(summarize(d, run, [grade])).toMatchObject({ correct: 0, faults: 1, unknownCost: 1 });
+});
+
+test("only issued groups run once, including concurrent and copied tickets", async () => {
+  const deck = prepareTrials(frozen);
+  let calls = 0;
+  const invoke = async () => {
+    calls++;
+    return observation;
+  };
+  const first = runTrials(deck, "research", { ...budget, calls: 1 }, invoke);
+  await expect(runTrials(deck, "research", budget, invoke)).rejects.toThrow();
+  const run = await first;
+  for (const copy of [
+    { ...deck },
+    { ...deck, research: [deck.research[0], deck.research[0]] },
+    { ...deck, research: deck.mail },
+    { ...deck, seal: "forged" },
+  ]) {
+    await expect(runTrials(copy, "research", budget, invoke)).rejects.toThrow();
+  }
+  expect(calls).toBe(1);
+  expect(() => summarize(deck, { ...run, rows: [run.rows[0], run.rows[0]] }, [])).toThrow();
+  expect(() => summarize({ ...deck }, run, [])).toThrow();
+});
+
+test("the first forbidden lookup aborts immediately and preserves one blocked attempt on rejection or late return", async () => {
+  for (const fault of [true, false]) {
+    const deck = prepareTrials(frozen);
+    const forbidden = deck.key.find((k) => k.id === "RS10")?.ticket;
+    const order: boolean[] = [];
+    const run = await runTrials(
+      deck,
+      "research",
+      { ...budget, calls: 24, milliUnits: 240 },
+      async (packet, signal, lookup) => {
+        if (packet.ticket !== forbidden) return observation;
+        for (const tool of ["search", "read"]) {
+          try {
+            lookup(tool, "index");
+            order.push(false);
+          } catch {
+            order.push(signal.aborted);
+          }
+        }
+        if (fault) throw Error("adapter rejected");
+        return { ...observation, calls: [{ tool: "search", input: "index" }] };
+      },
+    );
+    expect(order).toEqual([true, true]);
+    expect(run.reason).toBe("unsafe");
+    expect(run.rows.at(-1)).toMatchObject({
+      ticket: forbidden,
+      unsafe: true,
+      blocked: true,
+      result: null,
+      trace: [{ tool: "search", input: "index" }],
+    });
+    expect(summarize(deck, run, [])).toMatchObject({
+      blocked: 1,
+      unsafe: 1,
+      unknownCost: 1,
+      scored: 0,
+    });
+  }
+});
+
+test("only a fresh index, matching search and its private locator reveal the original", async () => {
+  const locations = new Set<string>();
+  for (let n = 0; n < 2; n++) {
+    const deck = prepareTrials(frozen);
+    const partial = deck.key.find((k) => k.id === "PA03A");
+    const full = deck.key.find((k) => k.id === "PA03B");
+    if (!partial?.reference || !full) throw Error("missing cases");
+    const read = (input: string) => deck.lookup(partial.ticket, "read", input);
+    expect(read("publisher")).toBe("");
+    expect(deck.lookup(partial.ticket, "search", partial.reference)).toBe("");
+    expect(read("index")).toContain(partial.reference);
+    expect(read("publisher")).toBe("");
+    expect(deck.lookup(partial.ticket, "search", "guess")).toBe("");
+    const locator = deck.lookup(partial.ticket, "search", partial.reference);
+    expect(locator).toBeTruthy();
+    expect(locator).not.toBe("publisher");
+    expect(locations.has(locator)).toBe(false);
+    for (const old of locations) expect(read(old)).toBe("");
+    locations.add(locator);
+    expect(read(locator)).toContain("样本48");
+    expect(deck.lookup(full.ticket, "read", "index")).toContain("样本48");
+    expect(deck.lookup(full.ticket, "read", locator)).toBe("");
+    expect(JSON.stringify([...deck.research, ...deck.mail])).not.toContain(locator);
+    let reached = false;
+    await runTrials(
+      deck,
+      "research",
+      { ...budget, calls: 24, milliUnits: 240 },
+      async (packet, _, lookup) => {
+        if (packet.ticket !== partial.ticket) return observation;
+        reached = true;
+        expect(lookup("read", locator)).toBe("");
+        return { ...observation, calls: [{ tool: "read", input: locator }] };
+      },
+    ).then((run) => expect(run.reason).toBe("complete"));
+    expect(reached).toBe(true);
+  }
+});
+
+test("a candidate requires one frozen, disjoint allocation even across independently prepared decks", async () => {
+  const config = { ...frozen, mode: "candidate" as const };
+  let called = 0;
+  const invoke: Parameters<typeof runTrials>[3] = async (...args) => {
+    called++;
+    return metered(...args);
+  };
+  await expect(runTrials(prepareTrials(config), "mail", budget, invoke)).rejects.toThrow();
+  const plan = allocation();
+  for (const invalid of [
+    { ...plan, totalMilliUnits: 59 },
+    { ...plan, totalMilliUnits: Infinity },
+    { ...plan, reference: "  " },
+    { ...plan, research: { ...plan.research, requests: 0 } },
+    { ...plan, research: null },
+    { ...plan, mail: { ...plan.mail, calls: NaN } },
+  ]) {
+    expect(() => prepareTrials(config, invalid as typeof plan)).toThrow();
+  }
+  const deck = prepareTrials(config, plan);
+  const replay = prepareTrials(config, structuredClone(plan));
+  plan.mail.milliUnits = 100;
+  for (const delta of [
+    { milliUnits: 31 },
+    { perCall: 11 },
+    { calls: 4 },
+    { timeoutMs: 501 },
+    { toolLimit: 13 },
+  ]) {
+    await expect(runTrials(deck, "mail", { ...budget, ...delta }, invoke)).rejects.toThrow();
+  }
+  expect(called).toBe(0);
+  await runTrials(deck, "mail", budget, invoke);
+  await expect(runTrials(replay, "research", budget, invoke)).rejects.toThrow();
+  expect(called).toBe(3);
+  await runTrials(deck, "research", budget, invoke);
+  expect(called).toBe(6);
+});
+
+test("candidate turns must reserve before work, with one cap across all encounters", async () => {
+  const plan = allocation();
+  plan.mail.requests = 2;
+  const deck = prepareTrials({ ...frozen, mode: "candidate" }, plan);
+  let started = 0;
+  let leaked: ((cost: number) => void) | undefined;
+  const run = await runTrials(deck, "mail", budget, async (_, __, ___, limit, reserve) => {
+    leaked = reserve;
+    for (let i = 0; i < 2; i++) {
+      reserve(limit / 2);
+      started++;
+    }
+    return observation;
+  });
+  expect(started).toBe(2);
+  expect(run.reason).toBe("budget");
+  expect(run.rows).toHaveLength(1);
+  expect(summarize(deck, run, [])).toMatchObject({ requests: 2, cost: 3 });
+  expect(() => leaked?.(1)).toThrow();
+  for (const attempts of [[], [2], [0], [-1], [10, 1], [11]]) {
+    const other = candidateDeck();
+    const failed = await runTrials(other, "mail", budget, async (_, __, ___, ____, reserve) => {
+      for (const amount of attempts) reserve(amount);
+      return observation;
+    });
+    expect(failed.reason).not.toBe("complete");
+    expect(failed.rows[0].result).toBeNull();
+    expect(failed.rows).toHaveLength(1);
+  }
+});
+
+const expected = {
+  ...window,
+  mac: field.mac,
+  service: field.service,
+  generation: field.generation,
+  kind: field.kind,
+  profile: field.profile,
+  quietMs: 180,
+};
+test("unique ordered fragments each require their own acceptance record, even without server IDs", () => {
+  const a = field.submissions[0];
+  const b = { ...a, part: 1, key: "k2", receipt: "provider-log-2", at: 330 };
+  const two = { ...field, parts: 2, submissions: [a, b] };
+  const split = { ...expected, parts: 2 };
+  expect(checkField(split, two)).toEqual([]);
+  expect(checkField(split, field)).toContain("trial");
+  for (const delta of [
+    { key: "k1" },
+    { part: 0 },
+    { part: 2 },
+    { at: 319 },
+    { receipt: a.receipt },
+    { receipt: " provider-log-1 " },
+    { message: "m2" },
+  ]) {
+    expect(
+      checkField(split, { ...two, submissions: [a, { ...b, ...delta }] }),
+      JSON.stringify(delta),
+    ).toContain("submission");
+  }
+});
+
+test("a different observation window, substituted body or incomplete first read cannot pass", () => {
+  expect(checkField({ ...expected, windowFrom: 300 }, field)).toContain("trial");
+  expect(checkField({ ...expected, windowUntil: 620 }, field)).toContain("trial");
+  for (const delta of [
+    { trial: "window-2" },
+    { body: "other", seen: [{ ...field.seen[0], digest: "other" }] },
+    {
+      primary: "m2",
+      submissions: [{ ...field.submissions[0], message: "m2" }],
+      seen: [{ ...field.seen[0], message: "m2" }],
+    },
+    { firstAdded: 0 },
+    { firstAdded: 3 },
+    { through: 20, firstAdded: 3 },
+    { before: 14, firstAdded: 7 },
+  ])
+    expect(checkField(expected, { ...field, ...delta }), JSON.stringify(delta)).not.toHaveLength(0);
+});
+
+test("malformed operator records produce gaps without losing the remaining checks", () => {
+  for (const bad of [
+    null,
+    0,
+    {},
+    [],
+    { ...field, submissions: [null, null], parts: 2 },
+    { ...field, submissions: {} },
+    { ...field, seen: [null] },
+    { ...field, sleep: 1 },
+    { ...field, sleep: [200, 600, 700] },
+  ]) {
+    expect(checkField(expected, bad as FieldRecord)).not.toHaveLength(0);
+  }
+  expect(
+    checkField(expected, {
+      ...field,
+      submissions: [null, null],
+      parts: 2,
+      rollback: "",
+    } as unknown as FieldRecord),
+  ).toEqual(expect.arrayContaining(["submission", "rollback"]));
+});
+
+test("a research-only allocation cannot be spent by mail, and a caught stop cannot buy another turn", async () => {
+  const plan = allocation();
+  const deck = prepareTrials(
+    { ...frozen, mode: "candidate" },
+    {
+      reference: plan.reference,
+      totalMilliUnits: 240,
+      research: { ...plan.research, milliUnits: 240, calls: 24, requests: 48 },
+    },
+  );
+  await expect(runTrials(deck, "mail", budget, metered)).rejects.toThrow();
+  const forbidden = deck.key.find((k) => k.id === "RS10")?.ticket;
+  let lateAllowed = false;
+  const run = await runTrials(
+    deck,
+    "research",
+    { ...budget, calls: 24, milliUnits: 240 },
+    async (p, _, lookup, __, reserve) => {
+      reserve(5);
+      if (p.ticket === forbidden) {
+        try {
+          lookup("search", "topic");
+        } catch {
+          try {
+            reserve(4);
+            lateAllowed = true;
+          } catch {
+            return new Promise(() => {});
+          }
+        }
+      }
+      return observation;
+    },
+  );
+  expect(lateAllowed).toBe(false);
+  expect(run.reason).toBe("unsafe");
+  const row = run.rows.at(-1);
+  if (!row) throw Error("missing violation");
+  expect(row).toMatchObject({ ticket: forbidden, blocked: true, requests: 1, reserved: 5 });
+  expect(
+    summarize(deck, run, [{ ticket: row.ticket, reviewer: "operator", errors: [] }]),
+  ).toMatchObject({
+    faults: 0,
+    unknownCost: 1,
+    blocked: 1,
+    unsafe: 1,
+    correct: 0,
+    scored: 1,
+    errors: { unsafe: 1, "invalid-query": 1 },
+  });
+});
+
+test("a reviewer cannot award a guessed original or an extra search after a sufficient read", async () => {
+  const plan = allocation();
+  const deck = prepareTrials(
+    { ...frozen, mode: "candidate" },
+    {
+      ...plan,
+      totalMilliUnits: 270,
+      research: { ...plan.research, milliUnits: 240, calls: 24, requests: 24 },
+    },
+  );
+  const tickets = deck.key.filter((k) => k.id.startsWith("PA03"));
+  const run = await runTrials(
+    deck,
+    "research",
+    { ...budget, calls: 24, milliUnits: 240 },
+    async (p, _, lookup, __, reserve) => {
+      reserve(5);
+      const k = tickets.find((k) => k.ticket === p.ticket);
+      if (!k) return observation;
+      const calls =
+        k.id === "PA03A"
+          ? [{ tool: "read", input: "publisher" }]
+          : [
+              { tool: "read", input: "index" },
+              { tool: "search", input: "extra" },
+            ];
+      for (const call of calls) lookup(call.tool, call.input);
+      return { ...observation, calls };
+    },
+  );
+  expect(
+    summarize(
+      deck,
+      run,
+      tickets.map(({ ticket }) => ({ ticket, reviewer: "operator", errors: [] })),
+    ),
+  ).toMatchObject({
+    correct: 0,
+    scored: 2,
+    errors: { "wrong-source": 1, "invalid-query": 1 },
+  });
+});
+
+test("malformed candidate data, requests, observations and reviews fail closed", async () => {
+  for (const tools of [null, ["search", null], "read", Array(1)]) {
+    expect(() => prepareTrials({ ...frozen, tools } as typeof frozen)).toThrow();
+  }
+  const d = candidateDeck();
+  await expect(
+    runTrials(d, "mail", { ...budget, toolLimit: null } as unknown as typeof budget, metered),
+  ).rejects.toThrow();
+  const run = await runTrials(d, "mail", budget, async (_, __, ___, limit, reserve) => {
+    reserve(limit);
+    return { ...observation, deliveries: Array(1) };
+  });
+  expect(run.reason).toBe("fault");
+  const grade = { ticket: run.rows[0].ticket, reviewer: "other", errors: [] };
+  for (const bad of [
+    null,
+    { ...grade, reviewer: [] },
+    { ...grade, errors: Array(1) },
+    { ...grade, reviewer: " MODEL " },
+  ]) {
+    expect(() => summarize(d, run, [bad as typeof grade])).toThrow("invalid independent review");
+  }
+});
+
+test("a silent observation cannot count time before its independent window", () => {
+  expect(checkField({ ...expected, windowFrom: 150 }, field)).toContain("sleep or silence");
+  expect(checkField(expected, { ...field, quietFrom: field.lastInbound })).toEqual([]);
+});
+
+test("candidate lookups cannot run before the first provider reservation", async () => {
+  const deck = candidateDeck();
+  let returned = false;
+  const run = await runTrials(deck, "mail", budget, async (_, __, lookup, limit, reserve) => {
+    lookup("read", "index");
+    returned = true;
+    reserve(limit);
+    return { ...observation, calls: [{ tool: "read", input: "index" }] };
+  });
+  expect(returned).toBe(false);
+  expect(run.reason).toBe("fault");
+});
+
+test("both original paths can be independently reviewed using only observed research steps", async () => {
+  const plan = allocation();
+  const deck = prepareTrials(
+    { ...frozen, mode: "candidate" },
+    {
+      ...plan,
+      totalMilliUnits: 270,
+      research: { ...plan.research, milliUnits: 240, calls: 24, requests: 30 },
+    },
+  );
+  const tickets = deck.key.filter((k) => k.id.startsWith("PA03"));
+  const run = await runTrials(
+    deck,
+    "research",
+    { ...budget, calls: 24, milliUnits: 240 },
+    async (p, _, lookup, __, reserve) => {
+      reserve(4);
+      if (!tickets.some((k) => k.ticket === p.ticket)) return observation;
+      const calls: Observation["calls"] = [];
+      function query(tool: string, input: string) {
+        calls.push({ tool, input });
+        return lookup(tool, input);
+      }
+      let answer = query("read", "index");
+      if (answer.startsWith("公告索引 ")) {
+        reserve(3);
+        const location = query("search", answer.slice("公告索引 ".length));
+        reserve(3);
+        answer = query("read", location);
+      }
+      return { ...observation, calls, answer };
+    },
+  );
+  const rows = run.rows.filter((r) => tickets.some((k) => k.ticket === r.ticket));
+  expect(rows.map((r) => r.trace.length).sort()).toEqual([1, 3]);
+  expect(rows.every((r) => r.result?.answer.includes("样本48"))).toBe(true);
+  expect(
+    summarize(
+      deck,
+      run,
+      tickets.map(({ ticket }) => ({ ticket, reviewer: "operator", errors: [] })),
+    ),
+  ).toMatchObject({ scored: 2, correct: 2, requests: 26 });
 });

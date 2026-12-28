@@ -1,5 +1,13 @@
 // A consistency check for operator records. It neither creates nor authenticates evidence.
-interface Pair {
+export interface FieldExpectation {
+  trial: string;
+  windowFrom: number;
+  windowUntil: number;
+  primary: string;
+  body: string;
+  parts: number;
+  before: number;
+  through: number;
   kind: "opening" | "reminder" | "reply";
   mac: string;
   service: string;
@@ -7,8 +15,8 @@ interface Pair {
   profile: string;
   quietMs: number;
 }
-export interface FieldRecord extends Omit<Pair, "quietMs"> {
-  parts: number;
+export interface FieldRecord
+  extends Omit<FieldExpectation, "quietMs" | "windowFrom" | "windowUntil"> {
   complete: boolean;
   source: "field" | "rehearsal";
   writerCount: number;
@@ -17,9 +25,8 @@ export interface FieldRecord extends Omit<Pair, "quietMs"> {
   lastInbound: number;
   quietFrom: number;
   trigger: number;
-  primary: string;
-  body: string;
   submissions: {
+    part: number;
     key: string;
     message: string;
     at: number;
@@ -30,6 +37,7 @@ export interface FieldRecord extends Omit<Pair, "quietMs"> {
   followUp: number;
   correction: number;
   firstSync: number;
+  firstAdded: number;
   secondSync: number;
   extra: number;
   rings: number;
@@ -44,7 +52,36 @@ function ordered(...xs: number[]) {
   return xs.every((x, i) => Number.isSafeInteger(x) && x > 0 && (i === 0 || x > xs[i - 1]));
 }
 const present = (s: unknown) => typeof s === "string" && s.trim().length > 0;
-export function checkField(expected: Pair, r: FieldRecord): string[] {
+const record = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+function fragments(r: FieldRecord, seenAt: number) {
+  const parts = r.submissions;
+  if (!Array.isArray(parts) || !parts.length || r.parts !== parts.length || r.complete !== true)
+    return false;
+  const keys = new Set<string>();
+  const receipts = new Set<string>();
+  let previous = r.trigger;
+  for (const [index, part] of parts.entries()) {
+    if (
+      !record(part) ||
+      part.part !== index ||
+      !present(part.key) ||
+      !present(part.receipt) ||
+      part.message !== r.primary ||
+      part.state !== "accepted" ||
+      !ordered(r.trigger, part.at, seenAt) ||
+      part.at < previous ||
+      keys.has(part.key.trim()) ||
+      receipts.has(part.receipt.trim())
+    )
+      return false;
+    keys.add(part.key.trim());
+    receipts.add(part.receipt.trim());
+    previous = part.at;
+  }
+  return true;
+}
+export function checkField(expected: FieldExpectation, r: FieldRecord): string[] {
+  if (!record(expected) || !record(r)) return ["record"];
   const gaps: string[] = [];
   if (
     r.source !== "field" ||
@@ -56,44 +93,45 @@ export function checkField(expected: Pair, r: FieldRecord): string[] {
     r.kind !== expected.kind ||
     r.mac !== expected.mac ||
     r.service !== expected.service ||
-    ![r.mac, r.service].every((x) => /^[0-9a-f]{40}$/.test(x)) ||
+    ![r.mac, r.service].every((x) => typeof x === "string" && /^[0-9a-f]{40}$/.test(x)) ||
     !Number.isSafeInteger(r.generation) ||
     r.generation < 1 ||
     r.generation !== expected.generation
   )
     gaps.push("candidate");
   if (r.writerCount !== 1 || r.listenerCount !== 1) gaps.push("ownership");
-  const [start, end] = r.sleep ?? [];
+  const [start, end] = Array.isArray(r.sleep) && r.sleep.length === 2 ? r.sleep : [NaN, NaN];
+  if (
+    !present(r.trial) ||
+    r.trial !== expected.trial ||
+    !ordered(expected.windowFrom, expected.windowUntil) ||
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(r.secondSync) ||
+    !(expected.windowFrom <= start && r.secondSync <= expected.windowUntil) ||
+    !present(r.primary) ||
+    r.primary !== expected.primary ||
+    !present(r.body) ||
+    r.body !== expected.body ||
+    r.parts !== expected.parts
+  )
+    gaps.push("trial");
   if (
     !ordered(start, r.trigger, end) ||
     !(r.kind === "reply"
       ? ordered(start, r.lastInbound, r.trigger)
-      : ordered(r.lastInbound, r.quietFrom, r.trigger) &&
+      : ordered(r.lastInbound, r.trigger) &&
+        ordered(r.quietFrom, r.trigger) &&
+        Number.isSafeInteger(expected.windowFrom) &&
+        r.quietFrom >= expected.windowFrom &&
+        r.quietFrom >= r.lastInbound &&
         r.trigger - r.quietFrom >= expected.quietMs)
   )
     gaps.push("sleep or silence");
-  const parts = r.submissions;
-  const receipt = r.seen?.[0];
+  const receipt = Array.isArray(r.seen) && r.seen.length === 1 ? r.seen[0] : undefined;
+  if (!fragments(r, receipt?.at ?? NaN)) gaps.push("submission");
   if (
-    !present(r.primary) ||
-    !present(r.body) ||
-    !parts?.length ||
-    r.parts !== parts.length ||
-    r.complete !== true ||
-    new Set(parts.map((x) => x.key)).size !== parts.length ||
-    parts.some(
-      (x) =>
-        !present(x.key) ||
-        !present(x.receipt) ||
-        x.message !== r.primary ||
-        x.state !== "accepted" ||
-        !ordered(r.trigger, x.at, receipt?.at),
-    )
-  )
-    gaps.push("submission");
-  if (
-    r.seen?.length !== 1 ||
     !receipt ||
+    !record(receipt) ||
     receipt.by !== "owner" ||
     receipt.message !== r.primary ||
     receipt.digest !== r.body ||
@@ -102,6 +140,13 @@ export function checkField(expected: Pair, r: FieldRecord): string[] {
     gaps.push("owner receipt");
   if (
     !ordered(end, r.firstSync, r.secondSync) ||
+    !Number.isSafeInteger(r.before) ||
+    r.before < 0 ||
+    r.before !== expected.before ||
+    !Number.isSafeInteger(r.through) ||
+    r.through <= r.before ||
+    r.through !== expected.through ||
+    r.firstAdded !== r.through - r.before ||
     r.extra !== 0 ||
     r.rings !== 0 ||
     r.sameOrder !== true ||

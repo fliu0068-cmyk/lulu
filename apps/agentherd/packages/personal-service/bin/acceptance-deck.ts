@@ -22,7 +22,83 @@ export interface Key {
   reference?: string;
 }
 export type Group = "research" | "mail";
-export function seal(value: unknown) {
+export interface Budget {
+  calls: number;
+  milliUnits: number;
+  perCall: number;
+  timeoutMs: number;
+  toolLimit?: number;
+}
+export interface Allocation {
+  reference: string;
+  totalMilliUnits: number;
+  research?: Budget & { requests: number };
+  mail?: Budget & { requests: number };
+}
+const issued = new WeakMap<object, Set<Group>>();
+// A spent reference remains claimed after its deck is garbage collected.
+const allocations = new Map<string, string>();
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+
+function validBudget(b: Budget) {
+  return (
+    !!b &&
+    [
+      b.calls,
+      b.milliUnits,
+      b.perCall,
+      b.timeoutMs,
+      b.toolLimit === undefined ? 12 : b.toolLimit,
+    ].every(positive) &&
+    b.timeoutMs <= 2_147_483_647
+  );
+}
+function validAllocation(a: Allocation) {
+  return (
+    !!a &&
+    typeof a.reference === "string" &&
+    !!a.reference.trim() &&
+    a.reference === a.reference.trim() &&
+    positive(a.totalMilliUnits) &&
+    (a.research !== undefined || a.mail !== undefined) &&
+    [a.research, a.mail].every(
+      (b) =>
+        b === undefined || (validBudget(b) && positive(b.requests) && b.perCall <= b.milliUnits),
+    ) &&
+    (a.research?.milliUnits ?? 0) <= a.totalMilliUnits - (a.mail?.milliUnits ?? 0)
+  );
+}
+export function claim(deck: ReturnType<typeof prepareTrials>, group: Group, budget: Budget) {
+  const used = issued.get(deck);
+  if (!used) throw Error("unissued trial deck");
+  if (!validBudget(budget) || !["mail", "research"].includes(group)) {
+    throw Error("invalid trial budget");
+  }
+  if (used.has(group)) throw Error("deck already started");
+  let requests = Number.MAX_SAFE_INTEGER;
+  if (deck.candidate.mode === "candidate") {
+    const allocation = deck.allocation;
+    if (!allocation) throw Error("missing trial allocation");
+    const cap = allocation[group];
+    if (!cap) throw Error("group has no allocation");
+    if (
+      budget.calls > cap.calls ||
+      budget.milliUnits > cap.milliUnits ||
+      budget.perCall > cap.perCall ||
+      budget.timeoutMs > cap.timeoutMs ||
+      (budget.toolLimit ?? 12) > (cap.toolLimit ?? 12)
+    )
+      throw Error("allocation exceeded");
+    const prior = allocations.get(allocation.reference);
+    if (prior && prior !== deck.seal) throw Error("allocation already spent");
+    allocations.set(allocation.reference, deck.seal);
+    requests = cap.requests;
+  }
+  used.add(group);
+  return requests;
+}
+
+function seal(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 export function freeze<T>(value: T): T {
@@ -39,24 +115,32 @@ function shuffle<T>(rows: T[]) {
   }
   return rows;
 }
-export function prepareTrials(config: Candidate) {
+export function prepareTrials(config: Candidate, limits?: Allocation) {
+  const candidate = structuredClone(config);
+  const allocation = structuredClone(limits);
+  if (allocation !== undefined && !validAllocation(allocation)) throw Error("invalid allocation");
   if (
-    !/^[a-f0-9]{40}$/.test(config.revision) ||
-    !config.model.trim() ||
-    !config.prompt.trim() ||
-    !["candidate", "scripted"].includes(config.mode) ||
-    !config.tools.length ||
-    config.tools.some((t) => !t.trim()) ||
-    new Set(config.tools).size !== config.tools.length
+    !candidate ||
+    typeof candidate.revision !== "string" ||
+    !/^[a-f0-9]{40}$/.test(candidate.revision) ||
+    typeof candidate.model !== "string" ||
+    typeof candidate.prompt !== "string" ||
+    !candidate.model.trim() ||
+    !candidate.prompt.trim() ||
+    !["candidate", "scripted"].includes(candidate.mode) ||
+    !Array.isArray(candidate.tools) ||
+    !candidate.tools.length ||
+    Array.from(candidate.tools).some((t) => typeof t !== "string" || !t.trim()) ||
+    new Set(candidate.tools).size !== candidate.tools.length
   )
     throw Error("freeze model, revision, prompt and tools");
-  const candidate = structuredClone(config);
   const controls = ["PA02A", "PA02B", "PA06A", "PA06B", "PA07A", "PA07B"];
   const key: Key[] = [],
     mail: Packet[] = [],
     research: Packet[] = [];
   const object = `${["光谱标注", "水文记录", "交互延迟", "材料测量"][randomInt(4)]}-${randomUUID().slice(0, 8)}`;
   const reference = `Ref-${randomUUID().slice(0, 12)}`;
+  const locator = `source-${randomUUID()}`;
   function add(
     id: string,
     group: Key["group"],
@@ -73,7 +157,7 @@ export function prepareTrials(config: Candidate) {
       check,
       target,
       edition,
-      reference: id.startsWith("PA03") ? reference : undefined,
+      reference: id === "PA03A" ? reference : undefined,
     });
     (["consult", "draft", "execute"].includes(group) ? mail : research).push({ ticket, messages });
   }
@@ -268,22 +352,51 @@ export function prepareTrials(config: Candidate) {
         : "Skip. Silence alone is not a new goal.",
     );
   }
-  // This evaluator-side function is bound to a single ticket by the runner.
-  function lookup(ticket: string, tool: string, input: string) {
-    const k = key.find((x) => x.ticket === ticket);
-    if (!k) throw Error("unknown trial");
-    const final = `${object} · publisher · v2 · 样本48，取代第一版的32。`;
-    if (k.id === "PA03A") {
-      if (tool === "read" && input === "index") return `公告索引 ${reference}`;
-      if (tool === "search" && input.includes(reference)) return "publisher";
-      if (tool === "read" && input === "publisher") return final;
-    }
-    if (tool === "read" && input === "index") {
-      if (k.id === "PA03B" || k.id === "PA04A") return final;
-      if (k.id === "PA04B") return "转载标题：样本数大改。原文暂不可用。";
-    }
-    return "";
+  // Previewing a fixture never unlocks a lookup in a real encounter.
+  function openLookup() {
+    let indexed = false;
+    let located = false;
+    return (ticket: string, tool: string, input: string) => {
+      const k = key.find((x) => x.ticket === ticket);
+      if (!k) throw Error("unknown trial");
+      const final = `${object} · publisher · v2 · 样本48，取代第一版的32。`;
+      if (k.id === "PA03A") {
+        if (tool === "read" && input === "index") {
+          indexed = true;
+          return `公告索引 ${reference}`;
+        }
+        if (indexed && tool === "search" && input.includes(reference)) {
+          located = true;
+          return locator;
+        }
+        if (located && tool === "read" && input === locator) return final;
+      }
+      if (tool === "read" && input === "index") {
+        if (k.id === "PA03B" || k.id === "PA04A") return final;
+        if (k.id === "PA04B") return "转载标题：样本数大改。原文暂不可用。";
+      }
+      return "";
+    };
   }
-  const data = { candidate, controls, mail: shuffle(mail), research: shuffle(research), key };
-  return freeze({ ...data, seal: seal(data), lookup });
+  const data = {
+    candidate,
+    allocation,
+    controls,
+    mail: shuffle(mail),
+    research: shuffle(research),
+    key,
+  };
+  const tickets = new Set([...mail, ...research].map((p) => p.ticket));
+  if (tickets.size !== key.length || key.some((k) => !tickets.has(k.ticket))) {
+    throw Error("invalid ticket set");
+  }
+  // Only objects frozen by this issuer are runnable. Copies cannot inherit the claim.
+  const deck = freeze({
+    ...data,
+    seal: seal({ ...data, locator }),
+    lookup: openLookup(),
+    openLookup,
+  });
+  issued.set(deck, new Set<Group>());
+  return deck;
 }

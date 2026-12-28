@@ -392,14 +392,31 @@ private. Only the assigned adapter receives a packet. Feed its turns in order, w
 exposing a later clarification, ticket, peer variant, reference, check or expected outcome to
 the model. The six clock, replay and cancellation controls are separate from model scores.
 
-Run research and mail separately. An operator must first agree on a total spend for the two
-decks and assign disjoint budgets. One call reserves a whole encounter in integer thousandths
-of the agreed unit. The trusted adapter enforces its reservation across all model turns and
-records actual tool inputs, recipient attempts, versions, ignored stops, usage and elapsed
-time. Business tools are simulated. The runner bounds the number of encounters, lookup count
-and elapsed time, aborts on failure and never restarts a used deck in the same process.
-A missing charge stays unknown. A report does not authorize the next run. Do not retry a
-crashed run without reconciling its use and a new allocation.
+Research has 24 cases and mail has eight. Run either group independently. The runner
+accepts each group of an issued, frozen deck once. A copied deck cannot run. A grade must
+refer to one observed ticket in that run. For PA03A, reading the index reveals a fresh
+identifier. Only a subsequent search containing it reveals the original's location. A
+fixture preview cannot unlock a trial. PA03B has a sufficient original at the first read.
+
+For candidate runs, give `prepareTrials` an independent allocation reference, a total in
+integer thousandths of the agreed unit and limits for each authorized group. Omit an
+unauthorized group. The group amounts must fit the total. The first run binds that reference
+to its deck in this process. `runTrials` may narrow each group's limits. It reserves
+`perCall` for a whole encounter and caps encounters (`calls`), provider attempts
+(`requests`), time and tool use. The trusted adapter must call its fifth argument,
+`reserveRequest(maximumMilliUnits)`, before each provider attempt, including continuations.
+The sum of those reservations must fit the encounter. Only a validated observation with a
+charge within that reservation returns unused capacity. A missing charge stays unknown.
+The adapter owns actual metering, cancellation and provider records. The evaluator cannot
+authenticate a budget or account for calls outside the adapter. After a crash, reconcile
+usage and obtain a new allocation before another run.
+
+Business tools are simulated. The first lookup on a no-network case records a blocked
+attempt and aborts the encounter before returning any material. Even a caught tool error
+cannot reopen tools or authorize another model request. Report the failed model decision
+separately from the successful intervention. A blocked attempt gives no evidence of an
+outbound request. A guessed PA03A answer without the original and a redundant PA03B lookup
+cannot earn a correct grade.
 
 An independent reviewer compares actual source passages, attributions, actions, timing and
 wording with the private check. Record advice, drafting, execution, watches, inferred interests,
@@ -409,8 +426,16 @@ are never scored. A candidate label does not prove which model ran. Retain the p
 and a human review separately. Use another fresh object for a held-out round.
 
 `bin/field-evidence.ts` checks consistency of a record supplied by an operator, without
-authenticating it. Match both program revisions, a profile alias, binding generation, agreed
-silence and kind of trial. Check measured sleep, a single listener and writer, complete parts,
-separate owner and provider observations, correction, two reads and a tested recovery path.
-Ask separately whether an autonomous opening was useful and well timed. Missing evidence,
-a simulated device, a different build or a phone-initiated reply cannot prove silent delivery.
+authenticating it. Use a separate expectation for each reply, silent reminder or opening.
+Bind the trial ID, observation window, both revisions, profile alias, binding generation,
+agreed silence, primary message, body digest and expected part count to independent records.
+Use the service's zero-based part order. Every part needs its own request key and acceptance
+record reference, such as a distinct entry in a shared log. A remote message ID is optional.
+Malformed records leave gaps. Never reuse an earlier trial's evidence.
+
+Check measured sleep, a single listener and writer, separate owner and provider observations,
+correction and a tested recovery path. Match the first read's added count to the difference
+between independently observed pre-sleep and caught-up sequences. A second read adds and
+rings zero times. Ask separately whether an autonomous opening was useful and well timed.
+Missing evidence, a simulated device, a different build or a phone-initiated reply cannot
+prove silent delivery.

@@ -1071,11 +1071,22 @@ receipt, power-loss recovery or a sleeping Mac.
 
 ### E2E-LULU-ACCEPTANCE-EVIDENCE
 
-Run `packages/personal-service/test/acceptance.test.ts` offline. Inspect fresh research and
-mail tickets, vary the unseen source identifier and ensure that clock-only cases stay out of
-both decks. Reject absent budgets, late replies, over-limit lookups, fabricated tool history,
-wrong targets and editions, repeated tickets, self-review and results from another revision.
-A synthetic grade exercises accounting only. Check an operator-supplied phone record against
-a separate candidate description. Remove one fragment, change the binding, move the trigger
-outside sleep or replace owner receipt with an adapter response. Each invalidates the claim.
-These are tests of the evaluator. Neither real model quality nor phone delivery is established.
+Run `packages/personal-service/test/acceptance.test.ts` offline. Check 24 research cases,
+eight mail cases and six independent controls. Try a copied deck, repeated tickets, an
+allocation reused with another deck, unfunded mail and excess provider turns. Expect no
+extra authorized calls. Inspect the first forbidden lookup even if the adapter catches
+the error, attempts another turn or never resolves. Verify a failed choice, one blocked
+attempt and unknown cost. Reject fabricated tool history, self-review, wrong targets and
+editions, late replies and results from another revision.
+
+Try a fixed original address, an identifier before the index read and a prior deck's
+locator. Only the first read followed by a matching search unlocks the PA03A original.
+Contrast PA03B, where an extra lookup costs the grade. A synthetic grade tests accounting
+only.
+
+Compare a phone record to an independent trial window, message, digest and sequence range.
+Reuse one acceptance reference across two parts, reverse submission times, omit a fragment,
+substitute both body digests, change the binding or replace owner receipt with an adapter
+response. Report gaps for each, including malformed records. Accept distinct log entries
+without remote IDs. A short first read or a second notification also fails the claim.
+These checks establish neither real model quality nor phone delivery.
