@@ -112,8 +112,15 @@ export class Reminders {
   private readonly options: ReminderOptions;
   private lease?: { account: Account; stop: () => void };
   private closed = false;
+  private readonly current: () => boolean;
 
-  constructor(store: PersonalStore, timeline: Timeline, options: ReminderOptions) {
+  constructor(
+    store: PersonalStore,
+    timeline: Timeline,
+    options: ReminderOptions,
+    current: () => boolean = () => true,
+  ) {
+    this.current = current;
     this.store = store;
     this.timeline = timeline;
     this.options = Object.freeze({ ...options });
@@ -184,6 +191,7 @@ export class Reminders {
 
   /** Resolve and record the exact revision with the owner turn, never from a generated reply. */
   apply(input: Message, decision: ReminderDecision, narrowOnly: boolean) {
+    if (!this.current()) throw Error("inactive reminder profile");
     if (decision.op === "uncertain") throw Error("unresolved reminder instruction");
     if (decision.op === "unrelated") return this.reviewed(input);
     const { owner, seq, id } = input;
@@ -359,6 +367,7 @@ export class Reminders {
   }
 
   eligible(message: Message) {
+    if (!this.current()) return "later" as const;
     const account = this.lease?.account;
     if (
       !account ||
@@ -375,6 +384,7 @@ export class Reminders {
   }
 
   private waiting() {
+    if (!this.current()) return [];
     const rows = this.store.db
       .prepare(`SELECT * FROM personal_reminders r WHERE r.owner=?
       AND r.reason IS NULL AND (r.message IS NULL OR EXISTS (

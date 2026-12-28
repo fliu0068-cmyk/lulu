@@ -33,8 +33,10 @@ function pieces(text: string) {
 
 export class Timeline {
   readonly store: PersonalStore;
-  constructor(store: PersonalStore) {
+  readonly visible: (rows: Message[], current?: number) => Message[];
+  constructor(store: PersonalStore, visible: Timeline["visible"] = (rows) => rows) {
     this.store = store;
+    this.visible = visible;
   }
 
   get(owner: string, id: string) {
@@ -73,6 +75,10 @@ export class Timeline {
       .all(owner, through, limit)
       .map(message)
       .reverse();
+  }
+  /** Only a live owner turn may exempt its own input. Explicit quotes use get(). */
+  context(owner: string, through: number, current?: number) {
+    return this.visible(this.recent(owner, through), current);
   }
   search(owner: string, query: string, through: number) {
     if (!query.trim()) return [];
@@ -167,7 +173,7 @@ export class Timeline {
           enqueue.run(owner, binding.generation, m.id, m.seq, i, part);
         }
       }
-      this.store.changedFor(owner);
+      this.store.changedFor(owner, kind === "opening" ? "opening" : "general");
       return m;
     });
   }

@@ -20,4 +20,7 @@ for (const file of ["package.json","package-lock.json","bridge.mjs","transport.m
   "personal/controller.mjs","personal/managed-channel.mjs","personal/manager.mjs",
   "personal/vault.mjs","personal/login-worker.mjs","personal/scan.mjs"])
   copyFileSync(join(source,file),join(target,file));
+// Keep the offline operator out of the signed listener's exact program set.
+mkdirSync(join(service,"operator"),{mode:0o700});
+copyFileSync(join(source,"personal/prepare.mjs"),join(service,"operator/prepare.mjs"));
 console.log("Added optional Weixin sources. Install the separate locked dependencies before use.");

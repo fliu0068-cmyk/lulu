@@ -7,10 +7,13 @@ import {
   type JobFilters,
   normalize,
   ownerSpan,
+  type PublicQuestion,
   semanticJobFamily,
+  semanticQuestion,
   validEvidence,
   validLabel,
 } from "./interest-evidence.ts";
+import { ownerSource } from "./owner-source.ts";
 import { calendar, day } from "./presence.ts";
 import { digest, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
@@ -34,9 +37,19 @@ export interface Topic {
   quietDay?: string;
   due?: number;
   filters?: JobFilters;
+  question?: PublicQuestion;
+  exclusions?: readonly string[];
+  control?: {
+    source: string;
+    version: number;
+    span: readonly [number, number];
+    at: number;
+    appliedAt: number;
+  };
 }
 interface EvidenceRow {
   source: string;
+  matter: string;
   version: number;
   start: number;
   end: number;
@@ -92,21 +105,31 @@ export class Interests {
   }
 
   private source(owner: string, id: string, restriction = false): Message | undefined {
-    const m = this.timeline.get(owner, id);
+    return ownerSource(this.timeline, owner, id, restriction ? "restriction" : "resolved");
+  }
+
+  /** Keep unrelated spans of the same message usable after a scoped forget. */
+  private blockedSpan(m: Message, [start, end]: readonly [number, number]) {
+    const prefix = `${digest(JSON.stringify(["span", m.id, m.version]))}:`;
+    const rows = this.store.db
+      .prepare(`SELECT marker FROM personal_interest_forgotten
+      WHERE owner=? AND marker GLOB ? AND through>=?`)
+      .all(m.owner, `${prefix}*`, m.seq);
     if (
-      m?.role !== "owner" ||
-      !["desktop", "weixin"].includes(m.source) ||
-      m.at > this.store.now() ||
-      !["chat", "correction"].includes(m.kind ?? "chat")
+      rows.some(({ marker }) => {
+        const [from, to] = String(marker).slice(prefix.length).split(":").map(Number);
+        return from < end && start < to;
+      })
     )
-      return;
-    const proof = this.store.db
-      .prepare(`SELECT 1 FROM personal_inbox i WHERE i.owner=? AND i.seq=?
-      AND (i.actionable=1 OR (?=1 AND i.reason='interest restriction'))
-      AND i.status='resolved' AND NOT EXISTS(SELECT 1 FROM personal_messages c
-        WHERE c.owner=i.owner AND c.replyTo=? AND c.kind IN ('deleted','correction') AND c.seq>i.seq)`)
-      .get(owner, m.seq, Number(restriction), m.id);
-    return proof ? m : undefined;
+      return true;
+    // An old source cannot reopen stopped work by changing every proposed label.
+    return this.store.db
+      .prepare(`SELECT topic FROM personal_interest_evidence
+      WHERE owner=? AND source=? AND version=? AND start<? AND end>?`)
+      .all(m.owner, m.id, m.version, end, start)
+      .some((row) =>
+        ["stopped", "paused"].includes(this.get(m.owner, String(row.topic))?.state ?? ""),
+      );
   }
   get(owner: string, topic: string): Topic | undefined {
     const row = this.store.db
@@ -144,9 +167,16 @@ export class Interests {
   }
   why(owner: string, topic: string) {
     return this.store.db
-      .prepare(`SELECT source,version,start,end,at,localDay,kind,reviewed,tense
+      .prepare(`SELECT source,version,matter,start,end,at,localDay,kind,reviewed,tense
       FROM personal_interest_evidence WHERE owner=? AND topic=? ORDER BY at,source`)
       .all(owner, topic) as unknown as EvidenceRow[];
+  }
+  support(owner: string, topic: string) {
+    return this.why(owner, topic).flatMap((e) => {
+      const m = this.source(owner, e.source);
+      if (!m || m.version !== e.version || !ownerSpan(m.text, [e.start, e.end])) return [];
+      return [{ ...e, owner, seq: m.seq, channel: m.source, role: m.role }];
+    });
   }
   valid(t: Topic | undefined) {
     if (!t) return false;
@@ -162,10 +192,32 @@ export class Interests {
       current.mandateSeq <= this.store.head(t.owner).stopped
     )
       return false;
+    // A gap in approved sources can affect an inference, never an explicit watch.
+    if (
+      current.kind !== "watch" &&
+      this.store.db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name='personal_memory_jobs' AND type='table'")
+        .get() &&
+      this.store.db
+        .prepare(
+          "SELECT 1 FROM personal_memory_jobs WHERE owner=? AND state NOT IN ('done','discarded') LIMIT 1",
+        )
+        .get(t.owner)
+    )
+      return false;
     // A retracted change (especially a resume) is no longer an owner mandate.
-    for (const seq of new Set([current.version, current.mandateSeq])) {
+    for (const seq of new Set([current.seq, current.version, current.mandateSeq])) {
       const control = this.timeline.at(t.owner, seq);
-      if (!control || !this.source(t.owner, control.id, seq !== current.mandateSeq)) return false;
+      if (
+        !control ||
+        !ownerSource(
+          this.timeline,
+          t.owner,
+          control.id,
+          seq !== current.mandateSeq ? "control" : "resolved",
+        )
+      )
+        return false;
     }
     const last = this.store.db
       .prepare(`SELECT source,version,kind,at,localDay FROM personal_interest_evidence
@@ -184,6 +236,15 @@ export class Interests {
         p.at + 7 * day > at &&
         this.source(owner, p.source)?.version === p.version,
     );
+  }
+  hasMatter(owner: string, topic: string, matter: string) {
+    if (!validLabel(matter)) return false;
+    const row = this.store.db
+      .prepare(
+        "SELECT source,version FROM personal_interest_evidence WHERE owner=? AND topic=? AND matter=?",
+      )
+      .get(owner, topic, digest(normalize(matter)));
+    return !!row && this.source(owner, String(row.source))?.version === row.version;
   }
   resolved(owner: string, topic: string, item: string) {
     return !!this.store.db
@@ -225,16 +286,29 @@ export class Interests {
   record(owner: string, id: string, e: Evidence): Topic | undefined {
     return this.store.write(() => {
       const m = this.source(owner, id);
-      if (!m || !validEvidence(m, e) || m.seq <= this.store.head(owner).stopped) return;
+      if (
+        !m ||
+        !validEvidence(m, e) ||
+        m.seq <= this.store.head(owner).stopped ||
+        this.blockedSpan(m, e.span)
+      )
+        return;
       const { db } = this.store;
       const exact = familyOf(e);
-      const semantic = semanticJobFamily(e) ?? exact;
+      const semantic = semanticJobFamily(e) ?? semanticQuestion(e) ?? exact;
       if (
         db
           .prepare(
-            `SELECT 1 FROM personal_interest_forgotten WHERE owner=? AND marker IN (?,?,?) AND through>=?`,
+            `SELECT 1 FROM personal_interest_forgotten WHERE owner=? AND marker IN (?,?,?) AND (through>=? OR ?=1)`,
           )
-          .get(owner, exact, semantic, digest(normalize(e.topic)), m.seq)
+          .get(
+            owner,
+            exact,
+            semantic,
+            digest(normalize(e.topic)),
+            m.seq,
+            Number(e.kind !== "watch"),
+          )
       )
         return;
       const matches = db
@@ -285,7 +359,7 @@ export class Interests {
           : prior?.hardUntil === undefined
             ? e.until
             : Math.min(prior.hardUntil, e.until ?? prior.hardUntil);
-      const until = Math.min(proposed, hardUntil ?? proposed);
+      const until = Math.min(proposed, hardUntil ?? proposed, e.suggestedUntil ?? proposed);
       if (until <= this.store.now()) return;
       const original = prior?.filters;
       if (original && e.filters && original.direct && !e.filters.direct) return;
@@ -304,6 +378,15 @@ export class Interests {
         until,
         quietDay: prior?.quietDay,
         due: e.due,
+        question: e.question && {
+          subject: e.question.subject,
+          fields: [...e.question.fields],
+          ...(e.question.publication ? { publication: true } : {}),
+        },
+        exclusions:
+          e.exclusions || prior?.exclusions
+            ? [...new Set([...(prior?.exclusions ?? []), ...(e.exclusions ?? [])])]
+            : undefined,
         filters: e.filters
           ? {
               city: e.filters.city,
@@ -338,6 +421,66 @@ export class Interests {
     });
   }
 
+  /** Match existing aliases before removing the evidence used to identify them. */
+  private forget(input: Message, target: Topic) {
+    const { owner, seq } = input;
+    const { db } = this.store;
+    const matches = db
+      .prepare(`SELECT DISTINCT a.topic,a.source FROM personal_interest_evidence f
+      JOIN personal_interest_evidence a ON a.owner=f.owner AND a.source=f.source
+        AND a.version=f.version AND a.matter=f.matter AND a.start<f.end AND a.end>f.start
+      WHERE f.owner=? AND f.topic=?`)
+      .all(owner, target.topic);
+    const affected = new Map<string, Set<string>>([[target.topic, new Set()]]);
+    for (const row of matches) {
+      const topic = String(row.topic);
+      const sources = affected.get(topic) ?? new Set<string>();
+      sources.add(String(row.source));
+      affected.set(topic, sources);
+    }
+    const mark =
+      db.prepare(`INSERT INTO personal_interest_forgotten VALUES(?,?,?) ON CONFLICT(owner,marker)
+      DO UPDATE SET through=MAX(through,excluded.through)`);
+    for (const [topic, sources] of affected) {
+      const current = this.get(owner, topic);
+      if (!current) continue;
+      const evidence = this.why(owner, topic);
+      const removed = evidence.filter((p) => sources.has(p.source));
+      for (const p of removed) {
+        const key = digest(JSON.stringify(["span", p.source, p.version]));
+        mark.run(owner, `${key}:${p.start}:${p.end}`, seq);
+      }
+      if (topic !== target.topic && removed.length < evidence.length) {
+        // A resume changes the control sequence, but keeps the same supporting evidence.
+        const latest = db
+          .prepare(`SELECT source FROM personal_interest_evidence
+          WHERE owner=? AND topic=? ORDER BY rowid DESC LIMIT 1`)
+          .get(owner, topic);
+        for (const p of removed)
+          db.prepare(
+            "DELETE FROM personal_interest_evidence WHERE owner=? AND topic=? AND source=?",
+          ).run(owner, topic, p.source);
+        if (latest && sources.has(String(latest.source))) {
+          current.state = "stopped";
+          current.seq = current.version = seq;
+          this.save(current);
+        }
+        continue;
+      }
+      const aliases = db
+        .prepare("SELECT alias FROM personal_interest_aliases WHERE owner=? AND topic=?")
+        .all(owner, topic);
+      for (const marker of [
+        current.family,
+        digest(normalize(topic)),
+        ...aliases.map((a) => String(a.alias)),
+      ])
+        mark.run(owner, marker, seq);
+      db.prepare("DELETE FROM personal_interests WHERE owner=? AND topic=?").run(owner, topic);
+    }
+    this.store.changedFor(owner);
+  }
+
   change(
     owner: string,
     id: string,
@@ -357,21 +500,11 @@ export class Interests {
       const { db } = this.store;
       if (changes.some((c) => c.kind === "forget")) {
         if (changes.length !== 1) return;
-        const aliases = db
-          .prepare("SELECT alias FROM personal_interest_aliases WHERE owner=? AND topic=?")
-          .all(owner, topic);
-        for (const marker of new Set([
-          t.family,
-          digest(normalize(topic)),
-          ...aliases.map((a) => String(a.alias)),
-        ]))
-          db.prepare(`INSERT INTO personal_interest_forgotten VALUES(?,?,?) ON CONFLICT(owner,marker)
-            DO UPDATE SET through=MAX(through,excluded.through)`).run(owner, marker, m.seq);
-        db.prepare("DELETE FROM personal_interests WHERE owner=? AND topic=?").run(owner, topic);
-        this.store.changedFor(owner);
+        this.forget(m, t);
         return;
       }
-      if (changes.filter((c) => ["stop", "resume", "pause"].includes(c.kind)).length > 1) return;
+      if (changes.filter((c) => ["stop", "resume", "pause", "clarify"].includes(c.kind)).length > 1)
+        return;
       const resolved = new Set<string>();
       for (const c of changes) {
         switch (c.kind) {
@@ -382,6 +515,10 @@ export class Interests {
             if (typeof c.item !== "string" || !c.item || c.item.length > 512) return;
             resolved.add(digest(c.item));
             continue;
+          case "clarify":
+            if (t.state !== "stopped") t.state = "paused";
+            delete t.pauseUntil;
+            break;
           case "stop":
             t.state = "stopped";
             delete t.pauseUntil;
@@ -407,8 +544,18 @@ export class Interests {
             delete t.pauseUntil;
             break;
           case "exclude":
-            if (!t.filters || !validLabel(c.employer)) return;
-            t.filters.exclude = [...new Set([...(t.filters.exclude ?? []), c.employer])];
+            if ("employer" in c) {
+              if (!t.filters || !validLabel(c.employer)) return;
+              t.filters.exclude = [...new Set([...(t.filters.exclude ?? []), c.employer])];
+            } else {
+              if (
+                !t.question ||
+                !validLabel(c.item) ||
+                !normalize(span ? m.text.slice(...span) : m.text).includes(normalize(c.item))
+              )
+                return;
+              t.exclusions = [...new Set([...(t.exclusions ?? []), c.item])];
+            }
             break;
           default:
             return;
@@ -422,6 +569,13 @@ export class Interests {
           item,
         );
       t.seq = m.seq;
+      t.control = {
+        source: m.id,
+        version: m.version,
+        span: span ? [span[0], span[1]] : [0, m.text.length],
+        at: m.at,
+        appliedAt: this.store.now(),
+      };
       return this.save(t);
     });
   }

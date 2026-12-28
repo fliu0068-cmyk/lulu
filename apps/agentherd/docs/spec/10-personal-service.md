@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -86,6 +86,94 @@ sends active through an import. Verify [delivery scenarios](07-delivery.md) befo
 a switch. Real rollout requires a separate, authorized source inventory, capacity check,
 single-listener handover, backup and delta recovery, and phone test.
 
+### Scoped owner memory
+
+Enable the optional memory module on the personal writer. A resolved, actionable owner
+message supplies the original ID, version, time, sequence and half-open UTF-16 span.
+Store the span and its scope, key and matter. A sync copy, summary, verified import or
+index may link to that original. Equal words alone do not establish identity. On import,
+require an explicit original mapping and check the owner, source time, text and versions.
+Historical rows remain visible in the archive and cannot authorize extraction.
+
+An interpreter can request a scope and specific keys, and attach explicit edits to the
+current input. Preview a correction for that answer and commit the change and receipt
+together. Read at most eight live excerpts. Recheck their originals before applying the
+limit. In the reply transaction, mark responses that used recalled facts or explained
+their sources. Exclude those responses, owner edits, tracked facts, historical copies
+and their reply chains from automatic recent context and general history search.
+Keep the original conversation in the archive and in explicit quotes.
+
+Process earlier verified corrections, withdrawals, conflicts and forget requests in
+the same batch in service order. Preserve each original sequence and refresh recent
+context before interpreting the final request. An earlier correction can support that
+fact only. It cannot authorize extraction, another action or a watch. If a recovered
+request would change an existing fact, hold the affected slots for clarification.
+Keep their old values out of recall without replaying a replacement or deletion.
+A fresh owner edit can resolve the hold. Other slots remain available.
+When the same recovered message also restricts a watch, commit the verified
+restriction and the memory hold together, before any later question. Keep its
+original source and offsets. Clarifying the fact cannot resume a stopped watch,
+cancel a mute, resolve a separate uncertainty or grant action authority.
+Check each recovered change separately. A rejected resume, a request to erase a
+watch or an invalid target cannot roll back an independent stop or the fact hold.
+If two changes compete for the same topic and source sequence, check the stop
+first. Keep rejected changes pending independently of any later fact correction.
+The receipt distinguishes applied controls, suspended memory and unexecuted work.
+
+For every reviewed memory hold, record an opaque identity for each disputed
+scope and key against the original owner, sequence and version. Store no fact
+text in the hold. Expiry, rebuilding the index and removing a derived alias
+cannot settle an outstanding slot. A scoped forget removes matching derivatives
+even when an expired alias cannot answer a separate pending question.
+For a mixed hold, also record each rejected watch change. Keep source offsets
+and opaque identities for the topic evidence, matter and operation. A new owner instruction
+can settle only the parts it successfully applies. Match a direct reply to the
+original or its pause notice. Without a reference, require a single matching part.
+Never fall back from a wrong reference. A question, an ambiguous fact, an offline
+resume, a recovered restriction and a newly created watch with a reused name
+cannot settle the original request. Keep malformed or legacy holds without
+enough evidence paused. A standalone stop can cancel outstanding work.
+
+A direct edit can settle its named slot after a rebuild or a further conflict.
+An alias can settle another slot only when both still refer to the same valid
+assertion and the same input froze both revisions. Match that input's sequence.
+A shared past value cannot settle a separate current dispute.
+
+Persist each settlement with its fresh sequence. After all parts are settled,
+new work can proceed. The original remains non-actionable. Its applied restrictions
+can still be verified, but it cannot issue another control. Keep separate holds
+on actions that were already waiting. The first reviewed hold installs the
+optional recovery table. It requires the memory module. When opening an older
+database, recover ordinary pending slots still linked to their freezing input
+by a conflict or expired revision. Never infer a missing watch change. In a
+restored copy the inbox is inactive and these links confer no authority.
+
+A conflict, expiry, deletion or withdrawal never restores an older value. Retire
+existing aliases that share the owner, scope, original version, matter and overlapping
+span, even when the recall query names only an alias. A scoped forget removes those
+revisions and links and keeps opaque replay markers. It preserves independent scopes
+and adjacent evidence, the original chat, existing backups and external copies.
+
+Queue only eligible inputs with their committed answers. Record the source sequence and
+version, extractor revision, attempt, start, finish and a bounded failure reason. On a
+healthy resume, retry unfinished work in order. A pass reads at most 32 jobs. A host
+can start hourly maintenance explicitly. Opening the database starts no provider or
+timer. A source gap suspends inferred research while preserving explicit watches and
+ordinary conversation. A later input cancels an outstanding proposal. Background facts
+are suggestions only. A recheck cannot extend the original time or owner deadline.
+
+The optional model extractor sees one permitted source with no tools or owner ID. It
+can return nothing, an observation, a temporary public question or an unfinished topic.
+Require a supported owner span and a separate local public-terms check before making a
+model-proposed question researchable. Keep exclusions local. A model cannot create an
+explicit mandate. A no-research turn cannot start or resume a watch. Check a supplied
+matter and version against the same topic. Ask for a missing object and pause only the
+affected topic. A stop survives relabeling. A forget blocks reuse of overlapping evidence
+even if labels change. Remove existing aliases supported by the same matter and
+overlapping span of that original version. Keep independent evidence. If the latest
+support was removed, a prior resume cannot reactivate an older mandate. A new
+explicit watch needs a fresh owner source.
+
 ## Optional attention and phone delivery
 
 An injected interpreter may attach a watch, a question about the original evidence or
@@ -112,7 +200,7 @@ suggest candidates, sustained practice or unfinished conversations. A failed ext
 cannot roll back a reply or grant an explicit watch. Imports, repeated commands, revoked
 evidence and assistant text do not create new topics.
 
-The optional scheduler needs an explicit owner, time zone, provider and availability
+The legacy job scheduler needs an explicit owner, time zone, provider and availability
 check. Starting it twice for one owner fails. Stop it on detach or shutdown. A minute
 tick can revisit a deferred finding. The durable search slot permits one topic in six
 hours. A candidate must be younger than 30 minutes on the same local day. The owner
@@ -130,6 +218,245 @@ then recheck the binding, activity, topic, seen state and message when claiming.
 extend the opening's lifetime by rechecking. A scheduled wake may submit only its own
 opening. It cannot drain the document queue or start a mail operation.
 
+## Exact saves and owner pickup
+
+The opt-in `interpretOriginals` adapter parses a complete owner instruction. It has
+no file paths, mail sender, model tools or task launcher. Select `save` and `pickup`
+separately on a capability-enabled host. The default read-only entry stays closed.
+A caller with a different interpreter must still pass the admission, version and
+source checks. These supported owner phrases also serve as test fixtures.
+
+| Owner input | Effect |
+| --- | --- |
+| `保存刚才那版为《周报.md》` | Save the quoted draft or immediately preceding chat answer. Without a title the copy has a generic name. |
+| `把这份另存为《周报.md》` | When quoting a save receipt, read its exact original. Even the same name gets a new identity. |
+| `更新《周报.md》第1版为：新的正文` | Take the text after the delimiter verbatim. Match the exact base at intake. Require a quote for a conflict or duplicate name. |
+| `把2026-12-26的《报告.html》第1版发到我的微信` | Return the one matching historical original. The date is optional. |
+| `把这个原件发回我的微信` | Quote a receipt to select one particular edition. |
+| `我看到了原件` or `我已打开原件` | Quote the corresponding accepted result from the current phone binding. Record the owner's statement. |
+
+Display and match dates in Beijing time (fixed UTC+08:00), regardless of the Mac's
+current locale. A day starts at 16:00:00 UTC on the preceding date and excludes
+16:00:00 UTC on the named date. Use the historical object's own timestamp, then
+the save request time for new work, or the original draft timestamp for older
+unlabelled rows. An unknown date cannot satisfy a dated request. An imported
+HTML file keeps its original mapping. The personal service invents no past decision.
+
+A save uses `save:<owner-message-id>` within the owner's namespace. Check the
+admitted input, source version, exact bytes, length and SHA-256. Publish and
+read back in the writer transaction before linking a receipt. A stale base
+creates a conflict copy. When the latest two pending inputs are explicit edits
+from different devices against the same original and base, retain both branches.
+Earlier chat in the batch and an enabled mailbox do not discard either edit.
+Both inputs must be actionable. Commit only if the latest request is still valid
+and any mail classifier has returned the turn to conversation. A stop, correction,
+missing reference or recovered message cannot create the earlier branch.
+A failed write keeps the prior version, records no successful save and cannot
+authorize a send. No mail is sent by the file interpreter.
+
+At intake, a direct owner instruction starting with `先别投，` places a durable
+hold on each earlier unsent mail step. A draft or a private save can still run.
+This restriction applies even when a later message in the same batch becomes the
+only turn answered. Ordinary chat, a satisfied condition and a submission retry
+cannot release these holds. A separate explicit continuation can resume only its
+specified step. After this restriction, require a direct continuation such as
+`之前那封按原条件继续发。` in the owner text, in addition to the classifier's
+request selection. A label on `谢谢` is insufficient. No claim is made about
+recalling a request already submitted.
+
+For a deferred mail, match the classifier's request to independent owner evidence
+before lifting any hold. An unqualified continuation needs just one waiting mail
+for that owner. With several, require an exact reply to the original request or
+its current waiting receipt, or an ordinal such as `第二封按原条件继续发。`.
+Number the waiting mail steps in original request order when pausing them.
+Completing or cancelling one does not renumber its siblings. All supplied
+references and ordinals must agree. Reject missing positions, conflicting orders
+across repeated holds, stale or corrected receipts and unrelated quotes.
+An ordinal requires a known position for every explicit hold on every waiting
+mail for that owner. A missing older position could identify the same numbered
+mail. A direct reply without an ordinal can still select its exact request.
+Finished or cancelled competitors do not block an otherwise unique position.
+Only the matching mail step can resume. Keep other steps under the same request
+and other owners' holds intact.
+
+Require current direct phone input and a 15-minute pickup step. Bind the step to
+the owner, bot, sender, generation, version, byte count and digest. The phone path
+accepts up to 8 MiB. New text documents use a plain title, .md or .txt. Restrict
+historical attachments to the supported suffixes. Never accept path components.
+The provider file wire item carries the real encrypted upload reference and size.
+Keep the upload key, ticket and reply context outside the timeline. Check continuity,
+availability, selection, retirement, expiry and cancellation around the upload.
+An owner opening is self-reported, never inferred from a successful upload, a
+message identifier, a device sync or the Mac's export.
+
+### Evidence for an explicit watch
+
+An embedding can supply `proactive.investigation` and call
+`service.proactive.investigate(owner, topic, { signal, offline })`. The service
+needs a current, resolved owner watch and a positive reachability check. An
+offline call makes no requests. An unavailable capability or an ineligible
+watch returns no report. This option on its own leaves the scheduler unchanged.
+The managed read-only host cannot enable this capability.
+
+Use the job filters or a public question with a subject and one to eight
+requested fields. The interpreter must ground the latter in the owner's own
+unquoted span. Keep the private topic, purpose, exclusions and whole message
+local. Check normalized terms again on stored watches. Reject long runs of
+owner-supplied digits even across spaces, full-width forms or combined terms
+before logging a query or sending it. Exempt only a whole identifier quoted in
+a checked source from this run. Check the other terms together even when that
+identifier sits between them. A permitted subject containing a year may share
+a query with that reference. A decision can read one or two URLs returned
+by search, or stop. Only public HTTPS links without credentials, query
+strings, fragments or encoded paths
+qualify. Require the transport to enforce public DNS and peer addresses, omit
+credentials, reject redirects and disable internal retries. An injected
+adapter's attestation does not prove the behavior of a real network.
+
+A search hit supplies only a lead. Require a trusted original at the exact URL,
+a publisher, subject, edition, current fetch time and passage location. Check a
+field against a complete labeled clause in the passage. An unsupported field
+stays unknown. Compare complete values with case and internal spaces intact.
+Check all requested labels in each trusted passage for contradictions. A
+value omitted by extraction can veto another source but cannot prove a fact.
+A job also needs a work location and all existing job checks.
+Contradictory values prevent a conclusion. An explicit correction from the
+same publisher can replace its named edition. Keep instructions and full
+passages out of the decision view. The service rereads the selected original
+and compares its proof before returning verified evidence. A report cannot
+stage a finding, publish a message or trigger a send.
+
+Use the earlier of the watch expiry and the 60-second run deadline. Check
+the mandate, signal and availability before and after every request. Allow
+at most 24 attempts. Reserve two units for a decision and one for each network
+attempt from a local allowance of 1 to 48 units, default 24. These units
+measure work, not currency. Only an explicit temporary response permits one
+retry, charged separately. Stop after two consecutive steps without new
+evidence or leads. A later eligible call has its own allowance. Quiet time
+suppresses openings and does not withdraw research permission.
+
+The local report links attempts to public leads, evidence proofs, gaps, costs
+and a stop reason. Keep request times and the final reason with the watch in
+the attempt log. Forgetting the watch removes these rows. The decision version
+identifies the injected provider. A scripted provider supplies no evidence
+of a real model choosing the next step.
+
+### Scheduled public research and unfinished conversations
+
+An embedding may provide a separate `proactive.discovery` policy. Call
+`proactive.start(owner, wake)` once and keep its returned stop function, or
+call `proactive.cycle(owner, signal)` for a single bounded pass. The wake gets
+one published opening. It cannot drain other deliveries. Stop the timer and
+abort outstanding requests when detaching. Reopening the database starts
+nothing. This policy replaces the legacy scheduled job search for that
+instance. A public source still requires `proactive.investigation`. Due
+unfinished statements need no source provider. Both paths use the same
+owner evidence, presence checks, opening quota and timeline.
+
+Select one due watch or reviewed practice with a valid public goal. Pick the
+least recently considered topic first, including while another finding is
+waiting. Call the tool-free `opportunity` policy with the public goal, current
+time, hard expiry, previous result, edition and gaps. It can choose research,
+defer with a new time, or return no decision. Keep the reason and next time on
+the service. Enforce a 15-minute minimum interval per topic and version.
+An interrupted or inconclusive choice backs off for six hours. Never extend
+the interest. A quiet day suppresses openings while research can continue.
+There is no lifetime search count.
+
+The public loop checks the selected original and stages evidence locally.
+Compare every inspected passage across opportunities, including a changed
+final read and a round that staged nothing. If a parallel read fails, keep
+every sibling inspected before the deadline in either URL order. The reader
+must finish inspection while the session is valid. A request that returns
+late or an inspection that reaches the deadline supplies no proof. Keep the
+original stop reason, trace and cost of each attempt. Never retry a stopped scan.
+After a timeout, check the owner, current watch, cancellation and availability
+again before recording comparison digests. A failed scan may veto a queued
+opening. It cannot stage a finding, release an old hold or apply a correction.
+Reconcile before reviewing a waiting opening. An unaffected opening still
+requires its own timing, wording and original checks. For each owner and watch, keep
+local comparison digests for the subject, publisher and edition, and the exact
+asserted value of each requested field. A disagreement blocks that subject
+and field across restarts, even if only the old URL still works. A different
+job in the same watch stays eligible. A clause omitted by extraction can veto
+a finding. It cannot supply a fact, reach the model or clear another veto.
+Only the complete, eligible original selected by a successful scan can
+replace a named edition from its own publisher. An inconclusive choice,
+a missing URL, a stalled search, an unselected sibling or a changed final
+read cannot supply that authority. Other disputed editions remain in force.
+Forgetting the watch also removes these records. Older discovery databases
+can import their saved candidate facts. Keep a prior dispute on the affected
+subject and fields even if the opposing text was lost. A new read must match the missing
+original's recorded proof before its checked assertions can replace that hold.
+A successful scan may match checked siblings to these proofs. If the policy
+explicitly names an incomplete passage, compare only that passage with the
+historical proofs. This can account for fields the passage lacks. It cannot
+authorize a correction or stage a finding.
+
+Keep each disputed candidate and conflict round separate. Compare the exact
+passage with the candidate's saved field values from that round. An agreement,
+a later finding, a superseded assertion or a disagreement from another round
+or candidate cannot explain the old dispute. Keep at least one hold per field
+while the dispute remains unexplained. A legacy round can mix jobs. Confirm
+the disagreement for the affected job and identify unrelated proofs by exact
+reads in either order within the same owner and watch. Release only the
+checked fields of those proofs, including fields the passage never mentioned.
+Keep each assertion with its actual subject. A saved import or the same URL
+and edition cannot replace an inspection. All surviving contradictions still
+require a checked correction. Without a usable proof or enough information
+to identify the original dispute, keep the affected fields on hold.
+
+Reject a retracted or expired statement, an excluded result, or one already resolved.
+Keep the service's ordinary ten-minute idle requirement, device typing leases
+and local busy flag separate from research eligibility. A due unfinished
+statement requires a current owner passage and an unresolved source ID.
+Assistant suggestions and silence supply no authority.
+
+Before writing, ask the tool-free `decide` policy to say, skip or wait. Bind
+the answer to the candidate and keep content value and timing scores separate.
+Waiting records the condition, earliest review and final expiry. Check at
+most four times per candidate. Only a decision to speak reaches `compose`.
+Supply the owner passage, bounded related replies and verified facts. The
+writer uses Chinese prose with one `{{topic}}` marker and, for a finding,
+one `{{original}}` marker. Insert the checked text, version and attribution
+locally. Reject extra links, numbers, unsupported actions or missing markers.
+A separate, tool-free `verify` call must confirm the exact resulting text
+and evidence ID. The mechanical checks cannot establish the meaning of free
+prose. Reject an unclear result without a fallback message.
+
+Re-read the chosen original after writing and before opening the transaction.
+An immediate pass shares the original deadline, request count and units with
+the search. Each policy call costs two local units. A later review gets a new
+bounded pass within the candidate lifetime. In the publication transaction,
+check the owner sequence, mandate, freshness, activity, availability, resolution
+and duplicate key again. Publish one message linked to the owner statement.
+The ordinary delayed phone check also applies. Recovery recognizes the optional
+discovery tables separately so existing research databases remain valid.
+
+### Anonymous public transport
+
+`anonymousPublicResearch(options, network?)` implements the search and read
+contract. The catalogue uses one public HTTPS search URL without query parameters, a
+local result parser, a trusted original parser and a decision provider. Only
+the validated public query goes to the search URL as `q`. The reader accepts
+exact public URLs from the loop. It resolves once, rejects a mixed or nonpublic
+answer, and connects directly to one pinned address. Verify the original
+hostname through TLS and compare the peer address. There is no automatic
+redirect, cookie jar, login, credential forwarding, proxy or internal retry.
+Limit a catalogue read and each index request to ten seconds. An opted-in
+web article may take up to eighteen seconds within the same sixty-second
+round. Limit both wire and expanded content to 256 KiB. Only the web path
+also requests gzip. Reject partial streams and invalid UTF-8.
+Reject a login challenge or unsupported response. A temporary response can
+receive one separately charged retry from the public loop.
+
+The trusted local parser must establish publisher authority, scope, edition,
+location and applicability for each new origin. Its exact passage must appear
+in the returned document. Transport checks alone cannot establish that the
+page is authoritative. The optional network port is for isolated fixtures.
+Nothing configures a search service, model, network permission or live route
+by default.
+
 ## Optional device capabilities
 
 POST /v1/typing accepts only one boolean named active. Lease each authenticated device
@@ -144,6 +471,22 @@ selection and device, create exclusively and never auto-open an attachment. Offl
 revoked or replaced sessions lose their selections. Revocation and a local write cannot
 form one distributed transaction.
 
+The optional `{ "catalog": true }` request to `/v1/originals` adds source times
+and separates pending title, kind, received and total size from published rows.
+A pending upload has no selectable version. Older servers can still return just
+the original array. When verifying a selection the current server reads back the
+specified ID and positive version again. Filter rows locally by date, title or
+short ID. Keep the destination, digest and content out of renderer IPC.
+
+The Mac uses the native save dialog from its main process. Before publication
+it verifies the open staging file byte for byte and rechecks the remote version,
+credentials and local selection. Create the final name by a non-replacing hard
+link. A collision leaves the existing file or symlink untouched. On normal
+failure remove only the staging inode created by this operation. An abrupt
+process or machine failure can leave an owner-only staging file. Unsupported
+filesystems fail closed. A revocation after the final identity check can still
+race the local link. See [ADR 0172](../adr/0172-personal-original-pickup.md).
+
 ## Mail, recovery and distribution
 
 Mail is optional. Explicitly distinguish advice, drafting, private save and body
@@ -155,10 +498,17 @@ Unknown submission results need independent evidence before resolution.
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
+Treat deferred mail positions as a separate optional schema group. Accept older
+checkpoints without that group and never infer past positions. Once installed,
+the group must remain complete through subsequent captures.
 The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
 inventory proving source completeness are separate rollout requirements.
 
 Build each experiment in a new explicit directory outside normal package inputs.
+When exporting service sources, include the workspace `tsconfig.base.json` and
+the `tsconfig.json` files in `packages/personal-service`, `packages/herder-loop`
+and `packages/rules`. The build rejects a missing file before writing output.
+These settings affect how Vite compiles class fields.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
@@ -413,6 +763,54 @@ A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
 
+## Optional managed capabilities
+
+[ADR 0171](../adr/0171-managed-capabilities.md) defines a separate opt-in host
+configuration. Keep the ordinary managed profile read-only. For a candidate,
+set `capabilities` to 1 in the private host configuration and provide a private
+`capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
+an IANA `zone` and a nonempty `enable` array of unique capability names.
+The managed controller owns the fixed account. The host reads the current
+configuration on each service start. An operator can pause the service, change
+the selection and start it again in the same manager. Providing an adapter
+alone grants no capability. A change detected in either file while running
+invalidates the selection until a new start.
+
+The built-in `reminders` interpreter receives the current message, time,
+zone and appointment targets. It has no tools and uses the host's metered
+stream. The existing reminder validator checks the complete source and actual
+revision. The private controller supplies the built-in original interpreter.
+Select `save` and `pickup` separately. Neither enables the other. A managed
+file reply requires a selected pickup, the original owner context and the
+same live binding through the upload and final message. A missing profile or
+wrong generation prevents startup. Recheck the selection during SDK backoff.
+A trusted embedding may supply a different interpreter for a combined
+research profile. A research adapter must match the zone and provide
+`available`, `provider.search`, `provider.read` and `provider.decide`. An optional
+`classify` must be callable. Reject an incomplete adapter before attaching the
+listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
+feature cannot be invoked by an interpreter. No personal approvals or coding
+processes are added.
+
+For a combined profile, first interpret the whole owner turn for pending work.
+A stop wins before any new appointment. Apply a specific interest restriction
+before creating the appointment in the same transaction. Earlier or recovered
+input can narrow existing work. Hold any superseded appointment or unresolved
+combination. A resolved save or pickup advances the unrelated appointment review
+in its transaction, including a failed save or a missing or ambiguous original.
+An unresolved withdrawal still keeps the appointment on hold.
+
+Share one listener and one writer. Start schedules after recovery, never while
+draining backlog. Stop schedules before detaching and on a broken receive
+boundary. A timer can flush only its own opening. Recheck the selection and
+binding before a transport call. A stopped or unknown request cannot be
+submitted again on reconnect. Check the selection again before each poll.
+Managed research requires a matching, unblocked binding and a drain no more
+than ten minutes old. Recheck before each source request. Interrupt pending
+research when this window expires, even if a poll never settles. After a gap,
+wait for a continuous empty page before resuming. A stale wake consumes no
+search slot.
+
 ## Signed program changes
 
 Provision the private profile, independently verified SSH host, restricted command,
@@ -430,3 +828,153 @@ profile, a secret, a dependency or the running daemon in this operation. Reject 
 stale, malformed or incompatible package. Sign a compatible earlier program again
 against the current revision to roll back. Independently restart and verify the
 single listener. See [ADR 0169](../adr/0169-signed-personal-update.md).
+
+### Managed file delivery during a scheduled opening
+
+A scheduled opening must not drain unrelated replies or pickups. Coalesce
+ordinary changes for the same owner until the general queue can actually
+start. If a reply arrives while an opening awaits its receipt, deliver it
+once after that attempt, on the same listener. Stop, revocation or recovery
+must prevent a queued submission. Keep an uncertain opening unconfirmed.
+
+### Standalone research dependency
+
+The standalone service permits the Node DNS promises module for the public reader.
+Only an explicit lookup by that reader can use it. Importing the service does not
+perform a lookup. Other runtime imports remain restricted to the build allowlist.
+
+### Managed discovery and owner memory
+
+A managed appointment may share a listener with an explicitly selected
+discovery policy. Bind the memory extractor to the same owner and the current
+selection. Require every discovery callback even without a legacy provider.
+Resolve each appointment once. Filter suppressed context before composition,
+including when an earlier inbox item is replayed. A direct owner quote remains
+available. On shutdown, stop new claims and wait for the existing bounded
+submission to settle. Preserve an unknown outcome for inspection.
+
+## Built-in controls on the private candidate
+
+A version 2 selection in the same owner-only file chooses the built-in profile.
+The host still needs the separate capability flag, exact account binding,
+time zone and individual capability names. No application callback can replace
+its interpreter. Version 1 keeps the existing adapter contract. An absent
+selection remains read-only. Version 2 rejects mail. The separate `--without-mail` build also excludes the sender and rejects a legacy mail selection.
+
+With memory selected, the paired owner can directly name a field, optionally
+using a scope and a slash. The default scope is personal. A whole unquoted
+command can set, correct, explain, withdraw or forget the field. Use an exact
+owner span for the value. Close the inbox turn, update the fact and record its
+receipt together. Neither chat nor an appointment model must be available
+to withdraw a fact. A direct request to use one named field in an answer
+passes at most its current value and source to the ordinary conversation.
+It cannot put a retired revision back into later context. Keep original chat
+and backups separate from the derived index. Selecting local memory on its
+own does not enable background research or additional model calls.
+
+### Research in a version 2 selection
+
+Only the research selection accepts an extra `research` object. Choose one
+of two policies. Neither grants a watch or changes an existing permission.
+
+For dynamic discovery use `{"mode":"public-web"}`. The optional `origins`
+list limits original reads to those exact HTTPS origins. No topic, field,
+publisher or subscription is required at setup. The owner can name a topic
+alone. Without an explicit duration, a direct watch lasts seven days and
+its receipt states the deadline. A current independently reviewed practice
+can suggest a shorter-lived public question. A proposal alone cannot
+create a permanent watch. Terms must be present in the owner's exact span.
+Reject private context, account-like strings, ambiguous commands and
+sensitive numeric fragments. The model must confirm a public projection
+and select a single index. A search can use only the goal terms, requested
+fields, or references verified in this run. A general search sends only
+`q` to Mwmbl. A recent search sends `query` with fixed story filters to
+Hacker News Search. Only links can become leads. One step cannot send a
+query to both services. The search limit is shared with all reads, model
+steps and retries. A provider failure cannot establish absence of news.
+
+For a field-free publication the service supplies two output labels. These
+are not search terms. Require a self-identifying canonical page, a matching
+heading and page title, an exact relevant body paragraph and an unambiguous
+date in the last fourteen days. A headline alone is insufficient. Only the
+title and date are reportable. Limit authority to a publisher's own record.
+Compare assertions per article, and bind the paragraph to the final recheck.
+Reject articles as proof of job or other explicit requirements. A specific
+question still needs a labelled notice, with date, subject, edition, location
+and exact values. Reject job claims missing any required field. Keep local
+exclusions, owner controls, silence, expiry and conflict checks in both paths.
+
+For a restricted catalogue use
+one anonymous HTTPS `searchUrl`, a nonempty `publishers` array of exact
+origin and name pairs, and a nonempty `questions` array of public subjects
+and fields. This is the operator's public vocabulary, never an interest or
+permission to send a message. A catalogue watch must name the subject, fields
+and number of days. A new owner instruction can change the deadline. Replay
+cannot renew it. Explain, pause, resume, mute for today, exclude, stop and
+forget use the original owner's message without a model call. An unsupported
+scope cannot fall back to a model that claims success.
+
+Selecting both memory and research opts in to asynchronous, metered interest
+extraction after a normal answer. A proposal can be empty. Only a current
+owner span with an independently permitted public question can drive a search.
+Without memory, only the explicitly managed research path is added. No
+predefined question starts a job. The same owner, receive and policy checks
+guard the metered model, lookup and read. Recheck the lease between DNS and
+the connection. Keep the normal drain, one writer, daily opening limit,
+hard cutoff, per-round budget and cancellation fences.
+
+The catalogue search endpoint receives one GET parameter named `q`. It returns an
+object containing only a `results` array of hits with a URL. Discard snippets
+and unlisted origins before a read. Each publisher supplies a short UTF-8
+plain-text notice. Use one labelled line each for subject, edition, passage
+location and each stated field. Optional lines identify a public reference
+or a superseded edition. Keep the exact passage and derive publisher identity
+from the configured origin. The localized labels and examples are exercised
+in `profile-research.test.ts`. Unsupported pages, conflicting fields or an
+unverified replacement cannot become an opening. This reader does not infer
+facts from arbitrary HTML.
+
+The model decides opportunity, each search/read/stop step, timing, composition
+and a separate verification. These calls share the host's metered model,
+without execution tools, registry, transport or credentials. Recheck source
+bytes through the existing original-evidence checks before publishing.
+A declined, stale or malformed result is silent. There is no default
+subscription. An installation without a selected policy makes no search.
+
+### Prepare a candidate without activating it
+
+Use `node operator/prepare.mjs --check REQUEST` to validate a private, absolute
+request path without reading any profile. It reports only feature names and
+a negative preparation and activation status. It cannot attest to a binding,
+source availability or model access. Build the optional adapter using its
+package script. Keep the operator next to the program for local operation,
+outside the exact set signed for distribution.
+
+The installed operator command is
+`node operator/prepare.mjs PROFILE REQUEST NEW_DIRECTORY`.
+Use Node 24, absolute paths and an owner-only parent for the new directory.
+Use an established, paused, separately authorized candidate. The request is
+an owner-only JSON file with `enable`, `zone` and, only for research, the
+selected policy above. Omit version, binding, credentials and file paths. The
+command reads the single local binding from a read-only database handle,
+validates the selection with the same parser as the host, and exclusively
+creates two private files in a new directory. It never overwrites the active
+configuration, starts a listener or scans another profile. The success
+receipt means prepared only. On error, do not use a partial directory.
+
+Inspect both files and retain the original settings before a separate operator
+activation. Keep the service paused while installing the exact selection and
+then the host flag. Startup repeats binding checks. On failure, pause and
+restore the prior settings as a pair. Reverting to read-only cannot retract a
+submission or recover a forgotten index. Never replace a working profile from
+a test run.
+
+A definite rejection of an unavailable public question leaves unrelated
+research eligible. Mixed or unclear withdrawals remain on hold. A recovered
+owner turn can still stop, pause, mute or exclude. It cannot create, renew,
+resume or forget a watch merely because the message was recovered. Apply
+these rules also to the last message of a recovered batch. For an inferred
+activity, check the full message and the selected span for first-person
+attribution independently of the model. Reject reported or unclear examples
+even when a model labels them personal. This conservative check may miss
+a genuine activity without an explicit subject.
