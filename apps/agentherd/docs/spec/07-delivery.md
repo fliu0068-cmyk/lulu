@@ -934,6 +934,37 @@ quiet time, an owner stop, resolution and forgetting during a read. Late
 results cannot become verified evidence. Test real model selection, public
 network enforcement and delivery separately.
 
+### E2E-LULU-PERSONAL-DISCOVERY
+
+In [discovery.test.ts](../../packages/personal-service/test/discovery.test.ts),
+use a scripted policy, a virtual clock, SQLite and a simulated phone. Keep the
+owner question fixed. Return a complete original, a fresh random reference,
+a changed edition or only a title. Check the queries, citations, decision
+order, request budget, source checks and the number of visible openings.
+Replace the original across rounds with a conflicting report or a named
+correction. A working old URL cannot clear the conflict.
+
+Keep one finding waiting while a second topic gets a turn. Repeat empty
+rounds, introduce new evidence and pass the owner's deadline. Compare typing,
+busy, quiet, offline, explicit deferral, withdrawal, chat during wording and
+idle states. Try invented text, a mismatched ID and a missing verification.
+Only a due statement from the owner may continue without news. Reopen the
+database behind recovery and compare the schema with an older installation.
+Mark an opening seen or change its source during a delayed phone check.
+
+For a job, deliver the opening once without a server ID. Ask an unquoted
+phone question, exclude the employer and save the answer. Verify the exact
+saved bytes, the desktop backlog and an empty action queue. The scripted
+answer checks continuity only. Test real model choice and actual receipt
+separately.
+
+In [anonymous-research.test.ts](../../packages/personal-service/test/anonymous-research.test.ts),
+inject DNS and HTTPS replies. Check the pinned host, address and request path.
+Reject nonpublic answers, peer changes, redirects, login pages, large responses,
+unattested text or a cancelled read. In the service test, connect this same
+adapter to the public loop and check that private context stays out of the
+search request. These fixtures do not contact the public internet.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

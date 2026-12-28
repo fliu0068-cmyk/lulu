@@ -1,0 +1,205 @@
+import { lookup } from "node:dns/promises";
+import { request } from "node:https";
+import { BlockList, isIP } from "node:net";
+import { checkServerIdentity } from "node:tls";
+import { bounded } from "./bounded.ts";
+import { type PublicOriginal, publicLink } from "./public-evidence.ts";
+import type { PublicResearchProvider } from "./public-research.ts";
+
+type Extraction = Omit<
+  PublicOriginal,
+  "credentials" | "publicNetwork" | "redirected" | "url" | "fetchedAt"
+>;
+export interface AnonymousResearchOptions
+  extends Pick<PublicResearchProvider, "choose" | "units" | "version"> {
+  /** One fixed anonymous search endpoint. Only the q parameter varies. */
+  searchUrl: string;
+  parseSearch: (body: string) => readonly { url: string }[];
+  /** Trusted local adapter. Attest the actual publisher of this URL and the exact passage. */
+  parseOriginal: (document: { url: string; text: string; type: string }) => Extraction | undefined;
+  now?: () => number;
+}
+
+interface Request {
+  address: string;
+  hostname: string;
+  path: string;
+}
+interface Response {
+  address: string;
+  status: number;
+  type: string;
+  body: Uint8Array;
+}
+/** An offline harness can simulate a single DNS resolution and a single pinned HTTPS read. */
+export interface AnonymousNetwork {
+  resolve: (host: string) => Promise<string[]>;
+  get: (request: Request, signal: AbortSignal) => Promise<Response>;
+}
+
+const reserved = new BlockList();
+for (const [ip, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.88.99.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 3],
+] as const)
+  reserved.addSubnet(ip, prefix);
+for (const [ip, prefix] of [
+  ["2001::", 23],
+  ["2001:db8::", 32],
+  ["2002::", 16],
+  ["3fff::", 20],
+] as const)
+  reserved.addSubnet(ip, prefix, "ipv6");
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+
+function publicAddress(address: string) {
+  if (isIP(address) === 4) return !reserved.check(address);
+  return (
+    isIP(address) === 6 &&
+    !address.includes("%") &&
+    globalV6.check(address, "ipv6") &&
+    !reserved.check(address, "ipv6")
+  );
+}
+
+const maximum = 256 * 1024;
+// Pin the checked address instead of resolving again inside an HTTP client.
+// A one-use agent has no browser session, credential store, proxy or retry loop.
+const direct: AnonymousNetwork = {
+  resolve: async (host) => (await lookup(`${host}.`, { all: true })).map((r) => r.address),
+  get: ({ address, hostname, path }, signal) =>
+    new Promise((resolve, reject) => {
+      const req = request(
+        {
+          hostname: address,
+          servername: hostname,
+          checkServerIdentity: (_name, cert) => checkServerIdentity(hostname, cert),
+          rejectUnauthorized: true,
+          path,
+          agent: false,
+          signal,
+          method: "GET",
+          maxHeaderSize: 16 * 1024,
+          headers: {
+            host: hostname,
+            accept: "application/json, text/html, text/plain",
+            "accept-encoding": "identity",
+          },
+        },
+        (res) => {
+          const peer = res.socket.remoteAddress;
+          const status = res.statusCode ?? 0;
+          const type = res.headers["content-type"] ?? "";
+          const encoding = res.headers["content-encoding"];
+          if (
+            peer !== address ||
+            (encoding && encoding !== "identity") ||
+            Number(res.headers["content-length"] ?? 0) > maximum
+          ) {
+            res.destroy();
+            return reject(Error("Unsupported public response"));
+          }
+          if (status !== 200) {
+            res.destroy();
+            return resolve({ address, status, type, body: new Uint8Array() });
+          }
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on("error", reject);
+          res.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > maximum) return res.destroy(Error("Public response too large"));
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            if (!res.complete) return reject(Error("Incomplete public response"));
+            resolve({ address, status, type, body: Buffer.concat(chunks) });
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    }),
+};
+
+export function anonymousPublicResearch(
+  options: AnonymousResearchOptions,
+  network: AnonymousNetwork = direct,
+): PublicResearchProvider {
+  const { searchUrl, parseSearch, parseOriginal, now = Date.now } = options;
+  if (!publicLink(searchUrl)) throw Error("Invalid public search endpoint");
+  async function get(url: URL, signal: AbortSignal) {
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    timeout.throwIfAborted();
+    const addresses = await bounded(() => network.resolve(url.hostname), timeout);
+    timeout.throwIfAborted();
+    if (!addresses.length || !addresses.every(publicAddress)) return;
+    const address = addresses[0];
+    const reply = await bounded(
+      (s) => network.get({ address, hostname: url.hostname, path: url.pathname + url.search }, s),
+      timeout,
+    );
+    timeout.throwIfAborted();
+    if (reply.address !== address || !publicAddress(reply.address)) return;
+    if (reply.status === 429 || reply.status >= 500) return "temporary" as const;
+    if (
+      reply.status !== 200 ||
+      !reply.body.length ||
+      reply.body.length > maximum ||
+      !/^(?:application\/json|text\/(?:html|plain))(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/iu.test(
+        reply.type,
+      )
+    )
+      return;
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(reply.body), type: reply.type };
+  }
+  return {
+    version: options.version,
+    units: options.units,
+    choose: options.choose,
+    async search({ query }, signal) {
+      const url = new URL(searchUrl);
+      url.searchParams.set("q", query);
+      const document = await get(url, signal);
+      if (!document) return [];
+      if (document === "temporary") return document;
+      return parseSearch(document.text)
+        .slice(0, 20)
+        .filter((hit) => publicLink(hit?.url))
+        .map(({ url }) => ({ url }));
+    },
+    async read({ url }, signal) {
+      if (!publicLink(url)) return;
+      const document = await get(new URL(url), signal);
+      if (!document || document === "temporary") return document;
+      if (
+        /^text\/html/iu.test(document.type) &&
+        /<input\b[^>]*\btype\s*=\s*["']?password\b/iu.test(document.text)
+      )
+        return;
+      const page = parseOriginal({ ...document, url });
+      if (!page?.trusted || !page.excerpt || !document.text.includes(page.excerpt)) return;
+      return {
+        ...page,
+        url,
+        fetchedAt: now(),
+        credentials: "omit",
+        redirected: false,
+        publicNetwork: true,
+      };
+    },
+  };
+}

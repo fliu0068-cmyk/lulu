@@ -112,7 +112,7 @@ suggest candidates, sustained practice or unfinished conversations. A failed ext
 cannot roll back a reply or grant an explicit watch. Imports, repeated commands, revoked
 evidence and assistant text do not create new topics.
 
-The optional scheduler needs an explicit owner, time zone, provider and availability
+The legacy job scheduler needs an explicit owner, time zone, provider and availability
 check. Starting it twice for one owner fails. Stop it on detach or shutdown. A minute
 tick can revisit a deferred finding. The durable search slot permits one topic in six
 hours. A candidate must be younger than 30 minutes on the same local day. The owner
@@ -136,8 +136,8 @@ An embedding can supply `proactive.investigation` and call
 `service.proactive.investigate(owner, topic, { signal, offline })`. The service
 needs a current, resolved owner watch and a positive reachability check. An
 offline call makes no requests. An unavailable capability or an ineligible
-watch returns no report. The scheduled search and opening selector keep their
-existing behavior. The managed read-only host cannot enable this capability.
+watch returns no report. This option on its own leaves the scheduler unchanged.
+The managed read-only host cannot enable this capability.
 
 Use the job filters or a public question with a subject and one to eight
 requested fields. The interpreter must ground the latter in the owner's own
@@ -181,6 +181,80 @@ and a stop reason. Keep request times and the final reason with the watch in
 the attempt log. Forgetting the watch removes these rows. The decision version
 identifies the injected provider. A scripted provider supplies no evidence
 of a real model choosing the next step.
+
+### Scheduled public research and unfinished conversations
+
+An embedding may provide a separate `proactive.discovery` policy. Call
+`proactive.start(owner, wake)` once and keep its returned stop function, or
+call `proactive.cycle(owner, signal)` for a single bounded pass. The wake gets
+one published opening. It cannot drain other deliveries. Stop the timer and
+abort outstanding requests when detaching. Reopening the database starts
+nothing. This policy replaces the legacy scheduled job search for that
+instance. A public source still requires `proactive.investigation`. Due
+unfinished statements need no source provider. Both paths use the same
+owner evidence, presence checks, opening quota and timeline.
+
+Select one due watch or reviewed practice with a valid public goal. Pick the
+least recently considered topic first, including while another finding is
+waiting. Call the tool-free `opportunity` policy with the public goal, current
+time, hard expiry, previous result, edition and gaps. It can choose research,
+defer with a new time, or return no decision. Keep the reason and next time on
+the service. Enforce a 15-minute minimum interval per topic and version.
+An interrupted or inconclusive choice backs off for six hours. Never extend
+the interest. A quiet day suppresses openings while research can continue.
+There is no lifetime search count.
+
+The public loop checks the selected original and stages evidence locally.
+A conflicting later original can block a pending finding even when the old
+URL still works. An explicit correction from the same publisher can replace
+its named version. Compare the evidence across opportunities. Reject a
+retracted or expired statement, an excluded result, or one already resolved.
+Keep the service's ordinary ten-minute idle requirement, device typing leases
+and local busy flag separate from research eligibility. A due unfinished
+statement requires a current owner passage and an unresolved source ID.
+Assistant suggestions and silence supply no authority.
+
+Before writing, ask the tool-free `decide` policy to say, skip or wait. Bind
+the answer to the candidate and keep content value and timing scores separate.
+Waiting records the condition, earliest review and final expiry. Check at
+most four times per candidate. Only a decision to speak reaches `compose`.
+Supply the owner passage, bounded related replies and verified facts. The
+writer uses Chinese prose with one `{{topic}}` marker and, for a finding,
+one `{{original}}` marker. Insert the checked text, version and attribution
+locally. Reject extra links, numbers, unsupported actions or missing markers.
+A separate, tool-free `verify` call must confirm the exact resulting text
+and evidence ID. The mechanical checks cannot establish the meaning of free
+prose. Reject an unclear result without a fallback message.
+
+Re-read the chosen original after writing and before opening the transaction.
+An immediate pass shares the original deadline, request count and units with
+the search. Each policy call costs two local units. A later review gets a new
+bounded pass within the candidate lifetime. In the publication transaction,
+check the owner sequence, mandate, freshness, activity, availability, resolution
+and duplicate key again. Publish one message linked to the owner statement.
+The ordinary delayed phone check also applies. Recovery recognizes the optional
+discovery tables separately so existing research databases remain valid.
+
+### Anonymous public transport
+
+`anonymousPublicResearch(options, network?)` implements the search and read
+contract. Configure one public HTTPS search URL without query parameters, a
+local result parser, a trusted original parser and a decision provider. Only
+the validated public query goes to the search URL as `q`. The reader accepts
+exact public URLs from the loop. It resolves once, rejects a mixed or nonpublic
+answer, and connects directly to one pinned address. Verify the original
+hostname through TLS and compare the peer address. There is no automatic
+redirect, cookie jar, login, credential forwarding, proxy or internal retry.
+Limit a read to ten seconds and 256 KiB of uncompressed UTF-8 content.
+Reject a login challenge or unsupported response. A temporary response can
+receive one separately charged retry from the public loop.
+
+The trusted local parser must establish publisher authority, scope, edition,
+location and applicability for each new origin. Its exact passage must appear
+in the returned document. Transport checks alone cannot establish that the
+page is authoritative. The optional network port is for isolated fixtures.
+Nothing configures a search service, model, network permission or live route
+by default.
 
 ## Optional device capabilities
 

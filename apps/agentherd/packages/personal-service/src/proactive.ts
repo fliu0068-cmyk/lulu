@@ -1,3 +1,5 @@
+import { Discovery } from "./discovery.ts";
+import type { DiscoveryPolicy } from "./discovery-policy.ts";
 import type { Change, Classifier, Evidence } from "./interest-evidence.ts";
 import { Interests } from "./interests.ts";
 import { minute } from "./presence.ts";
@@ -9,8 +11,11 @@ import type { Message } from "./types.ts";
 
 export interface ProactiveOptions {
   zone: string;
-  provider: ResearchProvider;
-  /** Optional, explicit public research. The scheduled selector remains independent. */
+  /** Existing job-only scheduler. Optional when the new policy is supplied. */
+  provider?: ResearchProvider;
+  /** Opt in to reviewed watches, public evidence and unfinished owner statements. */
+  discovery?: DiscoveryPolicy;
+  /** A watch can use this explicitly. Scheduled use also requires the discovery policy. */
   investigation?: PublicResearchProvider;
   /** An explicit reachability gate for the injected providers. Unknown means offline. */
   available: (owner: string) => boolean;
@@ -29,6 +34,7 @@ type Wake = (message: Readonly<Message>) => Promise<void>;
 export class Proactive {
   readonly interests: Interests;
   readonly research: Research;
+  private readonly discovery?: Discovery;
   private readonly store: PersonalStore;
   private readonly options: ProactiveOptions;
   private readonly observers = new Map<string, Job>();
@@ -45,7 +51,19 @@ export class Proactive {
     this.options = options;
     this.interests = new Interests(store, timeline, options.zone);
     // Recheck availability between search, read, decision and the final source check.
-    this.research = new Research(this.interests, options.provider);
+    const offline = async (): Promise<never> => {
+      throw Error("Legacy research unavailable");
+    };
+    this.research = new Research(
+      this.interests,
+      options.provider ?? {
+        search: offline,
+        read: offline,
+        decide: offline,
+      },
+    );
+    if (options.discovery)
+      this.discovery = new Discovery(this.research, options.discovery, options.investigation);
     this.unsubscribe = store.subscribe((owner) => {
       if (!(this.cycles.has(owner) || this.observers.has(owner) || this.reviews.has(owner))) return;
       const head = store.head(owner);
@@ -183,7 +201,7 @@ export class Proactive {
   }
 
   eligible = (m: Message) => {
-    const choice = this.research.eligible(m);
+    const choice = this.discovery?.eligible(m) ?? this.research.eligible(m);
     return choice === "send" && !this.online(m.owner) ? "later" : choice;
   };
 
@@ -198,10 +216,10 @@ export class Proactive {
       const controller = new AbortController();
       this.reviews.set(owner, controller);
       try {
-        return await this.research.recheck(message, {
-          signal: controller.signal,
-          available: () => this.online(owner),
-        });
+        const options = { signal: controller.signal, available: () => this.online(owner) };
+        if (this.discovery?.eligible(message))
+          return (await this.discovery.recheck(message, options)) ?? "skip";
+        return await this.research.recheck(message, options);
       } finally {
         this.reviews.delete(owner);
       }
@@ -225,7 +243,7 @@ export class Proactive {
     });
   }
 
-  /** One due work item, with a persisted six-hour search slot and one shared daily opening. */
+  /** One scheduler per owner. Both policies share the ordinary daily opening slot. */
   async cycle(owner: string, external?: AbortSignal): Promise<Message | undefined> {
     if (
       external?.aborted ||
@@ -240,6 +258,13 @@ export class Proactive {
     this.cycles.set(owner, abort);
     try {
       const opts = { signal, available: () => this.online(owner) };
+      if (this.discovery) {
+        const message = await this.discovery.cycle(owner, opts);
+        if (message && !this.closed)
+          this.justPublished.set(owner, { id: message.id, at: message.at });
+        return message;
+      }
+      if (!this.options.provider) return;
       const candidate = this.research.waiting(owner) ?? (await this.research.tick(owner, opts));
       if (signal.aborted || !this.online(owner)) return;
       if (candidate) {
