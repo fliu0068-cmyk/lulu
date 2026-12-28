@@ -239,14 +239,20 @@ the base and every ordered delta through the detached checkpoint. Rebuild and
 check every intermediate image, then check the exact schema, installed modules,
 single owner, continuous timeline, links, original bytes, receipts, stops,
 deletions and usage counters. Unresolved uploads and unsupported tables block
-the rehearsal. A later source cannot drop an earlier deduplication key,
-terminal receipt, withdrawal or deletion. Deactivate and verify the isolated
+the rehearsal. The version 2 manifest pins earlier message content, archive
+records, source positions, deduplication keys, published editions and receipts.
+Require a new deletion event for a withdrawn message and a retirement record
+for a removed original. New editions append to the prior version history.
+The previous experimental format lacks these proofs and cannot be extended. Deactivate and verify the isolated
 copy before publishing it as `personal.sqlite`. A process crash can leave a
 private partial file. Never open that file as a service or reuse a failed
 restore directory.
 
 `OfflineHandover` models a single polling slot. Fence the old writer before
-capturing the last delta. Close it before any takeover. A new writer term
+capturing the last delta. After waiting for current jobs, check the binding
+again before suspending it. A concurrent rejection, changed account, cursor
+advance or recovery gap closes the rehearsal without enabling a replacement.
+Close the old writer before any takeover. A new writer term
 keeps the same verified account, binding generation and cursor. Require a
 compatible cumulative-counter range and continuous backlog ending with an
 empty drain. Use the actual inbox transaction to apply stops and deduplicate

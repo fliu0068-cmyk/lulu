@@ -22,9 +22,11 @@ import { checksum, readRecoveryFile } from "./recovery-blocks.ts";
 import {
   messagePrefix,
   type RecoveryPosition,
+  type RetainedRows,
   recoveryBarriers,
   recoveryPosition,
   requireProgress,
+  retainRows,
 } from "./recovery-ledger.ts";
 import { deactivateBackup, verifyDatabase, verifyInactive } from "./recovery-schema.ts";
 import type { PersonalStore } from "./store.ts";
@@ -33,7 +35,7 @@ const chunkSize = 256 * 1024;
 const imageLimit = 96 * 1024 * 1024;
 const headerBytes = 12 + 16;
 const manifestName = "manifest.sealed";
-const format = "Lulu-archive-1";
+const format = "Lulu-archive-2";
 const manifestLimit = 4 * 1024 * 1024;
 const hex = /^[0-9a-f]{64}$/u;
 
@@ -50,6 +52,7 @@ interface Manifest {
   installed: Array<ReturnType<typeof verifyDatabase> extends Set<infer Name> ? Name : never>;
   length: number;
   prefix: string;
+  records: RetainedRows;
   barriers: string[];
   chunks: string[];
   changed: number[];
@@ -199,10 +202,12 @@ export async function captureArchive(
     const db = new DatabaseSync(staging, { readOnly: true, allowExtension: false });
     let position: RecoveryPosition;
     let prefix: string;
+    let records: RetainedRows;
     let barriers: string[];
     try {
       position = recoveryPosition(db, owner);
       prefix = messagePrefix(db, position.sequence);
+      records = retainRows(db, prior?.data.records, prior?.data.position.sequence);
       barriers = recoveryBarriers(db);
       if (prior) {
         requireProgress(prior.data.position, position);
@@ -224,6 +229,7 @@ export async function captureArchive(
       position,
       installed: [...installed],
       prefix,
+      records,
       barriers,
       length: 0,
       chunks: [],

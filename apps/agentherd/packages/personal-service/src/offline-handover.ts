@@ -99,15 +99,32 @@ export class OfflineHandover {
     const service = this.#active(lease);
     const owner = this.#account.owner;
     const bound = service.inbox.binding(owner);
-    if (!bound || bound.blocked || bound.recovering || !matches(bound, this.#account))
-      throw Error("Source binding not settled");
     // Fence all calls, including a second pause, before the first await.
     this.#writer = undefined;
     try {
+      if (!bound || bound.blocked || bound.recovering || !matches(bound, this.#account))
+        throw Error("Source binding not settled");
+      const checkBinding = (recovering: number) => {
+        const current = service.inbox.binding(owner);
+        if (
+          !current ||
+          !matches(current, this.#account) ||
+          current.blocked ||
+          current.recovering !== recovering ||
+          current.since !== bound.since ||
+          current.cursor !== bound.cursor
+        )
+          throw Error("Source binding not settled");
+      };
       service.quiesce();
       await service.idle(owner);
+      // idle() covers conversation jobs only. A concurrent receipt lookup may
+      // have rejected the binding, or a poll may have observed a cursor gap.
+      checkBinding(0);
       service.inbox.suspend(this.#account);
+      checkBinding(1);
       const point = await captureArchive(service.store, owner, directory, key, this.#prior);
+      checkBinding(1);
       this.#record("paused", service);
       this.#paused = structuredClone(point);
       return point;

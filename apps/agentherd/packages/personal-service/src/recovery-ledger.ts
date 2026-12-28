@@ -9,6 +9,7 @@ export interface RecoveryPosition {
   identity: string;
   cursor: string;
   sequence: number;
+  latest: number;
   stopped: number;
   modelAttempts: number | null;
   deliveryAttempts: number;
@@ -152,6 +153,7 @@ export function recoveryPosition(db: DatabaseSync, expectedOwner?: string): Reco
     identity: digest(JSON.stringify([owner, binding.sender, binding.bot, binding.generation])),
     cursor: digest(binding.cursor),
     sequence,
+    latest: Number(head.latest),
     stopped,
     deliveryAttempts,
     modelAttempts: db.prepare("SELECT 1 FROM sqlite_schema WHERE name='personal_model_usage'").get()
@@ -183,6 +185,7 @@ export function requireProgress(prior: RecoveryPosition, next: RecoveryPosition)
   if (
     prior.identity !== next.identity ||
     prior.sequence > next.sequence ||
+    prior.latest > next.latest ||
     prior.stopped > next.stopped ||
     prior.deliveryAttempts > next.deliveryAttempts ||
     (prior.modelAttempts !== null &&
@@ -216,6 +219,10 @@ export function recoveryBarriers(db: DatabaseSync) {
     }
   }
   for (const sql of [
+    "SELECT 'input' AS kind,seq,originalRef,generation FROM personal_inbox",
+    "SELECT 'claim' AS kind,id,source,step,seq,target,object,version,mandate,revision FROM personal_actions",
+    "SELECT 'part' AS kind,generation,message,seq,part FROM personal_delivery",
+    "SELECT 'link' AS kind,message,artifact,version FROM personal_original_refs",
     "SELECT 'message' AS kind,id FROM personal_messages WHERE kind='deleted'",
     "SELECT 'archive' AS kind,object FROM pi_records WHERE deleted=1",
     "SELECT 'original' AS kind,artifact FROM pa_retired",
@@ -232,9 +239,123 @@ export function messagePrefix(db: DatabaseSync, through: number) {
   const hash = createHash("sha256");
   for (const row of db
     .prepare(
-      "SELECT seq,id,source,role,eventKey,fingerprint FROM personal_messages WHERE seq<=? ORDER BY seq",
+      "SELECT seq,id,source,role,at,eventKey,fingerprint FROM personal_messages WHERE seq<=? ORDER BY seq",
     )
     .iterate(through))
     hash.update(JSON.stringify(row)).update("\n");
   return hash.digest("hex");
+}
+
+/** Per-row commitments are encrypted with the manifest. Never expose source IDs or bodies. */
+export interface RetainedRows {
+  profiles: [profile: string, binding: number, position: number][];
+  history: [proof: string, deletion: string | null][];
+  editions: [artifact: string, version: number, proof: string][];
+}
+
+function commitment(...values: unknown[]) {
+  return digest(JSON.stringify(values));
+}
+
+/** Distinguish appended editions and explicit tombstones from loss of old content. */
+export function retainRows(db: DatabaseSync, prior?: RetainedRows, through = 0): RetainedRows {
+  const profiles: RetainedRows["profiles"] = [];
+  const sources = new Map(
+    (prior?.profiles ?? []).map(([id, binding, position]) => [id, { binding, position }]),
+  );
+  for (const row of db
+    .prepare("SELECT profile,binding,position FROM pi_profiles ORDER BY profile")
+    .iterate()) {
+    const id = commitment("source", row.profile);
+    const binding = Number(row.binding);
+    const position = Number(row.position);
+    const old = sources.get(id);
+    if (
+      !Number.isSafeInteger(binding) ||
+      !Number.isSafeInteger(position) ||
+      binding < (old?.binding ?? 1) ||
+      position < (old?.position ?? 0)
+    )
+      throw Error("Archive history position moved backwards");
+    profiles.push([id, binding, position]);
+    sources.delete(id);
+  }
+  if (sources.size) throw Error("Archive history profile lost");
+  const history: RetainedRows["history"] = [];
+  const retired = new Set<string>();
+  const deletions = new Set<string>();
+  const removed = db.prepare(`SELECT 1 FROM personal_messages WHERE kind='deleted'
+    AND replyTo=? AND seq>? AND text='' LIMIT 1`);
+  for (const row of db.prepare("SELECT * FROM personal_messages ORDER BY seq").iterate()) {
+    const deleted = row.kind === "deleted";
+    if (deleted && row.replyTo === null && row.text === "" && removed.get(row.id, through))
+      deletions.add(commitment("delete-message", row.id, row.seq, row.version));
+    // History replies are projected from the exact pi_records link. The visible
+    // replyTo can be cleared when that parent is later withdrawn.
+    const proof = commitment(
+      "message",
+      row.source === "history" && !deleted ? { ...row, replyTo: null } : row,
+    );
+    history.push([
+      proof,
+      deleted ? null : commitment("delete-message", row.id, row.seq, Number(row.version) + 1),
+    ]);
+  }
+  for (const row of db.prepare("SELECT * FROM pi_records ORDER BY object").iterate()) {
+    const token = commitment(
+      "delete-record",
+      row.object,
+      row.type,
+      row.source,
+      row.version,
+      row.profile,
+    );
+    const deleted = !!row.deleted;
+    if (deleted !== !!JSON.parse(String(row.item)).deleted)
+      throw Error("Invalid archive history deletion");
+    if (deleted) deletions.add(token);
+    history.push([commitment("record", row), deleted ? null : token]);
+  }
+  if (prior) {
+    const current = new Set(history.map(([hash]) => hash));
+    for (const [hash, token] of prior.history) {
+      if (!current.has(hash) && !(token && deletions.has(token)))
+        throw Error("Recovery history rewritten or lost");
+    }
+  }
+  for (const { artifact } of db.prepare("SELECT artifact FROM pa_retired").iterate())
+    retired.add(commitment("artifact", artifact));
+
+  const editions: RetainedRows["editions"] = [];
+  const previous = new Map<string, string>();
+  const tips = new Map<string, number>();
+  for (const [id, version, proof] of prior?.editions ?? []) {
+    previous.set(`${id}/${version}`, proof);
+    tips.set(id, Math.max(tips.get(id) ?? 0, version));
+  }
+  // verifyDatabase already checked every visible blob against both length and
+  // SHA-256 in meta and plan. Pin those manifests and the exact publication.
+  for (const row of db
+    .prepare(`SELECT v.artifact,v.version,v.request,v.meta,length(v.bytes) AS length,
+      u.plan,u.received,u.reserved,p.position FROM pa_versions v JOIN pa_uploads u USING(owner,request)
+      LEFT JOIN personal_publications p USING(owner,artifact,version) ORDER BY v.artifact,v.version`)
+    .iterate()) {
+    const id = commitment("artifact", row.artifact);
+    const version = Number(row.version);
+    const key = `${id}/${version}`;
+    const proof = commitment("edition", row);
+    const expected = previous.get(key);
+    if (
+      row.position === null ||
+      row.received !== row.length ||
+      (expected ? expected !== proof : version <= (tips.get(id) ?? 0))
+    )
+      throw Error("Recovery original replaced or out of order");
+    previous.delete(key);
+    editions.push([id, version, proof]);
+  }
+  for (const key of previous.keys()) {
+    if (!retired.has(key.split("/")[0])) throw Error("Recovery original lost without retirement");
+  }
+  return { profiles, history, editions };
 }

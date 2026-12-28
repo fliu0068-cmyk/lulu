@@ -410,3 +410,214 @@ test("a later snapshot cannot rewind a sent result or silently replace a dedup k
   s.store.db.exec("UPDATE personal_messages SET eventKey='other' WHERE seq=1");
   await expect(captureArchive(s.store, owner, path("key"), key, first)).rejects.toThrow("history");
 });
+
+test("a delta cannot silently rewrite an earlier desktop body, version, timestamp or link", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const m = s.inbox.desktop(owner, "stable", "same day");
+  if (!m) throw Error("Missing test input");
+  const before = await captureArchive(s.store, owner, path("original"), key);
+  for (const [i, sql] of [
+    "text='same DAY'",
+    "version=version+1",
+    "at=at+1",
+    "kind='status'",
+    "replyTo=(SELECT id FROM personal_messages WHERE seq=1)",
+    "kind='deleted',text='',version=version+1",
+  ].entries()) {
+    s.store.db.prepare(`UPDATE personal_messages SET ${sql} WHERE id=?`).run(m.id);
+    await expect(captureArchive(s.store, owner, path(`rewrite-${i}`), key, before)).rejects.toThrow(
+      "history",
+    );
+    s.store.db
+      .prepare(
+        "UPDATE personal_messages SET text=?,version=?,at=?,kind='chat',replyTo=NULL WHERE id=?",
+      )
+      .run(m.text, m.version, m.at, m.id);
+  }
+});
+
+test("an independent published edition cannot disappear even with its request and publication rows", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const draft = s.artifacts.save(owner, {
+    requestId: "loose",
+    sourceMessage: s.archive.history(owner)[0].id,
+    title: "Loose draft",
+    kind: "document",
+    bytes: Buffer.from("Original"),
+  });
+  const before = await captureArchive(s.store, owner, path("original"), key);
+  s.store.db.prepare("DELETE FROM pa_versions WHERE artifact=?").run(draft.artifactId);
+  s.store.db.prepare("DELETE FROM pa_uploads WHERE request='loose'").run();
+  s.store.db.prepare("DELETE FROM personal_publications WHERE artifact=?").run(draft.artifactId);
+  await expect(captureArchive(s.store, owner, path("missing"), key, before)).rejects.toThrow(
+    "original",
+  );
+});
+
+test("an existing edition cannot be rewritten with matching replacement metadata and bytes", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const draft = s.artifacts.save(owner, {
+    requestId: "loose",
+    sourceMessage: s.archive.history(owner)[0].id,
+    title: "Loose draft",
+    kind: "document",
+    bytes: Buffer.from("Original"),
+  });
+  const before = await captureArchive(s.store, owner, path("original"), key);
+  const replacement = file("document", "example", Buffer.from("Modified"));
+  s.store.db
+    .prepare("UPDATE pa_versions SET bytes=?,meta=json_set(meta,'$.digest',?) WHERE artifact=?")
+    .run(Buffer.from("Modified"), replacement.digest ?? "", draft.artifactId);
+  s.store.db
+    .prepare("UPDATE pa_uploads SET plan=json_set(plan,'$.digest',?) WHERE request='loose'")
+    .run(replacement.digest ?? "");
+  expect(Buffer.from(s.artifacts.read(owner, draft.artifactId, 1)?.bytes ?? []).toString()).toBe(
+    "Modified",
+  );
+  await expect(captureArchive(s.store, owner, path("rewrite"), key, before)).rejects.toThrow(
+    "original",
+  );
+});
+
+test("a real deletion event and an artifact retirement permit legal deltas alongside later versions", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const m = s.inbox.desktop(owner, "gone", "withdraw me");
+  if (!m) throw Error("Missing test input");
+  const input = {
+    requestId: "draft",
+    sourceMessage: s.archive.history(owner)[0].id,
+    title: "Unrelated draft",
+    kind: "document" as const,
+    bytes: Buffer.from("One"),
+  };
+  const draft = s.artifacts.save(owner, input);
+  const retired = s.artifacts.save(owner, { ...input, requestId: "retired" });
+  const before = await captureArchive(s.store, owner, path("base"), key);
+  s.timeline.append(owner, {
+    eventKey: "delete",
+    source: "desktop",
+    role: "owner",
+    kind: "deleted",
+    text: "",
+    replyTo: m.id,
+  });
+  s.artifacts.retire(owner, retired.artifactId);
+  const newer = s.artifacts.save(owner, {
+    ...input,
+    requestId: "edit",
+    artifactId: draft.artifactId,
+    baseVersion: 1,
+    bytes: Buffer.from("Two"),
+  });
+  const archive = snapshot(owner);
+  s.importHistory(owner, {
+    ...archive,
+    position: 2,
+    rows: [{ ...ref("message", "M1"), at: 400, deleted: true }],
+  });
+  const after = await captureArchive(s.store, owner, path("delta"), key, before);
+  const restored = restoreArchive(
+    [before.directory, after.directory],
+    after.checkpoint,
+    path("copy"),
+    key,
+  );
+  const copy = new PersonalService({ path: restored.path });
+  try {
+    expect(copy.timeline.get(owner, m.id)).toMatchObject({ kind: "deleted", text: "", version: 2 });
+    expect(copy.artifacts.read(owner, retired.artifactId, 1)).toBeUndefined();
+    expect(copy.artifacts.read(owner, draft.artifactId, 1)?.length).toBe(3);
+    expect(copy.artifacts.read(owner, draft.artifactId, newer.version)?.digest).toBe(newer.digest);
+  } finally {
+    copy.close();
+  }
+});
+
+test("pause must observe a rejection committed while the writer is settling", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const input = s.inbox.desktop(owner, "message", "request");
+  if (!input) throw Error("Missing test input");
+  const send = vi.fn(async () => ({ state: "unknown" as const }));
+  expect(await s.delivery.flush(account, { available: () => true, send })).toBe(1);
+  const holder = new OfflineHandover(s, account, 1);
+  try {
+    const result = s.delivery.reconcile(account, input.id, 0, async () => ({ state: "rejected" }));
+    const pause = holder.pause(primary, path("late-rejection"), key);
+    expect(await result).toBe("rejected");
+    await expect(pause).rejects.toThrow("settled");
+    expect(holder.transitions.at(-1)?.phase).toBe("closed");
+    expect(() =>
+      holder.takeOver({
+        lease: standby,
+        key,
+        chain: [path("late-rejection")],
+        directory: path("wrong-switch"),
+        readerMax: 100,
+        pages: [page("", "after")],
+      }),
+    ).toThrow("term");
+    expect(() => holder.stop(primary, "old-writer")).toThrow("suspended");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(existsSync(path("wrong-switch"))).toBe(false);
+    expect(existsSync(join(path("late-rejection"), "manifest.sealed"))).toBe(false);
+  } finally {
+    holder.close();
+  }
+});
+
+test("an inbox gap announced during quiescence must not look like the coordinator's own suspension", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const holder = new OfflineHandover(s, account, 0);
+  const pending = holder.pause(primary, path("gap"), key);
+  s.inbox.receive({ ...page("", "after"), continuous: false });
+  await expect(pending).rejects.toThrow("settled");
+  expect(holder.transitions.map((e) => e.phase)).toEqual(["active", "closed"]);
+  expect(existsSync(path("gap"))).toBe(false);
+});
+
+test("a source cannot rewind its import position or fill an older slot after the checkpoint", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const archive = snapshot(owner);
+  const high = file("document", "late", Buffer.from("second"), 2);
+  s.importHistory(owner, { ...archive, position: 8, rows: [high] });
+  const before = await captureArchive(s.store, owner, path("base"), key);
+  s.store.db.exec("UPDATE pi_profiles SET position=4");
+  await expect(captureArchive(s.store, owner, path("rewind"), key, before)).rejects.toThrow(
+    "backwards",
+  );
+  const low = file("document", "late", Buffer.from("first"), 1);
+  s.importHistory(owner, { ...archive, position: 9, rows: [low] });
+  await expect(captureArchive(s.store, owner, path("backfill"), key, before)).rejects.toThrow(
+    "out of order",
+  );
+});
+
+test("a rejection already recorded before pause also leaves both writer terms fenced", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const holder = new OfflineHandover(s, account, 0);
+  s.inbox.desktop(owner, "message", "request");
+  await s.delivery.flush(account, {
+    available: () => true,
+    send: async () => ({ state: "rejected" }),
+  });
+  await expect(holder.pause(primary, path("blocked"), key)).rejects.toThrow("settled");
+  expect(() => holder.status(primary)).toThrow("suspended");
+  expect(() => holder.status(standby)).toThrow("suspended");
+  expect(holder.transitions.at(-1)?.phase).toBe("closed");
+});

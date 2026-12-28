@@ -947,8 +947,12 @@ In `packages/personal-service/test/offline-recovery.test.ts`, reject an incorrec
 key, missing or reordered blocks, a changed same-size packet, an old checkpoint,
 a changed receipt, an incomplete upload, a missing module, a different account,
 an obsolete term, a discontinuous cursor and an incompatible counter range.
-Verify that no partial image is published and that the old writer cannot act.
-The directories simulate machines. Do not use these results as evidence of
+Change the case of an earlier message or rewrite an edition and its checksum
+together. Remove an independent edition including its request. Reject each
+change. Accept an explicit deletion, retirement and a new edition. Interleave
+a delivery rejection and a cursor gap separately with the pause. Neither
+case can grant a new writer. Verify that no partial image is published and
+that the old writer cannot act. The directories simulate machines. Do not use these results as evidence of
 physical failover, real phone delivery, full migration or live listener exclusion.
 
 ### E2E-LULU-PERSONAL-HOST
