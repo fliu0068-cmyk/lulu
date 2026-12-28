@@ -1074,7 +1074,13 @@ receipt, power-loss recovery or a sleeping Mac.
 Run `packages/personal-service/test/acceptance.test.ts` offline. Check 24 research cases,
 eight mail cases and six independent controls. Try a copied deck, repeated tickets, an
 allocation reused with another deck, unfunded mail and excess provider turns. Expect no
-extra authorized calls. Inspect the first forbidden lookup even if the adapter catches
+extra authorized calls. Reject zero, fractional and excessive request limits before the
+first call. Narrow a run to one request, catch the second reservation failure and try a
+late lookup and reservation. Both must fail. Exhaust requests or spending midway through
+a later encounter. Keep the earlier grade, report one interrupted row and unknown charge,
+and exclude that row from scores and faults with or without a review.
+
+Inspect the first forbidden lookup even if the adapter catches
 the error, attempts another turn or never resolves. Verify a failed choice, one blocked
 attempt and unknown cost. Reject fabricated tool history, self-review, wrong targets and
 editions, late replies and results from another revision.

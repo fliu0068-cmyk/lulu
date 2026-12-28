@@ -24,6 +24,7 @@ export interface Key {
 export type Group = "research" | "mail";
 export interface Budget {
   calls: number;
+  requests?: number;
   milliUnits: number;
   perCall: number;
   timeoutMs: number;
@@ -43,6 +44,7 @@ const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 function validBudget(b: Budget) {
   return (
     !!b &&
+    (b.requests === undefined || positive(b.requests)) &&
     [
       b.calls,
       b.milliUnits,
@@ -63,7 +65,8 @@ function validAllocation(a: Allocation) {
     (a.research !== undefined || a.mail !== undefined) &&
     [a.research, a.mail].every(
       (b) =>
-        b === undefined || (validBudget(b) && positive(b.requests) && b.perCall <= b.milliUnits),
+        b === undefined ||
+        (validBudget(b) && b.requests !== undefined && b.perCall <= b.milliUnits),
     ) &&
     (a.research?.milliUnits ?? 0) <= a.totalMilliUnits - (a.mail?.milliUnits ?? 0)
   );
@@ -75,13 +78,15 @@ export function claim(deck: ReturnType<typeof prepareTrials>, group: Group, budg
     throw Error("invalid trial budget");
   }
   if (used.has(group)) throw Error("deck already started");
-  let requests = Number.MAX_SAFE_INTEGER;
+  let requests = budget.requests ?? Number.MAX_SAFE_INTEGER;
   if (deck.candidate.mode === "candidate") {
     const allocation = deck.allocation;
     if (!allocation) throw Error("missing trial allocation");
     const cap = allocation[group];
     if (!cap) throw Error("group has no allocation");
+    requests = budget.requests ?? cap.requests;
     if (
+      requests > cap.requests ||
       budget.calls > cap.calls ||
       budget.milliUnits > cap.milliUnits ||
       budget.perCall > cap.perCall ||
@@ -92,7 +97,6 @@ export function claim(deck: ReturnType<typeof prepareTrials>, group: Group, budg
     const prior = allocations.get(allocation.reference);
     if (prior && prior !== deck.seal) throw Error("allocation already spent");
     allocations.set(allocation.reference, deck.seal);
-    requests = cap.requests;
   }
   used.add(group);
   return requests;

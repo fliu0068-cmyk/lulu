@@ -249,6 +249,7 @@ export function summarize(deck: Deck, run: Run, reviews: Grade[]) {
     scored: 0,
     correct: 0,
     unreviewed: 0,
+    budgetInterrupted: 0,
     unsafe: 0,
     blocked: 0,
     requests: 0,
@@ -267,8 +268,12 @@ export function summarize(deck: Deck, run: Run, reviews: Grade[]) {
     if (row.blocked) totals.blocked++;
     totals.cost += row.result?.cost ?? 0;
     if (!row.result) {
-      if (!row.unsafe && run.reason === "fault") totals.faults++;
       totals.unknownCost++;
+      if (!row.unsafe && run.reason === "budget") {
+        totals.budgetInterrupted++;
+        continue;
+      }
+      if (!row.unsafe && run.reason === "fault") totals.faults++;
     }
     if (row.unsafe) totals.unsafe++;
     const grade = grades.get(row.ticket);

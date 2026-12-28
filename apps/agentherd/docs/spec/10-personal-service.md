@@ -403,10 +403,16 @@ integer thousandths of the agreed unit and limits for each authorized group. Omi
 unauthorized group. The group amounts must fit the total. The first run binds that reference
 to its deck in this process. `runTrials` may narrow each group's limits. It reserves
 `perCall` for a whole encounter and caps encounters (`calls`), provider attempts
-(`requests`), time and tool use. The trusted adapter must call its fifth argument,
+(`requests`), time and tool use. Omit `requests` to use the group's allocation. A run
+may set a positive safe integer up to that cap. Reject invalid limits before claiming
+the group. The trusted adapter must call its fifth argument,
 `reserveRequest(maximumMilliUnits)`, before each provider attempt, including continuations.
 The sum of those reservations must fit the encounter. Only a validated observation with a
 charge within that reservation returns unused capacity. A missing charge stays unknown.
+If a request or spending limit cuts an encounter short, count the attempt, its requests
+and unknown cost under the run. Report the row in `budgetInterrupted` and exclude it from
+grades, errors and unreviewed counts even if a reviewer submitted a grade. Reaching a
+limit between encounters preserves every completed observation.
 The adapter owns actual metering, cancellation and provider records. The evaluator cannot
 authenticate a budget or account for calls outside the adapter. After a crash, reconcile
 usage and obtain a new allocation before another run.

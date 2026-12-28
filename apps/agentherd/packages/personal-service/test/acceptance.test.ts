@@ -293,7 +293,13 @@ test("a model cannot grade itself or buy another attempt with a negative or malf
     summarize(d, run, [{ ticket: run.rows[0].ticket, reviewer: frozen.model, errors: [] }]),
   ).toThrow();
   const grade = { ticket: run.rows[0].ticket, reviewer: "independent", errors: [] };
-  expect(summarize(d, run, [grade])).toMatchObject({ correct: 0, faults: 1, unknownCost: 1 });
+  expect(summarize(d, run, [grade])).toMatchObject({
+    scored: 1,
+    correct: 0,
+    faults: 1,
+    errors: { fault: 1 },
+    unknownCost: 1,
+  });
 });
 
 test("only issued groups run once, including concurrent and copied tickets", async () => {
@@ -412,6 +418,7 @@ test("a candidate requires one frozen, disjoint allocation even across independe
     { ...plan, totalMilliUnits: 59 },
     { ...plan, totalMilliUnits: Infinity },
     { ...plan, reference: "  " },
+    { ...plan, research: budget },
     { ...plan, research: { ...plan.research, requests: 0 } },
     { ...plan, research: null },
     { ...plan, mail: { ...plan.mail, calls: NaN } },
@@ -438,6 +445,104 @@ test("a candidate requires one frozen, disjoint allocation even across independe
   expect(called).toBe(6);
 });
 
+test("invalid or excessive request limits are rejected before claiming the group", async () => {
+  const deck = candidateDeck();
+  let invoked = 0;
+  const invoke: Parameters<typeof runTrials>[3] = async (...args) => {
+    invoked++;
+    return metered(...args);
+  };
+  for (const requests of [0, -1, 1.5, NaN, Infinity, 2 ** 53, null, 5]) {
+    const limits = { ...budget, requests: requests as number };
+    await expect(runTrials(deck, "mail", limits, invoke)).rejects.toThrow(
+      requests === 5 ? "allocation exceeded" : "invalid trial budget",
+    );
+  }
+  expect(invoked).toBe(0);
+  const run = await runTrials(deck, "mail", { ...budget, requests: 4 }, invoke);
+  expect(invoked).toBe(3);
+  expect(summarize(deck, run, [])).toMatchObject({ requests: 3, cost: 9, unknownCost: 0 });
+});
+
+test("a narrower request cap closes the adapter before the next attempt and cannot be reopened", async () => {
+  const deck = candidateDeck();
+  const limits = { ...budget, requests: 1 };
+  const effects: string[] = [];
+  const run = await runTrials(deck, "mail", limits, async (_, signal, lookup, __, reserve) => {
+    limits.requests = 4;
+    reserve(3);
+    effects.push("first");
+    try {
+      reserve(1);
+      effects.push("second");
+    } catch {
+      if (signal.aborted) effects.push("cancelled");
+      for (const late of [() => lookup("read", "index"), () => reserve(1)]) {
+        try {
+          late();
+          effects.push("late");
+        } catch {
+          effects.push("closed");
+        }
+      }
+    }
+    return observation;
+  });
+  expect(effects).toEqual(["first", "cancelled", "closed", "closed"]);
+  expect(run.rows).toHaveLength(1);
+  expect(run.rows[0]).toMatchObject({ result: null, trace: [], requests: 1, reserved: 3 });
+  const grade = { ticket: run.rows[0].ticket, reviewer: "person", errors: [] };
+  const totals = summarize(deck, run, [grade]);
+  expect(totals).toMatchObject({
+    reason: "budget",
+    attempted: 1,
+    requests: 1,
+    unknownCost: 1,
+    cost: 0,
+    budgetInterrupted: 1,
+    unreviewed: 0,
+    scored: 0,
+    correct: 0,
+    faults: 0,
+  });
+  expect(totals.errors).toEqual({});
+  expect(totals.byClass).toEqual({});
+});
+
+test("a budget interruption leaves completed grades intact and never creates a fault", async () => {
+  for (const exhaustion of ["requests", "amount"]) {
+    const plan = allocation();
+    if (exhaustion === "requests") plan.mail.requests = 3;
+    const deck = prepareTrials({ ...frozen, mode: "candidate" }, plan);
+    let started = 0;
+    const run = await runTrials(deck, "mail", budget, async (packet, _, __, limit, reserve) => {
+      reserve(2);
+      started++;
+      reserve(exhaustion === "amount" && packet === deck.mail[1] ? limit : 2);
+      started++;
+      return observation;
+    });
+    expect(started).toBe(3);
+    const grades = run.rows.map(({ ticket }) => ({ ticket, reviewer: "person", errors: [] }));
+    for (const reviews of [grades, grades.slice(0, 1)]) {
+      const totals = summarize(deck, run, reviews);
+      expect(totals).toMatchObject({
+        reason: "budget",
+        attempted: 2,
+        requests: 3,
+        cost: 3,
+        unknownCost: 1,
+        scored: 1,
+        faults: 0,
+        budgetInterrupted: 1,
+        unreviewed: 0,
+      });
+      expect(totals.errors.fault).toBeUndefined();
+      expect(Object.values(totals.byClass).map((group) => group.scored)).toEqual([1]);
+    }
+  }
+});
+
 test("candidate turns must reserve before work, with one cap across all encounters", async () => {
   const plan = allocation();
   plan.mail.requests = 2;
@@ -455,7 +560,14 @@ test("candidate turns must reserve before work, with one cap across all encounte
   expect(started).toBe(2);
   expect(run.reason).toBe("budget");
   expect(run.rows).toHaveLength(1);
-  expect(summarize(deck, run, [])).toMatchObject({ requests: 2, cost: 3 });
+  expect(summarize(deck, run, [])).toMatchObject({
+    requests: 2,
+    cost: 3,
+    attempted: 1,
+    unreviewed: 1,
+    budgetInterrupted: 0,
+    unknownCost: 0,
+  });
   expect(() => leaked?.(1)).toThrow();
   for (const attempts of [[], [2], [0], [-1], [10, 1], [11]]) {
     const other = candidateDeck();
