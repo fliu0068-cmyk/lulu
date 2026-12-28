@@ -7,6 +7,7 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
   getCurrentTools,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { afterEach, expect, test, vi } from "vitest";
 import { day } from "../src/presence.ts";
@@ -802,3 +803,270 @@ test("changed labels do not reopen the same public question, and local exclusion
     s.interests.record(owner, explicit.id, { ...alias, kind: "watch", until: start + day })?.kind,
   ).toBe("watch");
 });
+
+test("why and ordinary recall replies stay out of recent context and lookup after correction, forget and restart", async () => {
+  const path = file();
+  const prompts: string[] = [];
+  const lookups: string[] = [];
+  const fake = createFauxCore({});
+  const options: Partial<PersonalOptions> = {
+    path,
+    conversation: undefined,
+    model: { model: fake.getModel(), streamFn: fake.streamSimple },
+    interpret: async ({ input }) => ({
+      pending: "unrelated",
+      memory:
+        input.text === "Why"
+          ? [fact(input, "why")]
+          : input.text === "Shanghai"
+            ? [fact(input, "correct")]
+            : input.text === "Forget"
+              ? [fact(input, "forget")]
+              : undefined,
+      recall: { scope: "jobs" },
+    }),
+  };
+  fake.setResponses([
+    () => fauxAssistantMessage("Here is the reason."),
+    () => fauxAssistantMessage("The current city is Nanjing."),
+    ...["Shanghai", "Forget", "Fresh", "Restart"].flatMap(() => [
+      (ctx: TranscriptContext) => {
+        prompts.push(JSON.stringify(ctx.messages));
+        return fauxAssistantMessage(fauxToolCall("lookup_history", { query: "Nanjing" }), {
+          stopReason: "toolUse",
+        });
+      },
+      (ctx: TranscriptContext) => {
+        const result = ctx.messages.at(-1);
+        if (result?.role === "toolResult") lookups.push(JSON.stringify(result.content));
+        return fauxAssistantMessage("Done.");
+      },
+    ]),
+  ]);
+  const s = fixture(options);
+  const original = s.input("Nanjing");
+  s.memory.apply(owner, original.id, [fact(original)]);
+  for (const text of ["Why", "Read", "Shanghai", "Forget", "Fresh"]) await s.send(text);
+  const archived = s.service.timeline.search(owner, "Nanjing", 999);
+  expect(archived.map((r) => r.text)).toEqual([
+    "The current city is Nanjing.",
+    "Here is the reason.\n依据是你在第 1 条消息里说的「Nanjing」。",
+    "Nanjing",
+  ]);
+  s.service.close();
+  const again = fixture(options);
+  await again.send("Restart");
+  expect(prompts).toHaveLength(4);
+  expect(lookups).toHaveLength(4);
+  expect(prompts.join("")).not.toContain("Nanjing");
+  expect(lookups.join("")).not.toContain("Nanjing");
+  expect(again.memory.visible(archived)).toEqual([]);
+  expect(again.service.timeline.get(owner, archived[0].id)?.text).toContain("Nanjing");
+});
+
+test.each([
+  { edits: ["Forget"], expected: [] },
+  { edits: ["Shanghai"], expected: ["Shanghai"] },
+  { edits: ["Shanghai", "Beijing"], expected: ["Beijing"] },
+])(
+  "earlier edits govern the same batch without granting actions ($edits)",
+  async ({ edits, expected }) => {
+    const path = file();
+    const answers: string[][] = [];
+    const history: string[][] = [];
+    const s = fixture({
+      path,
+      interpret: async ({ input }) => ({
+        pending: "unrelated",
+        memory:
+          input.text === "Fresh"
+            ? undefined
+            : [fact(input, input.text === "Forget" ? "forget" : "correct")],
+        recall: { scope: "jobs" },
+      }),
+      conversation: async (turn) => {
+        answers.push(turn.memory?.map((m) => m.text) ?? []);
+        history.push(turn.history.map((m) => m.text));
+        return "Done.";
+      },
+    });
+    const first = s.input("Nanjing");
+    s.memory.apply(owner, first.id, [fact(first)]);
+    const sources = edits.map((text) => s.service.inbox.desktop(owner, randomUUID(), text));
+    await s.send("Fresh");
+    expect(answers).toEqual([expected]);
+    expect(history).toEqual([["Fresh"]]);
+    expect(s.service.inbox.pending(owner)).toEqual([]);
+    for (const source of sources) {
+      if (!source) throw Error("Missing input");
+      expect(s.interests.record(owner, source.id, practice(source))).toBeUndefined();
+      expect(
+        s.service.store.db
+          .prepare("SELECT actionable FROM personal_inbox WHERE owner=? AND seq=?")
+          .get(owner, source.seq)?.actionable,
+      ).toBe(0);
+    }
+    expect(s.service.actions.list(owner)).toEqual([]);
+    s.service.close();
+    const again = fixture({ path });
+    again.memory.rebuild(owner);
+    const rows = again.memory.recall(owner, { scope: "jobs" });
+    expect(rows.map((r) => r.text)).toEqual(expected);
+    if (expected.length) expect(rows[0].seq).toBe(sources.at(-1)?.seq);
+  },
+);
+
+test.each(["Forget", "Shanghai"])(
+  "a recovered edit holds its slot without replaying %s",
+  async (text) => {
+    const path = file();
+    const s = fixture({ path });
+    const first = s.input("Nanjing Rust");
+    s.memory.apply(owner, first.id, [
+      { ...fact(first), span: [0, 7] },
+      { ...fact(first), key: "role", span: [8, 12] },
+    ]);
+    const prior = s.service.inbox.desktop(owner, randomUUID(), text);
+    s.service.close();
+    const again = fixture({
+      path,
+      interpret: async ({ input }) => ({
+        pending: "unrelated",
+        memory:
+          input.text === "Fresh"
+            ? undefined
+            : [fact(input, text === "Forget" ? "forget" : "correct")],
+        recall: { scope: "jobs" },
+      }),
+    });
+    await again.send("Fresh");
+    expect(again.memory.recall(owner, { scope: "jobs" }).map((r) => r.text)).toEqual(["Rust"]);
+    expect(again.memory.explain(owner, slot)).toMatchObject([
+      { seq: first.seq, state: "conflict" },
+    ]);
+    expect(again.service.inbox.pending(owner)).toMatchObject([
+      { seq: prior?.seq, actionable: 0, status: "held" },
+    ]);
+    expect(again.service.actions.list(owner)).toEqual([]);
+  },
+);
+
+test("a scoped forget removes preexisting fact aliases but retains neighboring and independent evidence", () => {
+  const path = file();
+  const s = fixture({ path });
+  const m = s.input("Shanghai Rust");
+  s.memory.apply(owner, m.id, [
+    { ...fact(m), span: [0, 8] },
+    { ...fact(m), key: "location", span: [0, 8] },
+    { ...fact(m), key: "partial", span: [1, 8] },
+    { ...fact(m), key: "role", span: [9, 13] },
+    { ...fact(m), scope: "course", span: [0, 8] },
+  ]);
+  const forget = s.input("Forget the city");
+  expect(
+    s.memory.preview(forget, { scope: "jobs", keys: ["location"] }, [fact(forget, "forget")]),
+  ).toEqual([]);
+  s.memory.apply(owner, forget.id, [fact(forget, "forget")]);
+  s.service.close();
+  const again = fixture({ path });
+  again.memory.rebuild(owner);
+  expect(again.memory.recall(owner, { scope: "jobs" }).map((row) => row.text)).toEqual(["Rust"]);
+  expect(again.memory.explain(owner, { ...slot, key: "location" })).toEqual([]);
+  expect(again.memory.recall(owner, { scope: "course" }).map((row) => row.text)).toEqual([
+    "Shanghai",
+  ]);
+});
+
+test("forget retires existing interest aliases with matching evidence but keeps adjacent topics", () => {
+  const path = file();
+  const s = fixture({ path });
+  const m = s.input("Rust edition and version Swift");
+  const a = { ...practice(m), span: [0, 24] as const };
+  const original = s.interests.record(owner, m.id, {
+    ...a,
+    question: { subject: "Rust", fields: ["edition", "version"] },
+  });
+  const alias = s.interests.record(owner, m.id, {
+    ...a,
+    topic: "Language",
+    family: "syntax",
+    question: { subject: "Rust", fields: ["edition"] },
+  });
+  const neighbor = s.interests.record(owner, m.id, {
+    ...a,
+    topic: "Swift",
+    family: "swift",
+    span: [25, m.text.length],
+  });
+  for (const t of [original, alias, neighbor]) expect(s.interests.valid(t)).toBe(true);
+  s.interests.change(owner, s.input("Forget Rust").id, "Rust", { kind: "forget" });
+  s.service.close();
+  const again = fixture({ path });
+  expect(again.interests.valid(alias)).toBe(false);
+  expect(again.interests.support(owner, "Language")).toEqual([]);
+  expect(again.interests.why(owner, "Language")).toEqual([]);
+  expect(again.interests.valid(neighbor)).toBe(true);
+});
+
+test("a fresh correction resolves only its recovered hold and never replays the original action", async () => {
+  const path = file();
+  const s = fixture({ path });
+  const first = s.input("Nanjing");
+  s.memory.apply(owner, first.id, [fact(first)]);
+  s.service.inbox.desktop(owner, randomUUID(), "Shanghai");
+  s.service.close();
+  const again = fixture({
+    path,
+    interpret: async ({ input }) => ({ pending: "unrelated", memory: [fact(input, "correct")] }),
+  });
+  await again.service.resume(owner);
+  expect(again.memory.recall(owner, { scope: "jobs" })).toEqual([]);
+  expect(again.service.inbox.pending(owner)).toMatchObject([{ status: "held", actionable: 0 }]);
+  await again.send("Beijing");
+  expect(again.memory.recall(owner, { scope: "jobs" }).map((r) => r.text)).toEqual(["Beijing"]);
+  expect(again.service.inbox.pending(owner)).toEqual([]);
+  expect(again.service.actions.list(owner)).toEqual([]);
+});
+
+test("an already resolved input cannot be reused as an earlier edit in a new batch", () => {
+  const s = fixture();
+  const first = s.input("Nanjing");
+  s.memory.apply(owner, first.id, [fact(first)]);
+  const second = s.input("Shanghai");
+  const latest = s.input("Fresh");
+  expect(() =>
+    s.service.store.write(() =>
+      s.memory.applyEarlier(second, latest.seq, [fact(second, "correct")]),
+    ),
+  ).toThrow("inactive");
+  expect(s.memory.recall(owner, { scope: "jobs" })[0]?.text).toBe("Nanjing");
+});
+
+test.each(["older", "newer"])(
+  "forget keeps an alias's independent %s source without reviving a removed mandate",
+  (order) => {
+    const s = fixture();
+    const independent = () => {
+      const m = s.input("Writing a new parser");
+      s.interests.record(owner, m.id, {
+        ...practice(m),
+        topic: "Language",
+        family: "syntax",
+        matter: "independent",
+      });
+      return m;
+    };
+    let other = order === "older" ? independent() : undefined;
+    const m = s.input("Writing a Rust parser");
+    s.interests.record(owner, m.id, practice(m));
+    s.interests.record(owner, m.id, { ...practice(m), topic: "Language", family: "syntax" });
+    if (!other) other = independent();
+    s.interests.change(owner, s.input("Stop this").id, "Language", { kind: "stop" });
+    s.interests.change(owner, s.input("Resume this").id, "Language", { kind: "resume" });
+    const alias = s.interests.get(owner, "Language");
+    expect(s.interests.valid(alias)).toBe(true);
+    s.interests.change(owner, s.input("Forget Rust").id, "Rust", { kind: "forget" });
+    expect(s.interests.support(owner, "Language").map((r) => r.source)).toEqual([other.id]);
+    expect(s.interests.valid(s.interests.get(owner, "Language"))).toBe(order === "newer");
+  },
+);

@@ -285,6 +285,26 @@ export class PersonalService {
     }
   }
 
+  private holdMemory(input: Turn["input"], edits: readonly MemoryDirective[]) {
+    return this.store.write(() => {
+      if (!this.memory?.hold(input, edits)) return false;
+      const { owner, seq, id } = input;
+      this.inbox.resolve(owner, seq, "uncertain");
+      this.store.db
+        .prepare(`UPDATE personal_inbox SET actionable=0,reason='memory unresolved'
+        WHERE owner=? AND seq=? AND status='held'`)
+        .run(owner, seq);
+      this.timeline.publish(
+        owner,
+        `memory-pause:${id}`,
+        "这项记忆已暂停使用。请重新说明要更正或忘记的内容。",
+        "status",
+        id,
+      );
+      return true;
+    });
+  }
+
   private async processTurn(owner: string, submitted?: number) {
     const binding = this.inbox.binding(owner);
     if (binding?.recovering && submitted === undefined) return;
@@ -371,9 +391,11 @@ export class PersonalService {
           .some((a) => a.state === "ready" || a.state === "submitting");
         let meaning: Interpretation["pending"] = open ? "uncertain" : "unrelated";
         let restrictions: readonly InterestDirective[] | undefined;
+        let edits: readonly MemoryDirective[] | undefined;
         if (this.options.interpret) {
           const result = await abortable(this.options.interpret(earlier), controller.signal);
           restrictions = result?.interests;
+          edits = result?.memory;
           meaning =
             result?.pending === "stop"
               ? "stop"
@@ -384,6 +406,11 @@ export class PersonalService {
         if (!active() || controller.signal.aborted) return;
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
         this.store.write(() => {
+          const editable = meaning === "unrelated" && row.actionable && this.options.memory;
+          if (edits?.length && meaning !== "stop" && !editable && this.holdMemory(prior, edits))
+            return;
+          const applied =
+            editable && edits?.length && this.memory?.applyEarlier(prior, input.seq, edits);
           this.inbox.resolve(owner, row.seq, meaning);
           if (
             meaning === "unrelated" &&
@@ -396,8 +423,9 @@ export class PersonalService {
               this.timeline.publish(owner, `interest:${prior.id}`, receipt, "status", prior.id);
           }
           this.store.db
-            .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
-            .run(owner, row.seq);
+            .prepare(`UPDATE personal_inbox SET actionable=0,reason=COALESCE(reason,?)
+              WHERE owner=? AND seq=?`)
+            .run(applied ? "memory restriction" : null, owner, row.seq);
           if (meaning === "uncertain")
             this.timeline.publish(
               owner,
@@ -408,6 +436,8 @@ export class PersonalService {
             );
         });
       }
+      // Earlier edits may now hide inputs that were visible when the batch arrived.
+      if (this.memory && pending.length > 1) turn.history = this.memory.visible(fixed, input.seq);
       let ordinary = false;
       let impact: PendingImpact | undefined;
       if (this.mail && last.actionable) {
@@ -459,8 +489,10 @@ export class PersonalService {
           !last.actionable ||
           decision.pending !== "unrelated" ||
           decision.pickup)
-      )
+      ) {
+        if (this.holdMemory(input, decision.memory)) return;
         throw Error("unavailable memory change");
+      }
       if (this.memory && decision.recall && last.actionable && decision.pending === "unrelated") {
         turn.memory = this.memory.preview(input, decision.recall, decision.memory);
       }
@@ -571,6 +603,12 @@ export class PersonalService {
           "chat",
           input.id,
         );
+        if (
+          turn.memory?.length ||
+          decision.memory?.length ||
+          decision.interests?.some((d) => d.op === "why")
+        )
+          this.memory?.omitFromContext(reply);
         if (saved) linkOriginal(this.store, owner, reply.id, saved);
         if (
           last.actionable &&

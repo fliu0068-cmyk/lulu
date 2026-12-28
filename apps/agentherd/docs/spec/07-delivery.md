@@ -881,6 +881,16 @@ same turn, folded context, restart, source rebuild and a history search for the 
 value. Vary the speaker, quotation, deletion, scope and expiry independently. Re-import
 after a forget and check a neighboring span remains usable.
 
+Ask why a city was remembered and get a separate ordinary answer using the city.
+Correct it, forget it and reopen the writer. Check recent prompts and actual
+`lookup_history` results against the archived replies at each step. Queue a forget
+or two successive corrections before a final question. Check the final answer,
+source sequence and lack of action authority. Recover an interrupted edit and
+verify that only the disputed slot is held until a fresh owner correction.
+Create overlapping aliases before forgetting a fact or interest. Retain an
+adjacent span, a separate scope and a newer independent source. A prior resume
+cannot revive an older source when the latest support was forgotten.
+
 Hold extraction past the completed answer. Interrupt a second job, reopen the writer
 and compare its watermark and attempts. Return a stale result after an owner edit.
 Script a tool-free public question, a private one, an empty response and a tool call.

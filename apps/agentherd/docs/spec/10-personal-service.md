@@ -98,11 +98,24 @@ Historical rows remain visible in the archive and cannot authorize extraction.
 An interpreter can request a scope and specific keys, and attach explicit edits to the
 current input. Preview a correction for that answer and commit the change and receipt
 together. Read at most eight live excerpts. Recheck their originals before applying the
-limit. Hide tracked facts, historical copies and their replies from automatic recent
-context and general history search. The archive and explicit quotes retain the original
-conversation. A conflict, expiry, deletion or withdrawal never restores an older value.
-A scoped forget removes revisions and links and keeps opaque replay markers. It does
-not edit the chat, existing backups or external copies.
+limit. In the reply transaction, mark responses that used recalled facts or explained
+their sources. Exclude those responses, owner edits, tracked facts, historical copies
+and their reply chains from automatic recent context and general history search.
+Keep the original conversation in the archive and in explicit quotes.
+
+Process earlier verified corrections, withdrawals, conflicts and forget requests in
+the same batch in service order. Preserve each original sequence and refresh recent
+context before interpreting the final request. An earlier correction can support that
+fact only. It cannot authorize extraction, another action or a watch. If a recovered
+request would change an existing fact, hold the affected slots for clarification.
+Keep their old values out of recall without replaying a replacement or deletion.
+A fresh owner edit can resolve the hold. Other slots remain available.
+
+A conflict, expiry, deletion or withdrawal never restores an older value. Retire
+existing aliases that share the owner, scope, original version, matter and overlapping
+span, even when the recall query names only an alias. A scoped forget removes those
+revisions and links and keeps opaque replay markers. It preserves independent scopes
+and adjacent evidence, the original chat, existing backups and external copies.
 
 Queue only eligible inputs with their committed answers. Record the source sequence and
 version, extractor revision, attempt, start, finish and a bounded failure reason. On a
@@ -119,7 +132,10 @@ model-proposed question researchable. Keep exclusions local. A model cannot crea
 explicit mandate. A no-research turn cannot start or resume a watch. Check a supplied
 matter and version against the same topic. Ask for a missing object and pause only the
 affected topic. A stop survives relabeling. A forget blocks reuse of overlapping evidence
-even if labels change. A new explicit watch needs a fresh owner source.
+even if labels change. Remove existing aliases supported by the same matter and
+overlapping span of that original version. Keep independent evidence. If the latest
+support was removed, a prior resume cannot reactivate an older mandate. A new
+explicit watch needs a fresh owner source.
 
 ## Optional attention and phone delivery
 

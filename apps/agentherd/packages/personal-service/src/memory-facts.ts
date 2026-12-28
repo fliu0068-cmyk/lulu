@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS personal_memory_markers (
 const marker = (slot: MemorySlot) =>
   digest(JSON.stringify(["slot", normalize(slot.scope), normalize(slot.key)]));
 const sourceMarker = (id: string) => digest(JSON.stringify(["source", id]));
+const contextMarker = (id: string) => digest(JSON.stringify(["context", id]));
+const revisionKey = (row: Revision) => JSON.stringify([row.key, row.seq]);
 const validSlot = (slot: MemorySlot) => validLabel(slot?.scope) && validLabel(slot?.key);
 
 function supported(m: Message, p: MemoryProposal) {
@@ -186,7 +188,7 @@ export class MemoryFacts {
   }
 
   private original(owner: string, row: Revision) {
-    const m = ownerSource(this.timeline, owner, row.source);
+    const m = ownerSource(this.timeline, owner, row.source, "fact");
     if (
       !m ||
       m.seq !== row.seq ||
@@ -199,7 +201,24 @@ export class MemoryFacts {
     return m;
   }
 
+  /** Match the same original assertion, without crossing a scope or adjacent span. */
+  private affected(owner: string, slot: MemorySlot) {
+    const rows = this.store.db
+      .prepare(`SELECT a.*, f.matter AS originalMatter FROM personal_memory_facts f
+        JOIN personal_memory_facts a ON a.owner=f.owner AND a.scope=f.scope
+        AND a.source=f.source AND a.version=f.version AND a.start<f.end AND a.end>f.start
+        WHERE f.owner=? AND f.scope=? AND f.key=?`)
+      .all(owner, normalize(slot.scope), normalize(slot.key)) as unknown as (Revision & {
+      originalMatter: string;
+    })[];
+    return rows.filter((r) => normalize(r.matter) === normalize(r.originalMatter));
+  }
+
   recall(owner: string, query: MemoryQuery) {
+    return this.select(owner, query);
+  }
+
+  private select(owner: string, query: MemoryQuery, omitted?: ReadonlySet<string>) {
     const { scope, keys, limit = 4, through = Number.MAX_SAFE_INTEGER } = query;
     if (
       !validLabel(scope) ||
@@ -222,6 +241,7 @@ export class MemoryFacts {
     const matches = [];
     for (const value of rows) {
       const row = value as unknown as Revision;
+      if (omitted?.has(revisionKey(row))) continue;
       const m = this.original(owner, row);
       if (!m) continue;
       matches.push({
@@ -256,17 +276,15 @@ export class MemoryFacts {
     const { owner, seq } = input;
     const m = ownerSource(this.timeline, owner, input.id, "foreground");
     if (!m || m.seq !== seq || this.store.head(owner).latest !== seq) return [];
-    const current = this.recall(owner, { ...query, through: seq });
     const edits = changes.filter(
-      (d) =>
-        supported(m, d) &&
-        d.op !== "why" &&
-        normalize(d.scope) === normalize(query.scope) &&
-        (!query.keys || query.keys.map(normalize).includes(normalize(d.key))),
+      (d) => supported(m, d) && d.op !== "why" && normalize(d.scope) === normalize(query.scope),
     );
+    const omitted = new Set(edits.flatMap((d) => this.affected(owner, d).map(revisionKey)));
+    const current = this.select(owner, { ...query, through: seq }, omitted);
     return [
       ...edits.flatMap((d) => {
         if (
+          (query.keys && !query.keys.map(normalize).includes(normalize(d.key))) ||
           !["remember", "correct"].includes(d.op) ||
           (d.until !== undefined && d.until <= this.store.now())
         )
@@ -288,8 +306,13 @@ export class MemoryFacts {
           },
         ];
       }),
-      ...current.filter((row) => !edits.some((d) => marker(d) === marker(row))),
+      ...current,
     ].slice(0, query.limit ?? 4);
+  }
+
+  /** Persist only the identity of a memory-dependent turn. Keep the archive intact. */
+  omitFromContext(m: Message) {
+    this.mark(m.owner, contextMarker(m.id), m.seq);
   }
 
   /** Chat and backups retain their original text. A derived cache or a reply to a
@@ -306,6 +329,7 @@ export class MemoryFacts {
         m.kind === "deleted" ||
         m.source === "history" ||
         this.blocked(m.owner, sourceMarker(m.id), m.seq) ||
+        this.blocked(m.owner, contextMarker(m.id), m.seq) ||
         this.store.db
           .prepare(
             "SELECT 1 FROM personal_memory_facts WHERE owner=? AND source=? AND state!='suggested'",
@@ -359,20 +383,87 @@ export class MemoryFacts {
     this.insert(m, p, "suggested");
   }
 
+  /** An untrusted replay can suspend an existing assertion, never replace or erase it. */
+  hold(input: Message, directives: readonly MemoryDirective[]) {
+    if (!Array.isArray(directives) || directives.length > 12) throw Error("invalid memory changes");
+    const { owner, seq } = input;
+    const source = this.timeline.at(owner, seq);
+    if (
+      !this.store.db.isTransaction ||
+      !source ||
+      source.id !== input.id ||
+      source.role !== "owner" ||
+      source.kind === "deleted" ||
+      !this.store.db
+        .prepare(`SELECT 1 FROM personal_inbox WHERE owner=? AND seq=?
+          AND status IN ('pending','processing') AND (actionable=1 OR reason='recovered')`)
+        .get(owner, seq)
+    )
+      throw Error("inactive memory hold");
+    const update =
+      this.store.db.prepare(`UPDATE personal_memory_facts SET state='conflict',endedBy=?
+      WHERE owner=? AND scope=? AND key=? AND seq=? AND state='active'`);
+    let held = false;
+    for (const d of directives) {
+      if (!supported(source, d) || d.op === "why") continue;
+      for (const row of this.affected(owner, d)) {
+        if (row.seq < seq && update.run(seq, owner, row.scope, row.key, row.seq).changes)
+          held = true;
+      }
+    }
+    if (held) {
+      this.omitFromContext(input);
+      this.store.changedFor(owner);
+    }
+    return held;
+  }
+
+  /** Only the dispatcher can consume an older input while resolving its ordered batch. */
+  applyEarlier(input: Message, through: number, directives: readonly MemoryDirective[]) {
+    if (!Array.isArray(directives) || directives.length > 12) throw Error("invalid memory changes");
+    const edits = directives.filter((d) =>
+      ["correct", "withdraw", "forget", "conflict"].includes(d.op),
+    );
+    if (!edits.length) return "";
+    const { owner, id, seq } = input;
+    if (
+      seq >= through ||
+      !this.store.db.isTransaction ||
+      this.timeline.at(owner, seq)?.id !== id ||
+      !this.store.db
+        .prepare(`UPDATE personal_inbox SET status='processing'
+        WHERE owner=? AND seq=? AND status IN ('pending','processing') AND actionable=1 AND reason IS NULL
+        AND EXISTS (SELECT 1 FROM personal_inbox WHERE owner=? AND seq=? AND status='processing')`)
+        .run(owner, seq, owner, through).changes
+    )
+      throw Error("inactive earlier input");
+    return this.applyChanges(owner, id, edits, through);
+  }
+
   apply(owner: string, id: string, directives: readonly MemoryDirective[]) {
+    return this.applyChanges(owner, id, directives);
+  }
+
+  private applyChanges(
+    owner: string,
+    id: string,
+    directives: readonly MemoryDirective[],
+    through?: number,
+  ) {
     if (!Array.isArray(directives) || !directives.length || directives.length > 12)
       throw Error("invalid memory changes");
     return this.store.write(() => {
       const m = ownerSource(this.timeline, owner, id, "foreground");
       if (
         !m ||
-        this.store.head(owner).latest !== m.seq ||
+        this.store.head(owner).latest !== (through ?? m.seq) ||
         this.blocked(owner, sourceMarker(id), m.seq)
       )
         throw Error("inactive owner input");
       const { db } = this.store;
       const receipts: string[] = [];
       const seen = new Set<string>();
+      const holds = new Set<number>();
       for (const d of directives) {
         if (!supported(m, d)) continue;
         if (
@@ -384,7 +475,7 @@ export class MemoryFacts {
         seen.add(marker(d));
         const scope = normalize(d.scope),
           name = normalize(d.key);
-        const rows = this.explain(owner, d);
+        this.omitFromContext(m);
         if (d.op === "why") {
           const fact = this.recall(owner, { scope, keys: [name], through: m.seq })[0];
           receipts.push(
@@ -394,9 +485,16 @@ export class MemoryFacts {
           );
           continue;
         }
+        const rows = this.affected(owner, d);
         if (rows.some((r) => r.seq >= m.seq)) throw Error("stale memory change");
+        for (const r of rows)
+          if (r.state === "conflict" && r.endedBy !== null) holds.add(r.endedBy);
         if (d.op === "forget") {
           for (const row of rows) {
+            db.prepare(
+              "DELETE FROM personal_memory_facts WHERE owner=? AND scope=? AND key=? AND seq=?",
+            ).run(owner, row.scope, row.key, row.seq);
+            this.mark(owner, marker(row), row.seq);
             this.mark(owner, sourceMarker(row.source), m.seq);
             for (const link of db
               .prepare("SELECT copy FROM personal_memory_links WHERE owner=? AND source=?")
@@ -408,23 +506,20 @@ export class MemoryFacts {
             );
           }
           this.mark(owner, marker(d), m.seq);
-          db.prepare("DELETE FROM personal_memory_facts WHERE owner=? AND scope=? AND key=?").run(
-            owner,
-            scope,
-            name,
-          );
           receipts.push("已忘掉这项记忆及其派生索引。原对话、已有备份和外部副本仍保留。");
           continue;
         }
         const state = d.op === "withdraw" ? "withdrawn" : "superseded";
-        db.prepare(`UPDATE personal_memory_facts SET state=?,endedBy=?
-          WHERE owner=? AND scope=? AND key=? AND state IN ('active','conflict','suggested')`).run(
-          state,
-          m.seq,
-          owner,
-          scope,
-          name,
-        );
+        for (const row of rows)
+          db.prepare(`UPDATE personal_memory_facts SET state=?,endedBy=?
+            WHERE owner=? AND scope=? AND key=? AND seq=? AND state IN ('active','conflict','suggested')`).run(
+            state,
+            m.seq,
+            owner,
+            row.scope,
+            row.key,
+            row.seq,
+          );
         if (d.op === "withdraw") {
           this.mark(owner, marker(d), m.seq);
           receipts.push("已撤回这项记忆。");
@@ -439,6 +534,16 @@ export class MemoryFacts {
           );
         }
       }
+      // A recovered multi-slot instruction stays held until all affected slots are settled.
+      for (const seq of holds)
+        db.prepare(`UPDATE personal_inbox SET status='resolved' WHERE owner=? AND seq=?
+          AND status='held' AND reason='memory unresolved' AND NOT EXISTS (
+            SELECT 1 FROM personal_memory_facts WHERE owner=? AND state='conflict' AND endedBy=?)`).run(
+          owner,
+          seq,
+          owner,
+          seq,
+        );
       this.store.changedFor(owner);
       return receipts.join("\n");
     });

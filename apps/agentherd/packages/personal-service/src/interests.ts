@@ -408,6 +408,66 @@ export class Interests {
     });
   }
 
+  /** Match existing aliases before removing the evidence used to identify them. */
+  private forget(input: Message, target: Topic) {
+    const { owner, seq } = input;
+    const { db } = this.store;
+    const matches = db
+      .prepare(`SELECT DISTINCT a.topic,a.source FROM personal_interest_evidence f
+      JOIN personal_interest_evidence a ON a.owner=f.owner AND a.source=f.source
+        AND a.version=f.version AND a.matter=f.matter AND a.start<f.end AND a.end>f.start
+      WHERE f.owner=? AND f.topic=?`)
+      .all(owner, target.topic);
+    const affected = new Map<string, Set<string>>([[target.topic, new Set()]]);
+    for (const row of matches) {
+      const topic = String(row.topic);
+      const sources = affected.get(topic) ?? new Set<string>();
+      sources.add(String(row.source));
+      affected.set(topic, sources);
+    }
+    const mark =
+      db.prepare(`INSERT INTO personal_interest_forgotten VALUES(?,?,?) ON CONFLICT(owner,marker)
+      DO UPDATE SET through=MAX(through,excluded.through)`);
+    for (const [topic, sources] of affected) {
+      const current = this.get(owner, topic);
+      if (!current) continue;
+      const evidence = this.why(owner, topic);
+      const removed = evidence.filter((p) => sources.has(p.source));
+      for (const p of removed) {
+        const key = digest(JSON.stringify(["span", p.source, p.version]));
+        mark.run(owner, `${key}:${p.start}:${p.end}`, seq);
+      }
+      if (topic !== target.topic && removed.length < evidence.length) {
+        // A resume changes the control sequence, but keeps the same supporting evidence.
+        const latest = db
+          .prepare(`SELECT source FROM personal_interest_evidence
+          WHERE owner=? AND topic=? ORDER BY rowid DESC LIMIT 1`)
+          .get(owner, topic);
+        for (const p of removed)
+          db.prepare(
+            "DELETE FROM personal_interest_evidence WHERE owner=? AND topic=? AND source=?",
+          ).run(owner, topic, p.source);
+        if (latest && sources.has(String(latest.source))) {
+          current.state = "stopped";
+          current.seq = current.version = seq;
+          this.save(current);
+        }
+        continue;
+      }
+      const aliases = db
+        .prepare("SELECT alias FROM personal_interest_aliases WHERE owner=? AND topic=?")
+        .all(owner, topic);
+      for (const marker of [
+        current.family,
+        digest(normalize(topic)),
+        ...aliases.map((a) => String(a.alias)),
+      ])
+        mark.run(owner, marker, seq);
+      db.prepare("DELETE FROM personal_interests WHERE owner=? AND topic=?").run(owner, topic);
+    }
+    this.store.changedFor(owner);
+  }
+
   change(
     owner: string,
     id: string,
@@ -427,21 +487,7 @@ export class Interests {
       const { db } = this.store;
       if (changes.some((c) => c.kind === "forget")) {
         if (changes.length !== 1) return;
-        const aliases = db
-          .prepare("SELECT alias FROM personal_interest_aliases WHERE owner=? AND topic=?")
-          .all(owner, topic);
-        for (const marker of new Set([
-          t.family,
-          digest(normalize(topic)),
-          ...aliases.map((a) => String(a.alias)),
-          ...this.why(owner, topic).map(
-            (p) => `${digest(JSON.stringify(["span", p.source, p.version]))}:${p.start}:${p.end}`,
-          ),
-        ]))
-          db.prepare(`INSERT INTO personal_interest_forgotten VALUES(?,?,?) ON CONFLICT(owner,marker)
-            DO UPDATE SET through=MAX(through,excluded.through)`).run(owner, marker, m.seq);
-        db.prepare("DELETE FROM personal_interests WHERE owner=? AND topic=?").run(owner, topic);
-        this.store.changedFor(owner);
+        this.forget(m, t);
         return;
       }
       if (changes.filter((c) => ["stop", "resume", "pause", "clarify"].includes(c.kind)).length > 1)

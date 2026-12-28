@@ -22,7 +22,7 @@ export function ownerSource(
   timeline: Timeline,
   owner: string,
   id: string,
-  mode: "resolved" | "restriction" | "foreground" = "resolved",
+  mode: "resolved" | "restriction" | "foreground" | "fact" = "resolved",
 ): Message | undefined {
   const m = timeline.get(owner, id);
   const { store } = timeline;
@@ -36,10 +36,18 @@ export function ownerSource(
     return;
   const proof = store.db
     .prepare(`SELECT 1 FROM personal_inbox i WHERE i.owner=? AND i.seq=?
-    AND (i.actionable=1 OR (?=1 AND i.reason='interest restriction'))
+    AND (i.actionable=1 OR (?=1 AND i.reason='interest restriction')
+      OR (?=1 AND i.reason IN ('memory restriction','interest restriction')))
     AND (i.status='resolved' OR (?=1 AND i.status='processing'))
     AND NOT EXISTS(SELECT 1 FROM personal_messages c
       WHERE c.owner=i.owner AND c.replyTo=? AND c.kind IN ('deleted','correction') AND c.seq>i.seq)`)
-    .get(owner, m.seq, Number(mode === "restriction"), Number(mode === "foreground"), m.id);
+    .get(
+      owner,
+      m.seq,
+      Number(mode === "restriction"),
+      Number(mode === "fact"),
+      Number(mode === "foreground"),
+      m.id,
+    );
   return proof ? m : undefined;
 }
