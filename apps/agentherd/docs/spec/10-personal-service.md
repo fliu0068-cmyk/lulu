@@ -159,6 +159,10 @@ The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and
 inventory proving source completeness are separate rollout requirements.
 
 Build each experiment in a new explicit directory outside normal package inputs.
+When exporting service sources, include the workspace `tsconfig.base.json` and
+the `tsconfig.json` files in `packages/personal-service`, `packages/herder-loop`
+and `packages/rules`. The build rejects a missing file before writing output.
+These settings affect how Vite compiles class fields.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
@@ -412,6 +416,45 @@ stop, show its linked status in the conversation after catch-up.
 A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
+
+## Optional managed capabilities
+
+[ADR 0171](../adr/0171-managed-capabilities.md) defines a separate opt-in host
+configuration. Keep the ordinary managed profile read-only. For a candidate,
+set `capabilities` to 1 in the private host configuration and provide a private
+`capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
+an IANA `zone` and a nonempty `enable` array of unique capability names.
+The managed controller owns the fixed account. A change detected in either
+file invalidates the selection until a new start.
+
+The built-in `reminders` interpreter receives the current message, time,
+zone and appointment targets. It has no tools and uses the host's metered
+stream. The existing reminder validator checks the complete source and actual
+revision. Operator-injected `research`, `save` and `pickup` require a matching
+foreground interpreter. A research adapter must match the zone and provide
+`available`, `provider.search`, `provider.read` and `provider.decide`. An optional
+`classify` must be callable. Reject an incomplete adapter before attaching the
+listener. Select `mail` alone with an owner-scoped mail adapter. A disabled
+feature cannot be invoked by an interpreter. No personal approvals or coding
+processes are added.
+
+For a combined profile, first interpret the whole owner turn for pending work.
+A stop wins before any new appointment. Apply a specific interest restriction
+before creating the appointment in the same transaction. Earlier or recovered
+input can narrow existing work. Hold any superseded appointment or unresolved
+combination. A completed pickup advances the unrelated appointment review
+in its transaction, including a missing or ambiguous original.
+
+Share one listener and one writer. Start schedules after recovery, never while
+draining backlog. Stop schedules before detaching and on a broken receive
+boundary. A timer can flush only its own opening. Recheck the selection and
+binding before a transport call. A stopped or unknown request cannot be
+submitted again on reconnect. Check the selection again before each poll.
+Managed research requires a matching, unblocked binding and a drain no more
+than ten minutes old. Recheck before each source request. Interrupt pending
+research when this window expires, even if a poll never settles. After a gap,
+wait for a continuous empty page before resuming. A stale wake consumes no
+search slot.
 
 ## Signed program changes
 

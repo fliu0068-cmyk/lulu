@@ -3,4 +3,10 @@
 export { type HostChannel, type HostChannelState, hostCommand, managedHost } from "./host.ts";
 export { checkDatabase, hostFiles, privateDirectory, readPrivate } from "./host-files.ts";
 export { modelAttempts } from "./host-model.ts";
+export {
+  appointmentInterpreter,
+  type ManagedAdapters,
+  managedCapabilities,
+  profileBinding,
+} from "./managed-capabilities.ts";
 export * from "./run.ts";

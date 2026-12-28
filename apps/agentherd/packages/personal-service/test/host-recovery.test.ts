@@ -9,7 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { Writable } from "node:stream";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import { expect, test, vi } from "vitest";
+import { type HostChannel, managedHost } from "../src/host.ts";
 import { redeemInvitation } from "../src/host-files.ts";
+import { profileBinding } from "../src/managed-capabilities.ts";
 import { PersonalService } from "../src/run.ts";
 
 const account = { owner: "owner", sender: "phone", bot: "bot", generation: 1 };
@@ -24,7 +26,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function configure(root: string) {
+async function configure(root: string, capabilities = false) {
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
   await once(probe, "listening");
@@ -37,6 +39,7 @@ async function configure(root: string) {
       mode: "deepseek-flash",
       port: address.port,
       maxRequests: 1,
+      ...(capabilities ? { capabilities: 1 } : {}),
       maxOutputTokens: 128,
     }),
     { mode: 0o600 },
@@ -578,3 +581,87 @@ test("a rejected delivery reports offline before the next poll or listener exit"
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("an operator can start, pause and reopen a metered reminder profile without replay", async () => {
+  const root = mkdtempSync(join(tmpdir(), "selected-"));
+  const local = { ...account, owner: "local-deepseek-flash" };
+  const file = join(root, "capabilities.json");
+  const policy = JSON.stringify({
+    version: 1,
+    binding: profileBinding(local),
+    zone: "UTC",
+    enable: ["reminders"],
+  });
+  const key = randomBytes(24).toString("hex");
+  const text = "At noon remind me to read notes";
+  let writer: PersonalService | undefined;
+  let attached = 0;
+  let calls = 0;
+  const channel: HostChannel = {
+    managedReadOnly: true,
+    binding: { bot: local.bot, sender: local.sender, generation: 1 },
+    adapters: {
+      appointment: async ({ input }) => {
+        calls++;
+        return {
+          op: "schedule",
+          span: [0, input.text.length],
+          body: [input.text.indexOf("read"), input.text.length],
+          due: Date.now() + 300000,
+        };
+      },
+    },
+    attach(service, binding) {
+      expect(attached).toBe(0);
+      attached++;
+      writer = service;
+      const waiter = deferred();
+      service.receive({
+        ...binding,
+        previous: service.inbox.cursor(local.owner) ?? "",
+        next: "ok",
+        messages: [],
+        continuous: true,
+      });
+      return {
+        done: waiter.promise,
+        async stop() {
+          attached--;
+          waiter.resolve();
+        },
+      };
+    },
+  };
+  let host: Awaited<ReturnType<typeof managedHost>>;
+  try {
+    await configure(root, true);
+    writeFileSync(file, policy, { mode: 0o600 });
+    await managedHost("init", root, key, channel);
+    host = await managedHost("serve", root, key, channel);
+    if (!host || !writer) throw Error("missing service");
+    const live: PersonalService = writer;
+    const session = live.devices.pair(live.devices.invite(local.owner));
+    live.devices.send(session.token, { requestId: "one", text });
+    await live.idle(local.owner);
+    expect(live.reminders?.list()).toHaveLength(1);
+    expect(calls).toBe(1);
+    await expect(managedHost("serve", root, key, channel)).rejects.toThrow();
+    expect(attached).toBe(1);
+    await host.stop();
+    expect(attached).toBe(0);
+    writeFileSync(file, policy.replace("reminders", "shell"));
+    await expect(managedHost("serve", root, key, channel)).rejects.toThrow();
+    expect(attached).toBe(0);
+    writeFileSync(file, policy);
+    host = await managedHost("serve", root, key, channel);
+    expect(writer).not.toBe(live);
+    expect(writer.reminders?.list()).toHaveLength(1);
+    writer.devices.stop(session.token, "stop-after-restart");
+    expect(writer.reminders?.list()[0].reason).toBe("stopped");
+    expect(calls).toBe(1);
+    expect(host?.usage().attempts).toBe(0);
+  } finally {
+    await host?.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
