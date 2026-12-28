@@ -957,7 +957,12 @@ and the correction resolves it. Repeat without a saved proof and require
 silence. Upgrade a two-field finding with two opposing passages, each about
 one field. Recover the exact passages separately. Keep any unchecked field
 on hold after a narrower read. Require both publishers' named corrections
-before a single opening. A backup series that already had the table must retain it.
+before a single opening. Mix two jobs in one old round. Recover the unrelated
+job and the disputed passage in both orders. Only a checked correction may
+publish the first job. Repeat with only the unrelated proof and require
+silence. Alter its text at the same URL and version, then check another owner,
+another watch and a dispute without a trace. None may lose its hold.
+A backup series that already had the table must retain it.
 
 Keep one finding waiting while a second topic gets a turn. Repeat empty
 rounds, introduce new evidence and pass the owner's deadline. Compare typing,

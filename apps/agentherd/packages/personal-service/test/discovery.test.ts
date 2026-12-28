@@ -941,8 +941,8 @@ test("a correction omitted by extraction cannot retract a conflicting edition", 
   expect(f.decide).not.toHaveBeenCalled();
 });
 
-test("conflicting editions of another job cannot veto a queued job in the same watch", async () => {
-  const f = fixture({
+function jobFixture() {
+  return fixture({
     provider: { choose: compare },
     interpret: async ({ input }) => ({
       pending: "unrelated",
@@ -962,27 +962,39 @@ test("conflicting editions of another job cannot veto a queued job in the same w
       ],
     }),
   });
+}
+
+function jobOriginal(now: number, link: string, subject: string, deadline: string) {
+  const facts = Object.entries({
+    workplace: "南京",
+    role: "Java",
+    position: "实习",
+    employer: "乙公司",
+    contract: "直接签约",
+    deadline,
+  }).map(([field, value]) => ({ field, value, quote: `${field}: ${value}` }));
+  return {
+    ...original(now, subject),
+    url: link,
+    supersedes: undefined,
+    excerpt: [subject, ...facts.map((f) => f.quote)].join("\n"),
+    facts,
+  };
+}
+
+test("conflicting editions of another job cannot veto a queued job in the same watch", async () => {
+  const f = jobFixture();
   f.search
     .mockResolvedValueOnce([{ url }])
     .mockResolvedValue([{ url: competing }, { url: correction }]);
-  f.read.mockImplementation(async ({ url: link }) => {
-    const subject = link === url ? "J1" : "J2";
-    const facts = Object.entries({
-      workplace: "南京",
-      role: "Java",
-      position: "实习",
-      employer: "乙公司",
-      contract: "直接签约",
-      deadline: link === correction ? "2027-01-13" : "2027-01-15",
-    }).map(([field, value]) => ({ field, value, quote: `${field}: ${value}` }));
-    return {
-      ...original(f.now(), subject),
-      url: link,
-      supersedes: undefined,
-      excerpt: [subject, ...facts.map((f) => f.quote)].join("\n"),
-      facts,
-    };
-  });
+  f.read.mockImplementation(async ({ url: link }) =>
+    jobOriginal(
+      f.now(),
+      link,
+      link === url ? "J1" : "J2",
+      link === correction ? "2027-01-13" : "2027-01-15",
+    ),
+  );
   await f.send("接下来几天留意南京 Java 实习。");
   await f.cycle();
   f.advance(16 * minute);
@@ -990,6 +1002,140 @@ test("conflicting editions of another job cannot veto a queued job in the same w
   expect(message?.text).toContain("J1");
   expect(message?.text).not.toContain("J2");
   expect(openings(f.service)).toHaveLength(1);
+});
+
+test.each(["peer first", "other job first", "other job only"])(
+  "an upgraded mixed-job dispute needs its own opposing proof and correction (%s)",
+  async (order) => {
+    const f = jobFixture();
+    const other = "https://another.example/other-job";
+    const read = (link: string) => {
+      if (link === other) return jobOriginal(f.now(), link, "J2", "2027-01-19");
+      const deadline = link === competing ? "2027-01-13" : "2027-01-15";
+      const source = jobOriginal(f.now(), link, "J1", deadline);
+      if (link === url) return source;
+      if (link === competing) return { ...source, publisher: "B" };
+      return {
+        ...source,
+        publisher: "B",
+        version: "v3",
+        supersedes: "v2",
+        excerpt: `${source.excerpt}\nrevises v2`,
+      };
+    };
+    f.read.mockImplementation(async ({ url }) => read(url));
+    const scan = async (...links: string[]) => {
+      f.search.mockResolvedValue(links.map((url) => ({ url })));
+      f.advance(16 * minute);
+      return f.cycle();
+    };
+    await f.send("接下来几天留意南京 Java 实习。");
+    f.search.mockResolvedValue([{ url }]);
+    await f.cycle();
+    await scan(competing, other);
+    const { store } = f.service;
+    const { db } = store;
+    expect(db.prepare("SELECT state FROM personal_discovery_candidates").get()?.state).toBe(
+      "conflict",
+    );
+    store.write(() => {
+      db.exec("DROP TABLE personal_discovery_assertions");
+      if (order === "other job only") {
+        const trace = db
+          .prepare("SELECT trace FROM personal_discovery_rounds WHERE result='conflict'")
+          .get();
+        const attempts = JSON.parse(String(trace?.trace)) as { target: string }[];
+        db.prepare("UPDATE personal_discovery_rounds SET trace=? WHERE result='conflict'").run(
+          JSON.stringify(attempts.filter((attempt) => attempt.target !== competing)),
+        );
+      }
+      installDiscoveryAssertions(db);
+    });
+    const holds = () =>
+      db
+        .prepare("SELECT field FROM personal_discovery_assertions WHERE edition LIKE 'missing:%'")
+        .all();
+    expect(holds()).toHaveLength(order === "other job only" ? 6 : 12);
+    if (order === "peer first") await scan(competing);
+    await scan(url, other);
+    expect(openings(f.service)).toHaveLength(0);
+    if (order === "other job first") await scan(competing);
+    if (order !== "other job only") expect(holds()).toHaveLength(0);
+    await scan(url);
+    expect(f.decide).not.toHaveBeenCalled();
+    const message = await scan(correction);
+    if (order === "other job only") {
+      expect(f.decide).not.toHaveBeenCalled();
+      expect(openings(f.service)).toHaveLength(0);
+    } else {
+      expect(message?.text).toContain("J1");
+      expect(message?.text).toContain("v3 更正了 v2");
+      expect(message?.text).not.toContain("J2");
+      expect(openings(f.service)).toHaveLength(1);
+    }
+  },
+);
+
+test("a recovered job proof cannot release another owner, watch or untraceable dispute", () => {
+  const { store } = fixture().service;
+  const { db } = store;
+  const inspect = (link: string, subject: string, deadline: string, extra = "") => {
+    const job = jobOriginal(start, link, subject, deadline);
+    const inspected = inspectSource(
+      { ...job, excerpt: job.excerpt + extra },
+      link,
+      { filters: { city: "南京", role: "Java", position: "实习", direct: true } },
+      start,
+      start,
+      "2026-12-27",
+    );
+    if (!inspected || inspected.evidence.issue) throw Error("invalid job");
+    return inspected;
+  };
+  const first = inspect(url, "J1", "2027-01-15");
+  const peer = inspect(competing, "J1", "2027-01-13");
+  const other = inspect(correction, "J2", "2027-01-19");
+  const changed = inspect(correction, "J2", "2027-01-19", "\nUpdated");
+  const scopes = [
+    { owner, topic: "jobs" },
+    { owner, topic: "more" },
+    { owner: "two", topic: "jobs" },
+  ];
+  store.write(() => {
+    for (const scope of scopes) {
+      db.prepare("INSERT INTO personal_interests VALUES(?,?,?,'{}')").run(
+        scope.owner,
+        scope.topic,
+        scope.topic,
+      );
+      const reports = discoveryAssertions(db, scope);
+      reports.record(first.evidence);
+      reports.hold(first.evidence, peer.evidence.proof);
+      reports.hold(first.evidence, other.evidence.proof);
+      if (scope === scopes[0]) reports.hold(first.evidence, "");
+      reports.record(peer.evidence, peer.assertions);
+    }
+    const holds = () =>
+      db
+        .prepare(
+          "SELECT owner,topic,edition FROM personal_discovery_assertions WHERE edition LIKE 'missing:%'",
+        )
+        .all();
+    const target = discoveryAssertions(db, scopes[0]);
+    target.record(other.evidence);
+    target.record(changed.evidence, changed.assertions);
+    expect(holds()).toHaveLength(24);
+    target.record(other.evidence, other.assertions);
+    const remaining = holds();
+    expect(remaining).toHaveLength(18);
+    expect(
+      remaining
+        .filter((row) => row.owner === owner && row.topic === "jobs")
+        .map((row) => row.edition),
+    ).toEqual(Array(6).fill("missing:"));
+    expect(target.issue(other.evidence)).toBeUndefined();
+    expect(target.issue(first.evidence)).toBe("conflict");
+  });
 });
 
 test("a new owner message during expression releases the writer and prevents a stale publication", async () => {

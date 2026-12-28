@@ -7,12 +7,13 @@ import { digest } from "./store.ts";
 
 // A missing edition never matches an edition digest, even when a correction names a plausible version.
 const missing = (proof: string) => `missing:${proof}`;
+const validProof = /^[a-f0-9]{64}$/u;
 
 function recordedProofs(trace: string) {
   try {
     const attempts: ResearchReport["attempts"] = JSON.parse(trace);
     return attempts.flatMap(({ source }) =>
-      source?.proof && /^[a-f0-9]{64}$/u.test(source.proof) ? [source.proof] : [],
+      source?.proof && validProof.test(source.proof) ? [source.proof] : [],
     );
   } catch {
     return [];
@@ -71,8 +72,18 @@ export function discoveryAssertions(
   const find = db.prepare(`SELECT edition,value,replaces FROM personal_discovery_assertions
     WHERE owner=? AND topic=? AND subject=? AND field=?`);
 
+  // Old traces grouped proofs by round. Only a fresh read binds one to its subject.
+  // A hold has no fact digest, so its value can track which half of the check arrived first.
+  const pending = db.prepare(`SELECT subject,field,value FROM personal_discovery_assertions
+    WHERE owner=? AND topic=? AND edition=?`);
   const recover = db.prepare(`DELETE FROM personal_discovery_assertions
     WHERE owner=? AND topic=? AND subject=? AND field=? AND edition=?`);
+  const elsewhere = db.prepare(`UPDATE personal_discovery_assertions SET value='other-subject'
+    WHERE owner=? AND topic=? AND subject=? AND field=? AND edition=? AND value=''`);
+  const release = db.prepare(`DELETE FROM personal_discovery_assertions
+    WHERE owner=? AND topic=? AND subject=? AND edition GLOB 'missing:?*' AND value='other-subject'`);
+  const identified = db.prepare(`UPDATE personal_discovery_assertions SET value='dispute-found'
+    WHERE owner=? AND topic=? AND subject=? AND edition GLOB 'missing:?*' AND value=''`);
 
   function hold(source: SourceEvidence, proof: string) {
     const subject = digest(normalize(source.subject));
@@ -80,16 +91,46 @@ export function discoveryAssertions(
       insert.run(owner, topic, subject, normalize(field), missing(proof), "", "");
   }
 
+  function recoverPassage(
+    subject: string,
+    evidence: SourceEvidence,
+    checkedPassage: readonly PublicFact[],
+  ) {
+    const proof = missing(evidence.proof);
+    const matches = pending.all(owner, topic, proof);
+    if (!matches.length) return;
+    const fields = new Set(
+      [...evidence.unknown, ...evidence.facts.map((f) => f.field)].map(normalize),
+    );
+    let disputed = false;
+    for (const row of matches) {
+      if (!fields.has(String(row.field))) continue;
+      if (row.subject !== subject && row.value !== "dispute-found") {
+        elsewhere.run(owner, topic, row.subject, row.field, proof);
+        continue;
+      }
+      recover.run(owner, topic, row.subject, row.field, proof);
+      if (row.subject !== subject || disputed) continue;
+      const saved = find.all(owner, topic, subject, row.field);
+      disputed = checkedPassage.some(
+        ({ field, value }) =>
+          normalize(field) === row.field &&
+          saved.some((r) => !String(r.edition).startsWith("missing:") && r.value !== digest(value)),
+      );
+    }
+    // If every recovered proof belongs elsewhere, the old dispute is still unexplained.
+    if (disputed) {
+      release.run(owner, topic, subject);
+      identified.run(owner, topic, subject);
+    }
+  }
+
   function record(evidence: SourceEvidence, checkedPassage?: readonly PublicFact[]) {
     const subject = digest(normalize(evidence.subject));
     const key = edition(evidence.publisher, evidence.version);
-    // Only a fresh inspection can replace a hold. The excerpt also settles which
-    // requested fields it never mentioned. A later watch may ask about fewer fields.
-    if (checkedPassage) {
-      const fields = [...evidence.unknown, ...evidence.facts.map((fact) => fact.field)];
-      for (const field of fields)
-        recover.run(owner, topic, subject, normalize(field), missing(evidence.proof));
-    }
+    // Saved imports do not count. Only an inspection covers fields absent from the passage.
+    if (checkedPassage && validProof.test(evidence.proof))
+      recoverPassage(subject, evidence, checkedPassage);
     // A passage omitted by extraction can veto. It cannot remove an earlier veto.
     const replaces =
       evidence.supersedes && !evidence.issue && !evidence.unknown.length
