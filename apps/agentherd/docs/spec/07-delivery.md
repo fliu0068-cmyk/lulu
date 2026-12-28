@@ -908,6 +908,29 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-PERSONAL-MAIL
+
+Use the isolated [Pi stream tests](../../packages/personal-service/test/mail-model.test.ts)
+for NL01–08. Compare advice and execution, drafting and writing for immediate
+delivery, resolving a recipient after each, and stopping or continuing an
+existing conditional request after a quotation. Inspect the actual tool list,
+full text, evidence ranges, step order, recipient source and version. Change the
+model output independently. Reject a truncated interpretation, extra CC, foreign
+address, late withdrawal, missing condition, wrong edition and bare recipient.
+
+In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
+verify body, attachment and weekly results separately. Compare exact bytes,
+then corrupt, retire or rename the source, revoke support and change the account.
+A name inside a filename must never become a destination. A quoted body can
+have an independent named attachment. Inject a local clock, repeated ticks,
+an absent or conflicting final, different time zones, revised rules, a stop,
+a gap, interruption before claim and timeout after claim. Reopen the writer.
+Inspect receipts and count actual submissions across recovery. Retain the
+[paired service](../../packages/personal-service/test/mail-service.test.ts) and
+[action fault](../../packages/personal-service/test/action-faults.test.ts) checks
+for WX01, WX02, WX08, T04–06 and T13. Scripted streams and local adapters do
+not measure a real model or prove live email delivery.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

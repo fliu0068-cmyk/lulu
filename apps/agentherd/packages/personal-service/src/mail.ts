@@ -1,10 +1,11 @@
 import { bounded } from "./bounded.ts";
-import { type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts";
+import { attachmentAt, type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts";
 import {
   type Choice,
   checkDecision,
   type MailDecision,
   type MailEnvelope,
+  type MailOccurrence,
   type MailOptions,
   type MailResult,
   type MailTurn,
@@ -13,8 +14,18 @@ import {
   type Selection,
   select,
   type Target,
+  trace,
   verified,
+  type WeeklyRule,
 } from "./mail-policy.ts";
+import {
+  due,
+  occurrences,
+  prepareOccurrence,
+  publishOccurrence,
+  type WeeklySchedule,
+  weeklyKey,
+} from "./mail-weekly.ts";
 import { linkOriginal, originalsAt } from "./originals.ts";
 import { digest } from "./store.ts";
 import type { Message } from "./types.ts";
@@ -25,11 +36,15 @@ export type {
   MailContact,
   MailDecision,
   MailEnvelope,
+  MailFinal,
   MailIntent,
+  MailOccurrence,
   MailOptions,
   MailResult,
+  MailTrace,
   MailTurn,
   Recipient,
+  WeeklyRule,
 } from "./mail-policy.ts";
 
 interface Request {
@@ -40,7 +55,8 @@ interface Request {
   recipient?: Recipient;
   account?: string;
   choices?: Choice[];
-  clarification?: { id: string; proof: string; qualifier: string };
+  clarification?: { id: string; proof: string; qualifier?: string };
+  weekly?: WeeklySchedule;
   target?: Target;
   when?: string;
 }
@@ -106,7 +122,12 @@ export class PersonalMail {
     const { result } = row;
     if (!result.actionId) return result;
     const { state, stopped, receipt } = this.#s.actions.get(owner, result.actionId);
-    return { ...result, state, stopped, receipt };
+    return {
+      ...result,
+      state: row.weekly && state === "ready" ? "scheduled" : state,
+      stopped,
+      receipt,
+    };
   }
 
   #input(owner: string, id: string, status: "pending" | "resolved") {
@@ -175,7 +196,10 @@ export class PersonalMail {
     const previous = this.#previous(input);
     const pending = actions
       .list(owner)
-      .filter((a) => a.state === "ready" && a.step === "mail:body")
+      .filter(
+        (a) =>
+          a.state === "ready" && ["mail:body", "mail:attachment", "mail:weekly"].includes(a.step),
+      )
       .map((a) => a.source);
     const timeout = AbortSignal.timeout(30_000);
     const guard = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -189,6 +213,7 @@ export class PersonalMail {
       const candidates = named.length
         ? named
         : originalsAt(store, input, { kind: "document", referencedCopy: true });
+      const attachments = originalsAt(store, { ...input, replyTo: undefined }, { named: true });
       const decision = await interpret(this.#options, {
         input: Object.freeze({ ...input }),
         history: timeline.recent(owner, input.seq),
@@ -196,6 +221,10 @@ export class PersonalMail {
         signal: guard,
         pending,
         documentsOmitted: candidates.length > 8,
+        attachmentsOmitted: attachments.length > 8,
+        attachments: attachments
+          .slice(0, 8)
+          .map(({ artifactId, title, kind, version }) => ({ artifactId, title, kind, version })),
         findDocument: (title, version) => {
           guard.throwIfAborted();
           if (
@@ -252,11 +281,15 @@ export class PersonalMail {
   #apply(input: Message, d: MailDecision): MailResult {
     const { owner, id: source } = input;
     const { inbox, timeline, store, actions } = this.#s;
-    const row: Request = { result: held(source), proof: proof(input), created: store.now() };
+    const row: Request = {
+      result: { ...held(source), trace: trace(input, d) },
+      proof: proof(input),
+      created: store.now(),
+    };
     if (d.op === "uncertain") throw Error("Unknown meaning");
     if (d.op === "stop") {
       inbox.resolve(owner, input.seq, "stop");
-      const submitted = actions.list(owner).filter((a) => a.stopped && a.step === "mail:body");
+      const submitted = actions.list(owner).filter((a) => a.stopped && a.step.startsWith("mail:"));
       const note = submitted.some((a) => a.state === "accepted")
         ? "此前有邮件已受理，无法撤回，是否送达未知。"
         : submitted.some((a) => a.state === "submitting" || a.state === "unknown")
@@ -286,24 +319,42 @@ export class PersonalMail {
       row.result.state = draft ? "composed" : "advice";
       return this.#record(owner, row);
     }
-    if (d.op === "resume" || d.op === "clarify") {
+    if (d.op === "resume" || d.op === "clarify" || d.op === "supply-recipient") {
       const original = this.#input(owner, d.request, "resolved");
       const pending = original && this.#request(owner, original.id);
       if (!pending || pending.proof !== proof(original)) throw Error("No active mail request");
+      if (pending.result.trace && row.result.trace)
+        pending.result.trace.continuation = {
+          source,
+          op: d.op,
+          instruction: row.result.trace.instruction,
+        };
       let result: MailResult;
       if (d.op === "resume") {
         const ready = this.result(owner, d.request);
-        if (ready?.state !== "ready") throw Error("No pending step");
-        result = ready;
+        if (ready?.state !== "ready" && ready?.state !== "scheduled")
+          throw Error("No pending step");
+        this.#record(owner, pending);
+        result = this.result(owner, d.request) ?? held(source);
       } else {
-        if (this.#previous(input)?.original.id !== d.request || !pending.choices?.length)
+        if (this.#previous(input)?.original.id !== d.request)
           throw Error("No current clarification");
-        const choice = select(this.#options, original, pending.recipient, {
-          choices: pending.choices,
-          qualifier: d.qualifier,
-        });
+        let choice: Selection;
+        if (d.op === "supply-recipient") {
+          if (pending.recipient || pending.choices?.length)
+            throw Error("Cannot replace an existing recipient");
+          pending.recipient = d.recipient;
+          pending.clarification = { id: input.id, proof: proof(input) };
+          choice = select(this.#options, input, d.recipient);
+        } else {
+          if (!pending.choices?.length) throw Error("No current choices");
+          choice = select(this.#options, original, pending.recipient, {
+            choices: pending.choices,
+            qualifier: d.qualifier,
+          });
+          pending.clarification = { id: input.id, proof: proof(input), qualifier: d.qualifier };
+        }
         if (!("target" in choice)) throw Error("Unverified clarification");
-        pending.clarification = { id: input.id, proof: proof(input), qualifier: d.qualifier };
         result = this.#prepare(original, pending, choice);
       }
       store.db
@@ -311,9 +362,29 @@ export class PersonalMail {
         .run(owner, source, d.request);
       return result;
     }
+    if (d.op === "weekly") {
+      const weekly = this.#options.weekly;
+      if (!weekly) {
+        row.result.state = "unavailable";
+        this.#publish(owner, row.result);
+        return this.#record(owner, row);
+      }
+      const zone = weekly.timeZone(owner);
+      if (typeof zone !== "string" || !zone.trim()) throw Error("Missing owner time zone");
+      new Intl.DateTimeFormat("en", { timeZone: zone });
+      const { weekday, time, when, title, replace } = d;
+      const rule: WeeklyRule = { weekday, time, when, title, replace };
+      row.weekly = { rule, zone, entries: [] };
+      row.recipient = d.recipient;
+      return this.#prepare(input, row, select(this.#options, input, d.recipient));
+    }
     if (d.op !== "save" && d.op !== "send" && d.op !== "compose-send")
       throw Error("Unsupported request");
     const body = d.op === "compose-send" ? this.#compose(input, d.draft) : d.body;
+    const attachment =
+      d.op !== "save" && d.attachment
+        ? attachmentAt(this.#s, input, d.attachment).proof
+        : undefined;
     const { pinned, saved } = pin(
       this.#s,
       input,
@@ -321,8 +392,10 @@ export class PersonalMail {
       d.op === "save" ? d.title : d.saveAs,
       d.op === "compose-send",
       d.op === "save",
+      attachment,
     );
     row.pinned = pinned;
+    if (row.result.trace) Object.assign(row.result.trace, { body, attachment });
     row.result.saved = saved;
     if (d.op === "save") {
       row.result.state = "saved";
@@ -331,7 +404,10 @@ export class PersonalMail {
     }
     row.recipient = d.recipient;
     row.when = d.when;
-    return this.#prepare(input, row, select(this.#options, input, d.recipient));
+    const instruction = attachment
+      ? { ...input, text: input.text.replace(attachment.title, " ") }
+      : input;
+    return this.#prepare(input, row, select(this.#options, instruction, d.recipient));
   }
 
   #compose(input: Message, text: string) {
@@ -349,7 +425,7 @@ export class PersonalMail {
     const { owner, id: source } = input;
     const { actions, timeline } = this.#s;
     const { result, pinned } = row;
-    if (!pinned) throw Error("Missing body");
+    if (!pinned && !row.weekly) throw Error("Missing body");
     if ("unavailable" in selection) {
       result.state = "unavailable";
       this.#publish(owner, result);
@@ -359,7 +435,7 @@ export class PersonalMail {
       const list = selection.choices.map((c) => c.qualifier).join("、");
       const question = list
         ? `你指的是教哪门课的那位（${list}）？`
-        : "未找到可信的收件人。请重新说明要发送的内容和收件人姓名或完整邮箱。";
+        : "收件人是谁？请告诉我姓名或完整邮箱。";
       timeline.publish(
         owner,
         `mail-recipient:${source}`,
@@ -368,23 +444,68 @@ export class PersonalMail {
         source,
       );
     } else {
-      const account = verified(this.#options, owner);
+      const account = verified(this.#options, owner, !!pinned?.attachment);
       if (!account) {
         result.state = "unavailable";
         this.#publish(owner, result);
       } else {
         row.account = account;
         row.target = selection.target;
-        result.actionId = actions.prepare(owner, {
-          source,
-          step: "mail:body",
-          target: targetKey(account, row.target),
-          object: `mail:${digest(JSON.stringify(pinned))}`,
-          version: pinned.body.version,
-          mandate: `mail:${source}`,
-          revision: 1,
-        });
-        result.state = "ready";
+        if (result.trace)
+          result.trace.recipient = selection.target.contact ? "directory" : "owner-address";
+        if (row.weekly) {
+          const replaces = row.weekly.rule.replace;
+          if (replaces) {
+            const prior = this.#request(owner, replaces);
+            if (
+              !prior?.weekly ||
+              !prior.result.actionId ||
+              this.result(owner, replaces)?.state !== "scheduled" ||
+              !this.#input(owner, replaces, "resolved")
+            )
+              throw Error("No current weekly mandate");
+            const guard = actions.get(owner, prior.result.actionId);
+            row.weekly.through = prior.weekly.entries.at(-1)?.period ?? prior.weekly.through;
+            actions.advance(owner, "mandate", guard.mandate, guard.revision + 1);
+          }
+          result.actionId = actions.prepare(owner, {
+            source,
+            step: "mail:weekly",
+            target: targetKey(account, row.target),
+            object: weeklyKey(row.weekly),
+            version: 1,
+            mandate: `mail:${source}`,
+            revision: 1,
+          });
+          result.state = "scheduled";
+          const { rule, zone } = row.weekly;
+          timeline.publish(
+            owner,
+            `mail-scheduled:${source}`,
+            "已安排每周" +
+              "一二三四五六日"[rule.weekday - 1] +
+              " " +
+              rule.time +
+              "（" +
+              zone +
+              "）发送《" +
+              rule.title +
+              "》。仅发送本周符合条件的定稿。",
+            "status",
+            source,
+          );
+        } else if (pinned) {
+          result.actionId = actions.prepare(owner, {
+            source,
+            step: pinned.attachment ? "mail:attachment" : "mail:body",
+            target: targetKey(account, row.target),
+            object: `mail:${digest(JSON.stringify(pinned))}`,
+            version: pinned.body.version,
+            mandate: `mail:${source}`,
+            revision: 1,
+          });
+          result.state = "ready";
+        }
       }
     }
     return this.#record(owner, row);
@@ -396,7 +517,7 @@ export class PersonalMail {
       ready: "发送条件尚未满足，未提交。",
       saved: "",
       unavailable: "邮箱不可用，未发送。",
-      accepted: "邮箱已受理，是否送达未知。",
+      accepted: "邮箱已受理，是否送达未知，是否已读也未知。",
       rejected: "邮箱未受理，未发送。",
       unknown: "提交结果未知，需核对回执。",
       cancelled: "已取消尚未提交的发送。",
@@ -427,19 +548,23 @@ export class PersonalMail {
       row.proof !== proof(input) ||
       !row.pinned ||
       !row.account ||
-      verified(this.#options, owner) !== row.account
+      verified(this.#options, owner, !!row.pinned.attachment) !== row.account
     )
       return;
     const { clarification, choices } = row;
+    let recipientInput = input;
     if (clarification) {
       const reply = this.#input(owner, clarification.id, "resolved");
       if (!reply || clarification.proof !== proof(reply)) return;
+      if (!clarification.qualifier) recipientInput = reply;
     }
     const resolution = select(
       this.#options,
-      input,
+      recipientInput,
       row.recipient,
-      clarification && choices ? { choices, qualifier: clarification.qualifier } : undefined,
+      clarification?.qualifier && choices
+        ? { choices, qualifier: clarification.qualifier }
+        : undefined,
     );
     const step = this.#s.actions.get(owner, actionId);
     if (
@@ -448,12 +573,26 @@ export class PersonalMail {
       step.object !== `mail:${digest(JSON.stringify(row.pinned))}` ||
       step.version !== row.pinned.body.version ||
       step.source !== source ||
-      step.step !== "mail:body"
+      step.step !== (row.pinned.attachment ? "mail:attachment" : "mail:body")
     )
       return;
-    const body = readBody(this.#s, input, row.pinned.body, row.pinned.composed);
-    if (digest(body) !== row.pinned.digest) return;
-    return Object.freeze({ id: actionId, account: row.account, to: resolution.target.to, body });
+    const pinned = row.pinned;
+    const attachment = pinned.attachment && attachmentAt(this.#s, input, pinned.attachment);
+    if (attachment && JSON.stringify(attachment.proof) !== JSON.stringify(pinned.attachment))
+      return;
+    const body = readBody(this.#s, input, pinned.body, pinned.composed, false, pinned.attachment);
+    if (
+      digest(body) !== pinned.digest ||
+      (pinned.length !== undefined && Buffer.byteLength(body) !== pinned.length)
+    )
+      return;
+    return Object.freeze({
+      id: actionId,
+      account: row.account,
+      to: resolution.target.to,
+      body,
+      ...(attachment ? { attachment: { ...attachment.proof, bytes: attachment.bytes } } : {}),
+    });
   }
 
   async submit(owner: string, source: string): Promise<MailResult> {
@@ -491,28 +630,27 @@ export class PersonalMail {
       const step = actions.get(owner, current.actionId);
       actions.advance(owner, "mandate", step.mandate, step.revision + 1);
     } else {
-      const exact = envelope;
-      await actions.submit(owner, current.actionId, (_step, signal) => {
-        const deadline = AbortSignal.timeout(this.#options.timeoutMs ?? 30_000);
-        return bounded(
-          () => this.#options.send(exact, AbortSignal.any([signal, deadline])),
-          deadline,
-        );
-      });
+      await this.#deliver(owner, envelope);
     }
     const result = this.result(owner, current.source) ?? held(source);
     if (result.state !== "ready") this.#publish(owner, result);
     return result;
   }
 
-  async reconcile(owner: string, source: string): Promise<MailResult> {
-    const result = this.result(owner, source);
-    if (!result) return held(source);
+  #deliver(owner: string, envelope: Readonly<MailEnvelope>) {
+    return this.#s.actions.submit(owner, envelope.id, (_step, signal) => {
+      const deadline = AbortSignal.timeout(this.#options.timeoutMs ?? 30_000);
+      return bounded(
+        () => this.#options.send(envelope, AbortSignal.any([signal, deadline])),
+        deadline,
+      );
+    });
+  }
+
+  async #lookup(owner: string, account: string, id: string) {
     const lookup = this.#options.lookup;
-    if (result.state !== "unknown" || !result.actionId || !lookup) return result;
-    const account = this.#request(owner, result.source)?.account;
-    if (!account || account !== verified(this.#options, owner)) return result;
-    await this.#s.actions.reconcile(owner, result.actionId, async (step) => {
+    if (!lookup || verified(this.#options, owner) !== account) return;
+    await this.#s.actions.reconcile(owner, id, async (step) => {
       try {
         return await bounded(
           () => lookup(Object.freeze({ id: step.id, account })),
@@ -522,8 +660,171 @@ export class PersonalMail {
         return { state: "unknown" };
       }
     });
+  }
+
+  async reconcile(owner: string, source: string): Promise<MailResult> {
+    const result = this.result(owner, source);
+    if (!result) return held(source);
+    const row = this.#request(owner, result.source);
+    if (!row?.account || result.state !== "unknown" || !result.actionId || !this.#options.lookup)
+      return result;
+    await this.#lookup(owner, row.account, result.actionId);
     const updated = this.result(owner, result.source) ?? result;
     this.#publish(owner, updated);
     return updated;
+  }
+
+  occurrences(owner: string, source: string): MailOccurrence[] {
+    const schedule = this.#request(owner, source)?.weekly;
+    return schedule ? occurrences(this.#s, owner, schedule) : [];
+  }
+
+  #weeklyTarget(owner: string, row: Request) {
+    const {
+      weekly,
+      account,
+      clarification,
+      choices,
+      result: { source, actionId },
+    } = row;
+    const input = this.#input(owner, source, "resolved");
+    if (
+      !input ||
+      proof(input) !== row.proof ||
+      !account ||
+      !actionId ||
+      !weekly ||
+      this.#options.weekly?.timeZone(owner) !== weekly.zone ||
+      verified(this.#options, owner) !== account
+    )
+      return;
+    const guard = this.#s.actions.get(owner, actionId);
+    if (
+      guard.source !== source ||
+      guard.step !== "mail:weekly" ||
+      guard.object !== weeklyKey(weekly) ||
+      guard.state !== "ready" ||
+      guard.stopped ||
+      this.#s.actions.pauseReason(owner, actionId)
+    )
+      return;
+    const reply = clarification && this.#input(owner, clarification.id, "resolved");
+    if (clarification && (!reply || clarification.proof !== proof(reply))) return;
+    const selection = select(
+      this.#options,
+      reply && !clarification?.qualifier ? reply : input,
+      row.recipient,
+      clarification?.qualifier && choices
+        ? { choices, qualifier: clarification.qualifier }
+        : undefined,
+    );
+    if (!("target" in selection) || targetKey(account, selection.target) !== guard.target) return;
+    return { guard, account, to: selection.target.to };
+  }
+
+  /** Called by a trusted local clock. Never start a listener or a background timer here. */
+  async tick(owner: string) {
+    const { actions, store } = this.#s;
+    if (store.db.isTransaction) throw Error("Clock requires a durable claim");
+    if (actions.pauseReason(owner)) return;
+    const steps = actions.list(owner);
+    for (const step of steps) {
+      if (actions.pauseReason(owner)) return;
+      if (
+        step.state === "unknown" &&
+        (step.step === "mail:body" || step.step === "mail:attachment")
+      )
+        await this.reconcile(owner, step.source);
+    }
+    if (!this.#options.weekly) return;
+    for (const guard of steps.filter((a) => a.step === "mail:weekly")) {
+      const { source } = guard;
+      const saved = this.#request(owner, source);
+      if (!saved?.weekly || !saved.account || saved.result.actionId !== guard.id) continue;
+      for (const e of this.occurrences(owner, source)) {
+        if (!e.actionId || actions.pauseReason(owner)) continue;
+        if (e.state === "ready") {
+          // A prior tick ended between preparation and claim. Retire its unique object,
+          // never the standing rule. A submitted or unknown step must go through lookup.
+          const orphan = actions.get(owner, e.actionId);
+          if (
+            orphan.state !== "ready" ||
+            orphan.source !== source ||
+            orphan.mandate !== guard.mandate ||
+            orphan.step !== e.step ||
+            orphan.started !== null
+          )
+            continue;
+          actions.advance(owner, "object", orphan.object, orphan.version + 1);
+        } else if (e.state === "unknown") {
+          await this.#lookup(owner, saved.account, e.actionId);
+        } else continue;
+        const updated = this.occurrences(owner, source).find((o) => o.actionId === e.actionId);
+        if (updated && updated.state !== "unknown")
+          publishOccurrence(this.#s, owner, source, updated);
+      }
+      if (guard.state !== "ready" || actions.pauseReason(owner, guard.id)) continue;
+      try {
+        const outcome = store.write(() => {
+          const row = this.#request(owner, source);
+          if (!row?.weekly || row.result.actionId !== guard.id) return;
+          const schedule = row.weekly;
+          const slot = due(schedule, row.created, store.now());
+          if (!slot) return;
+          if (
+            occurrences(this.#s, owner, schedule).some((e) =>
+              ["unknown", "submitting", "ready"].includes(e.state),
+            )
+          )
+            return;
+          const target = this.#weeklyTarget(owner, row);
+          if (!target) throw Error("Weekly mandate no longer matches");
+          const { entry, body } = prepareOccurrence(
+            this.#s,
+            this.#options,
+            target.guard,
+            schedule,
+            slot,
+          );
+          schedule.entries.push(entry);
+          this.#record(owner, row);
+          if (!entry.actionId || !body) {
+            publishOccurrence(this.#s, owner, source, entry);
+            return;
+          }
+          return {
+            envelope: Object.freeze({
+              account: target.account,
+              to: target.to,
+              id: entry.actionId,
+              body,
+            }),
+            row,
+          };
+        });
+        if (!outcome) continue;
+        const { row, envelope } = outcome;
+        const current = this.#weeklyTarget(owner, row);
+        if (!current || current.to !== envelope.to || current.account !== envelope.account) {
+          actions.advance(owner, "mandate", guard.mandate, guard.revision + 1);
+          continue;
+        }
+        await this.#deliver(owner, envelope);
+        const updated = this.occurrences(owner, source).find((o) => o.actionId === envelope.id);
+        if (updated) publishOccurrence(this.#s, owner, source, updated);
+      } catch {
+        // A broken local snapshot disables only this rule. A durable claim still forbids resending.
+        if (!store.db.isOpen) return;
+        actions.advance(owner, "mandate", guard.mandate, guard.revision + 1);
+        if (this.#s.timeline.get(owner, source)?.kind !== "deleted")
+          this.#s.timeline.publish(
+            owner,
+            `mail-rule-held:${source}`,
+            "无法核对定稿或邮箱，已停用这项周期发送。请核对历史回执。",
+            "status",
+            source,
+          );
+      }
+    }
   }
 }

@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0173](../adr/0173-personal-mail-instructions.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -151,6 +151,44 @@ submission. A destination needs a unique trusted contact or a verified explicit
 recipient in the owner's instruction. Pin the exact source edition. Keep successful
 private saves if account lookup fails. Mail and owner pickup have separate step keys.
 Unknown submission results need independent evidence before resolution.
+
+### Optional mail instructions
+
+Use `createMailClassifier({model, streamFn})` for a one-call Pi adapter. Supply the
+complete request and quote, at most 24 recent whole turns, pending request IDs,
+clarification choices and bounded file metadata. The sole proposal tool is
+`interpret_mail`. No directory addresses, account keys, file bytes or provider
+handles are supplied by the service. Reject extra tools, partial text, invalid
+arguments, an omitted ending or an unsupported step order. The stored trace uses
+zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
+classifier can omit evidence and receives a full-turn range in its trace.
+
+Keep advice and drafting in chat. A send after writing pins the exact new chat
+version. Ask only for the missing recipient. A direct reply within 15 minutes can
+supply that name or resolve one of the original verified choices. An intervening
+owner turn, changed contact or withdrawn request prevents continuation. A resume
+keeps the original body, target and condition. Treat quoted words and filenames
+as data. Separate failures of the account or provider from a successful save.
+
+| Operation | Bound evidence | Result |
+| --- | --- | --- |
+| Body | Owner instruction, one verified contact or direct complete address, exact chat or document version, optional condition | One `mail:body` claim and a provider outcome |
+| Attachment | Explicit file title and edition, intake cutoff, verified identity, original length and digest, independent account support | One `mail:attachment` claim for the body and exact bytes together. Never substitute a body-only delivery |
+| Weekly | Explicit weekday and HH:mm, owner time zone, title, finalization condition and recipient | A standing `mail:weekly` rule plus one recorded outcome per observed due week. The rule itself never calls the provider |
+
+A trusted caller invokes `mail.tick(owner)`. Reconcile unknown submissions by
+account and action ID. For weekly delivery, require a trusted local snapshot of
+exactly one eligible final in the Monday-based local week, finalized by the
+scheduled instant. The request identifies the title and literal condition.
+An ambiguous or missing final skips that occurrence. A repeated clock minute
+cannot create another step. Ignore missed minutes. An abandoned unclaimed step
+is cancelled. A newer rule retains prior receipts and cannot replay a processed
+week. A stopped rule, changed target, unresolved instruction, binding gap or
+inactive recovered request cannot authorize a new submission. Read per-week
+outcomes with `mail.occurrences(owner, source)`. Acceptance leaves delivery and
+reading unknown. The managed host exposes none of these optional operations.
+
+### Recovery and distribution
 
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
