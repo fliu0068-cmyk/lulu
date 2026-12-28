@@ -1175,10 +1175,13 @@ receipt, power-loss recovery or a sleeping Mac.
 Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --originals`
 from the workspace against the installed service and locked channel. Use the
 synthetic transport and a new private test profile. The default answers in
-chat and saves nothing. Missing selection and a different generation both
-fail to start. Select save and pickup on the matching account. Save the
-paired client's quoted draft, edit it, then use the phone to request the
-first revision. Compare its decrypted bytes, receipt and submission count.
+chat and saves nothing. Pause the service and enable capabilities in the
+same manager. Missing selection and a different generation both fail to
+start. Select save and pickup on the matching account. Start without
+replacing the manager and save the paired client's quoted draft. Restart
+the manager, verify that draft in the catalog, then edit it. Use the phone
+to request the first revision. Compare its decrypted bytes, receipt and
+submission count.
 Remove the selection during the next ticket request. Expect no second upload.
 
 In the listener tests, queue an ordinary reply while a reminder or continuation

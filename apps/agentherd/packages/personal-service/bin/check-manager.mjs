@@ -169,12 +169,10 @@ async function checkOriginals() {
   assert.deepEqual(await catalog(), []);
   assert.equal(count("model"), 2);
   await pass("stop");
-  await halt();
 
-  // A new daemon must construct the real host and adapter from the private selection.
+  // The operator can enable originals while the same manager is paused.
   const host = JSON.parse(readFileSync(file("host.json"), "utf8"));
   config("host.json", JSON.stringify({ ...host, capabilities: 1 }));
-  await startDaemon();
   assert.equal((await op("start")).error, "startup", "missing capability selection");
   await pass("stop");
   const { profileBinding } = await import(pathToFileURL(resolve(process.argv[2], "run.mjs")).href);
@@ -196,7 +194,7 @@ async function checkOriginals() {
   assert.equal(count("ticket"), 0);
   assert.equal(count("upload"), 0);
   select(1);
-  await pass("start");
+  assert.deepEqual(await op("start"), { ok: true }, "enable originals on the paused manager");
   await until(async () => (await op("status")).ongoingCanSend, "restored owner context");
   await save();
   await until(async () => (await catalog()).length === 1, "managed original");
@@ -206,6 +204,13 @@ async function checkOriginals() {
   assert.equal(first.version, 1);
   assert.equal(first.length, Buffer.byteLength(draft.text));
   assert.equal(first.digest, createHash("sha256").update(draft.text).digest("hex"));
+  await until(() => count("send") === 5, "save receipt before restart");
+  await pass("stop");
+  await halt();
+  await startDaemon();
+  await pass("start");
+  await until(async () => (await op("status")).ongoingCanSend, "cold start with originals");
+  assert.deepEqual(await catalog(), [first]);
   await client("send", { requestId: randomUUID(), text: "更新《合成.md》第1版为：后来的版本" });
   await until(async () => (await catalog()).length === 2, "managed revision");
   const [, second] = await catalog();
@@ -238,6 +243,8 @@ async function checkOriginals() {
     JSON.stringify({
       synthetic: true,
       readOnlyDefault: true,
+      sameDaemonOptIn: true,
+      coldRestart: true,
       versions: 2,
       uploads: 1,
       revoked: true,

@@ -102,8 +102,8 @@ export function controller(root, adapters) {
       const verified = renewal;
       renewal = false;
       channel = managedChannel(vault,verified,state => { weixin = state; });
-      // Selection and each decision are still gated by the pinned private profile.
-      if (files.capabilities) channel.adapters = { interpret: interpretOriginals, ...adapters };
+      // The host reads the current selection on each start, including after a pause.
+      channel.adapters = { interpret: interpretOriginals, ...adapters };
       channel.onModelResponse = available => { unavailable = !available; };
       const opened = await managedHost("serve",root,key,channel);
       if (!opened) throw Error("startup");

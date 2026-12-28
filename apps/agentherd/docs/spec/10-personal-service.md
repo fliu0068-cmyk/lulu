@@ -510,8 +510,11 @@ configuration. Keep the ordinary managed profile read-only. For a candidate,
 set `capabilities` to 1 in the private host configuration and provide a private
 `capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
 an IANA `zone` and a nonempty `enable` array of unique capability names.
-The managed controller owns the fixed account. A change detected in either
-file invalidates the selection until a new start.
+The managed controller owns the fixed account. The host reads the current
+configuration on each service start. An operator can pause the service, change
+the selection and start it again in the same manager. Providing an adapter
+alone grants no capability. A change detected in either file while running
+invalidates the selection until a new start.
 
 The built-in `reminders` interpreter receives the current message, time,
 zone and appointment targets. It has no tools and uses the host's metered
