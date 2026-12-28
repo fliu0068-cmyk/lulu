@@ -1030,6 +1030,17 @@ same store between pages, reverse two questions within one page and hold
 an old tie without a numeric position. Check another owner, a new binding
 and the unmanaged path.
 
+### E2E-LULU-MANAGED-CAPABILITIES
+
+In `managed-capabilities.test.ts`, deny an unknown or mismatched selection,
+a changed file and a permissive file mode. Keep unselected adapters idle.
+Use a tool-free fake model to create an appointment and stop it without a
+model call. In `host-recovery.test.ts`, open a metered loopback candidate,
+reject concurrent startup, restart and read one original appointment without
+repeating the decision. In the outer `personal-listener.test.mjs`, drain a
+backlog before arming the only timer, deliver once and stop the listener.
+A synthetic receipt says nothing about a phone.
+
 ### E2E-LULU-PRIVATE-MAC
 
 Run the desktop `personal-owner-*.test.ts` cases with synthetic identities.

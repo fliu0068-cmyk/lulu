@@ -8,6 +8,7 @@ import { HistoryImport, type ImportSnapshot } from "./import.ts";
 import { type Batch, Inbox, matches } from "./inbox.ts";
 import { hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
+import { composeCapabilities, type ManagedCapabilities } from "./managed-capabilities.ts";
 import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
@@ -31,6 +32,7 @@ export type Interpretation = {
   noResearch?: boolean;
 };
 export interface PersonalOptions extends StoreOptions {
+  capabilities?: ManagedCapabilities;
   /** Only authenticated device submissions can start a read-only turn during recovery. */
   managedReadOnly?: boolean;
   conversation?: Conversation;
@@ -46,6 +48,7 @@ export interface PersonalOptions extends StoreOptions {
 
 export class PersonalService {
   readonly store: PersonalStore;
+  readonly capabilities?: ManagedCapabilities;
   readonly timeline: Timeline;
   readonly actions: Actions;
   readonly inbox: Inbox;
@@ -66,6 +69,9 @@ export class PersonalService {
   private closed = false;
 
   constructor(options: PersonalOptions) {
+    options = composeCapabilities(options);
+    const selection = options.capabilities;
+    this.capabilities = selection;
     const managed = options.managedReadOnly === true;
     if (
       managed &&
@@ -80,9 +86,7 @@ export class PersonalService {
     if (options.reminders !== undefined) {
       if (
         (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
-        options.interpret ||
-        options.mail ||
-        options.proactive
+        (!selection && (options.interpret || options.mail || options.proactive))
       )
         throw Error("incompatible reminder capabilities");
       validateReminderOptions(options.reminders);
@@ -92,15 +96,39 @@ export class PersonalService {
       ...options,
       checkProfile(db, existing) {
         options.checkProfile?.(db, existing);
-        if (existing && options.reminders) checkReminderProfile(db, options.reminders.owner);
+        if (existing && selection) {
+          const expected = selection.account;
+          const row = db
+            .prepare("SELECT owner,bot,sender,generation FROM personal_bindings LIMIT 1")
+            .get();
+          if (
+            !row ||
+            row.owner !== expected.owner ||
+            row.sender !== expected.sender ||
+            row.bot !== expected.bot ||
+            row.generation !== expected.generation ||
+            db.prepare("SELECT 1 FROM personal_owners WHERE owner!=?").get(expected.owner)
+          )
+            throw Error("incompatible capability profile");
+        } else if (existing && options.reminders) checkReminderProfile(db, options.reminders.owner);
       },
     });
     this.timeline = new Timeline(this.store);
     this.actions = new Actions(this.store);
-    this.inbox = new Inbox(this.store, this.timeline, this.actions, managed || !!options.reminders);
+    this.inbox = new Inbox(
+      this.store,
+      this.timeline,
+      this.actions,
+      managed || !!options.reminders || !!selection,
+    );
     if (options.reminders) {
       try {
-        this.reminders = new Reminders(this.store, this.timeline, options.reminders);
+        this.reminders = new Reminders(
+          this.store,
+          this.timeline,
+          options.reminders,
+          selection?.current,
+        );
       } catch (error) {
         this.store.close();
         throw error;
@@ -126,7 +154,7 @@ export class PersonalService {
       this.inbox,
       this.artifacts,
       (owner, seq) => {
-        if (managed) {
+        if (managed || (selection && this.inbox.binding(owner)?.recovering)) {
           this.supersedeDesktop(owner);
           this.desktop.set(owner, seq);
         }
@@ -246,6 +274,12 @@ export class PersonalService {
 
   private async processTurn(owner: string, submitted?: number) {
     const binding = this.inbox.binding(owner);
+    const selected = this.capabilities;
+    if (
+      selected &&
+      (!selected.current() || !matches(binding, selected.account) || binding?.blocked)
+    )
+      return;
     if (binding?.recovering && submitted === undefined) return;
     const rows = this.inbox.pending(owner);
     const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
@@ -277,6 +311,7 @@ export class PersonalService {
     const turn: Turn = { input, history: fixed, reference, signal: controller.signal };
     const active = () =>
       !this.closed &&
+      (!selected || (selected.current() && matches(this.inbox.binding(owner), selected.account))) &&
       this.store.head(owner).latest === input.seq &&
       this.store.head(owner).stopped < input.seq &&
       (isolated
@@ -325,25 +360,27 @@ export class PersonalService {
             controller.signal,
           );
           if (!active() || controller.signal.aborted) return;
-          this.store.write(() => {
-            if (decision.op !== "unrelated" && decision.op !== "cancel") {
-              this.inbox.resolve(owner, prior.seq, "uncertain");
-              this.timeline.publish(
-                owner,
-                `paused:${prior.id}`,
-                "前一条消息尚未判断，相关操作已暂停。",
-                "status",
-                prior.id,
-              );
-              return;
-            }
-            this.inbox.resolve(owner, prior.seq, "unrelated");
-            this.reminders?.apply(prior, decision, true);
-            this.store.db
-              .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
-              .run(owner, prior.seq);
-          });
-          continue;
+          if (decision.op !== "unrelated" || !this.options.interpret) {
+            this.store.write(() => {
+              if (decision.op !== "unrelated" && decision.op !== "cancel") {
+                this.inbox.resolve(owner, prior.seq, "uncertain");
+                this.timeline.publish(
+                  owner,
+                  `paused:${prior.id}`,
+                  "前一条消息尚未判断，相关操作已暂停。",
+                  "status",
+                  prior.id,
+                );
+                return;
+              }
+              this.inbox.resolve(owner, prior.seq, "unrelated");
+              this.reminders?.apply(prior, decision, true);
+              this.store.db
+                .prepare("UPDATE personal_inbox SET actionable=0 WHERE owner=? AND seq=?")
+                .run(owner, prior.seq);
+            });
+            continue;
+          }
         }
         const open = this.actions
           .list(owner)
@@ -364,6 +401,7 @@ export class PersonalService {
         if (meaning === "unrelated" && unreviewed(row)) meaning = "uncertain";
         this.store.write(() => {
           this.inbox.resolve(owner, row.seq, meaning);
+          if (meaning === "unrelated") this.reminders?.reviewed(prior);
           if (
             meaning === "unrelated" &&
             restrictions !== undefined &&
@@ -443,6 +481,7 @@ export class PersonalService {
       // outage must not turn that judgment into a hold or release other work.
       if (
         this.reminders &&
+        !this.options.interpret &&
         binding &&
         this.options.reminders?.owner === owner &&
         decision.pending === "unrelated" &&
@@ -543,7 +582,10 @@ export class PersonalService {
           receipt += `\n已另存《${version.title}》第 ${version.version} 版。`;
         }
         // A batch may contain an amended request. Respond once, to the complete ordered batch.
-        if (!reminderReviewed) this.inbox.resolve(owner, input.seq, "unrelated");
+        if (!reminderReviewed) {
+          this.inbox.resolve(owner, input.seq, "unrelated");
+          this.reminders?.reviewed(input);
+        }
         if (
           decision.interests !== undefined &&
           (!Array.isArray(decision.interests) || decision.interests.length)

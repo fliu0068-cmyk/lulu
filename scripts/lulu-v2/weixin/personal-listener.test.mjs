@@ -114,3 +114,52 @@ test("a failed poll leaves recovery closed and detaches the original listener",a
     await next.stop();
   } finally {service.close();}
 });
+
+test("one listener arms appointments only after its first drain and releases them on stop", async t => {
+  const service = new PersonalService({
+    path:":memory:",
+    reminders:{owner:account.owner, zone:"UTC", async interpret({input}) {
+      const body = input.text.indexOf("read notes");
+      return {op:"schedule",span:[0,input.text.length],body:[body,input.text.length],due:Date.now()+80};
+    }},
+  });
+  t.after(() => service.close());
+  service.inbox.bind(account,Date.now()-1000);
+  let reads=0, starts=0, stops=0;
+  const original = service.reminders.start.bind(service.reminders);
+  service.reminders.start = (...args) => {
+    assert.equal(Boolean(service.inbox.binding(account.owner).recovering),false);
+    starts++;
+    const release = original(...args);
+    return () => { stops++; release(); };
+  };
+  const sent=[];
+  const api = {
+    async getUpdates({abortSignal}) {
+      reads++;
+      if (reads===1) return page("baseline",{...event("backlog","40"),from_user_id:"another-owner"});
+      if (reads===2) {
+        assert.equal(starts,0);
+        return page("drained");
+      }
+      if (reads===3) return page("live",event("Please remind me to read notes","42"));
+      if (reads===4) return page("again");
+      return waiting(abortSignal);
+    },
+    async sendPersonalText({body}) {
+      sent.push(body.msg.item_list[0].text_item.text);
+      return {ret:0,message_id:String(500+sent.length)};
+    },
+  };
+  const listener = listenPersonal(service,account,auth,api);
+  try {
+    assert.throws(() => listenPersonal(service,account,auth,api),/already attached/u);
+    for(let i=0;i<100 && !sent.includes("read notes");i++) await delay(10);
+    assert.equal(starts,1);
+    assert.equal(sent.filter(text=>text==="read notes").length,1);
+  } finally {
+    await listener.stop();
+  }
+  assert.ok(stops>=1);
+  assert.ok(service.inbox.binding(account.owner).recovering);
+});

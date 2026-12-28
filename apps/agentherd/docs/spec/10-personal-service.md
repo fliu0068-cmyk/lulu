@@ -409,6 +409,31 @@ A reconnect never submits the draft or requests a second notification. Pause,
 revoke and forget are separate confirmed actions. Only the last one removes
 the local connection. See [ADR 0168](../adr/0168-private-mac-connection.md).
 
+## Optional managed capabilities
+
+[ADR 0171](../adr/0171-managed-capabilities.md) defines a separate opt-in host
+configuration. Keep the ordinary managed profile read-only. For a candidate,
+set `capabilities` to 1 in the private host configuration and provide a private
+`capabilities.json` with exactly `version: 1`, `binding` from `profileBinding`,
+an IANA `zone` and a nonempty `enable` array of unique capability names.
+The managed controller owns the fixed account. A change detected in either
+file invalidates the selection until a new start.
+
+The built-in `reminders` interpreter receives the current message, time,
+zone and appointment targets. It has no tools and uses the host's metered
+stream. The existing reminder validator checks the complete source and actual
+revision. Operator-injected `research`, `save` and `pickup` require a matching
+foreground interpreter. Research also requires a separate provider with the
+same zone. Select `mail` alone with an owner-scoped mail adapter. A disabled
+feature cannot be invoked by an interpreter. No personal approvals or coding
+processes are added.
+
+Share one listener and one writer. Start schedules after recovery, never while
+draining backlog. Stop schedules before detaching and on a broken receive
+boundary. A timer can flush only its own opening. Recheck the selection and
+binding before a transport call. A stopped or unknown request cannot be
+submitted again on reconnect.
+
 ## Signed program changes
 
 Provision the private profile, independently verified SSH host, restricted command,

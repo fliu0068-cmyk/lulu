@@ -36,6 +36,7 @@ export function listenPersonal(service, account, credentials, api, options = {})
   const signal = controller.signal;
   const { baseUrl, token } = auth;
   const current = () => {
+    if (service.capabilities && !service.capabilities.current()) throw Error("changed capabilities");
     const row = service.inbox.binding(owner);
     if (row?.sender !== sender || row.bot !== bot || row.generation !== generation || row.blocked)
       throw Error("inactive binding");
@@ -65,6 +66,23 @@ export function listenPersonal(service, account, credentials, api, options = {})
     const previous = current().cursor;
     channel.receive({ previous, next:previous, messages:[], continuous:false });
   }
+  // A receive gap or a stopped listener owns no timer. A later, empty drain
+  // re-arms the same writer, without instantiating another listener.
+  let scheduled = false;
+  let stopAppointments, stopResearch;
+  function disarm() {
+    scheduled = false;
+    stopResearch?.();
+    stopAppointments?.();
+    stopResearch = stopAppointments = undefined;
+  }
+  function schedule() {
+    if (scheduled || signal.aborted || current().recovering) return;
+    if (service.reminders) stopAppointments = channel.startReminders();
+    if (service.proactive) stopResearch = channel.startOpenings();
+    scheduled = true;
+  }
+  signal.addEventListener("abort", disarm, {once:true});
   let queued = false;
   let sending;
   let failed = false;
@@ -97,17 +115,27 @@ export function listenPersonal(service, account, credentials, api, options = {})
     try {
       barrier();
       if (options.context) channel.restore();
-      detach = service.store.subscribe((changed) => { if (changed === owner) wake(); });
+      detach = service.store.subscribe((changed) => {
+        if (changed !== owner || signal.aborted) return;
+        try {
+          if (current().recovering) disarm();
+          else wake();
+        } catch { fault(); }
+      });
       while (!signal.aborted) {
         await channel.poll(signal);
         // Never wait for the model or a pending send before receiving a stop.
-        if (!current().recovering) wake();
+        if (!current().recovering) {
+          schedule();
+          wake();
+        }
         await delay(25, undefined, {signal});
       }
     } catch {
       fault();
     } finally {
       detach?.();
+      disarm();
       try { barrier(); } catch { /* A different generation already owns recovery. */ }
       await sending;
       channel.close();
