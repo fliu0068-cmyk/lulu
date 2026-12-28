@@ -1089,3 +1089,253 @@ test.each([false, true])(
     expect(x.send).not.toHaveBeenCalled();
   },
 );
+
+test.each([
+  ["写信给王老师，不要另存为《副本》，发。", "王老师，不要"],
+  ["写信给王老师不要另存为《副本》，发。", "王老师不要"],
+  ["写信给王老师，等我确认后再另存为《副本》，发。", "王老师，等我确认后再"],
+  ["写信给王老师等我确认后再另存为《副本》，发。", "王老师等我确认后再"],
+  ["写信，另存为《副本》，发给王老师，别存了。", "王老师，别存了"],
+  ["写信，另存为《副本》，发给王老师别存了。", "王老师别存了"],
+  ["写信，另存为《副本》，发给王老师，等到明年再发。", "王老师，等到明年再发"],
+  ["写信，另存为《副本》，发给王老师月底再发。", "王老师月底再发"],
+  ["写信，另存为《副本》，发给王老师并抄送给李老师。", "王老师并抄送给李老师"],
+  ["写信，另存为《副本》，发给王老师需随信附图。", "王老师需随信附图"],
+  ["写信，另存为《副本》，发给王老师和李老师。", "王老师和李老师"],
+  ["写信，另存为《副本》，发给王老师，等我确认。", "王老师"],
+  ["写信，另存为《副本》，发给小王老师。", "王老师"],
+  ["写信，另存为《副本》，发给王老师助理。", "王老师"],
+  ["写信，另存为《副本》，发给“王老师”。", "“王老师”"],
+] as const)(
+  "a proposed recipient cannot conceal a private or delivery clause in %s",
+  async (text, name) => {
+    const x = setup();
+    x.satisfy();
+    const first = await x.turn(text, "compose-send", ["compose", "save", "send"], {
+      draft: "Keep in chat.",
+      saveAs: "副本",
+      recipient: { name },
+    });
+    await x.turn("王老师。", "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient,
+    });
+    expect(x.s.artifacts.list(owner)).toHaveLength(0);
+    expect(first.result?.saved).toBeUndefined();
+    expect(first.result?.state).not.toBe("needs-recipient");
+    expect(x.workflow).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  ["王老师", "王老师", true],
+  ["张三", "张三", true],
+  ["Alice", "Alice", true],
+  ["王老师不要", "王老师不要", false],
+  ["王老师，明年再发", "王老师，明年再发", false],
+  ["王老师并抄送给李老师", "王老师并抄送给李老师", false],
+  ["Alice Brown", "Alice", false],
+  ["王老师", "老师", false],
+] as const)(
+  "a directory match cannot define the source boundary for %s as %s",
+  async (literal, name, allowed) => {
+    const x = setup();
+    x.contacts[0] = { ...contact, name };
+    const text = `写信，另存为《副本》，发给${literal}。`;
+    const r = await x.turn(text, "compose-send", ["compose", "save", "send"], {
+      draft: "A single recipient.",
+      saveAs: "副本",
+      recipient: { name },
+    });
+    expect(x.s.artifacts.list(owner)).toHaveLength(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed) {
+      const start = text.indexOf(literal);
+      expect(r.result?.trace?.recipientRange).toEqual([start, start + literal.length]);
+      expect(x.send.mock.calls[0][0].to).toBe(contact.address);
+    }
+  },
+);
+
+test.each([
+  ["xtwo@example.invalid", { address: "two@example.invalid" }],
+  ["two@example.invalid.bad", { address: "two@example.invalid" }],
+  ["two@example.invalid，等到明年再发", { address: "two@example.invalid，等到明年再发" }],
+  ["王老师别存了", { address: "王老师别存了" }],
+  ["two@example.invalid", { name: "two@example.invalid" }],
+  ["two@example.invalid", { address: "two@example.invalid" }],
+] as const)(
+  "a complete source address must match the proposed type and text in %s with %j",
+  async (literal, proposal) => {
+    const x = setup();
+    const allowed =
+      "address" in proposal && proposal.address === literal && literal === "two@example.invalid";
+    const first = await x.turn(
+      `写信，另存为《副本》，发给${literal}。`,
+      "compose-send",
+      ["compose", "save", "send"],
+      {
+        draft: "Bound address.",
+        saveAs: "副本",
+        recipient: proposal,
+      },
+    );
+    await x.turn(contact.address, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { address: contact.address },
+    });
+    expect(x.s.artifacts.list(owner)).toHaveLength(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed) expect(x.send.mock.calls[0][0].to).toBe(literal);
+  },
+);
+
+test.each([
+  ["王老师，月底再发", false],
+  ["王老师等我确认后再发", false],
+  ["王老师不要", false],
+  ["王老师", true],
+  ["张三", true],
+] as const)(
+  "a literal reply cannot turn extra clauses into a contact named %s",
+  async (name, allowed) => {
+    const x = setup();
+    x.contacts[0] = { ...contact, name };
+    const first = await x.turn("写好就发。", "compose-send", ["compose", "send"], {
+      draft: "Reply.",
+    });
+    expect(first.result?.state).toBe("needs-recipient");
+    await x.turn(`收件人是${name}。`, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { name },
+    });
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+  },
+);
+
+test.each([
+  ["再附上《data.bin》V1，附上《photo.jpg》V1", true],
+  ["附上 data.bin", true],
+  ["附上《data.bin》，附上《photo.jpg》V1", true],
+  ["附上 data.bin，别保存了", false],
+  ["附上《data.bin》V1，附上《photo.jpg》V1，别存了", false],
+  ["附上 data.bin别存了", false],
+  ["附上 data.bin别存了 V1", false],
+] as const)(
+  "independent private wording survives only complete file clauses in %s",
+  async (files, allowed) => {
+    const x = setup();
+    const attachment = binary(x);
+    const draft = "Private despite missing files.";
+    const r = await x.turn(
+      `写信，先另存为《副本》，${files}，发给王老师。`,
+      "compose-send",
+      ["compose", "save", "attach", "send"],
+      {
+        draft,
+        saveAs: "副本",
+        recipient,
+        attachment,
+      },
+    );
+    expect(r.result?.saved?.title).toBe(allowed ? "副本" : undefined);
+    expect(x.s.artifacts.list(owner)).toHaveLength(allowed ? 2 : 1);
+    if (r.result?.saved) {
+      const saved = r.result.saved;
+      const copy = x.s.artifacts.read(owner, saved.artifactId, saved.version);
+      expect(copy?.bytes).toEqual(Uint8Array.from(Buffer.from(draft)));
+    }
+    expect(r.result?.trace?.attachment).toBeUndefined();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("an independent private step can precede a workflow gate on delivery alone", async () => {
+  const x = setup();
+  const first = await x.turn(
+    "写信，另存为《副本》，审核通过后发给王老师。",
+    "compose-send",
+    ["compose", "save", "send"],
+    {
+      draft: "Hold delivery.",
+      saveAs: "副本",
+      recipient,
+      when: "审核通过",
+    },
+  );
+  expect(first.result?.saved?.title).toBe("副本");
+  expect(first.result?.state).toBe("ready");
+  expect(x.workflow).toHaveBeenCalledWith(owner, "审核通过");
+  expect(x.send).not.toHaveBeenCalled();
+  x.satisfy();
+  await x.mail.submit(owner, first.message.id);
+  expect(x.send).toHaveBeenCalledTimes(1);
+  expect(x.send.mock.calls[0][0]).toMatchObject({ body: "Hold delivery.", to: contact.address });
+});
+
+test.each([
+  ["王老师，等到明年再发", false],
+  ["王老师等到明年再发", false],
+  ["王老师每周一再发", false],
+  ["王老师且需随信附图", false],
+  ["李老师", true],
+] as const)(
+  "a later address cannot drop the original recipient wording in %s",
+  async (name, allowed) => {
+    const x = setup();
+    const first = await x.turn(`写好就发给${name}。`, "compose-send", ["compose", "send"], {
+      draft: "Single request.",
+      recipient: { name },
+    });
+    const address = "other@example.invalid";
+    await x.turn(`邮箱是${address}。`, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient: { address },
+    });
+    expect(first.result?.state).toBe(allowed ? "needs-recipient" : "held");
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed)
+      expect(x.send.mock.calls[0][0]).toMatchObject({ to: address, body: "Single request." });
+  },
+);
+
+test("an omitted proposal cannot turn a directory choice into a free address", async () => {
+  const x = setup();
+  x.contacts.push({ ...contact, id: "other", qualifier: "网络", address: "other@example.invalid" });
+  const first = await x.turn("给王老师写好就发。", "compose-send", ["compose", "send"], {
+    draft: "Who should get this?",
+  });
+  const address = "outside@example.invalid";
+  await x.turn(address, "supply-recipient", ["supply-recipient"], {
+    request: first.message.id,
+    recipient: { address },
+  });
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each(["王老师，等到明年再按李老师", "王老师并需附图后按李老师"])(
+  "an author reference cannot use a recipient proposal to consume %s",
+  async (name) => {
+    const x = setup();
+    const body = x.doc(1);
+    const first = await x.turn(`把${name}写的报告 V1 发出去。`, "send", ["send"], {
+      body,
+      recipient: { name },
+    });
+    await x.turn(contact.name, "supply-recipient", ["supply-recipient"], {
+      request: first.message.id,
+      recipient,
+    });
+    expect(first.result?.state).toBe("held");
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);

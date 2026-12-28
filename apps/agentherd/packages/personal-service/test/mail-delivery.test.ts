@@ -701,3 +701,39 @@ test.each([
     if (allowed) expect(x.send.mock.calls[0][0].body).toBe("Final for 2026-12-28");
   },
 );
+
+test.each([
+  ["王老师，需随信附寄照片", false],
+  ["王老师需随信附图", false],
+  ["王老师，另寄一份给李老师", false],
+  ["王老师等到明年再发", false],
+  ["王老师和李老师", false],
+  ["李老师", true],
+] as const)(
+  "a weekly recipient cannot swallow a second instruction in %s",
+  async (name, allowed) => {
+    const x = setup();
+    const first = await x.issue(`每周一 09:00，把本周已定稿的《周报》发给${name}。`, {
+      ...rule,
+      recipient: { name },
+    });
+    const reply = await x.issue("王老师。", {
+      op: "supply-recipient",
+      request: first.source,
+      recipient,
+    });
+    x.clock(scheduled);
+    x.finish(first.source);
+    await x.mail.tick(owner);
+    expect(first.state).toBe(allowed ? "needs-recipient" : "held");
+    expect(reply.state).toBe(allowed ? "scheduled" : "held");
+    expect(x.s.actions.list(owner)).toHaveLength(allowed ? 2 : 0);
+    expect(x.mail.occurrences(owner, first.source)).toHaveLength(Number(allowed));
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    if (allowed)
+      expect(x.send.mock.calls[0][0]).toMatchObject({
+        to: teacher.address,
+        body: "Final for 2026-12-28",
+      });
+  },
+);

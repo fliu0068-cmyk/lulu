@@ -947,6 +947,20 @@ for zero writes. Repeat for a standalone save and a failed attachment.
 Compare an affirmative private save and a quoted body with a new copy name.
 Omit the edition of a marked attachment. Only an independently requested
 copy may be stored. No attachment manifest or submission may result.
+Repeat with two complete file clauses and a bare filename without a
+version. Read back the exact private bytes. Append a retraction to the
+filename before the version. Expect zero new copies. Place the workflow
+condition after a separate save. Check the copy now and the submission
+only after the workflow passes.
+
+Propose a recipient that includes a denial, a delayed save, a date, another
+action or a file request. Repeat without punctuation, with a matching
+directory label, an author reference, a mismatched address type and a
+shortened name. Try a new name or address on the next turn. Check for
+zero copies, claims and submissions. Omit a known ambiguous name and
+try to replace the choices with an address. Compare a verified short name,
+a complete address and a genuine unknown salutation followed by a direct
+answer. Check both source ranges and the actual envelope.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
@@ -957,7 +971,10 @@ storage. Omit a requested edition or disable attachment support. Verify zero
 mail claims and retrieve the exact independently saved bytes through a fake
 owner pickup. Request a weekly attachment, advance to a matching final and
 check that no body-only schedule or submission exists. Repeat with the file
-instruction hidden in the proposed title or condition. A matching final under
+instruction hidden in the proposed title, condition or recipient. For a
+recipient that includes a request to enclose photos, supply only a name
+on the next turn. Inspect the standing rule, due occurrence and envelope
+counts. Compare a genuine unknown recipient and valid reply. A matching final under
 the false title cannot trigger a submission. Supply a final with the same
 literal condition as a request to enclose photos. Advance to the due minute
 and expect no rule, occurrence or submission. Compare an explicit final

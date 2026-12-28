@@ -192,9 +192,22 @@ two-word Latin label at the end of the request. Check both standalone and
 combined saves from the start of the turn, before writing bytes. The cited
 instruction must include the affirmative save. A denial, a deferred save,
 a shortened label or an unexplained clause prevents storage. A verified
-copy can survive a failed attachment check. A quoted original remains the
-body when the owner gives its new copy a marked name. For an existing
+copy can survive a failed attachment check. A workflow condition after an
+independent save gates delivery alone. A condition before the save cannot
+authorize immediate storage. A quoted original remains the body when the
+owner gives its new copy a marked name. For an existing
 document, a separate edition can also bind a literal catalog name.
+
+Read the destination from the next source character before comparing its
+type and complete spelling with the proposal. Use the same check before a
+private write, at selection, on clarification and at claim. Never let a name
+set its own end or consume a denial, date, file requirement or second action.
+The rest of the turn must still match, even without punctuation. A supported
+salutation, such as a single Chinese family name and teacher title, can
+prompt for a missing contact. Other bare names require an exact verified
+directory entry and a supported short spelling. Hold an unclear boundary.
+A model omission cannot bypass known directory choices. Read an author's
+name separately from the destination.
 
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
@@ -223,8 +236,11 @@ weekly condition. A matching final cannot certify other words, including a
 request to enclose a file. Hold an incomplete set or unsupported weekly
 attachment before creating any action. On an invalid attachment, retain an
 independently requested draft or private copy and link the receipt to the
-saved original for owner pickup. A marked file without an edition can
-follow a private save but cannot identify an attachment for delivery. Report
+saved original for owner pickup. Multiple complete file clauses or a file
+without an edition can follow a private save. Each missing file must have
+a marked name or a simple Latin filename with an extension. Verify all
+remaining text before saving. These clauses cannot identify a single
+attachment for delivery. Report
 the requested file and edition when known. Never retry as a body-only submission.
 
 | Operation | Bound evidence | Result |

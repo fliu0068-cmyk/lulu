@@ -426,7 +426,8 @@ export class PersonalMail {
               ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
               : undefined,
           savedTitle: copy,
-          recipient: recipient && ("name" in recipient ? recipient.name : recipient.address),
+          recipient,
+          listed: (name) => this.#listed(owner, name),
           when: d.op === "save" ? undefined : d.when,
         }))
     ) {
@@ -477,6 +478,12 @@ export class PersonalMail {
     return this.#record(input.owner, row);
   }
 
+  #listed(owner: string, name: string) {
+    return this.#options
+      .contacts(owner)
+      .some((c) => c.owner === owner && c.verified === true && c.name === name);
+  }
+
   // Rebuild the same destination and authority evidence at selection, clarification
   // and claim. A title may contain a contact, a condition or the delivery verb.
   #instruction(input: Message, row: Request) {
@@ -503,7 +510,8 @@ export class PersonalMail {
       attachment: pinned?.attachment,
       weekly: weekly?.rule,
       when: row.when,
-      recipient: original && ("name" in original ? original.name : original.address),
+      recipient: original,
+      listed: (name) => this.#listed(input.owner, name),
     });
     if (!checked) return;
     Object.assign(evidence, checked);

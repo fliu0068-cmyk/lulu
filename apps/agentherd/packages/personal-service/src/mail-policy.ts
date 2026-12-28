@@ -203,20 +203,46 @@ type RecipientSource = Pick<Message, "owner" | "text"> & {
   recipientRange: [number, number] | undefined;
 };
 
+const addressPrefix =
+  /^[a-z0-9_+-]+(?:[.][a-z0-9_+-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/iu;
+
+type RecipientWord = { literal: string; kind: "address" | "salutation" | "name" };
+
+// Read forward without the model's literal or length. A salutation has its own
+// ending. Other short names also need an exact owner directory entry. The
+// caller must check the entire remainder against the next supported clause.
+export function recipientWord(text: string): RecipientWord | undefined {
+  const mailbox = addressPrefix.exec(text)?.[0];
+  if (mailbox) return mailbox.length <= 254 ? { kind: "address", literal: mailbox } : undefined;
+  const salutation = /^(?:\p{Script=Han}(?:老师|教授|先生|女士)|导师|负责人)/u.exec(text)?.[0];
+  if (salutation) return { kind: "salutation", literal: salutation };
+  const name =
+    /^(?:\p{Script=Han}{1,4}?|[a-z][a-z-]{0,63})(?=$|[\s，,。；;！!.]|写|拟|起草|发|寄|投递|另存|保存|(?:就|再)发|(?:吧|即可)[。！!.\s]*$)/iu.exec(
+      text,
+    )?.[0];
+  if (name) return { kind: "name", literal: name };
+}
+
+export function matchesRecipient(word: RecipientWord, recipient: Recipient) {
+  return "address" in recipient
+    ? word.kind === "address" && word.literal === recipient.address
+    : word.kind !== "address" && word.literal === recipient.name;
+}
+
 // Reply parsing, trace and contact selection all use the same complete token.
 // Do not relax token boundaries in arbitrary prose, links or a second address.
 export function recipientReply(input: Message, recipient: Recipient): RecipientSource {
-  const literal = "name" in recipient ? recipient.name : recipient.address;
   const { owner, text } = input;
-  const span = range(text, key(literal));
-  if (
-    !/^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to(?=\s|[：:]))[：:]?)?\s*$/iu.test(
-      text.slice(0, span[0]),
-    ) ||
-    !/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(text.slice(span[1]))
-  )
+  const start =
+    /^\s*(?:(?:请)?(?:是|给|发给|寄给|用|收件人(?:是|为)?|邮箱(?:是|为)?|to(?=\s|[：:]))[：:]?)?\s*/iu.exec(
+      text,
+    )?.[0].length ?? 0;
+  const word = recipientWord(text.slice(start));
+  if (!word || !matchesRecipient(word, recipient)) throw Error("Missing direct recipient");
+  const end = start + word.literal.length;
+  if (!/^\s*(?:吧|即可)?[。！!.\s]*$/u.test(text.slice(end)))
     throw Error("Expected a direct recipient reply");
-  return { owner, text, recipientRange: span };
+  return { owner, text, recipientRange: [start, end] };
 }
 
 // The adapter proposes a sequence. Rebuild the supported sequence locally before any step.
@@ -415,9 +441,9 @@ export function checkDecision(input: Message, d: MailDecision) {
 }
 
 function address(value: string) {
-  const pattern =
-    /^[a-z0-9_+-]+(?:[.][a-z0-9_+-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/iu;
-  return typeof value === "string" && value.length <= 254 && pattern.test(value);
+  return (
+    typeof value === "string" && value.length <= 254 && addressPrefix.exec(value)?.[0] === value
+  );
 }
 
 export function verified(options: MailOptions, owner: string, attachment = false) {

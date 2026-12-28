@@ -3,6 +3,9 @@ import {
   asksForAttachment,
   editionEvidence,
   type MailTrace,
+  matchesRecipient,
+  type Recipient,
+  recipientWord,
   type WeeklyRule,
 } from "./mail-policy.ts";
 
@@ -13,7 +16,8 @@ type Proposal = {
   title?: string;
   when?: string;
   weekly?: WeeklyRule;
-  recipient?: string;
+  recipient?: Recipient;
+  listed: (name: string) => boolean;
   attachment?: AttachmentProof;
   savedTitle?: string;
 };
@@ -72,8 +76,8 @@ const edition = /^(?:[vV]\s*\d+|第\s*(?:\d+|[一二三四五六七八九十])\s
 // The same positive attachment clause identifies the catalog entry, the exact
 // bytes at claim time and the label on a failure receipt. A private copy title
 // elsewhere in the turn is never part of this match.
-function fileClause(text: string, requireEdition: boolean) {
-  let found: FileMention | undefined;
+function fileClauses(text: string, copy?: MailTrace) {
+  const found: FileMention[] = [];
   for (const boundary of text.matchAll(/^|[，,。；;！!\n]/gu)) {
     const r = new Source(text, boundary.index + boundary[0].length);
     const start = r.at;
@@ -89,9 +93,14 @@ function fileClause(text: string, requireEdition: boolean) {
     if (!title.trim() || /[\\/\r\n\0]/u.test(title) || title === "." || title === "..") continue;
     r.take("的");
     const version = r.take(edition);
-    // A marked but unversioned name may follow an independent private save.
-    // It cannot supply a candidate, a catalog identity or a delivery proof.
-    if (!version && (requireEdition || !raw.startsWith("《"))) continue;
+    // Without a verified file, require a marked or self-delimited filename
+    // before saving. A version alone cannot make a retraction part of a name.
+    if (
+      !raw.startsWith("《") &&
+      (!version || (copy && copy.attachment?.title !== title)) &&
+      !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/iu.test(raw)
+    )
+      continue;
     const suffix = r.take(/^(?:作为|作|当作)附件/u);
     if (
       !!prefix === !!suffix ||
@@ -99,14 +108,15 @@ function fileClause(text: string, requireEdition: boolean) {
     )
       continue;
     const n = version && editionEvidence(text.slice(...version))[0];
-    if ((version && !n) || found) return;
-    found = { title, version: n, range: [start, (suffix ?? version ?? name)[1]] };
+    if (version && !n) continue;
+    found.push({ title, version: n, range: [start, (suffix ?? version ?? name)[1]] });
   }
   return found;
 }
 
 export function attachmentMention(text: string) {
-  const file = fileClause(text, true);
+  const files = fileClauses(text);
+  const file = files.length === 1 ? files[0] : undefined;
   if (file?.version) return { ...file, version: file.version };
 }
 
@@ -165,7 +175,14 @@ function readReference(r: Source, p: Proposal) {
   const introduced = r.take(/^(?:就把|就将|把|将|按|用)/u);
   if (!introduced && !p.title) return;
   r.take(/^(?:已保存的|已存的|已存)/u);
-  if (p.recipient) r.take(`${p.recipient}写的`);
+  const author = recipientWord(r.rest);
+  if (
+    author &&
+    author.kind !== "address" &&
+    r.rest.startsWith(`${author.literal}写的`) &&
+    (author.kind === "salutation" || p.listed(author.literal))
+  )
+    r.take(`${author.literal}写的`);
   // A catalog title also has independent identity and edition evidence.
   const title =
     p.title &&
@@ -209,8 +226,8 @@ function readSave(r: Source, p: Proposal) {
 // Verify the whole instruction before writing a copy. A file mention proves
 // only the wording here. Delivery still requires the independently read bytes.
 export function requestedCopy(text: string, p: Proposal) {
-  if (p.when || p.weekly) return false;
-  if (p.trace.op !== "save") return !!sequence(text, p, fileClause(text, false));
+  if (p.weekly) return false;
+  if (p.trace.op !== "save") return !!sequence(text, p, fileClauses(text, p.trace));
 
   const r = new Source(text);
   r.take(/^(?:请|麻烦你|麻烦)/u);
@@ -221,12 +238,31 @@ export function requestedCopy(text: string, p: Proposal) {
   return readSave(r, p) && r.done();
 }
 
-function destination(r: Source, value?: string) {
+function destination(r: Source, p: Proposal, salutation = false) {
   const start = r.at;
-  if (!r.take(/^(?:给|到|至|\bto\b)/iu)) return;
-  r.take(/^(?:这个)?邮箱[：:]/u);
-  const target = value && r.take(value);
-  if (target) return target;
+  if (!r.take(/^(?:给|到|至|to(?=\s|[：:])[：:]?)/iu)) return;
+  const mailbox = r.take(/^(?:这个)?邮箱[：:]/u);
+  const word = recipientWord(r.rest);
+  if (word && (!mailbox || word.kind === "address")) {
+    if (
+      p.recipient &&
+      matchesRecipient(word, p.recipient) &&
+      (word.kind !== "name" || p.listed(word.literal))
+    )
+      return r.take(word.literal);
+    // A missing proposal may leave an unknown salutation before a writing
+    // request. It never binds a target or bypasses an existing directory choice.
+    if (
+      !p.recipient &&
+      salutation &&
+      word.kind === "salutation" &&
+      /^(?:写|起草)/u.test(r.rest.slice(word.literal.length)) &&
+      !p.listed(word.literal)
+    ) {
+      r.take(word.literal);
+      return;
+    }
+  }
   r.at = start;
 }
 
@@ -240,21 +276,23 @@ export function deliveryEvidence(text: string, p: Proposal) {
     (!mention || mention.title !== p.attachment.title || mention.version !== p.attachment.version)
   )
     return;
-  return sequence(text, p, mention);
+  return sequence(text, p, mention ? [mention] : []);
 }
 
-function sequence(text: string, p: Proposal, mention?: FileMention) {
+function sequence(text: string, p: Proposal, files: FileMention[]) {
   const r = new Source(text);
   let attachmentRange: Range | undefined;
   let recipientRange: Range | undefined;
   let condition: Range | undefined;
-  const takeFile = () => {
-    if (!mention || attachmentRange || r.at !== mention.range[0]) return;
-    attachmentRange = r.take(text.slice(...mention.range));
-    r.separator();
+  let nextFile = 0;
+  const takeFiles = () => {
+    while (r.at === files[nextFile]?.range[0]) {
+      attachmentRange = r.take(text.slice(...files[nextFile++].range));
+      r.separator();
+    }
   };
-  const takeDestination = () => {
-    if (!recipientRange) recipientRange = destination(r, p.recipient);
+  const takeDestination = (salutation = false) => {
+    if (!recipientRange) recipientRange = destination(r, p, salutation);
   };
   r.take(/^(?:请|麻烦你|麻烦|please\b|kindly\b)/iu);
   const englishDay = p.weekly && r.take(/^every [a-z]+\b/iu);
@@ -280,7 +318,7 @@ function sequence(text: string, p: Proposal, mention?: FileMention) {
       if (!condition) return;
     }
   } else {
-    if (p.when) {
+    if (p.when && !p.savedTitle) {
       condition = prerequisite(r, p.when);
       if (!condition) return;
     }
@@ -297,10 +335,7 @@ function sequence(text: string, p: Proposal, mention?: FileMention) {
       r.separator();
     }
     if (p.trace.op === "compose-send") {
-      takeDestination();
-      // An omitted contact cannot supply an address. Preserve only the ability
-      // to ask for the missing person when a salutation precedes the writing request.
-      if (!p.recipient) r.take(/^给\p{Script=Han}{1,4}(?:老师|教授|先生|女士)(?=写|起草)/u);
+      takeDestination(true);
       // A free-form modifier could require an unsupported file or condition.
       if (
         r.take(
@@ -315,7 +350,13 @@ function sequence(text: string, p: Proposal, mention?: FileMention) {
       if (!readSave(r, p)) return;
       r.separator();
     }
-    takeFile();
+    // A private copy may precede a gate on delivery. A gate before the
+    // copy cannot authorize an immediate write.
+    if (p.when && p.savedTitle) {
+      condition = prerequisite(r, p.when);
+      if (!condition) return;
+    }
+    takeFiles();
     takeDestination();
     r.take(/^(?:写好|写完|存好|起草好)(?:之后|以后|后)?/u);
     r.take(/^(?:就|再|然后|直接|立即|马上)/u);
@@ -331,10 +372,10 @@ function sequence(text: string, p: Proposal, mention?: FileMention) {
     if (!condition || !r.title(p.weekly.title)) return;
   } else r.take(/^(?:正文|邮件|this\b|it\b|the draft\b)/iu);
   takeDestination();
-  if (mention && !attachmentRange) {
+  if (nextFile < files.length) {
     r.separator();
-    takeFile();
+    takeFiles();
   }
-  if (!r.done() || !!attachmentRange !== !!mention) return;
+  if (!r.done() || nextFile !== files.length) return;
   return { delivery, condition, recipientRange, attachmentRange };
 }
