@@ -308,8 +308,12 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
     server?.close();
     for (const socket of sockets) socket.destroy();
     service?.quiesce();
-    const finish = () => {
+    const finish = async () => {
       try {
+        // The listener can stop before an in-flight mail request reports acceptance.
+        // Keep the writer open through the existing bounded provider deadline.
+        if (service?.mail && service.capabilities)
+          await service.idle(service.capabilities.account.owner).catch(() => failure("runtime"));
         service?.close();
         if (ready) emit("stopped");
       } finally {
@@ -323,7 +327,7 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
           if (!managed && process.exitCode !== 1) failure("channel");
         })
         .finally(finish);
-    else finish();
+    else void finish();
   };
   try {
     const [command, input, destination] = args;

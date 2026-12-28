@@ -9,9 +9,10 @@ import type { Interpretation, PersonalOptions } from "./run.ts";
 import { digest, key } from "./store.ts";
 
 type Model = NonNullable<PersonalOptions["model"]>;
-type Feature = "reminders" | "research" | "save" | "pickup" | "mail";
-const names = new Set<Feature>(["reminders", "research", "save", "pickup", "mail"]);
+type Feature = "memory" | "reminders" | "research" | "save" | "pickup" | "mail";
+const names = new Set<Feature>(["memory", "reminders", "research", "save", "pickup", "mail"]);
 export interface ManagedAdapters {
+  memory?: PersonalOptions["memory"];
   appointment?: ReminderOptions["interpret"];
   interpret?: PersonalOptions["interpret"];
   research?: PersonalOptions["proactive"];
@@ -24,7 +25,10 @@ export interface ManagedCapabilities {
   allows(feature: Feature): boolean;
 }
 
-type Options = Pick<PersonalOptions, "reminders" | "proactive" | "interpret" | "mail" | "model">;
+type Options = Pick<
+  PersonalOptions,
+  "memory" | "reminders" | "proactive" | "interpret" | "mail" | "model"
+>;
 const approved = new WeakMap<ManagedCapabilities, Options>();
 
 export function profileBinding({ owner, bot, sender, generation }: Account) {
@@ -143,15 +147,65 @@ export function managedCapabilities(
       },
     };
   }
+  if (enabled.has("memory")) {
+    const memory = adapters.memory;
+    if (
+      !memory ||
+      typeof memory.extract !== "function" ||
+      typeof memory.revision !== "string" ||
+      !memory.revision.trim()
+    )
+      throw Error("missing memory adapter");
+    const { extract, available, permitted, publicTerms } = memory;
+    options.memory = {
+      ...memory,
+      available: (owner) =>
+        owner === account.owner && current() && (!available || available(owner) === true),
+      permitted: (source) =>
+        source.owner === account.owner && current() && (!permitted || permitted(source) === true),
+      publicTerms: (source, question) =>
+        source.owner === account.owner &&
+        current() &&
+        enabled.has("research") &&
+        publicTerms?.(source, question) === true,
+      async extract(source, signal) {
+        check(source.owner);
+        signal.throwIfAborted();
+        const proposals = await extract(source, signal);
+        signal.throwIfAborted();
+        check(source.owner);
+        if (!enabled.has("research") && proposals.interests?.length)
+          throw Error("attention unavailable");
+        return proposals;
+      },
+    };
+  }
   if (enabled.has("research")) {
     const research = adapters.research;
     if (
       !research ||
       research.zone !== zone ||
       typeof research.available !== "function" ||
-      typeof research.provider?.search !== "function" ||
-      typeof research.provider?.read !== "function" ||
-      typeof research.provider?.decide !== "function" ||
+      (!research.provider && !research.discovery) ||
+      (research.provider !== undefined &&
+        (typeof research.provider?.search !== "function" ||
+          typeof research.provider?.read !== "function" ||
+          typeof research.provider?.decide !== "function")) ||
+      (research.discovery !== undefined &&
+        (typeof research.discovery?.version !== "string" ||
+          !research.discovery.version.trim() ||
+          typeof research.discovery.opportunity !== "function" ||
+          typeof research.discovery.decide !== "function" ||
+          typeof research.discovery.compose !== "function" ||
+          typeof research.discovery.verify !== "function" ||
+          (research.discovery.busy !== undefined &&
+            typeof research.discovery.busy !== "function"))) ||
+      (research.investigation !== undefined &&
+        (typeof research.investigation?.version !== "string" ||
+          !research.investigation.version.trim() ||
+          typeof research.investigation.choose !== "function" ||
+          typeof research.investigation.search !== "function" ||
+          typeof research.investigation.read !== "function")) ||
       (research.classify !== undefined && typeof research.classify !== "function")
     )
       throw Error("missing research adapter");
@@ -204,7 +258,12 @@ export function managedCapabilities(
       },
     };
   }
-  if (enabled.has("research") || enabled.has("save") || enabled.has("pickup")) {
+  if (
+    enabled.has("memory") ||
+    enabled.has("research") ||
+    enabled.has("save") ||
+    enabled.has("pickup")
+  ) {
     const interpret = adapters.interpret;
     if (typeof interpret !== "function") throw Error("missing owner interpreter");
     options.interpret = async (turn) => {
@@ -215,8 +274,13 @@ export function managedCapabilities(
         !decision ||
         !["unrelated", "uncertain", "stop"].includes(decision.pending) ||
         Object.keys(decision).some(
-          (k) => !["pending", "interests", "save", "pickup", "noResearch"].includes(k),
+          (k) =>
+            !["pending", "interests", "save", "pickup", "noResearch", "memory", "recall"].includes(
+              k,
+            ),
         ) ||
+        ((decision.memory !== undefined || decision.recall !== undefined) &&
+          !enabled.has("memory")) ||
         (decision.interests !== undefined && !enabled.has("research")) ||
         (decision.pickup !== undefined && !enabled.has("pickup")) ||
         (decision.save !== undefined && !enabled.has("save")) ||
@@ -242,6 +306,7 @@ export function composeCapabilities(input: PersonalOptions): PersonalOptions {
     input.managedReadOnly ||
     input.conversation ||
     input.interpret ||
+    input.memory ||
     input.reminders ||
     input.mail ||
     input.proactive

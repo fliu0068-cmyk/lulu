@@ -531,7 +531,8 @@ export class Discovery {
           return;
         }
         const recent = timeline
-          .recent(owner, seq, 8)
+          .context(owner, seq)
+          .slice(-8)
           .filter((m) => m.replyTo === c.source && m.text.length <= 240 && m.source !== "history")
           .slice(-2)
           .map(({ role, text }) => ({ role, text }));

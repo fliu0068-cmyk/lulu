@@ -103,7 +103,7 @@ export class PersonalService {
     if (options.reminders !== undefined) {
       if (
         (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
-        (!selection && (options.interpret || options.mail || options.proactive))
+        (!selection && (options.interpret || options.mail || options.proactive || options.memory))
       )
         throw Error("incompatible reminder capabilities");
       validateReminderOptions(options.reminders);
@@ -130,7 +130,10 @@ export class PersonalService {
         } else if (existing && options.reminders) checkReminderProfile(db, options.reminders.owner);
       },
     });
-    this.timeline = new Timeline(this.store);
+    this.timeline = new Timeline(
+      this.store,
+      (rows, current) => this.memory?.visible(rows, current) ?? rows,
+    );
     this.actions = new Actions(this.store);
     this.inbox = new Inbox(
       this.store,
@@ -218,7 +221,7 @@ export class PersonalService {
           ...options.model,
           lookup: ({ owner, through, query }) => {
             const rows = this.timeline.search(owner, query, through);
-            return this.memory?.visible(rows) ?? rows;
+            return this.timeline.visible(rows);
           },
           lookupArtifacts: (request) => documentEvidence(this.store, this.artifacts, request),
         }));
@@ -509,7 +512,7 @@ export class PersonalService {
     const reference = input.replyTo ? this.timeline.get(owner, input.replyTo) : undefined;
     const turn: Turn = {
       input,
-      history: this.memory?.visible(fixed, input.seq) ?? fixed,
+      history: this.timeline.visible(fixed, input.seq),
       reference,
       signal: controller.signal,
     };
@@ -555,9 +558,7 @@ export class PersonalService {
         if (!prior || !active() || controller.signal.aborted) return;
         const earlier: Turn = {
           input: prior,
-          history:
-            this.memory?.visible(this.timeline.recent(owner, row.seq), row.seq) ??
-            this.timeline.recent(owner, row.seq),
+          history: this.timeline.context(owner, row.seq, row.seq),
           reference: prior.replyTo ? this.timeline.get(owner, prior.replyTo) : undefined,
           signal: controller.signal,
         };
@@ -636,7 +637,7 @@ export class PersonalService {
         });
       }
       // Earlier edits may now hide inputs that were visible when the batch arrived.
-      if (this.memory && pending.length > 1) turn.history = this.memory.visible(fixed, input.seq);
+      if (this.memory && pending.length > 1) turn.history = this.timeline.visible(fixed, input.seq);
       let ordinary = false;
       let impact: PendingImpact | undefined;
       if (this.mail && last.actionable) {
@@ -673,81 +674,6 @@ export class PersonalService {
           );
         });
         return;
-      }
-      if (unreviewed(last)) throw Error("unreviewed interest restriction");
-      // Only a settled foreground decision can release a second domain. A global
-      // stop above wins without spending another model call on an appointment.
-      if (this.reminders) {
-        if (this.options.interpret && decision.pending !== "unrelated")
-          throw Error("unresolved owner instruction");
-        const appointment = await abortable(
-          this.reminders.decide(input, controller.signal),
-          controller.signal,
-        );
-        if (!active() || controller.signal.aborted) return;
-        if (appointment.op !== "unrelated") {
-          this.store.write(() => {
-            this.inbox.resolve(owner, input.seq, "unrelated");
-            if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
-            const hold =
-              !!decision.pickup ||
-              !!decision.save ||
-              appointment.op === "uncertain" ||
-              (!last.actionable && appointment.op !== "cancel");
-            if (decision.interests !== undefined) {
-              if (!this.proactive) throw Error("attention unavailable");
-              const note = this.proactive.apply(
-                input,
-                decision.interests,
-                hold || !last.actionable,
-              );
-              if (note)
-                this.timeline.publish(owner, `interest:${input.id}`, note, "status", input.id);
-            }
-            if (hold) {
-              this.inbox.holdResolved(owner, input.seq);
-              this.timeline.publish(
-                owner,
-                `paused:${input.id}`,
-                "这条消息还有未判断的操作，已暂停。",
-                "status",
-                input.id,
-              );
-              return;
-            }
-            if (appointment.op !== "cancel")
-              this.reminders?.apply(input, appointment, !last.actionable);
-          });
-          return;
-        }
-      }
-      // The reminder interpreter has already settled this turn. A separate chat
-      // outage must not turn that judgment into a hold or release other work.
-      if (
-        this.reminders &&
-        !this.options.interpret &&
-        binding &&
-        this.options.reminders?.owner === owner &&
-        decision.pending === "unrelated" &&
-        !hasEffects
-      ) {
-        reminderReviewed = this.store.write(() => {
-          const current = this.inbox.binding(owner);
-          if (
-            !active() ||
-            controller.signal.aborted ||
-            !matches(current, binding) ||
-            current?.blocked ||
-            !this.inbox
-              .pending(owner)
-              .some((row) => row.seq === input.seq && row.status === "processing")
-          )
-            return false;
-          this.inbox.resolve(owner, input.seq, "unrelated");
-          this.reminders?.reviewed(input);
-          return true;
-        });
-        if (!reminderReviewed || !active() || controller.signal.aborted) return;
       }
       const previousImpact =
         typeof impact === "object"
@@ -1076,6 +1002,7 @@ export class PersonalService {
   quiesce() {
     if (this.closed) return;
     this.closed = true;
+    this.actions.quiesce();
     this.proactive?.close();
     this.reminders?.close();
     this.memory?.close();

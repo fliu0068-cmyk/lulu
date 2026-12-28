@@ -1353,3 +1353,12 @@ Only an unresolved withdrawal may keep that unrelated appointment on hold.
 Build the standalone service and run personal-service/bin/check-built.mjs on its
 installed directory. Use a synthetic resolver and HTTP reply. A valid result
 makes one request to the selected address. An empty resolution makes none.
+
+### E2E-LULU-MANAGED-COMPOSITION
+
+Select reminders without memory, then add discovery without a legacy provider.
+Reject incomplete callback sets and stale binding generations. Verify a single
+appointment decision per message, suppressed automatic context and an intact
+direct quote. In the shutdown path check the late receipt and the unknown
+outcome separately. See managed-capabilities.test.ts, discovery.test.ts and
+managed-shutdown.test.ts under packages/personal-service/test.

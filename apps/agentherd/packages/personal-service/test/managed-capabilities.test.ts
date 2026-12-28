@@ -340,6 +340,105 @@ test.each(["expired", "renewed", "direct"])(
   },
 );
 
+test("managed discovery accepts a complete policy without a legacy provider, and rejects a partial one", () => {
+  const { root, write, model } = fixture();
+  write(["research"]);
+  const discovery = {
+    version: "candidate",
+    opportunity: vi.fn(),
+    decide: vi.fn(),
+    compose: vi.fn(),
+    verify: vi.fn(),
+  };
+  const investigation = { version: "public", choose: vi.fn(), read: vi.fn(), search: vi.fn() };
+  const options = { zone, available: () => true, discovery, investigation };
+  expect(() =>
+    managedCapabilities(root, account, model, { interpret: vi.fn(), research: options }),
+  ).not.toThrow();
+  for (const bad of [
+    { ...options, discovery: { ...discovery, verify: undefined } },
+    { ...options, investigation: { ...investigation, choose: undefined } },
+    { ...options, investigation: { ...investigation, version: "" } },
+    { ...options, discovery: { ...discovery, opportunity: 0 } },
+    { ...options, discovery: { ...discovery, busy: 0 } },
+    { ...options, provider: {}, discovery: undefined },
+  ]) {
+    expect(() =>
+      managedCapabilities(root, account, model, {
+        interpret: vi.fn(),
+        research: bad as unknown as ManagedAdapters["research"],
+      }),
+    ).toThrow("research adapter");
+  }
+});
+
+test("a managed appointment cannot receive an unselected background memory extractor", () => {
+  const { root, write, model } = fixture();
+  write(["reminders"]);
+  const capabilities = managedCapabilities(root, account, model);
+  let service: PersonalService | undefined;
+  try {
+    expect(() => {
+      service = new PersonalService({
+        path: ":memory:",
+        model,
+        capabilities,
+        memory: { extract: vi.fn() },
+      });
+    }).toThrow("incompatible managed capabilities");
+  } finally {
+    service?.close();
+  }
+});
+
+test("isolated managed memory admits only owner-scoped evidence and is disabled by a changed policy", async () => {
+  const { root, write, model, fake } = fixture();
+  write(["memory"]);
+  expect(() => managedCapabilities(root, account, model, { interpret: vi.fn() })).toThrow(
+    "memory adapter",
+  );
+  const extract = vi.fn(async () => ({ facts: [] }));
+  const capabilities = managedCapabilities(root, account, model, {
+    memory: { extract, revision: "trial-1" },
+    interpret: async ({ input }) =>
+      input.text === "Nanjing"
+        ? {
+            pending: "unrelated",
+            memory: [
+              {
+                scope: "jobs",
+                key: "city",
+                matter: "application",
+                subject: "self",
+                reported: false,
+                span: [0, input.text.length],
+                op: "remember",
+              },
+            ],
+          }
+        : { pending: "unrelated" },
+  });
+  fake.setResponses([fauxAssistantMessage("Received."), fauxAssistantMessage("Hello.")]);
+  const service = new PersonalService({ path: ":memory:", model, capabilities });
+  onTestFinished(() => service.close());
+  service.inbox.bind(account, Date.now() - 1000);
+  service.receive({ ...account, previous: "", next: "caught-up", continuous: true, messages: [] });
+  const owner = account.owner;
+  const token = service.devices.pair(service.devices.invite(owner)).token;
+  service.devices.send(token, { requestId: "remember", text: "Nanjing" });
+  await service.idle(owner);
+  expect(service.memory?.recall(owner, { scope: "jobs" }).map((x) => x.text)).toEqual(["Nanjing"]);
+  expect(service.memory?.recall("other", { scope: "jobs" })).toEqual([]);
+  service.devices.send(token, { requestId: "chat", text: "Hi" });
+  await service.idle(owner);
+  await service.memory?.settled(owner);
+  expect(extract).toHaveBeenCalledTimes(1);
+  write(["save"]);
+  expect(capabilities.current()).toBe(false);
+  expect(capabilities.allows("memory")).toBe(false);
+  expect(extract).toHaveBeenCalledTimes(1);
+});
+
 test.each(["copy", "edit", "failed save", "unresolved withdrawal"])(
   "an appointment after a managed %s follows the last resolved decision",
   async (operation) => {

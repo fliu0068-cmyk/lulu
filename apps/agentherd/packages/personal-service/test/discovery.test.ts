@@ -56,6 +56,7 @@ function fixture(
   opts: {
     provider?: Partial<PublicResearchProvider>;
     fields?: string[];
+    memory?: PersonalOptions["memory"];
     policy?: Partial<DiscoveryPolicy>;
     path?: string;
     interpret?: PersonalOptions["interpret"];
@@ -100,6 +101,7 @@ function fixture(
   const verify = vi.spyOn(policy, "verify");
   const options: PersonalOptions = {
     path: opts.path ?? ":memory:",
+    memory: opts.memory,
     now: () => now,
     conversation: opts.conversation ?? (async () => "Received."),
     interpret:
@@ -1670,4 +1672,42 @@ test("an unsupported subject and an empty model choice cannot start a publishabl
   expect(f.search).not.toHaveBeenCalled();
   expect(f.decide).not.toHaveBeenCalled();
   expect(openings(f.service)).toHaveLength(0);
+});
+
+test("discovery recent context omits forgotten replies to the active watch", async () => {
+  const f = fixture({ memory: {} });
+  const source = await f.send(watch);
+  const { memory, inbox } = f.service;
+  if (!source || !memory) throw Error("Missing watch");
+  const message = (text: string, replyTo?: string) => {
+    const m = inbox.desktop(owner, randomUUID(), text, replyTo);
+    if (!m) throw Error("Missing input");
+    inbox.resolve(owner, m.seq, "unrelated");
+    return m;
+  };
+  message("Keep this note.", source.id);
+  const city = message("Nanjing-private", source.id);
+  const edit = (m: typeof city) =>
+    memory.apply(owner, m.id, [
+      {
+        op: m === city ? "remember" : "forget",
+        subject: "self",
+        reported: false,
+        scope: "jobs",
+        key: "city",
+        matter: "application",
+        span: [0, m.text.length],
+      },
+    ]);
+  edit(city);
+  const forget = message("Forget my city");
+  edit(forget);
+  expect(memory.visible([city, forget])).toEqual([]);
+  await f.cycle();
+  f.advance(11 * minute);
+  expect(await f.cycle()).toBeDefined();
+  const recent = f.compose.mock.calls[0][0].recent;
+  expect(JSON.stringify(recent)).not.toContain(city.text);
+  expect(JSON.stringify(recent)).toContain("Keep this note.");
+  expect(f.service.timeline.get(owner, city.id)?.text).toBe(city.text);
 });

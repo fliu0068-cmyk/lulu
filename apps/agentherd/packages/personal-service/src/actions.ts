@@ -38,6 +38,7 @@ export function installMailHoldOrder(db: DatabaseSync) {
 
 export class Actions {
   readonly store: PersonalStore;
+  private closing = false;
   private running = new Map<string, { owner: string; controller: AbortController }>();
   constructor(store: PersonalStore) {
     this.store = store;
@@ -246,6 +247,12 @@ export class Actions {
       if (r.owner === owner && this.get(owner, id).stopped) r.controller.abort();
   }
 
+  /** Shutdown cancels transport work. It is neither an owner stop nor a provider receipt. */
+  quiesce() {
+    this.closing = true;
+    for (const { controller } of this.running.values()) controller.abort();
+  }
+
   private record(owner: string, id: string, expected: "submitting" | "unknown", result: Outcome) {
     const proof =
       result && (result.state === "accepted" || result.state === "rejected")
@@ -272,6 +279,7 @@ export class Actions {
         WHERE m.owner=? AND m.id=? AND i.status='resolved' AND i.actionable=1 AND m.kind!='deleted'`)
         .get(owner, current.source);
       if (
+        this.closing ||
         !source ||
         current.state !== "ready" ||
         current.stopped ||
@@ -303,7 +311,7 @@ export class Actions {
   }
   async reconcile(owner: string, id: string, query: (step: Readonly<Action>) => Promise<Outcome>) {
     const step = this.get(owner, id);
-    if (step.state !== "unknown") return step;
+    if (this.closing || step.state !== "unknown") return step;
     return this.record(owner, id, "unknown", await query(Object.freeze(step)));
   }
 }

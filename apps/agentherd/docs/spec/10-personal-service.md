@@ -839,3 +839,13 @@ must prevent a queued submission. Keep an uncertain opening unconfirmed.
 The standalone service permits the Node DNS promises module for the public reader.
 Only an explicit lookup by that reader can use it. Importing the service does not
 perform a lookup. Other runtime imports remain restricted to the build allowlist.
+
+### Managed discovery and owner memory
+
+A managed appointment may share a listener with an explicitly selected
+discovery policy. Bind the memory extractor to the same owner and the current
+selection. Require every discovery callback even without a legacy provider.
+Resolve each appointment once. Filter suppressed context before composition,
+including when an earlier inbox item is replayed. A direct owner quote remains
+available. On shutdown, stop new claims and wait for the existing bounded
+submission to settle. Preserve an unknown outcome for inspection.

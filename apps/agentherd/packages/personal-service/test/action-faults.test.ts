@@ -141,3 +141,21 @@ test.each(["mandate", "object"] as const)(
     expect(provider).not.toHaveBeenCalled();
   },
 );
+
+test("quiescing forbids new claims and lookups without inventing an owner stop", async () => {
+  const s = open();
+  const { id, input } = prepare(s);
+  const uncertain = s.actions.prepare("owner", { ...input, step: "earlier" });
+  await s.actions.submit("owner", uncertain, async () => ({ state: "unknown" }));
+  const provider = vi.fn(async () => ({ state: "accepted" as const }));
+  s.quiesce();
+  await s.actions.submit("owner", id, provider);
+  await s.actions.reconcile("owner", uncertain, provider);
+  expect(provider).not.toHaveBeenCalled();
+  expect(s.actions.get("owner", id)).toMatchObject({
+    state: "ready",
+    stopped: false,
+    started: null,
+  });
+  expect(s.actions.get("owner", uncertain)).toMatchObject({ state: "unknown", stopped: false });
+});
