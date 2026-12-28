@@ -7,7 +7,8 @@ import { documentEvidence, installEvidenceCutoff } from "./evidence.ts";
 import { HistoryImport, type ImportSnapshot } from "./import.ts";
 import { messageId } from "./import-types.ts";
 import { type Batch, Inbox } from "./inbox.ts";
-import { hasStoredInterests } from "./interests.ts";
+import { validLabel } from "./interest-evidence.ts";
+import { type Change, hasStoredInterests } from "./interests.ts";
 import { type MailOptions, PersonalMail } from "./mail.ts";
 import { type MemoryOptions, OwnerMemory } from "./memory.ts";
 import type { ImportedMemoryOrigin, MemoryDirective, MemoryQuery } from "./memory-facts.ts";
@@ -285,6 +286,59 @@ export class PersonalService {
     }
   }
 
+  /** A rejected replay must not undo a sibling stop or the enclosing fact hold. */
+  private narrowDuringHold(input: Turn["input"], restrictions: readonly InterestDirective[]) {
+    const { proactive, store } = this;
+    if (!proactive || !Array.isArray(restrictions) || restrictions.length > 12)
+      return { receipt: "", unresolved: true };
+    const receipts: string[] = [];
+    let unresolved = false;
+    const apply = (directive: InterestDirective) => {
+      store.db.exec("SAVEPOINT held_interest");
+      try {
+        const receipt = proactive.apply(input, [directive], true);
+        store.db.exec("RELEASE held_interest");
+        if (receipt) receipts.push(receipt);
+        return true;
+      } catch (error) {
+        store.db.exec("ROLLBACK TO held_interest; RELEASE held_interest");
+        // A database failure invalidates the writer transaction, not just this control.
+        if (error instanceof Error && "code" in error) throw error;
+        unresolved = true;
+        return false;
+      }
+    };
+    // A topic accepts one change per original sequence. A weaker request in that
+    // same message must not consume the sequence before its independently verified stop.
+    const stops = (d: InterestDirective) =>
+      Number(
+        d?.op === "change" &&
+          Array.isArray(d.changes) &&
+          d.changes.length <= 12 &&
+          d.changes.some((c: Change) => c?.kind === "stop"),
+      );
+    for (const d of [...restrictions].sort((a, b) => stops(b) - stops(a))) {
+      if (d?.op === "why") continue;
+      if (
+        d?.op !== "change" ||
+        !validLabel(d.topic) ||
+        !Array.isArray(d.changes) ||
+        !d.changes.length ||
+        d.changes.length > 12
+      ) {
+        unresolved = true;
+        continue;
+      }
+      const changes = d.changes.filter((c: Change) => c?.kind !== "resume" && c?.kind !== "forget");
+      if (changes.length !== d.changes.length) unresolved = true;
+      if (!changes.length || apply({ ...d, changes })) continue;
+      // A valid stop can stand alone even if a sibling change has invalid parameters.
+      if (changes.length > 1 && changes.some((c: Change) => c?.kind === "stop"))
+        apply({ ...d, changes: [{ kind: "stop" }] });
+    }
+    return { receipt: receipts.join("\n"), unresolved };
+  }
+
   private holdMemory(
     input: Turn["input"],
     edits: readonly MemoryDirective[],
@@ -295,24 +349,35 @@ export class PersonalService {
       if (!this.memory?.hold(input, edits)) return false;
       const { owner, seq, id } = input;
       let receipt = "";
-      if (reviewed && restrictions?.length) {
-        if (!this.proactive) throw Error("attention unavailable");
+      let unresolved = false;
+      if (
+        reviewed &&
+        restrictions !== undefined &&
+        (!Array.isArray(restrictions) || restrictions.length)
+      ) {
         // Validate the restriction on the admitted row before closing it to all actions.
         // The transaction publishes only the final held state and the narrowed topic.
         this.inbox.resolve(owner, seq, "unrelated");
-        receipt = this.proactive.apply(input, restrictions, true);
+        ({ receipt, unresolved } = this.narrowDuringHold(input, restrictions));
         this.actions.assess(owner, seq, "uncertain");
       } else this.inbox.resolve(owner, seq, "uncertain");
       this.store.db
         .prepare(`UPDATE personal_inbox SET status='held',actionable=0,reason=CASE
+          WHEN ? THEN 'interest unresolved'
           WHEN reason='interest restriction' THEN 'memory unresolved with interest restriction'
           WHEN ? THEN 'memory unresolved' ELSE 'meaning unresolved' END
         WHERE owner=? AND seq=? AND status IN ('held','resolved')`)
-        .run(Number(reviewed), owner, seq);
+        .run(Number(unresolved), Number(reviewed), owner, seq);
       this.timeline.publish(
         owner,
         `memory-pause:${id}`,
-        [receipt, "这项记忆已暂停使用。请重新说明要更正或忘记的内容。"].filter(Boolean).join("\n"),
+        [
+          receipt,
+          "这项记忆已暂停使用。请重新说明要更正或忘记的内容。",
+          unresolved ? "另有关注变更未执行，请重新说明。" : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
         "status",
         id,
       );
@@ -495,7 +560,6 @@ export class PersonalService {
         });
         return;
       }
-      if (unreviewed(last)) throw Error("unreviewed interest restriction");
       const previousImpact =
         typeof impact === "object"
           ? impact
@@ -515,12 +579,13 @@ export class PersonalService {
             input,
             decision.memory,
             decision.interests,
-            decision.pending === "unrelated",
+            decision.pending === "unrelated" && !unreviewed(last),
           )
         )
           return;
         throw Error("unavailable memory change");
       }
+      if (unreviewed(last)) throw Error("unreviewed interest restriction");
       if (this.memory && decision.recall && last.actionable && decision.pending === "unrelated") {
         turn.memory = this.memory.preview(input, decision.recall, decision.memory);
       }

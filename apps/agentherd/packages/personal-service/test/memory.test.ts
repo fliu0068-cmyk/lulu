@@ -15,6 +15,7 @@ import { verifyDatabase } from "../src/recovery-schema.ts";
 import {
   createMemoryExtractor,
   type Evidence,
+  type InterestDirective,
   type MemoryDirective,
   type MemoryExtraction,
   type PersonalOptions,
@@ -1181,5 +1182,137 @@ test.each([
         revision: 1,
       }),
     ).toThrow("inactive owner request");
+  },
+);
+
+test.each([
+  { position: "earlier", combination: "resume" },
+  { position: "last", combination: "resume" },
+  { position: "earlier", combination: "bad target then stop" },
+  { position: "last", combination: "malformed topic" },
+  { position: "last", combination: "stop then bad span" },
+  { position: "last", combination: "stop and resume" },
+  { position: "earlier", combination: "stop then stale control" },
+  { position: "last", combination: "stop with bad parameter" },
+  { position: "earlier", combination: "quiet then stop" },
+] as const)(
+  "a recovered $position forget survives an independent rejected control ($combination)",
+  async ({ position, combination }) => {
+    const path = file();
+    const account = { owner, generation: 1, bot: "bot", sender: "sender" };
+    const onlyResume = combination === "resume";
+    const command = onlyResume ? "Resume Rust" : "Stop Rust";
+    const mixed = onlyResume
+      ? "Resume Rust and forget my city"
+      : `${command} and change Swift and forget my city`;
+    const rust = {
+      op: "change" as const,
+      topic: "Rust",
+      span: [0, command.length] as const,
+      changes: onlyResume ? [{ kind: "resume" as const }] : [{ kind: "stop" as const }],
+    };
+    const bad = {
+      op: "change" as const,
+      topic: combination === "bad target then stop" ? "Unknown" : "Swift",
+      expectedVersion: combination === "stop then stale control" ? 999 : undefined,
+      span:
+        combination === "stop then bad span"
+          ? ([0, 0] as const)
+          : ([mixed.indexOf("change"), mixed.indexOf(" and forget")] as const),
+      changes: [{ kind: "stop" as const }],
+    };
+    let interests: InterestDirective[] = [rust, bad];
+    if (onlyResume) interests = [rust];
+    if (combination === "malformed topic")
+      interests = [{ ...bad, topic: undefined as unknown as string }, rust];
+    if (combination === "stop and resume")
+      interests = [{ ...rust, changes: [{ kind: "stop" }, { kind: "resume" }] }];
+    if (combination === "bad target then stop") interests = [bad, rust];
+    if (combination === "stop with bad parameter")
+      interests = [{ ...rust, changes: [{ kind: "stop" }, { kind: "resolve", item: "" }] }];
+    if (combination === "quiet then stop")
+      interests = [{ ...rust, changes: [{ kind: "quiet" }] }, rust];
+    const prompts: string[] = [];
+    const s = fixture({
+      path,
+      interpret: async ({ input }) => ({
+        pending: "unrelated",
+        recall: { scope: "jobs" },
+        interests: input.text === mixed ? interests : undefined,
+        memory:
+          input.text === mixed
+            ? [{ ...fact(input, "forget"), span: [mixed.indexOf("forget"), mixed.length] }]
+            : input.text === "Beijing"
+              ? [fact(input, "correct")]
+              : undefined,
+      }),
+      conversation: async ({ input, memory, history }) => {
+        if (input.text === "Fresh") prompts.push(JSON.stringify({ memory, history }));
+        return "Done.";
+      },
+    });
+    const city = s.input("Nanjing");
+    s.memory.apply(owner, city.id, [fact(city)]);
+    for (const topic of ["Rust", "Swift"]) {
+      const m = s.input(`Track ${topic}`);
+      s.interests.record(owner, m.id, {
+        ...practice(m),
+        kind: "watch",
+        topic,
+        family: topic,
+        until: start + day,
+      });
+    }
+    if (onlyResume) s.interests.change(owner, s.input("Stop Rust").id, "Rust", { kind: "stop" });
+    s.service.inbox.bind(account);
+    s.service.inbox.suspend(account);
+    const [source] = s.service.inbox.receive({
+      ...account,
+      continuous: true,
+      previous: "",
+      next: "done",
+      messages: [{ ...account, text: mixed, direct: true, at: start, id: "1" }],
+    });
+    if (position === "last") await s.service.resume(owner);
+    await s.send("Fresh");
+    expect(s.memory.recall(owner, { scope: "jobs" })).toEqual([]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain("Nanjing");
+    expect(s.memory.explain(owner, slot)).toMatchObject([
+      { state: "conflict", endedBy: source.seq },
+    ]);
+    const check = (h: typeof s) => {
+      const t = h.interests.get(owner, "Rust");
+      expect(t?.state).toBe("stopped");
+      expect(h.interests.valid(t)).toBe(false);
+      if (!onlyResume) expect(t?.control?.source).toBe(source.id);
+      expect(h.interests.get(owner, "Swift")?.state).toBe("active");
+      expect(h.service.inbox.pending(owner)).toMatchObject([
+        { seq: source.seq, status: "held", actionable: 0, reason: "interest unresolved" },
+      ]);
+      expect(h.service.actions.list(owner)).toEqual([]);
+    };
+    check(s);
+    const notice = s.service.timeline
+      .page(owner, source.seq)
+      .messages.find((row) => row.replyTo === source.id);
+    expect(notice?.text).toContain("记忆已暂停使用");
+    expect(notice?.text).not.toContain("已恢复");
+    expect(notice?.text).toContain("另有关注变更未执行");
+    if (!onlyResume) expect(notice?.text).toContain("已停止");
+    await s.send("Beijing");
+    expect(s.memory.recall(owner, { scope: "jobs" }).map((r) => r.text)).toEqual(["Beijing"]);
+    check(s);
+    s.service.close();
+    const again = fixture({ path });
+    again.service.receive({
+      ...account,
+      continuous: true,
+      previous: "done",
+      next: "next",
+      messages: [],
+    });
+    await again.service.idle(owner);
+    check(again);
   },
 );

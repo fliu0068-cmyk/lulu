@@ -891,6 +891,10 @@ Recover one message that stops a Rust watch and asks to forget the city. Test
 it both before a new question and as the final request. Check that the first
 visible hold already includes the stop. Restate only the city and reopen the
 writer. The watch stays stopped. Repeat with a mute and retain its original day.
+Recover a request to resume a stopped watch and forget a city. Check both batch
+positions, the next prompt and a city-only correction. Mix a valid stop with a
+stale version, a bad span or target, an invalid parameter and a competing mute.
+The stop and memory hold survive. Rejected changes stay pending after restart.
 Create overlapping aliases before forgetting a fact or interest. Retain an
 adjacent span, a separate scope and a newer independent source. A prior resume
 cannot revive an older source when the latest support was forgotten.

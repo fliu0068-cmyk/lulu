@@ -114,6 +114,11 @@ When the same recovered message also restricts a watch, commit the verified
 restriction and the memory hold together, before any later question. Keep its
 original source and offsets. Clarifying the fact cannot resume a stopped watch,
 cancel a mute, resolve a separate uncertainty or grant action authority.
+Check each recovered change separately. A rejected resume, a request to erase a
+watch or an invalid target cannot roll back an independent stop or the fact hold.
+If two changes compete for the same topic and source sequence, check the stop
+first. Keep rejected changes pending independently of any later fact correction.
+The receipt distinguishes applied controls, suspended memory and unexecuted work.
 
 A conflict, expiry, deletion or withdrawal never restores an older value. Retire
 existing aliases that share the owner, scope, original version, matter and overlapping
