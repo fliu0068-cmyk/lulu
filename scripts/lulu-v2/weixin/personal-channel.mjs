@@ -49,7 +49,7 @@ export function personalChannel(service, account, transport) {
 
   // Only this live appointment listener may suspend its generation. A late rejection
   // from a detached listener must leave its replacement alone.
-  function interruptIntake(error) {
+  function suspendIntake() {
     if (service.reminders && slots.get(bot) === handle) {
       try {
         if (service.store.db.isOpen && active()) service.inbox.suspend(binding);
@@ -62,14 +62,14 @@ export function personalChannel(service, account, transport) {
         }
       }
     }
-    throw error;
   }
 
   function receive(page) {
     try {
       return admit(page);
     } catch (error) {
-      interruptIntake(error);
+      suspendIntake();
+      throw error;
     }
   }
 
@@ -189,18 +189,37 @@ export function personalChannel(service, account, transport) {
     async poll(signal) {
       if (polling) throw Error("poll already in progress");
       if (!active()) throw Error("inactive binding");
-      polling = true;
-      try {
-        const previous = service.inbox.cursor(owner);
-        const result = await transport.updates({ previous, signal });
-        signal?.throwIfAborted();
-        if (!active()) throw Error("inactive binding");
-        return admit({ ...result, previous });
-      } catch (error) {
-        interruptIntake(error);
-      } finally {
-        polling = false;
-      }
+      let interrupted = false;
+      let onAbort;
+      const read = async () => {
+        polling = true;
+        try {
+          if (service.reminders) signal?.throwIfAborted();
+          const previous = service.inbox.cursor(owner);
+          const result = await transport.updates({ previous, signal });
+          signal?.throwIfAborted();
+          if (!active()) throw Error("inactive binding");
+          return admit({ ...result, previous });
+        } catch (error) {
+          if (!interrupted) suspendIntake();
+          throw error;
+        } finally {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+          polling = false;
+        }
+      };
+      if (!service.reminders || !signal || signal.aborted) return read();
+      // Stop delivery synchronously, even when the transport ignores cancellation.
+      // Keep the single poll slot until that request settles and discard its late page.
+      const cancelled = new Promise((_, reject) => {
+        onAbort = () => {
+          interrupted = true;
+          suspendIntake();
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([read(), cancelled]);
     },
     flush: (eligible) => flush(eligible),
     startReminders() {

@@ -190,7 +190,10 @@ cancels it with no model. Preserve accepted, submitted and unknown facts.
 The bound channel explicitly starts one timer with `startReminders()`. Pause it
 with the returned function. Detach, quiesce and rebinding release its lease. Wait
 for recovery and unresolved input before claiming an occurrence. A failed or
-malformed poll suspends only its still-attached binding. After a loss or more
+malformed poll suspends only its still-attached binding. Cancelling a pending
+poll suspends that binding immediately, even if the transport ignores the
+signal. Discard the late response and keep the poll slot until it settles.
+After a loss or more
 than ten minutes without a completed poll, require a continuous, successful
 empty drain. Never release on a partial page or on a restored reply credential
 alone. Commit the full opening and its phone parts together. A scheduled wake can flush only that opening.

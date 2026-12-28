@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -737,8 +738,9 @@ test.each(["failed poll", "malformed poll", "malformed direct page", "aborted po
       const controller = new AbortController();
       const reason = Error("poll aborted");
       controller.abort(reason);
-      h.updates.mockResolvedValueOnce({ next: "aborted", continuous: true, messages: [] });
       await expect(a.channel.poll(controller.signal)).rejects.toBe(reason);
+      expect(h.updates).not.toHaveBeenCalled();
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
     } else {
       h.updates.mockResolvedValueOnce({ next: "bad", continuous: true, messages: {} });
       await expect(a.channel.poll()).rejects.toThrow("invalid poll");
@@ -896,6 +898,87 @@ test("a failed barrier write retires the listener without replacing the original
   channels.push(sameWriter);
   expect(() => sameWriter.startReminders()).toThrow(/schedule/);
   await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  expect(h.sent).toEqual([]);
+});
+
+test("abort suspends immediately while a transport ignores its signal past the deadline", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  const cursor = a.s.inbox.cursor(owner);
+  let finish: (page: unknown) => void = () => {
+    throw Error("missing transport");
+  };
+  h.updates.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const controller = new AbortController();
+  const reason = Error("cancel in flight");
+  const rejected = vi.fn();
+  const pending = a.channel.poll(controller.signal).catch(rejected);
+  expect(h.updates).toHaveBeenCalledTimes(1);
+  controller.abort(reason);
+  expect(a.s.inbox.binding(owner)).toMatchObject({ cursor, recovering: 1 });
+  expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(rejected).toHaveBeenCalledWith(reason);
+  expect(a.openings()).toHaveLength(0);
+  expect(await a.channel.flush(() => "send")).toBe(0);
+  expect(h.sent).toEqual([]);
+  // An outstanding provider request must not be replaced by a concurrent read.
+  await expect(a.channel.poll()).rejects.toThrow("poll already in progress");
+  finish({ next: "late", continuous: true, messages: [a.raw("停止")] });
+  await pending;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(a.s.inbox.binding(owner)).toMatchObject({ cursor, recovering: 1 });
+  expect(a.s.reminders?.list()[0].reason).toBeNull();
+  h.updates.mockResolvedValueOnce({ next: "partial", continuous: true, messages: [], more: true });
+  await a.channel.poll();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.openings()).toHaveLength(0);
+  const good = new AbortController();
+  h.updates.mockResolvedValueOnce({ next: "drained", continuous: true, messages: [] });
+  await a.channel.poll(good.signal);
+  expect(getEventListeners(good.signal, "abort")).toHaveLength(0);
+  good.abort();
+  expect(a.s.inbox.binding(owner)).toMatchObject({ cursor: "drained", recovering: 0 });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(a.openings()).toHaveLength(1);
+  expect(h.sent).toEqual([body]);
+});
+
+test("an in-flight abort and late response leave a replacement binding alone", async () => {
+  const h = fixture();
+  const a = h.open();
+  a.channel.startReminders();
+  await a.send(request);
+  let finish: (page: unknown) => void = () => {
+    throw Error("missing transport");
+  };
+  h.updates.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const controller = new AbortController();
+  const reason = Error("retired intake");
+  const pending = a.channel.poll(controller.signal).catch((error: unknown) => error);
+  const current = { ...account, generation: 2 };
+  a.s.inbox.bind(current);
+  const replacement = personalChannel(a.s, current, {});
+  channels.push(replacement);
+  replacement.startReminders();
+  controller.abort(reason);
+  expect(a.s.inbox.binding(owner)).toMatchObject({ generation: 2, recovering: 0 });
+  finish({ next: "retired", continuous: true, messages: [a.raw("停止")] });
+  expect(await pending).toBe(reason);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(a.s.inbox.binding(owner)).toMatchObject({ generation: 2, cursor: "", recovering: 0 });
+  expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   expect(a.openings()).toHaveLength(0);
   expect(h.sent).toEqual([]);
 });
