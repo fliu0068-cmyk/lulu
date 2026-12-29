@@ -11,7 +11,9 @@ export interface PickupRequest {
   source: string;
   text: string;
   title?: string;
-  version: number;
+  version?: number;
+  date?: string;
+  confirmation?: "seen" | "opened";
 }
 type Route = {
   available: () => boolean;
@@ -50,8 +52,10 @@ export class OwnerPickups {
       input.source !== "weixin" ||
       request.source !== source ||
       request.text !== input.text ||
-      !Number.isSafeInteger(request.version) ||
-      request.version < 1 ||
+      (request.version !== undefined &&
+        (!Number.isSafeInteger(request.version) || request.version < 1)) ||
+      (!input.replyTo && request.version === undefined) ||
+      (request.date !== undefined && !input.text.includes(request.date)) ||
       (request.title !== undefined && !input.text.includes(key(request.title))) ||
       (!input.replyTo && !request.title) ||
       /[“”「」‘’"'«»`]|(?:^|\n)\s*>|https?:\/\//iu.test(input.text)
@@ -69,8 +73,14 @@ export class OwnerPickups {
         digest(JSON.stringify([input.text, input.replyTo, row.originalRef, false]))
     )
       throw Error("Unverified owner request");
-    const matches = originalsAt(store, input, { title: request.title, version: request.version });
-    if (matches.length !== 1) {
+    if (request.confirmation) return this.#confirm(input, request.confirmation, binding);
+    const matches = originalsAt(store, input, {
+      title: request.title,
+      version: request.version,
+      date: request.date,
+      includeConflicts: true,
+    });
+    if (matches.length !== 1 || (matches[0].conflict && !input.replyTo)) {
       timeline.publish(
         owner,
         `original-missing:${source}`,
@@ -82,15 +92,37 @@ export class OwnerPickups {
       );
       return;
     }
-    const original = artifacts.read(owner, matches[0].artifactId, request.version);
+    const original = artifacts.read(owner, matches[0].artifactId, matches[0].version);
     if (!original) throw Error("No original");
+    const allowed = {
+      document: /\.(?:txt|md)$/iu,
+      html: /\.html?$/iu,
+      attachment: /\.(?:pdf|docx|pptx|xlsx|txt|md|png|jpe?g|csv|bin)$/iu,
+    };
+    const { title, kind } = original;
+    if (
+      original.length > 8 * 1024 * 1024 ||
+      title.trim() !== title ||
+      Buffer.byteLength(title) > 200 ||
+      /[\p{Cc}\p{Cf}<>:"/\\|?*]|^\.|\.$/u.test(title) ||
+      (title.includes(".") && !allowed[kind].test(title))
+    ) {
+      timeline.publish(
+        owner,
+        `original-unsupported:${source}`,
+        "此原件的名称、格式或大小不支持微信取件。可以在电脑的“我的原件”中另存。",
+        "status",
+        source,
+      );
+      return;
+    }
     const id = actions.prepare(owner, {
       source,
       step,
       target: identity(binding),
       object: originalKey(original),
       version: original.version,
-      mandate: "pickup:" + source,
+      mandate: `pickup:${source}`,
       revision: 1,
     });
     store.db
@@ -105,6 +137,106 @@ export class OwnerPickups {
     );
     linkOriginal(store, owner, receipt.id, original);
     return id;
+  }
+
+  status(owner: string, id: string) {
+    const { store, actions, timeline } = this.#s;
+    const row = store.db
+      .prepare(`SELECT p.artifact,p.version,json_extract(v.meta,'$.digest') AS digest,
+        json_extract(v.meta,'$.length') AS length FROM personal_pickups p
+        LEFT JOIN pa_versions v USING(owner,artifact,version) WHERE p.owner=? AND p.id=?`)
+      .get(owner, id);
+    if (!row) return;
+    const action = actions.get(owner, id);
+    const evidence = (kind: string) => {
+      const receipt = timeline.findEvent(owner, `assistant:pickup-${kind}:${id}`);
+      const reply = receipt && timeline.get(owner, receipt.id);
+      const source = reply?.replyTo && timeline.get(owner, reply.replyTo);
+      return !!source && reply?.kind === "status" && source.kind === "chat";
+    };
+    const opened = evidence("opened");
+    return {
+      state: action.state,
+      digest: row.digest,
+      length: row.length,
+      artifactId: String(row.artifact),
+      version: Number(row.version),
+      seen: opened || evidence("seen"),
+      opened,
+    };
+  }
+
+  #confirm(input: Message, kind: "seen" | "opened", binding: Account) {
+    const { actions, timeline } = this.#s;
+    const { owner, replyTo } = input;
+    const phrase = kind === "seen" ? "我看到了原件" : "我已打开原件";
+    const action = actions
+      .list(owner)
+      .find(
+        (a) =>
+          a.step === step &&
+          a.state === "accepted" &&
+          a.target === identity(binding) &&
+          timeline.findEvent(owner, `assistant:original-result:${a.id}`)?.id === replyTo,
+      );
+    if (
+      !replyTo ||
+      !action ||
+      input.text.replace(/[。！!]$/u, "") !== phrase ||
+      timeline.get(owner, replyTo)?.kind !== "status"
+    )
+      throw Error("Unverified pickup confirmation");
+    const status = this.status(owner, action.id);
+    if (!status || status[kind]) return;
+    timeline.publish(
+      owner,
+      `pickup-${kind}:${action.id}`,
+      `已记录你确认${kind === "seen" ? "看到了" : "打开了"}第 ${status.version} 版原件。`,
+      "status",
+      input.id,
+    );
+  }
+
+  /** Recheck after asynchronous upload and before releasing the final file envelope. */
+  current(account: Account, id: string, item: Readonly<Artifact>) {
+    const { actions, store, artifacts, timeline } = this.#s;
+    const { owner } = account;
+    const binding = store.binding(owner);
+    const action = actions.get(owner, id);
+    const source = timeline.get(owner, action.source);
+    const row = store.db
+      .prepare("SELECT * FROM personal_pickups WHERE owner=? AND id=?")
+      .get(owner, id);
+    if (
+      !row ||
+      !source ||
+      !binding ||
+      !matches(binding, account) ||
+      binding.blocked ||
+      binding.recovering ||
+      action.state !== "submitting" ||
+      action.stopped ||
+      action.target !== identity(binding) ||
+      actions.pauseReason(owner, id) ||
+      store.now() >= Number(row.expires) ||
+      row.artifact !== item.artifactId ||
+      row.version !== item.version ||
+      action.object !== originalKey(item) ||
+      originalsAt(store, source, {
+        artifactId: item.artifactId,
+        version: item.version,
+        includeConflicts: true,
+      }).length !== 1
+    )
+      return false;
+    const fresh = artifacts.read(owner, item.artifactId, item.version);
+    return (
+      !!fresh &&
+      fresh.title === item.title &&
+      fresh.kind === item.kind &&
+      originalKey(fresh) === action.object &&
+      Buffer.from(fresh.bytes).equals(item.bytes)
+    );
   }
 
   async flush(account: Account, route: Route) {
@@ -128,8 +260,11 @@ export class OwnerPickups {
           a.target === identity(binding) &&
           store.now() < Number(row.expires) &&
           a.version === row.version &&
-          originalsAt(store, source, { artifactId: String(row.artifact), version: a.version })
-            .length === 1
+          originalsAt(store, source, {
+            artifactId: String(row.artifact),
+            version: a.version,
+            includeConflicts: true,
+          }).length === 1
         )
           original = artifacts.read(owner, String(row.artifact), a.version);
       } catch {
@@ -156,13 +291,17 @@ export class OwnerPickups {
       });
       const text =
         result.state === "accepted"
-          ? "微信已受理原件，是否已打开未知。"
+          ? `微信已受理《${frozen.title}》第 ${frozen.version} 版原件，是否已打开未知。可引用此消息回复“我看到了原件”或“我已打开原件”。`
           : result.state === "unknown"
             ? "原件提交结果未知，未自动重发。"
             : result.state === "rejected"
               ? "微信未受理原件。"
               : undefined;
-      if (text && timeline.get(owner, a.source)?.kind !== "deleted") {
+      if (
+        text &&
+        matches(store.binding(owner), account) &&
+        timeline.get(owner, a.source)?.kind !== "deleted"
+      ) {
         store.write(() => {
           const receipt = timeline.publish(
             owner,

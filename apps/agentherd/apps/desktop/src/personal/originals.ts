@@ -1,12 +1,18 @@
 // Main process only. Neither the destination nor the original bytes cross IPC.
-import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, open, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import type { ArtifactVersion } from "../../../../packages/personal-service/src/artifacts.ts";
+import type {
+  ListedOriginal,
+  OriginalCatalog,
+  PendingOriginal,
+} from "../../../../packages/personal-service/src/device-api.ts";
 import type { OriginalSaveResult, OriginalSummary, PersonalIdentity } from "../shared/personal.ts";
 
 interface Transport {
   identity(): Promise<PersonalIdentity>;
+  catalog?(verify?: { artifactId: string; version: number }): Promise<OriginalCatalog>;
   originals(): Promise<ArtifactVersion[]>;
   original(artifactId: string, version: number): Promise<Uint8Array>;
 }
@@ -28,12 +34,16 @@ function defaultName(item: ArtifactVersion) {
 }
 
 // JSON received from the device transport has not been runtime-checked.
-function metadata(item: ArtifactVersion): ArtifactVersion {
+function metadata(item: ListedOriginal): ListedOriginal {
   if (
     typeof item?.artifactId !== "string" ||
     !item.artifactId.trim() ||
     item.artifactId.length > 256 ||
     typeof item.title !== "string" ||
+    (item.savedAt !== undefined &&
+      (!Number.isSafeInteger(item.savedAt) ||
+        item.savedAt < 0 ||
+        item.savedAt > 8640000000000000 - 28_800_000)) ||
     typeof item.sourceMessage !== "string" ||
     !["html", "document", "attachment"].includes(item.kind) ||
     typeof item.conflict !== "boolean" ||
@@ -48,7 +58,72 @@ function metadata(item: ArtifactVersion): ArtifactVersion {
   return { ...item };
 }
 
-function selected(rows: readonly ArtifactVersion[], id: string, version: number) {
+function pendingSummary(item: PendingOriginal, index: number): OriginalSummary {
+  const { title, kind, length, received } = item;
+  if (
+    typeof title !== "string" ||
+    !title.trim() ||
+    !["html", "document", "attachment"].includes(kind) ||
+    !Number.isSafeInteger(length) ||
+    length < 1 ||
+    !Number.isSafeInteger(received) ||
+    received < 0 ||
+    received > length
+  )
+    throw Error("Invalid upload progress");
+  // Version zero is display-only. Neither the renderer nor privileged IPC accepts it for saving.
+  return {
+    artifactId: `pending-${index}`,
+    version: 0,
+    title,
+    kind,
+    conflict: false,
+    length,
+    received,
+    pending: true,
+  };
+}
+
+// Stage in the selected directory, verify the opened inode and publish with a
+// non-replacing hard link. A failed or interrupted write never exposes a partial destination.
+async function exportOriginal(
+  path: string,
+  bytes: Uint8Array,
+  recheck: () => Promise<void>,
+  selected: () => boolean,
+) {
+  const temporary = join(dirname(path), `.lulu-${randomUUID()}.part`);
+  const file = await open(temporary, "wx+", 0o600);
+  try {
+    const opened = await file.stat();
+    const sameFile = async () => {
+      const current = await lstat(temporary);
+      return current.isFile() && current.dev === opened.dev && current.ino === opened.ino;
+    };
+    try {
+      await file.writeFile(bytes);
+      await file.sync();
+      await recheck();
+      // Check the local snapshot after the final network wait as well.
+      const data = Buffer.alloc(bytes.byteLength);
+      const { bytesRead } = await file.read(data, 0, data.length, 0);
+      if (
+        bytesRead !== bytes.length ||
+        !data.equals(bytes) ||
+        (await file.stat()).size !== data.length
+      )
+        throw Error("Export verification failed");
+      if (!(await sameFile()) || !selected()) throw Error("Export path changed");
+      await link(temporary, path);
+    } finally {
+      if (await sameFile().catch(() => false)) await unlink(temporary);
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+function selected(rows: readonly ListedOriginal[], id: string, version: number) {
   const matches = rows.filter((r) => r.artifactId === id && r.version === version);
   return matches.length === 1 ? matches[0] : undefined;
 }
@@ -56,12 +131,12 @@ function selected(rows: readonly ArtifactVersion[], id: string, version: number)
 export function createOriginalPickup(
   transport: Transport,
   choose: (defaultName: string) => Promise<string | undefined>,
-  write: WriteNew = writeFile,
+  write?: WriteNew,
 ) {
   let current: PersonalIdentity | undefined;
   let connection = 0;
   let revision = 0;
-  let listed: ArtifactVersion[] = [];
+  let listed: ListedOriginal[] = [];
   let saving = false;
 
   function clearSelection() {
@@ -114,18 +189,25 @@ export function createOriginalPickup(
     if (!device) throw Error("offline");
     clearSelection();
     const started = revision;
-    const rows = await transport.originals();
+    const { originals: rows, pending } = transport.catalog
+      ? await transport.catalog()
+      : { originals: await transport.originals(), pending: [] };
     await check(device, started);
     if (revision !== started) throw Error("offline");
+    const progress = pending.map(pendingSummary);
     listed = rows.map(metadata);
-    return listed.map(({ artifactId, version, title, kind, length, conflict }) => ({
-      artifactId,
-      version,
-      title,
-      kind,
-      length,
-      conflict,
-    }));
+    return [
+      ...listed.map(({ artifactId, version, title, kind, length, conflict, savedAt }) => ({
+        artifactId,
+        version,
+        title,
+        kind,
+        length,
+        conflict,
+        ...(savedAt !== undefined ? { savedAt } : {}),
+      })),
+      ...progress,
+    ];
   }
 
   async function saveOriginal(id: string, version: number): Promise<OriginalSaveResult> {
@@ -144,25 +226,39 @@ export function createOriginalPickup(
       if (started !== revision) return "unavailable";
       const bytes = await transport.original(id, version);
       if (started !== revision) return "unavailable";
-      const latest = selected(await transport.originals(), id, version);
-      await check(device, started);
-      if (
-        started !== revision ||
-        device !== current ||
-        !latest ||
-        latest.digest !== item.digest ||
-        latest.length !== item.length ||
-        latest.kind !== item.kind ||
-        latest.title !== item.title ||
-        latest.sourceMessage !== item.sourceMessage ||
-        latest.conflict !== item.conflict ||
-        latest.conflictOf !== item.conflictOf ||
-        latest.baseVersion !== item.baseVersion ||
-        bytes.byteLength !== item.length ||
-        createHash("sha256").update(bytes).digest("hex") !== item.digest
-      )
-        return "unavailable";
-      await write(path, bytes, { flag: "wx", mode: 0o600 });
+      const recheck = async () => {
+        const rows = transport.catalog
+          ? (await transport.catalog({ artifactId: id, version })).originals
+          : await transport.originals();
+        const latest = selected(rows, id, version);
+        await check(device, started);
+        if (
+          started !== revision ||
+          device !== current ||
+          !latest ||
+          latest.digest !== item.digest ||
+          latest.length !== item.length ||
+          latest.kind !== item.kind ||
+          latest.title !== item.title ||
+          latest.sourceMessage !== item.sourceMessage ||
+          latest.savedAt !== item.savedAt ||
+          latest.conflict !== item.conflict ||
+          latest.conflictOf !== item.conflictOf ||
+          latest.baseVersion !== item.baseVersion ||
+          bytes.byteLength !== item.length ||
+          createHash("sha256").update(bytes).digest("hex") !== item.digest
+        )
+          throw Error("Original changed");
+      };
+      await recheck();
+      if (write) await write(path, bytes, { flag: "wx", mode: 0o600 });
+      else
+        await exportOriginal(
+          path,
+          bytes,
+          recheck,
+          () => started === revision && device === current,
+        );
       return "saved";
     } catch (error) {
       if (error instanceof Error && error.message === "revoked") {

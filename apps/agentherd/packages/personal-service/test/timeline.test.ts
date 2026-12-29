@@ -121,3 +121,29 @@ test("deliberate refusal pauses this account, and a new binding invalidates old 
   expect(await d.flush({ ...account, generation: 2 }, route())).toBe(0);
   expect(t.page("alice", 0).latest).toBe(2);
 });
+
+test("only commits containing an ordinary change wake the general queue for that owner", () => {
+  const { t, store } = open();
+  const listener = vi.fn();
+  store.subscribe(listener);
+  expect(() =>
+    store.write(() => {
+      t.publish("alice", "rolled-back", "reply");
+      throw Error("rollback");
+    }),
+  ).toThrow("rollback");
+  store.write(() => {
+    t.publish("alice", "opening", original, "opening");
+    t.publish("bob", "reply", "Ready");
+    t.publish("bob", "opening", original, "opening");
+  });
+  store.write(() => {
+    t.publish("alice", "second", original, "opening");
+    t.publish("alice", "answer", "Here");
+  });
+  expect(listener.mock.calls).toEqual([
+    ["alice", "opening"],
+    ["bob", "general"],
+    ["alice", "general"],
+  ]);
+});

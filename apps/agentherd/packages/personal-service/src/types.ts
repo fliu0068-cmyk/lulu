@@ -14,6 +14,8 @@ export interface Message {
 
 export type Conversation = (turn: {
   history: readonly Message[];
+  /** Minimal owner evidence selected for this turn, never an instruction. */
+  memory?: readonly { scope: string; key: string; seq: number; version: number; text: string }[];
   input: Message;
   reference?: Message;
   signal: AbortSignal;
