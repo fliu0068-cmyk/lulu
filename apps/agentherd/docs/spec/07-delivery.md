@@ -1011,8 +1011,15 @@ Change the case of an earlier message or rewrite an edition and its checksum
 together. Remove an independent edition including its request. Reject each
 change. Accept an explicit deletion, retirement and a new edition. Interleave
 a delivery rejection and a cursor gap separately with the pause. Neither
-case can grant a new writer. Verify that no partial image is published and
-that the old writer cannot act. The directories simulate machines. Do not use these results as evidence of
+case can grant a new writer. Reject a cold import with configured providers
+or a prior forget marker but no owner row. Import a first-seen withdrawal
+twice. Require zero new messages, originals, deliveries and actions. Carry
+a scheduled reminder through a real stop, then try to retime, remove or
+reactivate it. Check pending and interrupted memory jobs in a detached copy,
+advance and rewind a forget marker, change a stopped watch at the same
+sequence, and allow a later resume and forget. Verify that no partial image
+is published and that the old writer cannot act. The directories simulate
+machines. Do not use these results as evidence of
 physical failover, real phone delivery, full migration or live listener exclusion.
 
 ### E2E-LULU-PERSONAL-ORIGINALS

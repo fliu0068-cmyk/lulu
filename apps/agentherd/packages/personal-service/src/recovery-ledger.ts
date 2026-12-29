@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { modelAttempts } from "./host-model.ts";
 import { HistoryImport } from "./import.ts";
+import {
+  controlBarriers,
+  controlQueries,
+  type OwnerControl,
+  ownerTables,
+  retainControls,
+} from "./recovery-controls.ts";
 import { digest } from "./store.ts";
 
 /** Opaque evidence can travel separately from the encrypted data and key. */
@@ -30,7 +37,11 @@ function fingerprint(db: DatabaseSync, ...queries: string[]) {
 }
 
 /** Require one owner and a complete source frontier before a rehearsal can proceed. */
-export function recoveryPosition(db: DatabaseSync, expectedOwner?: string): RecoveryPosition {
+export function recoveryPosition(
+  db: DatabaseSync,
+  expectedOwner?: string,
+  includeControls = true,
+): RecoveryPosition {
   const owners = db.prepare("SELECT * FROM personal_owners").all();
   const owner = owners[0]?.owner;
   if (
@@ -40,17 +51,8 @@ export function recoveryPosition(db: DatabaseSync, expectedOwner?: string): Reco
   )
     throw Error("Recovery owner mismatch");
   // The caller has already verified the exact schema. Include optional installed modules.
-  for (const { name } of db
-    .prepare(`SELECT name FROM sqlite_schema AS t WHERE t.type='table'
-    AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) WHERE name='owner')`)
-    .all()) {
-    if (
-      db
-        .prepare(
-          `SELECT 1 FROM "${String(name).replaceAll('"', '""')}" WHERE owner IS NOT ? LIMIT 1`,
-        )
-        .get(owner)
-    )
+  for (const table of ownerTables(db)) {
+    if (db.prepare(`SELECT 1 FROM "${table}" WHERE owner IS NOT ? LIMIT 1`).get(owner))
       throw Error("Recovery owner mismatch");
   }
   const binding = db
@@ -177,6 +179,7 @@ export function recoveryPosition(db: DatabaseSync, expectedOwner?: string): Reco
       db,
       "SELECT * FROM pi_profiles ORDER BY profile",
       "SELECT * FROM pi_records ORDER BY object",
+      ...(includeControls ? controlQueries(db) : []),
     ),
   };
 }
@@ -219,6 +222,7 @@ export function recoveryBarriers(db: DatabaseSync) {
     }
   }
   for (const sql of [
+    ...controlBarriers(db),
     "SELECT 'input' AS kind,seq,originalRef,generation FROM personal_inbox",
     "SELECT 'claim' AS kind,id,source,step,seq,target,object,version,mandate,revision FROM personal_actions",
     "SELECT 'part' AS kind,generation,message,seq,part FROM personal_delivery",
@@ -248,6 +252,8 @@ export function messagePrefix(db: DatabaseSync, through: number) {
 
 /** Per-row commitments are encrypted with the manifest. Never expose source IDs or bodies. */
 export interface RetainedRows {
+  /** Absent only on early version 2 manifests. Those can be restored but never extended. */
+  controls?: OwnerControl[];
   profiles: [profile: string, binding: number, position: number][];
   history: [proof: string, deletion: string | null][];
   editions: [artifact: string, version: number, proof: string][];
@@ -357,5 +363,5 @@ export function retainRows(db: DatabaseSync, prior?: RetainedRows, through = 0):
   for (const key of previous.keys()) {
     if (!retired.has(key.split("/")[0])) throw Error("Recovery original lost without retirement");
   }
-  return { profiles, history, editions };
+  return { profiles, history, editions, controls: retainControls(db, prior?.controls) };
 }

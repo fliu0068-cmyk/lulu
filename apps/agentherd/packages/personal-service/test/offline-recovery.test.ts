@@ -14,9 +14,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test as baseTest, expect, vi } from "vitest";
 import { addModelUsage } from "../src/host-model.ts";
+import { Interests } from "../src/interests.ts";
+import { OwnerMemory } from "../src/memory.ts";
 import { OfflineHandover } from "../src/offline-handover.ts";
 import { importOffline, readArchiveHistory, readHerderTurns } from "../src/offline-import.ts";
 import { captureArchive, restoreArchive, transferArchive } from "../src/offline-recovery.ts";
+import { installReminders } from "../src/reminders.ts";
 import { PersonalService } from "../src/run.ts";
 import {
   account,
@@ -620,4 +623,241 @@ test("a rejection already recorded before pause also leaves both writer terms fe
   expect(() => holder.status(primary)).toThrow("suspended");
   expect(() => holder.status(standby)).toThrow("suspended");
   expect(holder.transitions.at(-1)?.phase).toBe("closed");
+});
+
+baseTest(
+  "cold import refuses configured providers and owner state outside the original archive tables",
+  () => {
+    const callback = vi.fn(async (): Promise<never> => {
+      throw Error("unexpected provider");
+    });
+    for (const options of [
+      { conversation: callback },
+      { interpret: callback },
+      { reminders: { owner, zone: "UTC", interpret: callback } },
+      { memory: { extract: callback } },
+    ]) {
+      const target = new PersonalService({ path: ":memory:", ...options });
+      try {
+        expect(() => importOffline(target, owner, [snapshot(owner)])).toThrow("without providers");
+        expect(target.store.db.prepare("SELECT 1 FROM personal_owners").get()).toBeUndefined();
+      } finally {
+        target.close();
+      }
+    }
+    expect(callback).not.toHaveBeenCalled();
+    const target = new PersonalService({ path: ":memory:" });
+    try {
+      new Interests(target.store, target.timeline, "UTC");
+      target.store.db
+        .prepare("INSERT INTO personal_interest_forgotten VALUES(?,?,?)")
+        .run(owner, "prior", 1);
+      expect(() => importOffline(target, owner, [snapshot(owner)])).toThrow("empty");
+      expect(target.store.db.prepare("SELECT 1 FROM pi_profiles").get()).toBeUndefined();
+    } finally {
+      target.close();
+    }
+  },
+);
+
+function ownerInput(s: PersonalService, text: string) {
+  const input = s.inbox.desktop(owner, text, text);
+  if (!input) throw Error("Missing owner input");
+  s.inbox.resolve(owner, input.seq, "unrelated");
+  return input;
+}
+
+test("an encrypted delta cannot remove, retime or reactivate a stopped appointment", async ({
+  fixture,
+}) => {
+  const { service: s, path, key } = fixture;
+  const { db } = s.store;
+  installReminders(db);
+  const input = ownerInput(s, "Notes");
+  db.prepare(`INSERT INTO personal_reminders
+    (owner,generation,id,revision,source,seq,bodyVersion,start,end,zone,due,occurrence,reviewed)
+    VALUES(?,1,?,1,?,?,1,0,5,'UTC',?,?,?)`).run(
+    owner,
+    input.id,
+    input.id,
+    input.seq,
+    input.at + 60000,
+    `${input.id}:1`,
+    input.seq,
+  );
+  const base = await captureArchive(s.store, owner, path("base"), key);
+  const pending = restoreArchive([base.directory], base.checkpoint, path("pending"), key);
+  const inactive = new DatabaseSync(pending.path, { readOnly: true });
+  try {
+    expect(inactive.prepare("SELECT reason FROM personal_reminders").get()?.reason).toBe(
+      "restored",
+    );
+  } finally {
+    inactive.close();
+  }
+  const stop = s.inbox.desktop(owner, "stop-reminder", "Stop", undefined, true);
+  expect(db.prepare("SELECT reason,cancelledBy FROM personal_reminders").get()).toEqual({
+    reason: "stopped",
+    cancelledBy: stop?.seq,
+  });
+  const delta = await captureArchive(s.store, owner, path("delta"), key, base);
+  const copy = restoreArchive(
+    [base.directory, delta.directory],
+    delta.checkpoint,
+    path("stopped"),
+    key,
+  );
+  const final = new DatabaseSync(copy.path, { readOnly: true });
+  try {
+    expect(final.prepare("SELECT reason,cancelledBy FROM personal_reminders").get()).toEqual({
+      reason: "stopped",
+      cancelledBy: stop?.seq,
+    });
+  } finally {
+    final.close();
+  }
+  db.exec("UPDATE personal_reminders SET reason=NULL,cancelledBy=NULL");
+  await expect(captureArchive(s.store, owner, path("revived"), key, delta)).rejects.toThrow(
+    /receipt|control/,
+  );
+  db.prepare("UPDATE personal_reminders SET reason='stopped',cancelledBy=?,due=due+1").run(
+    stop?.seq ?? null,
+  );
+  await expect(captureArchive(s.store, owner, path("moved"), key, delta)).rejects.toThrow(
+    /receipt|control/,
+  );
+  db.exec("DELETE FROM personal_reminders");
+  await expect(captureArchive(s.store, owner, path("lost"), key, delta)).rejects.toThrow(
+    /receipt|control/,
+  );
+});
+
+test("an encrypted recovery retires interrupted memory jobs and rejects lost forget markers", async ({
+  fixture,
+}) => {
+  const { service: s, path, key } = fixture;
+  const { db } = s.store;
+  const memory = new OwnerMemory(s.store, s.timeline);
+  try {
+    const input = ownerInput(s, "Nanjing");
+    const slot = {
+      scope: "home",
+      key: "city",
+      matter: "location",
+      subject: "self" as const,
+      reported: false,
+    };
+    memory.apply(owner, input.id, [{ ...slot, op: "remember", span: [0, 7] }]);
+    const forget = ownerInput(s, "Forget my city");
+    memory.apply(owner, forget.id, [{ ...slot, op: "forget", span: [0, forget.text.length] }]);
+    expect(db.prepare("SELECT 1 FROM personal_memory_markers").get()).toBeDefined();
+    db.prepare(`INSERT INTO personal_memory_jobs(owner,seq,version,revision,state,attempts)
+      VALUES(?,?,1,'revision','running',1),(?,?,1,'revision','pending',0)`).run(
+      owner,
+      input.seq,
+      owner,
+      forget.seq,
+    );
+    const base = await captureArchive(s.store, owner, path("base"), key);
+    const restored = restoreArchive([base.directory], base.checkpoint, path("copy"), key);
+    const copy = new PersonalService({ path: restored.path });
+    try {
+      expect(copy.memory?.status(owner)).toMatchObject({ queued: 2, pending: 0 });
+      expect(
+        copy.store.db.prepare("SELECT state,attempts FROM personal_memory_jobs ORDER BY seq").all(),
+      ).toEqual([
+        { state: "discarded", attempts: 1 },
+        { state: "discarded", attempts: 0 },
+      ]);
+      expect(memory.status(owner).pending).toBe(2);
+    } finally {
+      copy.close();
+    }
+    const next = ownerInput(s, "Forget again");
+    db.prepare("UPDATE personal_memory_markers SET through=?").run(next.seq);
+    const delta = await captureArchive(s.store, owner, path("advanced"), key, base);
+    db.exec("UPDATE personal_memory_markers SET through=1");
+    await expect(captureArchive(s.store, owner, path("rewind"), key, delta)).rejects.toThrow(
+      "control",
+    );
+    db.exec("DELETE FROM personal_memory_markers");
+    await expect(captureArchive(s.store, owner, path("lost"), key, delta)).rejects.toThrow(
+      "control",
+    );
+  } finally {
+    memory.close();
+  }
+});
+
+test("an encrypted delta distinguishes a later watch decision from losing an owner stop", async ({
+  fixture,
+}) => {
+  const { service: s, path, key } = fixture;
+  const interests = new Interests(s.store, s.timeline, "UTC");
+  const original = ownerInput(s, "Watch Rust");
+  expect(
+    interests.record(owner, original.id, {
+      topic: "Rust",
+      matter: "edition",
+      kind: "watch",
+      subject: "self",
+      span: [0, original.text.length],
+      until: original.at + 600000,
+    }),
+  ).toBeDefined();
+  const stop = ownerInput(s, "Stop Rust");
+  expect(interests.change(owner, stop.id, "Rust", { kind: "stop" })?.state).toBe("stopped");
+  const base = await captureArchive(s.store, owner, path("base"), key);
+  const { db } = s.store;
+  db.exec("UPDATE personal_interests SET body=json_set(body,'$.state','active')");
+  await expect(captureArchive(s.store, owner, path("lost-stop"), key, base)).rejects.toThrow(
+    "control",
+  );
+  db.exec("UPDATE personal_interests SET body=json_set(body,'$.state','stopped')");
+  const resume = ownerInput(s, "Resume Rust");
+  expect(interests.change(owner, resume.id, "Rust", { kind: "resume" })?.state).toBe("active");
+  const changed = await captureArchive(s.store, owner, path("resumed"), key, base);
+  const forget = ownerInput(s, "Forget Rust");
+  interests.change(owner, forget.id, "Rust", { kind: "forget" });
+  expect(interests.list(owner)).toEqual([]);
+  const forgotten = await captureArchive(s.store, owner, path("forgotten"), key, changed);
+  db.exec("DELETE FROM personal_interest_forgotten");
+  await expect(captureArchive(s.store, owner, path("lost-forget"), key, forgotten)).rejects.toThrow(
+    "control",
+  );
+});
+
+baseTest("a first-seen withdrawal adds no message or original on cold import or replay", () => {
+  const target = new PersonalService({ path: ":memory:" });
+  try {
+    const batch = {
+      profile: "cold",
+      binding: 1,
+      verifiedOwner: owner,
+      rows: [
+        { ...ref("message", "gone"), at: 2, state: "withdrawn" as const },
+        { ...file("document", "gone", Buffer.from("removed")), state: "withdrawn" as const },
+        { ...ref("action", "receipt"), at: 3, state: "withdrawn" as const },
+      ],
+    };
+    const loaded = importOffline(target, owner, [batch]);
+    expect(loaded.first).toEqual([{ records: 3, versions: 0, messages: 0 }]);
+    expect(loaded.replay).toEqual([{ records: 0, versions: 0, messages: 0 }]);
+    expect(loaded.counts).toMatchObject({
+      messages: 0,
+      versions: 0,
+      actions: 0,
+      deliveries: 0,
+      intake: 0,
+    });
+    expect(target.archive.current(owner, batch.profile, "action", "receipt")?.state).toBe(
+      "withdrawn",
+    );
+    expect(target.archive.current(owner, batch.profile, "message", "gone")).toMatchObject({
+      deleted: true,
+      state: "withdrawn",
+    });
+  } finally {
+    target.close();
+  }
 });

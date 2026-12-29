@@ -579,7 +579,11 @@ eight groups. Keep the original profile, version and source position. Inspect
 the combined inventory before writing an empty, unbound target. Import and
 replay in one transaction, compare each mapping and link, then rebuild indexes.
 A held row, undisclosed owner, changed source proof, extra mapping, notification,
-pending action or replay difference must prevent completion.
+pending action or replay difference must prevent completion. Check every
+owner table, even when no owner row is present. Refuse a cold target with
+a model, interpreter, memory worker, reminder, proactive, mail or managed
+capability configured. A first-seen withdrawal adds no visible message or
+original. Preserve a withdrawal receipt separately.
 
 `captureArchive` takes a paused writer for one owner, a fresh private destination,
 an independently generated 32-byte key and an optional prior archive point.
@@ -603,8 +607,18 @@ the rehearsal. The version 2 manifest pins earlier message content, archive
 records, source positions, deduplication keys, published editions and receipts.
 Require a new deletion event for a withdrawn message and a retirement record
 for a removed original. New editions append to the prior version history.
-The previous experimental format lacks these proofs and cannot be extended. Deactivate and verify the isolated
-copy before publishing it as `personal.sqlite`. A process crash can leave a
+Include the installed owner controls, discovery records, reminder revisions
+and memory jobs in the checkpoint. Never drop a forgotten marker or move
+it backwards. A watch can change on a later owner turn or be explicitly
+forgotten. A new reminder revision cannot rewrite a previous occurrence,
+its cancellation, opening or stop. Preserve daily opening claims and
+unresolved control slots. Retire unfinished memory jobs in the detached
+copy without changing their attempt counts. Verify inactivity after reopening.
+An earlier version 2 proof without owner controls can still be restored
+offline using its original schema groups. Start a fresh baseline before
+adding changes. The previous experimental format cannot be extended.
+Deactivate and verify the isolated copy before publishing it as
+`personal.sqlite`. A process crash can leave a
 private partial file. Never open that file as a service or reuse a failed
 restore directory.
 

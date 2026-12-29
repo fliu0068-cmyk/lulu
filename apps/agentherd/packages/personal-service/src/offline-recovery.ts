@@ -189,6 +189,8 @@ export async function captureArchive(
   const started = performance.now();
   if (key.byteLength !== 32) throw Error("Expected a 32-byte archive key");
   const prior = previous && readManifest(previous.directory, key, previous.checkpoint);
+  if (prior && !Array.isArray(prior.data.records.controls))
+    throw Error("Earlier archive lacks owner controls. Capture a fresh baseline");
   const target = resolve(directory);
   mkdirSync(target, { mode: 0o700 });
   const work = mkdtempSync(join(dirname(target), ".lulu-snapshot-"));
@@ -385,10 +387,20 @@ export function restoreArchive(
       closeSync(fd);
     }
     const final = manifests[manifests.length - 1].data;
+    // The authenticated manifest identifies the earlier, read-only proof format.
+    // It predates reminders, owner memory and the additional discovery tables.
+    const controls = final.records.controls !== undefined;
+    if (
+      !controls &&
+      final.installed.some(
+        (name) => !["order", "model", "presence", "interests", "research", "mail"].includes(name),
+      )
+    )
+      throw Error("Missing recovery owner controls");
     const copy = new DatabaseSync(staging, { allowExtension: false });
     try {
       verifyDatabase(copy, new Set(final.installed));
-      if (!samePosition(recoveryPosition(copy), latest.position))
+      if (!samePosition(recoveryPosition(copy, undefined, controls), latest.position))
         throw Error("Recovery evidence mismatch");
       deactivateBackup(copy);
     } finally {
@@ -398,7 +410,7 @@ export function restoreArchive(
     try {
       verifyDatabase(check, new Set(final.installed));
       verifyInactive(check);
-      if (!samePosition(recoveryPosition(check), latest.position))
+      if (!samePosition(recoveryPosition(check, undefined, controls), latest.position))
         throw Error("Inactive recovery evidence mismatch");
     } finally {
       check.close();

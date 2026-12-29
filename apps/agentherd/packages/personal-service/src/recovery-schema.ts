@@ -161,6 +161,9 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
 // Only the private backup is changed. Historical receipts, stop positions,
 // cursor values, conflicting versions and per-device progress remain evidence.
 export function deactivateBackup(db: DatabaseSync) {
+  const retireJobs = hasMemoryJobs(db)
+    ? "UPDATE personal_memory_jobs SET state='discarded',reason='restored' WHERE state NOT IN ('done','discarded');"
+    : "";
   // Preserve admission only for evidence already tied to a resolved source. Never
   // infer it from a non-actionable row, including a previously interrupted turn.
   // A later explicit resolution can leave the earlier uncertainty reason in place.
@@ -182,6 +185,7 @@ export function deactivateBackup(db: DatabaseSync) {
     PRAGMA secure_delete=ON;
     BEGIN IMMEDIATE;
     ${hasReminders(db) ? "UPDATE personal_reminders SET reason='restored' WHERE reason IS NULL;" : ""}
+    ${retireJobs}
     ${memorySources}
     UPDATE personal_inbox SET actionable=0,
       status=CASE WHEN status IN ('pending','processing','held') THEN 'stopped' ELSE status END
@@ -197,10 +201,27 @@ export function deactivateBackup(db: DatabaseSync) {
   `);
 }
 
+function hasMemoryJobs(db: DatabaseSync) {
+  return !!db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_memory_jobs'")
+    .get();
+}
+
 export function verifyInactive(db: DatabaseSync) {
   if (
+    hasMemoryJobs(db) &&
+    db
+      .prepare("SELECT 1 FROM personal_memory_jobs WHERE state NOT IN ('done','discarded') LIMIT 1")
+      .get()
+  )
+    throw Error("Recovery copy still contains active memory jobs");
+  if (
     hasReminders(db) &&
-    db.prepare("SELECT 1 FROM personal_reminders WHERE reason IS NULL LIMIT 1").get()
+    db
+      .prepare(
+        "SELECT 1 FROM personal_reminders WHERE reason IS NULL OR reason GLOB '*-pending' LIMIT 1",
+      )
+      .get()
   )
     throw Error("Recovery copy still contains active reminders");
   if (

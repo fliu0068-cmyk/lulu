@@ -3,6 +3,7 @@ import { requireId } from "./artifact-storage.ts";
 import { inventoryHistory, reconcileHistory } from "./data-inventory.ts";
 import { HistoryImport, type ImportSnapshot, type SourceRecord } from "./import.ts";
 import { original } from "./import-types.ts";
+import { ownerTables } from "./recovery-controls.ts";
 import type { PersonalService } from "./run.ts";
 import { clean, digest } from "./store.ts";
 
@@ -127,18 +128,10 @@ export function importOffline(
 ) {
   const inventory = inventoryHistory(owner, batches);
   if (!inventory.complete) throw Error("Resolve archive inventory gaps first");
-  if (service.proactive || service.mail) throw Error("Use an offline service without providers");
+  if (!service.offlineImportTarget) throw Error("Use an offline service without providers");
   const { db } = service.store;
   return service.store.write(() => {
-    if (
-      db
-        .prepare(`SELECT 1 WHERE EXISTS(SELECT 1 FROM personal_owners)
-      OR EXISTS(SELECT 1 FROM pi_profiles) OR EXISTS(SELECT 1 FROM pi_unverified)
-      OR EXISTS(SELECT 1 FROM pa_uploads) OR EXISTS(SELECT 1 FROM personal_bindings)
-      OR EXISTS(SELECT 1 FROM personal_devices) OR EXISTS(SELECT 1 FROM personal_pairs)`)
-        .get() ||
-      Object.values(totals(db) ?? {}).some(Boolean)
-    )
+    if (ownerTables(db).some((table) => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()))
       throw Error("Offline import requires a new empty target");
     const first = batches.map((batch) => service.importHistory(owner, batch));
     const counts = totals(db);
