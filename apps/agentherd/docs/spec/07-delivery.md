@@ -872,6 +872,29 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### Standalone personal client
+
+In [the destination tests](../../apps/desktop/test/personal-build-destination.test.ts),
+choose a fresh output inside an installed Mac app or inside the client being packaged.
+Repeat through a directory alias. Require rejection before extraction and accept a
+separate sibling directory.
+
+Reject any new runtime import outside the inventory, linked or changed client files,
+and an unpinned Mac archive. Move the renderer or assets outside the package and
+link it back. Remove only the native prompt's execute permission. Require rejection
+both when creating the inventory and when checking it. Verify the final signature. In
+[the isolated client check](../../apps/desktop/test/check-personal-client.mjs),
+open the new client cold, pair the previous payload, switch to the new one and stop
+once. Supply a pre-ongoing build as the fourth argument. In separate unpaired homes,
+probe that build and the compatible previous build with 12 submissions and 9 model
+requests. Require the old reader to report 9 requests without submissions or send
+readiness. Reject it before moving the installed directory. Compare the build ID,
+directory identity, owner record, counters, invitations and stops. Require no sends.
+Roll back to the compatible candidate on the same profile, check both ongoing
+counters, remove the payload and reinstall it. Send one question and read the reply. Only the simulated SSH
+transport may spawn. Legacy approvals and callbacks must remain untouched. Check
+[the package inventory](../../apps/desktop/test/personal-runtime.test.ts) separately.
+
 ### E2E-LULU-SCOPED-MEMORY
 
 Use the synthetic owners, isolated SQLite databases and scripted Pi stream in

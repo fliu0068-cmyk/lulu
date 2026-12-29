@@ -798,6 +798,37 @@ pilot frame without the three new fields. A null limit alone never selects ongoi
 See [ADR 0170](../adr/0170-managed-usage-policy.md) and the
 [operator procedure](../../../../scripts/lulu-v2/personal-update/README.md#switch-the-managed-usage-policy).
 
+## Standalone Mac build
+
+The personal client bundles the renderer and bridge. The build checks the external
+and dynamic dependency list as well as bundled modules. The runtime inventory records
+the Electron and Node imports and a SHA-256 digest for each emitted file. The host
+retains its separate Pi-derived conversation loop and service manifest. There is no
+project executor, package installer, agent cache, approval recovery or PR callback
+reader in the client. The only subprocesses in the connection path are the native
+prompt and the fixed SSH transport.
+
+For a local macOS build, supply the exact Electron archive for the pinned desktop
+dependency and current architecture. The packager checks the archive against the
+installed checksums, verifies the client before and after copying, and verifies
+an ad-hoc signature. Build outside Mac app bundles. Extract the runtime into a new
+directory outside the client input. Check parent links before creating any output.
+During inventory creation and verification, require real renderer and asset directories.
+A link to identical files outside the package is invalid. Require owner execute
+permission and executable access to the native Mac prompt. Keep the runtime notices
+with the local build. An inventory detects changes to trusted inputs. It does not
+authenticate a replacement inventory. This is a local test package only.
+
+Replace the application independently of the user profile. Stop on a changed payload,
+incompatible policy counters or a failed smoke test. Restore a compatible earlier
+application without copying back its profile or replaying previous work.
+Before switching the test installation, open the candidate in a fresh unpaired home
+and send it the ongoing status over the simulated control pipe. Check the mode, both
+counts, limits and readiness through the candidate's own preload. A pre-ongoing Mac
+can still display a request count while losing the submission count. Block that
+rollback and leave the installed program and owner record in place. This check
+covers the Mac reader. Service rollback still requires a compatible vault and database.
+
 ## Private Mac connection
 
 The independent `Lulu Personal` entry opens settings with no session. Use a native

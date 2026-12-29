@@ -4,18 +4,22 @@ import { dirname, join, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { build, type Plugin } from "vite";
 import { personalBuildDestination } from "./personal-build-destination.ts";
+import { inventoryName, personalExternals, personalInventory } from "./personal-runtime.ts";
 
 const root = resolve(import.meta.dirname, "../src/personal");
 const destination = personalBuildDestination(process.argv.slice(2));
+const imports = new Set<string>();
 const modules = new Set<string>();
 const guard: Plugin = {
   name: "personal-import-boundary",
   generateBundle(_opts, chunks) {
     for (const chunk of Object.values(chunks)) {
       if (chunk.type !== "chunk") continue;
+      for (const name of personalExternals([...chunk.imports, ...chunk.dynamicImports]))
+        imports.add(name);
       for (const id of Object.keys(chunk.modules)) {
         if (
-          /(?:packages\/(?:host|core|acp-client|herder|pi-acp|cli)\/|(?:^|\/)management\.tsx|dev-bridge|host-process|fetch-agents)/u.test(
+          /(?:packages\/(?:host|core|acp-client|herder|pi-acp|cli|project-extension)\/|(?:^|\/)management\.tsx|dev-bridge|host-process|fetch-agents)/u.test(
             id,
           )
         )
@@ -81,13 +85,18 @@ writeFileSync(
     {
       name: "lulu-personal-client",
       private: true,
-      version: "0.0.0",
+      version: "0.1.0",
       type: "module",
       main: "main.js",
     },
     null,
     2,
   ),
+);
+writeFileSync(
+  join(destination, inventoryName),
+  JSON.stringify(personalInventory(destination, imports, process.platform === "darwin")),
+  { flag: "wx" },
 );
 console.log(
   `Built personal client from ${modules.size} modules. Electron must be provided separately.`,

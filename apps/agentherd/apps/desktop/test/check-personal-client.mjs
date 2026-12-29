@@ -4,10 +4,13 @@ import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import {
   appendFileSync,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -82,6 +85,13 @@ function server() {
           },
         ],
       };
+      if (req.url === "/v1/send") {
+        assert(data.requestId);
+        assert.equal(data.text, "仅此窗口保留");
+        appendFileSync("sends", "1");
+        res.end(JSON.stringify({ recorded: true }));
+        return;
+      }
       if (req.url === "/v1/stop") {
         assert(data.requestId);
         appendFileSync("stops", "1");
@@ -105,6 +115,20 @@ function server() {
           );
           page.latest = 3;
         }
+        if (existsSync("sends")) {
+          page.messages.push(
+            {
+              ...initial,
+              id: "m4",
+              seq: 4,
+              role: "owner",
+              source: "desktop",
+              text: "仅此窗口保留",
+            },
+            { ...initial, id: "m5", seq: 5, replyTo: "m4", text: "隔离回复已收到" },
+          );
+          page.latest = 5;
+        }
         page.messages = page.messages.filter((m) => m.seq > data.after).slice(0, 1);
       }
       const reply = {
@@ -121,30 +145,154 @@ function server() {
   server.emit("connection", Duplex.from({ readable: process.stdin, writable: process.stdout }));
 }
 
+function launch(runtime, root, build, trial, frame) {
+  const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
+    cwd: root,
+    timeout: 22000,
+    input: frame ? JSON.stringify(frame) : "",
+    env: {
+      HOME: root,
+      TMPDIR: root,
+      PATH: "/usr/bin:/bin",
+      XDG_CONFIG_HOME: root,
+      XDG_CACHE_HOME: root,
+    },
+    encoding: "utf8",
+  });
+  if (result.status !== 0 || !result.stdout.includes("PASSED")) {
+    const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
+    throw Error(`Failed ${trial} at ${stage}`);
+  }
+  return result.stdout;
+}
+
+// Check the candidate's actual IPC reader in a disposable, unpaired home.
+// Never give the candidate the installed profile before it passes this check.
+function rollback(runtime, root, candidate) {
+  const probe = mkdtempSync(join(root, "reader-"));
+  const frame = fixtures(probe);
+  const counters = readFileSync(join(root, "ongoing"));
+  writeFileSync(join(probe, "ongoing"), counters);
+  const output = launch(runtime, probe, candidate, "reader", frame);
+  for (const name of ["invitations", "stops", "sends", "unexpected"])
+    assert(!existsSync(join(probe, name)));
+  const lines = output.split("\n").filter((line) => line.startsWith("READER "));
+  assert.equal(lines.length, 1);
+  const observed = JSON.parse(lines[0].slice("READER ".length));
+  const expected = JSON.parse(counters);
+  if (
+    observed.attempts !== expected.attempts ||
+    observed.usagePolicy !== expected.usagePolicy ||
+    observed.submissions !== expected.submissions ||
+    observed.canSend !== expected.ongoingCanSend ||
+    observed.limit !== expected.limit ||
+    observed.remainingSends !== expected.remainingSends
+  )
+    throw Object.assign(Error("Rollback blocked before switch: incompatible ongoing reader"), {
+      observed,
+    });
+  const installed = join(root, "installed");
+  renameSync(installed, join(root, "new"));
+  renameSync(candidate, installed);
+}
+
 async function main() {
-  const [runtime, build] = process.argv.slice(2).map((p) => resolve(p));
+  const [runtime, build, previous, incompatible, ...extra] = process.argv
+    .slice(2)
+    .map((p) => resolve(p));
+  assert.equal(extra.length, 0);
   assert(existsSync(runtime) && existsSync(join(build, "main.js")));
+  const { verifyPersonalClient } = await import("../scripts/personal-runtime.ts");
   const root = mkdtempSync(join(tmpdir(), "smoke-"));
   try {
     const frame = fixtures(root);
-    for (const trial of ["empty", "pipe", "resume"]) {
-      if (trial === "resume") writeFileSync(join(root, "ongoing"), "");
-      const result = childProcess.spawnSync(runtime, [script, build, process.execPath, trial], {
-        cwd: root,
-        timeout: 22000,
-        input: trial === "pipe" ? JSON.stringify(frame) : "",
-        env: {
-          HOME: root,
-          TMPDIR: root,
-          PATH: "/usr/bin:/bin",
-          XDG_CONFIG_HOME: root,
-          XDG_CACHE_HOME: root,
-        },
-        encoding: "utf8",
-      });
-      if (result.status !== 0 || !result.stdout.includes("PASSED")) {
-        const stage = result.stdout.match(/CHECK [a-z-]+/gu)?.at(-1) ?? "startup";
-        throw Error(`Failed ${trial} at ${stage}`);
+    const installed = join(root, "installed");
+    const legacy = join(root, "AgentHerd");
+    const rounds = ["empty", "pipe", "resume"];
+    if (previous) {
+      // Exercise the same local profile across a real payload change, rollback and removal.
+      verifyPersonalClient(build);
+      assert(existsSync(join(previous, "main.js")));
+      assert.notEqual(resolve(previous), resolve(build));
+      mkdirSync(legacy);
+      writeFileSync(join(legacy, "approvals.json"), '["awaiting-owner"]');
+      writeFileSync(join(legacy, "pull-requests.json"), '["pending-callback"]');
+      cpSync(build, installed, { recursive: true });
+      rounds.push("rollback", "reinstall");
+    }
+    for (const trial of rounds) {
+      if (previous && trial === "pipe") {
+        // Pair with the previous payload only after proving that the new one opens cold.
+        renameSync(installed, join(root, "cold"));
+        cpSync(previous, installed, { recursive: true });
+      }
+      if (previous && trial === "resume") {
+        renameSync(installed, join(root, "old"));
+        cpSync(build, installed, { recursive: true });
+      }
+      if (trial === "rollback") {
+        if (incompatible) {
+          const candidate = join(root, "unsupported");
+          cpSync(incompatible, candidate, { recursive: true });
+          const current = verifyPersonalClient(installed).buildId;
+          const inode = lstatSync(installed).ino;
+          const files = [
+            "Lulu Personal/owner/connection.json",
+            "ongoing",
+            "invitations",
+            "stops",
+          ].map((name) => join(root, name));
+          const before = files.map((path) => readFileSync(path));
+          assert.throws(() => rollback(runtime, root, candidate), {
+            message: "Rollback blocked before switch: incompatible ongoing reader",
+            // The pre-ongoing Mac reads requests, drops submissions and reports no readiness.
+            observed: { attempts: 9, canSend: false, limit: null, remainingSends: null },
+          });
+          assert.equal(lstatSync(installed).ino, inode);
+          assert.equal(verifyPersonalClient(installed).buildId, current);
+          assert(!existsSync(join(root, "new")));
+          assert(existsSync(candidate));
+          assert(!existsSync(join(root, "sends")));
+          for (const [index, path] of files.entries())
+            assert(readFileSync(path).equals(before[index]));
+          console.log(
+            "Blocked incompatible reader before rollback. Preserved payload, profile and counters.",
+          );
+        }
+        rollback(runtime, root, join(root, "old"));
+      }
+      if (trial === "reinstall") {
+        rmSync(installed, { recursive: true });
+        assert(!existsSync(installed));
+        assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
+        renameSync(join(root, "new"), installed);
+      }
+      if (trial === "resume")
+        writeFileSync(
+          join(root, "ongoing"),
+          JSON.stringify({
+            usagePolicy: "ongoing",
+            ongoingCanSend: true,
+            attempts: 9,
+            limit: null,
+            submissions: 12,
+            remainingSends: null,
+          }),
+        );
+      launch(
+        runtime,
+        root,
+        previous ? installed : build,
+        trial,
+        trial === "pipe" ? frame : undefined,
+      );
+      if (previous) {
+        assert.equal(readFileSync(join(legacy, "approvals.json"), "utf8"), '["awaiting-owner"]');
+        assert.equal(
+          readFileSync(join(legacy, "pull-requests.json"), "utf8"),
+          '["pending-callback"]',
+        );
+        assert(!existsSync(join(root, "unexpected")));
       }
       console.log(`Passed personal Electron ${trial}`);
     }
@@ -154,7 +302,7 @@ async function main() {
 }
 
 async function electron() {
-  const { app, BrowserWindow } = await import("electron");
+  const { app, BrowserWindow, dialog } = await import("electron");
   const [build, node, trial] = process.argv.slice(2);
   const root = process.cwd();
   assert(existsSync(join(root, "local.cnf")));
@@ -164,15 +312,45 @@ async function electron() {
   app.setPath("userData", root);
   app.setPath("sessionData", root);
   const spawn = childProcess.spawn;
+  function unexpected() {
+    writeFileSync(join(root, "unexpected"), "blocked");
+    throw Error("Unexpected process or external connection");
+  }
+  for (const name of ["spawnSync", "exec", "execFile", "execSync", "execFileSync", "fork"]) {
+    childProcess[name] = unexpected;
+  }
+  // TLS is carried over the synthetic SSH pipe. No TCP or DNS is needed.
+  const { default: net } = await import("node:net");
+  const { default: dns } = await import("node:dns");
+  net.Socket.prototype.connect = unexpected;
+  const { default: fs } = await import("node:fs");
+  const legacyPath =
+    /(?:^|[/\\])(?:AgentHerd|agents|\.codex|\.claude|\.pi|herd\.db|acp-client)(?:[/\\]|$)/iu;
+  for (const api of [fs, fs.promises]) {
+    for (const name of ["access", "open", "readdir", "readFile", "stat", "lstat", "exists"]) {
+      for (const key of [name, `${name}Sync`]) {
+        const original = api[key];
+        if (typeof original !== "function") continue;
+        api[key] = function checked(path, ...args) {
+          if (typeof path === "string" && legacyPath.test(path)) unexpected();
+          return original.call(this, path, ...args);
+        };
+      }
+    }
+  }
+  dns.lookup = unexpected;
 
   childProcess.spawn = (executable, args) => {
+    if (executable !== "/usr/bin/ssh") unexpected();
     assert.equal(executable, "/usr/bin/ssh");
     assert.equal(args.at(-2), "ubuntu@192.0.2.1");
     const command = args.at(-1);
+    if (trial === "reader" && command !== "lulu-control") unexpected();
     assert(["lulu-tunnel", "lulu-control"].includes(command));
     return spawn(node, [script, command], { env: {}, cwd: root, stdio: "pipe" });
   };
   syncBuiltinESMExports();
+  dialog.showOpenDialog = dialog.showSaveDialog = unexpected;
   BrowserWindow.prototype.show = () => {};
   const step = (name) => console.log(`CHECK ${name}`);
   step("launch");
@@ -205,7 +383,15 @@ async function electron() {
   await until(() => run("!!document.querySelector('main')"));
   assert.equal(app.getName(), "Lulu Personal");
   assert.equal(app.getPath("userData"), join(root, "Lulu Personal"));
-  if (trial === "empty") {
+  if (trial === "reader") {
+    step("reader");
+    await until(() => run("window.luluOwner.read().then(s => s.status?.weixin === 'polling')"));
+    const reading = await run(`window.luluOwner.read().then(({ status }) => {
+      const { usagePolicy, submissions, attempts, canSend, limit, remainingSends } = status;
+      return { usagePolicy, submissions, attempts, canSend, limit, remainingSends };
+    })`);
+    console.log(`READER ${JSON.stringify(reading)}`);
+  } else if (trial === "empty") {
     await until(() => has("选择连接文件夹"));
     assert(await fits());
     assert(
@@ -269,28 +455,43 @@ async function electron() {
       })()`),
       );
     }
+    if (trial === "reinstall") {
+      await until(() => has("已停止尚未提交的操作。"));
+      await click("发送");
+      await until(() => has("隔离回复已收到"));
+      assert.equal(readFileSync("sends", "utf8"), "1");
+      assert.equal(readFileSync("stops", "utf8"), "1");
+    }
     await click("设置");
     step("settings");
     await until(() => has("微信接收"));
-    if (trial === "resume") {
+    if (["resume", "rollback", "reinstall"].includes(trial)) {
       await until(() => has("微信已具备回复条件"));
       assert(await has("持续模式"));
       assert(await has("累计提交 12 条"));
-      assert(await has("预计还剩"));
-      assert(await has("预计截止"));
-      assert(await has("本轮已记录受理 4 条"));
-      assert(await has("结果未知 1 条"));
+      // The previous release understands usage but predates both optional fields.
+      if (trial !== "rollback") {
+        assert(await has("阿里云 Token Plan · DeepSeek V4.1 Flash 1214"));
+        assert(await has("预计还剩"));
+        assert(await has("预计截止"));
+        assert(await has("本轮已记录受理 4 条"));
+        assert(await has("结果未知 1 条"));
+      }
       assert(await has("已请求 9 次"));
       assert(!(await has("试用剩余")));
     } else await until(() => has("等待微信发来消息"));
     assert(await fits());
     await click("返回对话");
     await until(() => has("合成对话"));
-    assert(await run("document.querySelector('textarea').value==='仅此窗口保留'"));
+    assert.equal(
+      await run("document.querySelector('textarea').value"),
+      trial === "reinstall" ? "" : "仅此窗口保留",
+    );
     assert(existsSync(join(root, "Lulu Personal", "owner", "connection.json")));
     const invitations = readFileSync("invitations", "utf8").length;
     assert.equal(invitations, 1);
   }
+  assert(!existsSync(join(root, "unexpected")));
   console.log("PASSED");
   window.close();
 }
@@ -320,12 +521,8 @@ else if (process.argv[2] === "lulu-control") {
             remainingSends: 6,
             ...(existsSync("ongoing")
               ? {
-                  usagePolicy: "ongoing",
-                  ongoingCanSend: true,
-                  attempts: 9,
-                  limit: null,
-                  submissions: 12,
-                  remainingSends: null,
+                  ...JSON.parse(readFileSync("ongoing", "utf8")),
+                  modelRoute: "deepseek-v4.1-flash-1214",
                   replyWindow: {
                     state: "open",
                     asOf,

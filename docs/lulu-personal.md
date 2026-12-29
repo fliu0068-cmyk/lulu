@@ -219,6 +219,27 @@ node packages/personal-service/bin/check-weixin-host.mjs "$SERVICE"
 
 首轮和重启后先补收，等真实空响应才能放行。失联时停止本轮监听，缺少有效会话时不主动发出。微信机器人的同一账号只能使用一个监听者。取消测试时先停独立宿主，核实没有未决提交，保留专属档案与期间新增内容。若重新扫码使旧登录失效，需由本人重新连接。普通桌面程序不能直接打开新库。切换远程版本前仍需核实安全传输、备份、回退和实际手机体验。
 
+## 在干净目录检查个人版 Mac 包
+
+这是本地试验包。请使用已核对的个人版构建目录、桌面项目锁定版本和本机架构对应的 Electron 压缩包。构建机还需要 Node 24、已装好的项目依赖和 macOS 开发工具。打包过程不联网。请保留随包生成的许可文件。
+
+在 `apps/agentherd/apps/desktop` 下运行。把以下路径变量换成隔离目录。请在已有应用之外选择尚未创建的目录。将 `NEW_OUTPUT` 和 `CLIENT` 放在同级，不要把打包结果写回客户端构建目录。通过目录链接指向这些受保护位置也会被拒绝。
+
+```sh
+node scripts/build-personal.ts "$CLIENT"
+node scripts/package-personal-mac.ts "$CLIENT" "$LOCAL_ELECTRON_ZIP" "$NEW_OUTPUT"
+codesign --verify --deep --strict "$NEW_OUTPUT/Lulu Personal.app"
+node test/check-personal-client.mjs "$ELECTRON" "$NEW_OUTPUT/Lulu Personal.app/Contents/Resources/app" "$PREVIOUS_CLIENT" "$PRE_ONGOING_CLIENT"
+```
+
+打包时会拒绝指向包外的渲染目录或资源目录，也会拒绝没有执行权限的原生提示程序。最后一步使用独立 Electron 和模拟连接。可分别从 `c42ba99` 和 `e374c6a` 构建兼容前版 `PREVIOUS_CLIENT` 与持续模式上线前的 `PRE_ONGOING_CLIENT`。省略第四个参数就没有不兼容旧版的对照证据。
+
+检查先打开全新窗口，再用兼容前版配对，升级并停止一次。回退前，两个候选程序分别在未配对的临时目录读取同一组模拟数据。旧版只能读出 9 次模型请求，无法显示 12 条累计提交，必须在替换程序之前拦下。检查会比对原安装目录、构建编号、配对资料和计数，再用兼容前版完成回退，最后重装新程序并验证一问一答。
+
+这项检查只覆盖隔离的 Mac 客户端，服务端回退还要另验档案兼容性。实际切换前先退出旧应用，保留原资料目录。遇到文件校验失败、计数异常或无法继续原对话时停止切换。不要回滚档案或重发旧指令。
+
+`build.json` 记录版本、运行时校验值和本次构建编号。`personal-runtime.json` 列出应用文件和运行时依赖。临时签名只用于本机验证，未经过公证或正式发布。
+
 ## 候选版的个人记忆和主动关注
 
 [计划 025](../apps/agentherd/plans/025-bound-personal-profile.md) 增加可选的第二版配置。普通安装沿用只读模式。更新程序不会自动改变个人档案。使用现有托管账号，不要为此重复扫码，也不要同时运行第二个收信进程。
