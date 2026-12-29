@@ -533,7 +533,10 @@ as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂
 The recipient or letter can precede the delivery verb, as in
 `先别给王老师发` or `请不要把那封邮件发出去`. The addressed letter can
 also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
-does not turn a phone call into a mail restriction. Check separate clauses
+does not turn a phone call into a mail restriction. A direct pause or
+cancellation can also name the letter without repeating the send verb,
+as in `请取消给王老师的邮件`. This holds unsent work for clarification or
+an explicit continuation. It cannot recall a submitted letter. Check separate clauses
 outside quoted examples and marked titles. Keep
 private work available. A later chat in the same batch, an unrelated
 classification, a satisfied condition, a manual retry, restart or clock

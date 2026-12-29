@@ -217,6 +217,17 @@ function defersDeliveryClause(words: string) {
   );
 }
 
+// Normalize only an addressee attached to a letter noun, in either word order.
+function letterTopic(words: string) {
+  return words.replace(
+    /^((?:[那这]|上一)封)?(?:发给|寄给|给|致)[\p{L}\p{N}\p{M}._+@·\s-]{1,300}?的(?=(?:[这那]封|上一封|邮件|信))/u,
+    "$1",
+  );
+}
+
+const letterPrefix =
+  /^(?:(?:(?:之前|刚才|先前|原来)?[那这]封|上一封|第[一二三四五六七八九十0-9]+封)(?:邮件|信)?|原邮件|旧信|邮件|信件)/u;
+
 // A direct restriction can precede or follow a separate private request.
 // Do not turn a title, a reported example or a restriction on a specific
 // private draft into a command about every previous letter.
@@ -228,18 +239,23 @@ export function defersMail(text: string) {
     )
     .replace(/^\s*>.*$/gmu, "");
   return direct.split(/[，,。；;！!？?\n]/u).some((clause) => {
-    const words = clause
-      .trim()
-      .replace(/^(?:请|麻烦你?|还是|但(?:是)?)?\s*/u, "")
-      // The addressed letter may precede the restriction in either word order.
-      .replace(
-        /^((?:[那这]|上一)封)?(?:发给|寄给|给|致)[\p{L}\p{N}\p{M}._+@·\s-]{1,300}?的(?=(?:[这那]封|上一封|邮件|信))/u,
-        "$1",
-      )
-      .replace(
-        /^(?:(?:(?:之前|刚才|先前|原来)?[那这]封|第[一二三四五六七八九十0-9]+封)(?:邮件|信)?|原邮件|旧信|邮件)?\s*(?:也|都)?(?:先|暂时)?\s*/u,
-        "",
+    const topic = letterTopic(clause.trim().replace(/^(?:请|麻烦你?|还是|但(?:是)?)?\s*/u, ""));
+    const letter = letterPrefix.exec(topic);
+    const words = topic
+      .slice(letter?.[0].length ?? 0)
+      .replace(/^\s*(?:请)?(?:也|都)?(?:先|暂时)?\s*/u, "");
+    // “Cancel the letter” also restricts delivery without a separate send verb.
+    // Require a full object so “cancel the newsletter subscription” is unrelated.
+    const stop = /^(?:取消|暂停|停止|撤销|撤回|暂缓)\s*/u.exec(words);
+    if (stop) {
+      const target = letterTopic(
+        words
+          .slice(stop[0].length)
+          .replace(/[吧了]$/u, "")
+          .trim(),
       );
+      if (letter ? !target : letterPrefix.exec(target)?.[0] === target) return true;
+    }
     return (
       defersDeliveryClause(words) ||
       /^(?:please\s+)?(?:do not|don['’]t|never|stop|pause|cancel)\s+(?:send(?:ing)?|deliver(?:ing)?|delivery)\b/iu.test(
