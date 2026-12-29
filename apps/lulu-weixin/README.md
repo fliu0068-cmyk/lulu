@@ -18,4 +18,4 @@ Lulu 的 `before_dispatch` 只暂存本条正文。引用、模型提示词、�
 
 ## 离线验证
 
-在仓库根目录执行 `node --test apps/lulu-weixin/test/*.test.mjs`。实际包检查默认查找 `apps/lulu-openclaw/node_modules/@tencent-weixin/openclaw-weixin`，也可用 `LULU_WEIXIN_PACKAGE` 指定安装目录。未安装且没有显式指定时，该项会显示跳过。它用全新临时目录调用宿主 CLI 检查注册，结束后自动回收。本测试不登录、不启动轮询，也不证明真实手机收件。
+在仓库根目录执行 `node --test apps/lulu-weixin/test/*.test.mjs`。实际包检查默认查找 `apps/lulu-openclaw/node_modules/@tencent-weixin/openclaw-weixin`，也可用 `LULU_WEIXIN_PACKAGE` 指定安装目录。未安装且没有显式指定时，该项会显示跳过。测试在全新临时目录执行 `openclaw plugins inspect openclaw-weixin --runtime --json`，分别核对官方包注册成功和缺少官方包时注册失败，结束后自动回收。只检查清单可能漏掉注册错误。本测试不登录、不启动轮询，也不证明真实手机收件。

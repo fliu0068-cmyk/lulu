@@ -19,27 +19,36 @@ test("Tencent 2.4.10 is available through one pinned OpenClaw channel registrati
     try {
       const config = join(home.path, "openclaw.json");
       const id = "openclaw-weixin";
-      writeFileSync(config, JSON.stringify({
-        gateway: { mode: "local", bind: "loopback" }, update: { checkOnStart: false },
-        plugins: { allow: [id], load: { paths: [root] }, slots: { memory: "none" },
-          entries: { [id]: { enabled: true, config: { officialDirectory: directory } } } },
-        channels: { [id]: { enabled: true } },
-      }), { mode: 0o600 });
       const peer = createRequire(join(directory, "dist/index.js"));
       const cli = resolve(peer.resolve("openclaw"), "../../openclaw.mjs");
-      const result = spawnSync(process.execPath, [cli, "plugins", "inspect", id, "--json"], {
-        cwd: home.path, timeout: 45_000, encoding: "utf8",
-        env: { HOME: home.path, OPENCLAW_HOME: home.path, OPENCLAW_STATE_DIR: home.path,
-          OPENCLAW_CONFIG_PATH: config, TMPDIR: home.path, OPENCLAW_NO_RESPAWN: "1",
-          OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_SKIP_CHANNELS: "1", CI: "1", PATH: process.env.PATH },
-      });
-      assert.equal(result.status, 0, "OpenClaw could not inspect the local Weixin package.");
-      const { plugin, diagnostics } = JSON.parse(result.stdout);
+      function inspect(officialDirectory) {
+        writeFileSync(config, JSON.stringify({
+          gateway: { mode: "local", bind: "loopback" }, update: { checkOnStart: false },
+          plugins: { allow: [id], load: { paths: [root] }, slots: { memory: "none" },
+            entries: { [id]: { enabled: true, config: { officialDirectory } } } },
+          channels: { [id]: { enabled: true } },
+        }), { mode: 0o600 });
+        // Without --runtime the manifest alone can report "loaded" even
+        // when the pinned implementation is missing or fails to register.
+        const result = spawnSync(process.execPath, [cli, "plugins", "inspect", id, "--runtime", "--json"], {
+          cwd: home.path, timeout: 45_000, encoding: "utf8",
+          env: { HOME: home.path, OPENCLAW_HOME: home.path, OPENCLAW_STATE_DIR: home.path,
+            OPENCLAW_CONFIG_PATH: config, TMPDIR: home.path, OPENCLAW_NO_RESPAWN: "1",
+            OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_SKIP_CHANNELS: "1", CI: "1", PATH: process.env.PATH },
+        });
+        assert.equal(result.status, 0, "OpenClaw could not inspect the local Weixin package.");
+        return JSON.parse(result.stdout);
+      }
+      const { plugin, diagnostics } = inspect(directory);
       assert.equal(plugin.id, id);
       assert.equal(plugin.status, "loaded");
       assert.equal(plugin.activated, true);
       assert.equal(plugin.source, join(root, "index.mjs"));
       assert.deepEqual(plugin.channelIds, [id]);
       assert.deepEqual(diagnostics, []);
+      const missing = inspect(home.path);
+      assert.equal(missing.plugin.status, "error");
+      assert.ok(missing.diagnostics.some((d) => d.pluginId === id && d.level === "error"
+        && d.message.includes("failed during register")));
     } finally { home.remove(); }
   });
