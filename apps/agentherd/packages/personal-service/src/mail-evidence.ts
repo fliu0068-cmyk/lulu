@@ -117,6 +117,18 @@ function fileClauses(text: string, copy?: MailTrace) {
   return found;
 }
 
+// Scope only the catalog lookup. The unmodified owner turn still has to
+// pass readReference and the complete save or delivery sequence at claim.
+export function bodyLookupText(text: string) {
+  if (!text.includes("《")) return text;
+  const files = fileClauses(text);
+  return text.replace(/《[^《》\r\n]{1,256}》/gu, (label: string, start: number) => {
+    const file = files.some(({ range }) => start >= range[0] && start + label.length <= range[1]);
+    const copy = /(?:另存|保存|存)(?:为|成)\s*$/u.test(text.slice(0, start));
+    return file || copy ? " ".repeat(label.length) : label;
+  });
+}
+
 export function attachmentMention(text: string) {
   const files = fileClauses(text);
   const file = files.length === 1 ? files[0] : undefined;

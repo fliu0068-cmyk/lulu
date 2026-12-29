@@ -1172,7 +1172,13 @@ domain suffix, a path and a second address. Compare status inquiries with
 affirmative directives. Try to release a conditional step through a status
 question or a qualified clarification. Check that neither creates a submission.
 Exclude an attachment explicitly and request another file in a separate clause.
-Bracket both a saved copy and a file title. Inspect the model candidates and
+Bracket the body, saved copy and attachment separately and together.
+Use a published V1 body with a later V2, and a copy title containing V2.
+Check the exact V1 bytes in the copy and envelope. Compare duplicate names,
+two body titles, a conflicting quote, a proposed substitute, an unnamed
+stale edition, and a private save misclassified as delivery. Change the
+source or publish another edition before a conditional claim.
+Inspect the model candidates and
 verify the attached bytes for the requested edition. With a missing edition,
 check the precise file label on the receipt and the original source range.
 Extend a proposed private copy name across a status question, a prerequisite

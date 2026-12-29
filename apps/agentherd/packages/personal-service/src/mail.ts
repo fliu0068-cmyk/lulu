@@ -3,6 +3,7 @@ import { bounded } from "./bounded.ts";
 import {
   attachmentAt,
   attachmentCandidates,
+  bodyOriginals,
   type MailService,
   matchesBody,
   type PinnedBody,
@@ -51,7 +52,7 @@ import {
   type WeeklySchedule,
   weeklyKey,
 } from "./mail-weekly.ts";
-import { linkOriginal, originalsAt } from "./originals.ts";
+import { linkOriginal } from "./originals.ts";
 import { digest } from "./store.ts";
 import type { Message } from "./types.ts";
 
@@ -289,14 +290,14 @@ export class PersonalMail {
     const guard = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let result: MailResult;
     try {
-      const named = originalsAt(store, input, {
+      const named = bodyOriginals(store, input, {
         kind: "document",
         named: true,
         referencedCopy: true,
       });
       const candidates = named.length
         ? named
-        : originalsAt(store, input, { kind: "document", referencedCopy: true }).filter((doc) => {
+        : bodyOriginals(store, input, { kind: "document", referencedCopy: true }).filter((doc) => {
             if (input.replyTo) return true;
             const origin = timeline.get(owner, doc.sourceMessage);
             return origin && timeline.visible([origin]).length;
@@ -323,7 +324,12 @@ export class PersonalMail {
             !this.#input(owner, source, "pending")
           )
             return;
-          const rows = originalsAt(store, input, { kind: "document", title, version });
+          const rows = bodyOriginals(store, input, {
+            kind: "document",
+            title,
+            version,
+            named: true,
+          });
           if (rows.length !== 1) return;
           return { title, version, artifactId: rows[0].artifactId };
         },
@@ -563,7 +569,7 @@ export class PersonalMail {
       trace: evidence,
       title:
         body.kind === "document"
-          ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
+          ? bodyOriginals(store, input, { ...body, referencedCopy: true })[0]?.title
           : undefined,
       savedTitle: copy,
       recipient,
@@ -643,7 +649,7 @@ export class PersonalMail {
     const body = pinned?.body;
     let title = weekly?.rule.title;
     if (body?.kind === "document") {
-      const [manifest] = originalsAt(this.#s.store, input, {
+      const [manifest] = bodyOriginals(this.#s.store, input, {
         ...body,
         referencedCopy: !!pinned?.attachment || !!result.saved,
       });

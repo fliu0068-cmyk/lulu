@@ -676,7 +676,7 @@ export function checkDecision(input: Message, d: MailDecision) {
       d.op === "send" &&
       !d.attachment &&
       !asksForAttachment(input.text) &&
-      editionEvidence(input.text).some((v) => v !== b.version)
+      editionEvidence(ownerWords(input.text)).some((v) => v !== b.version)
     )
       throw Error("Wrong original edition");
     if (!Number.isSafeInteger(b.version) || b.version < 1) throw Error("Invalid version");

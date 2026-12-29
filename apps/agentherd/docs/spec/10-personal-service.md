@@ -520,7 +520,12 @@ candidates and implicit body selection, including at claim time. An explicit
 quote or document title still identifies its original under the usual checks.
 Do not fall back to a different turn or substitute a chat origin
 for a published document. Resolve a document title and edition from the
-body clause alone. With no edition, use the highest published version of
+body clause alone. Separate marked attachment and copy names from the
+body lookup, including the classifier's exact lookup and the final read.
+Keep the owner, intake cutoff and quoted original fixed. Verify the full,
+unmodified instruction independently before copying or submitting. Two
+body titles, a conflicting quote or a substituted edition cannot select
+an original. With no edition, use the highest published version of
 each matching document at intake. A later publication cannot change it.
 Require a unique match. Without either a title or an edition, its source
 must also be the preceding message. Ask for the document or an exact

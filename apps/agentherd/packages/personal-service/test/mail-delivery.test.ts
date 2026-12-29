@@ -985,3 +985,28 @@ test("an exact new reply can supersede a mistaken revision without resuming the 
   await x.mail.tick(owner);
   expect(x.send).toHaveBeenCalledOnce();
 });
+
+test("the exact body lookup cannot select the marked copy or enclosure", async () => {
+  const selected: (string | undefined)[] = [];
+  const x = setup({
+    classify: async ({ input, findDocument }) => {
+      for (const title of ["报告", "副本", "data.bin"])
+        selected.push(findDocument(title, 1)?.artifactId);
+      return {
+        source: input.id,
+        text: input.text,
+        op: "advice",
+        answer: "Only inspect the candidates.",
+      };
+    },
+  });
+  const original = x.file("报告", Buffer.from("Original"), "document");
+  x.file("副本", Buffer.from("Existing copy"), "document");
+  x.file("data.bin", Buffer.from("Enclosure"), "document");
+  await x.issue("把《报告》V1 另存为《副本》，再附上《data.bin》V1 发给王老师。", {
+    op: "advice",
+    answer: "Only inspect the candidates.",
+  });
+  expect(selected).toEqual([original.artifactId, undefined, undefined]);
+  expect(x.send).not.toHaveBeenCalled();
+});
