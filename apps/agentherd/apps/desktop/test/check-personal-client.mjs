@@ -2,7 +2,15 @@
 // The harness is never bundled. It blocks all production child processes.
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -55,9 +63,9 @@ function server() {
   const server = createServer(
     { key: readFileSync("leaf.key"), cert: readFileSync("leaf.crt") },
     async (req, res) => {
-      for await (const _ of req) {
-        /* Drain this synthetic request. */
-      }
+      let body = "";
+      for await (const part of req) body += part;
+      const data = JSON.parse(body);
       assert.equal(req.headers.authorization, `Bearer ${"x".repeat(43)}`);
       const page = {
         latest: 1,
@@ -74,6 +82,31 @@ function server() {
           },
         ],
       };
+      if (req.url === "/v1/stop") {
+        assert(data.requestId);
+        appendFileSync("stops", "1");
+        res.writeHead(503).end();
+        return;
+      }
+      if (req.url === "/v1/identity" && existsSync("stops")) await wait(120);
+      if (req.url === "/v1/history") {
+        const initial = page.messages[0];
+        if (existsSync("stops")) {
+          page.messages.push(
+            { ...initial, id: "m2", seq: 2, role: "owner", source: "desktop", text: "停止" },
+            {
+              ...initial,
+              id: "m3",
+              seq: 3,
+              kind: "status",
+              replyTo: "m2",
+              text: "已停止尚未提交的操作。",
+            },
+          );
+          page.latest = 3;
+        }
+        page.messages = page.messages.filter((m) => m.seq > data.after).slice(0, 1);
+      }
       const reply = {
         "/v1/pair": { ...auth, token: "x".repeat(43) },
         "/v1/identity": auth,
@@ -210,6 +243,32 @@ async function electron() {
     await run(`const area=document.querySelector('textarea');
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'仅此窗口保留');
       area.dispatchEvent(new Event('input',{bubbles:true}));`);
+    if (trial === "resume") {
+      step("lost-stop");
+      await click("引用");
+      await click("停止当前操作");
+      await until(() => has("还没确认停止请求"));
+      await run(`(() => {
+        const field = document.querySelector("textarea");
+        field.focus();
+        field.setSelectionRange(1, 4, "backward");
+      })()`);
+      step("catch-up");
+      await until(() => has("已停止尚未提交的操作。"));
+      await until(() => has("已连接"));
+      assert(!(await has("还没确认停止请求")));
+      assert(await has("引用 · 合成对话"));
+      assert.equal(readFileSync("stops", "utf8"), "1");
+      assert.equal(await run("document.querySelectorAll('article').length"), 3);
+      step("selection");
+      assert(
+        await run(`(() => {
+        const field = document.querySelector("textarea");
+        return document.activeElement === field && field.value === "仅此窗口保留" &&
+          field.selectionStart === 1 && field.selectionEnd === 4 && field.selectionDirection === "backward";
+      })()`),
+      );
+    }
     await click("设置");
     step("settings");
     await until(() => has("微信接收"));
@@ -238,7 +297,6 @@ if (process.versions.electron) {
   });
 } else if (process.argv[2] === "lulu-tunnel") server();
 else if (process.argv[2] === "lulu-control") {
-  const { appendFileSync } = await import("node:fs");
   const { createInterface } = await import("node:readline");
   createInterface({ input: process.stdin }).once("line", (line) => {
     const { op } = JSON.parse(line);

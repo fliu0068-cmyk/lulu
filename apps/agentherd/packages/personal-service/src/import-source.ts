@@ -11,7 +11,12 @@ export interface Input {
 export function sourceInput(owner: string, profile: string, raw: SourceRecord): Input {
   const row = normalize(raw);
   const key = sourceKey(owner, profile, row);
-  return { row, key, proof: digest(JSON.stringify(row)), bytes: raw.bytes };
+  return {
+    row,
+    key,
+    proof: digest(JSON.stringify(row)),
+    bytes: row.deleted ? undefined : raw.bytes,
+  };
 }
 
 /** Resuming the same original can supply a longer, matching prefix. */

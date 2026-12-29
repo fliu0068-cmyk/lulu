@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { nativeTransport, sendPersonalText } from "../transport.mjs";
+import { nativeTransport, sendPersonalText, uploadPersonalOriginal } from "../transport.mjs";
 import { listenPersonal } from "./listener.mjs";
 
 const backoff = [500, 2000, 8000, 30000];
@@ -59,6 +59,8 @@ export function managedChannel(vault, verifiedRenewal, observe) {
           if (expired || vault.failed || !row || row.blocked || row.sender !== account.sender ||
               row.bot !== account.bot || row.generation !== account.generation || row.cursor !== cursor)
             throw Error("inactive binding");
+          // A retry remains inside this poll, beyond the outer listener's selection check.
+          if (service.capabilities && !service.capabilities.current()) throw Error("changed capabilities");
           let page;
           try {
             page = await nativeTransport.getUpdates(params);
@@ -81,7 +83,8 @@ export function managedChannel(vault, verifiedRenewal, observe) {
         }
       }
       observe("recovering");
-      const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send},
+      const upload = service.capabilities?.allows("pickup") ? uploadPersonalOriginal : undefined;
+      const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send,uploadPersonalOriginal:upload},
         {context:vault.context,available});
       poller = listener;
       // A rejected send can invalidate the binding during a poll or backoff.

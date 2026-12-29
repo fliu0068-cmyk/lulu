@@ -1,5 +1,5 @@
 // The personal renderer mounts without the management shell, task loop or notification code.
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import portrait from "../../../../../../../desktop/renderer/lulu.png";
 import { PersonalOriginals } from "./personal-originals.tsx";
 import type { PersonalStore } from "./personal-store.ts";
@@ -28,6 +28,40 @@ export function PersonalConversation({
   const reply = messages.find((message) => message.id === state.replyTo);
   const input = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
+
+  // The form is unmounted while authentication is pending. Capture the caret
+  // before React removes it. The store clears identity on any device change.
+  const selection = useRef<{
+    start: number;
+    end: number;
+    direction: HTMLTextAreaElement["selectionDirection"];
+  } | null>(null);
+  useLayoutEffect(() => {
+    selection.current = null;
+    return session.subscribe((next, previous) => {
+      if (!next.identity) selection.current = null;
+      else if (next.phase === "connecting" && previous.phase !== "connecting") {
+        const area = input.current;
+        selection.current =
+          area && document.activeElement === area
+            ? {
+                start: area.selectionStart,
+                end: area.selectionEnd,
+                direction: area.selectionDirection,
+              }
+            : null;
+      }
+    });
+  }, [session]);
+  useLayoutEffect(() => {
+    if (!visible || !selection.current) return;
+    const saved = selection.current;
+    selection.current = null;
+    const area = input.current;
+    if (!active || !area || document.activeElement !== document.body) return;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(saved.start, saved.end, saved.direction);
+  }, [visible, active]);
 
   useEffect(() => {
     const visibility = () => session.setVisible(active && !document.hidden);
