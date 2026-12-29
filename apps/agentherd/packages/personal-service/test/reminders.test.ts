@@ -46,11 +46,11 @@ const due = start + 30_000;
 const body = "Take the notes to the meeting.";
 const request = `Remind me at 00:00:10. ${body}`;
 const lateAlert = `原定 2026年12月29日 00:00:10 的提醒晚到了。\n${body}`;
-const schedule = (text = request, content = body): ReminderDecision => ({
+const schedule = (text = request, content = body, time = due): ReminderDecision => ({
   op: "schedule",
   span: [0, text.length],
   body: [text.indexOf(content), text.indexOf(content) + content.length],
-  due,
+  due: time,
 });
 const services: PersonalService[] = [];
 const channels: Channel[] = [];
@@ -1365,6 +1365,54 @@ test("a recovered move pauses only its target across restart and a fresh cancell
   );
 });
 
+test.each(["queued", "accepted", "unknown", "seen"])(
+  "volume estimates include desktop copies, confirmation and reminder parts with a prior reply (%s)",
+  async (prior) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    await a.send("Hello");
+    const reply = a.history()[1];
+    if (prior === "seen") a.s.delivery.seen(owner, reply.id);
+    if (prior === "unknown") h.submit.mockResolvedValueOnce({});
+    if (prior === "accepted" || prior === "unknown") expect(await a.channel.flush()).toBe(1);
+    const view = a.s.store.replyWindow.snapshot(owner);
+    const content = "x".repeat(3601);
+    const text = `At midnight. ${content}`;
+    h.decisions.set(text, schedule(text, content));
+    const token = a.s.devices.pair(a.s.devices.invite(owner)).token;
+    a.s.devices.send(token, { requestId: "long-appointment", text });
+    await a.s.idle(owner);
+    const statuses = a.history().filter((m) => m.kind === "status");
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].text.includes("可能受限")).toBe(prior !== "seen");
+    expect(a.s.store.replyWindow.snapshot(owner)).toEqual(view);
+    expect(a.channel.canSend()).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.sent.slice(-3).join("")).toBe(content);
+  },
+);
+
+test.each([-1, 0, 1])(
+  "only other reminders due by the selected time count toward projected volume (offset %i)",
+  async (offset) => {
+    const h = fixture();
+    const a = h.open();
+    const earlier = "a".repeat(1801);
+    const first = `First. ${earlier}`;
+    h.decisions.set(first, schedule(first, earlier, due + offset));
+    await a.send(first);
+    const content = "b".repeat(1801);
+    const text = `Second. ${content}`;
+    h.decisions.set(text, schedule(text, content));
+    const token = a.s.devices.pair(a.s.devices.invite(owner)).token;
+    a.s.devices.send(token, { requestId: "second", text });
+    await a.s.idle(owner);
+    expect(a.history().at(-1)?.text.includes("可能受限")).toBe(offset <= 0);
+    expect(h.sent).toEqual([]);
+  },
+);
+
 test.each(["desktop", "phone", "conflict"])(
   "a paused move can be withdrawn only with a matching confirmation (%s)",
   async (which) => {
@@ -1418,5 +1466,60 @@ test.each(["desktop", "phone", "conflict"])(
     expect(h.sent.some((text) => text.includes("改期没有自动生效"))).toBe(false);
     if (which !== "conflict")
       expect(b.s.delivery.parts(owner, prompt?.id ?? "")[0].state).toBe("cancelled");
+  },
+);
+
+test.each([59_999, 60_000])(
+  "a queued reminder counts once and includes any extra part for the late label at %i ms",
+  async (delay) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    const earlier = "a".repeat(1790);
+    const first = `First. ${earlier}`;
+    h.decisions.set(first, schedule(first, earlier));
+    await a.send(first);
+    h.available.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const [opening] = a.openings();
+    expect(a.s.delivery.parts(owner, opening.id)).toHaveLength(1);
+    vi.setSystemTime(due + delay);
+    h.available.mockReturnValue(true);
+    a.s.timeline.publish(owner, "another-reply", "Pending reply.");
+    const content = "b".repeat(1801);
+    const text = `Second. ${content}`;
+    h.decisions.set(text, schedule(text, content, Date.now() + 60_000));
+    const token = a.s.devices.pair(a.s.devices.invite(owner)).token;
+    a.s.devices.send(token, { requestId: "second", text });
+    await a.s.idle(owner);
+    expect(a.history().at(-1)?.text.includes("可能受限")).toBe(delay >= 60_000);
+    expect(a.s.delivery.parts(owner, opening.id)).toHaveLength(1);
+    await a.channel.flush();
+    expect(a.s.delivery.parts(owner, opening.id)).toHaveLength(delay >= 60_000 ? 2 : 1);
+  },
+);
+
+test.each([4, 5])(
+  "a revision counts only its replacement and the remaining %i queued parts",
+  async (queued) => {
+    const h = fixture();
+    const a = h.open();
+    const input = await a.send(request);
+    const old = a.history()[1];
+    a.s.timeline.publish(owner, "prior-reply", "x".repeat((queued - 1) * 1800 + 1));
+    const change = "Move the meeting reminder one minute later.";
+    h.decisions.set(change, {
+      op: "reschedule",
+      target: { id: input.id, revision: 1 },
+      span: [0, change.length],
+      due: due + 60_000,
+    });
+    const token = a.s.devices.pair(a.s.devices.invite(owner)).token;
+    a.s.devices.send(token, { requestId: "move", text: change });
+    await a.s.idle(owner);
+    expect(a.s.delivery.parts(owner, old.id)[0].state).toBe("cancelled");
+    // The desktop echo, revision confirmation and new reminder add three parts.
+    expect(a.history().at(-1)?.text.includes("可能受限")).toBe(queued === 5);
+    expect(a.s.store.replyWindow.snapshot(owner)).toMatchObject({ accepted: 0, uncertain: 0 });
   },
 );

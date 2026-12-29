@@ -1175,6 +1175,11 @@ unknown or rejected parts.
 Keep the last refusal code and time through restart, a fresh message and a
 success. Replace it only on a new matching refusal. Verify that a binding
 change clears the pair and that neither field reaches the owner view.
+Compare seven and eight projected parts at scheduling and revision. Include
+the confirmation, desktop copies, earlier and simultaneous appointments and
+split messages. Exclude later appointments and seen or superseded copies.
+At 59,999 and 60,000 ms late, compare the estimate with the actual split.
+The estimate must not change the queue, counters or send gate.
 These fixtures cannot establish phone visibility.
 
 ### E2E-LULU-EXPLICIT-REMINDERS

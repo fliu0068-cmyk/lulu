@@ -605,8 +605,13 @@ and prioritize unresolved stop or change instructions.
 
 For a new or changed appointment, append risk to its existing confirmation.
 Warn within 15 minutes of the estimated deadline or beyond it, when conditions
-are unavailable, or after at least eight observed accepted or uncertain attempts.
-These defaults are advisory. Do not stop at a guessed count. After the deadline,
+are unavailable, or when at least eight submissions are observed or expected
+by the appointment. Start with accepted and uncertain attempts. Include the
+confirmation, queued replies and desktop copies, and the remaining parts of
+valid reminders due by then. Count each eligible part once, including any new
+split caused by a late label. Exclude seen, superseded and blocked parts.
+Keep the estimate out of observed counts. These defaults are advisory.
+Do not stop at a guessed count. After the deadline,
 wait for a fresh owner message. Within 30 minutes of the appointment, inclusive,
 allow still-current unsent work after all checks. From one minute late include
 the original time. Retain a single timeline original. Retire overdue confirmations.

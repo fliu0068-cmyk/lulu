@@ -29,6 +29,8 @@ and [025](025-bound-personal-profile.md).
   quote of the exact confirmation and a conflicting quote.
 - Preserve one local refusal code and time within the same binding. Check a
   late receipt, fresh input, successful submission and replacement binding.
+- Check the advisory volume estimate at scheduling and revision, including
+  queued parts and the late label. Keep observed counts and send gates unchanged.
 
 ## Scope
 

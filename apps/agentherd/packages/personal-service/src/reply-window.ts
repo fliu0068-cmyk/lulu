@@ -311,7 +311,7 @@ export class ReplyWindow {
     });
   }
 
-  warning(owner: string, due: number) {
+  warning(owner: string, due: number, planned?: (remaining: number) => boolean) {
     const view = this.snapshot(owner);
     if (view.state === "limited")
       return "微信刚拒收了消息，到时可能发不出去。请在提醒前 24 小时内从微信给我发一句话。";
@@ -331,8 +331,10 @@ export class ReplyWindow {
     const listener = this.listeners.get(owner);
     if (listener && !listener.ready())
       return "目前微信还不能发送，到时可能收不到提醒。请在设置中查看微信状态。";
-    if (view.accepted + view.uncertain >= highVolume)
-      return "这轮连续发出的微信较多，到时可能受限。你可以先在微信里给我发句话。";
+    const remaining = highVolume - view.accepted - view.uncertain;
+    if (remaining <= 0) return "这轮连续发出的微信较多，到时可能受限。你可以先在微信里给我发句话。";
+    if (planned?.(remaining))
+      return "算上待发消息和提醒，这轮预计要发的微信较多，到时可能受限。你可以在提醒前从微信给我发句话。";
     return "";
   }
 }

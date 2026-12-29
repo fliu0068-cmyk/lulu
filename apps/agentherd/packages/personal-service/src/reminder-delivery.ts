@@ -14,23 +14,41 @@ export function appointmentTime({ due, zone }: Pick<Reminder, "due" | "zone">) {
   }).format(due);
 }
 
+function phoneParts(db: DatabaseSync, row: Reminder) {
+  return db
+    .prepare(`SELECT seq,part,state,attempts,seen,body FROM personal_delivery
+      WHERE owner=? AND generation=? AND message=? ORDER BY part`)
+    .all(row.owner, row.generation, row.message);
+}
+
+function untouched(parts: ReturnType<typeof phoneParts>, body: string) {
+  return (
+    parts.length > 0 &&
+    parts.every((p, i) => p.state === "ready" && !p.attempts && !p.seen && p.part === i) &&
+    parts.map((p) => p.body).join("") === body
+  );
+}
+
+function lateParts(row: Reminder, body: string) {
+  return pieces(`原定 ${appointmentTime(row)} 的提醒晚到了。\n${body}`);
+}
+
+// Estimate the same split the next claim would use, without changing the queue.
+export function plannedReminderParts(db: DatabaseSync, row: Reminder, body: string, now: number) {
+  const late = now >= row.due + minute;
+  if (!row.message) return (late ? lateParts(row, body) : pieces(body)).length;
+  const parts = phoneParts(db, row);
+  if (late && untouched(parts, body)) return lateParts(row, body).length;
+  return parts.filter((p) => p.state === "ready" && !p.seen).length;
+}
+
 /** Only the phone copy changes. The one original opening remains quotable in full. */
 export function labelLateParts(db: DatabaseSync, row: Reminder, body: string) {
   if (!row.message) return;
   const keys = [row.owner, row.generation, row.message] as const;
-  const parts = db
-    .prepare(`SELECT seq,part,state,attempts,seen,body FROM personal_delivery
-      WHERE owner=? AND generation=? AND message=? ORDER BY part`)
-    .all(...keys);
-  if (
-    !parts.length ||
-    parts.some((p, i) => p.state !== "ready" || p.attempts || p.seen || p.part !== i) ||
-    parts.map((p) => p.body).join("") !== body
-  )
-    return;
-
-  // Re-split the prefix and body together before the first claim. A started part is immutable.
-  const labelled = pieces(`原定 ${appointmentTime(row)} 的提醒晚到了。\n${body}`);
+  const parts = phoneParts(db, row);
+  if (!untouched(parts, body)) return;
+  const labelled = lateParts(row, body);
   db.prepare("DELETE FROM personal_delivery WHERE owner=? AND generation=? AND message=?").run(
     ...keys,
   );

@@ -9,6 +9,7 @@ import {
   lateAllowance,
   pendingReminders,
   pendingReports,
+  plannedReminderParts,
   retireUnsent,
   summarize,
 } from "./reminder-delivery.ts";
@@ -363,10 +364,41 @@ export class Reminders {
         seq,
       );
       const when = appointmentTime({ due: decision.due, zone });
-      const warning = this.store.replyWindow.warning(owner, decision.due);
+      const warning = this.store.replyWindow.warning(owner, decision.due, (remaining) =>
+        this.projectedVolume(binding.generation, decision.due, remaining),
+      );
       receipt = `已安排在 ${when}（${zone}）提醒你。${warning ? `\n${warning}` : ""}`;
     }
     this.timeline.publish(owner, `appointment:${id}`, receipt, "status", id);
+  }
+
+  // Include this short confirmation before it is queued. Only count the current
+  // binding's unsent copies and valid appointments through the requested time.
+  private projectedVolume(generation: number, due: number, remaining: number) {
+    const { owner } = this.options;
+    const { db } = this.store;
+    const now = this.store.now();
+    if (remaining <= 1) return true;
+    const queued = db
+      .prepare(`SELECT COUNT(*) AS n FROM (
+      SELECT 1 FROM personal_delivery d JOIN personal_messages m ON m.owner=d.owner AND m.id=d.message
+      WHERE d.owner=? AND d.generation=? AND d.state='ready' AND d.seen=0
+      AND m.kind NOT IN ('deleted','opening')
+      AND NOT EXISTS (SELECT 1 FROM personal_delivery p WHERE p.owner=d.owner AND p.generation=d.generation
+        AND p.message=d.message AND p.part<d.part AND p.state IN ('unknown','cancelled','rejected'))
+      AND NOT EXISTS (SELECT 1 FROM personal_reminders r WHERE r.owner=d.owner AND r.generation=d.generation
+        AND r.source=m.replyTo AND m.eventKey='assistant:appointment:' || r.source AND r.due<=?)
+      LIMIT ?)`)
+      .get(owner, generation, now, remaining - 1);
+    let count = 1 + Number(queued?.n);
+    if (count >= remaining) return true;
+    for (const row of this.waiting(due)) {
+      if (now > row.due + lateAllowance) continue;
+      const body = this.body(row);
+      if (body) count += plannedReminderParts(db, row, body, now);
+      if (count >= remaining) return true;
+    }
+    return false;
   }
 
   private pending(owner: string) {
