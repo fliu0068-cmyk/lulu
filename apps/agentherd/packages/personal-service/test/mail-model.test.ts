@@ -22,7 +22,7 @@ afterEach(() => {
   for (const s of services.splice(0)) s.close();
 });
 
-function setup() {
+function setup(withMemory = false) {
   const fake = createFauxCore({});
   const contacts = [contact];
   const directory = vi.fn(() => contacts);
@@ -36,6 +36,7 @@ function setup() {
   const workflow = vi.fn((_owner: string, _when: string) => satisfied);
   const s = new PersonalService({
     path: ":memory:",
+    memory: withMemory ? {} : undefined,
     now: () => now,
     mail: {
       classify: createMailClassifier({ model: fake.getModel(), streamFn: fake.streamSimple }),
@@ -2221,21 +2222,62 @@ test.each(["advice", "conversation"] as const)(
   },
 );
 
-test("a conditional claim rechecks the composition behind an implicit draft", async () => {
-  const x = setup();
-  await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Private letter" });
+test.each(["missing", "excluded"])(
+  "a conditional claim rechecks a %s composition behind an implicit draft",
+  async (reason) => {
+    const x = setup(true);
+    await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Private letter" });
+    const m = x.s.timeline.page(owner, 0).messages.at(-1);
+    if (!m?.replyTo) throw Error("Missing draft");
+    const turn = await x.turn("通过后发给王老师。", "send", ["send"], {
+      body: { kind: "message", id: m.id, version: m.version },
+      recipient,
+      when: "通过",
+    });
+    expect(turn.result?.state).toBe("ready");
+    if (reason === "excluded") x.s.memory?.omitFromContext(m);
+    else
+      x.s.store.db
+        .prepare("DELETE FROM personal_mail_requests WHERE owner=? AND source=?")
+        .run(owner, m.replyTo);
+    x.satisfy();
+    await x.mail.tick(owner);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test("an excluded draft stays out of automatic mail context but remains explicitly quotable", async () => {
+  const x = setup(true);
+  await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Private omitted letter" });
   const m = x.s.timeline.page(owner, 0).messages.at(-1);
-  if (!m?.replyTo) throw Error("Missing draft");
-  const turn = await x.turn("通过后发给王老师。", "send", ["send"], {
-    body: { kind: "message", id: m.id, version: m.version },
-    recipient,
-    when: "通过",
-  });
-  expect(turn.result?.state).toBe("ready");
-  x.s.store.db
-    .prepare("DELETE FROM personal_mail_requests WHERE owner=? AND source=?")
-    .run(owner, m.replyTo);
-  x.satisfy();
-  await x.mail.tick(owner);
+  if (!m || !x.s.memory) throw Error("Missing draft or memory");
+  x.s.memory.omitFromContext(m);
+  const body = { kind: "message", id: m.id, version: m.version };
+  const attempt = await x.turn("把刚才那版发给王老师。", "send", ["send"], { body, recipient });
+  expect(JSON.stringify(attempt.prompt)).not.toContain(m.text);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
   expect(x.send).not.toHaveBeenCalled();
+  const direct = await x.turn("发给王老师。", "send", ["send"], { body, recipient }, m.id);
+  expect(direct.prompt).toMatchObject({ quoted: { text: m.text } });
+  expect(x.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: m.text }),
+    expect.any(AbortSignal),
+  );
+});
+
+test("an excluded document cannot become the unnamed current edition", async () => {
+  const x = setup(true);
+  const body = x.doc(1, "Private omitted report");
+  const origin = x.s.timeline.page(owner, 0).messages.at(-1);
+  if (!origin || !x.s.memory) throw Error("Missing origin or memory");
+  x.s.memory.omitFromContext(origin);
+  const attempt = await x.turn("把当前版本发给王老师。", "send", ["send"], { body, recipient });
+  expect(attempt.prompt).toMatchObject({ documents: [] });
+  expect(x.send).not.toHaveBeenCalled();
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  await x.turn("把《Private omitted report》V1 发给王老师。", "send", ["send"], {
+    body,
+    recipient,
+  });
+  expect(x.send).toHaveBeenCalledTimes(1);
 });

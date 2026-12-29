@@ -241,11 +241,15 @@ export class PersonalMail {
       });
       const candidates = named.length
         ? named
-        : originalsAt(store, input, { kind: "document", referencedCopy: true });
+        : originalsAt(store, input, { kind: "document", referencedCopy: true }).filter((doc) => {
+            if (input.replyTo) return true;
+            const origin = timeline.get(owner, doc.sourceMessage);
+            return origin && timeline.visible([origin]).length;
+          });
       const attachments = attachmentCandidates(this.#s, input);
       const decision = await interpret(this.#options, {
         input: Object.freeze({ ...input }),
-        history: timeline.recent(owner, input.seq),
+        history: timeline.context(owner, input.seq, input.seq),
         reference: input.replyTo ? timeline.get(owner, input.replyTo) : undefined,
         signal: guard,
         pending,

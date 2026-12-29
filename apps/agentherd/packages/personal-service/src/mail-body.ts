@@ -75,7 +75,11 @@ export function attachmentAt(service: MailService, input: Message, ref: Attachme
 // Require both the writer's exact composition event and its committed owner turn.
 function isMailDraft(service: MailService, message: Message) {
   const { owner, replyTo, id } = message;
-  if (!replyTo || service.timeline.findEvent(owner, `assistant:mail-draft:${replyTo}`)?.id !== id)
+  if (
+    !replyTo ||
+    service.timeline.findEvent(owner, `assistant:mail-draft:${replyTo}`)?.id !== id ||
+    !service.timeline.visible([message]).length
+  )
     return false;
   return !!service.store.db
     .prepare(`SELECT 1 FROM personal_mail_requests r
@@ -123,7 +127,10 @@ export function matchesBody(
     selected.version !== body.version
   )
     return false;
-  if (reference?.title || reference?.version) return true;
+  if (reference?.title) return true;
+  const origin = service.timeline.get(input.owner, selected.sourceMessage);
+  if (!origin || !service.timeline.visible([origin]).length) return false;
+  if (reference?.version) return true;
   // With no name or edition the current document must also be the one in focus.
   // A newer chat draft cannot be replaced by an older file, even a unique one.
   return previous?.id === selected.sourceMessage;

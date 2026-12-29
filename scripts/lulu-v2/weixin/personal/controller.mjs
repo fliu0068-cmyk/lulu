@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkDatabase, hostFiles, managedHost, modelAttempts } from "../../run.mjs";
+import { checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
 import { checkPrivate, openVault, validModel } from "./vault.mjs";
@@ -10,7 +10,7 @@ const ok = {ok:true};
 const failure = (error) => ({ok:false,error});
 const deviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
-export function controller(root) {
+export function controller(root, adapters) {
   for (const file of ["host.json","tls.crt","tls.key"]) checkPrivate(join(root,file));
   const files = hostFiles(root);
   if (!files.limits) throw Error("profile");
@@ -102,6 +102,8 @@ export function controller(root) {
       const verified = renewal;
       renewal = false;
       channel = managedChannel(vault,verified,state => { weixin = state; });
+      // The host reads the current selection on each start, including after a pause.
+      channel.adapters = { interpret: interpretOriginals, ...adapters };
       channel.onModelResponse = available => { unavailable = !available; };
       const opened = await managedHost("serve",root,key,channel);
       if (!opened) throw Error("startup");

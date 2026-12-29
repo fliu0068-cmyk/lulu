@@ -9,6 +9,12 @@ export interface JobFilters {
   direct: boolean;
   exclude?: readonly string[];
 }
+export interface PublicQuestion {
+  /** Only the existence of a recent, dated publication. No inferred owner fields. */
+  publication?: true;
+  subject: string;
+  fields: readonly string[];
+}
 export interface Evidence {
   topic: string;
   /** A stable semantic family. The visible topic can change without changing the subject. */
@@ -18,8 +24,14 @@ export interface Evidence {
   matter: string;
   span: readonly [number, number];
   until?: number;
+  /** A proposal may expire earlier without imposing a permanent owner deadline. */
+  suggestedUntil?: number;
   due?: number;
   filters?: JobFilters;
+  /** Public terms supported by an owner span. Never derive these from a private topic label. */
+  question?: PublicQuestion;
+  /** Local vetoes. Do not include these in an outbound query. */
+  exclusions?: readonly string[];
   reviewed?: boolean;
   reported?: boolean;
   tense?: "past" | "current" | "future";
@@ -30,8 +42,9 @@ export type Classifier = (
 ) => Promise<readonly Evidence[]>;
 export type Change =
   | { kind: "pause"; until?: number }
-  | { kind: "stop" | "quiet" | "resume" | "forget" }
+  | { kind: "stop" | "quiet" | "resume" | "forget" | "clarify" }
   | { kind: "exclude"; employer: string }
+  | { kind: "exclude"; item: string }
   | { kind: "resolve"; item: string };
 
 export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
@@ -46,15 +59,40 @@ export function validLabel(s: unknown): s is string {
     /^[\p{L}\p{N} .+#_-]+$/u.test(s)
   );
 }
-function validTerm(s: unknown): s is string {
-  return validLabel(s) && s.length <= 32 && !/[0-9]{5}|\.{2}|[.][a-z]{2,}\b/iu.test(s);
+export function sensitiveNumber(text: string) {
+  return /\p{Nd}{5}/u.test(normalize(text).replace(/[._+#-]/gu, ""));
+}
+
+export function validPublicTerms(terms: readonly string[]) {
+  if (
+    !terms.every(
+      (s) => validLabel(s) && s.length <= 32 && !/\.{2}|[.][a-z]{2,}\b/iu.test(normalize(s)),
+    )
+  )
+    return false;
+  // Check the whole projection as well as numeric fragments separated by field names.
+  return (
+    !sensitiveNumber(terms.join(" ")) &&
+    !sensitiveNumber(terms.filter((s) => !/\p{L}/u.test(s)).join(" "))
+  );
+}
+
+export function validQuestion(q: PublicQuestion) {
+  return (
+    !!q &&
+    Array.isArray(q.fields) &&
+    (q.publication === true
+      ? q.fields.length === 0
+      : q.publication === undefined && q.fields.length > 0) &&
+    q.fields.length <= 8 &&
+    validPublicTerms([q.subject, ...q.fields]) &&
+    new Set(q.fields.map(normalize)).size === q.fields.length
+  );
 }
 export function validFilters(f: JobFilters) {
   return (
     !!f &&
-    validTerm(f.city) &&
-    validTerm(f.role) &&
-    validTerm(f.position) &&
+    validPublicTerms([f.city, f.role, f.position]) &&
     typeof f.direct === "boolean" &&
     (f.exclude === undefined ||
       (Array.isArray(f.exclude) && f.exclude.length <= 100 && f.exclude.every(validLabel)))
@@ -70,6 +108,16 @@ export function familyOf(e: Evidence) {
         : ["topic", normalize(e.family ?? e.topic)],
     ),
   );
+}
+export function semanticQuestion(e: Evidence) {
+  if (e.question)
+    return digest(
+      JSON.stringify([
+        "question",
+        normalize(e.question.subject),
+        ...e.question.fields.map(normalize).sort(),
+      ]),
+    );
 }
 export function semanticJobFamily(e: Evidence) {
   if (e.filters && e.family)
@@ -186,7 +234,31 @@ export function validEvidence(m: Message, e: Evidence) {
     )
   )
     return false;
+  if (e.question !== undefined) {
+    const q = e.question;
+    if (
+      (e.kind !== "watch" && !(e.kind === "practice" && e.reviewed === true)) ||
+      e.filters !== undefined ||
+      !validQuestion(q) ||
+      ![q.subject, ...q.fields].every((s) => stated.includes(normalize(s)))
+    )
+      return false;
+  }
+  if (
+    e.exclusions !== undefined &&
+    (!Array.isArray(e.exclusions) ||
+      e.exclusions.length > 32 ||
+      !e.exclusions.every((value) => validLabel(value) && stated.includes(normalize(value))))
+  )
+    return false;
   if (e.until !== undefined && (!Number.isSafeInteger(e.until) || e.until <= m.at)) return false;
+  if (
+    e.suggestedUntil !== undefined &&
+    (!Number.isSafeInteger(e.suggestedUntil) ||
+      e.suggestedUntil <= m.at ||
+      !["candidate", "practice"].includes(e.kind))
+  )
+    return false;
   if (e.kind === "watch" && e.until === undefined) return false;
   if (
     e.kind === "unfinished" &&

@@ -18,7 +18,7 @@ export type PersonalIpcEvent = PersonalEvent | "healthy-poll";
 export type OriginalSummary = Pick<
   ArtifactVersion,
   "artifactId" | "version" | "title" | "kind" | "length" | "conflict"
->;
+> & { savedAt?: number; pending?: true; received?: number };
 export type OriginalSaveResult = "saved" | "cancelled" | "exists" | "unavailable";
 
 export interface PersonalClient {

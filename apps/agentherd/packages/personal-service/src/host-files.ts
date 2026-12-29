@@ -74,11 +74,16 @@ function certificate(pem: string) {
 
 export function hostFiles(input: string) {
   const root = privateDirectory(input);
-  const config = JSON.parse(readPrivate(join(root, "host.json")));
+  const hostPath = join(root, "host.json");
+  const raw = readPrivate(hostPath);
+  const config = JSON.parse(raw);
   const live = config?.mode === modelName;
-  const allowed = live ? ["mode", "port", "maxRequests", "maxOutputTokens"] : ["mode", "port"];
+  const allowed = live
+    ? ["mode", "port", "maxRequests", "maxOutputTokens", "capabilities"]
+    : ["mode", "port"];
   if (
     (!live && config?.mode !== "rehearsal") ||
+    (config.capabilities !== undefined && config.capabilities !== 1) ||
     Object.keys(config).some((key) => !allowed.includes(key)) ||
     !Number.isSafeInteger(config.port) ||
     config.port < 1024 ||
@@ -98,6 +103,8 @@ export function hostFiles(input: string) {
   const leaf = certificate(cert);
   return {
     root,
+    capabilities: config.capabilities === 1,
+    unchanged: () => readPrivate(hostPath) === raw,
     origin,
     port,
     tls: { key, cert },
