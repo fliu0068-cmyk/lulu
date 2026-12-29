@@ -1008,7 +1008,11 @@ Quote the registration or original command and send `/project sample status` or
 
 A status query or new chat can interrupt the wait for a reply without cancelling
 a submitted job. Keep watching for owner stop, withdrawal, binding loss, shutdown
-and expiry until the job settles. Claim each verified cancellation once, before
+and expiry until the job settles. A running acknowledgement, a lost reply or
+an unverified status does not end this watch. A matching terminal receipt from
+the run, an explicit lookup or a cancellation releases it. Check the output and
+digest for a completed job. The original deadline still applies. Never poll or
+resubmit to resolve uncertainty. Claim each verified cancellation once, before
 interpreting adjacent messages. A cancellation still addresses its original
 ticket when another question arrives during the handshake or exchange. A late
 verified phone cancellation can narrow that ticket without replacing the current

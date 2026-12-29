@@ -463,10 +463,10 @@ test("invalid cancel tickets cannot claim a request and late cancellation preser
   });
 });
 
-function busyProject() {
+function busyProject(reply: "wait" | "running" | "lost" = "wait") {
   const started = Promise.withResolvers<AbortSignal>();
   const release = Promise.withResolvers<string>();
-  const settled = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<unknown>();
   const ops: string[] = [];
   const device = open({
     preview: async ({ signal }) => {
@@ -476,9 +476,14 @@ function busyProject() {
   });
   const s = service(async (body, stop) => {
     ops.push(body.op);
-    const result = await device.exchange(body, stop);
-    if (body.op === "run") settled.resolve();
-    return result;
+    const result = device.exchange(body, stop);
+    if (body.op !== "run") return result;
+    void result.then(settled.resolve, settled.reject);
+    if (reply === "wait") return result;
+    // The transport can stop waiting while the same device is still busy.
+    await started.promise;
+    if (reply === "lost") throw Error("lost after acceptance");
+    return device.exchange({ ...body, op: "status" }, stop);
   });
   const client = paired(s);
   const source = client.send("one", run);
@@ -972,3 +977,57 @@ test.each(["stop", "chat"])(
     expect(s.devices.list(token)).toHaveLength(1);
   },
 );
+
+for (const reply of ["running", "lost"] as const) {
+  test.each(["stop", "correction", "offline", "shutdown", "cancel", "finish"])(
+    `a ${reply} run reply keeps the active device interruptible until %s`,
+    async (act) => {
+      const { s, client, ops, started, release, settled, source } = busyProject(reply);
+      await s.idle("owner");
+      const execution = await started.promise;
+      expect(s.timeline.recent("owner", 100).at(-1)?.text).toContain(
+        reply === "lost" ? "未核实" : "正在执行",
+      );
+      client.send("chat", "Can we keep talking?");
+      await s.idle("owner");
+      expect(s.timeline.recent("owner", 100).at(-1)?.text).toBe("ordinary chat");
+      expect(execution.aborted).toBe(false);
+      if (act === "stop") client.stop();
+      if (act === "correction")
+        s.timeline.append("owner", {
+          eventKey: "withdraw",
+          source: "desktop",
+          role: "owner",
+          kind: "correction",
+          text: "Withdraw this",
+          replyTo: source?.id,
+        });
+      if (act === "offline") {
+        s.inbox.suspend(account);
+        s.receive({ ...account, previous: "", next: "a", continuous: true, messages: [] });
+      }
+      if (act === "shutdown") s.quiesce();
+      if (act === "cancel") client.send("cancel", "/project sample cancel", source?.id);
+      await s.idle("owner");
+      const interrupted = execution.aborted;
+      release.resolve("verified result");
+      expect(await settled.promise).toMatchObject({
+        state: act === "finish" ? "done" : "cancelled",
+      });
+      expect(interrupted).toBe(act !== "finish");
+      expect(s.artifacts.list("owner")).toEqual([]);
+      if (act === "finish") {
+        client.send("status", "/project sample status", source?.id);
+        await s.idle("owner");
+        expect(s.artifacts.list("owner")).toHaveLength(1);
+      }
+      expect(ops).toEqual(
+        act === "finish"
+          ? ["hello", "run", "hello", "status"]
+          : act === "cancel"
+            ? ["hello", "run", "hello", "cancel"]
+            : ["hello", "run"],
+      );
+    },
+  );
+}

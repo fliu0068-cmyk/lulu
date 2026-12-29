@@ -1457,7 +1457,12 @@ same run again. Expect no execution. A cancelled ticket cannot replace an existi
 completion. Query a running task and send ordinary chat through a paired device.
 Verify that the job continues and two later lookups save one result. Repeat with
 explicit cancellation, owner stop, correction, binding loss and shutdown. Verify
-that each interrupts the active job. Send a quoted cancellation and chat in
+that each interrupts the active job. Have the transport return the device's
+running status or lose the reply while the handler is still busy. Repeat each
+interruption after ordinary chat and reject the late output. In the service
+bridge, keep the watch through an unknown, mismatched or corrupt lookup.
+Verify cleanup on a confirmed terminal response and on expiry without a poll.
+Send a quoted cancellation and chat in
 both orders, then send chat during each cancellation exchange. Check that chat
 can finish while the exchange waits. Repeat with a late phone cancellation,
 two tickets, duplicate input, a withdrawn control, an unrelated quote and a
