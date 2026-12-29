@@ -33,7 +33,7 @@ function rig(t: TestContext, options: Partial<Config> = {}) {
     model: async (prompt, signal) => {
       signal.throwIfAborted();
       calls.push(prompt.split("\n")[0]);
-      if (prompt.startsWith("LULU_OBSERVE")) return { changes: [], mood: "curious" };
+      if (prompt.startsWith("LULU_OBSERVE")) return { changes: [] };
       if (prompt.startsWith("LULU_VERIFY")) return { grounded: true };
       return { action: "say", text: "今天你想聊点儿什么？" };
     },
@@ -162,6 +162,72 @@ test("an optional opening is an assistant notice, never fake owner input. The ne
   const reply = second.prepare({ currentUserMessage: "继续", currentUserMessageId: "two" }, { ...device, runId: "two" });
   assert.ok(reply && "prependContext" in reply && reply.prependContext.includes(posts[0].notice.text));
   assert.equal(posts.length, 1);
+});
+
+test("assistant interests depend on accepted publication, survive restart and yield to an explicit withdrawal", async (t) => {
+  for (const accepted of [true, false]) {
+    const { service, port, make, observe } = rig(t);
+    const feedback = { kind: "clarity", excerpt: "能讲得更清楚些吗" };
+    port.model = async (prompt) => {
+      if (prompt.startsWith("LULU_OBSERVE")) {
+        return prompt.includes("请别再跟进天文")
+          ? { changes: [{ action: "stop", topic: "天文", excerpt: "请别再跟进天文" }],
+            feedback: { kind: "appreciation", excerpt: "谢谢" } }
+          : { changes: [], feedback };
+      }
+      if (prompt.startsWith("LULU_VERIFY")) return { grounded: true, curiosity: "天文" };
+      return { action: "say", text: "我对天文有些好奇，要聊聊吗？" };
+    };
+    if (!accepted) port.post = async () => ({ status: "failed", stage: "transcript", error: "unknown" });
+    service.prepare({ ...input, currentUserMessage: feedback.excerpt }, device);
+    service.finish(success, complete);
+    await observe();
+    assert.equal(await service.review(), accepted ? "accepted" : "unknown");
+    service.close();
+    const next = make();
+    t.after(() => next.close());
+    const context = (id: string, text: string) => {
+      const prompt = next.prepare({ currentUserMessage: text, currentUserMessageId: id }, { ...device, runId: id });
+      assert.ok(prompt && "prependContext" in prompt);
+      return JSON.parse(prompt.prependContext.split("\n").at(-1)!).persona;
+    };
+    const before = context("two", "谢谢，请别再跟进天文。");
+    assert.deepEqual(before.interests, accepted ? ["天文"] : []);
+    assert.equal(before.mood, "若有所思");
+    assert.ok(before.reflection && !before.reflection.includes(feedback.excerpt));
+    next.finish(success, { ...complete, runId: "two" });
+    await observe();
+    const after = context("three", "早安");
+    assert.deepEqual(after.interests, []);
+    assert.equal(after.reflection, "");
+    assert.notEqual(after.mood, "开心");
+  }
+});
+
+test("late feedback cannot override a newer, independently resolved stop", async (t) => {
+  const { service, port, observe } = rig(t);
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  port.model = async (prompt) => {
+    if (prompt.includes("别再跟进北极星")) {
+      return { changes: [{ action: "stop", topic: "北极星", excerpt: "别再跟进北极星" }] };
+    }
+    started.resolve();
+    await pending.promise;
+    return { changes: [], feedback: { kind: "appreciation", excerpt: "讲得真好" } };
+  };
+  service.prepare({ ...input, currentUserMessage: "讲得真好" }, device);
+  service.finish(success, complete);
+  const earlier = observe();
+  await started.promise;
+  service.prepare({ currentUserMessageId: "two", currentUserMessage: "别再跟进北极星" }, { ...device, runId: "two" });
+  service.finish(success, { ...complete, runId: "two" });
+  await observe();
+  pending.resolve();
+  await earlier;
+  const context = service.prepare({ ...input, currentUserMessageId: "three" }, { ...device, runId: "three" });
+  assert.ok(context && "prependContext" in context);
+  assert.doesNotMatch(context.prependContext, /开心|讲得真好/u);
 });
 
 test("a failed or unverified turn stops related publication without blocking future answers", async (t) => {
