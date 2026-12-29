@@ -14,6 +14,13 @@
   "peerDependencies": {
     "openclaw": "2026.12.23"
   },
+  "devDependencies": {
+    "@openclaw/duckduckgo-plugin": "2026.12.23",
+    "@tencent-weixin/openclaw-weixin": "2.4.10",
+    "@types/node": "24.19.5",
+    "openclaw": "2026.12.23",
+    "typescript": "6.0.3"
+  },
   "openclaw": {
     "extensions": [
       "./index.ts"

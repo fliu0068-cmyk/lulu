@@ -2,7 +2,7 @@
 // Uses the installed OpenClaw release, the pet's real SDK and loopback only.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -14,8 +14,7 @@ import { fileURLToPath } from "node:url";
 import { grantFolder, openPdfNode } from "../../lulu-pet/pdf.mjs";
 import { gateway, isPaired, openProfile } from "../../lulu-pet/profile.mjs";
 import { feedback, fileName, listen, opening, query, reply, startModel } from "./fixture.mjs";
-
-const plugin = resolve(import.meta.dirname, "..");
+import { createProfile, launchOptions } from "../../../scripts/lulu-openclaw/profile.mjs";
 const cli = process.env.LULU_OPENCLAW_CLI
   ? resolve(process.env.LULU_OPENCLAW_CLI)
   : resolve(dirname(fileURLToPath(import.meta.resolve("openclaw"))), "../openclaw.mjs");
@@ -33,48 +32,21 @@ async function boot(dir, model) {
   const port = await listen(socket);
   socket.close();
   await once(socket, "close");
-  const home = join(dir, "home");
-  const state = join(home, ".openclaw");
-  const workspace = join(state, "workspace");
-  const temp = join(dir, "tmp");
-  const config = join(state, "openclaw.json");
-  for (const path of [workspace, temp]) await mkdir(path, { recursive: true, mode: 0o700 });
-  const token = randomBytes(32).toString("hex");
+  const root = join(dir, "private");
   const profile = openProfile({ LULU_PET_HOME: join(dir, "pet"),
     LULU_GATEWAY_URL: "ws://127.0.0.1:" + port }, true);
-  const settings = {
-    enabled: true, proactive: true, deliver: false, intervalMinutes: 1, ownerId: "fixture",
-    sessionKey: profile.sessionKey, deviceId: profile.operator.deviceId, macNodeId: profile.node.deviceId,
+  createProfile(root, {
+    model: { id: "fixture", baseUrl: model.url }, port,
+    proactive: true, intervalMinutes: 1, ownerId: "fixture",
+    deviceId: profile.operator.deviceId, macNodeId: profile.node.deviceId,
     policy: { social: true, idleMs: 0, cooldownMs: 0, quietStart: 0, quietEnd: 0 },
-  };
-  const cfg = {
-    gateway: { mode: "local", bind: "loopback", port, controlUi: { enabled: false },
-      auth: { mode: "token", token: "${OPENCLAW_GATEWAY_TOKEN}" },
-      nodes: { commands: { allow: ["lulu.findPdf"] } } },
-    agents: { defaults: { workspace, model: { primary: "fixture/fixture", fallbacks: [] },
-      models: { "fixture/fixture": {} }, heartbeat: { every: "0m" }, timeoutSeconds: 30, skipBootstrap: true },
-      list: [{ id: "main", default: true, name: "Lulu" }] },
-    models: { mode: "replace", providers: { fixture: { api: "openai-completions", baseUrl: model.url,
-      apiKey: "synthetic", models: [{ id: "fixture", name: "fixture", contextWindow: 32_000, maxTokens: 2048,
-        reasoning: false, input: ["text"] }] } } },
-    plugins: { allow: ["openai", "lulu"], load: { paths: [plugin] }, slots: { memory: "none" },
-      entries: { lulu: { enabled: true, hooks: { allowConversationAccess: true, allowPromptModification: true },
-        config: settings } } },
-    tools: { allow: ["lulu_find_pdf", "session_status"], toolSearch: false },
-    session: { dmScope: "main" }, update: { checkOnStart: false }, discovery: { mdns: { mode: "off" } },
-    cron: { enabled: false }, logging: { level: "info", file: join(dir, "gateway.jsonl"), redactSensitive: "tools" },
-  };
-  await writeFile(config, JSON.stringify(cfg), { mode: 0o600 });
-  const child = spawn(process.execPath, [cli, "gateway", "run", "--bind", "loopback", "--port", String(port)], {
-    cwd: dir, stdio: ["ignore", "pipe", "pipe"],
-    // Do not inherit a real account, its config, provider secrets or proxy.
-    env: {
-      PATH: process.env.PATH, LANG: "en_US.UTF-8", HOME: home, TMPDIR: temp, CI: "1",
-      OPENCLAW_HOME: home, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config,
-      OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_DISABLE_BONJOUR: "1",
-      OPENCLAW_SKIP_CHANNELS: "1", OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-      OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1", OPENCLAW_SKIP_CANVAS_HOST: "1",
-    },
+    ...(process.env.LULU_TEST_SEARCH_PLUGIN ? { searchPlugin: resolve(process.env.LULU_TEST_SEARCH_PLUGIN) } : {}),
+  });
+  const cmd = launchOptions(root, cli);
+  const token = cmd.env.OPENCLAW_GATEWAY_TOKEN;
+  const child = spawn(process.execPath, [cmd.cli, ...cmd.args], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1" },
   });
   let log = "";
   for (const output of [child.stdout, child.stderr]) {
@@ -83,7 +55,7 @@ async function boot(dir, model) {
   const stopped = once(child, "exit");
   const closed = () => child.exitCode !== null || child.signalCode !== null;
   return {
-    profile, token,
+    profile, token, checkProfile: () => launchOptions(root, cli, {}, "check"),
     async waitFor(line, timeout) {
       await until(() => {
         if (closed()) throw Error("Isolated Gateway exited before " + line);
@@ -162,7 +134,11 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
         return chat;
       }
 
-      await send("北极星" + feedback + "。");
+      const first = performance.now();
+      const [direct] = await send("北极星" + feedback + "。");
+      t.diagnostic("First direct answer and observation start after " + Math.round(performance.now() - first) + " ms");
+      assert.deepEqual(direct.tools.toSorted(), ["automations", "lulu_find_pdf", "memory_get",
+        "memory_search", "session_status", "web_fetch", ...(process.env.LULU_TEST_SEARCH_PLUGIN ? ["web_search"] : [])]);
       await host.waitFor("lulu:review-accepted", 85_000);
       await host.waitFor("lulu:transcript-only");
       assert.deepEqual(model.calls.map((c) => c.kind), ["CHAT", "OBSERVE", "DECIDE", "VERIFY"]);
@@ -203,7 +179,31 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
         assert.deepEqual(call.tools, []);
         assert.equal(call.turns, 1);
       }
-      t.diagnostic("One assistant opening, next-turn reference, offline/online PDF lookup, single 503 observation and continuing chat.");
+      model.plan.rejectChat = true;
+      const before = model.calls.length;
+      const failureId = randomUUID();
+      const failed = await operator.request("chat.send", {
+        sessionKey, message: "测试主模型不可用。", deliver: false, idempotencyKey: failureId,
+      });
+      const failedRun = failed.runId ?? failureId;
+      await until(() => completed.has(failedRun), "foreground model failure", 20_000);
+      assert.equal(completed.get(failedRun), "error");
+      assert.deepEqual(model.calls.slice(before).map(c => c.kind), ["CHAT"]);
+      model.plan.rejectChat = false;
+      // A recovered native answer can lack a completed-turn anchor. Its
+      // transcript remains usable while optional publication stays held.
+      const recoveryId = randomUUID();
+      const recovery = await operator.request("chat.send", {
+        sessionKey, message: "模型恢复后这是一条新消息。", deliver: false, idempotencyKey: recoveryId,
+      });
+      const recoveryRun = recovery.runId ?? recoveryId;
+      await until(() => completed.has(recoveryRun), "next request after a 503", 20_000);
+      assert.equal(completed.get(recoveryRun), "final");
+      assert.equal(text((await history()).at(-1)), reply);
+      assert.equal(model.calls.slice(before).filter(c => c.kind === "CHAT").length, 2);
+      assert.deepEqual(await openings(), ["assistant"]);
+      assert.equal(host.checkProfile().env.OPENCLAW_SKIP_CHANNELS, "1");
+      t.diagnostic("One assistant opening, next-turn reference, offline/online PDF lookup, single 503s in background and foreground, then a successful new request.");
     } finally {
       try {
         await Promise.allSettled([node?.revoke(), operator?.stopAndWait()]);

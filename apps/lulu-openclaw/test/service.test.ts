@@ -13,7 +13,7 @@ const generation = { ...main, storePath: "fixture", sessionId: "session", lifecy
 const device = { ...main, requesterDeviceId: "pet", trigger: "user", runId: "one", sessionId: "session" };
 const input = { currentUserMessage: "随便聊聊", currentUserMessageId: "one" };
 const complete = { ...device, completedTurn: { sessionId: "session", entryId: "a1" } };
-const success = { success: true, messages: [{ role: "user" }, { role: "assistant" }] };
+const success = { success: true, messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }] };
 const w = { channel: "openclaw-weixin", senderId: "owner-dm", accountId: "bot" } as const;
 const profile: Config = { enabled: true, ownerId: "owner", deviceId: "pet", sessionKey, proactive: true,
   policy: { social: true, quietStart: 0, quietEnd: 0, idleMs: 0, cooldownMs: 0 } };
@@ -228,6 +228,22 @@ test("late feedback cannot override a newer, independently resolved stop", async
   const context = service.prepare({ ...input, currentUserMessageId: "three" }, { ...device, runId: "three" });
   assert.ok(context && "prependContext" in context);
   assert.doesNotMatch(context.prependContext, /开心|讲得真好/u);
+});
+
+test("an error in an otherwise completed SDK run cannot trigger another provider call", async (t) => {
+  for (const last of [
+    { role: "assistant", stopReason: "error" }, { role: "assistant", stopReason: "aborted" },
+    { role: "assistant", stopReason: "stop", errorMessage: "failed" }, { role: "assistant" },
+    { role: "toolResult" },
+  ]) {
+    const { service, logs, calls, observe } = rig(t);
+    service.prepare(input, device);
+    service.finish({ success: true, messages: [...success.messages, last] }, complete);
+    await observe();
+    assert.deepEqual(calls, []);
+    assert.ok(logs.includes("owner-turn-incomplete"));
+    assert.equal(await service.review(), "deferred");
+  }
 });
 
 test("a failed or unverified turn stops related publication without blocking future answers", async (t) => {

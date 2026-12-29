@@ -28,7 +28,7 @@ function stream(response, delta, finish) {
 
 export async function startModel() {
   const calls = [];
-  const plan = { lookup: false, rejectObservation: false };
+  const plan = { lookup: false, rejectObservation: false, rejectChat: false };
   const server = createServer(async (request, response) => {
     try {
       if (request.url === "/v1/models") {
@@ -55,7 +55,7 @@ export async function startModel() {
         curiosity: joined.replaceAll("\\", "").includes('"interests":["天文"]'),
         reference: joined.includes(opening) && joined.includes("lastAssistantOpening"),
         toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined });
-      if (kind === "OBSERVE" && plan.rejectObservation) {
+      if ((kind === "OBSERVE" && plan.rejectObservation) || (kind === "CHAT" && plan.rejectChat)) {
         response.writeHead(503, { "Content-Type": "application/json" });
         response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');
         return;

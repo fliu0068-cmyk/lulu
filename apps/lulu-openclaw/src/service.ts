@@ -140,6 +140,12 @@ export class Service {
       && admission?.sessionId === sessionId && this.#port.now() - admission.turn.at < 30 * 60_000;
   };
 
+  reminderTurn(runId: string, sessionId: string) {
+    const a = this.#active.get(runId);
+    if (!a || !this.allowed(runId, sessionId)) return;
+    return { id: a.turn.id, text: a.turn.text, at: a.turn.at, source: a.source };
+  }
+
   // Embedded OpenClaw runs omit currentUserMessage. before_dispatch carries
   // the raw input, but no device authority. Join by exact id, never prompt text.
   stage(event: Message & { content: string; channel?: string; isGroup?: boolean },
@@ -221,7 +227,12 @@ export class Service {
     if (!admission || !this.#c.proactive || this.#closed) return;
     const { turn, sessionId, source } = admission;
     const through = ctx.completedTurn;
-    if (!event.success || !event.messages.length || !through?.entryId || through.sessionId !== sessionId
+    // A completed SDK run can still end with a provider-error message.
+    // It did not produce an answer and cannot authorize more model work.
+    const last = event.messages.at(-1);
+    if (!event.success || !last || typeof last !== "object" || !("role" in last) || last.role !== "assistant"
+      || !("stopReason" in last) || last.stopReason !== "stop" || ("errorMessage" in last && last.errorMessage)
+      || !through?.entryId || through.sessionId !== sessionId
       || ownerSource(this.#c, { ...ctx, runId }) !== source || (event.runId && event.runId !== runId)) {
       this.#port.log("owner-turn-incomplete");
       return;
