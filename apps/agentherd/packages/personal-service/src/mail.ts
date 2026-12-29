@@ -1,13 +1,16 @@
+import { installMailHoldOrder } from "./actions.ts";
 import { bounded } from "./bounded.ts";
 import { type MailService, type PinnedBody, pin, readBody } from "./mail-body.ts";
 import {
   type Choice,
   checkDecision,
+  defersMail,
   type MailDecision,
   type MailEnvelope,
   type MailOptions,
   type MailResult,
   type MailTurn,
+  mailContinuation,
   plain,
   type Recipient,
   type Selection,
@@ -73,6 +76,7 @@ export class PersonalMail {
     )
       throw Error("Invalid mail timeout");
     this.#options = options;
+    installMailHoldOrder(store.db);
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS personal_mail_requests (
         owner TEXT NOT NULL, source TEXT NOT NULL, record TEXT NOT NULL,
@@ -249,6 +253,55 @@ export class PersonalMail {
     return result;
   }
 
+  #checkContinuation(input: Message, request: string) {
+    const { owner, replyTo } = input;
+    const { store, timeline } = this.#s;
+    const rows = store.db
+      .prepare(`SELECT a.source,h.seq,m.kind,m.text,p.position FROM personal_actions a
+        LEFT JOIN personal_action_holds h USING(owner,id)
+        LEFT JOIN personal_mail_hold_order p ON p.owner=h.owner AND p.id=h.id AND p.seq=h.seq
+        LEFT JOIN personal_messages m ON m.owner=h.owner AND m.seq=h.seq
+        WHERE a.owner=? AND a.step='mail:body' AND a.state='ready' AND a.seq<?`)
+      .all(owner, input.seq);
+    const deferred = rows.filter(
+      (r) =>
+        r.seq !== null && (r.position !== null || r.kind !== "chat" || defersMail(String(r.text))),
+    );
+    if (!deferred.length) return;
+    const instruction = mailContinuation(input.text);
+    if (!instruction) throw Error("Missing direct continuation");
+    if (replyTo && replyTo !== request) {
+      const receipt = timeline.get(owner, replyTo);
+      if (
+        receipt?.kind !== "status" ||
+        receipt.role !== "assistant" ||
+        receipt.source !== "service" ||
+        receipt.replyTo !== request ||
+        timeline.findEvent(owner, `assistant:mail-result:${request}:ready`)?.id !== replyTo ||
+        store.db
+          .prepare(
+            `SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'`,
+          )
+          .get(owner, replyTo)
+      )
+        throw Error("Unrelated mail reference");
+    }
+    if (instruction.position !== undefined) {
+      // A missing position on a waiting sibling could have matched this ordinal.
+      // Losing old evidence must never make a previously ambiguous choice unique.
+      const target = deferred.filter((r) => r.source === request);
+      if (
+        !target.length ||
+        deferred.some((r) => !Number.isSafeInteger(r.position) || Number(r.position) < 1) ||
+        target.some((r) => r.position !== instruction.position) ||
+        deferred.some((r) => r.source !== request && r.position === instruction.position)
+      )
+        throw Error("Conflicting mail position");
+    } else if (!replyTo && rows.some((r) => r.source !== request)) {
+      throw Error("Ambiguous mail continuation");
+    }
+  }
+
   #apply(input: Message, d: MailDecision): MailResult {
     const { owner, id: source } = input;
     const { inbox, timeline, store, actions } = this.#s;
@@ -266,6 +319,7 @@ export class PersonalMail {
       row.result.state = "stopped";
       return this.#record(owner, row);
     }
+    if (d.op === "resume") this.#checkContinuation(input, d.request);
     const note = actions.assess(
       owner,
       input.seq,

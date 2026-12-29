@@ -114,6 +114,40 @@ export function plain(text: string) {
   return text;
 }
 
+// The direct prefix restricts earlier mail even when the rest asks for a private draft.
+export function defersMail(text: string) {
+  return /^\s*(?:请)?先别投(?:[，,。！!\s]|$)/u.test(text);
+}
+
+// A classifier label alone cannot undo a direct "do not submit" instruction.
+// Keep this a separate affirmative sentence, without a new body or recipient.
+export function mailContinuation(text: string): { position?: number } | undefined {
+  const source = text.trim().replace(/^请/u, "");
+  const target =
+    /^(?:(?:之前|刚才|先前|原来)?[那这]封(?:邮件)?|第([一二三四五六七八九十0-9]+)封(?:邮件)?|原邮件)[，, ]*/u.exec(
+      source,
+    );
+  const action = source
+    .slice(target?.[0].length ?? 0)
+    .replace(/^按原(?:来)?(?:的)?(?:条件|计划|要求)/u, "");
+  if (!/^(?:继续|照常|照旧|恢复)(?:发(?:送)?|投(?:递)?)(?:吧)?[。！!]*$/u.test(action)) return;
+  const ordinal = target?.[1];
+  if (!ordinal) return {};
+  if (/^[1-9][0-9]*$/u.test(ordinal)) {
+    const position = Number(ordinal);
+    if (Number.isSafeInteger(position)) return { position };
+    return;
+  }
+  const digits = "一二三四五六七八九";
+  if (ordinal.length === 1 && digits.includes(ordinal))
+    return { position: digits.indexOf(ordinal) + 1 };
+  const tens = /^([二三四五六七八九]?)十([一二三四五六七八九]?)$/u.exec(ordinal);
+  if (!tens) return;
+  const high = tens[1] ? digits.indexOf(tens[1]) + 1 : 1;
+  const low = tens[2] ? digits.indexOf(tens[2]) + 1 : 0;
+  return { position: high * 10 + low };
+}
+
 // Inline quotation has no independent provenance. Never use it to start a new operation.
 // A separate replyTo is supplied as evidence, never concatenated with input.text.
 const mixed = /[“”‘’"'「」『』«»`]|(?:^|\n)\s*>|https?:\/\//iu;
@@ -134,6 +168,7 @@ export function checkDecision(input: Message, d: MailDecision) {
   }
   if (d.op === "conversation") return;
   if (d.op === "stop" || d.op === "uncertain" || d.op === "advice" || d.op === "compose") return;
+  if (d.op !== "save" && defersMail(input.text)) throw Error("Mail submission deferred");
   if (d.op === "resume") {
     key(d.request);
     // A reported remark cannot resume a suspended operation. Admit a separate

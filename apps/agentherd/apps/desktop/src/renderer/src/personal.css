@@ -162,3 +162,15 @@
 .lulu-personal .personal-originals > div + div {
   border-top: 1px solid var(--line);
 }
+
+.lulu-personal .personal-original-filter {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
