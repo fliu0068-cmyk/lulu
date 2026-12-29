@@ -31,6 +31,50 @@ function fields(value: unknown) {
 function matches(expected: Target | Ticket, value: Record<string, unknown>) {
   return Object.entries(expected).every(([name, field]) => value[name] === field);
 }
+// A transport can acknowledge a job, or lose its reply, while the handler is
+// still running. Keep the withdrawal listener with the ticket, across turns.
+const watches = new WeakMap<PersonalService, Map<string, () => void>>();
+function watchRun(
+  service: PersonalService,
+  request: string,
+  execution: AbortSignal,
+  unwatch: () => void,
+) {
+  execution.throwIfAborted();
+  const pending = watches.get(service) ?? new Map<string, () => void>();
+  watches.set(service, pending);
+  const release = () => {
+    execution.removeEventListener("abort", release);
+    pending.delete(request);
+    unwatch();
+  };
+  pending.set(request, release);
+  execution.addEventListener("abort", release, { once: true });
+}
+
+function checkedReply(service: PersonalService, frame: ProjectFrame, value: unknown) {
+  const result = fields(value);
+  if (frame.op === "hello") return result;
+  const { op: _op, ...ticket } = frame;
+  if (!matches(ticket, result)) throw Error("Invalid project ticket");
+  if (result.state === "done") {
+    const text = result.output;
+    if (
+      typeof text !== "string" ||
+      !text.trim() ||
+      Buffer.byteLength(text) > 128 * 1024 ||
+      text.includes("\0") ||
+      Buffer.from(text).toString() !== text ||
+      clean(text) !== text ||
+      result.sha256 !== digest(text)
+    )
+      throw Error("Invalid project result");
+  }
+  if (result.state === "done" || result.state === "cancelled" || result.state === "rejected")
+    watches.get(service)?.get(ticket.request)?.();
+  return result;
+}
+
 function original(service: PersonalService, input: Message) {
   const ref = input.replyTo && service.timeline.get(input.owner, input.replyTo);
   if (!ref || ref.kind === "deleted") return;
@@ -164,27 +208,24 @@ export async function projectCommand(
       withdrawn.abort();
   });
   let dispatched = false;
-  const call = async (frame: ProjectFrame) =>
-    fields(
-      await bounded(
-        (wait) => {
-          const body = Object.freeze(frame);
-          if (frame.op !== "run") return route.exchange(body, wait);
-          // New chat can stop waiting for a reply. Only withdrawal, shutdown or
-          // the ticket deadline can stop the submitted job through this signal.
-          const left = frame.expiresAt - store.now();
-          if (left <= 0 || left > maximumAge) throw Error("Expired project request");
-          const execution = AbortSignal.any([
-            withdrawn.signal,
-            shutdown,
-            AbortSignal.timeout(left),
-          ]);
-          dispatched = true;
-          return bounded((abort) => route.exchange(body, abort), execution).finally(unwatch);
-        },
-        AbortSignal.any([signal, withdrawn.signal, AbortSignal.timeout(15_000)]),
-      ),
+  const call = (frame: ProjectFrame) => {
+    const exchange = async (abort: AbortSignal) =>
+      checkedReply(service, frame, await route.exchange(Object.freeze(frame), abort));
+    return bounded(
+      (wait) => {
+        if (frame.op !== "run") return exchange(wait);
+        // New chat can stop waiting for a reply. Only withdrawal, shutdown or
+        // the ticket deadline can stop the submitted job through this signal.
+        const left = frame.expiresAt - store.now();
+        if (left <= 0 || left > maximumAge) throw Error("Expired project request");
+        const execution = AbortSignal.any([withdrawn.signal, shutdown, AbortSignal.timeout(left)]);
+        watchRun(service, frame.request, execution, unwatch);
+        dispatched = true;
+        return bounded(exchange, execution);
+      },
+      AbortSignal.any([signal, withdrawn.signal, AbortSignal.timeout(15_000)]),
     );
+  };
   let reserved = !!saved;
   try {
     const hello = await call({ ...target, op: "hello" });
@@ -225,23 +266,12 @@ export async function projectCommand(
       op: start ? "run" : control === "cancel" ? "cancel" : "status",
     });
     if (!live()) return true;
-    if (!matches(ticket, result) || timeline.get(owner, source.id)?.kind === "deleted")
-      return note(uncertain);
+    if (timeline.get(owner, source.id)?.kind === "deleted") return note(uncertain);
     if (result.state === "running") return note("项目任务正在执行。可引用任务记录查询进度或取消。");
     if (result.state === "cancelled") return note("设备已确认取消该项目任务。");
     if (result.state === "rejected") return note("设备拒绝了这个项目操作。");
-    if (result.state !== "done") return note(uncertain);
+    if (result.state !== "done" || typeof result.output !== "string") return note(uncertain);
     const text = result.output;
-    if (
-      typeof text !== "string" ||
-      !text.trim() ||
-      Buffer.byteLength(text) > 128 * 1024 ||
-      text.includes("\0") ||
-      Buffer.from(text).toString() !== text ||
-      clean(text) !== text ||
-      result.sha256 !== digest(text)
-    )
-      return note(uncertain);
     store.write(() => {
       const file = artifacts.save(owner, {
         requestId: `project:${request}`,
