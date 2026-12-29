@@ -812,6 +812,20 @@ test("a quoted original may be privately saved under a new title without being s
   expect(x.classify.mock.calls[1][0].documents.map((d) => d.title)).toEqual(["原稿"]);
 });
 
+test("a restriction composes with a request prefix, an addressee and a letter object", () => {
+  for (const lead of ["", "请先把", "帮我把", "麻烦你暂时先将"]) {
+    for (const object of ["邮件", "王老师那封", "王老师的邮件", "发给王老师的那封信"]) {
+      for (const decision of ["取消", "暂停一下", "先停一下", "先不要发"]) {
+        const text = `${lead}${object}${decision}。`;
+        expect(defersMail(text), text).toBe(true);
+        expect(defersMail(`他原话是“${text}”`), text).toBe(false);
+      }
+    }
+    for (const object of ["邮件订阅", "这份私稿", "王老师的电话"])
+      expect(defersMail(`${lead}${object}先停一下。`)).toBe(false);
+  }
+});
+
 test.each([
   ["先别发了，只写一版材料。", true],
   ["写一封信，别发。", true],
@@ -823,6 +837,21 @@ test.each([
   ["先暂停一下发送。", true],
   ["邮件暂时先别发。", true],
   ["王老师那封邮件先别发。", true],
+  ["王老师的邮件先别发了。", true],
+  ["先把发给王老师的那封邮件暂停一下。", true],
+  ["请把刚才那封邮件先停一下。", true],
+  ["请先把邮件取消。", true],
+  ["王老师那封先不要发。", true],
+  ["邮件先停一下。", true],
+  ["帮我把给王老师的邮件先取消。", true],
+  ["麻烦你暂时先将发给王老师的那一封信停一下吧。", true],
+  ["请你帮我把刚才那封邮件的发送先暂停一下。", true],
+  ["请先把邮件订阅取消。", false],
+  ["请取消发给王老师的邮件订阅。", false],
+  ["帮我先把这份私稿停一下，原邮件照常。", false],
+  ["请先把《王老师的邮件先别发了》收录到书单。", false],
+  ["他原话是‘请先把邮件取消。’", false],
+  ["请先帮我把王老师的电话挂断。", false],
   ["麻烦你将给王老师的那封邮件先撤回一下吧。", true],
   ["王老师的那封邮件先取消吧。", true],
   ["他原话是‘请把那封邮件取消’。", false],

@@ -1139,7 +1139,9 @@ phone call from the same name followed by a mail command. Try pausing or
 cancelling a letter in either word order without a send verb. A quoted
 example or a subscription change must leave the pending letter alone.
 Try a named addressee without 给, stacked adverbs, 把 or 将 before the
-letter, 一下 after the verb, and 的发送 after the letter. Repeat with a later message
+letter, 一下 after the verb, and 的发送 after the letter. Combine leading
+modifiers and a recipient with or without a count word. Compare an addressed
+subscription and quoted speech. Repeat with a later message
 in the same batch and after restart. Compare a reported pause, a title,
 a private draft, a new independent request and a targeted continuation.
 In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
