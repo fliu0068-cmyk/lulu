@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0179](../adr/0179-personal-model-route.md), [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -615,7 +615,8 @@ An ordinary restart cannot unblock a rejected binding. Never infer a change of a
 The optional Node 24 entry is `weixin/personal/manager.mjs`. Its two fixed invocations
 are `node manager.mjs daemon PROFILE` and `node manager.mjs control PROFILE` from that
 directory. Use an absolute, private 0700 profile with `host.json`, `tls.crt` and
-`tls.key` as 0600 regular files. Only a live DeepSeek Flash profile is eligible.
+`tls.key` as 0600 regular files. Only a live profile with the historical `deepseek-flash` mode is eligible.
+The mode pins the database identity even when the selected model changes.
 The daemon accepts local connections on `manager.sock` while chat is stopped.
 The OS account and an authenticated private link protect the controller. The
 loopback device API remains a separate pinned TLS connection.
@@ -631,7 +632,9 @@ is inconclusive. Read status before acting again. Do not echo private frames.
 | Request | Result or effect |
 | --- | --- |
 | `{"op":"status"}` | Return `service`, `model`, `weixin`, `canSend`, `attempts`, `limit`, `remainingSends`, `usagePolicy`, `submissions` and `ongoingCanSend`. No provider probe. |
-| `model` with `key` | Store 12 to 512 visible ASCII characters while stopped. Never return the credential. |
+| `model` with `key` | Set a DeepSeek key while stopped on version 1. Reject plan credentials. |
+| `tokenPlan` with `key` | Select the China Token Plan and `deepseek-v4.1-flash-1214` for the entire service while stopped. Only accept a distinct `sk-sp-` key with 12–512 visible ASCII characters. |
+| `restoreDeepSeek` | While stopped on version 2, remove the plan key and restore the prior DeepSeek configuration. |
 | `login` | Start a disposable QR worker while stopped. Stream `{"event":"qr","png":DATA_URL}` and optional `{"event":"verify"}` before the final line. |
 | `verify` with `code` | Supply 3 to 12 decimal digits as a string after a prompt. Permit at most five prompts per scan. |
 | `cancel` | End this scan. Closing input also cancels. The QR data URL is at most 200000 characters and the scan lasts at most 165 seconds. |
@@ -639,6 +642,12 @@ is inconclusive. Read status before acting again. Do not echo private frames.
 | `stop` | Persist the pause and settle pending work. Keep the management socket available. |
 | `invite` | Return `origin`, `cert` and `invite` to the privileged process. Retire the private file before returning. Pair once over the pinned device connection. |
 | `revoke` with `device` | Remove a known lower-case UUIDv4 device session. |
+
+New managers include `modelRoute` in status. Its allowed values are `deepseek-flash`
+and `deepseek-v4.1-flash-1214`. Hide provider changes when an older manager omits
+this field. Use the private prompt for credentials. Require owner confirmation before
+changing providers. All model features use the same selected route. Reject unexpected
+hosts, redirects, implicit fallbacks and retries. Preserve usage and account identity.
 
 Use the `op` field in every request. Keep login images and codes in the dedicated
 native UI. Device invitations, account data and credentials never reach the renderer.

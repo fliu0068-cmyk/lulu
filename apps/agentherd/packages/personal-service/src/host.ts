@@ -16,7 +16,11 @@ import {
   claimModelAttempt,
   deepSeekModel,
   modelAttempts,
+  modelName,
   pipeKey,
+  tokenPlanModel,
+  tokenPlanName,
+  validTokenPlanKey,
 } from "./host-model.ts";
 import { personalHttps } from "./https.ts";
 import type { Account } from "./inbox.ts";
@@ -269,18 +273,24 @@ export async function managedHost(
   profile: string,
   key: string,
   channel: HostChannel,
+  route: typeof modelName | typeof tokenPlanName = modelName,
 ) {
   if (
     !channel.managedReadOnly ||
+    (route !== modelName && (route !== tokenPlanName || !validTokenPlanKey(key))) ||
     !/^[!-~]{12,512}$/u.test(key) ||
     (command !== "init" && command !== "serve")
   )
     throw Error("managed configuration");
-  return runHost([command, profile], channel, key);
+  return runHost([command, profile], channel, { key, route });
 }
 
-async function runHost(args: readonly string[], channel?: HostChannel, managedKey?: string) {
-  const managed = managedKey !== undefined;
+async function runHost(
+  args: readonly string[],
+  channel?: HostChannel,
+  selection?: { key: string; route: typeof modelName | typeof tokenPlanName },
+) {
+  const managed = selection !== undefined;
   let finishClose!: () => void;
   const closed = new Promise<void>((resolve) => {
     finishClose = resolve;
@@ -365,9 +375,10 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
         throw error;
       }
     };
+    const createModel = selection?.route === tokenPlanName ? tokenPlanModel : deepSeekModel;
     const model = limits
-      ? await deepSeekModel(
-          managedKey ?? (await pipeKey()),
+      ? await createModel(
+          selection?.key ?? (await pipeKey()),
           limits.output,
           () => {
             if (

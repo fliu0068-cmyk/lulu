@@ -326,3 +326,33 @@ it("offers an explicit pause before renewing an expired automatic resume", async
     owner.close();
   }
 });
+
+it("keeps one model selection for the same connection and refuses changes on legacy or running hosts", async () => {
+  const { owner, execute, profile } = fixture();
+  await owner.start(Promise.resolve(undefined));
+  await owner.act(0, "choose");
+  const snapshot = profile.read();
+  await owner.act(0, "tokenPlan");
+  expect(execute.mock.calls.map(([, c]) => c.op)).not.toContain("tokenPlan");
+  let modelRoute = "deepseek-flash",
+    service = "stopped";
+  execute.mockImplementation(async (_open, c) => {
+    if (c.op === "tokenPlan") modelRoute = "deepseek-v4.1-flash-1214";
+    if (c.op === "restoreDeepSeek") modelRoute = "deepseek-flash";
+    if (c.op === "status") return { ...settled, service, modelRoute };
+    return { ok: true };
+  });
+  await owner.act(0, "refresh");
+  await owner.act(0, "tokenPlan");
+  expect(owner.read().status?.modelRoute).toBe("deepseek-v4.1-flash-1214");
+  service = "running";
+  await owner.act(0, "refresh");
+  await owner.act(0, "restoreDeepSeek");
+  expect(modelRoute).toBe("deepseek-v4.1-flash-1214");
+  service = "stopped";
+  await owner.act(0, "refresh");
+  await owner.act(0, "restoreDeepSeek");
+  expect(owner.read().status?.modelRoute).toBe("deepseek-flash");
+  expect(profile.read()).toEqual(snapshot);
+  owner.close();
+});

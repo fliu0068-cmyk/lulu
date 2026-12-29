@@ -3,6 +3,7 @@ import type { PersonalClient } from "./personal.ts";
 export interface ServiceStatus {
   service: "stopped" | "starting" | "running" | "failed";
   model: "missing" | "configured" | "exhausted" | "unavailable";
+  modelRoute?: "deepseek-flash" | "deepseek-v4.1-flash-1214";
   weixin: "unbound" | "scanning" | "recovering" | "polling" | "offline" | "expired";
   canSend: boolean;
   attempts: number | null;
@@ -17,6 +18,8 @@ export const actions = [
   "choose",
   "refresh",
   "model",
+  "tokenPlan",
+  "restoreDeepSeek",
   "login",
   "connect",
   "pause",

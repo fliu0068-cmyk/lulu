@@ -2,10 +2,18 @@ import { fstatSync } from "node:fs";
 import { Socket } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import type { StreamFn } from "@agentherd/herder-loop";
+import type { Model } from "@earendil-works/pi-ai";
 import { createProviderStream } from "./conversation.ts";
 import type { PersonalStore } from "./store.ts";
 
+// Historical profile identity. It must not follow a change of inference provider.
 export const modelName = "deepseek-flash";
+export const tokenPlanName = "deepseek-v4.1-flash-1214";
+const tokenPlanOrigin = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+
+export function validTokenPlanKey(value: unknown): value is string {
+  return typeof value === "string" && /^sk-sp-[!-~]{6,506}$/u.test(value);
+}
 
 export function addModelUsage(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS personal_model_usage (
@@ -75,17 +83,64 @@ export async function deepSeekModel(
   if (
     model?.baseUrl !== "https://api.deepseek.com" ||
     model.api !== "openai-completions" ||
-    model.id !== modelName ||
+    model.id !== modelName
+  )
+    throw Error("model");
+  return boundedModel(model, key, maxOutputTokens, claim, send);
+}
+
+// The pinned Pi release has the official CN provider, but its catalog predates
+// this snapshot. Name the exact model here and keep the frozen SDK and API.
+export async function tokenPlanModel(
+  key: string,
+  maxOutputTokens: number,
+  claim: () => void,
+  send: typeof fetch = fetch,
+) {
+  if (!validTokenPlanKey(key)) throw Error("model");
+  const model: Model<"openai-completions"> = {
+    id: tokenPlanName,
+    name: "DeepSeek V4.1 Flash 1214",
+    provider: "qwen-token-plan-cn",
+    api: "openai-completions",
+    baseUrl: tokenPlanOrigin,
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 1_000_000,
+    maxTokens: 2048,
+    // The personal host accounts attempts, not monetary cost.
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsStrictMode: false,
+      supportsReasoningEffort: false,
+      maxTokensField: "max_tokens",
+      thinkingFormat: "qwen",
+    },
+  };
+  return boundedModel(model, key, maxOutputTokens, claim, send);
+}
+
+function boundedModel(
+  model: Model<"openai-completions">,
+  key: string,
+  maxOutputTokens: number,
+  claim: () => void,
+  send: typeof fetch,
+) {
+  if (
     !Number.isSafeInteger(maxOutputTokens) ||
     maxOutputTokens < 1 ||
     maxOutputTokens > 2048 ||
     !/^[!-~]{12,512}$/u.test(key)
   )
     throw Error("model");
+  const endpoint = model.baseUrl + "/chat/completions";
   const provider = createProviderStream(() => key);
   const streamFn: StreamFn = (requested, context, options) => {
     if (
-      requested.id !== modelName ||
+      requested.id !== model.id ||
       requested.provider !== model.provider ||
       requested.api !== model.api ||
       requested.baseUrl !== model.baseUrl
@@ -97,13 +152,16 @@ export async function deepSeekModel(
       if (
         attempted ||
         req.method !== "POST" ||
-        req.url !== "https://api.deepseek.com/chat/completions"
+        req.url !== endpoint ||
+        req.headers.get("authorization") !== `Bearer ${key}`
       )
         throw Error("model route");
       attempted = true;
       const body = await req.clone().json();
       if (
-        body?.model !== modelName ||
+        body?.model !== model.id ||
+        body.stream !== true ||
+        (model.id === tokenPlanName && body.enable_thinking !== false) ||
         !Number.isSafeInteger(body.max_tokens) ||
         body.max_tokens < 1 ||
         body.max_tokens > maxOutputTokens
@@ -114,7 +172,7 @@ export async function deepSeekModel(
       claim();
       return send(req, { redirect: "error" });
     };
-    return provider(requested, context, {
+    return provider(model, context, {
       signal: options?.signal,
       maxTokens: Math.min(maxOutputTokens, options?.maxTokens ?? maxOutputTokens),
       cacheRetention: "none",

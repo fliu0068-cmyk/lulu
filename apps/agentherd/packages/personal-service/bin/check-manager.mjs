@@ -28,14 +28,16 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
+const tokenPlanMode = process.argv[3] === "--token-plan";
 const continuityMode = process.argv[3] === "--continuity";
 const usageMode = process.argv[3] === "--usage";
 const originalsMode = process.argv[3] === "--originals";
 const profileMode = process.argv[3] === "--profile";
 assert.ok(
   process.argv.length === 3 ||
-    ((continuityMode || usageMode || originalsMode || profileMode) && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals|--profile]",
+    ((tokenPlanMode || continuityMode || usageMode || originalsMode || profileMode) &&
+      process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--token-plan|--continuity|--usage|--originals|--profile]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
@@ -146,6 +148,108 @@ async function device(path, token, cert, data = {}) {
     req.on("error", no);
     req.end(JSON.stringify(data));
   });
+}
+
+async function checkTokenPlan() {
+  // Derive throwaway credentials from this fixture's random directory only.
+  const synthetic = (name) =>
+    "sk-" +
+    createHash("sha256")
+      .update(root + name)
+      .digest("hex");
+  const original = synthetic("original");
+  const target = synthetic("target").replace("sk-", "sk-sp-");
+  const current = () => op("status");
+  const selectPlan = () => op("tokenPlan", { key: target });
+  assert.equal((await op("model", { key: target })).error, "invalid");
+  await pass("model", { key: original });
+  assert.ok((await login("switch")).ok);
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  await pass("start");
+  await until(() => count("send") === 1, "initial DeepSeek answer");
+  assert.equal((await selectPlan()).error, "busy");
+  const { invite, cert } = await op("invite");
+  const { token } = await device("pair", invite, cert);
+  const history = async () => (await device("history", token, cert, { after: 0 })).messages;
+  const before = await history();
+  assert.equal(before.at(-1).text, "合成回答");
+  await pass("stop");
+  const paused = await current();
+  assert.equal(paused.modelRoute, "deepseek-flash");
+  for (const invalid of ["short", original, "sk-" + randomBytes(12).toString("hex")])
+    assert.equal((await op("tokenPlan", { key: invalid })).error, "invalid");
+  assert.equal(
+    (await op("tokenPlan", { key: target, url: "https://example.invalid" })).error,
+    "invalid",
+  );
+  assert.deepEqual(await current(), paused);
+  assert.deepEqual(await selectPlan(), { ok: true });
+  assert.deepEqual(await current(), { ...paused, modelRoute: "deepseek-v4.1-flash-1214" });
+  assert.equal((await op("model", { key: original })).error, "invalid");
+  await pass("start");
+  await until(async () => (await current()).ongoingCanSend, "TokenPlan ready");
+  assert.deepEqual(await history(), before);
+  assert.equal((await op("restoreDeepSeek")).error, "busy");
+  const ask = async (text, countAfter, expected) => {
+    assert.equal(
+      (await device("send", token, cert, { requestId: randomUUID(), text })).status,
+      200,
+    );
+    await until(async () => {
+      const messages = await history();
+      const last = messages.at(-1);
+      return (
+        messages.at(-2)?.text === text &&
+        (expected ? last.text === expected : last.kind === "status")
+      );
+    }, "answer after switch");
+    assert.equal((await current()).attempts, countAfter);
+  };
+  await ask("第一次合成追问", 2, "套餐合成回答");
+  await halt("SIGKILL");
+  await startDaemon();
+  await until(async () => (await current()).ongoingCanSend, "selected provider resumed");
+  assert.equal((await current()).modelRoute, "deepseek-v4.1-flash-1214");
+  scenario("switch-failure");
+  await ask("第二次合成追问", 3);
+  assert.equal((await current()).model, "unavailable");
+  assert.equal(count("tokenPlan"), 2);
+  assert.equal(count("model"), 1);
+  await pass("stop");
+  const prior = await current();
+  await pass("restoreDeepSeek");
+  assert.deepEqual(await current(), {
+    ...prior,
+    model: "configured",
+    modelRoute: "deepseek-flash",
+  });
+  scenario("switch");
+  await pass("start");
+  await until(async () => (await current()).ongoingCanSend, "original restored");
+  await ask("第三次合成追问", 4, "合成回答");
+  assert.equal(count("model"), 2);
+  assert.equal(count("tokenPlan"), 2);
+  assert.equal(count("qr"), 1);
+  assert.equal(count("unsafe"), 0);
+  assert.equal(count("redirect permitted"), 0);
+  await pass("stop");
+  await halt();
+  for (const name of readdirSync(root)) {
+    if (!lstatSync(file(name)).isFile()) continue;
+    const data = readFileSync(file(name));
+    assert.ok(!data.includes(original) && !data.includes(target), "cleartext credential");
+  }
+  console.log(
+    JSON.stringify({
+      synthetic: true,
+      switch: true,
+      restart: true,
+      fallback: false,
+      restored: true,
+      sameDevice: true,
+      attempts: 4,
+    }),
+  );
 }
 
 async function checkProfile() {
@@ -435,6 +539,7 @@ async function checkUsage() {
   assert.deepEqual(paused, {
     service: "stopped",
     model: "configured",
+    modelRoute: "deepseek-flash",
     weixin: "offline",
     canSend: false,
     attempts: 1,
@@ -624,6 +729,7 @@ async function check() {
   config("events", "");
   scenario("normal");
   await startDaemon();
+  if (tokenPlanMode) return checkTokenPlan();
   if (usageMode) return checkUsage();
   if (profileMode) return checkProfile();
   if (originalsMode) return checkOriginals();
@@ -651,6 +757,7 @@ async function check() {
     ok: true,
     service: "stopped",
     model: "missing",
+    modelRoute: "deepseek-flash",
     weixin: "unbound",
     canSend: false,
     attempts: 0,
@@ -702,6 +809,7 @@ async function check() {
     ok: true,
     service: "running",
     model: "configured",
+    modelRoute: "deepseek-flash",
     weixin: "polling",
     canSend: true,
     attempts: 1,
