@@ -1063,3 +1063,162 @@ test("a new watch needs matched admitted evidence and can retain its version on 
     copy.close();
   }
 });
+
+for (const settled of [false, true]) {
+  test(`a ${settled ? "settled" : "held"} mixed turn preserves a stop without granting a restart`, async ({
+    fixture,
+  }) => {
+    const { path, key } = fixture;
+    const mixed = "Stop Rust and Resume Swift and forget my city";
+    const fact = {
+      scope: "jobs",
+      key: "city",
+      subject: "self" as const,
+      reported: false,
+      matter: "application",
+    };
+    const resume = (start: number) => ({
+      op: "change" as const,
+      topic: "Swift",
+      span: [start, start + "Resume Swift".length] as const,
+      changes: [{ kind: "resume" as const }],
+    });
+    const s = new PersonalService({
+      path: path("mixed.sqlite"),
+      memory: {},
+      conversation: async () => "Done.",
+      proactive: {
+        zone: "UTC",
+        available: () => true,
+        provider: {
+          search: async () => [],
+          read: async () => undefined,
+          decide: async () => "skip",
+        },
+      },
+      interpret: async ({ input }) => ({
+        pending: "unrelated",
+        memory:
+          input.text === mixed
+            ? [{ ...fact, op: "forget", span: [mixed.indexOf("forget"), mixed.length] }]
+            : input.text === "Beijing"
+              ? [{ ...fact, op: "correct", span: [0, input.text.length] }]
+              : undefined,
+        interests:
+          input.text === mixed
+            ? [
+                { op: "change", topic: "Rust", span: [0, 9], changes: [{ kind: "stop" }] },
+                resume(mixed.indexOf("Resume")),
+              ]
+            : input.text === "Resume Swift"
+              ? [resume(0)]
+              : undefined,
+      }),
+    });
+    try {
+      const interests = s.proactive?.interests;
+      if (!interests || !s.memory) throw Error("Missing memory or attention");
+      const city = ownerInput(s, "Nanjing");
+      s.memory.apply(owner, city.id, [{ ...fact, op: "remember", span: [0, city.text.length] }]);
+      for (const topic of ["Rust", "Swift"]) {
+        const m = ownerInput(s, `Watch ${topic}`);
+        interests.record(owner, m.id, {
+          topic,
+          matter: "edition",
+          kind: "watch",
+          subject: "self",
+          span: [0, m.text.length],
+          until: m.at + 600000,
+        });
+      }
+      interests.change(owner, ownerInput(s, "Stop Swift").id, "Swift", { kind: "stop" });
+      s.inbox.bind(account);
+      const base = await captureArchive(s.store, owner, path("base"), key);
+      s.inbox.suspend(account);
+      const [source] = s.inbox.receive({
+        ...page("", "received"),
+        messages: [{ ...account, text: mixed, direct: true, at: s.store.now(), id: "mixed" }],
+      });
+      await s.resume(owner);
+      expect(interests.get(owner, "Swift")?.state).toBe("stopped");
+      if (settled) {
+        for (const text of ["Resume Swift", "Beijing"]) {
+          s.inbox.desktop(owner, text, text, text === "Resume Swift" ? source.id : undefined);
+          s.schedule(owner);
+          await s.idle(owner);
+        }
+        expect(interests.get(owner, "Swift")?.state).toBe("active");
+      }
+      const { db } = s.store;
+      expect(
+        db
+          .prepare("SELECT status,actionable,reason FROM personal_inbox WHERE seq=?")
+          .get(source.seq),
+      ).toEqual({
+        status: settled ? "resolved" : "held",
+        actionable: 0,
+        reason: settled ? "settled memory and interest" : "interest unresolved",
+      });
+      const stopped = interests.get(owner, "Rust");
+      expect(stopped).toMatchObject({
+        state: "stopped",
+        control: { source: source.id, span: [0, 9] },
+      });
+      const delta = await captureArchive(s.store, owner, path("delta"), key, base);
+      const restored = restoreArchive(
+        [base.directory, delta.directory],
+        delta.checkpoint,
+        path("copy"),
+        key,
+      );
+      const copy = new DatabaseSync(restored.path, { readOnly: true });
+      try {
+        const row = copy.prepare("SELECT body FROM personal_interests WHERE topic='Rust'").get();
+        expect(JSON.parse(String(row?.body))).toEqual(stopped);
+      } finally {
+        copy.close();
+      }
+      // A new watch needs an independent mandate, even with a matching evidence span.
+      db.prepare("INSERT INTO personal_interests VALUES(?,?,?,?)").run(
+        owner,
+        "Zig",
+        "zig",
+        JSON.stringify({
+          ...stopped,
+          topic: "Zig",
+          family: "zig",
+          state: "active",
+          mandateSeq: source.seq,
+          control: undefined,
+        }),
+      );
+      db.prepare(`INSERT INTO personal_interest_evidence
+        SELECT owner,'Zig',?,?,matter,0,9,?,localDay,kind,reviewed,tense
+        FROM personal_interest_evidence WHERE topic='Rust'`).run(
+        source.id,
+        source.version,
+        source.at,
+      );
+      await expect(captureArchive(s.store, owner, path("new-watch"), key, base)).rejects.toThrow(
+        "control source",
+      );
+      db.exec("DELETE FROM personal_interests WHERE topic='Zig'");
+      for (const [name, change] of [
+        ["restart", { state: "active", mandateSeq: source.seq, resumeSeq: source.seq }],
+        ["hidden-restart", { resumeSeq: source.seq }],
+        ["changed-mandate", { mandateSeq: source.seq }],
+        ["wrong-source", { control: { ...stopped?.control, source: city.id } }],
+        ["wrong-span", { control: { ...stopped?.control, span: [0, 0] } }],
+      ] as const) {
+        db.prepare("UPDATE personal_interests SET body=? WHERE topic='Rust'").run(
+          JSON.stringify({ ...stopped, ...change }),
+        );
+        await expect(captureArchive(s.store, owner, path(name), key, base)).rejects.toThrow(
+          "control",
+        );
+      }
+    } finally {
+      s.close();
+    }
+  });
+}

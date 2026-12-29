@@ -94,12 +94,14 @@ function controlKey(group: string, id: unknown) {
 
 function admittedTurn(db: DatabaseSync, owner: string, seq: number, restriction = false) {
   const input = db
-    .prepare(`SELECT m.id,m.text,m.version,m.at FROM personal_messages m
+    .prepare(`SELECT m.id,m.text,m.version,m.at,i.reason FROM personal_messages m
     JOIN personal_inbox i USING(owner,seq) WHERE m.owner=? AND m.seq=?
       AND m.source IN ('weixin','desktop') AND m.role='owner' AND m.kind IN ('chat','correction')
       AND ((i.status='resolved' AND i.actionable=1) OR (?=1 AND (
         (i.status='resolved' AND i.reason='interest restriction') OR
-        (i.status='held' AND i.reason='memory unresolved with interest restriction'))))`)
+        (i.status='held' AND i.reason='memory unresolved with interest restriction') OR
+        (i.status='held' AND i.reason='interest unresolved' AND i.actionable=0) OR
+        (i.status='resolved' AND i.reason='settled memory and interest' AND i.actionable=0))))`)
     .get(owner, seq, Number(restriction));
   if (!input || derivedCopy({ db }, owner, String(input.id)))
     throw Error("Missing owner control source");
@@ -118,8 +120,24 @@ function verifyDecision(
   const restricting =
     topic.state !== "active" || (prior?.[4] === "active" && topic.mandateSeq <= through);
   const input = admittedTurn(db, owner, seq, restricting);
+  // A rejected sibling can leave a valid restriction on a non-actionable turn.
+  // It cannot supply a mandate, resume or forget, even after clarification.
+  const mixed =
+    input.reason === "interest unresolved" || input.reason === "settled memory and interest";
+  if (
+    mixed &&
+    (!control ||
+      !prior ||
+      !Number.isSafeInteger(topic.mandateSeq) ||
+      topic.mandateSeq < 1 ||
+      topic.mandateSeq > through ||
+      (topic.resumeSeq != null && topic.resumeSeq > through) ||
+      (prior[4] === "stopped" && topic.state !== "stopped"))
+  )
+    throw Error("Invalid mixed watch control");
   // A scoped forget can also stop a second topic whose last evidence it removed.
   if (
+    !mixed &&
     topic.state === "stopped" &&
     db
       .prepare("SELECT 1 FROM personal_interest_forgotten WHERE owner=? AND through=?")

@@ -1023,7 +1023,9 @@ reactivate it. Check pending and interrupted memory jobs in a detached copy,
 advance and rewind a forget marker, change a stopped watch at the same
 sequence, and try to advance it using an assistant reply or a stale source.
 Reject mismatched watch evidence. Accept a genuine later resume, forget,
-new watch and quiet control. Retire sent content while keeping its sent
+new watch and quiet control. Restore a stop from a mixed turn before and
+after a separate rejected change is settled. Reject attempts to reuse that
+turn to start or resume a watch. Retire sent content while keeping its sent
 action receipt. Refuse a delta that loses the receipt. Check cold imports
 of complete and partial retired originals against the actual upload,
 part and version tables. Capture and restore a legacy profile with a
