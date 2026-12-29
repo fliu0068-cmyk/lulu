@@ -1,0 +1,45 @@
+[hidden] { display: none !important; }
+button, textarea { font: inherit; color: inherit; }
+button { background: transparent; border: none; cursor: pointer; -webkit-app-region: no-drag; }
+button:disabled { opacity: .48; cursor: default; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--pet-accent); outline-offset: 2px; }
+button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pet-root { padding: 8px; gap: 4px; }
+#panel {
+  box-sizing: border-box;
+  width: calc(100vw - 38px);
+  height: calc(100vh - 138px);
+  margin-right: 17px;
+  border-radius: 19px;
+  font-size: 14px;
+}
+.pet-chat-head { -webkit-app-region: drag; gap: 7px; padding: 12px 12px 11px 15px; }
+.pet-avatar { object-fit: contain; background: light-dark(#fcf0d9, #584538); }
+.pet-who b { font-size: 15px; }
+.pet-who small { margin-top: 3px; }
+.pet-icon { display: grid; place-items: center; padding: 0; }
+.pet-icon:hover { background: var(--pet-control); }
+#messages { flex: 1; min-height: 0; height: auto; padding: 14px; gap: 12px; }
+#messages .pet-reply, #messages .pet-me { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+#messages .pet-reply { max-width: 90%; }
+.pet-empty { margin: auto; max-width: 260px; line-height: 1.7; font-size: 13px; }
+.pet-empty img { display: block; width: 78px; height: 78px; margin: 0 auto 10px; }
+#note { padding: 3px 16px 8px; overflow-wrap: anywhere; }
+#compose { margin: 0 11px 11px; background: var(--pet-control); border-radius: 14px; }
+#draft { width: 100%; box-sizing: border-box; resize: none; background: none; border: none; padding: 10px 12px 5px; border-radius: 12px; }
+#draft:focus { outline: none; }
+#compose:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--pet-accent) 55%, transparent); }
+.toolbar { display: flex; align-items: center; padding: 2px 8px 8px; gap: 5px; }
+.toolbar button { display: flex; align-items: center; gap: 4px; padding: 6px; border-radius: 8px; font-size: 12px; }
+#papers, #papersState { color: var(--pet-muted); }
+#papers:hover:not(:disabled), #cancel:hover { background: var(--pet-control); color: var(--pet-ink); }
+#papersState { font-size: 11px; flex: 1; }
+#send { padding: 6px; border-radius: 50%; background: var(--pet-accent); color: white; }
+#send svg { stroke-width: 2.5; }
+#figure { display: flex; flex-direction: column; align-items: center; }
+.drag { width: 56px; height: 12px; border-radius: 12px; -webkit-app-region: drag; }
+#figure:hover .drag { background: color-mix(in srgb, var(--pet-muted) 30%, transparent); }
+#pet { position: relative; padding: 0; width: 106px; height: 102px; border-radius: 30px; }
+#pose { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 2px 2px rgba(0,0,0,.08)); }
+#unread { position: absolute; top: 10px; right: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--pet-accent); border: 2px solid white; }
+@media (prefers-reduced-motion: reduce) { #panel { animation: none; } }

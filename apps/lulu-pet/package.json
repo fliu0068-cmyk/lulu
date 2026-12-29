@@ -1,0 +1,22 @@
+{
+  "name": "@lulu/openclaw-pet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "engines": {
+    "node": ">=24.16.0"
+  },
+  "scripts": {
+    "start": "node launch.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:electron": "node launch.mjs --smoke"
+  },
+  "dependencies": {
+    "@openclaw/gateway-client": "2026.12.23",
+    "@openclaw/gateway-protocol": "2026.12.23"
+  },
+  "devDependencies": {
+    "ws": "8.23.0"
+  }
+}
