@@ -199,7 +199,7 @@ node packages/personal-service/bin/check-weixin-host.mjs "$SERVICE"
 
 这是本地试验包。请使用已核对的个人版构建目录、桌面项目锁定版本和本机架构对应的 Electron 压缩包。构建机还需要 Node 24、已装好的项目依赖和 macOS 开发工具。打包过程不联网。请保留随包生成的许可文件。
 
-在 `apps/agentherd/apps/desktop` 下运行。把以下路径变量换成隔离目录。输出位置必须为空且尚未创建。
+在 `apps/agentherd/apps/desktop` 下运行。把以下路径变量换成隔离目录。请在已有应用之外选择尚未创建的目录。将 `NEW_OUTPUT` 和 `CLIENT` 放在同级，不要把打包结果写回客户端构建目录。通过目录链接指向这些受保护位置也会被拒绝。
 
 ```sh
 node scripts/build-personal.ts "$CLIENT"

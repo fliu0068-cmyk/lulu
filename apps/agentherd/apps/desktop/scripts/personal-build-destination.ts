@@ -30,11 +30,28 @@ export function personalBuildDestination(
   if (lstatSync(path, { throwIfNoEntry: false }))
     throw Error("Choose a new directory for the personal build");
   const destination = physicalPath(path);
+  // Even a new subdirectory can invalidate an installed app's signature.
+  if (
+    [path, destination].some((p) =>
+      dirname(p)
+        .split(sep)
+        .some((part) => /\.app$/iu.test(part)),
+    )
+  )
+    throw Error("Choose a directory outside the Mac app");
   // The regular packagers copy whole trees, including files left by an earlier build.
   for (const name of ["out", "resources", "agents", "dws", "release", "../../dist/windows"]) {
     const root = resolve(desktop, name);
     if (within(path, root) || within(destination, physicalPath(root)))
       throw Error("Choose a directory outside the regular desktop package");
   }
+  return destination;
+}
+
+export function personalPackageDestination(client: string, output: string): string {
+  const destination = personalBuildDestination([output]);
+  // Extracting Electron into its own input would modify the verified payload before copying.
+  if (within(destination, realpathSync.native(client)))
+    throw Error("Choose a directory outside the personal client input");
   return destination;
 }

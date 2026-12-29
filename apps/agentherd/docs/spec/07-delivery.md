@@ -874,6 +874,11 @@ simulation is not a claim about a sleeping Mac or a real Weixin account.
 
 ### Standalone personal client
 
+In [the destination tests](../../apps/desktop/test/personal-build-destination.test.ts),
+choose a fresh output inside an installed Mac app or inside the client being packaged.
+Repeat through a directory alias. Require rejection before extraction and accept a
+separate sibling directory.
+
 Reject any new runtime import outside the inventory, linked or changed client files,
 and an unpinned Mac archive. Move the renderer or assets outside the package and
 link it back. Remove only the native prompt's execute permission. Require rejection

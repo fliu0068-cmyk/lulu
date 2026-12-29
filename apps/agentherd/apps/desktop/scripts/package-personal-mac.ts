@@ -14,14 +14,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { personalBuildDestination } from "./personal-build-destination.ts";
+import { personalPackageDestination } from "./personal-build-destination.ts";
 import { verifyPersonalClient } from "./personal-runtime.ts";
 
 const [clientArg, archiveArg, output, ...extra] = process.argv.slice(2);
 if (process.platform !== "darwin" || !clientArg || !archiveArg || !output || extra.length)
   throw Error("Expected a personal build, a local Electron zip and a new Mac output directory");
 const client = resolve(clientArg);
-const destination = personalBuildDestination([output]);
+const destination = personalPackageDestination(client, output);
 const { buildId } = verifyPersonalClient(client, true);
 const pkg = JSON.parse(readFileSync(join(client, "package.json"), "utf8"));
 if (pkg.version !== "0.1.0") throw Error("Unsupported local client version");
