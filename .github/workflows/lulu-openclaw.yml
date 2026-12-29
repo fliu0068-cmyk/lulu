@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'apps/lulu-openclaw/**'
+      - 'apps/lulu-weixin/**'
       - 'apps/lulu-pet/**'
       - 'scripts/lulu-openclaw/**'
       - '.github/workflows/lulu-openclaw.yml'
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'apps/lulu-openclaw/**'
+      - 'apps/lulu-weixin/**'
       - 'apps/lulu-pet/**'
       - 'scripts/lulu-openclaw/**'
       - '.github/workflows/lulu-openclaw.yml'
@@ -49,3 +51,28 @@ jobs:
         run: npm --prefix apps/lulu-pet ci --ignore-scripts --no-audit --no-fund
       - name: Test reconnect, confirmation and read-only lookup
         run: npm --prefix apps/lulu-pet test
+
+  host:
+    name: Lulu host and real Gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install the pinned host, channel and client
+        run: |
+          npm --prefix apps/lulu-openclaw ci --ignore-scripts --no-audit --no-fund
+          npm --prefix apps/lulu-pet ci --ignore-scripts --no-audit --no-fund
+      - name: Check plugin types and isolated profile behavior
+        run: |
+          npm --prefix apps/lulu-openclaw run typecheck
+          npm --prefix apps/lulu-openclaw test
+          node --test scripts/lulu-openclaw/*.test.mjs
+      - name: Run the paired client and synthetic provider on loopback
+        run: |
+          export LULU_TEST_SEARCH_PLUGIN="$PWD/apps/lulu-openclaw/node_modules/@openclaw/duckduckgo-plugin"
+          npm --prefix apps/lulu-openclaw run test:gateway
