@@ -600,8 +600,11 @@ the new window. Retain only the most recent numeric refusal code and its
 observation time in the binding's local window row. Fresh input resets the gate
 and counts. An acceptance does not change the refusal time. Never expose the
 diagnostic pair in status or carry it over to another binding.
-Suppress stale ordinary echoes on recovery. Re-evaluate openings
-and prioritize unresolved stop or change instructions.
+On first eligible contact or recovery from a refusal or expiry, retire ready
+desktop copies, replies and status notices queued before the qualifying
+phone event. Keep their timeline entries. A refresh during an open window
+preserves still-valid queued work. Re-evaluate openings separately and
+prioritize unresolved stop or change instructions.
 
 For a new or changed appointment, append risk to its existing confirmation.
 Warn within 15 minutes of the estimated deadline or beyond it, when conditions
@@ -614,7 +617,8 @@ Keep the estimate out of observed counts. These defaults are advisory.
 Do not stop at a guessed count. After the deadline,
 wait for a fresh owner message. Within 30 minutes of the appointment, inclusive,
 allow still-current unsent work after all checks. From one minute late include
-the original time. Retain a single timeline original. Retire overdue confirmations.
+the original time. Retain a single timeline original. Retire the unsent
+confirmation as soon as the appointment is due.
 Past 30 minutes, retire unsent parts. A fresh owner instruction may move
 an unreported, untouched occurrence to a new future time, including while a
 missed report is pending. Require the exact revision, original body and

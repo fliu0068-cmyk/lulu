@@ -1156,6 +1156,14 @@ desktop input, an unresolved quote, a replay or conflicting events cannot
 extend the deadline. Ask about remaining time without exposing IDs or credentials.
 Check an old controller, a restricted sender, local clock changes and stale status.
 
+In `personal-channel.test.mjs`, compare a desktop stop, a completed answer
+and a running answer with the first eligible phone event. Check the timeline,
+the exact order of sent text and zero attempts for retired copies. Test a
+missing credential and a refresh within an open window separately.
+In `personal-listener.test.mjs`, queue an independent reply alongside a
+confirmation. At the exact due time, send only the reminder. The next
+desktop turn releases the queued reply once and leaves the confirmation retired.
+
 Schedule and move a reminder across the deadline. Preserve cancellation through
 catch-up. Allow one still-valid first submission at 30 minutes late, then repeat
 at 30 minutes plus 1 ms and expect only a grouped report. Reject the report and

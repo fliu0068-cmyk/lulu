@@ -333,7 +333,7 @@ test("a reply window uses the original phone time, even after empty polls, resta
     },
     async send({body}) { sent.push(body.msg); return {ret:0}; },
   };
-  const open = () => new PersonalService({path,now:()=>clock,conversation:async()=>"reply"});
+  const open = () => new PersonalService({path,now:()=>clock,conversation:async({input})=>"reply: "+input.text});
   let service = open();
   service.inbox.bind(account,1);
   let channel = personalChannel(service,account,transport);
@@ -382,9 +382,33 @@ test("a reply window uses the original phone time, even after empty polls, resta
   assert.equal(channel.canSend(),true);
   assert.equal(channel.replyWindow().accepted,0);
   assert.equal(channel.replyWindow().lastInboundAt,clock);
-  await channel.flush();
-  assert.ok(sent.length>=2);
-  assert.ok(sent.slice(1).every(item=>item.context_token===fresh.context_token));
+  assert.equal(await channel.flush(),1);
+  assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),["reply: hello","reply: next"]);
+  assert.ok(sent[1].context_token===fresh.context_token);
+});
+
+test("only the first eligible contact retires old copies while a window stays open",async t=>{
+  const {owner} = account;
+  const {service,channel,transport,sent} = setup(t);
+  transport.send = async ({body})=>{ sent.push(body.msg); return {ret:0}; };
+  const old = service.timeline.publish(owner,"old","旧回复");
+  channel.receive({previous:"",next:"missing",continuous:true,messages:[message("没有回复凭据","40",97)]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),0);
+  assert.equal(service.delivery.parts(owner,old.id)[0].state,"ready");
+
+  const first = {...message("第一题","41",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"missing",next:"first",continuous:true,messages:[first]});
+  await service.idle(owner);
+  assert.deepEqual(service.delivery.parts(owner,old.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
+  const queued = service.timeline.publish(owner,"current","另一个仍有效的回复");
+  const newer = {...message("第二题","42",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"first",next:"second",continuous:true,messages:[newer]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),3);
+  assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),["回复：第一题",queued.text,"回复：第二题"]);
+  assert.ok(sent.every(m=>m.to_user_id===account.sender && m.context_token===newer.context_token));
+  assert.equal(await channel.flush(),0);
 });
 
 test("a late business rejection cannot freeze a newer owner reply window",async t=>{
@@ -594,15 +618,16 @@ test("a direct weak-ID stop can narrow work but supplies no send credential", as
 
 const gap = {previous:"", next:"", continuous:false, messages:[]};
 const desktopAt = 1_800_500;
-for (const [mode, phoneAt, winner, submissions] of [
-  ["stop", 600_000, "desktop", 1],
-  ["answered", 600_000, "desktop", 2],
-  ["running", 600_000, "desktop", 2],
-  ["stop", 2_400_000, "weixin", 2],
-  ["running", desktopAt - 1, "desktop", 2],
-  ["running", desktopAt, "weixin", 3],
-  ["running", desktopAt + 1, "weixin", 3],
-  ["running", 600_000, "stop", 1],
+const paused = "已收到更新的消息，上个回答已暂停，未自动重试。";
+for (const [mode, phoneAt, winner, expected] of [
+  ["stop", 600_000, "desktop", []],
+  ["answered", 600_000, "desktop", []],
+  ["running", 600_000, "desktop", ["合成回复一"]],
+  ["stop", 2_400_000, "weixin", ["合成回复一"]],
+  ["running", desktopAt - 1, "desktop", ["合成回复一"]],
+  ["running", desktopAt, "weixin", [paused,"合成回复二"]],
+  ["running", desktopAt + 1, "weixin", [paused,"合成回复二"]],
+  ["running", 600_000, "stop", ["已停止尚未提交的操作。"]],
 ]) {
   test(`managed order: desktop ${mode}, phone at ${phoneAt}, keep ${winner}`, async t => {
     let now = 1000;
@@ -642,7 +667,11 @@ for (const [mode, phoneAt, winner, submissions] of [
     const [phone] = channel.receive(page);
     assert.equal(phone.at,phoneAt);
     assert.equal(phone.seq,before.length+1);
+    // The first eligible phone event retires old copies even before the empty drain.
+    for (const row of before)
+      assert.deepEqual(service.delivery.parts(owner,row.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
     assert.deepEqual(channel.receive(page),[]);
+    assert.equal(channel.canSend(),false);
     assert.equal(await channel.flush(),0);
     release.resolve();
     await service.idle(owner);
@@ -666,9 +695,14 @@ for (const [mode, phoneAt, winner, submissions] of [
     }
     if (winner==="stop") assert.equal(service.store.head(owner).stopped,phone.seq);
     assert.equal(service.actions.list(owner).length,0);
-    await channel.flush();
+    const current = rows.slice(before.length+1);
+    assert.deepEqual(current.map(m=>m.text),expected);
+    assert.equal(channel.canSend(),true);
+    assert.equal(await channel.flush(),expected.length);
     assert.equal(await channel.flush(),0);
-    assert.equal(sent.length,submissions);
+    assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),expected);
+    for (const row of current)
+      assert.deepEqual(service.delivery.parts(owner,row.id).map(p=>[p.state,p.attempts]),[["accepted",1]]);
     assert.ok(sent.every(m=>m.to_user_id===account.sender && m.context_token===raw.context_token));
   });
 }
