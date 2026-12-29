@@ -937,3 +937,38 @@ test("an ordinary question older than checked keeps its original recovery behavi
   expect(s.timeline.recent("owner", 100).at(-1)?.text).toBe("ordinary chat");
   expect(ops).toEqual([]);
 });
+
+test.each(["stop", "chat"])(
+  "a delayed phone run cannot overtake a newer desktop %s, but a fresh run still works",
+  async (decision) => {
+    const frames: string[] = [];
+    const device = open({ preview: async () => "fresh result" });
+    const s = service(async (body, stop) => {
+      frames.push(body.op);
+      return device.exchange(body, stop);
+    });
+    s.inbox.bind(account, 100);
+    const { token } = s.devices.pair(s.devices.invite(account.owner));
+    if (decision === "stop") s.devices.stop(token, "stop");
+    else s.devices.send(token, { requestId: "chat", text: "Please wait" });
+    await s.idle(account.owner);
+    const latest = s.store.head(account.owner).latest;
+    const page = { ...account, continuous: true };
+    const phone = { sender: "phone", bot: "bot", direct: true, at: 490, id: "21", text: run };
+    s.receive({ ...page, previous: "", next: "a", messages: [phone] });
+    await s.idle(account.owner);
+    expect(frames).toEqual([]);
+    expect(s.store.head(account.owner).latest).toBe(latest);
+    expect(s.inbox.cursor(account.owner)).toBe("a");
+    expect(s.devices.history(token, 0).messages.filter((m) => m.text === run)).toHaveLength(1);
+    s.receive({
+      ...page,
+      previous: "a",
+      next: "b",
+      messages: [phone, { ...phone, at: 500, id: "22" }],
+    });
+    await s.idle(account.owner);
+    expect(frames).toEqual(["hello", "run"]);
+    expect(s.devices.list(token)).toHaveLength(1);
+  },
+);

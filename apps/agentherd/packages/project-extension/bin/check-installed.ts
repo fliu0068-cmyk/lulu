@@ -41,11 +41,10 @@ function npm(op: "install" | "uninstall", name: string) {
     },
   );
 }
-async function send(s: PersonalService, key: string, text: string) {
-  s.inbox.desktop("owner", key, text);
-  s.schedule("owner");
+async function send(s: PersonalService, token: string, requestId: string, text: string) {
+  s.devices.send(token, { requestId, text });
   await s.idle("owner");
-  return s.timeline.recent("owner", 200).at(-1)?.text;
+  return s.devices.history(token, 0).messages.at(-1)?.text;
 }
 function plain() {
   return new PersonalService({ path: profile, conversation: async () => "normal chat" });
@@ -54,9 +53,13 @@ async function exercise(tar: string) {
   mkdirSync(device, { mode: 0o700 });
   writeFileSync(join(device, "package.json"), JSON.stringify({ private: true, type: "module" }));
   const before = plain();
+  const { token } = before.devices.pair(before.devices.invite("owner"));
   try {
-    assert.equal(await send(before, "question-1", "anything"), "normal chat");
-    assert.match((await send(before, "offline", "/project sample run preview")) ?? "", /未连接/u);
+    assert.equal(await send(before, token, "question-1", "anything"), "normal chat");
+    assert.match(
+      (await send(before, token, "offline", "/project sample run preview")) ?? "",
+      /未连接/u,
+    );
   } finally {
     before.close();
   }
@@ -113,17 +116,14 @@ async function exercise(tar: string) {
     path: profile,
     project: { owner: "owner", project: "sample", device: "desk", exchange },
   });
-  let receipt: { artifactId: string; version: number } | undefined;
   try {
     assert.match(
-      (await send(service, "run-1", "/project sample run preview")) ?? "",
+      (await send(service, token, "run-1", "/project sample run preview")) ?? "",
       /成果已保存/u,
     );
-    await send(service, "run-1", "/project sample run preview");
+    await send(service, token, "run-1", "/project sample run preview");
     assert.deepEqual(frames, ["hello", "run"]);
-    assert.equal(service.artifacts.list("owner").length, 1);
-    [receipt] = service.artifacts.list("owner");
-    assert(receipt);
+    assert.equal(service.devices.list(token).length, 1);
     assert.equal(readFileSync(join(device, "sample.ts"), "utf8"), source);
   } finally {
     service.close();
@@ -134,8 +134,21 @@ async function exercise(tar: string) {
   assert(!existsSync(packageRoot));
   const after = plain();
   try {
-    assert.equal(await send(after, "question-2", "still there?"), "normal chat");
-    const saved = after.artifacts.read("owner", receipt.artifactId, receipt.version);
+    assert.equal(await send(after, token, "question-2", "still there?"), "normal chat");
+    const history = after.devices.history(token, 0).messages;
+    const completed = history.find((m) => m.role === "assistant" && m.text.includes("成果已保存"));
+    assert(completed?.replyTo);
+    assert.equal(
+      history.find((m) => m.id === completed.replyTo)?.text,
+      "/project sample run preview",
+    );
+    const [receipt] = after.devices
+      .catalog(token)
+      .originals.filter((v) => v.sourceMessage === completed.replyTo);
+    assert(receipt);
+    const other = after.devices.pair(after.devices.invite("other"));
+    assert.equal(after.devices.read(other.token, receipt.artifactId, receipt.version), undefined);
+    const saved = after.devices.read(token, receipt.artifactId, receipt.version);
     assert(saved);
     const patch = Buffer.from(saved.bytes);
     assert(patch.toString().includes("+export const add = (a,b) => a+b;"));
@@ -150,6 +163,7 @@ async function exercise(tar: string) {
         installed: true,
         frames,
         uninstalled: true,
+        pairedReadback: true,
         retained: saved.digest,
         patchCheck: true,
       }),

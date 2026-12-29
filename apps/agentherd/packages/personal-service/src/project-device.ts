@@ -19,7 +19,8 @@ export interface ProjectRoute {
 const alias = /^[a-z][a-z0-9-]{0,47}$/u;
 const operation =
   /^\/project ([a-z][a-z0-9-]{0,47}) (?:run ([a-z][a-z0-9-]{0,47})|(status|cancel))$/u;
-const unavailable = "当前未连接可用的项目扩展。没有创建任务，连接后也不会自动执行。";
+export const isProjectCommand = (text: string) => /^\/project(?:\s|$)/u.test(text);
+export const projectUnavailable = "当前未连接可用的项目扩展。没有创建任务，连接后也不会自动执行。";
 const uncertain = "项目结果还未核实。请引用任务记录查询状态，不要重复创建。";
 const maximumAge = 5 * 60_000;
 function fields(value: unknown) {
@@ -95,7 +96,7 @@ export async function projectCommand(
   signal: AbortSignal,
   shutdown: AbortSignal,
 ) {
-  if (!/^\/project(?:\s|$)/u.test(input.text)) return false;
+  if (!isProjectCommand(input.text)) return false;
   const { owner } = input;
   const { store, timeline, inbox, artifacts } = service;
   const binding = inbox.binding(owner);
@@ -126,7 +127,7 @@ export async function projectCommand(
     route.project !== project ||
     !alias.test(route.device)
   )
-    return note(unavailable);
+    return note(projectUnavailable);
   const source = start ? input : original(service, input);
   const sourceOp = source && operation.exec(source.text);
   const task = sourceOp?.[2];
@@ -195,7 +196,7 @@ export async function projectCommand(
       typeof session !== "string" ||
       !/^[A-Za-z0-9_-]{16,100}$/u.test(session)
     )
-      return note(saved ? uncertain : unavailable);
+      return note(saved ? uncertain : projectUnavailable);
     const ticket: Ticket = { ...target, session, request, expiresAt };
     const fingerprint = digest(JSON.stringify(ticket));
     if (saved && saved.fingerprint !== fingerprint) return note(uncertain);
@@ -273,7 +274,7 @@ export async function projectCommand(
     });
     return true;
   } catch {
-    return note(reserved ? uncertain : unavailable);
+    return note(reserved ? uncertain : projectUnavailable);
   } finally {
     if (!dispatched) unwatch();
   }

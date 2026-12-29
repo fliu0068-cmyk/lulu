@@ -210,8 +210,8 @@ node packages/personal-service/bin/check-weixin-host.mjs "$SERVICE"
 
 ## 可选编程扩展
 
-日常对话不要求安装编程工具。需要处理项目时，在目标机单独安装[项目设备包](../apps/agentherd/packages/project-extension/README.md)，由操作者配置本人、设备、项目和可执行的具名操作。当前提供开发接口和本地隔离演练，现用云端与个人版不会自动接入。
+日常对话不要求安装编程工具。需要处理项目时，在目标机单独安装[项目设备包](../apps/agentherd/packages/project-extension/README.md)，由操作者配置本人、设备、项目和可执行的具名操作。当前提供开发接口和本地隔离演练，现用云端与个人版不会自动接入。托管档案和独立提醒档案不接受额外的项目路由。
 
-例如，配置好 `sample` 项目的 `preview` 后，单独发 `/project sample run preview`。示例操作会用电脑上事先核对过的文件生成一份差异补丁，保留源文件不变。引用任务登记消息或原指令发送 `/project sample status` 查询，或发 `/project sample cancel` 取消。未获得明确结果时先查状态。新任务的发起期限为五分钟。
+例如，配置好 `sample` 项目的 `preview` 后，单独发 `/project sample run preview`。示例操作会用电脑上事先核对过的文件生成一份差异补丁，保留源文件不变。引用任务登记消息或原指令发送 `/project sample status` 查询，或发 `/project sample cancel` 取消。未获得明确结果时先查状态。新任务的发起期限为五分钟。微信里发起任务的指令如果比桌面的消息或停止操作更早，晚到时只记入历史。已核实的取消指令仍可停止所引用的任务。
 
 卸载前断开项目连接并关闭设备适配器，保留尚待核实的设备记录。卸载不会删除对话里已保存的成果。重新安装不会补跑旧指令。普通桌宠、原来的项目执行流程和个人档案仍各自保留。

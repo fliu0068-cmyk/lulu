@@ -29,7 +29,13 @@ import { linkOriginal } from "./originals.ts";
 import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
 import { isProfileControl, profileNotice } from "./profile-commands.ts";
-import { claimProjectCancellation, type ProjectRoute, projectCommand } from "./project-device.ts";
+import {
+  claimProjectCancellation,
+  isProjectCommand,
+  type ProjectRoute,
+  projectCommand,
+  projectUnavailable,
+} from "./project-device.ts";
 import {
   checkReminderProfile,
   type ReminderOptions,
@@ -115,7 +121,12 @@ export class PersonalService {
     if (options.reminders !== undefined) {
       if (
         (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
-        (!selection && (options.interpret || options.mail || options.proactive || options.memory))
+        (!selection &&
+          (options.interpret ||
+            options.mail ||
+            options.project ||
+            options.proactive ||
+            options.memory))
       )
         throw Error("incompatible reminder capabilities");
       validateReminderOptions(options.reminders);
@@ -151,7 +162,7 @@ export class PersonalService {
       this.store,
       this.timeline,
       this.actions,
-      managed || !!options.reminders || !!selection,
+      managed || !!options.reminders || !!selection || !!options.project,
       !!selection,
     );
     // A gap can open and drain before the scheduler even starts a turn. Remember
@@ -563,7 +574,8 @@ export class PersonalService {
     };
     const active = () =>
       !this.closed &&
-      (!selected || (selected.current() && matches(this.inbox.binding(owner), selected.account))) &&
+      (!selected ||
+        (selected.current() && !!matches(this.inbox.binding(owner), selected.account))) &&
       this.store.head(owner).latest === input.seq &&
       this.store.head(owner).stopped < input.seq &&
       (isolated
@@ -587,11 +599,20 @@ export class PersonalService {
           this.actions.assess(owner, input.seq, "uncertain");
         });
         if (!this.answer) throw Error("model unavailable");
-        const output = await abortable(this.answer(turn), controller.signal);
+        const project = isProjectCommand(input.text);
+        const output = project
+          ? projectUnavailable
+          : await abortable(this.answer(turn), controller.signal);
         if (!active() || controller.signal.aborted || !output.trim()) throw Error("interrupted");
         this.store.write(() => {
           this.inbox.resolve(owner, input.seq, "unrelated");
-          this.timeline.publish(owner, `reply:${input.id}`, output, "chat", input.id);
+          this.timeline.publish(
+            owner,
+            `reply:${input.id}`,
+            output,
+            project ? "status" : "chat",
+            input.id,
+          );
         });
         return;
       }
@@ -685,7 +706,7 @@ export class PersonalService {
         });
       }
       if (controls.has(input.seq)) return;
-      if (/^\/project(?:\s|$)/u.test(input.text)) {
+      if (isProjectCommand(input.text)) {
         await projectCommand(
           this,
           this.options.project,

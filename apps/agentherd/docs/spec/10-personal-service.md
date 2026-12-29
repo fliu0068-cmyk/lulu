@@ -984,8 +984,14 @@ a genuine activity without an explicit subject.
 A new explicit owner message of the form `/project sample run preview` can use an
 operator-configured route. Project and task names are lower-case ASCII aliases
 of at most 48 characters. Quoted runs, unreviewed input, recovery backlog, missing
-routes and an unavailable device cannot start work. The managed read-only pilot
-does not accept a project route. Normal questions still use the ordinary conversation.
+routes and an unavailable device cannot start work. Managed profiles and
+standalone reminders reject an independent project route before opening the writer. For a paired desktop on
+a read-only host or during managed recovery, return a local unavailable status
+for a reserved project command without asking the model. A service with a project
+route applies the same desktop time check to incoming phone messages. A delayed
+run sent before the latest desktop stop or chat is history only, even on a healthy
+connection. A verified cancellation can still narrow its cited task. Normal
+questions still use the ordinary conversation.
 
 A protocol 1 hello contains only the device, project and task. The response must
 echo them, declare the device online and return the installation session. Run,

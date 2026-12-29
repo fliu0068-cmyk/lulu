@@ -1434,8 +1434,15 @@ In an isolated directory, build and install the
 both installed guides byte for byte against the English and Simplified Chinese
 sources. Before installation, confirm that chat works and a project request cannot run. Register
 one read-only patch task on one device with a private journal. Assert that only a
-hello and one run cross the boundary. Read the exact patch after uninstalling,
-check that it applies to the source and ask another ordinary question. No code
+hello and one run cross the boundary. After uninstalling, use the same paired
+session to find the completion notice and its source in history. Read the exact
+patch from that source in the catalog, refuse a different owner, check that the
+patch applies and ask another ordinary question. Reject an independent project
+route on managed and standalone reminder profiles. From a paired desktop on the
+read-only host and during managed recovery, check that a project command costs
+no model turn and an ordinary follow-up gets one. On a healthy connection send
+a delayed phone run after a newer desktop stop or chat. Check that it appears
+once in history, advances the cursor and sends no frames. A fresh run must work. No code
 change is made to the user's project. Run
 [device tests](../../packages/project-extension/test/device.test.ts) for duplicate
 requests, cancellation, corrupt receipts, recovery, device replacement, version

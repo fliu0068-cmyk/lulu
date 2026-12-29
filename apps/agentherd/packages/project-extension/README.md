@@ -26,7 +26,8 @@ For an isolated install test, run
 The check installs in a new temporary project, starts a separate Node process with a
 restricted filesystem and an empty environment, checks both installed guides against
 the sources, verifies a result, removes the package,
-and opens the personal database again to check the retained patch with Git.
+and reopens the conversation with the same paired client. It checks the retained
+patch with Git and verifies that a different owner cannot read it.
 
 ## Connect one approved task
 
@@ -54,8 +55,9 @@ const reply = await device.exchange(frame, signal);
 device.close();
 ```
 
-The application embedding the service supplies a route with an owner, device,
-project and exchange function. Establish the private transport and policy separately.
+A standalone application embedding the service supplies a route with an owner,
+device, project and exchange function. Managed profiles and standalone reminder
+profiles reject this route. Establish the private transport and policy separately.
 Do not expose this library as an unauthenticated server or give a worker an owner
 database, conversation history, personal-service credentials or a general shell.
 The local process and registered tasks are trusted. The library is not an OS sandbox.
