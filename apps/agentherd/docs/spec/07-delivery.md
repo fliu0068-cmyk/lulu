@@ -1244,6 +1244,15 @@ receive one envelope and the standing rule must survive. Compare a broken
 matching label and an unverified namesake. Neither can permit a different
 address or a submission.
 
+In `mail-delivery.test.ts`, register two weekly reports. Quote the first
+request or its receipt and propose the second ID. Try a conflicting stop,
+a missing ID, a truncated citation, a corrected receipt, and unquoted
+rules sharing both title and recipient. Tick all three slots twice. Check
+that the old target is held, no replacement is armed and an unrelated
+report still runs. Compare a verified exact reply, one unique unquoted
+match, a follow-up to a mistaken revision, and a separate explicit pause.
+Check the bytes, prior receipts and submission count across a processed week.
+
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,
 then corrupt, retire or rename the source, revoke support and change the account.

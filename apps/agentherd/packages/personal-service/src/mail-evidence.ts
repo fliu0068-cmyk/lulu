@@ -157,9 +157,18 @@ function prerequisite(r: Source, when: string) {
   return condition;
 }
 
-function weeklySource(r: Source, rule: WeeklyRule) {
-  const revision = r.take(/^(?:改成|改为|调整为)/u);
-  if (!!revision !== !!rule.replace) return;
+const revisionVerb = /^(?:改成|改为|调整为)/u;
+const polite = /^(?:请|麻烦你|麻烦|please\b|kindly\b)/iu;
+
+export function revisesWeekly(text: string) {
+  const r = new Source(text);
+  r.take(polite);
+  return !!r.take(revisionVerb);
+}
+
+function weeklySource(r: Source, rule: WeeklyRule, instruction: Range) {
+  const revision = r.take(revisionVerb);
+  if (!!revision !== !!rule.replace || (revision && revision[0] < instruction[0])) return;
   const weekday = "一二三四五六日"[rule.weekday - 1];
   if (!r.take(`每周${weekday}`) || !r.take(rule.time)) return;
   r.separator();
@@ -303,7 +312,7 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
   const takeDestination = (salutation = false) => {
     if (!recipientRange) recipientRange = destination(r, p, salutation);
   };
-  r.take(/^(?:请|麻烦你|麻烦|please\b|kindly\b)/iu);
+  r.take(polite);
   const englishDay = p.weekly && r.take(/^every [a-z]+\b/iu);
   if (p.weekly) {
     if (
@@ -323,7 +332,7 @@ function sequence(text: string, p: Proposal, files: FileMention[]) {
         return;
       r.separator();
     } else {
-      condition = weeklySource(r, p.weekly);
+      condition = weeklySource(r, p.weekly, p.trace.instruction);
       if (!condition) return;
     }
   } else {

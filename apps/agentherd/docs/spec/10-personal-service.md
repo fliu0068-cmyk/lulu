@@ -687,7 +687,15 @@ scheduled instant. The request identifies the title and literal condition.
 An ambiguous or missing final skips that occurrence. A repeated clock minute
 cannot create another step. Ignore missed minutes. An abandoned unclaimed step
 is cancelled. A newer rule retains prior receipts and cannot replay a processed
-week. A stopped rule, changed target, unresolved instruction, binding gap or
+week. A revision must cite the change verb. Match the proposed prior rule
+to an explicit reply to its request or intact registration receipt. Without
+a reply, require exactly one active rule for the stated title and verified
+destination. Check the prior mandate before retiring it. A mismatch cannot
+change another rule or arm a second schedule. Hold the possible targets
+and ask for an exact reply. A new, fully verified reply can supersede
+ambiguous revisions of that rule without ever releasing its old time slot.
+It cannot lift a separate owner pause. A stopped rule, changed target,
+unresolved instruction, binding gap or
 inactive recovered request cannot authorize a new submission. Read per-week
 outcomes with `mail.occurrences(owner, source)`. Acceptance leaves delivery and
 reading unknown. The managed host exposes none of these optional operations.
