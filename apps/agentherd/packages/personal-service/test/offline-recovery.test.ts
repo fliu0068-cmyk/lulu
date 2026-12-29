@@ -544,7 +544,7 @@ test("a real deletion event and an artifact retirement permit legal deltas along
   }
 });
 
-test("pause must observe a rejection committed while the writer is settling", async ({
+test("a late ordinary refusal settles the part without expiring a healthy binding", async ({
   fixture,
 }) => {
   const { service: s, key, path } = fixture;
@@ -555,6 +555,31 @@ test("pause must observe a rejection committed while the writer is settling", as
   const holder = new OfflineHandover(s, account, 1);
   try {
     const result = s.delivery.reconcile(account, input.id, 0, async () => ({ state: "rejected" }));
+    const pause = holder.pause(primary, path("settled-refusal"), key);
+    expect(await result).toBe("rejected");
+    await expect(pause).resolves.toBeDefined();
+    expect(holder.transitions.at(-1)?.phase).toBe("paused");
+    expect(existsSync(join(path("settled-refusal"), "manifest.sealed"))).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    holder.close();
+  }
+});
+
+test("pause must observe a confirmed login expiry committed while the writer is settling", async ({
+  fixture,
+}) => {
+  const { service: s, key, path } = fixture;
+  const input = s.inbox.desktop(owner, "message", "request");
+  if (!input) throw Error("Missing test input");
+  const send = vi.fn(async () => ({ state: "unknown" as const }));
+  expect(await s.delivery.flush(account, { available: () => true, send })).toBe(1);
+  const holder = new OfflineHandover(s, account, 1);
+  try {
+    const result = s.delivery.reconcile(account, input.id, 0, async () => ({
+      state: "rejected",
+      credentialExpired: true,
+    }));
     const pause = holder.pause(primary, path("late-rejection"), key);
     expect(await result).toBe("rejected");
     await expect(pause).rejects.toThrow("settled");

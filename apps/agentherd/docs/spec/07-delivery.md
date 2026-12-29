@@ -1381,6 +1381,13 @@ listener stays attached and require the offline notification before the next pol
 
 ### E2E-LULU-WEIXIN-REPLY-WINDOW
 
+During an isolated writer handover, complete a receipt lookup while the source
+is settling. A confirmed login expiry must stop the switch before creating a
+manifest. An ordinary late refusal may settle the part without freezing the
+binding. Both controls use one submission and never retry an unknown result.
+
+
+
 Use a synthetic owner, a controlled clock, isolated SQLite and simulated HTTP.
 Run the personal service reply-window and reminder tests, the outer personal
 channel, managed listener and original tests, and the desktop owner-control
