@@ -191,6 +191,22 @@ test("after an unrelated message, a satisfied one-shot request continues only on
 });
 
 test.each([
+  ["准备好后把简历投给王老师", "准备好"],
+  ["通过后把周报发给王老师", "通过"],
+])(
+  "an instruction about an existing file cannot authorize a replacement draft: %s",
+  async (text, when) => {
+    const x = await setup({ satisfied: () => true });
+    x.queue.push({ op: "compose-send", draft: "Unrequested", recipient, when });
+    const [request] = x.s.receive(x.batch(text));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("held");
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
   { text: "先别投，只写一版简历", batched: true },
   { text: "先别投，只保存刚才那版为《简历.md》", batched: true },
   { text: "先别投，只写一版简历", batched: false },
@@ -200,8 +216,8 @@ test.each([
   async ({ text, batched }) => {
     let ready = false;
     const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
-    x.queue.push({ op: "compose-send", draft: "Ready", recipient, when: "准备好" });
-    const [request] = x.s.receive(x.batch("准备好后把简历投给王老师"));
+    x.queue.push({ op: "compose-send", draft: "Ready", recipient, when: "审核通过" });
+    const [request] = x.s.receive(x.batch("审核通过后，写好就发给王老师。"));
     await x.s.idle(owner);
     expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
     x.s.timeline.publish(owner, "draft", "Private draft");
@@ -227,7 +243,7 @@ async function deferredMail(drafts = ["First", "Second"]) {
   const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
   for (const draft of drafts) {
     x.queue.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
-    x.s.receive(x.batch(`通过后把${draft}发给王老师`));
+    x.s.receive(x.batch("通过后给王老师写好就发。"));
     await x.s.idle(owner);
   }
   const steps = x.s.actions.list(owner);
