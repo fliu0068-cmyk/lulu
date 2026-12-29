@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
+import { mkdirSync, lstatSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { Initiative, type Opening, type Receipt, type Turn } from "../core/index.ts";
-import { main, sessionKey, ownerSource, type Config, type TurnContext } from "./config.ts";
+import { main, sessionKey, ownerSource, weixinMessageId, type Config, type TurnContext } from "./config.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { guardedRead, type research } from "./research.ts";
@@ -15,10 +15,10 @@ type Generation = NonNullable<Awaited<ReturnType<System["captureSessionGeneratio
 type ReadSession = Runtime["agent"]["session"]["getSessionEntryAsync"];
 type Session = Awaited<ReturnType<ReadSession>>;
 type Job = Parameters<PluginServiceSchedulerV1["schedule"]>[0];
-type Admission = { turn: Turn; sessionId: string; source: "pet" | "weixin" };
+type Admission = { turn: Turn; sessionId: string; source: "pet" | "weixin"; observing: boolean };
 type HookInput = { currentUserMessage?: string; currentUserMessageId?: string };
 type Message = { messageId?: string; senderId?: string; sessionKey?: string };
-type Candidate = { at: number; text: string; senderId: string; channel: string; accountId?: string };
+type Candidate = { at: number; text: string; senderId: string; channel: string; accountId?: string; marker?: string };
 
 export interface Port {
   directory: string;
@@ -38,13 +38,17 @@ function fingerprint(values: unknown[]) {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
 
-function sessionDatabase(dir: string, c: Config, id: string) {
-  const path = join(dir, "lulu");
+function privateDirectory(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
   if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
     throw Error("Lulu requires a private state directory");
   }
+  return path;
+}
+
+function sessionDatabase(dir: string, c: Config, id: string) {
+  const path = privateDirectory(join(dir, "lulu"));
   // A new binding or /reset cannot inherit an older authority to speak.
   return join(path, fingerprint([c.ownerId, c.deviceId, c.weixin?.channel, c.weixin?.accountId,
     c.weixin?.senderId, sessionKey, id]) + ".db");
@@ -71,7 +75,12 @@ export class Service {
   readonly #c: Config;
   readonly #port: Port;
   readonly #active = new Map<string, Admission>();
+  readonly #received = new Map<string, { digest: string; recorded: boolean }>();
   readonly #staged = new Map<string, Candidate>();
+  readonly #unmatched = new Set<string>();
+  #inbox?: string;
+  #inboxError = false;
+  #review?: AbortController;
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   #latest?: string;
@@ -82,6 +91,18 @@ export class Service {
     this.#c = c;
     this.#port = port;
     if (c.proactive) {
+      if (c.weixin) {
+        try {
+          const root = privateDirectory(join(port.directory, "lulu"));
+          const scope = fingerprint([c.ownerId, sessionKey, c.weixin.channel, c.weixin.accountId, c.weixin.senderId]);
+          this.#inbox = privateDirectory(join(root, scope + ".inbound"));
+          for (const marker of readdirSync(this.#inbox)) this.#unmatched.add(marker);
+          if (this.#unmatched.size) port.log("weixin-input-unresolved");
+        } catch {
+          this.#inboxError = true;
+          port.log("weixin-inbox-unavailable");
+        }
+      }
       const period = (c.intervalMinutes ?? 30) * 60_000;
       port.schedule({ id: "lulu-review", delayMs: period, everyMs: period, run: () => this.review() });
     }
@@ -89,6 +110,48 @@ export class Service {
 
   #current() {
     if (this.#closed || this.#port.signal.aborted) throw Error("Lulu service stopped");
+  }
+
+  // The channel has authenticated a direct message, but OpenClaw has not yet
+  // selected a concrete session generation. Persist no body. A replay can
+  // consume only this exact input once the core has its own durable barrier.
+  #stageWeixin(id: string | undefined, content: string) {
+    if (!this.#inbox || this.#inboxError) return;
+    const marker = fingerprint([id, content]);
+    if (this.#unmatched.has(marker)) return marker;
+    try {
+      if (this.#unmatched.size >= 64) {
+        this.#inboxError = true;
+        if (!this.#unmatched.has("overflow")) {
+          writeFileSync(join(this.#inbox, "overflow"), "", { flag: "wx", mode: 0o600, flush: true });
+        }
+        this.#port.log("weixin-inbox-overflow");
+        return;
+      }
+      writeFileSync(join(this.#inbox, marker), "", { flag: "wx", mode: 0o600, flush: true });
+      this.#unmatched.add(marker);
+      return marker;
+    } catch {
+      this.#inboxError = true;
+      this.#port.log("weixin-inbox-unavailable");
+    }
+  }
+
+  #handoff(candidate: Candidate | undefined) {
+    if (!candidate?.marker || !this.#inbox || !this.#unmatched.has(candidate.marker)) return;
+    try {
+      unlinkSync(join(this.#inbox, candidate.marker));
+      this.#unmatched.delete(candidate.marker);
+    } catch {
+      this.#inboxError = true;
+      this.#port.log("weixin-inbox-unavailable");
+    }
+  }
+
+  #waiting() {
+    const now = this.#port.now();
+    for (const [key, item] of this.#staged) if (now - item.at > 120_000) this.#staged.delete(key);
+    return this.#hold || this.#inboxError || this.#unmatched.size > 0 || this.#active.size > 0 || this.#staged.size > 0;
   }
 
   #open(id: string) {
@@ -122,6 +185,7 @@ export class Service {
   }
 
   reset() {
+    this.#review?.abort();
     this.#latest = undefined;
     this.#active.clear();
     this.#staged.clear();
@@ -150,37 +214,51 @@ export class Service {
   // Embedded OpenClaw runs omit currentUserMessage. before_dispatch carries
   // the raw input, but no device authority. Join by exact id, never prompt text.
   stage(event: Message & { content: string; channel?: string; isGroup?: boolean },
-    ctx: Message & { channelId?: string; accountId?: string }) {
+    ctx: Message & { channelId?: string; accountId?: string; conversationId?: string }) {
     const { messageId: id, senderId, channelId: channel, accountId } = ctx;
-    if (this.#closed || !id || !senderId || !channel || ctx.sessionKey !== sessionKey
+    if (this.#closed || !senderId || !channel || ctx.sessionKey !== sessionKey
       || event.sessionKey !== sessionKey || event.senderId !== senderId || event.messageId !== id
-      || event.channel !== channel || event.isGroup || !event.content?.trim()
-      || Buffer.byteLength(event.content) > 128 * 1024) return;
+      || event.channel !== channel || event.isGroup) return;
     const w = this.#c.weixin;
-    if (!(this.#c.deviceId && channel === "webchat")
-      && !(w && w.channel === channel && w.accountId === accountId && w.senderId === senderId)) return;
+    const weixin = w && w.channel === channel && w.accountId === accountId && w.senderId === senderId
+      && ctx.conversationId === senderId && event.isGroup === false;
+    if (!weixin && !(this.#c.deviceId && channel === "webchat")) return;
+    this.#review?.abort();
+    const marker = weixin ? this.#stageWeixin(id, event.content) : undefined;
+    if (!id || !event.content?.trim() || Buffer.byteLength(event.content) > 128 * 1024) return;
     const at = this.#port.now();
     for (const [key, item] of this.#staged) if (at - item.at > 120_000) this.#staged.delete(key);
     if (this.#staged.size >= 64) this.#staged.delete(this.#staged.keys().next().value!);
-    const previous = this.#staged.get(id);
+    const key = fingerprint([channel, accountId, id]);
+    const previous = this.#staged.get(key);
     const conflict = previous && (previous.text !== event.content || previous.senderId !== senderId
       || previous.channel !== channel || previous.accountId !== accountId);
-    this.#staged.set(id, { at, text: conflict ? "" : event.content, senderId, channel, accountId });
+    this.#staged.set(key, { at, text: conflict ? "" : event.content, senderId, channel, accountId, marker });
   }
 
   prepare(event: HookInput, ctx: TurnContext) {
     const source = ownerSource(this.#c, ctx);
-    if (!source || !ctx.sessionId || !ctx.runId || this.#closed) return;
-    const prompt = { appendSystemContext: [this.#c.persona ?? identity, reminderGuidance].join("\n") };
+    if (!source || !ctx.sessionId || !ctx.runId || this.#closed || this.#port.signal.aborted) {
+      if (ctx.runId) this.#active.delete(ctx.runId);
+      return;
+    }
+    const prompt = { appendSystemContext: [this.#c.persona ?? identity, reminderGuidance,
+      "用 session_status 核对正在使用的模型。搜索、设备、提醒和记忆均按实际工具结果回答。"
+        + "查不到、没有权限、连接失败和没有结果要分开说明。",
+      this.#c.proactive ? "关注和撤回在答复后核对，不能提前声称已生效。" : "主动关注和开场已关闭。",
+    ].join("\n") };
     try {
       const active = this.#active.get(ctx.runId);
-      const id = event.currentUserMessageId ?? ctx.runId;
-      const candidate = this.#staged.get(id);
-      this.#staged.delete(id);
+      // Tencent assigns a separate run UUID for reply progress. Only its
+      // authenticated channel context links the run to the original message.
+      const id = source === "weixin" ? weixinMessageId(ctx) : event.currentUserMessageId ?? ctx.runId;
+      const stagedKey = fingerprint([ctx.channel ?? ctx.messageProvider, ctx.accountId, id]);
+      const candidate = this.#staged.get(stagedKey);
+      this.#staged.delete(stagedKey);
       const matched = candidate && candidate.channel === (ctx.channel ?? ctx.messageProvider)
         && candidate.accountId === ctx.accountId && candidate.senderId === ctx.senderId
         && this.#port.now() - candidate.at <= 120_000;
-      const text = event.currentUserMessageId && event.currentUserMessage
+      const text = source === "pet" && event.currentUserMessageId && event.currentUserMessage
         ? event.currentUserMessage : matched ? candidate.text : active?.turn.text;
       if (!id || !text?.trim() || Buffer.byteLength(text) > 128 * 1024) {
         this.#suspend(ctx.sessionId);
@@ -194,28 +272,56 @@ export class Service {
         this.#port.log("ambiguous-owner-admission");
         return prompt;
       }
-      const core = this.#c.proactive ? this.#open(ctx.sessionId) : undefined;
-      const turn: Turn = active?.turn ?? { id: key, text, at: this.#port.now(), source: "owner",
-        owner: this.#c.ownerId, sessionKey };
-      if (!active && core) {
-        const result = core.observe(turn);
-        if (result !== "pending") {
-          if (result !== "duplicate") this.#suspend(ctx.sessionId);
-          this.#port.log("owner-admission-" + result);
-          return prompt;
-        }
-        this.#latest = turn.id;
-      }
+      if (!active && this.#state && this.#state.id !== ctx.sessionId) this.reset();
       if (this.#active.size >= 64 && !active) {
         this.#suspend(ctx.sessionId);
         this.#port.log("admission-overflow");
         return prompt;
       }
-      this.#active.set(ctx.runId, { sessionId: ctx.sessionId, source, turn });
-      return core ? { ...prompt, prependContext: personaContext(core.persona(), core.lastOpening()) } : prompt;
+      // Tool authority comes from this authenticated input. An unavailable
+      // optional observation store must not disable foreground operations.
+      const receiptId = fingerprint([ctx.sessionId, source, id]);
+      const prior = this.#received.get(receiptId);
+      const digest = fingerprint([text]);
+      if (!active && prior) {
+        if (prior.digest !== digest) this.#suspend(ctx.sessionId);
+        else if (matched && prior.recorded) this.#handoff(candidate);
+        this.#port.log("owner-admission-duplicate");
+        return prompt;
+      }
+      const turn: Turn = active?.turn ?? { id: key, text, at: this.#port.now(), source: "owner",
+        owner: this.#c.ownerId, sessionKey };
+      const admission = active ?? { sessionId: ctx.sessionId, source, turn, observing: false };
+      const receipt = prior ?? { digest, recorded: false };
+      if (!prior && this.#received.size >= 4096) this.#received.delete(this.#received.keys().next().value!);
+      this.#received.set(receiptId, receipt);
+      this.#active.set(ctx.runId, admission);
+      if (!this.#c.proactive || (active && !active.observing)) return prompt;
+      const core = this.#open(ctx.sessionId);
+      if (this.#hold || this.#inboxError || core.pending() > (active ? 1 : 0)
+        || this.#unmatched.size > (candidate?.marker ? 1 : 0)) {
+        prompt.appendSystemContext += "\n先前的消息尚未核对，主动开场暂停。普通对话和显式提醒可继续。";
+      }
+      if (!active) {
+        const result = core.observe(turn);
+        receipt.recorded = result === "pending" || result === "duplicate";
+        if (receipt.recorded && matched) this.#handoff(candidate);
+        if (result !== "pending") {
+          this.#active.delete(ctx.runId);
+          if (result !== "duplicate") this.#suspend(ctx.sessionId);
+          this.#port.log("owner-admission-" + result);
+          return prompt;
+        }
+        admission.observing = true;
+        this.#latest = turn.id;
+      } else if (matched) {
+        this.#handoff(candidate);
+      }
+      return { ...prompt, prependContext: personaContext(core.persona(), core.lastOpening()) };
     } catch {
       this.#suspend(ctx.sessionId);
       this.#port.log("observation-unavailable");
+      prompt.appendSystemContext += "\n主动关注暂不可用，不能确认已关注或已忘记。";
       return prompt;
     }
   }
@@ -225,7 +331,7 @@ export class Service {
     if (!runId) return;
     const admission = this.#active.get(runId);
     this.#active.delete(runId);
-    if (!admission || !this.#c.proactive || this.#closed) return;
+    if (!admission?.observing || !this.#c.proactive || this.#closed) return;
     const { turn, sessionId, source } = admission;
     const through = ctx.completedTurn;
     // A completed SDK run can still end with a provider-error message.
@@ -239,6 +345,10 @@ export class Service {
       return;
     }
     if (this.#prompts.has(turn.id)) return;
+    if (source === "weixin" && turn.id !== fingerprint([source, weixinMessageId(ctx)])) {
+      this.#port.log("owner-turn-source-changed");
+      return;
+    }
     this.#prompts.add(turn.id);
     try {
       this.#port.schedule({ id: "lulu-observe:" + turn.id, delayMs: 0, run: async () => {
@@ -292,7 +402,7 @@ export class Service {
     const row = await this.#port.session({ ...main, readConsistency: "latest" });
     this.#current();
     signal.throwIfAborted();
-    if (!same(g, row) || !row || this.#state?.id !== g.sessionId || this.#hold || this.#active.size
+    if (!same(g, row) || !row || this.#state?.id !== g.sessionId || this.#waiting()
       || row.abortedLastRun || (row.status && row.status !== "done") || row.initializationPending
       || !Number.isSafeInteger(row.updatedAt) || this.#port.now() - row.updatedAt < (this.#c.policy?.idleMs ?? 600_000)
       || (row.snoozedUntil ?? 0) > this.#port.now()) return;
@@ -301,7 +411,7 @@ export class Service {
 
   async #publish(g: Generation, opening: Opening, signal: AbortSignal): Promise<Receipt> {
     const row = await this.#available(g, signal);
-    if (!row || opening.sessionKey !== sessionKey || opening.owner !== this.#c.ownerId) return "rejected";
+    if (!row || this.#waiting() || opening.sessionKey !== sessionKey || opening.owner !== this.#c.ownerId) return "rejected";
     const deliver = approvedRoute(this.#c, row);
     signal.throwIfAborted();
     const receipt = await this.#port.post({
@@ -321,11 +431,13 @@ export class Service {
 
   async review() {
     const port = this.#port;
-    if (!this.#c.proactive || this.#hold || this.#active.size || this.#closed) return;
+    if (!this.#c.proactive || this.#closed || this.#review || this.#waiting()) return;
+    const controller = new AbortController();
+    this.#review = controller;
     try {
       const g = await port.capture(main);
       this.#current();
-      if (!g || this.#hold || this.#active.size || (this.#state && this.#state.id !== g.sessionId)) return;
+      if (!g || controller.signal.aborted || this.#waiting() || (this.#state && this.#state.id !== g.sessionId)) return;
       const core = this.#open(g.sessionId);
       if (this.#hold) return;
       const ask: Model = async (prompt, signal) => {
@@ -344,9 +456,9 @@ export class Service {
           openingId = opening.id;
           return this.#publish(g, opening, signal);
         },
-      }, port.signal);
+      }, AbortSignal.any([port.signal, controller.signal]));
       // A proposal, changed source or uncertain send is never a memory.
-      if (result === "accepted" && direction && openingId && !this.#hold && !this.#active.size
+      if (result === "accepted" && direction && openingId && !this.#waiting()
         && !this.#closed && !port.signal.aborted && this.#state?.core === core) {
         try {
           if (!core.pending() && core.lastOpening()?.id === openingId) {
@@ -360,6 +472,8 @@ export class Service {
       return result;
     } catch {
       port.log("review-unavailable");
+    } finally {
+      this.#review = undefined;
     }
   }
 }

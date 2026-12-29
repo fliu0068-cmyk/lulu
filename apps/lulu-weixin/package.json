@@ -1,0 +1,33 @@
+{
+  "name": "@lulu/openclaw-weixin-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "openclaw": "2026.12.23",
+    "@tencent-weixin/openclaw-weixin": "2.4.10"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.mjs"
+    ],
+    "channel": {
+      "id": "openclaw-weixin",
+      "label": "Weixin",
+      "selectionLabel": "Weixin (Lulu)",
+      "docsPath": "/channels/openclaw-weixin",
+      "blurb": "Tencent Weixin channel for Lulu's single owner.",
+      "order": 75
+    },
+    "compat": {
+      "pluginApi": ">=2026.12.23",
+      "minGatewayVersion": "2026.12.23"
+    }
+  }
+}
