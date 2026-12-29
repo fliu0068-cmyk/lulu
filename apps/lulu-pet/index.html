@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>噜噜</title>
+  <link rel="stylesheet" href="../agentherd/apps/desktop/src/renderer/src/pet/pet.css">
+  <link rel="stylesheet" href="pet.css">
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <main class="pet-root">
+    <section class="pet-bubble pet-chat" id="panel" aria-label="与噜噜的对话">
+      <header class="pet-chat-head">
+        <img class="pet-avatar" src="../../desktop/renderer/lulu.png" width="34" height="34" alt="" draggable="false">
+        <div class="pet-who"><b>噜噜</b><small role="status"><span id="dot" class="pet-online off"></span><span id="status">正在连接…</span></small></div>
+        <button class="pet-icon" id="refresh" title="刷新对话" aria-label="刷新对话">
+          <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+        </button>
+        <button class="pet-icon" id="hide" title="收起对话" aria-label="收起对话">
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button class="pet-icon" id="quit" title="退出桌宠" aria-label="退出桌宠">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </header>
+      <div class="pet-chat-list" role="log" id="messages" aria-label="最近对话"></div>
+      <div class="pet-note" id="note" role="status" hidden></div>
+      <form id="compose">
+        <textarea id="draft" rows="2" maxlength="4000" aria-label="发给噜噜" placeholder="和噜噜说点什么…" autocomplete="off"></textarea>
+        <div class="toolbar">
+          <button id="papers" type="button" title="授权一个论文文件夹，每次查询前仍会询问">
+            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
+            <span id="grantText">选论文文件夹</span>
+          </button>
+          <span id="papersState" role="status"></span>
+          <button id="cancel" type="button" hidden>停止</button>
+          <button id="send" type="submit" title="发送（Enter）" aria-label="发送" disabled>
+            <svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+          </button>
+        </div>
+      </form>
+    </section>
+    <div id="figure">
+      <span class="drag" title="拖动噜噜"></span>
+      <button id="pet" aria-label="收起对话" aria-controls="panel" aria-expanded="true">
+        <img id="pose" src="../../desktop/renderer/lulu.png" draggable="false" alt="噜噜">
+        <span id="unread" hidden></span>
+      </button>
+    </div>
+  </main>
+</body>
+</html>
