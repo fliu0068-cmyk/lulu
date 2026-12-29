@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-export const opening = "今天有想聊的新话题吗？";
+export const opening = "我最近对天文有点好奇，你最想看哪颗星？";
+export const feedback = "讲得很清楚，谢谢";
 export const query = "北极星";
 export const fileName = query + "研究.pdf";
 export const reply = "我记得北极星。";
@@ -50,6 +51,8 @@ export async function startModel() {
       const joined = JSON.stringify(data.messages);
       const tools = data.tools?.map((t) => t.function?.name) ?? [];
       calls.push({ kind, turns: data.messages.length, tools, identity: joined.includes("噜噜"),
+        reflection: joined.includes("我喜欢把眼前的小事讲得有趣一些。") && joined.includes("开心"),
+        curiosity: joined.replaceAll("\\", "").includes('"interests":["天文"]'),
         reference: joined.includes(opening) && joined.includes("lastAssistantOpening"),
         toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined });
       if (kind === "OBSERVE" && plan.rejectObservation) {
@@ -65,9 +68,10 @@ export async function startModel() {
       }
       const content = {
         CHAT: reply,
-        OBSERVE: JSON.stringify({ changes: [], mood: "curious" }),
+        OBSERVE: JSON.stringify({ changes: [], ...(prompt.includes(feedback)
+          ? { feedback: { kind: "appreciation", excerpt: feedback } } : {}) }),
         DECIDE: JSON.stringify({ action: "say", text: opening }),
-        VERIFY: JSON.stringify({ grounded: true }),
+        VERIFY: JSON.stringify({ grounded: true, curiosity: "天文" }),
       }[kind];
       stream(response, { role: "assistant", content }, "stop");
     } catch {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { Initiative, type Opening, type Receipt, type Turn } from "../core/index.ts";
 import { main, sessionKey, ownerSource, type Config, type TurnContext } from "./config.ts";
+import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { guardedRead, type research } from "./research.ts";
 
@@ -72,6 +73,7 @@ export class Service {
   readonly #staged = new Map<string, Candidate>();
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
+  #latest?: string;
   #hold = false;
   #closed = false;
 
@@ -119,6 +121,7 @@ export class Service {
   }
 
   reset() {
+    this.#latest = undefined;
     this.#active.clear();
     this.#staged.clear();
     this.#state?.core.close();
@@ -194,6 +197,7 @@ export class Service {
           this.#port.log("owner-admission-" + result);
           return prompt;
         }
+        this.#latest = turn.id;
       }
       if (this.#active.size >= 64 && !active) {
         this.#suspend(ctx.sessionId);
@@ -254,9 +258,20 @@ export class Service {
     if (this.#state !== current || !same(g, await port.session({ ...main, readConsistency: "latest" }))) return;
     this.#current();
     if (this.#state !== current) return;
-    const status = current.core.apply(turn, parsed.changes);
-    if (status === "applied" && parsed.mood) current.core.setPersona({ mood: parsed.mood });
+    const { changes, voice } = separateFeedback(turn, parsed.changes, parsed.feedback);
+    const core = current.core;
+    const status = core.apply(turn, changes);
     if (status !== "applied" && status !== "duplicate") port.log("observation-" + status);
+    if (status !== "applied" && status !== "queued") return;
+    try {
+      if (changes.some((change) => ["stop", "forget", "pause", "correct"].includes(change.action))) {
+        core.setPersona(clearExpression(core.persona()));
+      } else if (voice && status === "applied" && !this.#hold && this.#latest === turn.id && !core.pending()) {
+        core.setPersona(voice);
+      }
+    } catch {
+      port.log("expression-unavailable");
+    }
   }
 
   async #available(g: Generation, signal: AbortSignal) {
@@ -305,14 +320,30 @@ export class Service {
         if (!await this.#available(g, signal)) throw Error("Lulu generation changed");
         return port.model(prompt, signal);
       };
+      let direction: string | undefined;
+      let openingId: string | undefined;
       const result = await core.cycle({
         attention: async (signal) => (await this.#available(g, signal)) ? "idle" : "unknown",
         research: port.research,
         recheck: port.recheck ? (original, signal) => port.recheck!(original.url, signal) : undefined,
         decide: (view, signal) => decide(ask, this.#c.persona ?? identity, view, signal),
-        verify: (view, text, signal) => verify(ask, view, text, signal),
-        publish: (opening, signal) => this.#publish(g, opening, signal),
+        verify: (view, text, signal) => verify(ask, view, text, signal, (label) => { direction = label; }),
+        publish: (opening, signal) => {
+          openingId = opening.id;
+          return this.#publish(g, opening, signal);
+        },
       }, port.signal);
+      // A proposal, changed source or uncertain send is never a memory.
+      if (result === "accepted" && direction && openingId && !this.#hold && !this.#active.size
+        && !this.#closed && !port.signal.aborted && this.#state?.core === core) {
+        try {
+          if (!core.pending() && core.lastOpening()?.id === openingId) {
+            core.setPersona({ interests: rememberDirection(core.persona(), direction) });
+          }
+        } catch {
+          port.log("expression-unavailable");
+        }
+      }
       if (result !== "idle") port.log("review-" + result);
       return result;
     } catch {

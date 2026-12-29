@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { grantFolder, openPdfNode } from "../../lulu-pet/pdf.mjs";
 import { gateway, isPaired, openProfile } from "../../lulu-pet/profile.mjs";
-import { fileName, listen, opening, query, reply, startModel } from "./fixture.mjs";
+import { feedback, fileName, listen, opening, query, reply, startModel } from "./fixture.mjs";
 
 const plugin = resolve(import.meta.dirname, "..");
 const cli = process.env.LULU_OPENCLAW_CLI
@@ -162,7 +162,7 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
         return chat;
       }
 
-      await send("我们聊聊北极星。");
+      await send("北极星" + feedback + "。");
       await host.waitFor("lulu:review-accepted", 85_000);
       await host.waitFor("lulu:transcript-only");
       assert.deepEqual(model.calls.map((c) => c.kind), ["CHAT", "OBSERVE", "DECIDE", "VERIFY"]);
@@ -170,6 +170,7 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
       assert.deepEqual(await openings(), ["assistant"]);
       const [next] = await send("你刚才问了什么？");
       assert.ok(next.reference, "next provider request should include the accepted opening as assistant data");
+      assert.ok(next.reflection && next.curiosity, "owner feedback and verified curiosity inform future expression");
 
       const offline = await send("帮我在 Mac 上找北极星 PDF。", true);
       assert.equal(offline[1].toolResult.state, "mac-offline");
