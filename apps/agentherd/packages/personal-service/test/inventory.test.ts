@@ -1,8 +1,11 @@
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { documentEvidence } from "../src/evidence.ts";
 import type { ImportSnapshot, MappingProof, SourceRecord } from "../src/import.ts";
 import { originalsAt } from "../src/originals.ts";
 import { inventoryHistory, PersonalService, reconcileHistory } from "../src/run.ts";
+import { withDatabase } from "./migration/database.ts";
+import { legacyWithdrawals } from "./migration/legacy-withdrawals.ts";
 import { file, ref, snapshot } from "./migration/snapshot.ts";
 
 const owner = "private-owner";
@@ -539,4 +542,70 @@ it("preserves both edits when a private archive edition occupies the next versio
   } finally {
     service.close();
   }
+});
+
+it("repairs the old writer's withdrawn lineages and projected bodies before any replay", () => {
+  withDatabase((_open, dir) => {
+    const path = join(dir, "legacy.sqlite");
+    const { token, profile, artifactId } = legacyWithdrawals(path, owner);
+    for (const run of [1, 2]) {
+      const s = new PersonalService({ path });
+      try {
+        const page = s.devices.history(token, 0);
+        expect(page.latest).toBe(5);
+        expect(page.messages.map((m) => m.text).filter(Boolean)).toEqual(["keep"]);
+        expect(page.messages.find((m) => m.text === "keep")?.replyTo).toBeUndefined();
+        expect(s.timeline.search(owner, "hidden", page.latest)).toEqual([]);
+        expect(s.timeline.context(owner, page.latest).map((m) => m.text)).toEqual(["keep"]);
+        expect(s.devices.list(token)).toEqual([]);
+        for (const revision of [1, 2])
+          expect(s.devices.read(token, artifactId, revision)).toBeUndefined();
+        expect(s.archive.current(owner, profile, "action", "receipt")?.state).toBe("withdrawn");
+        expect(s.archive.audit(owner, profile).filter((r) => r.outcome === "deleted")).toHaveLength(
+          4,
+        );
+        expect(s.actions.list(owner)).toEqual([]);
+        if (run === 1) s.importHistory(owner, batch({ ...ref("trace", "new"), at: 15 }));
+      } finally {
+        s.close();
+      }
+    }
+  });
+});
+
+it.each([3, 12])("leaves peak unknown when a retired original has %i retained bytes", (size) => {
+  const s = new PersonalService({ path: ":memory:" });
+  try {
+    const present = batch({ ...document, bytes: document.bytes?.slice(0, size) });
+    const retired = batch({ ...ref("document", document.id), at: 20, state: "withdrawn" });
+    for (const source of [present, retired]) s.importHistory(owner, source);
+    const retained = s.store.db
+      .prepare(`SELECT
+      coalesce((SELECT sum(length(bytes)) FROM pa_versions),0) AS complete,
+      coalesce((SELECT sum(length(bytes)) FROM pa_parts),0) AS staged`)
+      .get();
+    expect(retained).toEqual({ complete: size === 12 ? 12 : 0, staged: size === 3 ? 3 : 0 });
+    expect(inventoryHistory(owner, [present, retired], budget).capacity).toMatchObject({
+      originalBytes: 0,
+      localPeakBytes: null,
+      totalBytes: null,
+    });
+  } finally {
+    s.close();
+  }
+});
+
+it("does not expose or partly retire legacy history when one withdrawal proof is invalid", () => {
+  withDatabase((open, dir) => {
+    const path = join(dir, "legacy.sqlite");
+    legacyWithdrawals(path, owner);
+    const db = open("legacy.sqlite");
+    db.exec("UPDATE pi_records SET proof='changed' WHERE type='document' AND version=2");
+    db.close();
+    expect(() => new PersonalService({ path })).toThrow("withdrawal failed integrity");
+    const check = open("legacy.sqlite");
+    expect(check.prepare("SELECT 1 FROM pi_records WHERE deleted=1").get()).toBeUndefined();
+    expect(check.prepare("SELECT 1 FROM pa_retired").get()).toBeUndefined();
+    expect(check.prepare("SELECT count(*) AS n FROM personal_messages").get()?.n).toBe(3);
+  });
 });

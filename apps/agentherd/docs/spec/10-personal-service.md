@@ -108,7 +108,11 @@ rows in one snapshot as conflicts. A missing, partial or invalid original
 remains unresolved. A path alone supplies no bytes.
 
 Treat a withdrawn message or original as a terminal deletion for that lineage.
-Retain the withdrawal marker without the withdrawn body. An action marked
+Retain the withdrawal marker without projecting the withdrawn body. On startup
+the service writer first reconciles legacy withdrawals, all revisions in
+their lineage and previously projected history, in one transaction. Check
+owner and source proofs before retiring anything. Do not upgrade a
+query-only source. An action marked
 withdrawn remains an inert receipt. Keep unpublished original bytes available
 for offline verification only. Hide that edition from history references,
 device reads and lists, incomplete transfers, pickup and model evidence.
@@ -132,7 +136,10 @@ bytes equal original bytes plus metadata, indexes, peak upload staging, growth
 allowance and the cutover copy. Add off-site backup bytes separately for the
 combined total. Supply each allowance in nonnegative whole bytes. An omitted
 size stays unknown (`null`), including in sums that depend on it. Any unresolved
-gap blocks a complete peak estimate. A real source inventory, including backups,
+gap blocks a complete peak estimate. A retired original also leaves peak and
+combined capacity unknown. Existing targets may retain the full bytes or a
+partial upload even after retirement. The visible original total excludes
+those bytes. A real source inventory, including backups,
 recoverable Git revisions and uncommitted edits, requires separate access.
 
 ### Scoped owner memory
