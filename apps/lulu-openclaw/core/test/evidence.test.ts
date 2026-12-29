@@ -70,7 +70,7 @@ test("correction, scoped pause, stop, resume and expiry are independent of the h
 
 test("forgetting removes the right evidence and blocks a late extraction even under a different id", (t) => {
   const file = privateFile(t);
-  const { engine, open, control } = example(t, {}, file);
+  const { engine, open, clock } = example(t, {}, file);
   const mixed = { ...first, id: "private-turn-id", text: first.text + "未涉及的私人文字" };
   engine.observe(mixed, [watch]);
   engine.observe({ ...first, id: "other", text: "先聊数学" }, [
@@ -78,7 +78,8 @@ test("forgetting removes the right evidence and blocks a late extraction even un
   ]);
   const queued = { ...first, id: "delayed", at: start + 1 };
   engine.observe(queued);
-  control("forget");
+  const forget = { ...first, id: "forget", at: clock.at, text: "忘记可解释性" };
+  assert.equal(engine.observe(forget, [{ action: "forget", topic: watch.topic, excerpt: forget.text }]), "queued");
   engine.close();
   const reopened = open();
   assert.equal(reopened.pending(), 1);

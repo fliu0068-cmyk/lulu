@@ -38,7 +38,28 @@ CREATE INDEX recent_openings ON attempts(at);
 CREATE TABLE last_opening (
   id INTEGER PRIMARY KEY CHECK(id = 1), topic TEXT, body TEXT NOT NULL
 );
-PRAGMA user_version = 1;`;
+CREATE TABLE classified (seq INTEGER PRIMARY KEY REFERENCES turns(seq), body TEXT NOT NULL);
+PRAGMA user_version = 2;`;
+
+// Retain only an opaque target for controls. A delayed classification
+// never needs the original command text or an account identifier.
+interface BoundChange {
+  action: Change["action"];
+  key: string;
+  previous: string;
+  grant?: Pick<Change, "topic" | "excerpt" | "dueAt" | "until">;
+}
+
+function bind({ action, topic, previous, excerpt, dueAt, until }: Change): BoundChange {
+  const key = labelKey(topic);
+  const item: BoundChange = { action, key, previous: previous === undefined ? key : labelKey(previous) };
+  if (action === "watch" || action === "followup" || action === "correct") {
+    item.grant = { topic, excerpt };
+    if (dueAt !== undefined) item.grant.dueAt = dueAt;
+    if (until !== undefined) item.grant.until = until;
+  }
+  return item;
+}
 
 export interface Work {
   kind: Kind;
@@ -97,8 +118,12 @@ export class Ledger {
           const initial: Persona = { mood: "curious", interests: [], reflection: "" };
           db.prepare("INSERT INTO profile(id,scope,persona) VALUES(1,?,?)")
             .run(this.scope, JSON.stringify(initial));
-        } else if (version !== 1 || db.prepare("SELECT scope FROM profile WHERE id=1").get()?.scope !== this.scope) {
+        } else if ((version !== 1 && version !== 2) ||
+            db.prepare("SELECT scope FROM profile WHERE id=1").get()?.scope !== this.scope) {
           throw Error("Wrong initiative profile or schema");
+        } else if (version === 1) {
+          db.exec(`CREATE TABLE classified (seq INTEGER PRIMARY KEY REFERENCES turns(seq), body TEXT NOT NULL);
+            PRAGMA user_version = 2;`);
         }
       });
     } catch (error) {
@@ -148,7 +173,12 @@ export class Ledger {
 
   list(): Interest[] {
     const now = this.now();
-    return this.db.prepare("SELECT body,dueAt,state FROM interests ORDER BY dueAt,key").all().map((row) => {
+    // Do not reintroduce a withdrawn label into a later classification
+    // prompt while an older, still-unclassified turn blocks the queue.
+    return this.db.prepare(`SELECT body,dueAt,state FROM interests WHERE key NOT IN (
+        SELECT json_extract(value,'$.key') FROM classified,json_each(classified.body)
+        WHERE json_extract(value,'$.action')='forget'
+      ) ORDER BY dueAt,key`).all().map((row) => {
       const item = readInterest(row)!;
       if (item.until <= now && (item.state === "active" || item.state === "paused")) item.state = "expired";
       return item;
@@ -191,26 +221,55 @@ export class Ledger {
       const row = this.db.prepare("SELECT seq FROM turns WHERE tag=? AND pending=1").get(tag);
       if (!row) return "duplicate";
       const seq = Number(row.seq);
-      let stale = false;
-      for (const change of changes) {
-        if (!this.change(turn, seq, change)) stale = true;
+      const bound = changes.map(bind);
+      if (bound.length) {
+        this.db.prepare("INSERT INTO classified(seq,body) VALUES(?,?)").run(seq, JSON.stringify(bound));
+        for (const item of bound) {
+          if (["correct", "forget", "pause", "stop"].includes(item.action)) {
+            this.db.prepare("DELETE FROM last_opening WHERE topic=?").run(item.previous);
+          }
+        }
       }
       this.db.prepare("UPDATE turns SET pending=0 WHERE tag=?").run(tag);
       this.invalidate();
-      return stale ? "stale" : "applied";
+      return this.drain(seq, bound);
     });
   }
 
-  private change(turn: Turn, seq: number, change: Change): boolean {
-    const key = labelKey(change.topic);
-    const previous = change.previous === undefined ? key : labelKey(change.previous);
+  // A faster later classification must not overtake an earlier stop or
+  // rename. The queue and the interest mutation commit together, so a
+  // restart cannot lose a classified control or release the wrong barrier.
+  private drain(seq: number, current: BoundChange[]): TurnResult {
+    const ready = this.db.prepare(`SELECT t.seq,t.at,t.tag,c.body FROM classified AS c
+      JOIN turns AS t ON t.seq=c.seq
+      WHERE c.seq < COALESCE((SELECT min(seq) FROM turns WHERE pending=1),9223372036854775807)
+      ORDER BY c.seq`).all();
+    let result: TurnResult = current.length ? "queued" : "applied";
+    const targets = new Set(current.map((c) => c.key));
+    for (const row of ready) {
+      const index = Number(row.seq);
+      if (index === seq) result = "applied";
+      for (const item of JSON.parse(String(row.body)) as BoundChange[]) {
+        const applied = this.change(Number(row.at), String(row.tag), index, item);
+        if (!applied && index === seq) result = "stale";
+        if (applied && index > seq && (targets.has(item.key) || targets.has(item.previous))) {
+          result = "stale";
+        }
+      }
+      this.db.prepare("DELETE FROM classified WHERE seq=?").run(index);
+    }
+    return result;
+  }
+
+  private change(at: number, source: string, seq: number, change: BoundChange): boolean {
+    const { key, previous } = change;
     const restrictive = ["pause", "stop", "forget"].includes(change.action);
     for (const target of new Set([previous, key])) {
       const mark = this.db.prepare("SELECT at,seq,erased FROM marks WHERE key=?").get(target);
       if (!mark) continue;
       const previousBarrier = !restrictive && mark.erased === 1 && change.action !== "resume";
-      if (Number(mark.at) > turn.at ||
-          (mark.at === turn.at && (Number(mark.seq) >= seq || previousBarrier))) return false;
+      if (Number(mark.at) > at ||
+          (mark.at === at && (Number(mark.seq) >= seq || previousBarrier))) return false;
     }
     const old = this.get(previous);
     const action = change.action;
@@ -222,7 +281,7 @@ export class Ledger {
 
     const mark = (target: string, erased: boolean) => {
       this.db.prepare("INSERT OR REPLACE INTO marks(key,at,seq,erased) VALUES(?,?,?,?)")
-        .run(target, turn.at, seq, Number(erased));
+        .run(target, at, seq, Number(erased));
       this.db.prepare("DELETE FROM last_opening WHERE topic=?").run(target);
     };
     if (action === "forget" || key !== previous) {
@@ -230,15 +289,16 @@ export class Ledger {
       mark(previous, true);
       if (action === "forget") return true;
     }
-    if (action === "watch" || action === "followup" || action === "correct") {
+    if (change.grant) {
+      const grant = change.grant;
       const kind = action === "correct" ? old!.kind : action === "watch" ? "update" : "followup";
-      const until = change.until ?? turn.at + (kind === "followup" ? 3 : 14) * day;
+      const until = grant.until ?? at + (kind === "followup" ? 3 : 14) * day;
       this.put(key, {
-        kind, topic: change.topic, state: "active", at: turn.at, revision: seq,
-        source: digest(this.scope, turn.id), excerpt: change.excerpt, dueAt: change.dueAt ?? turn.at, until,
+        kind, topic: grant.topic, state: "active", at, revision: seq,
+        source, excerpt: grant.excerpt, dueAt: grant.dueAt ?? at, until,
       });
     } else if (old) {
-      if (action === "resume" && (old.until <= turn.at || !["paused", "stopped"].includes(old.state))) {
+      if (action === "resume" && (old.until <= at || !["paused", "stopped"].includes(old.state))) {
         return false;
       }
       const state = action === "resume" ? "active" :

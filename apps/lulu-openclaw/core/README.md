@@ -48,7 +48,11 @@ engine.close();
   A missing or invalid decision does not release that turn. `pending()`
   counts the remaining holds. To recover, review the exact original from
   the host's history and apply its verified changes. A different successful
-  turn cannot resolve an earlier hold.
+  turn cannot resolve an earlier hold. A valid decision behind a missing
+  classification returns `queued`. Keep it queued across restarts and
+  consume it in owner admission order once all earlier turns are resolved.
+  Unrelated chat may still proceed. A queued withdrawal prevents publication
+  immediately and suppresses a stale opening reference.
 - **Keep the scope.** Each change cites a unique unquoted excerpt. Watches
   and unfinished topics have separate due times. Use `correct` with the
   old label in `previous`. A later `pause` or `stop` wins over stale work.

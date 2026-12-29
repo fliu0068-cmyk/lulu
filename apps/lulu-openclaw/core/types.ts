@@ -20,7 +20,7 @@ export interface Change {
   until?: number;
 }
 
-export type TurnResult = "ignored" | "duplicate" | "pending" | "applied" | "invalid" | "stale";
+export type TurnResult = "ignored" | "duplicate" | "pending" | "queued" | "applied" | "invalid" | "stale";
 
 export interface Interest {
   topic: string;
