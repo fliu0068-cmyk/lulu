@@ -177,6 +177,24 @@ test("a failed or unverified turn stops related publication without blocking fut
   assert.deepEqual(calls, ["LULU_OBSERVE"]);
 });
 
+test("missing owner evidence suspends optional publication across restarts without manufacturing a turn", async (t) => {
+  const { service, make, logs, calls, posts, port } = rig(t);
+  assert.ok(service.prepare({}, device));
+  assert.equal(service.allowed("one", "session"), false);
+  assert.equal(readdirSync(join(port.directory, "lulu")).filter((file) => file.endsWith(".hold")).length, 1);
+  service.close();
+  const restarted = make();
+  t.after(() => restarted.close());
+  await restarted.review();
+  assert.ok(logs.includes("observation-held-until-session-reset"));
+  assert.deepEqual([calls, posts], [[], []]);
+  assert.ok(restarted.prepare(input, device));
+  assert.equal(restarted.allowed("one", "session"), true);
+  restarted.finish(success, complete);
+  await restarted.review();
+  assert.deepEqual([calls, posts], [[], []]);
+});
+
 test("a rejected model decision is held, never retried, and never echoed to diagnostics", async (t) => {
   const { service, port, posts, logs, observe } = rig(t);
   let count = 0;

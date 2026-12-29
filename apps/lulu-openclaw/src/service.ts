@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, lstatSync } from "node:fs";
+import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { Initiative, type Opening, type Receipt, type Turn } from "../core/index.ts";
@@ -91,12 +91,31 @@ export class Service {
   #open(id: string) {
     this.#current();
     if (this.#state?.id === id) return this.#state.core;
-    this.reset();
+    if (this.#state) this.reset();
     const port = this.#port;
+    const file = sessionDatabase(port.directory, this.#c, id);
+    this.#hold = !!lstatSync(file + ".hold", { throwIfNoEntry: false });
+    if (this.#hold) port.log("observation-held-until-session-reset");
     const core = new Initiative({ owner: this.#c.ownerId, sessionKey, now: port.now,
-      file: sessionDatabase(port.directory, this.#c, id), policy: this.#c.policy });
+      file, policy: this.#c.policy });
     this.#state = { id, core };
     return core;
+  }
+
+  // An authenticated input with no usable evidence might be a revocation.
+  // Never invent an owner turn. Persist only a marker scoped to this binding
+  // and session; a new message or a service restart cannot lift it.
+  #suspend(id: string) {
+    if (!this.#c.proactive) return;
+    this.#hold = true;
+    try {
+      const marker = sessionDatabase(this.#port.directory, this.#c, id) + ".hold";
+      if (!lstatSync(marker, { throwIfNoEntry: false })) {
+        writeFileSync(marker, "", { flag: "wx", mode: 0o600, flush: true });
+      }
+    } catch {
+      this.#port.log("hold-persistence-unavailable");
+    }
   }
 
   reset() {
@@ -154,14 +173,14 @@ export class Service {
       const text = event.currentUserMessageId && event.currentUserMessage
         ? event.currentUserMessage : matched ? candidate.text : active?.turn.text;
       if (!id || !text?.trim() || Buffer.byteLength(text) > 128 * 1024) {
-        this.#hold = true;
+        this.#suspend(ctx.sessionId);
         this.#port.log("missing-owner-admission");
         return prompt;
       }
       const key = fingerprint([source, id]);
       if (active && (active.turn.id !== key || active.turn.text !== text || active.sessionId !== ctx.sessionId)) {
         this.#active.delete(ctx.runId);
-        this.#hold = true;
+        this.#suspend(ctx.sessionId);
         this.#port.log("ambiguous-owner-admission");
         return prompt;
       }
@@ -171,20 +190,20 @@ export class Service {
       if (!active && core) {
         const result = core.observe(turn);
         if (result !== "pending") {
-          if (result !== "duplicate") this.#hold = true;
+          if (result !== "duplicate") this.#suspend(ctx.sessionId);
           this.#port.log("owner-admission-" + result);
           return prompt;
         }
       }
       if (this.#active.size >= 64 && !active) {
-        this.#hold = true;
+        this.#suspend(ctx.sessionId);
         this.#port.log("admission-overflow");
         return prompt;
       }
       this.#active.set(ctx.runId, { sessionId: ctx.sessionId, source, turn });
       return core ? { ...prompt, prependContext: personaContext(core.persona(), core.lastOpening()) } : prompt;
     } catch {
-      this.#hold = true;
+      this.#suspend(ctx.sessionId);
       this.#port.log("observation-unavailable");
       return prompt;
     }
@@ -281,6 +300,7 @@ export class Service {
       this.#current();
       if (!g || this.#hold || this.#active.size || (this.#state && this.#state.id !== g.sessionId)) return;
       const core = this.#open(g.sessionId);
+      if (this.#hold) return;
       const ask: Model = async (prompt, signal) => {
         if (!await this.#available(g, signal)) throw Error("Lulu generation changed");
         return port.model(prompt, signal);
