@@ -21,6 +21,8 @@ import { importOffline, readArchiveHistory, readHerderTurns } from "../src/offli
 import { captureArchive, restoreArchive, transferArchive } from "../src/offline-recovery.ts";
 import { installReminders } from "../src/reminders.ts";
 import { PersonalService } from "../src/run.ts";
+import { digest } from "../src/store.ts";
+import { legacyWithdrawals } from "./migration/legacy-withdrawals.ts";
 import {
   account,
   owner,
@@ -839,8 +841,38 @@ test("an encrypted delta distinguishes a later watch decision from losing an own
     "control",
   );
   db.exec("UPDATE personal_interests SET body=json_set(body,'$.state','stopped')");
+  const stopped = db.prepare("SELECT body FROM personal_interests").get()?.body;
+  if (typeof stopped !== "string") throw Error("missing stopped watch");
+  const assistant = s.timeline.publish(owner, "later", "An assistant reply");
+  const later = ownerInput(s, "An unrelated owner input");
+  for (const [name, sequence] of [
+    ["assistant", assistant.seq],
+    ["stale", later.seq],
+  ] as const) {
+    db.prepare(
+      "UPDATE personal_interests SET body=json_set(body,'$.state','active','$.seq',?)",
+    ).run(sequence);
+    await expect(captureArchive(s.store, owner, path(name), key, base)).rejects.toThrow("control");
+    db.prepare("UPDATE personal_interests SET body=?").run(stopped);
+  }
   const resume = ownerInput(s, "Resume Rust");
   expect(interests.change(owner, resume.id, "Rust", { kind: "resume" })?.state).toBe("active");
+  const authorized = db.prepare("SELECT body FROM personal_interests").get()?.body;
+  if (typeof authorized !== "string") throw Error("missing owner decision");
+  for (const [index, change] of [
+    { owner: "other" },
+    { control: { ...JSON.parse(authorized).control, source: later.id } },
+    { control: undefined },
+    { mandateSeq: original.seq, resumeSeq: null },
+  ].entries()) {
+    db.prepare("UPDATE personal_interests SET body=?").run(
+      JSON.stringify({ ...JSON.parse(authorized), ...change }),
+    );
+    await expect(
+      captureArchive(s.store, owner, path(`unauthorized-${index}`), key, base),
+    ).rejects.toThrow("control");
+  }
+  db.prepare("UPDATE personal_interests SET body=?").run(authorized);
   const changed = await captureArchive(s.store, owner, path("resumed"), key, base);
   const forget = ownerInput(s, "Forget Rust");
   interests.change(owner, forget.id, "Rust", { kind: "forget" });
@@ -884,5 +916,175 @@ baseTest("a first-seen withdrawal adds no message or original on cold import or 
     });
   } finally {
     target.close();
+  }
+});
+
+baseTest.each([3, 12])(
+  "a cold target never materializes %i bytes from a retired upload",
+  (size) => {
+    const target = new PersonalService({ path: ":memory:" });
+    try {
+      const original = {
+        ...file("attachment", "removed", Buffer.from("abcdefghijkl")),
+        sourceMessage: undefined,
+      };
+      const present = {
+        ...snapshot(owner),
+        rows: [{ ...original, bytes: original.bytes?.slice(0, size) }],
+      };
+      const withdrawal = {
+        ...present,
+        position: 2,
+        rows: [{ ...ref("attachment", original.id), at: 22, state: "withdrawn" as const }],
+      };
+      const source = [present, withdrawal];
+      const before = JSON.stringify(source);
+      const loaded = importOffline(target, owner, source);
+      expect(loaded.counts).toMatchObject({ versions: 0, messages: 0 });
+      expect(loaded.first.every((entry) => entry.versions === 0)).toBe(true);
+      expect(
+        target.store.db
+          .prepare(`SELECT (SELECT count(*) FROM pa_uploads) AS uploads,
+      (SELECT count(*) FROM pa_parts) AS parts, (SELECT count(*) FROM pa_versions) AS versions`)
+          .get(),
+      ).toEqual({ uploads: 0, parts: 0, versions: 0 });
+      expect(
+        target.archive.current(owner, present.profile, "attachment", original.id),
+      ).toMatchObject({ deleted: true, state: "withdrawn" });
+      expect(JSON.stringify(source)).toBe(before);
+    } finally {
+      target.close();
+    }
+  },
+);
+
+test("sent content can be withdrawn across a checkpoint while its sent action stays permanent", async ({
+  fixture,
+}) => {
+  const { service: s, path, key } = fixture;
+  const message = {
+    ...ref("message", "published"),
+    role: "assistant" as const,
+    text: "delivered draft",
+    at: 60,
+    state: "sent" as const,
+    links: [ref("document", "published")],
+  };
+  const original = {
+    ...file("document", "published", Buffer.from("delivered")),
+    sourceMessage: ref("message", "published"),
+    state: "sent" as const,
+  };
+  const receipt = { ...ref("action", "independent"), at: 61, state: "sent" as const };
+  const source = { ...snapshot(owner), position: 2, rows: [message, original, receipt] };
+  s.importHistory(owner, source);
+  const base = await captureArchive(s.store, owner, path("sent"), key);
+  s.importHistory(owner, {
+    ...source,
+    position: 3,
+    rows: [
+      { ...message, state: "withdrawn" },
+      { ...original, state: "withdrawn" },
+    ],
+  });
+  const after = await captureArchive(s.store, owner, path("withdrawn"), key, base);
+  const restored = restoreArchive(
+    [base.directory, after.directory],
+    after.checkpoint,
+    path("copy"),
+    key,
+  );
+  const copy = new PersonalService({ path: restored.path });
+  try {
+    expect(copy.archive.current(owner, source.profile, "action", "independent")).toEqual(receipt);
+    expect(copy.timeline.search(owner, "delivered draft", 100)).toEqual([]);
+    expect(copy.archive.resolve(owner, source.profile, "document", "published", 1)).toBeUndefined();
+  } finally {
+    copy.close();
+  }
+  const replace = s.store.db.prepare(
+    "UPDATE pi_records SET item=?,proof=? WHERE type='action' AND source='independent'",
+  );
+  const altered = JSON.stringify({ ...receipt, state: "unknown" });
+  replace.run(altered, digest(altered));
+  await expect(captureArchive(s.store, owner, path("changed-action"), key, after)).rejects.toThrow(
+    /history rewritten|receipt lost/,
+  );
+  const saved = JSON.stringify(receipt);
+  replace.run(saved, digest(saved));
+  s.importHistory(owner, { ...source, position: 4, rows: [{ ...receipt, deleted: true }] });
+  await expect(captureArchive(s.store, owner, path("lost-action"), key, after)).rejects.toThrow(
+    "receipt lost",
+  );
+});
+
+test("captures a previously projected legacy withdrawal after opening the upgraded writer", async ({
+  fixture,
+}) => {
+  const { path, key } = fixture;
+  const legacy = path("legacy.sqlite");
+  const { profile } = legacyWithdrawals(legacy, owner);
+  const source = new PersonalService({ path: legacy });
+  try {
+    source.inbox.bind(account, 0);
+    const base = await captureArchive(source.store, owner, path("base"), key);
+    const restored = restoreArchive([base.directory], base.checkpoint, path("copy"), key);
+    const copy = new PersonalService({ path: restored.path });
+    try {
+      expect(copy.timeline.search(owner, "hidden", 100)).toEqual([]);
+      expect(copy.archive.current(owner, profile, "action", "receipt")?.state).toBe("withdrawn");
+      expect(
+        copy.archive.audit(owner, profile).filter((row) => row.outcome === "deleted"),
+      ).toHaveLength(4);
+    } finally {
+      copy.close();
+    }
+  } finally {
+    source.close();
+  }
+});
+
+test("a new watch needs matched admitted evidence and can retain its version on a later quiet control", async ({
+  fixture,
+}) => {
+  const { service: s, path, key } = fixture;
+  const interests = new Interests(s.store, s.timeline, "UTC");
+  const base = await captureArchive(s.store, owner, path("base"), key);
+  const input = ownerInput(s, "Watch Zig");
+  const topic = interests.record(owner, input.id, {
+    topic: "Zig",
+    matter: "release",
+    kind: "watch",
+    subject: "self",
+    span: [0, input.text.length],
+    until: input.at + 600000,
+  });
+  expect(topic).toBeDefined();
+  const { db } = s.store;
+  db.exec("UPDATE personal_interest_evidence SET version=version+1");
+  await expect(captureArchive(s.store, owner, path("wrong-edition"), key, base)).rejects.toThrow(
+    "control evidence",
+  );
+  db.exec("UPDATE personal_interest_evidence SET version=version-1");
+  const watch = await captureArchive(s.store, owner, path("watch"), key, base);
+  const quiet = ownerInput(s, "Quiet today");
+  expect(interests.change(owner, quiet.id, "Zig", { kind: "quiet" })).toMatchObject({
+    seq: quiet.seq,
+    version: input.seq,
+    mandateSeq: input.seq,
+  });
+  const later = await captureArchive(s.store, owner, path("quiet"), key, watch);
+  const restored = restoreArchive(
+    [base.directory, watch.directory, later.directory],
+    later.checkpoint,
+    path("copy"),
+    key,
+  );
+  const copy = new DatabaseSync(restored.path, { readOnly: true });
+  try {
+    const row = copy.prepare("SELECT body FROM personal_interests").get();
+    expect(JSON.parse(String(row?.body)).control.source).toBe(quiet.id);
+  } finally {
+    copy.close();
   }
 });

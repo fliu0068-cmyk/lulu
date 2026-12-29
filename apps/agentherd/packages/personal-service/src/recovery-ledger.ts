@@ -230,7 +230,11 @@ export function recoveryBarriers(db: DatabaseSync) {
     "SELECT 'message' AS kind,id FROM personal_messages WHERE kind='deleted'",
     "SELECT 'archive' AS kind,object FROM pi_records WHERE deleted=1",
     "SELECT 'original' AS kind,artifact FROM pa_retired",
-    "SELECT 'control' AS kind,object,proof FROM pi_records WHERE deleted=0 AND json_extract(item,'$.state') IN ('sent','unknown','stopped','withdrawn')",
+    // Content may later be withdrawn. The independent action and delivery
+    // receipts remain permanent even after their associated body is retired.
+    `SELECT 'control' AS kind,object,proof FROM pi_records WHERE deleted=0
+      AND type NOT IN ('message','document','attachment','html')
+      AND json_extract(item,'$.state') IN ('sent','unknown','stopped','withdrawn')`,
   ]) {
     for (const row of db.prepare(sql).iterate()) result.add(digest(JSON.stringify(row)));
   }

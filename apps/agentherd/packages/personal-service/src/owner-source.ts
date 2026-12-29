@@ -2,7 +2,7 @@ import { digest, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
 
-export function derivedCopy(store: PersonalStore, owner: string, id: string) {
+export function derivedCopy(store: Pick<PersonalStore, "db">, owner: string, id: string) {
   const { db } = store;
   if (
     !db

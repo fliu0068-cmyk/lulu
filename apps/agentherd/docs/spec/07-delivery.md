@@ -1045,7 +1045,13 @@ twice. Require zero new messages, originals, deliveries and actions. Carry
 a scheduled reminder through a real stop, then try to retime, remove or
 reactivate it. Check pending and interrupted memory jobs in a detached copy,
 advance and rewind a forget marker, change a stopped watch at the same
-sequence, and allow a later resume and forget. Verify that no partial image
+sequence, and try to advance it using an assistant reply or a stale source.
+Reject mismatched watch evidence. Accept a genuine later resume, forget,
+new watch and quiet control. Retire sent content while keeping its sent
+action receipt. Refuse a delta that loses the receipt. Check cold imports
+of complete and partial retired originals against the actual upload,
+part and version tables. Capture and restore a legacy profile with a
+previously projected withdrawal. Verify that no partial image
 is published and that the old writer cannot act. The directories simulate
 machines. Do not use these results as evidence of
 physical failover, real phone delivery, full migration or live listener exclusion.
