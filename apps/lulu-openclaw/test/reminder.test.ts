@@ -182,6 +182,38 @@ test("adding a job never trusts a supplied time or body; a failed or mismatched 
   }
 });
 
+test("the owner can follow nextOffset to find and cancel a reminder beyond the first 50 jobs", t => {
+  const r = rig(t);
+  r.send("drink");
+  r.owner({ ...turn, id: "cancel", text: "取消喝水的提醒" });
+  const inventory = [...Array.from({ length: 50 }, (_, n) => "earlier-" + n), "drink"];
+  const list = (offset?: number) => r.gate.before(event({ action: "list", offset, includeDisabled: true, limit: 200 }), ctx);
+  const first = list();
+  assert.deepEqual(first, { params: { action: "list", includeDisabled: false, limit: 50, offset: 0 } });
+  const nextOffset = first.params.offset + first.params.limit;
+  assert.ok(!inventory.slice(0, nextOffset).includes("drink"));
+  const second = list(nextOffset);
+  assert.deepEqual(second, { params: { action: "list", includeDisabled: false, limit: 50, offset: 50 } });
+  const jobId = inventory[second.params.offset];
+  assert.equal(jobId, "drink");
+  assert.ok("params" in r.gate.before(event({ action: "remove", jobId }, "cancel"), ctx));
+  assert.ok("block" in list(nextOffset));
+});
+
+test("pagination accepts only nonnegative safe integers and cannot change the owner or scope", t => {
+  const r = rig(t);
+  r.owner({ ...turn, text: "列出我的提醒" });
+  for (const offset of [0, 1, 51, 100, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(r.gate.before(event({ action: "list", offset }), ctx),
+      { params: { action: "list", includeDisabled: false, limit: 50, offset } });
+  }
+  for (const offset of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, "50", true, {}, []]) {
+    assert.ok("block" in r.gate.before(event({ action: "list", offset }), ctx));
+  }
+  assert.ok("block" in r.gate.before(event({ action: "list", offset: 50, agentId: "other" }), ctx));
+  assert.ok("block" in r.gate.before(event({ action: "list", offset: 50 }), { ...ctx, requester: {} }));
+});
+
 test("only the matching foreground owner can list, plan or change reminders", t => {
   const r = rig(t);
   for (const other of [{ ...ctx, trigger: "cron" }, { ...ctx, trigger: "memory" }, { ...ctx, trigger: undefined },

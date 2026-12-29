@@ -33,6 +33,42 @@ test("only an exact configured public topic can result in a search. The query is
   assert.notEqual(source?.version, article(url, html.replace(plain, plain + " Changed."), now)?.version);
 });
 
+test("research skips missing metadata, unrelated text and mismatched originals, then stops at the first verified hit", async () => {
+  const links = [origin + "/index", origin + "/other", origin + "/mismatch", url, origin + "/later"];
+  const reads: string[] = [];
+  const run = research([{ origin, topic: "Titan" }], async () => ({
+    provider: "fixture", result: { results: links.map(url => ({ url, snippet: "Titan" })) },
+  }), async (target) => {
+    reads.push(target);
+    const page = html.replace(url, target);
+    if (target === links[0]) return article(target, page.replace("datetime", "other"), now);
+    if (target === links[1]) return article(target, page.replaceAll("Titan", "Europa"), now);
+    if (target === links[2]) return article(url, html, now);
+    return article(target, page, now);
+  });
+  assert.deepEqual(await run({ topic: "Titan" }, signal), article(url, html, now));
+  assert.deepEqual(reads, links.slice(0, 4));
+});
+
+test("exhausted research never reads beyond five candidates or continues after cancellation", async () => {
+  const links = [...Array.from({ length: 5 }, (_, i) => origin + "/empty/" + i), url];
+  const controller = new AbortController();
+  const reads: string[] = [];
+  const run = research([{ origin, topic: "Titan" }], async ({ args }) => {
+    assert.equal(args.count, 5);
+    return { provider: "fixture", result: { results: links.map(url => ({ url })) } };
+  }, async (target, active) => {
+    reads.push(target);
+    if (active === controller.signal) controller.abort();
+    return target === url ? article(url, html, now) : null;
+  });
+  assert.equal(await run({ topic: "Titan" }, signal), null);
+  assert.deepEqual(reads, links.slice(0, 5));
+  reads.length = 0;
+  await assert.rejects(run({ topic: "Titan" }, controller.signal), { name: "AbortError" });
+  assert.deepEqual(reads, [links[0]]);
+});
+
 test("a hint never substitutes for a checked article. Reject other origins, credentials, fragments and query strings", async () => {
   for (const candidate of [origin + ".other.org/a", "http://research.example.org/a", origin + "/../foo",
     origin + "/a/b?key=x", origin + "/a#frag", origin + "/%2e%2e/local", origin + "@other.example.org/a"]) {

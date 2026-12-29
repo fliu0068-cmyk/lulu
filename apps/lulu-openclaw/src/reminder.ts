@@ -22,6 +22,7 @@ type Request = { kind: "add"; body: string; due: number } | { kind: "remove"; ta
 export const reminderGuidance = "仅当本人明确要求时操作单次主会话提醒。可用「十分钟后提醒我喝水」「明天 09:00 提醒我交作业」"
   + "「查看我的提醒」「取消喝水的提醒」。不确定时先问清时间和内容。使用 automations，先 plan（单个 names），同回合再 add"
   + "（job.schedule.kind=at、sessionTarget=main、wakeMode=now、payload.kind=systemEvent）。取消时先 list 再 remove 对应 jobId。"
+  + "列表有下一页时，用返回的 nextOffset 作为下一次 list 的 offset。"
   + "只按工具回执说明已建立或已取消，失败或未确认时不要重试。不承诺微信或手机收件。";
 
 const day = 86_400_000;
@@ -204,7 +205,9 @@ export class ReminderGate {
     if (this.#db.prepare("SELECT 1 FROM reminders WHERE evidence IN (?,?)")
       .get(evidence, hash(session, turn.source, turn.id))) return denied(duplicate);
     if (p.action === "list" && cmd.kind !== "add" && only(p, "action", "includeDisabled", "limit", "offset")) {
-      return { params: { action: "list", includeDisabled: false, limit: 50, offset: 0 } };
+      const offset = p.offset === undefined ? 0 : p.offset;
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return denied(blocked);
+      return { params: { action: "list", includeDisabled: false, limit: 50, offset } };
     }
     if (cmd.kind === "remove" && p.action === "remove" && only(p, "action", "jobId", "id")) {
       const job = p.jobId ?? p.id;

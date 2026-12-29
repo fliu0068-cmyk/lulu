@@ -33,9 +33,9 @@ export function research(sources: readonly Source[], search: Search, read: Read 
       if (!url) continue;
       const original = await read(url, signal);
       signal.throwIfAborted();
-      if (!original || original.url !== url) return null;
+      if (!original || original.url !== url) continue;
       const text = (original.title + " " + original.excerpt).normalize("NFKC").toLowerCase();
-      return text.includes(query.normalize("NFKC").toLowerCase()) ? original : null;
+      if (text.includes(query.normalize("NFKC").toLowerCase())) return original;
     }
     return null;
   };
