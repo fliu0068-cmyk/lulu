@@ -48,6 +48,10 @@ function localModule(id: string) {
 }
 const boundary: Plugin = {
   name: "personal-service-boundary",
+  load(id) {
+    // A re-export would retain the classifier and its schema initialization.
+    if (withoutMail && relative(root, id) === join("src", "mail-model.ts")) return "export {};";
+  },
   moduleParsed(info) {
     localModule(info.id);
   },
@@ -57,7 +61,18 @@ const boundary: Plugin = {
         throw Error(`Unexpected service output: ${output.fileName}`);
       for (const [id, module] of Object.entries(output.modules)) {
         const name = localModule(id);
-        if (module.renderedLength > 0) modules.add(name);
+        if (module.renderedLength > 0) {
+          // Intake must still honor a hold on a previously queued letter.
+          if (
+            withoutMail &&
+            /\/mail(?:-[\w-]+)?\.ts$/u.test(name) &&
+            (!name.endsWith("/mail-policy.ts") ||
+              module.renderedExports.length !== 1 ||
+              module.renderedExports[0] !== "defersMail")
+          )
+            throw Error("Mail implementation in a personal-only build");
+          modules.add(name);
+        }
       }
       for (const id of [...output.imports, ...output.dynamicImports]) {
         if (!allowed.has(id)) throw Error(`Unexpected runtime import: ${id}`);
@@ -92,12 +107,6 @@ if (Array.isArray(result) || !("output" in result) || result.output.length !== 1
 const [entry] = result.output;
 if (entry.type !== "chunk" || !modules.size || !imports.size)
   throw Error("Missing service module evidence");
-
-if (
-  withoutMail &&
-  [...modules].some((name) => /\/mail(?:-body|-model|-weekly|-evidence)?\.ts$/u.test(name))
-)
-  throw Error("Mail implementation in a personal-only build");
 
 // Claim the name only after compilation and lock validation. Never empty an existing directory.
 mkdirSync(dirname(destination), { recursive: true });

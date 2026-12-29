@@ -756,7 +756,7 @@ export class PersonalService {
       if (this.memory && pending.length > 1) turn.history = this.timeline.visible(fixed, input.seq);
       let ordinary = false;
       let impact: PendingImpact | undefined;
-      if (this.mail && last.actionable) {
+      if (mailSupported && this.mail && last.actionable) {
         const result = await this.mail.handle(owner, input.id, controller.signal);
         if (result.state !== "conversation") {
           if (
@@ -1108,7 +1108,13 @@ export class PersonalService {
       }
       // A normal turn can release earlier, unsent work only after a distinct judgment
       // about that work. Do not infer permission from a successful chat response.
-      if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
+      if (
+        mailSupported &&
+        this.mail &&
+        hasEffects &&
+        previousImpact === "unrelated" &&
+        last.actionable
+      ) {
         for (const step of this.actions.list(owner)) {
           if (!active() || controller.signal.aborted || this.actions.pauseReason(owner)) break;
           if (
@@ -1219,7 +1225,8 @@ export type {
   MailTurn,
   WeeklyRule,
 } from "./mail.ts";
-export { createMailClassifier } from "./mail-model.ts";
+// The sender-free build provides an empty module and omits this adapter from its API.
+export * from "./mail-model.ts";
 export {
   type MemoryExtraction,
   type MemoryExtractor,
