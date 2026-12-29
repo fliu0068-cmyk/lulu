@@ -1005,7 +1005,10 @@ export class PersonalService {
       if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
         for (const step of this.actions.list(owner)) {
           if (!active() || controller.signal.aborted || this.actions.pauseReason(owner)) break;
-          if (step.step === "mail:body" && step.state === "ready")
+          if (
+            (step.step === "mail:body" || step.step === "mail:attachment") &&
+            step.state === "ready"
+          )
             await this.mail.submit(owner, step.source);
         }
       }
@@ -1088,7 +1091,21 @@ export { createProviderStream } from "./conversation.ts";
 export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts";
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
-export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export type {
+  MailAccount,
+  MailContact,
+  MailDecision,
+  MailEnvelope,
+  MailFinal,
+  MailIntent,
+  MailOccurrence,
+  MailOptions,
+  MailResult,
+  MailTrace,
+  MailTurn,
+  WeeklyRule,
+} from "./mail.ts";
+export { createMailClassifier } from "./mail-model.ts";
 export {
   type MemoryExtraction,
   type MemoryExtractor,

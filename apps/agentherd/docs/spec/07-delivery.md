@@ -1138,6 +1138,153 @@ unattested text or a cancelled read. In the service test, connect this same
 adapter to the public loop and check that private context stays out of the
 search request. These fixtures do not contact the public internet.
 
+### E2E-LULU-MAIL-DRAFT-AND-DEFERRAL
+
+In `packages/personal-service/test/mail-model.test.ts`, use the Pi test
+stream to write A and then B. Propose A for “刚才那版”, C for a direct
+reply to B, and an old edition for a current or unnumbered report.
+Check that no wrong body is saved or submitted. Verify the latest draft,
+a direct quote of A, an explicit old edition and an independent writing
+request by inspecting the submitted bytes. A version in an address
+cannot select a document revision. Propose a nearby piece of advice or
+ordinary chat as the previous draft. No delivery action may be created.
+Remove the recorded composition before a conditional claim and check again.
+Exclude a draft and a document origin from automatic context. Check both the
+model input and the submission count. Select each again with an explicit
+quote or complete title. Exclude a draft while it waits for approval and
+check that the later claim cannot submit it.
+
+In `mail-service.test.ts`, make an earlier condition true while the
+classifier labels a direct pause as unrelated conversation. Insert a named
+recipient or the letter before the delivery verb. Move the addressed letter
+before the restriction too. Distinguish a name ending in 发 followed by a
+phone call from the same name followed by a mail command. Try pausing or
+cancelling a letter in either word order without a send verb. A quoted
+example or a subscription change must leave the pending letter alone.
+Repeat with a later message
+in the same batch and after restart. Compare a reported pause, a title,
+a private draft, a new independent request and a targeted continuation.
+In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
+reopening and ticking a due week. Count zero submissions while held.
+In `recovery-checkpoints.test.ts`, recover holds with and without the
+optional order table and reject loss of a recorded order.
+In `scripts/lulu-v2/weixin/personal-channel.test.mjs`, produce the draft
+through the writer. A mixed or unsupported correction from the owner must
+block the next send. Outsider messages must leave the exact body and recipient
+intact. Replaying either page must not submit again.
+
+### E2E-LULU-PERSONAL-MAIL
+
+Use the isolated [Pi stream tests](../../packages/personal-service/test/mail-model.test.ts)
+for NL01–08. Compare advice and execution, drafting and writing for immediate
+delivery, resolving a recipient after each, and stopping or continuing an
+existing conditional request after a quotation. Inspect the actual tool list,
+full text, evidence ranges, step order, recipient source and version. Change the
+model output independently. Reject a truncated interpretation, extra CC, foreign
+address, late withdrawal, missing condition, wrong edition and bare recipient.
+Force an incorrect delivery proposal on a writing-only turn and omit or shorten
+a prerequisite. Check that the draft survives with no pending delivery. Place
+the same name in an unmarked title, a condition and the real destination. Check
+the exact source span. Supply a complete address after an unknown name. Repeat
+with actual directory choices, an unrelated address and a pause in the reply.
+Repeat with a direct prefix joined to an address, a different local part, a
+domain suffix, a path and a second address. Compare status inquiries with
+affirmative directives. Try to release a conditional step through a status
+question or a qualified clarification. Check that neither creates a submission.
+Exclude an attachment explicitly and request another file in a separate clause.
+Bracket both a saved copy and a file title. Inspect the model candidates and
+verify the attached bytes for the requested edition. With a missing edition,
+check the precise file label on the receipt and the original source range.
+Extend a proposed private copy name across a status question, a prerequisite
+or a missing photo, with and without punctuation. Preserve the chat draft
+without storing the false title or creating a delivery step. Compare a marked
+free-form name and a short copy name. Supply an address whose local part starts
+with `to`. Try the full address, a truncated proposal and a separate English
+prefix. Check the exact envelope and continuation range. Offer a date, duration
+or cadence to the one-shot workflow. Even a positive condition snapshot must
+leave zero steps. Keep a date inside a marked title and address literal.
+Try a holiday, a month boundary, an unknown prerequisite and a second
+action joined to a review. Only supported workflow facts can reach the
+satisfaction callback. Check a review plus every advisor's signature as
+one literal condition. Deny or defer a marked private save, truncate a name
+before a number and cite only the later delivery. Check the artifact list
+for zero writes. Repeat for a standalone save and a failed attachment.
+Compare an affirmative private save and a quoted body with a new copy name.
+Omit the edition of a marked attachment. Only an independently requested
+copy may be stored. No attachment manifest or submission may result.
+Repeat with two complete file clauses and a bare filename without a
+version. Read back the exact private bytes. Append a retraction to the
+filename before the version. Expect zero new copies. Place the workflow
+condition after a separate save. Check the copy now and the submission
+only after the workflow passes.
+
+Propose a recipient that includes a denial, a delayed save, a date, another
+action or a file request. Repeat without punctuation, with a matching
+directory label, an author reference, a mismatched address type and a
+shortened name. Try a new name or address on the next turn. Check for
+zero copies, claims and submissions. Omit a known ambiguous name and
+try to replace the choices with an address. Compare a verified short name,
+a complete address and a genuine unknown salutation followed by a direct
+answer. Check both source ranges and the actual envelope.
+
+Give the scripted Pi model two verified contacts with overlapping names and
+different addresses. End the longer name with a delivery verb. Propose both
+names for the same writing-only request. Expect only the chat draft. Add a
+separate directive before or after the full name, then try a separated
+short name. Inspect the exact destination, evidence ranges and submission
+count. Repeat as a direct reply and a weekly mandate with a matching final.
+Try to hide a date, denial or enclosure in a matching label. Check for zero
+copies, actions, occurrences and submissions. Make directory lookup throw
+before selection. Check the outage message and the bytes of an independent
+copy, then try a replacement address. Compare a direct address during the
+outage. Add a newly matching contact before a reply or a longer label over
+the only delivery verb before retry. Change or lose the target before a
+weekly occurrence. Neither retry nor a repeated tick can submit the old
+interpretation.
+
+Remove the shorter contact. Give the only verified name a denial, a time
+or a request to attach a picture. Repeat as a direct reply, a choice
+qualifier, a conditional retry and a weekly request with a matching final.
+Check the retained draft, the request for a complete address and zero
+unintended writes or submissions. Compare a clear teacher title and a
+complete name ending in a delivery verb. Mix a valid choice with an
+unverified match or a bad address before the first instruction and before
+a reply. Try empty and duplicate identifiers and an empty qualifier.
+Verify that the chat draft and private copy survive, no free replacement
+address is accepted and the directory problem is visible. Compare a real
+empty result and invalid records for another owner or another name.
+Add blank, whitespace-only and unrelated malformed names before selection,
+a conditional retry and a weekly occurrence. The original target must
+receive one envelope and the standing rule must survive. Compare a broken
+matching label and an unverified namesake. Neither can permit a different
+address or a submission.
+
+In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
+verify body, attachment and weekly results separately. Compare exact bytes,
+then corrupt, retire or rename the source, revoke support and change the account.
+A name inside a filename must never become a destination. A quoted body can
+have an independent named attachment. Request two files with only one in
+storage. Omit a requested edition or disable attachment support. Verify zero
+mail claims and retrieve the exact independently saved bytes through a fake
+owner pickup. Request a weekly attachment, advance to a matching final and
+check that no body-only schedule or submission exists. Repeat with the file
+instruction hidden in the proposed title, condition or recipient. For a
+recipient that includes a request to enclose photos, supply only a name
+on the next turn. Inspect the standing rule, due occurrence and envelope
+counts. Compare a genuine unknown recipient and valid reply. A matching final under
+the false title cannot trigger a submission. Supply a final with the same
+literal condition as a request to enclose photos. Advance to the due minute
+and expect no rule, occurrence or submission. Compare an explicit final
+with a complete approval condition in both supported languages. Verify an
+ordinary unmarked title and a marked title about attachments. Inject a local clock, repeated ticks,
+an absent or conflicting final, different time zones, revised rules, a stop,
+a gap, interruption before claim and timeout after claim. Reopen the writer.
+Inspect receipts and count actual submissions across recovery. Retain the
+[paired service](../../packages/personal-service/test/mail-service.test.ts) and
+[action fault](../../packages/personal-service/test/action-faults.test.ts) checks
+for WX01, WX02, WX08, T04–06 and T13. Scripted streams and local adapters do
+not measure a real model or prove live email delivery.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.

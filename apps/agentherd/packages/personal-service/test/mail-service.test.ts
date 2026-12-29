@@ -191,6 +191,22 @@ test("after an unrelated message, a satisfied one-shot request continues only on
 });
 
 test.each([
+  ["准备好后把简历投给王老师", "准备好"],
+  ["通过后把周报发给王老师", "通过"],
+])(
+  "an instruction about an existing file cannot authorize a replacement draft: %s",
+  async (text, when) => {
+    const x = await setup({ satisfied: () => true });
+    x.queue.push({ op: "compose-send", draft: "Unrequested", recipient, when });
+    const [request] = x.s.receive(x.batch(text));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("held");
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+    expect(x.send).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
   { text: "先别投，只写一版简历", batched: true },
   { text: "先别投，只保存刚才那版为《简历.md》", batched: true },
   { text: "先别投，只写一版简历", batched: false },
@@ -200,8 +216,8 @@ test.each([
   async ({ text, batched }) => {
     let ready = false;
     const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
-    x.queue.push({ op: "compose-send", draft: "Ready", recipient, when: "准备好" });
-    const [request] = x.s.receive(x.batch("准备好后把简历投给王老师"));
+    x.queue.push({ op: "compose-send", draft: "Ready", recipient, when: "审核通过" });
+    const [request] = x.s.receive(x.batch("审核通过后，写好就发给王老师。"));
     await x.s.idle(owner);
     expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
     x.s.timeline.publish(owner, "draft", "Private draft");
@@ -227,7 +243,7 @@ async function deferredMail(drafts = ["First", "Second"]) {
   const x = await setup({ satisfied: () => ready }, 5000, interpretOriginals);
   for (const draft of drafts) {
     x.queue.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
-    x.s.receive(x.batch(`通过后把${draft}发给王老师`));
+    x.s.receive(x.batch("通过后给王老师写好就发。"));
     await x.s.idle(owner);
   }
   const steps = x.s.actions.list(owner);
@@ -544,7 +560,7 @@ test.each([true, false])(
 test("a receipt exposes the fixed document without a caller supplying a database ID", async () => {
   const classify = vi.fn(async ({ input, documents }: MailTurn) => {
     const [item] = documents;
-    if (!item || item.title !== "Report") throw Error("Missing document selection");
+    if (item?.title !== "Report") throw Error("Missing document selection");
     const body = { kind: "document" as const, artifactId: item.artifactId, version: item.version };
     return { op: "send" as const, source: input.id, text: input.text, recipient, body };
   });
@@ -643,8 +659,9 @@ test.each(["uncertain", "unavailable", "batch", "contradiction", "pickup"] as co
       bytes: Buffer.from("Report"),
     });
     x.queue.push({ op: "compose-send", draft: "Ready document", recipient, when: "通过" });
-    const [request] = x.s.receive(x.batch("通过后发给王老师"));
+    const [request] = x.s.receive(x.batch("通过后写好发给王老师"));
     await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
     ready = true;
     if (mode === "unavailable") x.classify.mockRejectedValueOnce(Error("No budget"));
     else if (mode === "contradiction")
@@ -697,11 +714,11 @@ test.each([true, false])(
     const origin = x.s.timeline.publish(owner, "original", "Same source");
     for (let n = 0; n < 12; n++)
       x.s.artifacts.save(owner, {
-        title: n === 0 || (duplicate && n === 11) ? "Old report" : "Recent " + n,
-        requestId: "copy-" + n,
+        title: n === 0 || (duplicate && n === 11) ? "Old report" : `Recent ${n}`,
+        requestId: `copy-${n}`,
         kind: "document",
         sourceMessage: origin.id,
-        bytes: Buffer.from("Body " + n),
+        bytes: Buffer.from(`Body ${n}`),
       });
     x.s.receive(x.batch("把 Old report 第一版发给王老师。"));
     await x.s.idle(owner);
@@ -792,4 +809,98 @@ test("a quoted original may be privately saved under a new title without being s
   expect(copy?.artifactId).not.toBe(first.artifactId);
   expect(x.send).not.toHaveBeenCalled();
   expect(x.classify.mock.calls[1][0].documents.map((d) => d.title)).toEqual(["原稿"]);
+});
+
+test.each([
+  ["先别发了，只写一版材料。", true],
+  ["写一封信，别发。", true],
+  ["先暂停发送。", true],
+  ["先别给王老师发了，只写一版。", true],
+  ["请不要把那封邮件发出去。", true],
+  ["先不要给王老师寄这封信。", true],
+  ["先别把那封信发给王老师。", true],
+  ["他原话是“先别给王老师发”。", false],
+  ["先别给王老师发言稿打分。", false],
+  ["先别给王小发打电话。", false],
+  ["别替王小发问好。", false],
+  ["请给王老师的那封信先不要寄。", true],
+  ["先别给王小发发邮件。", true],
+  ["给王老师的那封邮件先别发。", true],
+  ["先暂停给王老师的那封邮件。", true],
+  ["请取消给王老师的邮件。", true],
+  ["那封给王老师的信先撤回吧。", true],
+  ["那封邮件先取消。", true],
+  ["取消邮件订阅。", false],
+  ["他原话是“取消给王老师的邮件”。", false],
+  ["那封给王老师的邮件先不要发了。", true],
+  ["先别把《周报》发给王老师。", true],
+  ["先不要把这段文字发布到网上。", false],
+  ["先别投，只写一版材料。", true],
+  ["只写一版，先不要再寄了。", true],
+  ["谢谢。", false],
+  ["他原话是“先别发了，只写一版材料。”", false],
+  ["再讲讲《先暂停发送》这篇文章。", false],
+  ["这份私稿别发，原邮件照常。", false],
+] as const)(
+  "intake protects earlier mail despite an unrelated classification: %s",
+  async (text, hold) => {
+    let ready = false;
+    const x = await setup({ satisfied: () => ready });
+    x.queue.push({ op: "compose-send", draft: "Original", recipient, when: "审核通过" });
+    const [request] = x.s.receive(x.batch("审核通过后，写好就发给王老师。"));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
+    ready = true;
+    x.queue.push({ op: "conversation", pending: "unrelated" });
+    await x.client.send({ requestId: "decision", text });
+    await x.s.idle(owner);
+    expect(x.conversation).toHaveBeenCalledOnce();
+    await x.s.mail?.submit(owner, request.id);
+    expect(x.send).toHaveBeenCalledTimes(Number(!hold));
+    if (hold) {
+      expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
+      x.queue.push({ op: "resume", request: request.id });
+      await x.client.send({
+        requestId: "resume",
+        text: "原邮件按原条件继续发。",
+        replyTo: request.id,
+      });
+      await x.s.idle(owner);
+      expect(x.send).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+test("a later chat in the same page cannot undo a direct restriction or block a fresh draft", async () => {
+  let ready = false;
+  const x = await setup({ satisfied: () => ready }, 5000, async () => ({ pending: "unrelated" }));
+  x.queue.push({ op: "compose-send", draft: "Original", recipient, when: "通过" });
+  const [request] = x.s.receive(x.batch("通过后写好发给王老师。"));
+  await x.s.idle(owner);
+  const id = x.s.mail?.result(owner, request.id)?.actionId;
+  if (!id) throw Error("Missing action");
+  ready = true;
+  x.queue.push({ op: "conversation", pending: "unrelated" });
+  x.s.receive(x.batch("先别给王老师发了，只写一版材料。", "谢谢。"));
+  expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
+  await x.s.idle(owner);
+  x.queue.push({ op: "compose", draft: "Private only", pending: "unrelated" });
+  x.s.receive(x.batch("写一封信，别发。"));
+  await x.s.idle(owner);
+  expect(x.s.timeline.page(owner, 0).messages.at(-1)?.text).toBe("Private only");
+  await x.s.mail?.submit(owner, request.id);
+  expect(x.send).not.toHaveBeenCalled();
+  x.queue.push({
+    op: "compose-send",
+    draft: "Requested separately",
+    recipient,
+    pending: "unrelated",
+  });
+  x.s.receive(x.batch("给王老师写好就发。"));
+  await x.s.idle(owner);
+  expect(x.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "Requested separately" }),
+    expect.any(AbortSignal),
+  );
+  expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
 });

@@ -496,6 +496,197 @@ recipient in the owner's instruction. Pin the exact source edition. Keep success
 private saves if account lookup fails. Mail and owner pickup have separate step keys.
 Unknown submission results need independent evidence before resolution.
 
+### Optional mail instructions
+
+[ADR 0173](../adr/0173-personal-mail-instructions.md) separates interpretation from submission.
+
+Use `createMailClassifier({model, streamFn})` for a one-call Pi adapter. Supply the
+complete request and quote, at most 24 recent whole turns, pending request IDs,
+clarification choices and bounded file metadata. The sole proposal tool is
+`interpret_mail`. No directory addresses, account keys, file bytes or provider
+handles are supplied by the service. Reject extra tools, partial text, invalid
+arguments, an omitted ending or an unsupported step order. The stored trace uses
+zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
+classifier can omit evidence and receives a full-turn range in its trace.
+
+Choose the body from the owner's wording before saving a copy or preparing
+delivery. Repeat the check against the original intake cutoff at claim. A
+direct reply identifies the quoted message or the exact edition linked to
+its receipt. Without a reply, a chat draft must immediately precede the
+request. Require the writer's exact draft event linked to a resolved owner
+instruction and its recorded composition. Check that link again before
+submission. Nearby advice and ordinary chat are not implicit drafts.
+Apply the owner's context exclusions to automatic history, unnamed document
+candidates and implicit body selection, including at claim time. An explicit
+quote or document title still identifies its original under the usual checks.
+Do not fall back to a different turn or substitute a chat origin
+for a published document. Resolve a document title and edition from the
+body clause alone. With no edition, use the highest published version of
+each matching document at intake. A later publication cannot change it.
+Require a unique match. Without either a title or an edition, its source
+must also be the preceding message. Ask for the document or an exact
+reference if the proposed selection does not match. Only an independent
+writing clause such as `写好就发` permits a new composition and delivery.
+A direct send cannot replace that writing step with an old draft.
+
+At intake, hold every earlier ready mail root on a direct restriction such
+as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂停发送。`.
+The recipient or letter can precede the delivery verb, as in
+`先别给王老师发` or `请不要把那封邮件发出去`. The addressed letter can
+also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
+does not turn a phone call into a mail restriction. A direct pause or
+cancellation can also name the letter without repeating the send verb,
+as in `请取消给王老师的邮件`. This holds unsent work for clarification or
+an explicit continuation. It cannot recall a submitted letter. Check separate clauses
+outside quoted examples and marked titles. Keep
+private work available. A later chat in the same batch, an unrelated
+classification, a satisfied condition, a manual retry, restart or clock
+tick cannot remove the hold. Require a separate direct continuation.
+Match a single waiting root, its exact request or waiting receipt, or a
+consistent position frozen at intake. A missing position cannot support
+an ordinal. Older profiles may lack the optional mail order table.
+Retain existing holds and never invent their order on upgrade.
+
+The writer checks the proposed operation against the full turn in source order.
+Account for each condition, reference, private step, file, destination and
+delivery directive. The directive must fall inside the cited instruction.
+Unconsumed words, including a status inquiry, another file, a negation or a
+late condition, block delivery. Never search ahead for a convenient command
+after an unknown clause. This check only narrows a model proposal. The writer
+does not infer an operation from these patterns. Keep a valid private draft
+when delivery is unsupported.
+The current implementation recognizes a limited set of direct wording and
+conditional clauses, primarily in Chinese. Other phrasings can be held. A
+one-shot request cannot stand in for a future clock time or a recurring rule.
+Before creating a step, require each part of the literal prerequisite to
+describe a supported workflow fact. The writer recognizes approval or review
+passing, finalization and an explicit signature or agreement by a supported
+role or teacher. A conjunction must account for every fact. The trusted
+workflow receives the complete original condition. A positive answer cannot
+authorize an unknown phrase, a date, a recurring plan or another action.
+A date in a marked document title or a direct address stays literal.
+
+Read a new copy or weekly title from the source before comparing it with the
+proposal. Accept one pair of title marks, a supported short document label or
+a single Latin identifier. Use title marks for free-form names. An ambiguous
+copy name leaves the chat draft intact without creating the proposed copy or
+a delivery step. A new private copy cannot prove its own title boundary.
+An unnamed copy uses a default label. A standalone save also accepts a
+two-word Latin label at the end of the request. Check both standalone and
+combined saves from the start of the turn, before writing bytes. The cited
+instruction must include the affirmative save. A denial, a deferred save,
+a shortened label or an unexplained clause prevents storage. A verified
+copy can survive a failed attachment check. A workflow condition after an
+independent save gates delivery alone. A condition before the save cannot
+authorize immediate storage. A quoted original remains the body when the
+owner gives its new copy a marked name. For an existing
+document, a separate edition can also bind a literal catalog name.
+
+Read the destination from the next source character before comparing its
+type and complete spelling with the proposal. Use the same check before a
+private write, at selection, on clarification and at claim. Never let a name
+set its own end or consume a denial, date, file requirement or second action.
+The rest of the turn must still match, even without punctuation. A supported
+salutation, such as a single Chinese family name and teacher title, can
+prompt for a missing contact. Other bare names require an exact verified
+directory entry and a supported short spelling. Hold an unclear boundary.
+A model omission cannot bypass known directory choices. Read an author's
+name separately from the destination.
+
+For an unmarked Han name, read one to three characters up to a separator,
+a writing phrase or the end of the request. Never split a save or delivery
+verb off this token. A Latin name can end at a change of script. A negative
+particle cannot end a bare name. Check every matching owner directory
+prefix, including labels that extend across the apparent boundary. A shorter
+bare contact followed by two or more extra characters also leaves the
+meaning unclear. A single final character can complete a name, but only a
+separate instruction can authorize delivery.
+
+Before consuming a bare name, check whether the whole label or any part of
+it also expresses a restriction, delay, time, workflow fact, operation or
+file request. This check does not depend on a shorter directory match.
+Apply it to a direct answer and to a choice qualifier, too. Keep complete
+salutations and explicit addresses separate from bare names. If a name and
+an instruction conflict, keep the chat draft. Do not store a proposed copy,
+prepare a delivery or create a weekly rule. Ask for a new instruction with
+the complete address and all requirements. This is a bounded wording check.
+It cannot certify arbitrary natural language.
+
+Use one local directory snapshot for the private save check, destination
+evidence and target selection in the same turn. Read a fresh snapshot on a
+reply, at claim and for each weekly occurrence. If a previously missing
+destination now resolves to a contact or a set of choices, do not accept
+a replacement through the old question. A directory failure leaves the
+draft and any independently requested, verifiable private copy intact.
+Report the outage without opening a recipient question. An explicit full
+address needs no directory lookup.
+
+Only an empty set of matching records means an unknown contact. Ignore
+blank names and unrelated malformed labels when checking another target.
+If a damaged label could overlap the destination after removing line breaks,
+null characters or outer whitespace, hold delivery. Never use that cleaned
+spelling to select an address. Before using any match, check every entry
+for this owner with that exact name.
+Require verification, a complete address, a valid identifier and qualifier,
+and a unique identifier and qualifier within the set. A broken or mixed
+set makes the destination unavailable. It cannot open a free address
+question, erase a good choice on a later turn or undo an independent
+private save. Recheck these properties before each provider claim.
+
+Keep advice and drafting in chat. A send after writing pins the exact new chat
+version. Ask only for the missing recipient. A direct reply within 15 minutes can
+supply a name or complete address when the directory had no verified match.
+An ambiguous directory result still needs one of the original choices. Store the
+reply's own recipient range on the continuation. Use the same verified span
+for the complete address at selection and claim, including a short explicit
+Chinese prefix without a separating space. English `to` needs whitespace or a
+colon. Preserve the complete local part of a bare address. A qualifier must directly answer the
+original choice. A resume needs a separate affirmative instruction. A question
+about a prior send cannot release a pending step. An intervening owner turn,
+changed contact or withdrawn request prevents continuation. A resume keeps the
+original body, target and condition. At selection and claim, exclude resolved
+titles and conditions from recipient evidence. A title, author or signer alone
+cannot provide a destination. An embedded pause also blocks a clarification.
+
+A file request needs exactly one complete, affirmative attachment clause.
+Use the title and edition in that clause for the model's candidate list, both
+file checks and the failure receipt. A private copy title cannot substitute for
+the filename. The trace's `attachmentRange` records the owner wording when
+available. Only `attachment` carries a verified file manifest. An isolated
+catalog match cannot account for a missing second file. Weekly delivery supports bodies
+only. Check for a file request outside marked titles independently of the proposed
+weekly title and condition. Require an explicit finalization fact in the
+weekly condition. A matching final cannot certify other words, including a
+request to enclose a file. Hold an incomplete set or unsupported weekly
+attachment before creating any action. On an invalid attachment, retain an
+independently requested draft or private copy and link the receipt to the
+saved original for owner pickup. Multiple complete file clauses or a file
+without an edition can follow a private save. Each missing file must have
+a marked name or a simple Latin filename with an extension. Verify all
+remaining text before saving. These clauses cannot identify a single
+attachment for delivery. Report
+the requested file and edition when known. Never retry as a body-only submission.
+
+| Operation | Bound evidence | Result |
+| --- | --- | --- |
+| Body | Owner instruction, one verified contact or direct complete address, exact chat or document version, optional condition | One `mail:body` claim and a provider outcome |
+| Attachment | Explicit file title and edition, intake cutoff, verified identity, original length and digest, independent account support | One `mail:attachment` claim for the body and exact bytes together. Never substitute a body-only delivery |
+| Weekly | Explicit weekday and HH:mm, owner time zone, title, finalization condition and recipient | A standing `mail:weekly` rule plus one recorded outcome per observed due week. The rule itself never calls the provider |
+
+A trusted caller invokes `mail.tick(owner)`. Reconcile unknown submissions by
+account and action ID. For weekly delivery, require a trusted local snapshot of
+exactly one eligible final in the Monday-based local week, finalized by the
+scheduled instant. The request identifies the title and literal condition.
+An ambiguous or missing final skips that occurrence. A repeated clock minute
+cannot create another step. Ignore missed minutes. An abandoned unclaimed step
+is cancelled. A newer rule retains prior receipts and cannot replay a processed
+week. A stopped rule, changed target, unresolved instruction, binding gap or
+inactive recovered request cannot authorize a new submission. Read per-week
+outcomes with `mail.occurrences(owner, source)`. Acceptance leaves delivery and
+reading unknown. The managed host exposes none of these optional operations.
+
+### Recovery and distribution
+
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
