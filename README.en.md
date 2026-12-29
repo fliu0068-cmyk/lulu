@@ -47,6 +47,8 @@
 
 Build Lulu on an Apple Silicon Mac. We recommend macOS 14 or later. Builds from `main` may still display 1.0.4. Check the revision with `git rev-parse HEAD`.
 
+**Optional source preview**　[Run Lulu on OpenClaw](apps/lulu-openclaw/README.md) · [Connect the pet and authorize a folder](apps/lulu-pet/README.md). The preview uses a fresh profile. Phone receipt and Mac power-off continuity still require field checks.
+
 ## Try asking
 
 - **Check a PR**　“Was [React #1](https://github.com/facebook/react/pull/1) merged? Link to the source.”

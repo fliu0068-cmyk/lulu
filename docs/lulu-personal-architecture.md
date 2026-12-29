@@ -1,10 +1,23 @@
 # Lulu 个人助手架构讨论
 
-2026-12-30 · 设计已确定，实施中 · [现行规格](../apps/agentherd/docs/spec/10-personal-service.md) · [现行实施记录](plans/2026-12-27-feat-lulu-personal-service-plan.md) · [ADR 索引](../apps/agentherd/docs/adr/README.md)
+2026-12-30 · 独立预览与验收 · [现行规格](../apps/agentherd/docs/spec/10-personal-service.md) · [现行实施记录](plans/2026-12-27-feat-lulu-personal-service-plan.md) · [ADR 索引](../apps/agentherd/docs/adr/README.md)
 
 **已确认的分工**见 [ADR 0180](../apps/agentherd/docs/adr/0180-lulu-conversation-and-initiative.md)。微信和桌宠接续同一段对话。普通问答、主动开口和明确约定的提醒各自运行，共享必要的上下文和获准能力。
 
 **新版本采用独立 OpenClaw 档案**，见 [ADR 0181](../apps/agentherd/docs/adr/0181-lulu-openclaw-runtime.md) 和 [ADR 0182](../apps/agentherd/docs/adr/0182-lulu-initiative-and-persona.md)。Lulu 提供人格、主动性和桌宠。新入口不改动原服务。实际进度见 [Plan 027](../apps/agentherd/plans/027-lulu-openclaw.md)、[新入口规格](../apps/agentherd/docs/spec/11-lulu-openclaw.md) 和[验收场景](../apps/agentherd/docs/spec/07-delivery.md#e2e-lulu-openclaw)。
+
+## 代码与验收入口
+
+[启动独立预览](../apps/lulu-openclaw/README.md) · [主动性核心 #155](https://github.com/fliu0068-cmyk/lulu/pull/155) · [桌宠 #156](https://github.com/fliu0068-cmyk/lulu/pull/156) · [主机接入 #157](https://github.com/fliu0068-cmyk/lulu/pull/157)
+
+普通对话走 OpenClaw 原生模型路径，工具按当前身份和设备状态授权。主动性只观察可信的本人原文，开场写入同一主会话。明确提醒在主机调度，到期使用已核对文本。旧入口、旧档案和已有接收器保持独立。
+
+| 原问题 | 新入口的处理 | 仍需核实 |
+| --- | --- | --- |
+| 普通聊天在模型回答前被其他业务挡住 | 主模型先作答或选工具。后台提取放到本轮结束后。可选存储故障不会取消已验证的前台权限。 | 实际模型的理解和工具选择质量。 |
+| 研究能搜网页，聊天却没有对应工具 | 显式装配网页读取、可选搜索和独立授权的 Mac 节点。原文核验限制来源，后台不能查本机。 | 搜索服务可达性。服务异常时不能推断没有结果。 |
+| 微信能聊，主动性却未必认出本人 | 在腾讯授权完成后补齐直聊身份与平台消息 ID，分别复核输入、模型运行和完成事件。 | 真实扫码、换端接续与收件。 |
+| 失败后说错结果，或重启后重复执行 | 主模型不设回退。送达不明保留编号供核对。到期提醒不再调用模型。 | 中断可能造成漏发。未知状态不自动补发。 |
 
 ## 十项决定
 
