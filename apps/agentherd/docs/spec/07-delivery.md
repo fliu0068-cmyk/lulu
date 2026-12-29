@@ -1167,7 +1167,10 @@ After 31 minutes, move an untouched appointment with a fresh instruction before
 and after retirement. Only the revised reminder may fire. Hold the same request
 from backlog. Move it only on a fresh owner request. With two appointments,
 restart after a recovered move. Fire the unrelated one, cancel the paused one
-and suppress its obsolete prompt. Refuse to rearm seen, accepted, unknown or rejected parts.
+and suppress its obsolete prompt. Quote the original confirmation from a phone
+or desktop to cancel that exact paused revision. Try another appointment's
+confirmation and keep the request on hold. Refuse to rearm seen, accepted,
+unknown or rejected parts.
 
 Keep the last refusal code and time through restart, a fresh message and a
 success. Replace it only on a new matching refusal. Verify that a binding

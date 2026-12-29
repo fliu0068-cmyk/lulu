@@ -539,10 +539,11 @@ latest recovered phone instruction unambiguously moves one untouched revision
 and has no other effects, pause just that revision. Ask the owner to specify
 a new time or cancel it in a fresh instruction. A paused move survives restart,
 does not produce a missed report and cannot block unrelated appointments.
-Retire its unsent prompt on revision or cancellation and retire the pause on
-stop, verified renewal or detached recovery. Keep mixed or uncertain requests
-on hold. A late input
-or a turn missed by the interpreter freezes prior work. Link one pause status to
+A fresh instruction may quote the confirmation for that exact revision or its
+pause prompt. Reject a quote from a different appointment or revision. Retire
+both unsent notices on revision or cancellation. Retire the pause on stop,
+verified renewal or detached recovery. Keep mixed or uncertain requests on hold.
+A late input or a turn missed by the interpreter freezes prior work. Link one pause status to
 an unresolved earlier change even if the latest question gets an answer. Commit
 a completed unrelated reminder judgment before waiting for ordinary chat. A
 missing, failed or stalled chat answer receives its own failure status. It cannot

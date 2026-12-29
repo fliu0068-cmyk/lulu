@@ -286,16 +286,21 @@ export class Reminders {
         previous.reason === "move-pending" && previous.cancelledBy !== null
           ? this.timeline.at(owner, previous.cancelledBy)
           : undefined;
-      const acknowledgment = this.timeline.findEvent(
+      // The original confirmation still names this exact revision while a
+      // recovered move is paused. The prompt is a second valid reference.
+      const confirmation = this.timeline.findEvent(
         owner,
-        `assistant:appointment:${pausedBy?.id ?? previous.source}`,
+        `assistant:appointment:${previous.source}`,
       )?.id;
+      const prompt =
+        pausedBy && this.timeline.findEvent(owner, `assistant:appointment:${pausedBy.id}`)?.id;
       if (
         input.replyTo &&
         input.replyTo !== previous.source &&
         input.replyTo !== pausedBy?.id &&
         input.replyTo !== previous.message &&
-        input.replyTo !== acknowledgment
+        input.replyTo !== confirmation &&
+        input.replyTo !== prompt
       )
         throw Error("conflicting reminder reference");
       db.prepare(`UPDATE personal_reminders SET cancelledBy=?,reason=?
@@ -308,10 +313,11 @@ export class Reminders {
       );
       // A superseded confirmation must not be delivered after the new time or withdrawal.
       db.prepare(`UPDATE personal_delivery SET state='cancelled'
-        WHERE owner=? AND message IN (?,?) AND state='ready'`).run(
+        WHERE owner=? AND message IN (?,?,?) AND state='ready'`).run(
         owner,
         previous.message,
-        acknowledgment ?? null,
+        confirmation ?? null,
+        prompt ?? null,
       );
     }
     this.reviewed(input);

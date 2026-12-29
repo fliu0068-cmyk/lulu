@@ -1364,3 +1364,59 @@ test("a recovered move pauses only its target across restart and a fresh cancell
     true,
   );
 });
+
+test.each(["desktop", "phone", "conflict"])(
+  "a paused move can be withdrawn only with a matching confirmation (%s)",
+  async (which) => {
+    const h = fixture();
+    const a = h.open();
+    const input = await a.send(request);
+    const other = "At midnight. Check the oven.";
+    h.decisions.set(other, schedule(other, "Check the oven."));
+    await a.send(other);
+    const confirmations = a.history().filter((m) => m.kind === "status");
+    if (which === "phone") {
+      h.submit.mockResolvedValueOnce({ ret: 0, message_id: "902" });
+      expect(await a.channel.flush()).toBe(2);
+    }
+    a.close();
+
+    const b = h.open();
+    b.channel.startReminders();
+    const target = { id: input.id, revision: 1 };
+    const change = "Move the meeting alert one hour later.";
+    h.decisions.set(change, {
+      op: "reschedule",
+      target,
+      span: [0, change.length],
+      due: due + 3_600_000,
+    });
+    b.page([b.raw(change)], true);
+    b.page([]);
+    await b.s.idle(owner);
+    const prompt = b.history().at(-1);
+    expect(prompt?.text).toContain("改期没有自动生效");
+    const cancel = "Cancel the meeting reminder.";
+    h.decisions.set(cancel, { op: "cancel", target, span: [0, cancel.length] });
+    if (which === "phone") {
+      const raw = b.raw(cancel);
+      b.page([{ ...raw, item_list: [{ ...raw.item_list[0], ref_msg: { svr_id: "902" } }] }]);
+    } else {
+      const token = b.s.devices.pair(b.s.devices.invite(owner)).token;
+      b.s.devices.send(token, {
+        requestId: "cancel-paused",
+        text: cancel,
+        replyTo: confirmations[which === "desktop" ? 0 : 1].id,
+      });
+    }
+    await b.s.idle(owner);
+    await b.channel.flush();
+    expect(b.s.reminders?.list()[0].reason).toBe(
+      which !== "conflict" ? "cancelled" : "move-pending",
+    );
+    expect(b.s.reminders?.list()[1].reason).toBeNull();
+    expect(h.sent.some((text) => text.includes("改期没有自动生效"))).toBe(false);
+    if (which !== "conflict")
+      expect(b.s.delivery.parts(owner, prompt?.id ?? "")[0].state).toBe("cancelled");
+  },
+);
