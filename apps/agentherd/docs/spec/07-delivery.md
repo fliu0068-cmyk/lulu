@@ -892,6 +892,13 @@ snapshot and replay the first snapshot. Require a match and no revival.
 Change only one stored lookup column at a time and verify that the previous
 reference fails and the audit rejects it. A changed opaque ID alone must
 also stop the audit even when the record still resolves.
+Withdraw a live message and its original at their existing revisions. Replay
+the earlier input and keep the action receipt without restoring either body.
+Check that an unpublished original, including a partial transfer, appears
+only in the offline audit. List, read and look up a saved sibling edition
+on the simulated device and through the evidence and pickup selectors.
+Edit the last visible edition when the next slot is private. Verify a
+separate conflict copy and the unchanged private audit proof.
 These checks never open an existing profile or measure real archive sizes.
 
 ### E2E-LULU-SCOPED-MEMORY

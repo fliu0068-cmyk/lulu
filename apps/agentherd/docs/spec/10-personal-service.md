@@ -107,6 +107,15 @@ cannot revive the item. Keep incompatible live variants and contradictory
 rows in one snapshot as conflicts. A missing, partial or invalid original
 remains unresolved. A path alone supplies no bytes.
 
+Treat a withdrawn message or original as a terminal deletion for that lineage.
+Retain the withdrawal marker without the withdrawn body. An action marked
+withdrawn remains an inert receipt. Keep unpublished original bytes available
+for offline verification only. Hide that edition from history references,
+device reads and lists, incomplete transfers, pickup and model evidence.
+A separate saved edition or a new owner edit stays available. A private
+edition still occupies its own version. Preserve a concurrent edit as a
+separate branch without disclosing that edition.
+
 `complete` covers only a nonempty set of supplied records with no unresolved
 gaps. Compare it with the combined `HistoryImport.audit` proofs for the same
 profiles using `reconcileHistory`. Before returning a proof, verify that the

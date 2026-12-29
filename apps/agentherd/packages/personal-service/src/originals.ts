@@ -1,3 +1,4 @@
+import { publishedOriginal } from "./artifact-storage.ts";
 import type { ArtifactVersion } from "./artifacts.ts";
 import type { PersonalStore } from "./store.ts";
 import type { Message } from "./types.ts";
@@ -56,6 +57,7 @@ export function originalsAt(
     JOIN personal_cutoffs c ON c.owner=p.owner AND c.seq=? AND p.position<=c.position
     WHERE v.owner=? AND (NOT json_extract(v.meta,'$.conflict') OR ?=1)
     AND (? IS NULL OR date((${originalTime})/1000, 'unixepoch', '+8 hours')=?)
+    AND ${publishedOriginal}
     AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
     AND (EXISTS (SELECT 1 FROM personal_messages m WHERE m.owner=v.owner AND m.id=json_extract(v.meta,'$.sourceMessage')
       AND m.seq<? AND m.kind!='deleted' AND NOT EXISTS (SELECT 1 FROM personal_messages e

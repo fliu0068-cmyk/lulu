@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { documentEvidence } from "../src/evidence.ts";
 import type { ImportSnapshot, MappingProof, SourceRecord } from "../src/import.ts";
+import { originalsAt } from "../src/originals.ts";
 import { inventoryHistory, PersonalService, reconcileHistory } from "../src/run.ts";
 import { file, ref, snapshot } from "./migration/snapshot.ts";
 
@@ -390,3 +392,151 @@ for (const type of ["message", "document"] as const) {
     }
   });
 }
+
+it("withdraws archived content without turning an action receipt into a deletion", () => {
+  const service = new PersonalService({ path: ":memory:" });
+  try {
+    const message: SourceRecord = {
+      ...ref("message", "draft"),
+      at: 10,
+      role: "owner",
+      text: "withdrawn body",
+      links: [ref("document", document.id)],
+    };
+    const live = batch(message, document);
+    const withdrawal = batch(
+      { ...message, at: 20, state: "withdrawn" },
+      { ...document, at: 21, state: "withdrawn" },
+      { ...ref("action", "send"), at: 22, state: "withdrawn" },
+    );
+    service.importHistory(owner, live);
+    const [original] = service.artifacts.list(owner);
+    expect(service.archive.history(owner)).toHaveLength(1);
+    const sources = [live, withdrawal, live];
+    const report = inventoryHistory(owner, sources);
+    expect(report.complete).toBe(true);
+    service.importHistory(owner, withdrawal);
+    expect(service.importHistory(owner, live).added).toEqual({
+      messages: 0,
+      versions: 0,
+      records: 0,
+    });
+    expect(service.archive.history(owner)).toEqual([]);
+    expect(service.timeline.search(owner, "withdrawn body", 100)).toEqual([]);
+    expect(service.artifacts.read(owner, original.artifactId, 1)).toBeUndefined();
+    expect(service.archive.current(owner, first.profile, "action", "send")).toMatchObject({
+      state: "withdrawn",
+    });
+    expect(service.archive.current(owner, first.profile, "message", "draft")).toEqual({
+      ...ref("message", "draft"),
+      at: 10,
+      deleted: true,
+      state: "withdrawn",
+    });
+    expect(reconcileHistory(report, service.archive.audit(owner, first.profile)).matches).toBe(
+      true,
+    );
+    expect(service.actions.list(owner)).toEqual([]);
+  } finally {
+    service.close();
+  }
+});
+
+it("keeps unpublished originals verifiable but out of history links and all device reads", () => {
+  const service = new PersonalService({ path: ":memory:" });
+  try {
+    const source = batch(
+      {
+        ...ref("message", "published"),
+        at: 11,
+        role: "assistant",
+        text: "A published message",
+        links: [ref("document", document.id)],
+      },
+      { ...document, state: "unpublished" },
+      { ...document, version: 2, state: "saved" },
+      { ...document, id: "partial", state: "unpublished", bytes: document.bytes?.slice(0, 1) },
+    );
+    const { token } = service.devices.pair(service.devices.invite(owner));
+    service.importHistory(owner, source);
+    const audit = service.archive.audit(owner, first.profile);
+    const original = audit.find((item) => item.type === "document" && item.sourceVersion === 1);
+    if (!original?.target) throw Error("missing archive proof");
+    expect(original.digest).toBe(document.digest);
+    expect(service.archive.references(owner)).toEqual([]);
+    expect(
+      service.archive.resolve(owner, first.profile, "document", document.id, 1),
+    ).toBeUndefined();
+    expect(service.devices.read(token, original.target, 1)).toBeUndefined();
+    expect(service.devices.read(token, original.target, 2)?.bytes).toEqual(
+      new Uint8Array(Buffer.from("private-body")),
+    );
+    expect(service.devices.list(token).map((item) => item.version)).toEqual([2]);
+    expect(service.devices.catalog(token)).toEqual({
+      originals: [expect.objectContaining({ version: 2 })],
+      pending: [],
+    });
+    const input = service.inbox.desktop(owner, "find", "Weekly");
+    if (!input) throw Error("missing query");
+    expect(originalsAt(service.store, input).map((item) => item.version)).toEqual([2]);
+    const evidence = documentEvidence(service.store, service.artifacts, {
+      owner,
+      through: input.seq,
+      signal: new AbortController().signal,
+    });
+    expect(evidence.rows.map((item) => item.version)).toEqual([2]);
+    expect(evidence.omitted).toBe(false);
+    const complete = batch(...source.rows.slice(0, -1), {
+      ...document,
+      id: "partial",
+      state: "unpublished",
+    });
+    service.importHistory(owner, complete);
+    expect(service.importHistory(owner, source).added).toEqual({
+      messages: 0,
+      versions: 0,
+      records: 0,
+    });
+    expect(
+      reconcileHistory(
+        inventoryHistory(owner, [source, complete]),
+        service.archive.audit(owner, first.profile),
+      ).matches,
+    ).toBe(true);
+    expect(service.devices.list(token).map((item) => item.version)).toEqual([2]);
+  } finally {
+    service.close();
+  }
+});
+
+it("preserves both edits when a private archive edition occupies the next version", () => {
+  const service = new PersonalService({ path: ":memory:" });
+  try {
+    const source = batch(document, { ...document, version: 2, state: "unpublished" });
+    service.importHistory(owner, source);
+    const [visible] = service.artifacts.list(owner);
+    expect(visible.version).toBe(1);
+    const edit = service.artifacts.save(owner, {
+      requestId: "new-edit",
+      title: visible.title,
+      kind: visible.kind,
+      artifactId: visible.artifactId,
+      baseVersion: visible.version,
+      sourceMessage: "new-owner-turn",
+      bytes: Buffer.from("new body"),
+    });
+    expect(edit).toMatchObject({ conflict: true, conflictOf: visible.artifactId });
+    expect(service.artifacts.read(owner, edit.artifactId, edit.version)?.bytes).toEqual(
+      new Uint8Array(Buffer.from("new body")),
+    );
+    expect(service.artifacts.read(owner, visible.artifactId, 2)).toBeUndefined();
+    expect(
+      reconcileHistory(
+        inventoryHistory(owner, [source]),
+        service.archive.audit(owner, first.profile),
+      ).matches,
+    ).toBe(true);
+  } finally {
+    service.close();
+  }
+});

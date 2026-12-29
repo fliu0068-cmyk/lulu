@@ -105,7 +105,7 @@ function verifyOriginals(db: DatabaseSync) {
   const versions = db.prepare(`SELECT owner,artifact,version FROM pa_versions v
     WHERE NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)`);
   for (const row of versions.iterate()) {
-    if (!files.read(String(row.owner), String(row.artifact), Number(row.version))) {
+    if (!files.readForAudit(String(row.owner), String(row.artifact), Number(row.version))) {
       throw Error("Published original failed recovery integrity check");
     }
   }

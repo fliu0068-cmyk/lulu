@@ -204,7 +204,8 @@ export class HistoryImport {
     for (const row of rows) {
       const item = JSON.parse(String(row.item)) as SourceRecord;
       const profile = String(row.profile);
-      if (!item.role || !item.text || item.state === "unpublished") continue;
+      if (!item.role || !item.text || item.state === "unpublished" || item.state === "withdrawn")
+        continue;
       const message: HistoricalMessage = {
         id: messageId(owner, profile, item.id, item.version),
         owner,
@@ -249,17 +250,13 @@ export class HistoryImport {
     if (type === "message") {
       const item = JSON.parse(record.item) as SourceRecord;
       const links = item.links?.filter((link) => original(link.type));
-      if (links?.length !== 1 || item.state === "unpublished") return;
+      if (links?.length !== 1 || item.state === "unpublished" || item.state === "withdrawn") return;
       record = this.#get(owner, profile, links[0]);
     } else if (!original(type)) return;
     if (!record?.artifact || !record.revision || record.deleted || record.reason) return;
-    const value = this.#verified(
-      owner,
-      profile,
-      JSON.parse(record.item),
-      record.artifact,
-      record.revision,
-    );
+    const item = JSON.parse(record.item) as SourceRecord;
+    if (item.state === "unpublished" || item.state === "withdrawn") return;
+    const value = this.#verified(owner, profile, item, record.artifact, record.revision);
     const { bytes: _bytes, ...meta } = value;
     return meta;
   }
@@ -340,7 +337,7 @@ export class HistoryImport {
   }
 
   #verified(owner: string, profile: string, item: SourceRecord, id: string, version: number) {
-    const artifact = this.#files.read(owner, id, version);
+    const artifact = this.#files.readForAudit(owner, id, version);
     if (
       !artifact ||
       artifact.digest !== item.digest ||
@@ -384,7 +381,7 @@ export class HistoryImport {
     let item = row;
     let target: OriginalResult = {};
     if (removed) {
-      item = { type, id, version, at: row.at, deleted: true };
+      item = row.deleted ? row : { type, id, version, at: row.at, deleted: true };
       this.#retire(owner, profile, row);
     } else if (prior && !prior.reason) {
       if (original(type)) {
@@ -448,7 +445,7 @@ export class HistoryImport {
     return { artifact: result.artifactId, revision: result.version };
   }
 
-  #retire(owner: string, profile: string, ref: SourceRef) {
+  #retire(owner: string, profile: string, ref: SourceRecord) {
     if (original(ref.type)) {
       this.#files.retire(owner, archiveId(owner, JSON.stringify([profile, ref.type, ref.id])));
     }
@@ -458,7 +455,14 @@ export class HistoryImport {
       .all(owner, profile, ref.type, ref.id);
     for (const record of prior) {
       const { at } = JSON.parse(String(record.item)) as SourceRecord;
-      const tombstone = { type: ref.type, id: ref.id, version: record.version, at, deleted: true };
+      const tombstone = {
+        type: ref.type,
+        id: ref.id,
+        version: record.version,
+        at,
+        deleted: true,
+        ...(ref.state === "withdrawn" ? { state: "withdrawn" } : {}),
+      };
       this.#db
         .prepare(`UPDATE pi_records SET deleted=1,item=?,reason=NULL WHERE
         owner=? AND profile=? AND type=? AND source=? AND version=?`)

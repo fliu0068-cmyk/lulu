@@ -1,3 +1,4 @@
+import { publishedOriginal } from "./artifact-storage.ts";
 import type { ArtifactStore, ArtifactVersion } from "./artifacts.ts";
 import type { ArtifactBatch, ReadScope } from "./conversation-tools.ts";
 import { clean, type PersonalStore } from "./store.ts";
@@ -44,6 +45,7 @@ export function documentEvidence(
     WHERE v.owner=? AND (? IS NULL OR v.artifact=?) AND (? IS NULL OR v.version=?)
     AND (? IS NULL OR instr(lower(json_extract(v.meta,'$.title')),lower(?))>0)
     AND json_extract(v.meta,'$.kind')='document' AND NOT json_extract(v.meta,'$.conflict')
+    AND ${publishedOriginal}
     AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
     AND (EXISTS (SELECT 1 FROM personal_messages m WHERE m.owner=v.owner AND m.id=json_extract(v.meta,'$.sourceMessage')
          AND m.seq<? AND m.kind!='deleted')

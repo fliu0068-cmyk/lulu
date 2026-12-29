@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { atomic, digest, initArtifacts, requireId } from "./artifact-storage.ts";
+import { atomic, digest, initArtifacts, publishedOriginal, requireId } from "./artifact-storage.ts";
 import { clean } from "./store.ts";
 
 interface Draft {
@@ -99,12 +99,20 @@ export class ArtifactStore {
     initArtifacts(db);
   }
 
+  #published() {
+    return this.#db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pi_records'")
+      .get()
+      ? publishedOriginal
+      : "v.artifact NOT GLOB 'archive-*'";
+  }
+
   list(owner: string, artifactId?: string): ArtifactVersion[] {
     requireId(owner);
     if (artifactId !== undefined) requireId(artifactId);
     const rows = this.#db
       .prepare(`SELECT meta FROM pa_versions v WHERE owner=?
-      AND (? IS NULL OR artifact=?) AND NOT EXISTS
+      AND (? IS NULL OR artifact=?) AND ${this.#published()} AND NOT EXISTS
       (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
       ORDER BY v.artifact,v.version`)
       .all(owner, artifactId ?? null, artifactId ?? null);
@@ -112,13 +120,23 @@ export class ArtifactStore {
   }
 
   read(owner: string, artifactId: string, version: number): Artifact | undefined {
+    return this.#read(owner, artifactId, version, false);
+  }
+
+  /** Trusted recovery code verifies private editions without publishing them. */
+  readForAudit(owner: string, artifactId: string, version: number): Artifact | undefined {
+    return this.#read(owner, artifactId, version, true);
+  }
+
+  #read(owner: string, artifactId: string, version: number, audit: boolean): Artifact | undefined {
     requireId(owner);
     requireId(artifactId);
     if (!Number.isSafeInteger(version) || version < 1) return;
     const row = this.#db
       .prepare(`SELECT meta, bytes, plan FROM pa_versions v
       JOIN pa_uploads u USING(owner,request)
-      WHERE v.owner=? AND v.artifact=? AND v.version=? AND NOT EXISTS
+      WHERE v.owner=? AND v.artifact=? AND v.version=?
+      AND ${audit || !artifactId.startsWith("archive-") ? "1" : this.#published()} AND NOT EXISTS
       (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)`)
       .get(owner, artifactId, version);
     if (!row) return;
@@ -240,10 +258,13 @@ export class ArtifactStore {
           meta.baseVersion = meta.version - 1;
       }
       if (artifactId && baseVersion) {
-        const latest = this.list(owner, artifactId).at(-1);
-        if (!latest) throw Error("Original no longer available");
+        if (!this.read(owner, artifactId, baseVersion)) throw Error("Original no longer available");
+        // A private edition also occupies its version. Never overwrite it or disclose its body.
+        const latest = this.#db
+          .prepare("SELECT max(version) AS version FROM pa_versions WHERE owner=? AND artifact=?")
+          .get(owner, artifactId);
         meta.baseVersion = baseVersion;
-        if (latest.version === baseVersion) {
+        if (latest?.version === baseVersion) {
           meta.artifactId = artifactId;
           meta.version = baseVersion + 1;
         } else {
@@ -323,7 +344,7 @@ export class ArtifactStore {
   }
 
   #checked(owner: string, receipt: ArtifactVersion): Artifact {
-    const actual = this.read(owner, receipt.artifactId, receipt.version);
+    const actual = this.readForAudit(owner, receipt.artifactId, receipt.version);
     if (!actual || actual.digest !== receipt.digest || actual.length !== receipt.length) {
       throw Error("Original unavailable or failed integrity check");
     }
