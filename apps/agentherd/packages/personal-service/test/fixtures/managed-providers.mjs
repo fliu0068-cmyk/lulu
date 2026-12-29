@@ -97,7 +97,7 @@ globalThis.fetch = async (input, init) => {
         ilink_user_id: mode === "other" ? "different" : owner,
         ilink_bot_id: mode === "bot" ? "other" : bot,
         baseurl: mode === "invalid" ? "http://example.invalid" : url.origin,
-        bot_token: synthetic("login"),
+        bot_token: synthetic(mode === "bot" ? "new login" : "login"),
       });
     }
     case "/ilink/bot/getuploadurl": {
@@ -127,6 +127,29 @@ globalThis.fetch = async (input, init) => {
     }
     case "/ilink/bot/getupdates": {
       const body = await req.json();
+      if (mode === "bot" || mode === "new-owner-message") {
+        if (req.headers.get("authorization") !== `Bearer ${synthetic("new login")}`) unsafe();
+        if (!body.get_updates_buf) return json({ ret: 0, msgs: [], get_updates_buf: "new-drain" });
+        if (!["new-drain", "new-received"].includes(body.get_updates_buf)) unsafe();
+        if (mode === "new-owner-message" && body.get_updates_buf === "new-drain")
+          return json({
+            ret: 0,
+            get_updates_buf: "new-received",
+            msgs: [
+              {
+                from_user_id: owner,
+                to_user_id: "other",
+                message_type: 1,
+                message_id: "821",
+                create_time_ms: Date.now(),
+                context_token: synthetic("new context"),
+                item_list: [{ type: 1, text_item: { text: "合成提问" } }],
+              },
+            ],
+          });
+        await delay(10, undefined, { signal: req.signal });
+        return json({ ret: 0, msgs: [], get_updates_buf: body.get_updates_buf });
+      }
       if (mode === "expired-poll") return json({ ret: -14 });
       if (mode === "recover-poll") note("recovered");
       if (mode === "offline") {
@@ -171,7 +194,15 @@ globalThis.fetch = async (input, init) => {
     }
     case "/ilink/bot/sendmessage": {
       const { msg } = await req.json();
-      if (msg.to_user_id !== owner || msg.context_token !== synthetic("context")) {
+      if (mode === "new-owner-message") {
+        if (
+          req.headers.get("authorization") !== `Bearer ${synthetic("new login")}` ||
+          msg.to_user_id !== owner ||
+          msg.context_token !== synthetic("new context")
+        )
+          unsafe();
+        note("new reply");
+      } else if (msg.to_user_id !== owner || msg.context_token !== synthetic("context")) {
         note("unsafe");
         throw Error("context mismatch");
       }

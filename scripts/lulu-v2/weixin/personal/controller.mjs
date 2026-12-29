@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
-import { checkPrivate, openVault, validModel } from "./vault.mjs";
+import { checkPrivate, openVault, rotateBot, validModel } from "./vault.mjs";
 
 const ok = {ok:true};
 const failure = (error) => ({ok:false,error});
@@ -72,8 +72,16 @@ export function controller(root, adapters) {
       const {auth,error} = await worker.done;
       if (error || closing || link.aborted()) return failure(error ?? "cancelled");
       const prior = vault.state.auth;
-      if (prior && (auth.owner !== prior.owner || auth.bot !== prior.bot)) return failure("identity");
+      if (prior && auth.owner !== prior.owner) return failure("identity");
       const pending = vault.state.database === "ready";
+      const changed = prior && auth.bot !== prior.bot;
+      if (changed && (!pending || !needsScan())) return failure("identity");
+      if (changed || vault.state.rotation) {
+        renewal = false;
+        weixin = "expired";
+        if (vault.state.rotation) rotateBot(root, vault, prior);
+        if (changed) rotateBot(root, vault, auth);
+      }
       // After a crash during renewal, require another authenticated scan. Never
       // reconstruct a permission to unblock delivery from persisted state.
       vault.update({auth,receipt:null,expired:false,pending});
