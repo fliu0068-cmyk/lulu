@@ -364,6 +364,15 @@ async function checkOriginals() {
   );
 }
 
+function checkOpenWindow(window, accepted, uncertain) {
+  const { asOf, lastInboundAt } = window;
+  assert.ok(Number.isSafeInteger(lastInboundAt) && lastInboundAt > 0);
+  assert.ok(Number.isSafeInteger(asOf) && lastInboundAt <= asOf && asOf <= Date.now());
+  const expiresAt = lastInboundAt + 86_400_000;
+  assert.ok(asOf < expiresAt);
+  assert.deepEqual(window, { state: "open", asOf, lastInboundAt, expiresAt, accepted, uncertain });
+}
+
 async function checkUsage() {
   const { statusOf } = await import("../../../apps/desktop/src/personal/owner-control.ts");
   const pilot = '{"maxSends":6}';
@@ -473,10 +482,18 @@ async function checkUsage() {
   assert.equal(wire.submissions, 7);
   assert.equal(wire.attempts, 4);
   assert.equal(statusOf(wire).canSend, true);
+  checkOpenWindow(wire.replyWindow, 5, 2);
   await halt();
   await startDaemon();
   await until(async () => (await current()).canSend, "ongoing after restart");
-  assert.deepEqual(await op("status"), wire);
+  const restored = await op("status");
+  checkOpenWindow(restored.replyWindow, 5, 2);
+  // Only the observation time may advance across restart and empty polls.
+  assert.ok(restored.replyWindow.asOf >= wire.replyWindow.asOf);
+  assert.deepEqual(restored, {
+    ...wire,
+    replyWindow: { ...wire.replyWindow, asOf: restored.replyWindow.asOf },
+  });
   assert.equal(count("send"), 7);
   scenario("model-failure");
   await ask("合成模型故障");
@@ -697,7 +714,8 @@ async function check() {
   await until(() => count("send") === 1, "initial answer");
   assert.equal(count("redirect permitted"), 0, "managed fetch must reject redirects");
   assert.equal(count("redirect response"), 1);
-  const status = await op("status");
+  const { replyWindow, ...status } = await op("status");
+  checkOpenWindow(replyWindow, 0, 1);
   assert.deepEqual(status, {
     ok: true,
     service: "running",
