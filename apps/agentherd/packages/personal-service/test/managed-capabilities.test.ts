@@ -498,3 +498,55 @@ test.each(["copy", "edit", "failed save", "unresolved withdrawal"])(
     }
   },
 );
+
+test.each(["managed", "standalone", "read-only"])(
+  "a %s profile cannot install an independent project route alongside its selected controls",
+  (mode) => {
+    const { root, write, model } = fixture();
+    write(["reminders"]);
+    const options =
+      mode === "managed"
+        ? { model, capabilities: managedCapabilities(root, account, model) }
+        : mode === "standalone"
+          ? { reminders: { owner, zone, interpret: async () => ({ op: "unrelated" as const }) } }
+          : { model, managedReadOnly: true };
+    const exchange = vi.fn(async () => ({}));
+    const project = { owner, project: "sample", device: "desk", exchange };
+    expect(() => {
+      const service = new PersonalService({ path: ":memory:", ...options, project });
+      service.close();
+    }).toThrow(/incompatible|read-only/);
+    expect(exchange).not.toHaveBeenCalled();
+    const normal = new PersonalService({ path: ":memory:", ...options });
+    normal.close();
+  },
+);
+
+test.each(["read-only", "recovering"])(
+  "a paired desktop gets a local project refusal on a %s host without spending a model turn",
+  async (mode) => {
+    const { root, write, model, fake } = fixture();
+    write(["reminders"]);
+    const options =
+      mode === "recovering"
+        ? { capabilities: managedCapabilities(root, account, model) }
+        : { managedReadOnly: true };
+    const answer = vi.fn(() => fauxAssistantMessage("Ordinary answer."));
+    fake.setResponses([answer]);
+    const s = new PersonalService({ path: ":memory:", ...options, model });
+    onTestFinished(() => s.close());
+    s.inbox.bind(account);
+    const { token } = s.devices.pair(s.devices.invite(owner));
+    s.devices.send(token, { requestId: "project", text: "/project sample run preview" });
+    await s.idle(owner);
+    expect(answer).not.toHaveBeenCalled();
+    expect(s.devices.history(token, 0).messages.at(-1)).toMatchObject({
+      kind: "status",
+      text: expect.stringContaining("未连接"),
+    });
+    s.devices.send(token, { requestId: "chat", text: "How do project previews work?" });
+    await s.idle(owner);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(s.devices.history(token, 0).messages.at(-1)?.text).toContain("Ordinary answer.");
+  },
+);

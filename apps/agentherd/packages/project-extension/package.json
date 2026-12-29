@@ -1,0 +1,14 @@
+{
+  "name": "@lulu/project-device",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": "./src/device.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.tests.json",
+    "build:local": "node bin/build.ts"
+  }
+}

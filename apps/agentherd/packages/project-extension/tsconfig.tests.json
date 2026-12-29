@@ -1,0 +1,5 @@
+{
+  "extends": "../personal-service/tsconfig.json",
+  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"] },
+  "include": ["test", "bin/check-installed.ts"]
+}

@@ -1653,3 +1653,40 @@ and a caller-supplied URL. Restart the manager. A simulated 401 must consume one
 attempt and must not submit to the original provider. Pause and explicitly restore.
 Verify that all four attempts remain counted and neither credential appears in plaintext.
 The transport tests also cover tool continuations, reminders, memory and research.
+
+### E2E-LULU-PROJECT-DEVICE
+
+In an isolated directory, build and install the
+[optional package](../../packages/project-extension/README.md) offline. Check
+both installed guides byte for byte against the English and Simplified Chinese
+sources. Before installation, confirm that chat works and a project request cannot run. Register
+one read-only patch task on one device with a private journal. Assert that only a
+hello and one run cross the boundary. After uninstalling, use the same paired
+session to find the completion notice and its source in history. Read the exact
+patch from that source in the catalog, refuse a different owner, check that the
+patch applies and ask another ordinary question. Reject an independent project
+route on managed and standalone reminder profiles. From a paired desktop on the
+read-only host and during managed recovery, check that a project command costs
+no model turn and an ordinary follow-up gets one. On a healthy connection send
+a delayed phone run after a newer desktop stop or chat. Check that it appears
+once in history, advances the cursor and sends no frames. A fresh run must work. No code
+change is made to the user's project. Run
+[device tests](../../packages/project-extension/test/device.test.ts) for duplicate
+requests, cancellation, corrupt receipts, recovery, device replacement, version
+mismatch, expired authority and a changed file. Interrupt hello and drain an
+empty page both before and after the delayed reply. Expect one hello and no run.
+Also queue an input just before and during a gap. Only a fresh command after
+recovery may perform a handshake. On the final recovery page, deliver an old
+run dated before, at and after the last successful poll. Check for zero frames
+across restart, a normal chat reply and one fresh run after recovery.
+Deliver a valid cancel before the run, reopen the device journal and deliver the
+same run again. Expect no execution. A cancelled ticket cannot replace an existing
+completion. Query a running task and send ordinary chat through a paired device.
+Verify that the job continues and two later lookups save one result. Repeat with
+explicit cancellation, owner stop, correction, binding loss and shutdown. Verify
+that each interrupts the active job. Send a quoted cancellation and chat in
+both orders, then send chat during each cancellation exchange. Check that chat
+can finish while the exchange waits. Repeat with a late phone cancellation,
+two tickets, duplicate input, a withdrawn control, an unrelated quote and a
+different owner. Only the cited active tickets may stop. No external account
+or production project is needed.

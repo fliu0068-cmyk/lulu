@@ -252,3 +252,11 @@ node test/check-personal-client.mjs "$ELECTRON" "$NEW_OUTPUT/Lulu Personal.app/C
 - 文章须有一致的链接、标题、近期日期和相关正文段落。开口前重新核对。文章只证明发布方刊登了这篇内容。查具体条件仍需可逐项核实的公告。岗位还要核对工作地点、职位、签约方式和截止日期。动态网页、需登录的页面、格式不支持的公告或查询失败都可能得不到结论。
 - 第二版配置不能选择邮件。开发者可用 `node apps/agentherd/apps/desktop/scripts/build-personal-service.ts --without-mail SERVICE` 构建去除发件器的服务，再执行 `node scripts/lulu-v2/weixin/personal/package.mjs SERVICE`。按既有锁安装运行依赖后，在生成的服务目录执行 `node operator/prepare.mjs --check REQUEST`。请求文件使用绝对路径，目录和文件仅本人可读写。最小请求为 `{"zone":"Asia/Shanghai","enable":["memory"]}`。检查不会启动服务、读取档案或启用功能。
 - [准备和回退步骤](../apps/agentherd/docs/spec/10-personal-service.md#prepare-a-candidate-without-activating-it) 供运维使用。签名更新只包含规定的程序文件。配置准备工具单独保留。实际效果以部署版本、选中的能力和现场核验为准。
+
+## 可选编程扩展
+
+日常对话不要求安装编程工具。需要处理项目时，在目标机单独安装[项目设备包](../apps/agentherd/packages/project-extension/README.md)，由操作者配置本人、设备、项目和可执行的具名操作。当前提供开发接口和本地隔离演练，现用云端与个人版不会自动接入。托管档案和独立提醒档案不接受额外的项目路由。
+
+例如，配置好 `sample` 项目的 `preview` 后，单独发 `/project sample run preview`。示例操作会用电脑上事先核对过的文件生成一份差异补丁，保留源文件不变。引用任务登记消息或原指令发送 `/project sample status` 查询，或发 `/project sample cancel` 取消。未获得明确结果时先查状态。新任务的发起期限为五分钟。微信里发起任务的指令如果比桌面的消息或停止操作更早，晚到时只记入历史。已核实的取消指令仍可停止所引用的任务。
+
+卸载前断开项目连接并关闭设备适配器，保留尚待核实的设备记录。卸载不会删除对话里已保存的成果。重新安装不会补跑旧指令。普通桌宠、原来的项目执行流程和个人档案仍各自保留。

@@ -1283,3 +1283,52 @@ activity, check the full message and the selected span for first-person
 attribution independently of the model. Reject reported or unclear examples
 even when a model labels them personal. This conservative check may miss
 a genuine activity without an explicit subject.
+
+## Optional project route
+
+A new explicit owner message of the form `/project sample run preview` can use an
+operator-configured route. Project and task names are lower-case ASCII aliases
+of at most 48 characters. Quoted runs, unreviewed input, recovery backlog, missing
+routes and an unavailable device cannot start work. Managed profiles and
+standalone reminders reject an independent project route before opening the writer. For a paired desktop on
+a read-only host or during managed recovery, return a local unavailable status
+for a reserved project command without asking the model. A service with a project
+route applies the same desktop time check to incoming phone messages. A delayed
+run sent before the latest desktop stop or chat is history only, even on a healthy
+connection. A verified cancellation can still narrow its cited task. Normal
+questions still use the ordinary conversation.
+
+A protocol 1 hello contains only the device, project and task. The response must
+echo them, declare the device online and return the installation session. Run,
+status and cancel frames add that session, an opaque request ID and an expiry
+five minutes after the owner's input. Consume launch authority durably before
+hello. Only that live turn may continue. A command waiting at the recovery
+barrier or interrupted during hello stays unsubmitted. This holds even if an
+empty page restores the connection before the scheduler or hello returns.
+A project command first seen on the final recovery page also stays unsubmitted,
+even if its creation time precedes the last successful check.
+A registration records the exact ticket fingerprint before a single dispatch.
+Quote the registration or original command and send `/project sample status` or
+`/project sample cancel` to address the same ticket.
+
+A status query or new chat can interrupt the wait for a reply without cancelling
+a submitted job. Keep watching for owner stop, withdrawal, binding loss, shutdown
+and expiry until the job settles. Claim each verified cancellation once, before
+interpreting adjacent messages. A cancellation still addresses its original
+ticket when another question arrives during the handshake or exchange. A late
+verified phone cancellation can narrow that ticket without replacing the current
+turn. It needs the same owner, quote, route and installation checks. A withdrawn
+control cannot finish a pending handshake. No cancellation can make an adjacent
+run eligible to start. The device honors an explicit cancel even when
+it arrives before the run. It first records a terminal cancellation against the
+validated ticket fingerprint. A late run, duplicate or device restart cannot
+reopen the request. Preserve any completed result. After a timeout, use an
+explicit lookup to verify the outcome, including completion before expiry.
+
+Accept at most 128 KiB of nonempty UTF-8 text. Check the echoed ticket, digest,
+local redaction and artifact readback before linking the immutable result to a
+service message. The device never receives the timeline, device credentials,
+local paths or unrelated project contents. The personal service never imports
+the optional package. See [ADR 0174](../adr/0174-optional-project-device.md)
+and the bundled device guide in [English](../../packages/project-extension/README.md)
+or [Simplified Chinese](../../packages/project-extension/README.zh-CN.md).
