@@ -81,6 +81,9 @@ function validate(state) {
       !["fresh","creating","ready"].includes(state.database) ||
       ["resume","expired","pending"].some(k => typeof state[k] !== "boolean") ||
       (state.database !== "fresh" && !state.auth)) throw Error("state");
+  if (state.resumeFile !== undefined && (state.database !== "ready" ||
+      typeof state.resumeFile !== "string" || !/^\d{1,20}:\d{1,20}:\d{1,20}$/u.test(state.resumeFile)))
+    throw Error("database identity");
   if (state.auth) verifiedLogin(state.auth);
   return Object.freeze(state);
 }
