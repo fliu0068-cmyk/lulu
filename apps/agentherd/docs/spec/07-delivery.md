@@ -1517,6 +1517,15 @@ policy fault. Return to the pilot with both limits exhausted. Check that chat
 cannot opt in, the last safe reservation succeeds and neither counter can wrap.
 Check paused and running totals and the conservative legacy fields.
 
+In `managed-pause.mjs`, interrupt an uncommitted usage change after dirty
+pages reach disk. Confirm SQLite reports error 776. Status must leave the
+database and journal intact. Pause explicitly, verify both committed counts
+and restart the manager without starting chat. Keep the original model and
+send counts. Reject a missing, empty, malformed, linked, replaced or public
+database, a changed generation, a busy writer and a missing usage policy.
+Check that a legacy profile can still read a clean database but cannot settle
+a hot journal without a verified file identity.
+
 In the outer [managed listener test](../../../../scripts/lulu-v2/weixin/personal-managed.test.mjs),
 advance a synthetic clock through two outages longer than three failed reads.
 Check the capped delays, reset after a good page, one active poll, the exact

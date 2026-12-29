@@ -1124,6 +1124,20 @@ change the outcome. The Mac offers pause, then renewal. When paused, read the cu
 configuration and stored counts without contacting a provider. While running,
 use the active host limit. The standalone host retains its positive request cap.
 
+Seal the database device, inode and birth time with the resume intent only
+after the host verifies the profile and the file stays the same through startup.
+An explicit pause clears that intent and file identity. Status stays read-only.
+If a crash left a hot rollback journal and automatic resume did not open the
+writer, only an explicit pause may settle the journal without starting a host.
+Require the same sealed file identity, a private existing database and journal,
+a valid policy and SQLite's `SQLITE_READONLY_ROLLBACK` from the read-only probe.
+Let SQLite roll back under its own locking rules. Check the owner, binding
+and committed attempt count. Do not copy history, create a database, run
+migrations, contact a provider or retry a submission. Report a storage failure
+on a mismatch, a busy writer or an unreadable counter. Older profiles without
+a file identity can still report readable counts. They cannot authorize this
+rollback until a normal verified start records the identity.
+
 Charge the original sealed `spent` and SQLite `personal_model_usage.attempts`
 before their respective provider calls. No stop, rescan, restart, policy change
 or lost response restores a reservation. Reject the next increment at the safe

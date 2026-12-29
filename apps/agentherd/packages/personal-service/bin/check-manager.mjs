@@ -27,6 +27,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { checkPauseGuards } from "./managed-pause.mjs";
 
 const tokenPlanMode = process.argv[3] === "--token-plan";
 const continuityMode = process.argv[3] === "--continuity";
@@ -681,9 +682,12 @@ async function checkUsage() {
   assert.equal((await current()).canSend, false, "changed policy needs a stopped reload");
   policy(ongoing);
   await halt("SIGKILL");
+  const unchanged = await checkPauseGuards(root, resolve(process.argv[2]));
   await startDaemon();
   await invalid();
   assert.equal((await current()).service, "failed");
+  assert.equal((await current()).attempts, null);
+  unchanged();
   assert.equal(count("send"), 1);
   assert.equal(count("model"), 1);
   await pass("stop");
@@ -701,6 +705,11 @@ async function checkUsage() {
     usagePolicy: "ongoing",
     submissions: 1,
   });
+  assert.equal(count("model"), 1);
+  assert.equal(count("send"), 1);
+  await halt();
+  await startDaemon();
+  assert.deepEqual(await current(), paused, "a recovered pause must survive restart");
   await pass("start");
   await until(async () => (await current()).canSend, "ongoing delivery");
   const { invite, cert } = await op("invite");

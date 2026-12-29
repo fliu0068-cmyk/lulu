@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { tokenPlanName, checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts, validTokenPlanKey } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
@@ -9,6 +10,15 @@ import { checkPrivate, openVault, rotateBot, validModel } from "./vault.mjs";
 const ok = {ok:true};
 const failure = (error) => ({ok:false,error});
 const deviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+// Pin only a file opened by the authenticated host. A replaced or restored
+// database needs the ordinary host checks before a pause can recover it.
+function databaseIdentity(path) {
+  checkDatabase(path);
+  const stat = lstatSync(path,{bigint:true});
+  if (!stat.isFile() || stat.size < 512n) throw Error("database");
+  return [stat.dev,stat.ino,stat.birthtimeNs].join(":");
+}
 
 export function controller(root, adapters) {
   for (const file of ["host.json","tls.crt","tls.key"]) checkPrivate(join(root,file));
@@ -25,12 +35,49 @@ export function controller(root, adapters) {
   const inactive = () => needsScan() ? "expired" : vault.state.auth ? "offline" : "unbound";
   let weixin = inactive();
 
+  function checkedAttempts(db) {
+    const rows = db.prepare("SELECT owner,sender,bot,generation FROM personal_bindings LIMIT 2").all();
+    const owners = db.prepare("SELECT owner,generation FROM personal_owners LIMIT 2").all();
+    const {auth} = vault.state;
+    if (!auth || rows.length !== 1 || rows[0].owner !== files.owner ||
+        rows[0].sender !== auth.owner || rows[0].bot !== auth.bot || rows[0].generation !== 1 ||
+        owners.length !== 1 || owners[0].owner !== files.owner || owners[0].generation !== 1)
+      throw Error("binding");
+    return modelAttempts(db,files.owner);
+  }
   function storedAttempts() {
     if (vault.state.database === "fresh") return 0;
     if (phase === "starting") return null;
     checkDatabase(files.database);
     const db = new DatabaseSync(files.database,{readOnly:true});
-    try { return modelAttempts(db,files.owner); } finally { db.close(); }
+    try { return checkedAttempts(db); } finally { db.close(); }
+  }
+  function recoverPausedUsage(identity) {
+    const current = hostFiles(root);
+    const path = files.database;
+    if (!current.limits || current.owner !== files.owner || current.database !== path ||
+        (identity && databaseIdentity(path) !== identity)) throw Error("profile");
+    try {
+      storedAttempts();
+      return;
+    } catch (error) {
+      // SQLITE_READONLY_ROLLBACK is the only reason to open a writable handle.
+      // A busy writer, bad profile or unreadable counter must stay unavailable.
+      if (error?.code !== "ERR_SQLITE_ERROR" || error.errcode !== 776) throw error;
+    }
+    if (!identity || vault.policy() === "unavailable" || databaseIdentity(path) !== identity ||
+        !current.unchanged()) throw Error("profile");
+    checkPrivate(path + "-journal");
+    const uri = pathToFileURL(path);
+    uri.searchParams.set("mode","rw"); // Never create a missing database.
+    const db = new DatabaseSync(uri.href,{timeout:0,allowExtension:false});
+    try {
+      if (databaseIdentity(path) !== identity) throw Error("profile");
+      // SQLite owns the rollback. Do not start a host or run service migrations.
+      db.exec("PRAGMA trusted_schema=OFF; BEGIN EXCLUSIVE; PRAGMA query_only=ON");
+      checkedAttempts(db);
+      db.exec("ROLLBACK");
+    } finally { db.close(); }
   }
   function status() {
     let attempts = null, limit = null, service = phase;
@@ -111,7 +158,7 @@ export function controller(root, adapters) {
         await managedHost("init",root,key,initial,route());
         vault.update({database:"ready"});
       } else if (database !== "ready") throw Error("profile");
-      checkDatabase(files.database);
+      const resumeFile = databaseIdentity(files.database);
       const verified = renewal;
       renewal = false;
       channel = managedChannel(vault,verified,state => { weixin = state; });
@@ -121,7 +168,8 @@ export function controller(root, adapters) {
       const opened = await managedHost("serve",root,key,channel,route());
       if (!opened) throw Error("startup");
       host = opened;
-      vault.update({resume:true,resumePolicy,pending:false});
+      if (databaseIdentity(files.database) !== resumeFile) throw Error("profile");
+      vault.update({resume:true,resumeFile,resumePolicy,pending:false});
       phase = "running";
       void opened.closed.then(() => {
         if (host === opened) {
@@ -140,9 +188,10 @@ export function controller(root, adapters) {
     }
   }
   async function stop(pause) {
+    const {resume,resumeFile,database} = vault.state;
     let persisted = true;
     if (pause) {
-      try { vault.update({resume:false}); } catch { persisted = false; }
+      try { vault.update({resume:false,resumeFile:undefined}); } catch { persisted = false; }
     }
     const previous = host;
     host = channel = undefined;
@@ -150,6 +199,9 @@ export function controller(root, adapters) {
     weixin = inactive();
     await previous?.stop();
     vault.endUsage();
+    if (persisted && pause && !previous && resume && database === "ready") {
+      try { recoverPausedUsage(resumeFile); } catch { persisted = false; }
+    }
     if (!persisted) {
       phase = "failed";
       return failure("storage");
