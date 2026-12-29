@@ -2201,3 +2201,41 @@ test("the chat origin cannot substitute for a different published version", asyn
   expect(x.s.actions.list(owner)).toEqual([]);
   expect(x.send).not.toHaveBeenCalled();
 });
+
+test.each(["advice", "conversation"] as const)(
+  "the nearest %s is not a draft even when proposed as the previous edition",
+  async (kind) => {
+    const x = setup();
+    await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Older private draft" });
+    if (kind === "advice")
+      await x.turn("这个语气合适吗？", "advice", ["advice"], { answer: "A private suggestion." });
+    else x.s.timeline.publish(owner, "ordinary-chat", "A chat answer.");
+    const m = x.s.timeline.page(owner, 0).messages.at(-1);
+    if (!m) throw Error("Missing chat response");
+    await x.turn("把刚才那版发给王老师。", "send", ["send"], {
+      body: { kind: "message", id: m.id, version: m.version },
+      recipient,
+    });
+    expect(x.send).not.toHaveBeenCalled();
+    expect(x.s.actions.list(owner)).toHaveLength(0);
+  },
+);
+
+test("a conditional claim rechecks the composition behind an implicit draft", async () => {
+  const x = setup();
+  await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Private letter" });
+  const m = x.s.timeline.page(owner, 0).messages.at(-1);
+  if (!m?.replyTo) throw Error("Missing draft");
+  const turn = await x.turn("通过后发给王老师。", "send", ["send"], {
+    body: { kind: "message", id: m.id, version: m.version },
+    recipient,
+    when: "通过",
+  });
+  expect(turn.result?.state).toBe("ready");
+  x.s.store.db
+    .prepare("DELETE FROM personal_mail_requests WHERE owner=? AND source=?")
+    .run(owner, m.replyTo);
+  x.satisfy();
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+});

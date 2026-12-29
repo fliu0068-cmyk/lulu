@@ -183,6 +183,30 @@ export function plain(text: string) {
   return text;
 }
 
+// A direct negative can put the letter, its recipient or both before the verb.
+// Do not infer a recipient or release work from this narrow, intake-only check.
+function defersDeliveryClause(words: string) {
+  const denial =
+    /^(?:别|不要|不用|不必|不许|不准|不|暂停|停止|暂缓|取消|禁止|勿|暂不|无需|莫)\s*(?:再|继续|急着)?\s*/u.exec(
+      words,
+    );
+  if (!denial) return false;
+  const rest = words.slice(denial[0].length);
+  const verb =
+    /(?:发(?:送|给|出|过去)?|投(?:递)?|寄(?:出|送|给)?)(?!烧|言|生|现|布|表|展|起|挥|愁|光|票|行|明|育|财|音|放|射|资|影|诉)/u.exec(
+      rest,
+    );
+  if (!verb) return false;
+  if (verb.index === 0) return true;
+  const object = rest.slice(0, verb.index).trim();
+  return (
+    /^(?:把|将|给|向|往|替|帮|对)(?:[\p{L}\p{N}\p{M}._+@·\s-]{0,300})$/u.test(object) ||
+    /^(?:(?:这|那|上一|之前的|刚才的)?封(?:邮件|信)?|邮件|信件|原邮件|旧信)(?:再|继续)?$/u.test(
+      object,
+    )
+  );
+}
+
 // A direct restriction can precede or follow a separate private request.
 // Do not turn a title, a reported example or a restriction on a specific
 // private draft into a command about every previous letter.
@@ -201,9 +225,7 @@ export function defersMail(text: string) {
         "",
       );
     return (
-      /^(?:别|不要|不用|不必|不许|不准|不|暂停|停止|暂缓|取消|禁止|勿|暂不)\s*(?:再|继续|急着)?\s*(?:发(?:送|给|出|过去)?|投(?:递)?|寄(?:出|送|给)?)(?!烧|言|生|现|布|表|展|起|挥|愁|光|票)/u.test(
-        words,
-      ) ||
+      defersDeliveryClause(words) ||
       /^(?:please\s+)?(?:do not|don['’]t|never|stop|pause|cancel)\s+(?:send(?:ing)?|deliver(?:ing)?|delivery)\b/iu.test(
         words,
       )

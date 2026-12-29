@@ -167,7 +167,10 @@ Choose the body from the owner's wording before saving a copy or preparing
 delivery. Repeat the check against the original intake cutoff at claim. A
 direct reply identifies the quoted message or the exact edition linked to
 its receipt. Without a reply, a chat draft must immediately precede the
-request. Do not fall back to a different turn or substitute a chat origin
+request. Require the writer's exact draft event linked to a resolved owner
+instruction and its recorded composition. Check that link again before
+submission. Nearby advice and ordinary chat are not implicit drafts.
+Do not fall back to a different turn or substitute a chat origin
 for a published document. Resolve a document title and edition from the
 body clause alone. With no edition, use the highest published version of
 each matching document at intake. A later publication cannot change it.
@@ -179,7 +182,9 @@ A direct send cannot replace that writing step with an old draft.
 
 At intake, hold every earlier ready mail root on a direct restriction such
 as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂停发送。`.
-Check separate clauses outside quoted examples and marked titles. Keep
+The recipient or letter can precede the delivery verb, as in
+`先别给王老师发` or `请不要把那封邮件发出去`. Check separate clauses
+outside quoted examples and marked titles. Keep
 private work available. A later chat in the same batch, an unrelated
 classification, a satisfied condition, a manual retry, restart or clock
 tick cannot remove the hold. Require a separate direct continuation.

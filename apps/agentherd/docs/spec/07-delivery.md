@@ -916,11 +916,14 @@ reply to B, and an old edition for a current or unnumbered report.
 Check that no wrong body is saved or submitted. Verify the latest draft,
 a direct quote of A, an explicit old edition and an independent writing
 request by inspecting the submitted bytes. A version in an address
-cannot select a document revision.
+cannot select a document revision. Propose a nearby piece of advice or
+ordinary chat as the previous draft. No delivery action may be created.
+Remove the recorded composition before a conditional claim and check again.
 
 In `mail-service.test.ts`, make an earlier condition true while the
-classifier labels a direct pause as unrelated conversation. Repeat with
-a later message in the same batch. Compare a reported pause, a title,
+classifier labels a direct pause as unrelated conversation. Insert a named
+recipient or the letter before the delivery verb. Repeat with a later message
+in the same batch and after restart. Compare a reported pause, a title,
 a private draft, a new independent request and a targeted continuation.
 In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
 reopening and ticking a due week. Count zero submissions while held.

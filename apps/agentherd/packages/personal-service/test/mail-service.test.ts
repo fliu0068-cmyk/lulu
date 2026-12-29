@@ -537,6 +537,13 @@ test.each([
   ["先别发了，只写一版材料。", true],
   ["写一封信，别发。", true],
   ["先暂停发送。", true],
+  ["先别给王老师发了，只写一版。", true],
+  ["请不要把那封邮件发出去。", true],
+  ["先不要给王老师寄这封信。", true],
+  ["先别把那封信发给王老师。", true],
+  ["他原话是“先别给王老师发”。", false],
+  ["先别给王老师发言稿打分。", false],
+  ["先不要把这段文字发布到网上。", false],
   ["先别投，只写一版材料。", true],
   ["只写一版，先不要再寄了。", true],
   ["谢谢。", false],
@@ -583,7 +590,7 @@ test("a later chat in the same page cannot undo a direct restriction or block a 
   if (!id) throw Error("Missing action");
   ready = true;
   x.queue.push({ op: "conversation", pending: "unrelated" });
-  x.s.receive(x.batch("先别发了，只写一版材料。", "谢谢。"));
+  x.s.receive(x.batch("先别给王老师发了，只写一版材料。", "谢谢。"));
   expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
   await x.s.idle(owner);
   x.queue.push({ op: "compose", draft: "Private only", pending: "unrelated" });

@@ -71,6 +71,23 @@ export function attachmentAt(service: MailService, input: Message, ref: Attachme
   return { proof, bytes: Uint8Array.from(file.bytes) };
 }
 
+// Proximity alone cannot turn a chat answer or advice into an implicit draft.
+// Require both the writer's exact composition event and its committed owner turn.
+function isMailDraft(service: MailService, message: Message) {
+  const { owner, replyTo, id } = message;
+  if (!replyTo || service.timeline.findEvent(owner, `assistant:mail-draft:${replyTo}`)?.id !== id)
+    return false;
+  return !!service.store.db
+    .prepare(`SELECT 1 FROM personal_mail_requests r
+      JOIN personal_messages m ON m.owner=r.owner AND m.id=r.source
+      JOIN personal_inbox i ON i.owner=m.owner AND i.seq=m.seq
+      WHERE r.owner=? AND r.source=? AND m.role='owner' AND m.kind='chat'
+      AND i.status='resolved' AND i.actionable=1 AND m.seq<?
+      AND json_extract(r.record,'$.result.state')='composed'
+      AND json_extract(r.record,'$.result.trace.op')='compose'`)
+    .get(owner, replyTo, message.seq);
+}
+
 // Select without constraining the catalog by the proposed ID or edition.
 // Only a version in the parsed body clause can select an older publication.
 export function matchesBody(
@@ -82,7 +99,8 @@ export function matchesBody(
   if (input.replyTo) return body.kind === "document" || input.replyTo === body.id;
   const previous = service.timeline.at(input.owner, input.seq - 1);
   if (body.kind === "message") {
-    if (previous?.id !== body.id || reference?.version) return false;
+    if (previous?.id !== body.id || reference?.version || !isMailDraft(service, previous))
+      return false;
     // A chat origin can describe a file whose published bytes differ. It
     // cannot stand in for that file or for one of its later revisions.
     const linked = originalsAt(
@@ -146,7 +164,7 @@ export function readBody(
         throw Error("Unrelated composition");
     } else if (
       m.seq >= input.seq ||
-      (input.replyTo ? input.replyTo !== m.id : m.seq !== input.seq - 1)
+      (input.replyTo ? input.replyTo !== m.id : m.seq !== input.seq - 1 || !isMailDraft(service, m))
     )
       throw Error("Draft outside request");
     return plain(m.text);
