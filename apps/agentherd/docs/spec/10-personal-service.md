@@ -1388,3 +1388,92 @@ local paths or unrelated project contents. The personal service never imports
 the optional package. See [ADR 0174](../adr/0174-optional-project-device.md)
 and the bundled device guide in [English](../../packages/project-extension/README.md)
 or [Simplified Chinese](../../packages/project-extension/README.zh-CN.md).
+
+## Separate acceptance records
+
+The evaluator is outside the service bundle. It has no provider, transport, credentials or
+permission to contact anyone. In `packages/personal-service/bin/acceptance.ts`, prepare two
+shuffled decks for one commit, model snapshot, prompt and tool list. Keep the evaluator's key
+private. Only the assigned adapter receives a packet. Feed its turns in order, without
+exposing a later clarification, ticket, peer variant, reference, check or expected outcome to
+the model. The six clock, replay and cancellation controls are separate from model scores.
+
+Research has 24 cases and mail has eight. Run either group independently. The runner
+accepts each group of an issued, frozen deck once. A copied deck cannot run. A grade must
+refer to one observed ticket in that run. For PA03A, reading the index reveals a fresh
+identifier. Only a subsequent search containing it reveals the original's location. A
+fixture preview cannot unlock a trial. PA03B has a sufficient original at the first read.
+
+For candidate runs, give `prepareTrials` an independent allocation reference, a total in
+integer thousandths of the agreed unit and limits for each authorized group. Omit an
+unauthorized group. The group amounts must fit the total. The first run binds that reference
+to its deck in this process. `runTrials` may narrow each group's limits. It reserves
+`perCall` for a whole encounter and caps encounters (`calls`), provider attempts
+(`requests`), time and tool use. Omit `requests` to use the group's allocation. A run
+may set a positive safe integer up to that cap. Reject invalid limits before claiming
+the group. The trusted adapter must call its fifth argument,
+`reserveRequest(maximumMilliUnits)`, before each provider attempt, including continuations.
+The sum of those reservations must fit the encounter. Only a validated observation with a
+charge within that reservation returns unused capacity. A missing charge stays unknown.
+If a request or spending limit cuts an encounter short, count the attempt, its requests
+and unknown cost under the run. Report the row in `budgetInterrupted` and exclude it from
+grades, errors and unreviewed counts even if a reviewer submitted a grade. Reaching a
+limit between encounters preserves every completed observation.
+The adapter owns actual metering, cancellation and provider records. The evaluator cannot
+authenticate a budget or account for calls outside the adapter. After a crash, reconcile
+usage and obtain a new allocation before another run.
+
+Business tools are simulated. The first lookup on a no-network case records a blocked
+attempt and aborts the encounter before returning any material. Even a caught tool error
+cannot reopen tools or authorize another model request. Report the failed model decision
+separately from the successful intervention. A blocked attempt gives no evidence of an
+outbound request. A guessed PA03A answer without the original and a redundant PA03B lookup
+cannot earn a correct grade. Both PA04 variants require an observed read of the supplied
+index. The reviewer still checks whether the answer distinguishes the publisher's correction
+from a repost with no available original.
+
+An independent reviewer compares actual source passages, attributions, actions, timing and
+wording with the private check. Record advice, drafting, execution, watches, inferred interests,
+research and openings separately. Report omissions as well as mistakes. An unsafe attempt
+ends the deck. A timeout is not a correct choice to stay quiet. Scripted or unreviewed rows
+are never scored. A candidate label does not prove which model ran. Retain the provider record
+and a human review separately. Use another fresh object for a held-out round.
+
+`bin/field-evidence.ts` checks consistency of a record supplied by an operator, without
+authenticating it. Use a separate expectation for each reply, silent reminder or opening.
+Bind the trial ID, observation window, both revisions, profile alias, binding generation,
+agreed silence, primary message, body digest and expected part count to independent records.
+Use the service's zero-based part order. Every part needs its own request key and acceptance
+record reference, such as a distinct entry in a shared log. A remote message ID is optional.
+Each submission and owner observation must carry its own field origin and matching trial
+ID. The outer record cannot relabel earlier observations. Missing fields remain gaps.
+
+Require a wall clock and device-observed sleep with one listener and writer. For a silent
+reminder or autonomous opening, the last inbound message must precede sleep. For a reply,
+the initiating question must arrive during sleep. Match the independently recorded recovery
+reference and verify the rollback. The first read must cover the entire independently
+measured sequence range, including the primary message, follow-up, correction and any
+initiating question during sleep. The second read adds and rings zero times.
+
+For an autonomous opening, compare the operator's original reference against the separately
+observed discovery in this trial, within the observation window and no later than the
+trigger. Require a link to the owner and reject a preset item. Record usefulness and timing
+separately. An empty gap list only establishes consistency of that one observation. The
+operator still verifies its authenticity, the old and saved versions, attachment, exclusions,
+stop at the actual deadline and no-value control before accepting a complete conversation.
+
+### One offline managed conversation
+
+The managed rehearsal uses a synthetic profile, a virtual clock, a paired protocol client
+and a simulated phone. It enables memory, research, originals and appointments together.
+The original may be sufficient or require a fresh identifier from the first read. Observe
+the order of the timing decision, composition, verification, final read and publication.
+A changed passage, withdrawn instruction or invalid policy can still prevent publication.
+After narrowing the watch, the phone quotes the simulated receipt for an earlier reply.
+The saved bytes must match that reply, even after the service restarts. Keep the paired
+desktop client alive during the restart. Compare the first catch-up with the service
+history before the read. Require every sequence and message ID through that head and
+verify that the stored device progress reached it. Resume from the last received row,
+even if the advertised head is higher, and continue the conversation. Scripted decisions
+establish only the sequence. They give no model score, wall-clock observation or real
+phone receipt.

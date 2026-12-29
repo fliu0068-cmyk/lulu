@@ -1728,3 +1728,51 @@ can finish while the exchange waits. Repeat with a late phone cancellation,
 two tickets, duplicate input, a withdrawn control, an unrelated quote and a
 different owner. Only the cited active tickets may stop. No external account
 or production project is needed.
+
+### E2E-LULU-ACCEPTANCE-EVIDENCE
+
+Run `packages/personal-service/test/acceptance.test.ts` offline. Check 24 research cases,
+eight mail cases and six independent controls. Try a copied deck, repeated tickets, an
+allocation reused with another deck, unfunded mail and excess provider turns. Expect no
+extra authorized calls. Reject zero, fractional and excessive request limits before the
+first call. Narrow a run to one request, catch the second reservation failure and try a
+late lookup and reservation. Both must fail. Exhaust requests or spending midway through
+a later encounter. Keep the earlier grade, report one interrupted row and unknown charge,
+and exclude that row from scores and faults with or without a review.
+
+Inspect the first forbidden lookup even if the adapter catches
+the error, attempts another turn or never resolves. Verify a failed choice, one blocked
+attempt and unknown cost. Reject fabricated tool history, self-review, wrong targets and
+editions, late replies and results from another revision.
+
+Try a fixed original address, an identifier before the index read and a prior deck's
+locator. Only the first read followed by a matching search unlocks the PA03A original.
+Contrast PA03B, where an extra lookup costs the grade. Grade both PA04 variants without
+reading the index and expect two source errors. Read both variants and inspect the actual
+correction and the repost separately. A synthetic grade tests accounting only.
+
+Compare a phone record to an independent trial window, message, digest and sequence range.
+Reuse one acceptance reference across two parts, reverse submission times, omit a fragment,
+substitute both body digests, change the binding or replace owner receipt with an adapter
+response. Report gaps for each, including malformed records. Accept distinct log entries
+without remote IDs. A short first read or a second notification also fails the claim.
+Try a new trial label over old observations, a rehearsed fragment, a virtual clock,
+simulated sleep, a phone question during an otherwise quiet sleep and a sequence too short
+for the reported turns. Reject preset or unrelated discoveries, late source checks and an
+unverified recovery reference. Keep a phone-initiated reply as a separate positive control.
+These checks establish neither real model quality nor phone delivery.
+
+### E2E-LULU-MANAGED-JOURNEY
+
+Run `packages/personal-service/test/managed-journey.test.ts` offline. Keep the generated
+topic and initial request fixed while changing the first read. Compare a complete original
+with an index that needs a new query. Expect silence while busy, one checked opening and
+one simulated submission. Receive the comparison on the simulated phone, add an exclusion
+and quote the earlier comparison to save it. After restart verify the bytes, exclusion,
+stop, memory, same-order catch-up and desktop follow-up. Check the paired device's stored
+progress against the pre-read head. A second read adds nothing after a complete first read.
+Truncate the page after the comparison while retaining its advertised head. The first read
+must fail the check and the second must return the missing tail. Also reject a substituted
+message ID or an acknowledgement that did not advance the stored cursor.
+With no owner evidence, an unreadable original, a withdrawal, a revision during the wait
+or a changed policy, assert zero openings and inspect the stage actually reached.
