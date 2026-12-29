@@ -62,7 +62,7 @@ function wallTime(at: number, zone: string, days: number, hour: number, minute: 
 }
 
 function dueAt(input: string, at: number, zone: string) {
-  const v = input.replaceAll(" ", "");
+  const v = input.replaceAll(" ", "").replace(/点钟$/u, "点");
   if (v === "半小时后") return at + 1_800_000;
   const relative = /^(.{1,4}?)(秒钟?|分钟?|小时|天)后$/u.exec(v);
   if (relative) {
@@ -106,11 +106,11 @@ export function explicitReminder(turn: ReminderTurn, zone: string): Request | un
   let due = m ? dueAt(m[1].trim(), turn.at, zone) : NaN;
   // Consume the entire time expression once. Never shorten invalid minutes
   // or a missing message into a valid earlier time plus a made-up reminder.
-  const first = /^提醒我(?:在)?\s*((?:半小时|[零一二两三四五六七八九十\d]+\s*(?:秒钟?|分钟?|小时|天))后|(?:今天|明天|后天)?\s*(?:早上|上午|下午|中午|晚上)?\s*[零一二两三四五六七八九十\d]+(?:[:：]\d+|[点时](?:半|[零一二两三四五六七八九十\d]+分?)?))(.*)$/u.exec(text);
+  const first = /^提醒我(?:在)?\s*((?:半小时|[零一二两三四五六七八九十\d]+\s*(?:秒钟?|分钟?|小时|天))后|(?:今天|明天|后天)?\s*(?:早上|上午|下午|中午|晚上)?\s*[零一二两三四五六七八九十\d]+\s*(?:[:：]\s*\d+|[点时]\s*(?:钟|半|[零一二两三四五六七八九十\d]+\s*(?:分|刻)?)?))(.*)$/u.exec(text);
   if (first) {
     due = dueAt(first[1], turn.at, zone);
     body = first[2].replace(/^[ ，,：:]+/u, "");
-    if (/^[分秒刻半：:]/u.test(body)) return;
+    if (/^(?:[分秒刻半钟：:]|还是|或|到\d)/u.test(body)) return;
   }
   if (!plain(body) || /提醒我|[?？]/u.test(body) || !(due > turn.at && due <= turn.at + 366 * day)) return;
   return { kind: "add", body, due };

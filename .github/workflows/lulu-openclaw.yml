@@ -71,8 +71,14 @@ jobs:
         run: |
           npm --prefix apps/lulu-openclaw run typecheck
           npm --prefix apps/lulu-openclaw test
-          node --test scripts/lulu-openclaw/*.test.mjs
+          node --test scripts/lulu-openclaw/*.test.mjs scripts/lulu-openclaw/reminders/*.test.mjs
+      - name: Verify the channel package and replay synthetic messages offline
+        run: |
+          node --test apps/lulu-weixin/test/*.test.mjs apps/lulu-openclaw/integration/profile.test.mjs
+          node apps/lulu-openclaw/integration/weixin-replay.mjs
       - name: Run the paired client and synthetic provider on loopback
         run: |
           export LULU_TEST_SEARCH_PLUGIN="$PWD/apps/lulu-openclaw/node_modules/@openclaw/duckduckgo-plugin"
           npm --prefix apps/lulu-openclaw run test:gateway
+      - name: Verify the owner reminder after restarting an isolated Gateway
+        run: node scripts/lulu-openclaw/reminders/gateway-smoke.mjs --cli "$PWD/apps/lulu-openclaw/node_modules/openclaw/openclaw.mjs"

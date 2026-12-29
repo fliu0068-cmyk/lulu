@@ -129,6 +129,9 @@ export function buildConfig(root, input, plugin = pluginRoot) {
     agents: {
       defaults: { workspace: join(root, "workspace"), model: { primary: id, fallbacks: [] },
         models: { [id]: {} }, modelPolicy: { allow: [id] },
+        // A warm and a cold summarization can both run before one chat
+        // request. Reserve compaction for explicit use on this profile.
+        compaction: { enabled: false, idle: false, memoryFlush: { enabled: false } },
         timeoutSeconds: 60, skipBootstrap: true },
       entries: { main: { name: "Lulu" } },
     },

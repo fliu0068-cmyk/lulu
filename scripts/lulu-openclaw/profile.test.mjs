@@ -37,6 +37,9 @@ test("a fresh profile has one session and an agent-scoped no-retry policy", t =>
   const retry = JSON.parse(readFileSync(join(root, "state/agents/main/agent/settings.json"), "utf8"));
   assert.equal(retry.retry.provider.maxRetries, 0);
   assert.equal(cfg.retry, undefined);
+  assert.equal(cfg.agents.defaults.compaction.memoryFlush.enabled, false);
+  assert.equal(cfg.agents.defaults.compaction.enabled, false);
+  assert.equal(cfg.agents.defaults.compaction.idle, false);
   assert.deepEqual(cfg.agents.defaults.model, { primary: "lulu-model/fixture", fallbacks: [] });
   assert.equal(cfg.plugins.entries.lulu.config.sessionKey, mainSession);
   assert.equal(cfg.session.dmScope, "main");

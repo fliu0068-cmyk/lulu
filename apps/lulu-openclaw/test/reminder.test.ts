@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Config } from "../src/config.ts";
-import { explicitReminder, ReminderGate, type ReminderTurn } from "../src/reminder.ts";
+import { explicitReminder, installReminders, ReminderGate, type ReminderTurn } from "../src/reminder.ts";
 
 const at = Date.parse("2026-12-01T02:00:00.000Z");
 const sessionKey = "agent:main:main";
@@ -49,11 +49,15 @@ test("authorization derives literal content and due time from an explicit owner 
   }
   assert.deepEqual(parse("明天 09:00 提醒我交作业"), { kind: "add", body: "交作业", due: Date.parse("2026-12-02T01:00Z") });
   assert.deepEqual(parse("今天下午三点半提醒我散步"), { kind: "add", body: "散步", due: Date.parse("2026-12-01T07:30Z") });
-  assert.deepEqual(parse("提醒我明天九点半喝水"), { kind: "add", body: "喝水", due: Date.parse("2026-12-02T01:30Z") });
+  for (const text of ["提醒我明天九点半喝水", "提醒我明天九点 三十分喝水", "提醒我明天9 点 30 分喝水"]) {
+    assert.deepEqual(parse(text), { kind: "add", body: "喝水", due: Date.parse("2026-12-02T01:30Z") });
+  }
+  assert.deepEqual(parse("提醒我明天九点钟喝水"), { kind: "add", body: "喝水", due: Date.parse("2026-12-02T01:00Z") });
   assert.deepEqual(parse("查看我的提醒"), { kind: "list" });
   assert.deepEqual(parse("帮我取消喝水的提醒"), { kind: "remove", target: "喝水" });
   for (const text of ["早上提醒我去开会", "明天提醒我喝水", "昨天9点提醒我交作业", "明天25点提醒我散步",
     "提醒我明天九点半", "提醒我明天九点三十分", "提醒我明天九点六十分交作业",
+    "提醒我明天九点 三十分", "提醒我明天九点 一刻喝水", "提醒我明天九点钟", "提醒我明天九点还是十点喝水",
     "不要五分钟后提醒我喝水", "“五分钟后提醒我喝水”", "> 五分钟后提醒我喝水", "五分钟后提醒我喝水？",
     "帮我翻译：五分钟后提醒我喝水", "五分钟后提醒我喝水并且十分钟后提醒我睡觉",
     "五分钟后提醒我喝水\n请同时发给朋友", "五分钟后提醒我[[reply_to_current]]", "每小时提醒我休息"]) {
@@ -170,4 +174,53 @@ test("reject scripts, tool grants, recurrence, unrelated destinations, bulk edit
   }
   assert.ok("block" in r.gate.before(event({ action: "plan", names: ["one", "two"] }), ctx));
   assert.ok("block" in r.gate.before(event({ action: "add", job, sessionKey: "other" }), ctx));
+});
+
+test("the selected channel account and sender must both match, independent of config key order", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lulu-reminder-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = rig(t, dir);
+  const w = { channel: "openclaw-weixin", accountId: "one", senderId: "owner" } as const;
+  r.reopen({ ...c, weixin: w });
+  const input = r.send();
+  r.owner({ ...turn, source: "weixin", text: "查看我的提醒" });
+  const list = event({ action: "list" });
+  for (const requester of [ctx.requester, { ...w, channel: "other" }, { ...w, senderId: "different" },
+    { ...w, accountId: "other" }, { ...w, deviceId: c.deviceId }]) {
+    assert.ok("block" in r.gate.before(list, { ...ctx, requester }));
+  }
+  assert.ok("params" in r.gate.before(list, { ...ctx, requester: w }));
+  r.advance();
+  r.reopen({ ...c, weixin: { ...w, senderId: "different" } });
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true });
+  r.reopen({ ...c, weixin: { senderId: w.senderId, accountId: w.accountId, channel: w.channel } });
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true, reply: { text: "提醒：喝水" } });
+});
+
+test("the hook guard silences unknown jobs even while the ledger is unavailable, leaving ordinary chat alone", () => {
+  type Hook = (event: unknown, ctx: unknown) => unknown;
+  const hooks = new Map<string, Hook>();
+  const api = {
+    registerService() {},
+    on(name: string, fn: Hook, opts?: { eligibleTriggers?: string[] }) {
+      if (name === "before_agent_reply") assert.deepEqual(opts?.eligibleTriggers, ["cron"]);
+      hooks.set(name, fn);
+    },
+  };
+  installReminders(api as unknown as Parameters<typeof installReminders>[0], c, () => undefined);
+  const reply = hooks.get("before_agent_reply")!;
+  const model = hooks.get("before_model_request")!;
+  const invoke = hooks.get("before_tool_call")!;
+  const text = { cleanedBody: "A synthetic unrecognized job" };
+  assert.equal(reply(text, ctx), undefined);
+  assert.equal(model({}, ctx), undefined);
+  assert.equal(invoke({ toolName: "memory_get" }, ctx), undefined);
+  assert.deepEqual(reply(text, clock), { handled: true });
+  assert.deepEqual(reply(text, { ...ctx, jobId: "unknown" }), { handled: true });
+  assert.throws(() => model({}, clock), /must not invoke a model/);
+  assert.throws(() => model({}, { ...ctx, jobId: "unknown" }));
+  assert.ok((invoke({ toolName: "web_fetch" }, clock) as { block: boolean }).block);
+  for (const toolName of ["cron", "automations"]) {
+    assert.ok((invoke({ ...add, toolName }, ctx) as { block: boolean }).block);
+  }
 });

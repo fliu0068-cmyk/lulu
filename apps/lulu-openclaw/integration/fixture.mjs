@@ -47,7 +47,8 @@ export async function startModel() {
       if (!data.stream || data.model !== "fixture") throw Error("Wrong provider");
       const last = data.messages.at(-1);
       const prompt = JSON.stringify(last.content);
-      const kind = ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
+      const kind = prompt.includes("Write the context checkpoint for this session now.") ? "CHECKPOINT"
+        : ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
       const joined = JSON.stringify(data.messages);
       const tools = data.tools?.map((t) => t.function?.name) ?? [];
       calls.push({ kind, turns: data.messages.length, tools, identity: joined.includes("噜噜"),
@@ -55,7 +56,7 @@ export async function startModel() {
         curiosity: joined.replaceAll("\\", "").includes('"interests":["天文"]'),
         reference: joined.includes(opening) && joined.includes("lastAssistantOpening"),
         toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined });
-      if ((kind === "OBSERVE" && plan.rejectObservation) || (kind === "CHAT" && plan.rejectChat)) {
+      if (kind === "CHECKPOINT" || (kind === "OBSERVE" && plan.rejectObservation) || (kind === "CHAT" && plan.rejectChat)) {
         response.writeHead(503, { "Content-Type": "application/json" });
         response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');
         return;
