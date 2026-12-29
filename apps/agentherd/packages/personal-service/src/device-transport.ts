@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import type { ArtifactVersion } from "./artifacts.ts";
-import type { DeviceApi, DeviceEvent, DeviceInput, Identity, Session } from "./device-api.ts";
+import type {
+  DeviceApi,
+  DeviceEvent,
+  DeviceInput,
+  Identity,
+  OriginalCatalog,
+  Session,
+} from "./device-api.ts";
 import type { Message } from "./types.ts";
 
 type RequestPort = (request: Request) => Promise<Response>;
@@ -67,7 +74,9 @@ export function deviceHandler(origin: string, devices: DeviceApi): RequestPort {
           devices.typing(token, data.active);
           return json({ recorded: true });
         case "/v1/originals":
-          return json(devices.list(token));
+          return json(
+            data.catalog === true ? devices.catalog(token, data.verify) : devices.list(token),
+          );
         case "/v1/original": {
           const item = devices.read(token, data.artifactId, data.version);
           if (!item) return json({ error: "unavailable" }, 404);
@@ -153,6 +162,11 @@ export function personalClient(
       await request("typing", { active });
     },
     originals: async (): Promise<ArtifactVersion[]> => (await request("originals")).json(),
+    catalog: async (verify?: { artifactId: string; version: number }): Promise<OriginalCatalog> => {
+      const result = await (await request("originals", { catalog: true, verify })).json();
+      // Older personal servers only return the list of published originals.
+      return Array.isArray(result) ? { originals: result, pending: [] } : result;
+    },
     original: async (artifactId: string, version: number): Promise<Uint8Array> => {
       const response = await request("original", { artifactId, version });
       const bytes = new Uint8Array(await response.arrayBuffer());

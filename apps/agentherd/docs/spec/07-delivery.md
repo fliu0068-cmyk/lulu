@@ -890,6 +890,59 @@ counters, remove the payload and reinstall it. Send one question and read the re
 transport may spawn. Legacy approvals and callbacks must remain untouched. Check
 [the package inventory](../../apps/desktop/test/personal-runtime.test.ts) separately.
 
+### E2E-LULU-SCOPED-MEMORY
+
+Use the synthetic owners, isolated SQLite databases and scripted Pi stream in
+`packages/personal-service/test/memory.test.ts`. Link four copies to one original and
+reject a cross-owner link. Change a desktop condition on the simulated phone. Check the
+same turn, folded context, restart, source rebuild and a history search for the old
+value. Vary the speaker, quotation, deletion, scope and expiry independently. Re-import
+after a forget and check a neighboring span remains usable.
+
+Ask why a city was remembered and get a separate ordinary answer using the city.
+Correct it, forget it and reopen the writer. Check recent prompts and actual
+`lookup_history` results against the archived replies at each step. Queue a forget
+or two successive corrections before a final question. Check the final answer,
+source sequence and lack of action authority. Recover an interrupted edit and
+verify that only the disputed slot is held until a fresh owner correction.
+Freeze home and office from one assertion without a watch. Expire office, then
+rebuild before or after correcting or forgetting home. Reopen the writer. Require
+zero simulated submissions until the owner edits office, then one for fresh work.
+Repeat with a live alias, a new conflict and an older expired revision. In
+`recovery-checkpoints.test.ts`, restore an older base plus the partially settled
+hold. Compare the two opaque slots and their settlement sequences. The forgotten
+derivatives stay absent and the restored inbox stays inactive.
+Recover one message that stops a Rust watch and asks to forget the city. Test
+it both before a new question and as the final request. Check that the first
+visible hold already includes the stop. Restate only the city and reopen the
+writer. The watch stays stopped. Repeat with a mute and retain its original day.
+Recover a request to resume a stopped watch and forget a city. Check both batch
+positions, the next prompt and a city-only correction. Mix a valid stop with a
+stale version, a bad span or target, an invalid parameter and a competing mute.
+The stop and memory hold survive. Rejected changes stay pending after restart.
+Restate the watch and city in either order, reopening the writer between them.
+Check that one new simulated submission succeeds and old requests stay blocked.
+Give home and office the same original, then correct them separately. Recover a
+watch resume and an office dispute. Restate the watch and home in either order,
+reopening the writer between them. Require zero simulated submissions until an
+office edit arrives. Repeat with expired, replaced and deleted evidence. Contrast
+overlapping aliases still frozen together, a separate scope and a second hold.
+Vary the source reference, matter, duplicate topic, reused name and number of
+disputed slots. Keep an independent mute verifiable. Drop a filtered resume from
+a compound change and roll back a later failed change. Use
+`recovery-checkpoints.test.ts` to restore an older memory base with the new
+hold records. Verify their inactive state and reject a missing installed table.
+Create overlapping aliases before forgetting a fact or interest. Retain an
+adjacent span, a separate scope and a newer independent source. A prior resume
+cannot revive an older source when the latest support was forgotten.
+
+Hold extraction past the completed answer. Interrupt a second job, reopen the writer
+and compare its watermark and attempts. Return a stale result after an owner edit.
+Script a tool-free public question, a private one, an empty response and a tool call.
+Check that labels cannot revive a stopped question and that an offline turn or
+ambiguous target cannot expand authority. These fixtures do not measure language
+understanding, production migration, remote delivery or actual provider access.
+
 ### Extended personal scenarios
 
 - In the outer `personal-channel.test.mjs`, queue a body submission, then deliver a
@@ -926,6 +979,160 @@ transport may spawn. Legacy approvals and callbacks must remain untouched. Check
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-PERSONAL-ORIGINALS
+
+In `packages/personal-service/test/original-commands.test.ts`, save a quoted
+phone answer, replay the same device event and compare the old version, two
+successive edits and a concurrent copy. Deliver two same-base edits before a
+worker runs, with and without an earlier chat or an enabled mailbox. Read both
+bodies, check each source and the conflict link, and check zero outside actions.
+Stop, replace the binding or withdraw the earlier edit during final mail
+classification. Never publish a withdrawn edit. Reject a corrected draft,
+an invalid title and a corrupt readback. Import two same-name HTML files.
+Use the source dates, test both sides of midnight in Beijing and check the
+provider state separately from the owner's quoted statements about seeing and
+opening the file. Unknown receipts must never acquire a positive confirmation.
+
+In `packages/personal-service/test/mail-service.test.ts`, start with pending mail.
+Mark the condition satisfied, then receive `先别投，只写一版简历` or
+`先别投，只保存刚才那版为《简历.md》`, alone and before `谢谢` in one batch.
+Require zero submissions through the next chat, a mistaken continuation label
+and a direct retry. Check that an explicit continuation releases only its
+selected step. Pause two requests and try to send the first when the owner
+names the second, an absent position or no target. Check a mismatched quote,
+a stale or corrected receipt and a second hold after cancellation. A matching
+ordinal or direct reply can release the named mail only. Count submissions and
+inspect the other mail, an independent pickup and a second owner's holds.
+Reopen the database in `mail.test.ts` and verify that a resolved private turn
+still holds the mail when no other barrier applies. Without stored positions,
+require an unambiguous continuation and never guess an ordinal. Pause A and B,
+reopen with and without their positions, withdraw A, add C and pause B and C.
+The second position could mean B or C. Reject it even with a quote and allow
+an exact reply without a number. Also check repeated consistent positions
+and a withdrawn competitor.
+In `recovery-checkpoints.test.ts`, restore an old mail checkpoint before and
+after installing the optional order table. Keep old work inactive, retain only
+the newly recorded position and reject a subsequent loss of the table.
+
+In the outer `scripts/lulu-v2/weixin/personal-originals.test.mjs`, decrypt the
+synthetic SDK upload, verify exact bytes, destination and ticket scope, and
+reject a different origin. Simulate a stop, a new context, retirement and loss
+of availability during the upload. Require zero final file messages on each
+interruption. The positive case sends one file item to the current owner.
+
+In `apps/desktop/test/personal-file-export.test.ts`, send a simulated phone save
+through the authenticated device handler and use a fake dialog with a real
+isolated directory. Check bytes, mode, existing file and symlink collisions.
+Revoke the device, change server bytes or staged bytes, or lose contact
+before publication. Confirm no destination or staging file remains. Render a
+half upload with progress and no save button. Complete it and list the new
+version. Run a separately authorized phone and native Mac check before claiming
+that a person actually received or opened any original.
+
+### E2E-LULU-PERSONAL-PUBLIC-RESEARCH
+
+In [public-research.test.ts](../../packages/personal-service/test/public-research.test.ts),
+admit a synthetic watch through the paired device client. Use a scripted
+decision provider and isolated search and read adapters. Keep the goal fixed.
+Replace the first original with one containing a fresh identifier. Expect
+a changed query only when needed, then a separate read of the chosen edition.
+Inspect the report, request arguments, attempt rows and empty opening queue.
+
+Use the same interface for a corrected public study and a job. Reject a bare
+title, missing origin, unsupported quote, conflicting values, headquarters
+address, expired job, changed edition or ambiguous correction. Omit one
+conflicting field from extraction and vary the case of a unit. Neither can
+produce a verified result. Try spaced and full-width identifiers in a watch,
+then combine numeric fragments in one query. Check for zero exposure at each
+boundary, including when a fresh public reference separates the fragments.
+Allow the same whole reference with a permitted subject containing a year.
+Keep private notes,
+exclusions and page instructions out of tool requests. Verify offline
+and out-of-scope calls make no network request. Charge simultaneous reads,
+a temporary failure, its retry and the final check individually. Exercise
+repeated evidence, an exhausted allowance, the next eligible run, timeout,
+quiet time, an owner stop, resolution and forgetting during a read. Late
+results cannot become verified evidence. Test real model selection, public
+network enforcement and delivery separately.
+
+### E2E-LULU-PERSONAL-DISCOVERY
+
+In [discovery.test.ts](../../packages/personal-service/test/discovery.test.ts),
+use a scripted policy, a virtual clock, SQLite and a simulated phone. Keep the
+owner question fixed. Return a complete original, a fresh random reference,
+a changed edition or only a title. Check the queries, citations, decision
+order, request budget, source checks and the number of visible openings.
+Replace the original across rounds with a conflicting report or a named
+correction. A working old URL cannot clear the conflict. Queue a finding,
+then fail one of two parallel reads in either URL order. A contrary sibling
+must block the opening now and on a later retry, even if extraction omitted
+its claim. An agreeing sibling still allows the usual final check. In the
+public research test, verify that a rejected read or an exhausted retry
+keeps the inspected source, the original stop reason and the attempt costs.
+
+Repeat with a stalled sibling. Trigger the session timer and separately
+advance the service clock. Check both URL orders and omitted extractions.
+Keep the on-time proof and the deadline result. Restart the scheduler on
+the same database and retry only the old URL. Require no opening for the
+disputed fact. Reject a late reply or an inspection that ends at the cutoff.
+Repeat during cancellation, owner stop, pause, expiry, loss of availability
+and forgetting. Check the remaining assertions, attempts and round records.
+A correction read alongside a timeout, a failed request or an exhausted
+retry cannot lift an earlier dispute. Read a named correction and then
+return no choice, stop without a URL, repeat the same query or select
+a different URL. Also try a temporary sibling and its one retry. Keep the
+comparison rows but require zero replacements and no opening after a scheduler
+restart with only the old URL. Change the original during its final check.
+Only a later successful selection of the correction may replace the old edition.
+For a partial historical passage, compare an inconclusive choice with an
+explicit review of the same proof. Only the review can account for old fields.
+
+Start with two disputed editions and no queued finding. Retry one alone
+before and after a restart. Require silence until a checked correction names the opposing
+edition. Try another publisher and a correction with no extracted fact.
+Omit a contrary field at a later scan and at the final read. It must still
+veto the finding without entering a model view. Keep an unrelated job in
+the same watch eligible. Forget the watch and check that the comparison
+records are gone. Upgrade a database with saved candidates and no comparison
+table. Compare a normal pending candidate with a disputed one. Retry the
+unchanged first source, a named correction alone, then altered text at the
+opposing URL and version. Keep the dispute until the original proof matches
+and the correction resolves it. Repeat without a saved proof and require
+silence. Upgrade a two-field finding with two opposing passages, each about
+one field. Recover the exact passages separately. Keep any unchecked field
+on hold after a narrower read. Require both publishers' named corrections
+before a single opening. Mix two jobs in one old round. Recover the unrelated
+job and the disputed passage in both orders. Only a checked correction may
+publish the first job. Repeat with only the unrelated proof and require
+silence. Alter its text at the same URL and version, then check another owner,
+another watch and a dispute without a trace. None may lose its hold.
+Lose the opposing proof but retain a passage agreeing with the candidate.
+Replay that passage before and after correcting a later disagreement. Repeat
+with just the agreement, a second conflict round and another disputed candidate
+for the same job. Check the exact residual holds and require silence on an
+unchanged retry. A backup series that already had the table must retain it.
+
+Keep one finding waiting while a second topic gets a turn. Repeat empty
+rounds, introduce new evidence and pass the owner's deadline. Compare typing,
+busy, quiet, offline, explicit deferral, withdrawal, chat during wording and
+idle states. Try invented text, a mismatched ID and a missing verification.
+Only a due statement from the owner may continue without news. Reopen the
+database behind recovery and compare the schema with an older installation.
+Mark an opening seen or change its source during a delayed phone check.
+
+For a job, deliver the opening once without a server ID. Ask an unquoted
+phone question, exclude the employer and save the answer. Verify the exact
+saved bytes, the desktop backlog and an empty action queue. The scripted
+answer checks continuity only. Test real model choice and actual receipt
+separately.
+
+In [anonymous-research.test.ts](../../packages/personal-service/test/anonymous-research.test.ts),
+inject DNS and HTTPS replies. Check the pinned host, address and request path.
+Reject nonpublic answers, peer changes, redirects, login pages, large responses,
+unattested text or a cancelled read. In the service test, connect this same
+adapter to the public loop and check that private context stays out of the
+search request. These fixtures do not contact the public internet.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
@@ -953,6 +1160,33 @@ must retain the original device, cursor and downloads without replaying old work
 Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
+
+### E2E-LULU-EXPLICIT-REMINDERS
+
+Run `packages/personal-service/test/reminders.test.ts` with the real personal
+service and channel adapter, isolated SQLite files, a scripted interpreter, a fake
+clock and an in-memory Weixin transport. Keep the managed model and ordinary
+profiles separate. Schedule a direct owner reminder across local midnight, move
+it on a paired device and restart before drain. Verify one full timeline entry,
+one claim per part and no submission of an unrelated queued reply. Repeat with
+a same-page stop, a recovered cancellation followed by small talk, late or mixed
+input, missing context, a stale revision and a disabled interpreter. An ambiguous
+change before small talk gets one linked pause status across replay and restart.
+After an unrelated judgment, fail, omit, stall or blank the chat answer. Both
+previously agreed alerts still appear once and only their own parts are claimed.
+Keep an unresolved interpretation, a pending legacy step or a newer stop closed.
+Fail or
+abort a poll before the deadline, return malformed data, or let the listener
+fall silent. Hold an aborted transport past the due time and then return a
+late page. Expect no submission before the return and no recovery from that
+page. Check a partial page and a cancellation across restart. Only an
+empty drain can release still-valid work. A previous listener's failure cannot
+suspend a new generation. Stop during a split send. Fail the receipt transaction after provider acceptance. Reopen
+after rejection, acceptance with or without an ID, contradictory evidence and
+timeout. Check the original part keys, attempts and history. Revoke the timer
+on detach and binding replacement and verify a restored copy is inactive.
+These tests cover the programmatic profile only. A managed model interpretation,
+live delivery and phone receipt require separate checks.
 
 ### Private owner controller
 
@@ -1020,6 +1254,24 @@ after the desktop time. Keep a late standalone stop effective. Reopen the
 same store between pages, reverse two questions within one page and hold
 an old tie without a numeric position. Check another owner, a new binding
 and the unmanaged path.
+
+### E2E-LULU-MANAGED-CAPABILITIES
+
+In `managed-capabilities.test.ts`, deny an unknown or mismatched selection,
+a changed file and a permissive file mode. Keep unselected adapters idle.
+Use a tool-free fake model to create an appointment and stop it without a
+model call. In `host-recovery.test.ts`, open a metered loopback candidate,
+reject concurrent startup, restart and read one original appointment without
+repeating the decision. In the outer `personal-listener.test.mjs`, drain a
+backlog before arming the only timer, deliver once and stop the listener.
+Change a combined profile between polls and check that no new request starts.
+In `managed-capabilities.test.ts`, stop a watch and request a reminder in
+one turn, then repeat before a later message in the same batch. Check global
+stop and uncertain decisions. Exercise missing, unique and ambiguous pickups
+before a due wake. Reject incomplete research adapters. Expire a drain before
+a search and between source calls. Hold a stalled request across both a
+renewed drain and an expired one. Check the next empty page restores progress.
+A synthetic receipt says nothing about a phone.
 
 ### E2E-LULU-PRIVATE-MAC
 
@@ -1092,3 +1344,103 @@ entries, absent dependencies, broken imports and old envelopes. Race two activat
 Check one winner and a freshly signed rollback, preserving profile contents, permissions
 and file identities. This does not verify Linux boot, real provider acceptance, phone
 receipt, power-loss recovery or a sleeping Mac.
+
+### E2E-LULU-MANAGED-ORIGINALS
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --originals`
+from the workspace against the installed service and locked channel. Use the
+synthetic transport and a new private test profile. The default answers in
+chat and saves nothing. Pause the service and enable capabilities in the
+same manager. Missing selection and a different generation both fail to
+start. Select save and pickup on the matching account. Start without
+replacing the manager and save the paired client's quoted draft. Restart
+the manager, verify that draft in the catalog, then edit it. Use the phone
+to request the first revision. Compare its decrypted bytes, receipt and
+submission count.
+Remove the selection during the next ticket request. Expect no second upload.
+
+In the listener tests, queue an ordinary reply while a reminder or continuation
+is submitting. Only that opening may start on the timer. After acceptance,
+exactly one ordinary drain must pick up the reply without another poll.
+Repeat with stop, revocation, a gap and a revoked selection during SDK backoff.
+In the managed capability tests, copy, edit or fail a save before a due reminder.
+Only an unresolved withdrawal may keep that unrelated appointment on hold.
+
+### E2E-LULU-BUILT-READER
+
+Build the standalone service and run personal-service/bin/check-built.mjs on its
+installed directory. Use a synthetic resolver and HTTP reply. A valid result
+makes one request to the selected address. An empty resolution makes none.
+
+### E2E-LULU-MANAGED-COMPOSITION
+
+Select reminders without memory, then add discovery without a legacy provider.
+Reject incomplete callback sets and stale binding generations. Verify a single
+appointment decision per message, suppressed automatic context and an intact
+direct quote. In the shutdown path check the late receipt and the unknown
+outcome separately. See managed-capabilities.test.ts, discovery.test.ts and
+managed-shutdown.test.ts under packages/personal-service/test.
+
+### E2E-LULU-PRIVATE-CONTROLS
+
+In `packages/personal-service/test/profile-commands.test.ts`, use the controller's
+normal original interpreter without an injected memory adapter. Keep the
+legacy rejection, reject a mixed adapter and change the policy while running.
+Set and correct two independent fields, reopen, ask for the source, forget
+one, rebuild and check the other. Verify no model call for a direct control.
+Capture a simulated answer and check the exact selected field. Repeat after a
+quote and after deletion. Save a desktop draft and apply a simulated phone
+correction in that same conversation. Check original bytes and disabled pickup.
+
+### E2E-LULU-WEB-DISCOVERY
+
+Select the web policy without a catalogue. Use `profile-research.test.ts` to
+start a topic without supplying a field or deadline, pause it, deny a private
+projection and preserve a job's scope. In `web-sources.test.ts`, move from a
+general or recent index to an unseen publisher. Check a second read, a changed
+paragraph, an unrelated article, a conflicting edition, missing body evidence,
+expired dates, origin narrowing and compressed response limits. Record real
+network reads, real model decisions and delivery evidence separately.
+
+### E2E-LULU-PRIVATE-RESEARCH
+
+`packages/personal-service/test/profile-research.test.ts` exercises the built-in
+selection with simulated model messages and a replacement for DNS and HTTPS.
+Keep actual source parsing, scheduling, history and policy checks. Hold the
+owner instruction constant and vary a complete first notice, a new reference
+ID, a late revision, a skipped opening, an unlisted origin, an unexpected tool
+call and a revoked configuration. Check the exact queries, publication and
+re-read counts. Revoke also during DNS. Test a concrete activity without a
+watch against a quotation, a third-party statement, an unapproved question,
+empty extraction and a stop. Exercise a later deadline and offline controls.
+These checks cannot establish the live model's judgment or phone receipt.
+
+### E2E-LULU-INSTALLED-PROFILE
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --profile`
+from the workspace against a separate no-mail build. The synthetic manager
+starts read-only, rejects an attempted binding override, invalid research
+settings and mail selection, leaves existing files intact, and refuses to
+overwrite a prepared directory. Install only in the disposable fixture.
+Pair once, use seven local owner commands, restart the manager, verify the
+corrected field, forget it, and restore the normal host settings. Count
+additional model attempts and unexpected requests. No on-device or provider
+acceptance is implied.
+
+Cover a rejected question beside a valid watch, a subject with multiple
+possible word boundaries, a misclassified third-person statement, and a
+model that drops the reporting prefix. Recover each final owner control
+independently. Verify the restricted outcomes and the absence of a broader
+mandate. After restoring read-only settings in the built manager, send a
+fresh memory-shaped message, verify an ordinary simulated model response
+and confirm zero writes for its key in the reopened database.
+
+### E2E-LULU-OPERATOR-CHECK
+
+In a fresh Node 24 build, package the optional channel. Check a private
+memory-only request using the installed operator with no profile, network
+or model. Require valid, unprepared and inactive. Reject a non-private
+parent, binding override, duplicate feature, mail or missing research policy.
+Do not print the request. The normal build keeps the v1 contract. Repeat
+the build with `--without-mail` and reject any rendered sender module.
+The operator must never appear under the signed Weixin program directory.

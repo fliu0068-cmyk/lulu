@@ -6,7 +6,36 @@ import { pathToFileURL } from "node:url";
 if (process.argv.length !== 3 || !process.argv[2].trim())
   throw Error("Pass one local personal service build directory");
 const entry = pathToFileURL(resolve(process.argv[2], "run.mjs"));
-const { PersonalService, deviceHandler, pairDevice, personalClient } = await import(entry.href);
+const { anonymousPublicResearch, PersonalService, deviceHandler, pairDevice, personalClient } =
+  await import(entry.href);
+// The optional reader must be usable in the standalone build. No system DNS or HTTP here.
+const lookups = [];
+const requests = [];
+const reader = anonymousPublicResearch(
+  {
+    version: "build-check",
+    searchUrl: "https://search.example/query",
+    choose: async () => ({ kind: "stop" }),
+    parseSearch: () => [{ url: "https://journal.example/item" }],
+  },
+  {
+    resolve: async (host) => {
+      lookups.push(host);
+      return lookups.length === 1 ? ["93.184.216.34"] : [];
+    },
+    get: async ({ address, hostname }) => {
+      requests.push([hostname, address]);
+      return { address, status: 200, type: "text/plain", body: Buffer.from("Synthetic entry") };
+    },
+  },
+);
+const signal = new AbortController().signal;
+assert.deepEqual(await reader.search({ query: "alpha" }, signal), [
+  { url: "https://journal.example/item" },
+]);
+assert.deepEqual(await reader.search({ query: "beta" }, signal), []);
+assert.deepEqual(lookups, ["search.example", "search.example"]);
+assert.deepEqual(requests, [["search.example", "93.184.216.34"]]);
 const origin = "https://device.example";
 const owner = "synthetic";
 const account = { owner, sender: "phone", bot: "local", generation: 1 };

@@ -16,6 +16,7 @@ export function providerReceipt(value) {
 }
 
 const attached = new WeakMap();
+const immediately = (deliver) => deliver();
 export function personalChannel(service, account, transport) {
   const { owner, sender, bot, generation } = account;
   const binding = Object.freeze({ owner, sender, bot, generation });
@@ -35,24 +36,66 @@ export function personalChannel(service, account, transport) {
   let polling = false;
   const active = () => slots.get(bot) === handle && live();
   const scope = JSON.stringify([owner, sender, bot, generation]);
+  const afterGap = (row, now) => !!row.recovering || now - row.checked > 600_000;
+  const scheduled = !!(service.reminders || service.capabilities);
+  const usableContext = () => {
+    if (!context) return false;
+    const row = active();
+    return !!row && (!scheduled || !afterGap(row, service.store.now())) &&
+      (!service.capabilities || service.capabilities.current());
+  };
 
   const checkpoint = () => service.inbox.receivedCheckpoint(owner, generation);
   const usable = (token) => typeof token === "string" && token.length <= 8192 &&
     !!token.trim() && !/[\0\r\n]/u.test(token);
   const later = (a, b) => !b || a.at > b.at || (a.at === b.at && BigInt(a.id) > BigInt(b.id));
 
-  function receive({ previous, next, messages, continuous, more = false }) {
+  // Only this live appointment listener may suspend its generation. A late rejection
+  // from a detached listener must leave its replacement alone.
+  function suspendIntake() {
+    if (scheduled && slots.get(bot) === handle) {
+      try {
+        if (service.store.db.isOpen && active()) service.inbox.suspend(binding);
+      } catch {
+        // An unrecorded barrier cannot survive reattachment. Require a writer restart.
+        if (slots.get(bot) === handle) {
+          service.reminders?.close();
+          service.proactive?.close();
+          context = undefined;
+          slots.delete(bot);
+        }
+      }
+    }
+  }
+
+  function receive(page) {
+    try {
+      return admit(page);
+    } catch (error) {
+      suspendIntake();
+      throw error;
+    }
+  }
+
+  function admit({ previous, next, messages, continuous, more = false }) {
     const current = active();
     if (!current) throw Error("inactive binding");
     if (typeof previous !== "string" || typeof next !== "string" || !Array.isArray(messages) ||
         typeof continuous !== "boolean" || typeof more !== "boolean") throw Error("invalid poll");
     const now = service.store.now();
+    const gap = afterGap(current, now);
+    // After a loss, even a page with no admitted owner items can precede a cancellation.
+    // Only a continuous, empty drain releases a reminder.
+    if (scheduled && gap) {
+      if (!current.recovering) service.inbox.suspend(binding);
+      more = more || messages.length > 0;
+    }
     let candidate;
     const events = [];
     for (const raw of messages) {
       if (raw?.to_user_id !== bot || raw?.from_user_id !== sender) continue;
       const at = Number(raw.create_time_ms);
-      const recoverable = (current.recovering || now - current.checked > 600_000) && at >= current.checked && at <= now;
+      const recoverable = gap && at >= current.checked && at <= now;
       const envelope = { owner: sender, bot, since: current.since };
       const clock = recoverable ? at : now;
       const entry = inbound(raw, envelope, clock, true, true);
@@ -110,10 +153,11 @@ export function personalChannel(service, account, transport) {
   }
 
   let stopOpenings;
-  async function flush(eligible, openingId) {
+  let stopReminders;
+  async function flush(eligible, openingId, schedule) {
     if (!active()) throw Error("inactive binding");
     const sent = await service.delivery.flush(binding, {
-      available: () => !!context && !!active() && (transport.available?.() ?? true),
+      available: () => !schedule?.aborted && usableContext() && (transport.available?.() ?? true),
       eligible, openingId,
       send: async (part, signal) => {
         if (!active() || !context) return { state: "unknown" };
@@ -129,14 +173,20 @@ export function personalChannel(service, account, transport) {
         return providerReceipt(result);
       },
     });
-    if (openingId !== undefined || !active() || !service.pickups) return sent;
+    if (openingId !== undefined || !active() || !service.pickups ||
+        (service.capabilities && !service.capabilities.allows("pickup"))) return sent;
     return sent + await service.pickups.flush(binding, {
-      available: () => !!context && !!active() && typeof transport.sendOriginal === "function",
+      available: () => usableContext() && typeof transport.sendOriginal === "function" &&
+        (transport.available?.() ?? true),
       send: async (id, original, signal) => {
         if (!active() || !context) return { state: "unknown" };
         signal.throwIfAborted();
+        const pinned = context;
+        const current = () => !signal.aborted && pinned === context && usableContext() &&
+          (transport.available?.() ?? true) && service.pickups.current(binding, id, original);
+        if (!current()) return { state: "unknown" };
         const receipt = providerReceipt(await transport.sendOriginal({
-          id, to: sender, context: context.token, original, signal,
+          id, to: sender, context: pinned.token, original, signal, current,
         }));
         return { state: receipt.state, receipt: receipt.serverId };
       },
@@ -145,27 +195,61 @@ export function personalChannel(service, account, transport) {
 
   return {
     receive, restore,
-    canSend: () => !!context && !!active() && !live().recovering && (transport.available?.() ?? true),
+    canSend: () => usableContext() && !live().recovering && (transport.available?.() ?? true),
     async poll(signal) {
       if (polling) throw Error("poll already in progress");
       if (!active()) throw Error("inactive binding");
-      polling = true;
-      try {
-        const previous = service.inbox.cursor(owner);
-        const result = await transport.updates({ previous, signal });
-        signal?.throwIfAborted();
-        if (!active()) throw Error("inactive binding");
-        return receive({ ...result, previous });
-      } finally {
-        polling = false;
-      }
+      let interrupted = false;
+      let onAbort;
+      const read = async () => {
+        polling = true;
+        try {
+          if (scheduled) signal?.throwIfAborted();
+          const previous = service.inbox.cursor(owner);
+          const result = await transport.updates({ previous, signal });
+          signal?.throwIfAborted();
+          if (!active()) throw Error("inactive binding");
+          return admit({ ...result, previous });
+        } catch (error) {
+          if (!interrupted) suspendIntake();
+          throw error;
+        } finally {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+          polling = false;
+        }
+      };
+      if (!scheduled || !signal || signal.aborted) return read();
+      // Stop delivery synchronously, even when the transport ignores cancellation.
+      // Keep the single poll slot until that request settles and discard its late page.
+      const cancelled = new Promise((_, reject) => {
+        onAbort = () => {
+          interrupted = true;
+          suspendIntake();
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([read(), cancelled]);
     },
     flush: (eligible) => flush(eligible),
-    startOpenings() {
+    startReminders(enqueue = immediately) {
+      if (!active() || !service.reminders || stopReminders) throw Error("reminder schedule unavailable");
+      const stop = service.reminders.start(binding, (id, signal) => enqueue(async () => {
+        if (!signal.aborted && stopReminders === release && active()) await flush(undefined, id, signal);
+      }));
+      function release() {
+        if (stopReminders !== release) return;
+        stopReminders = undefined;
+        stop();
+      }
+      stopReminders = release;
+      return release;
+    },
+    startOpenings(enqueue = immediately) {
       if (!active() || !service.proactive || stopOpenings) throw Error("schedule unavailable");
-      const stop = service.proactive.start(owner, async (message) => {
-        if (active()) await flush(undefined, message.id);
-      });
+      const stop = service.proactive.start(owner, (message) => enqueue(async () => {
+        if (stopOpenings === release && active()) await flush(undefined, message.id);
+      }));
       const detach = service.store.subscribe((changed) => {
         if (changed === owner && !active()) release();
       });
@@ -180,8 +264,14 @@ export function personalChannel(service, account, transport) {
     },
     close() {
       stopOpenings?.();
+      stopReminders?.();
       context = undefined;
-      if (slots.get(bot) === handle) slots.delete(bot);
+      try {
+        // Detaching this listener must not leave a reusable drain for an appointment.
+        if (scheduled && service.store.db.isOpen && active()) service.inbox.suspend(binding);
+      } finally {
+        if (slots.get(bot) === handle) slots.delete(bot);
+      }
     },
   };
 }
