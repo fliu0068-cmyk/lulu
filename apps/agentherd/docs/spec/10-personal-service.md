@@ -638,6 +638,11 @@ private save. Recheck these properties before each provider claim.
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
 supply a name or complete address when the directory had no verified match.
+The preceding owner turn must be the waiting request. An explicit reply
+must identify that request or the service's original recipient question.
+Check the status event, its author, order, parent and correction history.
+Recheck those facts and the recorded answer link before each submission,
+including weekly occurrences. Apply the time limit when accepting the reply.
 An ambiguous directory result still needs one of the original choices. Store the
 reply's own recipient range on the continuation. Use the same verified span
 for the complete address at selection and claim, including a short explicit

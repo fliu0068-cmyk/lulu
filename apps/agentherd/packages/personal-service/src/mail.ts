@@ -196,7 +196,32 @@ export class PersonalMail {
     return input;
   }
 
-  #previous(input: Message) {
+  // Only an intact status event written for this request can stand in for it.
+  #receipt(input: Message, request: string, event: string) {
+    const { owner } = input;
+    const { store, timeline } = this.#s;
+    const entry = timeline.findEvent(owner, event);
+    const receipt = entry && timeline.get(owner, entry.id);
+    const original = timeline.get(owner, request);
+    if (
+      !original ||
+      receipt?.kind !== "status" ||
+      receipt.role !== "assistant" ||
+      receipt.source !== "service" ||
+      receipt.replyTo !== request ||
+      receipt.seq <= original.seq ||
+      receipt.seq >= input.seq ||
+      store.db
+        .prepare(
+          "SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'",
+        )
+        .get(owner, receipt.id)
+    )
+      return;
+    return receipt.id;
+  }
+
+  #recipientRequest(input: Message) {
     const { store } = this.#s;
     const old = store.db
       .prepare(`SELECT m.id FROM personal_messages m JOIN personal_inbox i USING(owner,seq)
@@ -204,6 +229,16 @@ export class PersonalMail {
       .get(input.owner, input.seq);
     if (!old) return;
     const original = this.#input(input.owner, String(old.id), "resolved");
+    if (!original) return;
+    const question = this.#receipt(input, original.id, `assistant:mail-recipient:${original.id}`);
+    if (!question || (input.replyTo && input.replyTo !== original.id && input.replyTo !== question))
+      return;
+    return original;
+  }
+
+  #previous(input: Message) {
+    const { store } = this.#s;
+    const original = this.#recipientRequest(input);
     if (!original) return;
     const row = this.#request(input.owner, original.id);
     if (
@@ -214,6 +249,24 @@ export class PersonalMail {
     )
       return;
     return { original, row };
+  }
+
+  // Rebuild the reply chain at claim. The 15-minute window applies when
+  // the owner answers, not when a later condition or weekly slot is due.
+  #confirmedReply(owner: string, row: Request) {
+    const { clarification, result } = row;
+    if (!clarification) return;
+    const reply = this.#input(owner, clarification.id, "resolved");
+    if (
+      !reply ||
+      proof(reply) !== clarification.proof ||
+      this.#recipientRequest(reply)?.id !== result.source ||
+      !this.#s.store.db
+        .prepare("SELECT 1 FROM personal_mail_links WHERE owner=? AND source=? AND request=?")
+        .get(owner, reply.id, result.source)
+    )
+      return;
+    return reply;
   }
 
   async handle(owner: string, source: string, signal?: AbortSignal): Promise<MailResult> {
@@ -313,7 +366,7 @@ export class PersonalMail {
 
   #checkContinuation(input: Message, request: string) {
     const { owner, replyTo } = input;
-    const { store, timeline } = this.#s;
+    const { store } = this.#s;
     const rows = store.db
       .prepare(`SELECT a.id,a.step,a.source,h.seq,m.kind,m.text,p.position FROM personal_actions a
         LEFT JOIN personal_action_holds h USING(owner,id)
@@ -340,22 +393,8 @@ export class PersonalMail {
       : `assistant:mail-result:${request}:ready`;
     const instruction = mailContinuation(input.text);
     if (!instruction) throw Error("Missing direct continuation");
-    if (replyTo && replyTo !== request) {
-      const receipt = timeline.get(owner, replyTo);
-      if (
-        receipt?.kind !== "status" ||
-        receipt.role !== "assistant" ||
-        receipt.source !== "service" ||
-        receipt.replyTo !== request ||
-        timeline.findEvent(owner, event)?.id !== replyTo ||
-        store.db
-          .prepare(
-            `SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'`,
-          )
-          .get(owner, replyTo)
-      )
-        throw Error("Unrelated mail reference");
-    }
+    if (replyTo && replyTo !== request && this.#receipt(input, request, event) !== replyTo)
+      throw Error("Unrelated mail reference");
     if (instruction.position !== undefined) {
       // A missing position on a waiting sibling could have matched this ordinal.
       // Losing old evidence must never make a previously ambiguous choice unique.
@@ -807,8 +846,8 @@ export class PersonalMail {
     let recipientInput = this.#instruction(input, row, directory);
     if (!recipientInput) return;
     if (clarification) {
-      const reply = this.#input(owner, clarification.id, "resolved");
-      if (!reply || clarification.proof !== proof(reply)) return;
+      const reply = this.#confirmedReply(owner, row);
+      if (!reply) return;
       if (!clarification.qualifier) {
         if (!row.recipient) return;
         recipientInput = recipientReply(reply, row.recipient);
@@ -974,8 +1013,8 @@ export class PersonalMail {
       this.#s.actions.pauseReason(owner, actionId)
     )
       return;
-    const reply = clarification && this.#input(owner, clarification.id, "resolved");
-    if (clarification && (!reply || clarification.proof !== proof(reply))) return;
+    const reply = this.#confirmedReply(owner, row);
+    if (clarification && !reply) return;
     const directory = mailDirectory(this.#options, owner);
     const instruction = this.#instruction(input, row, directory);
     if (!instruction) return;

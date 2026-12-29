@@ -781,3 +781,49 @@ test.each([
       });
   },
 );
+
+test.each(
+  (["conditional", "weekly"] as const).flatMap((kind) =>
+    (["intact", "corrected", "missing-link"] as const).map((change) => ({ kind, change })),
+  ),
+)("recheck the recipient question at claim: $kind / $change", async ({ kind, change }) => {
+  let ready = false;
+  const x = setup({ satisfied: () => ready });
+  const first =
+    kind === "weekly"
+      ? await x.issue("每周一 09:00，把本周已定稿的《周报》发出。", {
+          ...rule,
+          recipient: undefined,
+        })
+      : await x.issue("审核通过后，写好就发。", {
+          op: "compose-send",
+          draft: "Pinned",
+          when: "审核通过",
+        });
+  expect(first.state).toBe("needs-recipient");
+  const question = x.s.timeline.findEvent(owner, `assistant:mail-recipient:${first.source}`);
+  if (!question) throw Error("Missing mail question");
+  const bound = await x.issue(
+    "王老师。",
+    { op: "supply-recipient", request: first.source, recipient },
+    question.id,
+  );
+  expect(bound.state).toBe(kind === "weekly" ? "scheduled" : "ready");
+  if (change === "corrected")
+    x.s.timeline.publish(owner, "correct", "Other question", "correction", question.id);
+  if (change === "missing-link")
+    x.s.store.db
+      .prepare("DELETE FROM personal_mail_links WHERE owner=? AND request=?")
+      .run(owner, first.source);
+  ready = true;
+  x.clock(scheduled);
+  if (kind === "weekly") {
+    x.finish(first.source);
+    await x.mail.tick(owner);
+    await x.mail.tick(owner);
+  } else {
+    await x.mail.submit(owner, first.source);
+    await x.mail.submit(owner, first.source);
+  }
+  expect(x.send).toHaveBeenCalledTimes(Number(change === "intact"));
+});

@@ -924,3 +924,65 @@ test.each([
   );
   expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
 });
+
+test.each(
+  (["supply-recipient", "clarify"] as const).flatMap((op) =>
+    (["chat", "lookalike", "corrected", "question", "request", "none"] as const).map(
+      (reference) => ({ op, reference }),
+    ),
+  ),
+)(
+  "a recipient answer belongs to the pending question: $op / $reference",
+  async ({ op, reference }) => {
+    const x = await setup();
+    const old = x.s.timeline.publish(owner, "chat", "你之前说的授课老师是哪位？");
+    const clarify = op === "clarify";
+    if (clarify)
+      x.contacts.push({ ...teacher, id: "net", qualifier: "网络", address: "net@example.invalid" });
+    x.queue.push({
+      op: "compose-send",
+      draft: "Pinned",
+      recipient: clarify ? recipient : undefined,
+    });
+    const [request] = x.s.receive(x.batch(clarify ? "写好就发给王老师。" : "写好就发。"));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("needs-recipient");
+    const question = x.s.timeline.page(owner, 0).messages.at(-1);
+    if (!question) throw Error("Missing question");
+    const ids = {
+      chat: old.id,
+      lookalike:
+        reference === "lookalike"
+          ? x.s.timeline.publish(owner, "lookalike", question.text, "status", request.id).id
+          : undefined,
+      corrected: question.id,
+      question: question.id,
+      request: request.id,
+      none: undefined,
+    };
+    if (reference === "corrected")
+      x.s.timeline.publish(owner, "correct-question", "Changed", "correction", question.id);
+    x.queue.push(
+      clarify
+        ? { op, request: request.id, qualifier: "数据库" }
+        : { op, request: request.id, recipient },
+    );
+    await x.client.send({
+      requestId: "answer",
+      text: clarify ? "教数据库的那位。" : "王老师。",
+      replyTo: ids[reference],
+    });
+    await x.s.idle(owner);
+    const allowed = ["question", "request", "none"].includes(reference);
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.classify.mock.calls.at(-1)?.[0].clarification?.request).toBe(
+      allowed ? request.id : undefined,
+    );
+    if (allowed)
+      expect(x.send).toHaveBeenCalledWith(
+        expect.objectContaining({ body: "Pinned", to: teacher.address }),
+        expect.any(AbortSignal),
+      );
+  },
+);

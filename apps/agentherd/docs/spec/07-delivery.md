@@ -1196,6 +1196,13 @@ filename before the version. Expect zero new copies. Place the workflow
 condition after a separate save. Check the copy now and the submission
 only after the workflow passes.
 
+In `mail-service.test.ts`, answer a request for a name and a request to
+choose between names. Quote an unrelated chat, a lookalike status or a
+corrected question. Expect zero claims. Compare a direct reply to the
+request, its actual question and an unquoted adjacent answer. In
+`mail-delivery.test.ts`, correct the question or remove its recorded link
+before a condition or a weekly slot becomes due. No retry may submit it.
+
 Propose a recipient that includes a denial, a delayed save, a date, another
 action or a file request. Repeat without punctuation, with a matching
 directory label, an author reference, a mismatched address type and a
