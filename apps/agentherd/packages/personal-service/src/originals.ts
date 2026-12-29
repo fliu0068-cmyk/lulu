@@ -60,7 +60,10 @@ export function originalsAt(
     AND (? IS NULL OR date((${originalTime})/1000, 'unixepoch', '+8 hours')=?)
     AND (?=0 OR NOT EXISTS (SELECT 1 FROM personal_publications newer
       WHERE newer.owner=v.owner AND newer.artifact=v.artifact
-        AND newer.version>v.version AND newer.position<=c.position))
+        AND newer.version>v.version AND newer.position<=c.position
+        AND EXISTS (SELECT 1 FROM pa_versions v
+          WHERE v.owner=newer.owner AND v.artifact=newer.artifact AND v.version=newer.version
+            AND ${publishedOriginal})))
     AND ${publishedOriginal}
     AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
     AND (EXISTS (SELECT 1 FROM personal_messages m WHERE m.owner=v.owner AND m.id=json_extract(v.meta,'$.sourceMessage')

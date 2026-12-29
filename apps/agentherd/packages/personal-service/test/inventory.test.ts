@@ -516,6 +516,11 @@ it("preserves both edits when a private archive edition occupies the next versio
     service.importHistory(owner, source);
     const [visible] = service.artifacts.list(owner);
     expect(visible.version).toBe(1);
+    const query = service.inbox.desktop(owner, "current-published", "Weekly");
+    if (!query) throw Error("missing current edition query");
+    expect(
+      originalsAt(service.store, query, { current: true }).map((item) => item.version),
+    ).toEqual([1]);
     const edit = service.artifacts.save(owner, {
       requestId: "new-edit",
       title: visible.title,
