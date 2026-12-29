@@ -247,10 +247,22 @@ async function checkRenewal() {
   assert.equal(current.recovering, 1);
   assert.ok(current.since > prior.since);
   assert.deepEqual(capabilities(), preparedSelection(current, policy));
+  // Reading counters after rotation must not require starting the new bot.
+  const pausedAfterRenewal = async () => {
+    const state = await op("status");
+    assert.equal(state.service, "stopped");
+    assert.equal(state.attempts, before.attempts);
+    assert.equal(state.submissions, before.submissions);
+    assert.equal(state.ongoingCanSend, false);
+    assert.equal(state.canSend, false);
+  };
+  await pausedAfterRenewal();
   await halt();
   await startDaemon();
+  await pausedAfterRenewal();
   assert.equal((await op("start")).error, "expired");
   assert.ok((await login("bot")).ok);
+  await pausedAfterRenewal();
   await pass("start");
   await until(async () => (await op("status")).weixin === "polling", "new bot drain");
   const after = await op("status");
