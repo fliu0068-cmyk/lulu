@@ -191,7 +191,7 @@ function defersDeliveryClause(words: string) {
       words,
     );
   if (!denial) return false;
-  const rest = words.slice(denial[0].length);
+  const rest = words.slice(denial[0].length).replace(/^一下\s*/u, "");
   const verb =
     /(?:发(?:送|给|出|过去)?|投(?:递)?|寄(?:出|送|给)?)(?!烧|言|生|现|布|表|展|起|挥|愁|光|票|行|明|育|财|音|放|射|资|影|诉)/u.exec(
       rest,
@@ -219,10 +219,16 @@ function defersDeliveryClause(words: string) {
 
 // Normalize only an addressee attached to a letter noun, in either word order.
 function letterTopic(words: string) {
-  return words.replace(
-    /^((?:[那这]|上一)封)?(?:发给|寄给|给|致)[\p{L}\p{N}\p{M}._+@·\s-]{1,300}?的(?=(?:[这那]封|上一封|邮件|信))/u,
-    "$1",
-  );
+  return words
+    .replace(/^(?:把|将)\s*/u, "")
+    .replace(
+      /^\p{Script=Han}{1,3}(?:老师|教授|先生|女士)的?(?=(?:[这那]封|上一封)(?:邮件|信))/u,
+      "",
+    )
+    .replace(
+      /^((?:[那这]|上一)封)?(?:发给|寄给|给|致)[\p{L}\p{N}\p{M}._+@·\s-]{1,300}?的(?=(?:[这那]封|上一封|邮件|信))/u,
+      "$1",
+    );
 }
 
 const letterPrefix =
@@ -243,16 +249,17 @@ export function defersMail(text: string) {
     const letter = letterPrefix.exec(topic);
     const words = topic
       .slice(letter?.[0].length ?? 0)
-      .replace(/^\s*(?:请)?(?:也|都)?(?:先|暂时)?\s*/u, "");
+      .replace(/^\s*请?(?:(?:也|都|先|暂时)\s*){0,4}/u, "");
     // “Cancel the letter” also restricts delivery without a separate send verb.
     // Require a full object so “cancel the newsletter subscription” is unrelated.
-    const stop = /^(?:取消|暂停|停止|撤销|撤回|暂缓)\s*/u.exec(words);
+    const stop = /^(?:取消|暂停|停止|撤销|撤回|暂缓)\s*(?:一下)?\s*/u.exec(words);
     if (stop) {
       const target = letterTopic(
         words
           .slice(stop[0].length)
-          .replace(/[吧了]$/u, "")
-          .trim(),
+          .replace(/[吧了啊呀]*$/u, "")
+          .trim()
+          .replace(/的(?:发送|寄送|投递)$/u, ""),
       );
       if (letter ? !target : letterPrefix.exec(target)?.[0] === target) return true;
     }

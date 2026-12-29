@@ -535,7 +535,10 @@ The recipient or letter can precede the delivery verb, as in
 also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
 does not turn a phone call into a mail restriction. A direct pause or
 cancellation can also name the letter without repeating the send verb,
-as in `请取消给王老师的邮件`. This holds unsent work for clarification or
+as in `请取消给王老师的邮件`. Recognize a disposal construction such as
+`请把那封邮件取消`, a delivery noun such as `暂停这封邮件的发送`, and a
+brief pause such as `王老师那封邮件先暂停一下`. The object must still be
+a letter or delivery, never a subscription. This holds unsent work for clarification or
 an explicit continuation. It cannot recall a submitted letter. Check separate clauses
 outside quoted examples and marked titles. Keep
 private work available. A later chat in the same batch, an unrelated

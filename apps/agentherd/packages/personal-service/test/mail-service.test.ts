@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { MailIntent, MailOptions, MailTurn } from "../src/mail.ts";
+import { defersMail } from "../src/mail-policy.ts";
 import {
   deviceHandler,
   interpretOriginals,
@@ -815,6 +816,20 @@ test.each([
   ["先别发了，只写一版材料。", true],
   ["写一封信，别发。", true],
   ["先暂停发送。", true],
+  ["请把那封邮件取消。", true],
+  ["请暂停这封邮件的发送。", true],
+  ["那封邮件先暂停一下。", true],
+  ["给王老师的那封邮件先暂停一下。", true],
+  ["先暂停一下发送。", true],
+  ["邮件暂时先别发。", true],
+  ["王老师那封邮件先别发。", true],
+  ["麻烦你将给王老师的那封邮件先撤回一下吧。", true],
+  ["王老师的那封邮件先取消吧。", true],
+  ["他原话是‘请把那封邮件取消’。", false],
+  ["他原话是“先暂停发送”。", false],
+  ["请暂停一下邮件订阅。", false],
+  ["这份私稿先暂停一下，原邮件照常。", false],
+  ["请讲讲《先暂停一下发送》这本书。", false],
   ["先别给王老师发了，只写一版。", true],
   ["请不要把那封邮件发出去。", true],
   ["先不要给王老师寄这封信。", true],
@@ -856,6 +871,7 @@ test.each([
     await x.s.idle(owner);
     expect(x.conversation).toHaveBeenCalledOnce();
     await x.s.mail?.submit(owner, request.id);
+    expect.soft(defersMail(text)).toBe(hold);
     expect(x.send).toHaveBeenCalledTimes(Number(!hold));
     if (hold) {
       expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
@@ -871,7 +887,11 @@ test.each([
   },
 );
 
-test("a later chat in the same page cannot undo a direct restriction or block a fresh draft", async () => {
+test.each([
+  "先别给王老师发了，只写一版材料。",
+  "请把那封邮件取消。",
+  "给王老师的那封邮件先暂停一下。",
+])("a later chat in the same page cannot undo %s or block a fresh draft", async (text) => {
   let ready = false;
   const x = await setup({ satisfied: () => ready }, 5000, async () => ({ pending: "unrelated" }));
   x.queue.push({ op: "compose-send", draft: "Original", recipient, when: "通过" });
@@ -881,7 +901,7 @@ test("a later chat in the same page cannot undo a direct restriction or block a 
   if (!id) throw Error("Missing action");
   ready = true;
   x.queue.push({ op: "conversation", pending: "unrelated" });
-  x.s.receive(x.batch("先别给王老师发了，只写一版材料。", "谢谢。"));
+  x.s.receive(x.batch(text, "谢谢。"));
   expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
   await x.s.idle(owner);
   x.queue.push({ op: "compose", draft: "Private only", pending: "unrelated" });
