@@ -290,6 +290,14 @@ async function pendingOpening(t, schedule, {backlog = false, managed = false} = 
   await service.proactive?.settled(owner);
   const prior = service.timeline.page(owner,0).messages.at(-1);
   assert.equal(service.delivery.parts(owner,prior.id)[0].state,backlog ? "ready" : "accepted");
+  // A due appointment retires its own confirmation. Keep an independent reply
+  // queued in the same open window to exercise the narrow wake in both profiles.
+  const queued = backlog && appointment ? service.timeline.publish(owner,"other","unrelated reply") : prior;
+  if (backlog) {
+    await settle();
+    assert.deepEqual(sent,[]);
+    assert.equal(service.delivery.parts(owner,queued.id)[0].state,"ready");
+  }
   const scopes = [];
   const flush = service.delivery.flush.bind(service.delivery);
   service.delivery.flush = (binding,route) => {
@@ -297,7 +305,7 @@ async function pendingOpening(t, schedule, {backlog = false, managed = false} = 
     return flush(binding,route);
   };
   const pickups = t.mock.method(service.pickups,"flush");
-  now += appointment ? 30_001 : 11*60_000;
+  now += appointment ? 30_000 : 11*60_000;
   // Keep the long poll continuous when the synthetic clock jumps to a continuation.
   service.receive({...account,previous:"live",next:"live",continuous:true,messages:[]});
   available = true;
@@ -321,15 +329,22 @@ async function pendingOpening(t, schedule, {backlog = false, managed = false} = 
     await settle();
     assert.equal(service.timeline.page(owner,0).messages.at(-1).text,"new response");
   }
-  return {service,listener,opening,prior,scopes,sent,pickups,input,revoke,reads:()=>reads,
+  return {service,listener,opening,prior,queued,scopes,sent,pickups,input,revoke,reads:()=>reads,
     async release() { receipt.resolve(); await settle(); }};
 }
 
 for (const schedule of ["reminder", "continuation"]) {
   test(`a ${schedule} wake does not drain older replies through the listener`, async t => {
     const h = await pendingOpening(t,schedule,{backlog:true});
-    const {service,opening,prior,sent,scopes,pickups} = h;
+    const {service,opening,prior,queued,sent,scopes,pickups} = h;
     const {owner} = account;
+    if (schedule === "reminder") {
+      assert.equal(prior.kind,"status");
+      assert.match(prior.text,/已安排/u);
+      assert.equal(prior.replyTo,opening.replyTo);
+      assert.equal(opening.text,"read notes");
+      assert.deepEqual(service.delivery.parts(owner,prior.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
+    }
     // A different owner's change during the wait does not authorize a general delivery.
     service.timeline.publish("another","other","elsewhere");
     await h.release();
@@ -337,12 +352,13 @@ for (const schedule of ["reminder", "continuation"]) {
     assert.deepEqual(scopes,[opening.id]);
     assert.equal(pickups.mock.callCount(),0);
     assert.equal(service.delivery.parts(owner,opening.id)[0].state,"accepted");
-    assert.equal(service.delivery.parts(owner,prior.id)[0].state,"ready");
+    assert.equal(service.delivery.parts(owner,queued.id)[0].state,"ready");
     await h.input("desktop");
     assert.equal(h.reads(),3);
-    assert.equal(service.delivery.parts(owner,prior.id)[0].state,"accepted");
-    assert.equal(sent.filter(body=>body===opening.text).length,1);
-    assert.ok(sent.includes("你在电脑上说「Hi」"));
+    assert.equal(service.delivery.parts(owner,queued.id)[0].state,"accepted");
+    assert.deepEqual(sent,[opening.text,queued.text,"你在电脑上说「Hi」","new response"]);
+    if (schedule === "reminder")
+      assert.deepEqual(service.delivery.parts(owner,prior.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
   });
 
   for (const source of ["desktop","phone"]) {
