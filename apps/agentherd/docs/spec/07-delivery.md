@@ -1454,3 +1454,14 @@ substitute both body digests, change the binding or replace owner receipt with a
 response. Report gaps for each, including malformed records. Accept distinct log entries
 without remote IDs. A short first read or a second notification also fails the claim.
 These checks establish neither real model quality nor phone delivery.
+
+### E2E-LULU-MANAGED-JOURNEY
+
+Run `packages/personal-service/test/managed-journey.test.ts` offline. Keep the generated
+topic and initial request fixed while changing the first read. Compare a complete original
+with an index that needs a new query. Expect silence while busy, one checked opening and
+one simulated submission. Receive the comparison on the simulated phone, add an exclusion
+and quote the earlier comparison to save it. After restart verify the bytes, exclusion,
+stop, memory, same-order catch-up and desktop follow-up. A second read adds nothing.
+With no owner evidence, an unreadable original, a withdrawal, a revision during the wait
+or a changed policy, assert zero openings and inspect the stage actually reached.

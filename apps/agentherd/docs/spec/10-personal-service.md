@@ -1041,3 +1041,15 @@ between independently observed pre-sleep and caught-up sequences. A second read 
 rings zero times. Ask separately whether an autonomous opening was useful and well timed.
 Missing evidence, a simulated device, a different build or a phone-initiated reply cannot
 prove silent delivery.
+
+### One offline managed conversation
+
+The managed rehearsal uses a synthetic profile, a virtual clock, a paired protocol client
+and a simulated phone. It enables memory, research, originals and appointments together.
+The original may be sufficient or require a fresh identifier from the first read. Observe
+the order of the timing decision, composition, verification, final read and publication.
+A changed passage, withdrawn instruction or invalid policy can still prevent publication.
+After narrowing the watch, the phone quotes the simulated receipt for an earlier reply.
+The saved bytes must match that reply, even after the service restarts. The desktop then
+reads the same history and continues the conversation. Scripted decisions establish only
+the sequence. They give no model score, wall-clock observation or real phone receipt.
