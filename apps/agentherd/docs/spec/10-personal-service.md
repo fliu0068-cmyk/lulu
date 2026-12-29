@@ -664,7 +664,12 @@ cursor with messages, other HTTP errors, an account rejection, a binding change
 or failed persistence. Expiry (code -14) or blocked delivery requires a new scan.
 Pause and shutdown cancel the current read or delay. A deliberate pause persists
 until an explicit start. Start a new scan after an explicit stop. Reject another
-owner or bot. A verified renewal retires old reply context and unsent work.
+owner. Only a paused, expired, initialized profile can accept a new bot from
+a verified scan for the same Weixin sender. Keep the owner, generation, devices,
+history and counters. Rebind the unchanged version 2 selection, clear the old
+cursor, and require a fresh drain and owner message. A same-bot renewal retains
+its cursor. A verified renewal retires old reply context and unsent work.
+See [ADR 0177](../adr/0177-weixin-bot-renewal.md).
 A scan that expires needs a manual retry. If the manager restarts after verifying
 a renewal but before activating it, report `expired` and require a fresh scan.
 

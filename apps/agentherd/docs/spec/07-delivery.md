@@ -1178,8 +1178,8 @@ isolated fake HTTP fixture. Run the outer `transport-layout.test.mjs` against a
 release directory that links to the installed locked SDK. Its transport must load
 with network access disabled. Prove management is available before chat, a second
 daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
-one, reject a wrong login and retry a verification prompt. Accept a matching scan
-only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
+one, reject a wrong login and retry a verification prompt. Keep the initial
+bot fixed. Check one-use pinned TLS pairing, revocation and invitation file retirement.
 Abort a real SQLite device deletion. Expect `storage` and a working token. Repair
 the write and retry, then require HTTP 401 and `device` on a repeat. Change the
 host request limit while paused and compare the active count. Restart between
@@ -1193,6 +1193,14 @@ durable cap across renewal. Return three HTTP 503 responses. Keep device access
 and report a failed model response independently. Restore the provider and require
 automatic polling with the same exhausted cap. Reject a wrong generation, missing database,
 symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
+
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --renewal`
+with the isolated providers. Reject a different sender, a new bot on a healthy
+profile and a mismatched selection. During expiry, interrupt the database write
+after updating the selection. Restart and require a fresh owner scan. Retain
+the device, history, feature choices and counters. Start with an empty cursor,
+drain, and use only a new owner message for a reply. Also rotate directly on a
+profile with five selected features.
 
 Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --usage`
 with the same isolated providers. Reject missing, partial, duplicate, oversized,

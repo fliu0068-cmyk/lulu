@@ -29,13 +29,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const continuityMode = process.argv[3] === "--continuity";
+const renewalMode = process.argv[3] === "--renewal";
 const usageMode = process.argv[3] === "--usage";
 const originalsMode = process.argv[3] === "--originals";
 const profileMode = process.argv[3] === "--profile";
 assert.ok(
   process.argv.length === 3 ||
-    ((continuityMode || usageMode || originalsMode || profileMode) && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals|--profile]",
+    ((continuityMode || renewalMode || usageMode || originalsMode || profileMode) &&
+      process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--continuity|--renewal|--usage|--originals|--profile]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
@@ -146,6 +148,120 @@ async function device(path, token, cert, data = {}) {
     req.on("error", no);
     req.end(JSON.stringify(data));
   });
+}
+
+async function checkRenewal() {
+  const { preparedSelection } = await import(pathToFileURL(resolve(process.argv[2], "run.mjs")));
+  const inspect = (fn) => {
+    const db = new DatabaseSync(file("service.sqlite"));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const binding = () => inspect((db) => db.prepare("SELECT * FROM personal_bindings").get());
+  const capabilities = () => JSON.parse(readFileSync(file("capabilities.json"), "utf8"));
+  const policy = { zone: "Asia/Shanghai", enable: ["save", "pickup"] };
+  await pass("model", { key });
+  assert.ok((await login("normal")).ok);
+  assert.equal((await login("bot")).error, "identity", "never replace an initial login");
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  scenario("normal");
+  await pass("start");
+  await until(() => count("send") === 1, "first owner reply");
+  const { invite, cert } = await op("invite");
+  const { token } = await device("pair", invite, cert);
+  const client = (path, data) => device(path, token, cert, data);
+  const identity = await client("identity");
+  const history = await client("history", { after: 0 });
+  assert.equal(identity.status, 200);
+  assert.equal(history.messages.length, 2);
+  scenario("expired-poll");
+  await until(async () => (await op("status")).weixin === "expired", "expired login");
+  await pass("stop");
+  inspect((db) => db.exec("UPDATE personal_bindings SET blocked=1,recovering=1"));
+  const prior = binding();
+  assert.ok(prior.cursor);
+  const host = JSON.parse(readFileSync(file("host.json"), "utf8"));
+  config("host.json", JSON.stringify({ ...host, capabilities: 1 }));
+  const old = preparedSelection(prior, policy);
+  config("capabilities.json", JSON.stringify(old));
+  const before = await op("status");
+  const originalSeal = readFileSync(file("manager.sealed"));
+  assert.equal((await login("other")).error, "identity");
+  assert.deepEqual(binding(), prior);
+  assert.deepEqual(readFileSync(file("manager.sealed")), originalSeal);
+  console.log("Different owner refused, initial login and original binding retained.");
+  config("capabilities.json", JSON.stringify({ ...old, binding: "wrong" }));
+  assert.equal((await login("bot")).error, "storage", "mismatched selection");
+  assert.deepEqual(binding(), prior);
+  assert.deepEqual(readFileSync(file("manager.sealed")), originalSeal);
+  config("capabilities.json", JSON.stringify(old));
+  inspect((db) =>
+    db.exec(`CREATE TRIGGER interrupt_rotation BEFORE UPDATE OF bot ON personal_bindings
+      BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`),
+  );
+  assert.equal((await login("bot")).error, "storage");
+  assert.equal((await op("start")).error, "expired");
+  await halt("SIGKILL");
+  assert.deepEqual(binding(), prior);
+  inspect((db) => db.exec("DROP TRIGGER interrupt_rotation"));
+  await startDaemon();
+  assert.equal((await op("start")).error, "expired");
+  assert.equal((await login("other")).error, "identity");
+  assert.deepEqual(binding(), prior);
+  assert.ok((await login("bot")).ok, "verified owner can finish an interrupted rotation");
+  const current = binding();
+  assert.equal(current.bot, "other");
+  assert.equal(current.sender, prior.sender);
+  assert.equal(current.generation, prior.generation);
+  assert.equal(current.cursor, "");
+  assert.equal(current.blocked, 1);
+  assert.equal(current.recovering, 1);
+  assert.ok(current.since > prior.since);
+  assert.deepEqual(capabilities(), preparedSelection(current, policy));
+  await halt();
+  await startDaemon();
+  assert.equal((await op("start")).error, "expired");
+  assert.ok((await login("bot")).ok);
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "polling", "new bot drain");
+  const after = await op("status");
+  assert.equal(after.ongoingCanSend, false);
+  assert.equal(after.attempts, before.attempts);
+  assert.equal(after.submissions, before.submissions);
+  assert.deepEqual(await client("identity"), identity);
+  assert.deepEqual((await client("history", { after: 0 })).messages, history.messages);
+  assert.equal(count("send"), 1);
+  scenario("new-owner-message");
+  await until(() => count("new reply") === 1, "fresh receipt on the new bot");
+  assert.equal(count("send"), 2);
+  assert.equal((await op("status")).ongoingCanSend, true);
+  await pass("stop");
+  assert.equal((await login("normal")).error, "identity", "healthy bot stays bound");
+  scenario("expired-poll");
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "expired", "second expiry");
+  await pass("stop");
+  const selected = {
+    zone: "Asia/Shanghai",
+    enable: ["memory", "reminders", "research", "save", "pickup"],
+    research: { mode: "public-web" },
+  };
+  config("capabilities.json", JSON.stringify(preparedSelection(binding(), selected)));
+  assert.ok((await login("normal")).ok, "direct rotation on a selected profile");
+  assert.equal(binding().bot, prior.bot);
+  assert.deepEqual(capabilities(), preparedSelection(binding(), selected));
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "polling", "selected profile");
+  assert.deepEqual(await client("identity"), identity);
+  assert.equal(count("send"), 2);
+  await pass("stop");
+  assert.equal(count("unsafe"), 0);
+  console.log(
+    JSON.stringify({ synthetic: true, sameDevice: true, newBot: true, freshReply: true }),
+  );
 }
 
 async function checkProfile() {
@@ -624,6 +740,7 @@ async function check() {
   config("events", "");
   scenario("normal");
   await startDaemon();
+  if (renewalMode) return checkRenewal();
   if (usageMode) return checkUsage();
   if (profileMode) return checkProfile();
   if (originalsMode) return checkOriginals();
