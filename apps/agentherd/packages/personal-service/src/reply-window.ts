@@ -17,6 +17,8 @@ type Row = WindowKey & {
   accepted: number;
   uncertain: number;
   limited: number;
+  lastCode: number | null;
+  outcomeAt: number | null;
 };
 export interface ReplyStatus {
   state: "waiting" | "open" | "elapsed" | "limited" | "unknown";
@@ -185,9 +187,18 @@ export class ReplyWindow {
           owner,
         );
       }
-      db.prepare(
-        "INSERT OR REPLACE INTO personal_reply_window(owner,scope,seq,at) VALUES(?,?,?,?)",
-      ).run(owner, scope, seq, at);
+      // Reset the gate and counts. Keep one refusal code and its time only for
+      // this binding, separate from the public projection and the send decision.
+      const refusal = row?.scope === scope && row.lastCode !== null ? row : undefined;
+      db.prepare(`INSERT OR REPLACE INTO personal_reply_window
+        (owner,scope,seq,at,lastCode,outcomeAt) VALUES(?,?,?,?,?,?)`).run(
+        owner,
+        scope,
+        seq,
+        at,
+        refusal?.lastCode ?? null,
+        refusal?.outcomeAt ?? null,
+      );
       return true;
     });
     if (!admitted) return false;
@@ -284,12 +295,14 @@ export class ReplyWindow {
         return;
       const refused = receipt.state === "rejected";
       db.prepare(`UPDATE personal_reply_window SET uncertain=uncertain-1, accepted=accepted+?,
-        limited=MAX(limited,?),lastCode=CASE WHEN ? THEN ? ELSE lastCode END, outcomeAt=?
+        limited=MAX(limited,?), lastCode=CASE WHEN ? THEN ? ELSE lastCode END,
+        outcomeAt=CASE WHEN ? THEN ? ELSE outcomeAt END
         WHERE owner=? AND scope=? AND seq=? AND uncertain>0`).run(
         refused ? 0 : 1,
         refused ? 1 : 0,
         refused ? 1 : 0,
         Number.isSafeInteger(code) ? (code ?? null) : null,
+        refused ? 1 : 0,
         this.store.now(),
         owner,
         scope,

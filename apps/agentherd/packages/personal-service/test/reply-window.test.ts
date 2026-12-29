@@ -20,10 +20,10 @@ function setup() {
   const service = new PersonalService({ path: ":memory:", now: () => now });
   services.push(service);
   service.inbox.bind(account, now - 100);
-  function receive(id: string, at = now) {
+  function receive(id: string, at = now, binding = account) {
     const previous = service.inbox.cursor(owner) ?? "";
     service.inbox.receive({
-      ...account,
+      ...binding,
       previous,
       next: id,
       continuous: true,
@@ -38,7 +38,7 @@ function setup() {
         },
       ],
     });
-    return { at, id, checkpoint: service.inbox.receivedCheckpoint(owner, 1) };
+    return { at, id, checkpoint: service.inbox.receivedCheckpoint(owner, binding.generation) };
   }
   return {
     service,
@@ -241,4 +241,35 @@ test("a rolled-back poll cannot discard observed expiry or prevent a later check
   win.detach(account);
   expect(win.attach(account, original)).toBe(true);
   expect(win.allows(account, original)).toBe(false);
+});
+
+test("fresh context preserves only the last refusal for this binding without inheriting its gate", () => {
+  const { win, receive, service, advance } = setup();
+  const evidence = () =>
+    service.store.db
+      .prepare("SELECT lastCode,outcomeAt FROM personal_reply_window WHERE owner=?")
+      .get(owner);
+  const a = receive("721");
+  expect(win.attach(account, a)).toBe(true);
+  const delayed = required(win.begin(account, a));
+  win.finish(required(win.begin(account, a)), { state: "rejected" }, -2);
+  expect(evidence()).toEqual({ lastCode: -2, outcomeAt: a.at });
+  advance(100);
+  const b = receive("722");
+  expect(win.attach(account, b)).toBe(true);
+  win.finish(delayed, { state: "rejected" }, -3);
+  win.finish(required(win.begin(account, b)), { state: "accepted" });
+  expect(win.snapshot(owner)).toMatchObject({ state: "open", accepted: 1, uncertain: 0 });
+  expect(evidence()).toEqual({ lastCode: -2, outcomeAt: a.at });
+  expect(JSON.stringify(win.snapshot(owner))).not.toMatch(/lastCode|outcomeAt/);
+  advance(100);
+  win.finish(required(win.begin(account, b)), { state: "rejected" }, -4);
+  expect(evidence()).toEqual({ lastCode: -4, outcomeAt: a.at + 200 });
+
+  const next = { ...account, generation: 2 };
+  service.inbox.bind(next);
+  const c = receive("723", a.at + 200, next);
+  expect(win.attach(next, c)).toBe(true);
+  expect(evidence()).toEqual({ lastCode: null, outcomeAt: null });
+  expect(win.snapshot(owner)).toMatchObject({ state: "open", accepted: 0, uncertain: 0 });
 });

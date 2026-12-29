@@ -1168,6 +1168,10 @@ and after retirement. Only the revised reminder may fire. Hold the same request
 from backlog. Move it only on a fresh owner request. With two appointments,
 restart after a recovered move. Fire the unrelated one, cancel the paused one
 and suppress its obsolete prompt. Refuse to rearm seen, accepted, unknown or rejected parts.
+
+Keep the last refusal code and time through restart, a fresh message and a
+success. Replace it only on a new matching refusal. Verify that a binding
+change clears the pair and that neither field reaches the owner view.
 These fixtures cannot establish phone visibility.
 
 ### E2E-LULU-EXPLICIT-REMINDERS

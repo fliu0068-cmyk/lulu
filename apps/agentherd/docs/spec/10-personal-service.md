@@ -595,7 +595,11 @@ reply window until fresh eligible input. Do not clear an existing hard block.
 Keep the sole listener alive. Validate current context again after file upload.
 Count actual message submissions, including split parts, without counting uploads.
 Treat an interrupted reservation as uncertain. A delayed result cannot change
-the new window. Suppress stale ordinary echoes on recovery. Re-evaluate openings
+the new window. Retain only the most recent numeric refusal code and its
+observation time in the binding's local window row. Fresh input resets the gate
+and counts. An acceptance does not change the refusal time. Never expose the
+diagnostic pair in status or carry it over to another binding.
+Suppress stale ordinary echoes on recovery. Re-evaluate openings
 and prioritize unresolved stop or change instructions.
 
 For a new or changed appointment, append risk to its existing confirmation.

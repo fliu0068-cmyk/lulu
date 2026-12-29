@@ -26,6 +26,8 @@ and [025](025-bound-personal-profile.md).
   A recovered request can only narrow work or leave it on hold. Check a
   fresh reissue and cancellation of a paused move across restart, and prove
   that the second appointment can still fire independently.
+- Preserve one local refusal code and time within the same binding. Check a
+  late receipt, fresh input, successful submission and replacement binding.
 
 ## Scope
 

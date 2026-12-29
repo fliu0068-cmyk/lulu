@@ -416,7 +416,8 @@ test("a late business rejection cannot freeze a newer owner reply window",async 
 test("a refused reply stays limited through restart and replay, until a new owner message",async t=>{
   const {owner} = account;
   const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
-  const open = () => new PersonalService({path,now:()=>100,conversation:async()=>"reply"});
+  let now = 100;
+  const open = () => new PersonalService({path,now:()=>now,conversation:async()=>"reply"});
   let service = open(), saved, submitted = 0;
   service.inbox.bind(account,1);
   const transport = {
@@ -446,6 +447,7 @@ test("a refused reply stays limited through restart and replay, until a new owne
   channel.receive({previous:"two",next:"three",continuous:true,messages:[first]});
   assert.equal(channel.canSend(),false);
   assert.equal(await channel.flush(),0);
+  now = 200;
   const fresh = {...message("again","21",99),context_token:crypto.randomUUID()};
   channel.receive({previous:"three",next:"four",continuous:true,messages:[fresh]});
   await service.idle(owner);
@@ -453,6 +455,11 @@ test("a refused reply stays limited through restart and replay, until a new owne
   assert.equal(await channel.flush(),1);
   assert.equal(submitted,2);
   assert.equal(channel.replyWindow().accepted,1);
+  const last = service.store.db.prepare(
+    "SELECT lastCode,outcomeAt FROM personal_reply_window WHERE owner=?",
+  ).get(owner);
+  assert.deepEqual({...last},{lastCode:-2,outcomeAt:100});
+  assert.doesNotMatch(JSON.stringify(channel.replyWindow()),/lastCode|outcomeAt|sensitive provider detail/);
 });
 
 for (const split of ["one page", "two pages", "restart"]) {
