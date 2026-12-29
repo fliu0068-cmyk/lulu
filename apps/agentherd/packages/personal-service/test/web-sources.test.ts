@@ -149,10 +149,26 @@ test("a title does not prove a job, a private request, a missing date or a diffe
   expect(eligiblePublicContext("我在研究内部材料中的天文观测")).toBe(false);
   expect(web.allowed({ subject, fields: [] })).toBe(false);
   expect(web.approved("https://elsewhere.example.edu/login/redirect")).toBe(false);
+});
+
+test("an optional exact origin narrows both indexes without accepting an arbitrary page", () => {
   const limited = sourceCatalogue({ mode: "public-web", origins: [origin] });
+  const other = "https://elsewhere.example.edu/report";
+  const child = "https://child.observatory.example.edu/report";
+  const hits = [url, other, child, `${origin}/login`, `${origin}/`].map((link) => ({ url: link }));
   expect(limited.approved(url)).toBe(true);
-  expect(limited.approved("https://elsewhere.example.edu/report")).toBe(false);
+  expect(limited.approved(other)).toBe(false);
+  expect(limited.approved(child)).toBe(false);
+  expect(limited.parseSearch(JSON.stringify({ results: hits }))).toEqual([{ url }]);
+  expect(limited.recent?.parse(JSON.stringify({ hits }))).toEqual([{ url }]);
+  expect(web.approved(other)).toBe(true);
   for (const invalid of [
+    { mode: "public-web", origins: [origin, origin] },
+    { mode: "public-web", origins: [`${origin}/`] },
+    { mode: "public-web", origins: ["http://observatory.example.edu"] },
+    { mode: "public-web", origins: ["https://private.internal"] },
+    { mode: "public-web", origins: ["https://api.mwmbl.org"] },
+    { mode: "public-web", origins: ["https://hn.algolia.com"] },
     { mode: "public-web", origins: [] },
     { mode: "public-web", key: "injected" },
     { mode: "public-web", origins: [url] },

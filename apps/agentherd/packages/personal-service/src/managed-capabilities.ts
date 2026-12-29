@@ -386,6 +386,7 @@ export function composeCapabilities(input: PersonalOptions): PersonalOptions {
     input.memory ||
     input.reminders ||
     input.mail ||
+    input.project ||
     input.proactive
   )
     throw Error("incompatible managed capabilities");

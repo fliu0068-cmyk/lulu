@@ -1,11 +1,13 @@
 // This module ships only in the optional directory, beside the built service.
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fsyncSync, lstatSync, openSync, renameSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkDatabase, privateDirectory, readPrivate } from "../../run.mjs";
+import {
+  checkDatabase, hostFiles, preparedSelection, privateDirectory, profileBinding, readPrivate, validTokenPlanKey,
+} from "../../run.mjs";
 import { validateLogin } from "./listener.mjs";
 
 const envelope = Buffer.from("Lulu managed profile v1");
@@ -65,6 +67,71 @@ function decrypt(key, text) {
   cipher.setAuthTag(bytes.subarray(12, 28));
   return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
 }
+// A scan may rotate the transport, never the owner. Only the paused manager
+// holds the profile lock. Keep the existing host and listener checks strict.
+export function rotateBot(root, vault, auth) {
+  const { auth: prior, rotation, database, resume, expired, pending } = vault.state;
+  if (!prior || auth.owner !== prior.owner || database !== "ready" || resume ||
+      (!expired && !pending) || (rotation && (!pending || auth.bot !== prior.bot))) throw Error("rotation");
+  const files = hostFiles(root);
+  if (!files.limits) throw Error("profile");
+  const from = { owner:files.owner, sender:prior.owner, bot:rotation?.from ?? prior.bot, generation:1 };
+  const to = { ...from, bot:auth.bot };
+  const oldBinding = profileBinding(from), newBinding = profileBinding(to);
+  if (oldBinding === newBinding) throw Error("unchanged bot");
+
+  // Preserve the operator's exact selection. Pin it across a partial write,
+  // including the absence of a selection on a read-only profile.
+  const path = join(root, "capabilities.json");
+  let original, replacement, policy = null;
+  if (files.capabilities) {
+    original = readPrivate(path);
+    const { version, binding, ...request } = JSON.parse(original);
+    if (version !== 2 || (binding !== oldBinding && !(rotation && binding === newBinding)))
+      throw Error("selection");
+    replacement = JSON.stringify(preparedSelection(to, request));
+    policy = createHash("sha256").update(replacement).digest("hex");
+  }
+  if (rotation && rotation.policy !== policy) throw Error("changed selection");
+  checkDatabase(files.database);
+  const db = new DatabaseSync(files.database);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const rows = db.prepare("SELECT owner,sender,bot,generation,blocked,recovering,cursor FROM personal_bindings LIMIT 2").all();
+    const owners = db.prepare("SELECT owner,generation FROM personal_owners LIMIT 2").all();
+    const row = rows[0];
+    const committed = rotation && row?.bot === to.bot;
+    if (rows.length !== 1 || row.owner !== from.owner || row.sender !== from.sender ||
+        row.generation !== from.generation || (!committed && row.bot !== from.bot) ||
+        (committed && (!row.blocked || !row.recovering || row.cursor !== "")) ||
+        owners.length !== 1 || owners[0].owner !== from.owner || owners[0].generation !== from.generation ||
+        db.prepare("SELECT 1 FROM personal_devices WHERE owner!=? OR generation!=? LIMIT 1").get(from.owner,from.generation))
+      throw Error("binding");
+
+    // The sealed intent cannot authorize a start. After interruption, the
+    // next verified owner scan finishes it before accepting another bot.
+    if (!rotation) vault.update({auth,receipt:null,pending:true,expired:true,rotation:{from:from.bot,policy}});
+    if (!files.unchanged() || (files.capabilities && readPrivate(path) !== original))
+      throw Error("changed profile");
+    if (original !== replacement) {
+      const tmp = join(root, `.managed-${randomUUID()}`);
+      create(tmp, replacement);
+      renameSync(tmp, path);
+      syncDirectory(root);
+    }
+    if (!committed) {
+      const now = Date.now();
+      const result = db.prepare(`UPDATE personal_bindings
+        SET bot=?,since=?,checked=?,cursor='',recovering=1,blocked=1
+        WHERE owner=? AND sender=? AND generation=? AND bot=?`)
+        .run(to.bot,now,now,from.owner,from.sender,from.generation,from.bot);
+      if (result.changes !== 1) throw Error("binding");
+    }
+    db.exec("COMMIT");
+  } finally { db.close(); }
+  vault.update({rotation:null});
+}
+
 export function validModel(value) {
   return typeof value === "string" && /^[!-~]{12,512}$/u.test(value);
 }
@@ -75,13 +142,23 @@ export function verifiedLogin(value) {
   return auth;
 }
 function validate(state) {
-  if (!state || state.v !== 1 || !Number.isSafeInteger(state.spent) ||
+  // A v1-only daemon must refuse a Token Plan profile, even on an accidental downgrade.
+  // The original key remains sealed and can only be reselected while stopped.
+  if (!state || (state.v === 1 ? state.tokenPlanKey !== undefined :
+      state.v !== 2 || !validTokenPlanKey(state.tokenPlanKey) || state.key === state.tokenPlanKey) ||
+      !Number.isSafeInteger(state.spent) ||
       state.spent < 0 || (state.key !== null && !validModel(state.key)) ||
       (state.resumePolicy !== undefined && !["pilot","ongoing"].includes(state.resumePolicy)) ||
       !["fresh","creating","ready"].includes(state.database) ||
       ["resume","expired","pending"].some(k => typeof state[k] !== "boolean") ||
       (state.database !== "fresh" && !state.auth)) throw Error("state");
+  if (state.resumeFile !== undefined && (state.database !== "ready" ||
+      typeof state.resumeFile !== "string" || !/^\d{1,20}:\d{1,20}:\d{1,20}$/u.test(state.resumeFile)))
+    throw Error("database identity");
   if (state.auth) verifiedLogin(state.auth);
+  if (state.rotation && (!state.pending || !state.expired || state.resume ||
+      state.database !== "ready" || typeof state.rotation.from !== "string" ||
+      state.rotation.from === state.auth.bot)) throw Error("rotation");
   return Object.freeze(state);
 }
 

@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { personalBuildDestination } from "../scripts/personal-build-destination.ts";
+import {
+  personalBuildDestination,
+  personalPackageDestination,
+} from "../scripts/personal-build-destination.ts";
 
 function fixture() {
   const base = mkdtempSync(join(tmpdir(), "personal-build-"));
@@ -36,6 +39,36 @@ describe("personal build destination", () => {
     const path = join(desktop, "output", "personal");
     expect(check(path)).toBe(join(realpathSync.native(desktop), "output", "personal"));
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("keeps a new output out of an installed Mac app, including directory aliases", () => {
+    const { base, check } = fixture();
+    const contents = join(base, "Lulu Personal.APP", "Contents");
+    mkdirSync(contents, { recursive: true });
+    const alias = join(base, "alias");
+    symlinkSync(contents, alias, "junction");
+    for (const parent of [contents, alias]) {
+      expect(() => check(join(parent, "new", "client"))).toThrow(/Mac app/);
+    }
+    expect(existsSync(join(contents, "new"))).toBe(false);
+    expect(check(join(base, "Lulu Personal.app.backup", "client"))).toBe(
+      join(realpathSync.native(base), "Lulu Personal.app.backup", "client"),
+    );
+  });
+
+  it("never extracts the runtime into the client being packaged", () => {
+    const { base } = fixture();
+    const client = join(base, "client");
+    mkdirSync(client);
+    const alias = join(base, "alias");
+    symlinkSync(client, alias, "junction");
+    for (const parent of [client, alias]) {
+      expect(() => personalPackageDestination(client, join(parent, "package"))).toThrow(/input/);
+    }
+    expect(existsSync(join(client, "package"))).toBe(false);
+    expect(personalPackageDestination(client, join(base, "client-mac"))).toBe(
+      join(realpathSync.native(base), "client-mac"),
+    );
   });
 
   it("rejects existing parent aliases leading into the regular output", () => {

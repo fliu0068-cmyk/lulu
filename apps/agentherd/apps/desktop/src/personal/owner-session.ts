@@ -150,7 +150,13 @@ export function ownerSession(options: Options) {
         if (!directory) throw new ControlFailure("cancelled");
         adopt(directory);
       }
-      if (action === "model" || action === "login") await call({ op: action });
+      if (
+        action === "model" ||
+        action === "login" ||
+        action === "tokenPlan" ||
+        action === "restoreDeepSeek"
+      )
+        await call({ op: action });
       if (action === "pause") await call({ op: "stop" });
       if (action === "revoke" && saved?.session) {
         await call({ op: "revoke", device: saved.session.deviceId });
@@ -217,7 +223,10 @@ export function ownerSession(options: Options) {
       } catch {
         update({ error: "storage" });
       }
-    } else if (action === "cancel" && (state.busy === "login" || state.busy === "model")) {
+    } else if (
+      action === "cancel" &&
+      (state.busy === "login" || state.busy === "model" || state.busy === "tokenPlan")
+    ) {
       job?.abort();
     } else if (
       !job &&
@@ -225,6 +234,11 @@ export function ownerSession(options: Options) {
       !state.legacy &&
       action !== "cancel" &&
       (action === "choose" ? !state.configured : !!link) &&
+      (action !== "tokenPlan" ||
+        (state.status?.service === "stopped" && !!state.status.modelRoute)) &&
+      (action !== "restoreDeepSeek" ||
+        (state.status?.service === "stopped" &&
+          state.status.modelRoute === "deepseek-v4.1-flash-1214")) &&
       (action !== "revoke" || !!saved?.session)
     ) {
       await run(action);

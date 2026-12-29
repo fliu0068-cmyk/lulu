@@ -1,8 +1,19 @@
 import type { PersonalClient } from "./personal.ts";
 
+/** Service clock and observations for one reply context. No account or provider identifiers. */
+export interface ReplyWindow {
+  state: "waiting" | "open" | "elapsed" | "limited" | "unknown";
+  asOf: number;
+  lastInboundAt: number | null;
+  expiresAt: number | null;
+  accepted: number;
+  uncertain: number;
+}
+
 export interface ServiceStatus {
   service: "stopped" | "starting" | "running" | "failed";
   model: "missing" | "configured" | "exhausted" | "unavailable";
+  modelRoute?: "deepseek-flash" | "deepseek-v4.1-flash-1214";
   weixin: "unbound" | "scanning" | "recovering" | "polling" | "offline" | "expired";
   canSend: boolean;
   attempts: number | null;
@@ -11,12 +22,15 @@ export interface ServiceStatus {
   /** Absent on the original six-part controller. */
   usagePolicy?: "pilot" | "ongoing" | "unavailable";
   submissions?: number | null;
+  replyWindow?: ReplyWindow;
 }
 
 export const actions = [
   "choose",
   "refresh",
   "model",
+  "tokenPlan",
+  "restoreDeepSeek",
   "login",
   "connect",
   "pause",

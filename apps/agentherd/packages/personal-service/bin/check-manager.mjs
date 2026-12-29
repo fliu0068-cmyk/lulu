@@ -27,15 +27,24 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { checkPauseGuards } from "./managed-pause.mjs";
 
+const tokenPlanMode = process.argv[3] === "--token-plan";
 const continuityMode = process.argv[3] === "--continuity";
+const renewalMode = process.argv[3] === "--renewal";
 const usageMode = process.argv[3] === "--usage";
 const originalsMode = process.argv[3] === "--originals";
 const profileMode = process.argv[3] === "--profile";
 assert.ok(
   process.argv.length === 3 ||
-    ((continuityMode || usageMode || originalsMode || profileMode) && process.argv.length === 4),
-  "usage: check-manager.mjs LAYOUT [--continuity|--usage|--originals|--profile]",
+    ((tokenPlanMode ||
+      continuityMode ||
+      renewalMode ||
+      usageMode ||
+      originalsMode ||
+      profileMode) &&
+      process.argv.length === 4),
+  "usage: check-manager.mjs LAYOUT [--token-plan|--continuity|--renewal|--usage|--originals|--profile]",
 );
 const cli = resolve(process.argv[2], "weixin/personal/manager.mjs");
 assert.ok(existsSync(cli), "missing built manager");
@@ -146,6 +155,258 @@ async function device(path, token, cert, data = {}) {
     req.on("error", no);
     req.end(JSON.stringify(data));
   });
+}
+
+async function checkRenewal() {
+  const { preparedSelection } = await import(pathToFileURL(resolve(process.argv[2], "run.mjs")));
+  const inspect = (fn) => {
+    const db = new DatabaseSync(file("service.sqlite"));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const binding = () => inspect((db) => db.prepare("SELECT * FROM personal_bindings").get());
+  const capabilities = () => JSON.parse(readFileSync(file("capabilities.json"), "utf8"));
+  const policy = { zone: "Asia/Shanghai", enable: ["save", "pickup"] };
+  await pass("model", { key });
+  assert.ok((await login("normal")).ok);
+  assert.equal((await login("bot")).error, "identity", "never replace an initial login");
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  scenario("normal");
+  await pass("start");
+  await until(() => count("send") === 1, "first owner reply");
+  const { invite, cert } = await op("invite");
+  const { token } = await device("pair", invite, cert);
+  const client = (path, data) => device(path, token, cert, data);
+  const identity = await client("identity");
+  const history = await client("history", { after: 0 });
+  assert.equal(identity.status, 200);
+  assert.equal(history.messages.length, 2);
+  scenario("expired-poll");
+  await until(async () => (await op("status")).weixin === "expired", "expired login");
+  await pass("stop");
+  inspect((db) => db.exec("UPDATE personal_bindings SET blocked=1,recovering=1"));
+  const prior = binding();
+  assert.ok(prior.cursor);
+  // The old transport may have missed a cancellation before it expired.
+  // Seed only the old scheduler row, before any opening or delivery exists.
+  const { installReminders } = await import("../src/reminders.ts");
+  const upcoming = () =>
+    inspect((db) =>
+      db.prepare("SELECT reason, message FROM personal_reminders WHERE occurrence='old'").get(),
+    );
+  inspect((db) => {
+    installReminders(db);
+    const result = db
+      .prepare(`INSERT INTO personal_reminders
+      (owner,generation,id,revision,source,seq,bodyVersion,start,end,zone,due,occurrence,reviewed)
+      SELECT owner,?,id,1,id,seq,version,0,length(text),'Asia/Shanghai',?,'old',seq
+      FROM personal_messages WHERE role='owner' AND source='weixin' ORDER BY seq LIMIT 1`)
+      .run(prior.generation, Date.now() + 60_000);
+    assert.equal(result.changes, 1);
+  });
+  assert.equal(upcoming().reason, null);
+  const host = JSON.parse(readFileSync(file("host.json"), "utf8"));
+  config("host.json", JSON.stringify({ ...host, capabilities: 1 }));
+  const old = preparedSelection(prior, policy);
+  config("capabilities.json", JSON.stringify(old));
+  const before = await op("status");
+  const originalSeal = readFileSync(file("manager.sealed"));
+  assert.equal((await login("other")).error, "identity");
+  assert.deepEqual(binding(), prior);
+  assert.deepEqual(readFileSync(file("manager.sealed")), originalSeal);
+  console.log("Different owner refused, initial login and original binding retained.");
+  config("capabilities.json", JSON.stringify({ ...old, binding: "wrong" }));
+  assert.equal((await login("bot")).error, "storage", "mismatched selection");
+  assert.deepEqual(binding(), prior);
+  assert.deepEqual(readFileSync(file("manager.sealed")), originalSeal);
+  config("capabilities.json", JSON.stringify(old));
+  inspect((db) =>
+    db.exec(`CREATE TRIGGER interrupt_rotation BEFORE UPDATE OF bot ON personal_bindings
+      BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`),
+  );
+  assert.equal((await login("bot")).error, "storage");
+  assert.equal((await op("start")).error, "expired");
+  await halt("SIGKILL");
+  assert.equal(upcoming().reason, null, "an interrupted rotation is not an activation");
+  assert.deepEqual(binding(), prior);
+  inspect((db) => db.exec("DROP TRIGGER interrupt_rotation"));
+  await startDaemon();
+  assert.equal((await op("start")).error, "expired");
+  assert.equal((await login("other")).error, "identity");
+  assert.deepEqual(binding(), prior);
+  assert.ok((await login("bot")).ok, "verified owner can finish an interrupted rotation");
+  const current = binding();
+  assert.equal(current.bot, "other");
+  assert.equal(current.sender, prior.sender);
+  assert.equal(current.generation, prior.generation);
+  assert.equal(current.cursor, "");
+  assert.equal(current.blocked, 1);
+  assert.equal(current.recovering, 1);
+  assert.ok(current.since > prior.since);
+  assert.deepEqual(capabilities(), preparedSelection(current, policy));
+  // Reading counters after rotation must not require starting the new bot.
+  const pausedAfterRenewal = async () => {
+    const state = await op("status");
+    assert.equal(state.service, "stopped");
+    assert.equal(state.attempts, before.attempts);
+    assert.equal(state.submissions, before.submissions);
+    assert.equal(state.ongoingCanSend, false);
+    assert.equal(state.canSend, false);
+  };
+  await pausedAfterRenewal();
+  await halt();
+  await startDaemon();
+  await pausedAfterRenewal();
+  assert.equal((await op("start")).error, "expired");
+  assert.ok((await login("bot")).ok);
+  await pausedAfterRenewal();
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "polling", "new bot drain");
+  const after = await op("status");
+  assert.equal(after.ongoingCanSend, false);
+  assert.equal(after.attempts, before.attempts);
+  assert.equal(after.submissions, before.submissions);
+  assert.deepEqual(await client("identity"), identity);
+  assert.deepEqual((await client("history", { after: 0 })).messages, history.messages);
+  assert.equal(count("send"), 1);
+  scenario("new-owner-message");
+  await until(() => count("new reply") === 1, "fresh receipt on the new bot");
+  assert.equal(count("send"), 2);
+  assert.equal((await op("status")).ongoingCanSend, true);
+  await pass("stop");
+  assert.deepEqual(
+    { ...upcoming() },
+    { reason: "retired", message: null },
+    "fresh traffic must not arm an old appointment",
+  );
+  assert.equal((await login("normal")).error, "identity", "healthy bot stays bound");
+  scenario("expired-poll");
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "expired", "second expiry");
+  await pass("stop");
+  const selected = {
+    zone: "Asia/Shanghai",
+    enable: ["memory", "reminders", "research", "save", "pickup"],
+    research: { mode: "public-web" },
+  };
+  config("capabilities.json", JSON.stringify(preparedSelection(binding(), selected)));
+  assert.ok((await login("normal")).ok, "direct rotation on a selected profile");
+  assert.equal(binding().bot, prior.bot);
+  assert.deepEqual(capabilities(), preparedSelection(binding(), selected));
+  await pass("start");
+  await until(async () => (await op("status")).weixin === "polling", "selected profile");
+  assert.deepEqual(await client("identity"), identity);
+  assert.equal(count("send"), 2);
+  await pass("stop");
+  assert.equal(count("unsafe"), 0);
+  console.log(
+    JSON.stringify({ synthetic: true, sameDevice: true, newBot: true, freshReply: true }),
+  );
+}
+
+async function checkTokenPlan() {
+  // Derive throwaway credentials from this fixture's random directory only.
+  const synthetic = (name) =>
+    "sk-" +
+    createHash("sha256")
+      .update(root + name)
+      .digest("hex");
+  const original = synthetic("original");
+  const target = synthetic("target").replace("sk-", "sk-sp-");
+  const current = () => op("status");
+  const selectPlan = () => op("tokenPlan", { key: target });
+  assert.equal((await op("model", { key: target })).error, "invalid");
+  await pass("model", { key: original });
+  assert.ok((await login("switch")).ok);
+  config("pilot.json", '{"maxSends":"ongoing","maxRequests":"ongoing"}');
+  await pass("start");
+  await until(() => count("send") === 1, "initial DeepSeek answer");
+  assert.equal((await selectPlan()).error, "busy");
+  const { invite, cert } = await op("invite");
+  const { token } = await device("pair", invite, cert);
+  const history = async () => (await device("history", token, cert, { after: 0 })).messages;
+  const before = await history();
+  assert.equal(before.at(-1).text, "合成回答");
+  await pass("stop");
+  const paused = await current();
+  assert.equal(paused.modelRoute, "deepseek-flash");
+  for (const invalid of ["short", original, "sk-" + randomBytes(12).toString("hex")])
+    assert.equal((await op("tokenPlan", { key: invalid })).error, "invalid");
+  assert.equal(
+    (await op("tokenPlan", { key: target, url: "https://example.invalid" })).error,
+    "invalid",
+  );
+  assert.deepEqual(await current(), paused);
+  assert.deepEqual(await selectPlan(), { ok: true });
+  assert.deepEqual(await current(), { ...paused, modelRoute: "deepseek-v4.1-flash-1214" });
+  assert.equal((await op("model", { key: original })).error, "invalid");
+  await pass("start");
+  await until(async () => (await current()).ongoingCanSend, "TokenPlan ready");
+  assert.deepEqual(await history(), before);
+  assert.equal((await op("restoreDeepSeek")).error, "busy");
+  const ask = async (text, countAfter, expected) => {
+    assert.equal(
+      (await device("send", token, cert, { requestId: randomUUID(), text })).status,
+      200,
+    );
+    await until(async () => {
+      const messages = await history();
+      const last = messages.at(-1);
+      return (
+        messages.at(-2)?.text === text &&
+        (expected ? last.text === expected : last.kind === "status")
+      );
+    }, "answer after switch");
+    assert.equal((await current()).attempts, countAfter);
+  };
+  await ask("第一次合成追问", 2, "套餐合成回答");
+  await halt("SIGKILL");
+  await startDaemon();
+  await until(async () => (await current()).ongoingCanSend, "selected provider resumed");
+  assert.equal((await current()).modelRoute, "deepseek-v4.1-flash-1214");
+  scenario("switch-failure");
+  await ask("第二次合成追问", 3);
+  assert.equal((await current()).model, "unavailable");
+  assert.equal(count("tokenPlan"), 2);
+  assert.equal(count("model"), 1);
+  await pass("stop");
+  const prior = await current();
+  await pass("restoreDeepSeek");
+  assert.deepEqual(await current(), {
+    ...prior,
+    model: "configured",
+    modelRoute: "deepseek-flash",
+  });
+  scenario("switch");
+  await pass("start");
+  await until(async () => (await current()).ongoingCanSend, "original restored");
+  await ask("第三次合成追问", 4, "合成回答");
+  assert.equal(count("model"), 2);
+  assert.equal(count("tokenPlan"), 2);
+  assert.equal(count("qr"), 1);
+  assert.equal(count("unsafe"), 0);
+  assert.equal(count("redirect permitted"), 0);
+  await pass("stop");
+  await halt();
+  for (const name of readdirSync(root)) {
+    if (!lstatSync(file(name)).isFile()) continue;
+    const data = readFileSync(file(name));
+    assert.ok(!data.includes(original) && !data.includes(target), "cleartext credential");
+  }
+  console.log(
+    JSON.stringify({
+      synthetic: true,
+      switch: true,
+      restart: true,
+      fallback: false,
+      restored: true,
+      sameDevice: true,
+      attempts: 4,
+    }),
+  );
 }
 
 async function checkProfile() {
@@ -364,6 +625,15 @@ async function checkOriginals() {
   );
 }
 
+function checkOpenWindow(window, accepted, uncertain) {
+  const { asOf, lastInboundAt } = window;
+  assert.ok(Number.isSafeInteger(lastInboundAt) && lastInboundAt > 0);
+  assert.ok(Number.isSafeInteger(asOf) && lastInboundAt <= asOf && asOf <= Date.now());
+  const expiresAt = lastInboundAt + 86_400_000;
+  assert.ok(asOf < expiresAt);
+  assert.deepEqual(window, { state: "open", asOf, lastInboundAt, expiresAt, accepted, uncertain });
+}
+
 async function checkUsage() {
   const { statusOf } = await import("../../../apps/desktop/src/personal/owner-control.ts");
   const pilot = '{"maxSends":6}';
@@ -424,9 +694,12 @@ async function checkUsage() {
   assert.equal((await current()).canSend, false, "changed policy needs a stopped reload");
   policy(ongoing);
   await halt("SIGKILL");
+  const unchanged = await checkPauseGuards(root, resolve(process.argv[2]));
   await startDaemon();
   await invalid();
   assert.equal((await current()).service, "failed");
+  assert.equal((await current()).attempts, null);
+  unchanged();
   assert.equal(count("send"), 1);
   assert.equal(count("model"), 1);
   await pass("stop");
@@ -435,6 +708,7 @@ async function checkUsage() {
   assert.deepEqual(paused, {
     service: "stopped",
     model: "configured",
+    modelRoute: "deepseek-flash",
     weixin: "offline",
     canSend: false,
     attempts: 1,
@@ -443,6 +717,11 @@ async function checkUsage() {
     usagePolicy: "ongoing",
     submissions: 1,
   });
+  assert.equal(count("model"), 1);
+  assert.equal(count("send"), 1);
+  await halt();
+  await startDaemon();
+  assert.deepEqual(await current(), paused, "a recovered pause must survive restart");
   await pass("start");
   await until(async () => (await current()).canSend, "ongoing delivery");
   const { invite, cert } = await op("invite");
@@ -473,10 +752,18 @@ async function checkUsage() {
   assert.equal(wire.submissions, 7);
   assert.equal(wire.attempts, 4);
   assert.equal(statusOf(wire).canSend, true);
+  checkOpenWindow(wire.replyWindow, 5, 2);
   await halt();
   await startDaemon();
   await until(async () => (await current()).canSend, "ongoing after restart");
-  assert.deepEqual(await op("status"), wire);
+  const restored = await op("status");
+  checkOpenWindow(restored.replyWindow, 5, 2);
+  // Only the observation time may advance across restart and empty polls.
+  assert.ok(restored.replyWindow.asOf >= wire.replyWindow.asOf);
+  assert.deepEqual(restored, {
+    ...wire,
+    replyWindow: { ...wire.replyWindow, asOf: restored.replyWindow.asOf },
+  });
   assert.equal(count("send"), 7);
   scenario("model-failure");
   await ask("合成模型故障");
@@ -624,6 +911,8 @@ async function check() {
   config("events", "");
   scenario("normal");
   await startDaemon();
+  if (renewalMode) return checkRenewal();
+  if (tokenPlanMode) return checkTokenPlan();
   if (usageMode) return checkUsage();
   if (profileMode) return checkProfile();
   if (originalsMode) return checkOriginals();
@@ -651,6 +940,7 @@ async function check() {
     ok: true,
     service: "stopped",
     model: "missing",
+    modelRoute: "deepseek-flash",
     weixin: "unbound",
     canSend: false,
     attempts: 0,
@@ -697,11 +987,13 @@ async function check() {
   await until(() => count("send") === 1, "initial answer");
   assert.equal(count("redirect permitted"), 0, "managed fetch must reject redirects");
   assert.equal(count("redirect response"), 1);
-  const status = await op("status");
+  const { replyWindow, ...status } = await op("status");
+  checkOpenWindow(replyWindow, 0, 1);
   assert.deepEqual(status, {
     ok: true,
     service: "running",
     model: "configured",
+    modelRoute: "deepseek-flash",
     weixin: "polling",
     canSend: true,
     attempts: 1,

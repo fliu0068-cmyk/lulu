@@ -25,6 +25,7 @@ function setup(t) {
 test("provider evidence is distinct from visibility and contradictory results",()=>{
   for (const [result,state] of [[{ret:0},"accepted"],[{message_id:"2"},"accepted"],[{ret:-14},"rejected"],
     [{ret:0,errcode:-2},"unknown"],[{ret:-2,message_id:"22"},"unknown"],[{ret:0,message_id:"bad"},"unknown"],
+    [{ret:0,errcode:-14},"unknown"],[{ret:-2,errcode:-14},"unknown"],[{ret:-14,message_id:"31"},"unknown"],
     [null,"unknown"],[{},"unknown"],[{errmsg:"interrupted"},"unknown"]]) assert.equal(providerReceipt(result).state,state);
 });
 test("only a direct current owner supplies context; identical input replay gives one answer",async t=>{
@@ -64,6 +65,17 @@ test("a long negation, old pickup, attachment and weak ID never create a new ope
   assert.equal(await channel.flush(),0);
   assert.equal(sent.length,0);
 });
+test("conflicting copies of one phone event cannot extend the reply window", async t=>{
+  const {service,channel} = setup(t);
+  const first = {...message("hello","19",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[
+    {...first,create_time_ms:100},first,
+  ]});
+  await service.idle(account.owner);
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  assert.equal(channel.replyWindow().lastInboundAt,null);
+});
 test("changing the binding retires the old listener, context and references", async t=>{
   const {service,channel,transport}=setup(t);
   const raw={...message("hello"),context_token:crypto.randomUUID()};
@@ -87,11 +99,17 @@ test("owner pickup is bound to one version and one context across a replay", asy
   const plan={kind:"attachment",sourceMessage:origin.id,title:"Report"};
   const first=service.artifacts.save("owner",{...plan,requestId:"v1",bytes:Uint8Array.of(0,255,2)});
   service.artifacts.save("owner",{...plan,requestId:"v2",artifactId:first.artifactId,baseVersion:1,bytes:Uint8Array.of(1,2)});
-  const outgoing=[];
+  const outgoing=[], files=[];
   let receipt=200;
   const channel=personalChannel(service,account,{
-    send:async()=>({ret:0,message_id:String(++receipt)}),
-    sendOriginal:async item=>{outgoing.push(item);return {ret:0,message_id:"112"}},
+    send:async({body})=>{
+      if (body.msg.item_list[0].type===4) {
+        files.push(body.msg);
+        return {ret:0,message_id:"112"};
+      }
+      return {ret:0,message_id:String(++receipt)};
+    },
+    uploadOriginal:async item=>{outgoing.push(item);return {type:4,file_item:{file_name:"Report.bin"}}},
   });
   t.after(()=>{channel.close();service.close()});
   const raw={...message("把 Report 第 1 版发到我的微信"),context_token:crypto.randomUUID()};
@@ -103,7 +121,7 @@ test("owner pickup is bound to one version and one context across a replay", asy
   await channel.flush();
   assert.equal(outgoing.length,1);
   assert.equal(outgoing[0].to,account.sender);
-  assert.equal(outgoing[0].context,raw.context_token);
+  assert.deepEqual(files.map(m=>m.context_token),[raw.context_token]);
   assert.deepEqual([...outgoing[0].original.bytes],[0,255,2]);
   const steps=service.actions.list("owner");
   assert.equal(steps.length,1);
@@ -174,17 +192,23 @@ for (const scenario of ["mixed", "unsupported", "outsiders"]) {
     const service = new PersonalService({
       path: ":memory:", now: () => 100,
       mail: {
-        classify: async ({input}) => ({
+        classify: async ({input}) => input.text === "帮我写一封进展邮件。" ? {
+          op: "compose", source: input.id, text: input.text, draft: "Progress.",
+        } : ({
           op: "send", source: input.id, text: input.text, recipient: { name: "王老师" },
           body: { kind: "message", id: draft.id, version: draft.version },
         }),
         contacts: () => [{owner,id:"1",name:"王老师",qualifier:"课程",verified:true,address:"test@example.invalid"}],
         account: () => ({owner,id:"fixture",verified:true,canSendBody:true}),
-        send: async item => { sent.push(item); return { state: "accepted" }; },
+        send: async item => { sent.push(item); return { state: "accepted", receipt: "fixture-mail" }; },
       },
     });
     service.inbox.bind(account, 1);
-    draft = service.timeline.publish(owner,"draft","Progress.");
+    const compose = service.inbox.desktop(owner, "draft", "帮我写一封进展邮件。");
+    assert.equal((await service.mail.handle(owner, compose.id)).state, "composed");
+    draft = service.timeline.page(owner, 0).messages.at(-1);
+    assert.equal(draft.text, "Progress.");
+    assert.equal(sent.length, 0);
     const channel = personalChannel(service, account, {});
     t.after(() => { channel.close(); service.close(); });
     const mixed = mixedCorrection();
@@ -196,6 +220,10 @@ for (const scenario of ["mixed", "unsupported", "outsiders"]) {
     const accepted = channel.receive(batch);
     await service.idle(owner);
     assert.equal(sent.length, scenario === "outsiders" ? 1 : 0);
+    if (scenario === "outsiders") {
+      assert.equal(sent[0].body, draft.text);
+      assert.equal(sent[0].to, "test@example.invalid");
+    }
     assert.equal(accepted.length, scenario === "outsiders" ? 1 : 2);
     assert.equal(channel.receive(batch).length, 0);
     assert.equal(service.inbox.cursor(owner), "1");
@@ -298,6 +326,174 @@ test("an old checkpoint and a replay after renewal cannot revive an obsolete rec
   resumed.receive({previous:"second",next:"third",continuous:true,messages:[next]});
   assert.equal(resumed.canSend(),false);
   assert.equal(await resumed.flush(),0);
+});
+
+test("a reply window uses the original phone time, even after empty polls, restart and desktop sync",async t=>{
+  const day = 24 * 60 * 60 * 1000;
+  let clock = 100;
+  const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
+  const {owner} = account;
+  let saved;
+  const sent = [];
+  const transport = {
+    context:{
+      invalidate(){ saved=undefined; },
+      load(){ return saved; },
+      store(_scope,value){ saved=value; },
+    },
+    async send({body}) { sent.push(body.msg); return {ret:0}; },
+  };
+  const open = () => new PersonalService({path,now:()=>clock,conversation:async({input})=>"reply: "+input.text});
+  let service = open();
+  service.inbox.bind(account,1);
+  let channel = personalChannel(service,account,transport);
+  t.after(()=>{channel.close();service.close();unlinkSync(path);});
+  const initial = {...message("hello","11",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[initial]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),1);
+  channel.close();
+  service.close();
+  clock = 99+day-1;
+  service = open();
+  channel = personalChannel(service,account,transport);
+  assert.equal(channel.restore(),true);
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),true);
+  assert.deepEqual(channel.replyWindow(),{state:"open",asOf:clock,lastInboundAt:99,expiresAt:99+day,
+    accepted:1,uncertain:0});
+  const {token} = service.devices.pair(service.devices.invite(owner));
+  service.devices.send(token,{requestId:"desk",text:"from desktop"});
+  await service.idle(owner);
+  clock++;
+  channel.receive({previous:"two",next:"three",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),false);
+  assert.equal(channel.replyWindow().state,"elapsed");
+  assert.equal(await channel.flush(),0);
+  assert.equal(sent.length,1);
+  assert.equal(service.inbox.binding(owner).blocked,0);
+  // A backwards adjustment and a restart must not make that old receipt usable again.
+  clock -= 90_000;
+  channel.receive({previous:"three",next:"regressed",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),false);
+  channel.close();
+  service.close();
+  service = open();
+  channel = personalChannel(service,account,transport);
+  assert.equal(channel.restore(),true);
+  channel.receive({previous:"regressed",next:"drained",continuous:true,messages:[]});
+  assert.equal(channel.replyWindow().state,"unknown");
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  assert.equal(sent.length,1);
+  const fresh = {...message("next","12",clock),context_token:crypto.randomUUID()};
+  channel.receive({previous:"drained",next:"four",continuous:true,messages:[fresh]});
+  await service.idle(owner);
+  assert.equal(channel.canSend(),true);
+  assert.equal(channel.replyWindow().accepted,0);
+  assert.equal(channel.replyWindow().lastInboundAt,clock);
+  assert.equal(await channel.flush(),1);
+  assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),["reply: hello","reply: next"]);
+  assert.ok(sent[1].context_token===fresh.context_token);
+});
+
+test("only the first eligible contact retires old copies while a window stays open",async t=>{
+  const {owner} = account;
+  const {service,channel,transport,sent} = setup(t);
+  transport.send = async ({body})=>{ sent.push(body.msg); return {ret:0}; };
+  const old = service.timeline.publish(owner,"old","旧回复");
+  channel.receive({previous:"",next:"missing",continuous:true,messages:[message("没有回复凭据","40",97)]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),0);
+  assert.equal(service.delivery.parts(owner,old.id)[0].state,"ready");
+
+  const first = {...message("第一题","41",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"missing",next:"first",continuous:true,messages:[first]});
+  await service.idle(owner);
+  assert.deepEqual(service.delivery.parts(owner,old.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
+  const queued = service.timeline.publish(owner,"current","另一个仍有效的回复");
+  const newer = {...message("第二题","42",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"first",next:"second",continuous:true,messages:[newer]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),3);
+  assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),["回复：第一题",queued.text,"回复：第二题"]);
+  assert.ok(sent.every(m=>m.to_user_id===account.sender && m.context_token===newer.context_token));
+  assert.equal(await channel.flush(),0);
+});
+
+test("a late business rejection cannot freeze a newer owner reply window",async t=>{
+  const {service,channel,transport} = setup(t);
+  const result = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const outgoing = [];
+  transport.send = async ({body})=>{
+    outgoing.push(body.msg.context_token);
+    started.resolve();
+    return outgoing.length === 1 ? result.promise : {ret:0};
+  };
+  const first = {...message("hello","11",98),context_token:crypto.randomUUID()};
+  const second = {...message("again","12",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[first]});
+  await service.idle(account.owner);
+  const inFlight = channel.flush();
+  await started.promise;
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[second]});
+  await service.idle(account.owner);
+  result.resolve({ret:-2});
+  await inFlight;
+  assert.equal(channel.canSend(),true);
+  assert.equal(channel.replyWindow().uncertain,0);
+  assert.equal(await channel.flush(),1);
+  assert.deepEqual(outgoing,[first.context_token,second.context_token]);
+});
+
+test("a refused reply stays limited through restart and replay, until a new owner message",async t=>{
+  const {owner} = account;
+  const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
+  let now = 100;
+  const open = () => new PersonalService({path,now:()=>now,conversation:async()=>"reply"});
+  let service = open(), saved, submitted = 0;
+  service.inbox.bind(account,1);
+  const transport = {
+    context:{
+      invalidate(){ saved=undefined; },
+      load(){ return saved; },
+      store(_scope,value){ saved=value; },
+    },
+    async send(){ return ++submitted===1 ? {ret:-2,errmsg:"sensitive provider detail"} : {ret:0}; },
+  };
+  let channel = personalChannel(service,account,transport);
+  t.after(()=>{channel.close();service.close();unlinkSync(path);});
+  const first = {...message("hello","20",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[first]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),1);
+  assert.equal(channel.replyWindow().state,"limited");
+  assert.equal(JSON.stringify(channel.replyWindow()).includes(first.context_token),false);
+  assert.equal(JSON.stringify(channel.replyWindow()).includes("sensitive provider detail"),false);
+  channel.close();
+  service.close();
+  service = open();
+  channel = personalChannel(service,account,transport);
+  channel.restore();
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[]});
+  assert.equal(channel.replyWindow().state,"limited");
+  channel.receive({previous:"two",next:"three",continuous:true,messages:[first]});
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  now = 200;
+  const fresh = {...message("again","21",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"three",next:"four",continuous:true,messages:[fresh]});
+  await service.idle(owner);
+  assert.equal(channel.canSend(),true);
+  assert.equal(await channel.flush(),1);
+  assert.equal(submitted,2);
+  assert.equal(channel.replyWindow().accepted,1);
+  const last = service.store.db.prepare(
+    "SELECT lastCode,outcomeAt FROM personal_reply_window WHERE owner=?",
+  ).get(owner);
+  assert.deepEqual({...last},{lastCode:-2,outcomeAt:100});
+  assert.doesNotMatch(JSON.stringify(channel.replyWindow()),/lastCode|outcomeAt|sensitive provider detail/);
 });
 
 for (const split of ["one page", "two pages", "restart"]) {
@@ -432,15 +628,16 @@ test("a direct weak-ID stop can narrow work but supplies no send credential", as
 
 const gap = {previous:"", next:"", continuous:false, messages:[]};
 const desktopAt = 1_800_500;
-for (const [mode, phoneAt, winner, submissions] of [
-  ["stop", 600_000, "desktop", 1],
-  ["answered", 600_000, "desktop", 2],
-  ["running", 600_000, "desktop", 2],
-  ["stop", 2_400_000, "weixin", 2],
-  ["running", desktopAt - 1, "desktop", 2],
-  ["running", desktopAt, "weixin", 3],
-  ["running", desktopAt + 1, "weixin", 3],
-  ["running", 600_000, "stop", 1],
+const paused = "已收到更新的消息，上个回答已暂停，未自动重试。";
+for (const [mode, phoneAt, winner, expected] of [
+  ["stop", 600_000, "desktop", []],
+  ["answered", 600_000, "desktop", []],
+  ["running", 600_000, "desktop", ["合成回复一"]],
+  ["stop", 2_400_000, "weixin", ["合成回复一"]],
+  ["running", desktopAt - 1, "desktop", ["合成回复一"]],
+  ["running", desktopAt, "weixin", [paused,"合成回复二"]],
+  ["running", desktopAt + 1, "weixin", [paused,"合成回复二"]],
+  ["running", 600_000, "stop", ["已停止尚未提交的操作。"]],
 ]) {
   test(`managed order: desktop ${mode}, phone at ${phoneAt}, keep ${winner}`, async t => {
     let now = 1000;
@@ -480,7 +677,11 @@ for (const [mode, phoneAt, winner, submissions] of [
     const [phone] = channel.receive(page);
     assert.equal(phone.at,phoneAt);
     assert.equal(phone.seq,before.length+1);
+    // The first eligible phone event retires old copies even before the empty drain.
+    for (const row of before)
+      assert.deepEqual(service.delivery.parts(owner,row.id).map(p=>[p.state,p.attempts]),[["cancelled",0]]);
     assert.deepEqual(channel.receive(page),[]);
+    assert.equal(channel.canSend(),false);
     assert.equal(await channel.flush(),0);
     release.resolve();
     await service.idle(owner);
@@ -504,9 +705,14 @@ for (const [mode, phoneAt, winner, submissions] of [
     }
     if (winner==="stop") assert.equal(service.store.head(owner).stopped,phone.seq);
     assert.equal(service.actions.list(owner).length,0);
-    await channel.flush();
+    const current = rows.slice(before.length+1);
+    assert.deepEqual(current.map(m=>m.text),expected);
+    assert.equal(channel.canSend(),true);
+    assert.equal(await channel.flush(),expected.length);
     assert.equal(await channel.flush(),0);
-    assert.equal(sent.length,submissions);
+    assert.deepEqual(sent.map(m=>m.item_list[0].text_item.text),expected);
+    for (const row of current)
+      assert.deepEqual(service.delivery.parts(owner,row.id).map(p=>[p.state,p.attempts]),[["accepted",1]]);
     assert.ok(sent.every(m=>m.to_user_id===account.sender && m.context_token===raw.context_token));
   });
 }

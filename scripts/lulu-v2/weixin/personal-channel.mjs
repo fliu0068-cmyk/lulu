@@ -9,8 +9,10 @@ export function providerReceipt(value) {
   const codes = [value.ret, value.errcode].filter((v) => v !== undefined);
   if (codes.some((v) => !Number.isSafeInteger(v)) ||
       (Object.hasOwn(value, "message_id") && !id)) return { state: "unknown" };
-  if (codes.some((v) => v !== 0))
-    return { state: id || codes.includes(0) ? "unknown" : "rejected" };
+  if (codes.some((v) => v !== 0)) {
+    if (id || codes.some(code => code !== codes[0])) return { state: "unknown" };
+    return codes[0] === -14 ? { state: "rejected", credentialExpired: true } : { state: "rejected" };
+  }
   if (value.error || value.errmsg || (!codes.length && !id)) return { state: "unknown" };
   return id ? { state: "accepted", serverId: id } : { state: "accepted" };
 }
@@ -30,18 +32,30 @@ export function personalChannel(service, account, transport) {
   attached.set(service, slots);
   const previous = slots.get(bot);
   if (previous?.generation === generation && previous.owner === owner) throw Error("listener already attached");
+  const replyWindow = service.store.replyWindow;
+  replyWindow.detach(binding);
   const handle = { owner, generation };
   slots.set(bot, handle);
   let context;
   let polling = false;
   const active = () => slots.get(bot) === handle && live();
+  // The service accounts for a committed phone event. The credential stays in the adapter.
+  const evidence = ({id,at,checkpoint}) => ({id,at,checkpoint});
+  function detach() {
+    context = undefined;
+    if (slots.get(bot) === handle && service.store.db.isOpen) replyWindow.detach(binding);
+  }
+  function attach(receipt) {
+    if (replyWindow.attach(binding, evidence(receipt))) context = receipt;
+  }
   const scope = JSON.stringify([owner, sender, bot, generation]);
   const afterGap = (row, now) => !!row.recovering || now - row.checked > 600_000;
   const scheduled = !!(service.reminders || service.capabilities);
   const usableContext = () => {
     if (!context) return false;
     const row = active();
-    return !!row && (!scheduled || !afterGap(row, service.store.now())) &&
+    return !!row && !row.recovering && (!scheduled || !afterGap(row, service.store.now())) &&
+      replyWindow.allows(binding, evidence(context)) &&
       (!service.capabilities || service.capabilities.current());
   };
 
@@ -61,7 +75,7 @@ export function personalChannel(service, account, transport) {
         if (slots.get(bot) === handle) {
           service.reminders?.close();
           service.proactive?.close();
-          context = undefined;
+          detach();
           slots.delete(bot);
         }
       }
@@ -91,6 +105,7 @@ export function personalChannel(service, account, transport) {
       more = more || messages.length > 0;
     }
     let candidate;
+    const offered = new Map();
     const events = [];
     for (const raw of messages) {
       if (raw?.to_user_id !== bot || raw?.from_user_id !== sender) continue;
@@ -103,6 +118,7 @@ export function personalChannel(service, account, transport) {
       if (!entry) {
         if (directOwnerTime(raw, envelope, clock) === undefined || at < current.since) continue;
         // Admit the whole event as a hold. No item, quote or context can authorize a step.
+        if (stable) offered.set(stable,null);
         events.push({ sender, bot, direct: true, id: stable, at, media: true,
           text: "收到待核对的消息，未按其中任何一项执行。" });
         continue;
@@ -114,26 +130,30 @@ export function personalChannel(service, account, transport) {
       events.push({ sender, bot, direct: true, id: stable, text, at, quote, media: !!entry.media });
       if (at <= now && stable && !entry.media && !entry.tooLong && usable(raw.context_token) &&
           !service.inbox.hasReceivedId(owner, generation, stable)) {
-        const proposed = { token: raw.context_token, at, id: stable };
-        if (later(proposed, candidate)) candidate = proposed;
-      }
+        const prior = offered.get(stable);
+        if (prior === undefined) offered.set(stable,{ token: raw.context_token, at, id: stable });
+        else if (prior?.at !== at || prior.token !== raw.context_token) offered.set(stable,null);
+      } else if (stable) offered.set(stable,null);
     }
+    // Conflicting timestamps or credentials for a single event cannot buy a new window.
+    for (const proposed of offered.values())
+      if (proposed && later(proposed, candidate)) candidate = proposed;
     // Retire before committing any direct page. A crash or failed replacement must
     // leave a hold, never a new receipt paired with the previous transport secret.
     const replacing = events.length > 0 && previous === current.cursor && continuous;
     const previousContext = context;
     if (replacing) {
-      context = undefined;
+      detach();
       transport.context?.invalidate(scope);
     }
     const added = service.receive({ ...binding, previous, next, continuous, messages: events, more });
     if (replacing && active()) {
       const selected = !added.length ? previousContext :
         candidate && (later(candidate, previousContext) ? candidate : previousContext);
-      if (selected) {
+      if (selected && service.inbox.hasReceivedId(owner, generation, selected.id)) {
         const receipt = { ...selected, checkpoint: checkpoint() };
         transport.context?.store(scope, receipt);
-        context = receipt;
+        attach(receipt);
       }
     }
     return added;
@@ -143,51 +163,72 @@ export function personalChannel(service, account, transport) {
   function restore() {
     if (!active()) throw Error("inactive binding");
     const saved = transport.context?.load(scope);
-    context = undefined;
+    detach();
     if (saved && usable(saved.token) && serverId(saved.id) && saved.checkpoint > 0 &&
         saved.checkpoint === checkpoint() && Number.isSafeInteger(saved.at) &&
         saved.at >= live().since && saved.at <= service.store.now() &&
         service.inbox.hasReceivedId(owner, generation, saved.id))
-      context = saved;
+      attach(saved);
     return !!context;
   }
 
   let stopOpenings;
   let stopReminders;
-  async function flush(eligible, openingId, schedule) {
-    if (!active()) throw Error("inactive binding");
-    const sent = await service.delivery.flush(binding, {
-      available: () => !schedule?.aborted && usableContext() && (transport.available?.() ?? true),
-      eligible, openingId,
-      send: async (part, signal) => {
-        if (!active() || !context) return { state: "unknown" };
-        signal.throwIfAborted();
+  const ready = () => usableContext() && (transport.available?.() ?? true);
+  const releaseStatus = replyWindow.observe(binding,ready);
+  async function submit(item, pinned, signal) {
+    if (signal.aborted || !pinned || pinned !== context || !ready()) return { state: "unknown" };
+    try {
+      const attempt = replyWindow.begin(binding, evidence(pinned));
+      if (!attempt) return { state: "unknown" };
+      let receipt = { state: "unknown" };
+      let code;
+      try {
         const result = await transport.send({
           signal,
           body: { msg: {
             from_user_id: "", to_user_id: sender, client_id: randomUUID(),
-            message_type: 2, message_state: 2, item_list: [{ type: 1, text_item: { text: part.body } }],
-            context_token: context.token, run_id: randomUUID(),
+            message_type: 2, message_state: 2, item_list: [item],
+            context_token: pinned.token, run_id: randomUUID(),
           } },
         });
-        return providerReceipt(result);
-      },
+        if (!signal.aborted) {
+          receipt = providerReceipt(result);
+          if (receipt.state === "rejected") code = result.ret ?? result.errcode;
+          if (receipt.credentialExpired && active()) transport.expire?.();
+        }
+      } catch {
+        // A lost provider response says nothing about login or the next reply.
+        receipt = { state: "unknown" };
+      }
+      replyWindow.finish(attempt,receipt,code);
+      return receipt;
+    } catch {
+      if (pinned === context && active()) detach();
+      return { state: "unknown" };
+    }
+  }
+  async function flush(eligible, openingId, schedule) {
+    if (!active()) throw Error("inactive binding");
+    const sent = await service.delivery.flush(binding, {
+      available: () => !schedule?.aborted && ready(),
+      weixin: true, eligible, openingId,
+      send: (part, signal) => submit({type:1,text_item:{text:part.body}}, context, signal),
     });
     if (openingId !== undefined || !active() || !service.pickups ||
         (service.capabilities && !service.capabilities.allows("pickup"))) return sent;
     return sent + await service.pickups.flush(binding, {
-      available: () => usableContext() && typeof transport.sendOriginal === "function" &&
-        (transport.available?.() ?? true),
+      available: () => ready() && typeof transport.uploadOriginal === "function",
       send: async (id, original, signal) => {
         if (!active() || !context) return { state: "unknown" };
         signal.throwIfAborted();
         const pinned = context;
-        const current = () => !signal.aborted && pinned === context && usableContext() &&
-          (transport.available?.() ?? true) && service.pickups.current(binding, id, original);
+        const current = () => !signal.aborted && pinned === context && ready() &&
+          service.pickups.current(binding, id, original);
         if (!current()) return { state: "unknown" };
-        const receipt = providerReceipt(await transport.sendOriginal({
-          id, to: sender, context: pinned.token, original, signal, current,
-        }));
+        const item = await transport.uploadOriginal({id, to: sender, original, signal, current});
+        if (!current() || item?.type !== 4 || !item.file_item) return { state: "unknown" };
+        const receipt = await submit(item,pinned,signal);
         return { state: receipt.state, receipt: receipt.serverId };
       },
     });
@@ -195,7 +236,8 @@ export function personalChannel(service, account, transport) {
 
   return {
     receive, restore,
-    canSend: () => usableContext() && !live().recovering && (transport.available?.() ?? true),
+    canSend: ready,
+    replyWindow: () => active() ? replyWindow.snapshot(owner) : undefined,
     async poll(signal) {
       if (polling) throw Error("poll already in progress");
       if (!active()) throw Error("inactive binding");
@@ -263,10 +305,11 @@ export function personalChannel(service, account, transport) {
       return release;
     },
     close() {
+      releaseStatus();
       stopOpenings?.();
       stopReminders?.();
-      context = undefined;
       try {
+        detach();
         // Detaching this listener must not leave a reusable drain for an appointment.
         if (scheduled && service.store.db.isOpen && active()) service.inbox.suspend(binding);
       } finally {

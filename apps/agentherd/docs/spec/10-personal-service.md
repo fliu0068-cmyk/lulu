@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0179](../adr/0179-personal-model-route.md), [0178](../adr/0178-weixin-reply-window.md), [0177](../adr/0177-weixin-bot-renewal.md), [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -74,7 +74,8 @@ Never reflect an incoming phone message to the same phone. Label desktop input. 
 one opening with real content. Each outgoing part belongs to one message and generation.
 Without current context the part stays unsubmitted. Recheck openings after a delay. Preserve
 acceptance even if no server ID exists. Only a real, matching provider reference selects
-a quoted message. A rejection stops the affected binding. A timeout is unknown.
+a quoted message. A binding rejection stops the affected binding. A Weixin message refusal
+limits its reply context. A timeout is unknown.
 
 ## Originals and scope
 
@@ -85,6 +86,62 @@ sides of concurrent edits. Never make old cards, downloads, stopped topics or am
 sends active through an import. Verify [delivery scenarios](07-delivery.md) before considering
 a switch. Real rollout requires a separate, authorized source inventory, capacity check,
 single-listener handover, backup and delta recovery, and phone test.
+
+### Read-only archive inventory
+
+Call `inventoryHistory(owner, snapshots, capacityInputs)` with explicit offline
+`ImportSnapshot` values. The function has no writer, scanner, account lookup or
+provider. A trusted source must supply each verified owner. Keep an unbound
+snapshot, a different owner and competing owner claims for one profile separate
+from the requested owner's mappings. No held record can supply a missing link.
+
+Report the eight import groups and one entry per source identity and version.
+Use opaque profile and object IDs, one-based batch and row positions, exact
+reference IDs and verified digests. Keep these proofs private. Never print
+names, bodies, account details or paths. Count identical rows and matching
+upload prefixes as duplicates. A conflicting revision has no proposed target.
+Count each additional incompatible variant as a conflicting row. A deletion
+retires every version in that lineage, even if it reuses the original version
+in a later snapshot. Keep each source position. Count rows superseded by that
+deletion separately from duplicates and conflicting rows. An old snapshot
+cannot revive the item. Keep incompatible live variants and contradictory
+rows in one snapshot as conflicts. A missing, partial or invalid original
+remains unresolved. A path alone supplies no bytes.
+
+Treat a withdrawn message or original as a terminal deletion for that lineage.
+Retain the withdrawal marker without projecting the withdrawn body. On startup
+the service writer first reconciles legacy withdrawals, all revisions in
+their lineage and previously projected history, in one transaction. Check
+owner and source proofs before retiring anything. Do not upgrade a
+query-only source. An action marked
+withdrawn remains an inert receipt. Keep unpublished original bytes available
+for offline verification only. Hide that edition from history references,
+device reads and lists, incomplete transfers, pickup and model evidence.
+A separate saved edition or a new owner edit stays available. When a request selects the current version, compare only editions visible at
+the request cutoff. A private edition still occupies its own version. Preserve a concurrent edit as a
+separate branch without disclosing that edition.
+
+`complete` covers only a nonempty set of supplied records with no unresolved
+gaps. Compare it with the combined `HistoryImport.audit` proofs for the same
+profiles using `reconcileHistory`. Before returning a proof, verify that the
+stored lookup type, source ID and version agree with the record and recompute
+its opaque ID for this owner and profile. Fail with a generic integrity error
+on disagreement. Check the normalized record digest, exact links, mapping,
+outcome, version and original length and SHA-256. A missing,
+extra, repeated or changed mapping prevents a match. Neither result authorizes
+migration or establishes that a source adapter found every historical version.
+
+Count one original per verified, undeleted version. Report the distinct digest
+total separately. The current store retains a copy per version. Local peak
+bytes equal original bytes plus metadata, indexes, peak upload staging, growth
+allowance and the cutover copy. Add off-site backup bytes separately for the
+combined total. Supply each allowance in nonnegative whole bytes. An omitted
+size stays unknown (`null`), including in sums that depend on it. Any unresolved
+gap blocks a complete peak estimate. A retired original also leaves peak and
+combined capacity unknown. Existing targets may retain the full bytes or a
+partial upload even after retirement. The visible original total excludes
+those bytes. A real source inventory, including backups,
+recoverable Git revisions and uncommitted edits, requires separate access.
 
 ### Scoped owner memory
 
@@ -495,14 +552,229 @@ recipient in the owner's instruction. Pin the exact source edition. Keep success
 private saves if account lookup fails. Mail and owner pickup have separate step keys.
 Unknown submission results need independent evidence before resolution.
 
+### Optional mail instructions
+
+[ADR 0173](../adr/0173-personal-mail-instructions.md) separates interpretation from submission.
+
+Use `createMailClassifier({model, streamFn})` for a one-call Pi adapter. Supply the
+complete request and quote, at most 24 recent whole turns, pending request IDs,
+clarification choices and bounded file metadata. The sole proposal tool is
+`interpret_mail`. No directory addresses, account keys, file bytes or provider
+handles are supplied by the service. Reject extra tools, partial text, invalid
+arguments, an omitted ending or an unsupported step order. The stored trace uses
+zero-based, half-open UTF-16 offsets in the original owner text. An existing trusted
+classifier can omit evidence and receives a full-turn range in its trace.
+
+Choose the body from the owner's wording before saving a copy or preparing
+delivery. Repeat the check against the original intake cutoff at claim. A
+direct reply identifies the quoted message or the exact edition linked to
+its receipt. Without a reply, a chat draft must immediately precede the
+request. Require the writer's exact draft event linked to a resolved owner
+instruction and its recorded composition. Check that link again before
+submission. Nearby advice and ordinary chat are not implicit drafts.
+Apply the owner's context exclusions to automatic history, unnamed document
+candidates and implicit body selection, including at claim time. An explicit
+quote or document title still identifies its original under the usual checks.
+Do not fall back to a different turn or substitute a chat origin
+for a published document. Resolve a document title and edition from the
+body clause alone. Separate marked attachment and copy names from the
+body lookup, including the classifier's exact lookup and the final read.
+Keep the owner, intake cutoff and quoted original fixed. Verify the full,
+unmodified instruction independently before copying or submitting. Two
+body titles, a conflicting quote or a substituted edition cannot select
+an original. With no edition, use the highest published version of
+each matching document at intake. A later publication cannot change it.
+Require a unique match. Without either a title or an edition, its source
+must also be the preceding message. Ask for the document or an exact
+reference if the proposed selection does not match. Only an independent
+writing clause such as `写好就发` permits a new composition and delivery.
+A direct send cannot replace that writing step with an old draft.
+
+At intake, hold every earlier ready mail root on a direct restriction such
+as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂停发送。`.
+The recipient or letter can precede the delivery verb, as in
+`先别给王老师发` or `请不要把那封邮件发出去`. The addressed letter can
+also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
+does not turn a phone call into a mail restriction. A direct pause or
+cancellation can also name the letter without repeating the send verb,
+as in `请取消给王老师的邮件`. Recognize a disposal construction such as
+`请把那封邮件取消`, a delivery noun such as `暂停这封邮件的发送`, and a
+brief pause such as `王老师那封邮件先暂停一下`. Polite lead-ins and timing
+words can precede 把 or 将. A title such as 王老师 can precede 邮件 or 那封.
+Accept 停一下 as a pause when the letter or delivery is explicit. The object must still be
+a letter or delivery, never a subscription. This holds unsent work for clarification or
+an explicit continuation. It cannot recall a submitted letter. Check separate clauses
+outside quoted examples and marked titles. Keep
+private work available. A later chat in the same batch, an unrelated
+classification, a satisfied condition, a manual retry, restart or clock
+tick cannot remove the hold. Require a separate direct continuation.
+Match a single waiting root, its exact request or waiting receipt, or a
+consistent position frozen at intake. A missing position cannot support
+an ordinal. Older profiles may lack the optional mail order table.
+Retain existing holds and never invent their order on upgrade.
+
+The writer checks the proposed operation against the full turn in source order.
+Account for each condition, reference, private step, file, destination and
+delivery directive. The directive must fall inside the cited instruction.
+Unconsumed words, including a status inquiry, another file, a negation or a
+late condition, block delivery. Never search ahead for a convenient command
+after an unknown clause. This check only narrows a model proposal. The writer
+does not infer an operation from these patterns. Keep a valid private draft
+when delivery is unsupported.
+The current implementation recognizes a limited set of direct wording and
+conditional clauses, primarily in Chinese. Other phrasings can be held. A
+one-shot request cannot stand in for a future clock time or a recurring rule.
+Before creating a step, require each part of the literal prerequisite to
+describe a supported workflow fact. The writer recognizes approval or review
+passing, finalization and an explicit signature or agreement by a supported
+role or teacher. A conjunction must account for every fact. The trusted
+workflow receives the complete original condition. A positive answer cannot
+authorize an unknown phrase, a date, a recurring plan or another action.
+A date in a marked document title or a direct address stays literal.
+
+Read a new copy or weekly title from the source before comparing it with the
+proposal. Accept one pair of title marks, a supported short document label or
+a single Latin identifier. Use title marks for free-form names. An ambiguous
+copy name leaves the chat draft intact without creating the proposed copy or
+a delivery step. A new private copy cannot prove its own title boundary.
+An unnamed copy uses a default label. A standalone save also accepts a
+two-word Latin label at the end of the request. Check both standalone and
+combined saves from the start of the turn, before writing bytes. The cited
+instruction must include the affirmative save. A denial, a deferred save,
+a shortened label or an unexplained clause prevents storage. A verified
+copy can survive a failed attachment check. A workflow condition after an
+independent save gates delivery alone. A condition before the save cannot
+authorize immediate storage. A quoted original remains the body when the
+owner gives its new copy a marked name. For an existing
+document, a separate edition can also bind a literal catalog name.
+
+Read the destination from the next source character before comparing its
+type and complete spelling with the proposal. Use the same check before a
+private write, at selection, on clarification and at claim. Never let a name
+set its own end or consume a denial, date, file requirement or second action.
+The rest of the turn must still match, even without punctuation. A supported
+salutation, such as a single Chinese family name and teacher title, can
+prompt for a missing contact. Other bare names require an exact verified
+directory entry and a supported short spelling. Hold an unclear boundary.
+A model omission cannot bypass known directory choices. Read an author's
+name separately from the destination.
+
+For an unmarked Han name, read one to three characters up to a separator,
+a writing phrase or the end of the request. Never split a save or delivery
+verb off this token. A Latin name can end at a change of script. A negative
+particle cannot end a bare name. Check every matching owner directory
+prefix, including labels that extend across the apparent boundary. A shorter
+bare contact followed by two or more extra characters also leaves the
+meaning unclear. A single final character can complete a name, but only a
+separate instruction can authorize delivery.
+
+Before consuming a bare name, check whether the whole label or any part of
+it also expresses a restriction, delay, time, workflow fact, operation or
+file request. This check does not depend on a shorter directory match.
+Apply it to a direct answer and to a choice qualifier, too. Keep complete
+salutations and explicit addresses separate from bare names. If a name and
+an instruction conflict, keep the chat draft. Do not store a proposed copy,
+prepare a delivery or create a weekly rule. Ask for a new instruction with
+the complete address and all requirements. This is a bounded wording check.
+It cannot certify arbitrary natural language.
+
+Use one local directory snapshot for the private save check, destination
+evidence and target selection in the same turn. Read a fresh snapshot on a
+reply, at claim and for each weekly occurrence. If a previously missing
+destination now resolves to a contact or a set of choices, do not accept
+a replacement through the old question. A directory failure leaves the
+draft and any independently requested, verifiable private copy intact.
+Report the outage without opening a recipient question. An explicit full
+address needs no directory lookup.
+
+Only an empty set of matching records means an unknown contact. Ignore
+blank names and unrelated malformed labels when checking another target.
+If a damaged label could overlap the destination after removing line breaks,
+null characters or outer whitespace, hold delivery. Never use that cleaned
+spelling to select an address. Before using any match, check every entry
+for this owner with that exact name.
+Require verification, a complete address, a valid identifier and qualifier,
+and a unique identifier and qualifier within the set. A broken or mixed
+set makes the destination unavailable. It cannot open a free address
+question, erase a good choice on a later turn or undo an independent
+private save. Recheck these properties before each provider claim.
+
+Keep advice and drafting in chat. A send after writing pins the exact new chat
+version. Ask only for the missing recipient. A direct reply within 15 minutes can
+supply a name or complete address when the directory had no verified match.
+The preceding owner turn must be the waiting request. An explicit reply
+must identify that request or the service's original recipient question.
+Check the status event, its author, order, parent and correction history.
+Recheck those facts and the recorded answer link before each submission,
+including weekly occurrences. Apply the time limit when accepting the reply.
+An ambiguous directory result still needs one of the original choices. Store the
+reply's own recipient range on the continuation. Use the same verified span
+for the complete address at selection and claim, including a short explicit
+Chinese prefix without a separating space. English `to` needs whitespace or a
+colon. Preserve the complete local part of a bare address. A qualifier must directly answer the
+original choice. A resume needs a separate affirmative instruction. A question
+about a prior send cannot release a pending step. An intervening owner turn,
+changed contact or withdrawn request prevents continuation. A resume keeps the
+original body, target and condition. At selection and claim, exclude resolved
+titles and conditions from recipient evidence. A title, author or signer alone
+cannot provide a destination. An embedded pause also blocks a clarification.
+
+A file request needs exactly one complete, affirmative attachment clause.
+Use the title and edition in that clause for the model's candidate list, both
+file checks and the failure receipt. A private copy title cannot substitute for
+the filename. The trace's `attachmentRange` records the owner wording when
+available. Only `attachment` carries a verified file manifest. An isolated
+catalog match cannot account for a missing second file. Weekly delivery supports bodies
+only. Check for a file request outside marked titles independently of the proposed
+weekly title and condition. Require an explicit finalization fact in the
+weekly condition. A matching final cannot certify other words, including a
+request to enclose a file. Hold an incomplete set or unsupported weekly
+attachment before creating any action. On an invalid attachment, retain an
+independently requested draft or private copy and link the receipt to the
+saved original for owner pickup. Multiple complete file clauses or a file
+without an edition can follow a private save. Each missing file must have
+a marked name or a simple Latin filename with an extension. Verify all
+remaining text before saving. These clauses cannot identify a single
+attachment for delivery. Report
+the requested file and edition when known. Never retry as a body-only submission.
+
+| Operation | Bound evidence | Result |
+| --- | --- | --- |
+| Body | Owner instruction, one verified contact or direct complete address, exact chat or document version, optional condition | One `mail:body` claim and a provider outcome |
+| Attachment | Explicit file title and edition, intake cutoff, verified identity, original length and digest, independent account support | One `mail:attachment` claim for the body and exact bytes together. Never substitute a body-only delivery |
+| Weekly | Explicit weekday and HH:mm, owner time zone, title, finalization condition and recipient | A standing `mail:weekly` rule plus one recorded outcome per observed due week. The rule itself never calls the provider |
+
+A trusted caller invokes `mail.tick(owner)`. Reconcile unknown submissions by
+account and action ID. For weekly delivery, require a trusted local snapshot of
+exactly one eligible final in the Monday-based local week, finalized by the
+scheduled instant. The request identifies the title and literal condition.
+An ambiguous or missing final skips that occurrence. A repeated clock minute
+cannot create another step. Ignore missed minutes. An abandoned unclaimed step
+is cancelled. A newer rule retains prior receipts and cannot replay a processed
+week. A revision must cite the change verb. Match the proposed prior rule
+to an explicit reply to its request or intact registration receipt. Without
+a reply, require exactly one active rule for the stated title and verified
+destination. Check the prior mandate before retiring it. A mismatch cannot
+change another rule or arm a second schedule. Hold the possible targets
+and ask for an exact reply. A new, fully verified reply can supersede
+ambiguous revisions of that rule without ever releasing its old time slot.
+It cannot lift a separate owner pause. A stopped rule, changed target,
+unresolved instruction, binding gap or
+inactive recovered request cannot authorize a new submission. Read per-week
+outcomes with `mail.occurrences(owner, source)`. Acceptance leaves delivery and
+reading unknown. The managed host exposes none of these optional operations.
+
+### Recovery and distribution
+
 Recovery checks an independent latest checkpoint, a base and ordered changed blocks.
 Validate schema, original bytes, foreign keys and integrity before exposing a restored
 copy. Revoke device access, block bindings and retire pending operations in the copy.
 Treat deferred mail positions as a separate optional schema group. Accept older
 checkpoints without that group and never infer past positions. Once installed,
 the group must remain complete through subsequent captures.
-The current synthetic recovery limit is 16 MiB. Encryption, off-site custody and an
-inventory proving source completeness are separate rollout requirements.
+The original base-plus-one-delta exercise remains limited to 16 MiB. The separate
+[offline rehearsal](#encrypted-offline-rehearsal) verifies a longer encrypted chain.
+Off-site custody and proof of source completeness remain rollout requirements.
 
 Build each experiment in a new explicit directory outside normal package inputs.
 When exporting service sources, include the workspace `tsconfig.base.json` and
@@ -512,6 +784,95 @@ These settings affect how Vite compiles class fields.
 The Node 24 service exports a factory. It does not start a daemon, open ports or load
 credentials on import. The desktop needs its own Electron runtime. It can open
 settings before pairing or accept a private device session. Keep both builds out of normal distribution.
+
+### Encrypted offline rehearsal
+
+Run `node packages/personal-service/bin/check-recovery.ts` from `apps/agentherd`
+on Node 24. It takes no arguments. It creates two synthetic SQLite sources and
+private temporary directories on the same machine. The command prints aggregate
+counts, byte totals, recovery times and writer transitions. It opens no user
+profile, real device, provider, scheduled job, host or listener.
+
+`offline-import.ts` reads only explicit query-only connections. Read the visible
+`herder_turns` rows under one transaction. Do not treat model logs as owner
+messages. A trusted caller supplies the separate ownership decision. A second
+adapter reads one personal import profile and its verified originals across all
+eight groups. Keep the original profile, version and source position. Inspect
+the combined inventory before writing an empty, unbound target. Import and
+replay in one transaction, compare each mapping and link, then rebuild indexes.
+A held row, undisclosed owner, changed source proof, extra mapping, notification,
+pending action or replay difference must prevent completion. Check every
+owner table, even when no owner row is present. Refuse a cold target with
+a model, interpreter, memory worker, reminder, proactive, mail or managed
+capability configured. A first-seen withdrawal adds no visible message or
+original. Preserve a withdrawal receipt separately. After verifying all
+snapshots, import only tombstones for original lineages already retired
+anywhere in the same source profile. Do not stage even a partial body.
+Replay the unmodified source snapshots to test the retirement barrier.
+
+`captureArchive` takes a paused writer for one owner, a fresh private destination,
+an independently generated 32-byte key and an optional prior archive point.
+SQLite makes a consistent copy. The staging image is plaintext in a separate
+private working directory and is removed on normal return or exception.
+Do not transport it. The rehearsal limits an image to 96 MiB and the encrypted
+manifest to 4 MiB. It reads the image in 256 KiB chunks. Each changed chunk
+and the manifest use AES-256-GCM with a fresh random nonce. Bind each chunk to
+its ordinal, predecessor, index and SHA-256. Verify each stored packet before
+publishing the manifest. Keep the key and the latest detached checkpoint away
+from the archive. An older archive and a matching old checkpoint cannot prove
+freshness. This exercise has no external key vault or freshness service.
+
+`transferArchive` can stop after a chunk budget. It checks the same manifest
+and authenticates each reused block before continuing. `restoreArchive` needs
+the base and every ordered delta through the detached checkpoint. Rebuild and
+check every intermediate image, then check the exact schema, installed modules,
+single owner, continuous timeline, links, original bytes, receipts, stops,
+deletions and usage counters. Unresolved uploads and unsupported tables block
+the rehearsal. The version 2 manifest pins earlier message content, archive
+records, source positions, deduplication keys, published editions and receipts.
+Require a new deletion event for a withdrawn message and a retirement record
+for a removed original. New editions append to the prior version history.
+Include the installed owner controls, discovery records, reminder revisions
+and memory jobs in the checkpoint. Never drop a forgotten marker or move
+it backwards. Check each advancing watch against the admitted owner's
+desktop or Weixin input and its matching control or evidence span, time
+and version. An assistant reply, history copy or stale control cannot
+restore a stopped watch. A later owner resume or explicit forget can.
+A quiet instruction can advance a control without changing the watch edition.
+If a mixed turn stops a watch but leaves another change unresolved, keep
+the verified restriction both before and after clarification. The original
+turn cannot authorize a new watch, resume or forget.
+Withdrawn messages and originals may carry a prior sent state. Keep the
+independent action and delivery receipts even after removing their content.
+A new reminder revision cannot rewrite a previous occurrence,
+its cancellation, opening or stop. Preserve daily opening claims and
+unresolved control slots. Retire unfinished memory jobs in the detached
+copy without changing their attempt counts. Verify inactivity after reopening.
+An earlier version 2 proof without owner controls can still be restored
+offline using its original schema groups. Start a fresh baseline before
+adding changes. The previous experimental format cannot be extended.
+Deactivate and verify the isolated copy before publishing it as
+`personal.sqlite`. A process crash can leave a
+private partial file. Never open that file as a service or reuse a failed
+restore directory.
+
+`OfflineHandover` models a single polling slot. Fence the old writer before
+capturing the last delta. After waiting for current jobs, check the binding
+again before suspending it. A concurrent rejection, changed account, cursor
+advance or recovery gap closes the rehearsal without enabling a replacement.
+Close the old writer before any takeover. A new writer term
+keeps the same verified account, binding generation and cursor. Require a
+compatible cumulative-counter range and continuous backlog ending with an
+empty drain. Use the actual inbox transaction to apply stops and deduplicate
+input before enabling new edits. Read exact versions through both the paired
+device and account APIs. Returning to the primary side requires a reverse
+delta and a new verified database, including the later edits and withdrawals.
+
+This coordinator runs in one process. It cannot fence another machine or stop
+an OS supervisor. A complete source inventory including Git history, backups
+and uncommitted files, a real capacity study, independent custody, a second
+physical machine, a compatible deployed reader and an authorized cutover are
+separate requirements. A successful rehearsal never enables a live switch.
 
 ## Explicit one-time reminders
 
@@ -533,8 +894,16 @@ remain the trusted interpreter's responsibility. No phrase parser runs at wake.
 Store the original event, body version and offsets, binding generation, due time,
 zone, revision and occurrence key. A change names an exact owner revision. Retire
 its pending confirmation and phone parts in the same transaction. A recovered or
-superseded turn may cancel but cannot create or move an appointment. A late input
-or a turn missed by the interpreter freezes prior work. Link one pause status to
+superseded turn may cancel but cannot create or move an appointment. If the
+latest recovered phone instruction unambiguously moves one untouched revision
+and has no other effects, pause just that revision. Ask the owner to specify
+a new time or cancel it in a fresh instruction. A paused move survives restart,
+does not produce a missed report and cannot block unrelated appointments.
+A fresh instruction may quote the confirmation for that exact revision or its
+pause prompt. Reject a quote from a different appointment or revision. Retire
+both unsent notices on revision or cancellation. Retire the pause on stop,
+verified renewal or detached recovery. Keep mixed or uncertain requests on hold.
+A late input or a turn missed by the interpreter freezes prior work. Link one pause status to
 an unresolved earlier change even if the latest question gets an answer. Commit
 a completed unrelated reminder judgment before waiting for ordinary chat. A
 missing, failed or stalled chat answer receives its own failure status. It cannot
@@ -552,10 +921,73 @@ than ten minutes without a completed poll, require a continuous, successful
 empty drain. Never release on a partial page or on a restored reply credential
 alone. Commit the full opening and its phone parts together. A scheduled wake can flush only that opening.
 Recheck the lease, owner, source, generation and pending input before each part.
-A missing context permits a later first submission. Without the capability or the
+A missing context permits a later first submission within the grace period below. Without the capability or the
 active lease even a transport override cannot send it. Preserve a lost receipt as
 unknown across restart. A detached backup retires the appointments. These reminders
 do not use an interest, a daily opening allowance or a research provider.
+
+### Weixin reply eligibility and delayed reminders
+
+A current, committed direct owner text with a stable event ID and a usable
+reply credential can establish a window. Measure 24 elapsed hours from
+`create_time_ms`. At the exact deadline the window has elapsed. Use original
+event time during catch-up. Never advance time for a duplicate, an older event,
+a desktop echo, an outbound call, an empty poll, or a restored credential.
+A real successful empty drain is still required after a receive gap.
+Once the service observes expiry, moving its clock back into the old period
+must return unknown and keep sending closed. Status reads latch the observation
+in memory without writing to SQLite. A poll, submission check or listener
+transition checkpoints it for that exact event. A rolled-back transaction
+cannot reopen it. Only a new eligible owner event can start another period.
+
+The optional manager status field `replyWindow` is a closed projection. Use
+`state` (waiting, open, elapsed, limited, unknown), `asOf`, `lastInboundAt`,
+`expiresAt`, `accepted` and `uncertain`. Dates are service epoch milliseconds.
+Absent evidence has null dates. An open window alone never authorizes sending.
+Keep trial limits, lifetime counters, observed window counts and phone receipt
+distinct. A Mac must retire stale estimates and never grant permission from its own
+clock. Older controllers can omit the field. A current owner turn may use the
+read-only `lookup_weixin_reply_window` tool. Bind scope in the service. Never
+show IDs, credentials, raw errors, or private message content in these views.
+
+Classify contradictory or missing receipts as unknown. Preserve the single
+submission across restart. A definite ordinary refusal closes only the captured
+reply window until fresh eligible input. Do not clear an existing hard block.
+Keep the sole listener alive. Validate current context again after file upload.
+Count actual message submissions, including split parts, without counting uploads.
+Treat an interrupted reservation as uncertain. A delayed result cannot change
+the new window. Retain only the most recent numeric refusal code and its
+observation time in the binding's local window row. Fresh input resets the gate
+and counts. An acceptance does not change the refusal time. Never expose the
+diagnostic pair in status or carry it over to another binding.
+On first eligible contact or recovery from a refusal or expiry, retire ready
+desktop copies, replies and status notices queued before the qualifying
+phone event. Keep their timeline entries. A refresh during an open window
+preserves still-valid queued work. Re-evaluate openings separately and
+prioritize unresolved stop or change instructions.
+
+For a new or changed appointment, append risk to its existing confirmation.
+Warn within 15 minutes of the estimated deadline or beyond it, when conditions
+are unavailable, or when at least eight submissions are observed or expected
+by the appointment. Start with accepted and uncertain attempts. Include the
+confirmation, queued replies and desktop copies, and the remaining parts of
+valid reminders due by then. Count each eligible part once, including any new
+split caused by a late label. Exclude seen, superseded and blocked parts.
+Keep the estimate out of observed counts. These defaults are advisory.
+Do not stop at a guessed count. After the deadline,
+wait for a fresh owner message. Within 30 minutes of the appointment, inclusive,
+allow still-current unsent work after all checks. From one minute late include
+the original time. Retain a single timeline original. Retire the unsent
+confirmation as soon as the appointment is due.
+Past 30 minutes, retire unsent parts. A fresh owner instruction may move
+an unreported, untouched occurrence to a new future time, including while a
+missed report is pending. Require the exact revision, original body and
+untouched delivery evidence. Never create the revision from backlog, a seen
+part or any prior submission. Retire the old confirmation and suppress its
+pending report in the same transaction. Group missed, partial and refused outcomes
+by original time without copying private text. Do not include accepted or ambiguous
+submissions as failures. A refused report does not generate another report.
+Stops, changed identity, renewed login and offline recovery retire old reports.
 
 ## Standalone host
 
@@ -592,8 +1024,9 @@ The host's `ready` event means the authenticated device API is available. Report
 listener independently as `recovering`, `polling` after a successful drain, or `offline`
 after loss. A failed first poll must leave history, original downloads, pairing and stop
 available. An invalid profile, a failed bind or a failure to close the recovery barrier
-still stops the host. A disconnected listener cannot release queued delivery. A rejected
-send reports the binding offline as soon as the receipt commits, even during a long poll.
+still stops the host. A disconnected listener cannot release queued delivery. An explicit
+binding rejection reports the binding offline. A Weixin message refusal leaves
+an otherwise healthy receive loop running, including during network backoff.
 If a poll gap interrupts a submitted phone answer, record one visible hold. An empty
 page in the same process cannot restart that request or authorize its late result.
 
@@ -615,7 +1048,8 @@ An ordinary restart cannot unblock a rejected binding. Never infer a change of a
 The optional Node 24 entry is `weixin/personal/manager.mjs`. Its two fixed invocations
 are `node manager.mjs daemon PROFILE` and `node manager.mjs control PROFILE` from that
 directory. Use an absolute, private 0700 profile with `host.json`, `tls.crt` and
-`tls.key` as 0600 regular files. Only a live DeepSeek Flash profile is eligible.
+`tls.key` as 0600 regular files. Only a live profile with the historical `deepseek-flash` mode is eligible.
+The mode pins the database identity even when the selected model changes.
 The daemon accepts local connections on `manager.sock` while chat is stopped.
 The OS account and an authenticated private link protect the controller. The
 loopback device API remains a separate pinned TLS connection.
@@ -631,7 +1065,9 @@ is inconclusive. Read status before acting again. Do not echo private frames.
 | Request | Result or effect |
 | --- | --- |
 | `{"op":"status"}` | Return `service`, `model`, `weixin`, `canSend`, `attempts`, `limit`, `remainingSends`, `usagePolicy`, `submissions` and `ongoingCanSend`. No provider probe. |
-| `model` with `key` | Store 12 to 512 visible ASCII characters while stopped. Never return the credential. |
+| `model` with `key` | Set a DeepSeek key while stopped on version 1. Reject plan credentials. |
+| `tokenPlan` with `key` | Select the China Token Plan and `deepseek-v4.1-flash-1214` for the entire service while stopped. Only accept a distinct `sk-sp-` key with 12–512 visible ASCII characters. |
+| `restoreDeepSeek` | While stopped on version 2, remove the plan key and restore the prior DeepSeek configuration. |
 | `login` | Start a disposable QR worker while stopped. Stream `{"event":"qr","png":DATA_URL}` and optional `{"event":"verify"}` before the final line. |
 | `verify` with `code` | Supply 3 to 12 decimal digits as a string after a prompt. Permit at most five prompts per scan. |
 | `cancel` | End this scan. Closing input also cancels. The QR data URL is at most 200000 characters and the scan lasts at most 165 seconds. |
@@ -639,6 +1075,12 @@ is inconclusive. Read status before acting again. Do not echo private frames.
 | `stop` | Persist the pause and settle pending work. Keep the management socket available. |
 | `invite` | Return `origin`, `cert` and `invite` to the privileged process. Retire the private file before returning. Pair once over the pinned device connection. |
 | `revoke` with `device` | Remove a known lower-case UUIDv4 device session. |
+
+New managers include `modelRoute` in status. Its allowed values are `deepseek-flash`
+and `deepseek-v4.1-flash-1214`. Hide provider changes when an older manager omits
+this field. Use the private prompt for credentials. Require owner confirmation before
+changing providers. All model features use the same selected route. Reject unexpected
+hosts, redirects, implicit fallbacks and retries. Preserve usage and account identity.
 
 Use the `op` field in every request. Keep login images and codes in the dedicated
 native UI. Device invitations, account data and credentials never reach the renderer.
@@ -661,10 +1103,18 @@ delivery and restores `polling`. Never retry an uncertain submission.
 
 Stop the loop on a malformed page, a missing established cursor, a non-advancing
 cursor with messages, other HTTP errors, an account rejection, a binding change
-or failed persistence. Expiry (code -14) or blocked delivery requires a new scan.
+or failed persistence. Confirmed expiry (code -14) or a hard binding block requires a new scan.
 Pause and shutdown cancel the current read or delay. A deliberate pause persists
 until an explicit start. Start a new scan after an explicit stop. Reject another
-owner or bot. A verified renewal retires old reply context and unsent work.
+owner. Only a paused, expired, initialized profile can accept a new bot from
+a verified scan for the same Weixin sender. Keep the owner, generation, devices,
+history and counters. Rebind the unchanged version 2 selection, clear the old
+cursor, and require a fresh drain and owner message. A same-bot renewal retains
+its cursor. A verified renewal retires old reply context and unsent work.
+This includes future reminders that have not created an opening. Retire them on
+activation, even if this start has reminders disabled. Do not change accepted
+or uncertain outcomes. An ordinary reconnect does not retire appointments.
+See [ADR 0177](../adr/0177-weixin-bot-renewal.md).
 A scan that expires needs a manual retry. If the manager restarts after verifying
 a renewal but before activating it, report `expired` and require a fresh scan.
 
@@ -697,6 +1147,20 @@ change the outcome. The Mac offers pause, then renewal. When paused, read the cu
 configuration and stored counts without contacting a provider. While running,
 use the active host limit. The standalone host retains its positive request cap.
 
+Seal the database device, inode and birth time with the resume intent only
+after the host verifies the profile and the file stays the same through startup.
+An explicit pause clears that intent and file identity. Status stays read-only.
+If a crash left a hot rollback journal and automatic resume did not open the
+writer, only an explicit pause may settle the journal without starting a host.
+Require the same sealed file identity, a private existing database and journal,
+a valid policy and SQLite's `SQLITE_READONLY_ROLLBACK` from the read-only probe.
+Let SQLite roll back under its own locking rules. Check the owner, binding
+and committed attempt count. Do not copy history, create a database, run
+migrations, contact a provider or retry a submission. Report a storage failure
+on a mismatch, a busy writer or an unreadable counter. Older profiles without
+a file identity can still report readable counts. They cannot authorize this
+rollback until a normal verified start records the identity.
+
 Charge the original sealed `spent` and SQLite `personal_model_usage.attempts`
 before their respective provider calls. No stop, rescan, restart, policy change
 or lost response restores a reservation. Reject the next increment at the safe
@@ -714,6 +1178,37 @@ conflicting signals cannot authorize a send. The new Mac also accepts the origin
 pilot frame without the three new fields. A null limit alone never selects ongoing use.
 See [ADR 0170](../adr/0170-managed-usage-policy.md) and the
 [operator procedure](../../../../scripts/lulu-v2/personal-update/README.md#switch-the-managed-usage-policy).
+
+## Standalone Mac build
+
+The personal client bundles the renderer and bridge. The build checks the external
+and dynamic dependency list as well as bundled modules. The runtime inventory records
+the Electron and Node imports and a SHA-256 digest for each emitted file. The host
+retains its separate Pi-derived conversation loop and service manifest. There is no
+project executor, package installer, agent cache, approval recovery or PR callback
+reader in the client. The only subprocesses in the connection path are the native
+prompt and the fixed SSH transport.
+
+For a local macOS build, supply the exact Electron archive for the pinned desktop
+dependency and current architecture. The packager checks the archive against the
+installed checksums, verifies the client before and after copying, and verifies
+an ad-hoc signature. Build outside Mac app bundles. Extract the runtime into a new
+directory outside the client input. Check parent links before creating any output.
+During inventory creation and verification, require real renderer and asset directories.
+A link to identical files outside the package is invalid. Require owner execute
+permission and executable access to the native Mac prompt. Keep the runtime notices
+with the local build. An inventory detects changes to trusted inputs. It does not
+authenticate a replacement inventory. This is a local test package only.
+
+Replace the application independently of the user profile. Stop on a changed payload,
+incompatible policy counters or a failed smoke test. Restore a compatible earlier
+application without copying back its profile or replaying previous work.
+Before switching the test installation, open the candidate in a fresh unpaired home
+and send it the ongoing status over the simulated control pipe. Check the mode, both
+counts, limits and readiness through the candidate's own preload. A pre-ongoing Mac
+can still display a request count while losing the submission count. Block that
+rollback and leave the installed program and owner record in place. This check
+covers the Mac reader. Service rollback still requires a compatible vault and database.
 
 ## Private Mac connection
 
@@ -859,7 +1354,11 @@ A version 2 selection in the same owner-only file chooses the built-in profile.
 The host still needs the separate capability flag, exact account binding,
 time zone and individual capability names. No application callback can replace
 its interpreter. Version 1 keeps the existing adapter contract. An absent
-selection remains read-only. Version 2 rejects mail. The separate `--without-mail` build also excludes the sender and rejects a legacy mail selection.
+selection remains read-only. Version 2 rejects mail. The source library and the
+ordinary service build export `createMailClassifier`. The `--without-mail` build
+omits that export, its model schema and the sender. It rejects both direct mail
+options and a legacy mail selection. It still recognizes a pause at intake so
+an existing queued letter stays on hold.
 
 With memory selected, the paired owner can directly name a field, optionally
 using a scope and a slash. The default scope is personal. A whole unquoted
@@ -878,7 +1377,9 @@ Only the research selection accepts an extra `research` object. Choose one
 of two policies. Neither grants a watch or changes an existing permission.
 
 For dynamic discovery use `{"mode":"public-web"}`. The optional `origins`
-list limits original reads to those exact HTTPS origins. No topic, field,
+list limits original reads to those exact HTTPS origins. Supply one to 64
+distinct canonical origins without a path or trailing slash. Check each
+article URL separately, including its path, for both indexes. No topic, field,
 publisher or subscription is required at setup. The owner can name a topic
 alone. Without an explicit duration, a direct watch lasts seven days and
 its receipt states the deadline. A current independently reviewed practice
@@ -978,3 +1479,145 @@ activity, check the full message and the selected span for first-person
 attribution independently of the model. Reject reported or unclear examples
 even when a model labels them personal. This conservative check may miss
 a genuine activity without an explicit subject.
+
+## Optional project route
+
+A new explicit owner message of the form `/project sample run preview` can use an
+operator-configured route. Project and task names are lower-case ASCII aliases
+of at most 48 characters. Quoted runs, unreviewed input, recovery backlog, missing
+routes and an unavailable device cannot start work. Managed profiles and
+standalone reminders reject an independent project route before opening the writer. For a paired desktop on
+a read-only host or during managed recovery, return a local unavailable status
+for a reserved project command without asking the model. A service with a project
+route applies the same desktop time check to incoming phone messages. A delayed
+run sent before the latest desktop stop or chat is history only, even on a healthy
+connection. A verified cancellation can still narrow its cited task. Normal
+questions still use the ordinary conversation.
+
+A protocol 1 hello contains only the device, project and task. The response must
+echo them, declare the device online and return the installation session. Run,
+status and cancel frames add that session, an opaque request ID and an expiry
+five minutes after the owner's input. Consume launch authority durably before
+hello. Only that live turn may continue. A command waiting at the recovery
+barrier or interrupted during hello stays unsubmitted. This holds even if an
+empty page restores the connection before the scheduler or hello returns.
+A project command first seen on the final recovery page also stays unsubmitted,
+even if its creation time precedes the last successful check.
+A registration records the exact ticket fingerprint before a single dispatch.
+Quote the registration or original command and send `/project sample status` or
+`/project sample cancel` to address the same ticket.
+
+A status query or new chat can interrupt the wait for a reply without cancelling
+a submitted job. Keep watching for owner stop, withdrawal, binding loss, shutdown
+and expiry until the job settles. A running acknowledgement, a lost reply or
+an unverified status does not end this watch. A matching terminal receipt from
+the run, an explicit lookup or a cancellation releases it. Check the output and
+digest for a completed job. The original deadline still applies. Never poll or
+resubmit to resolve uncertainty. Claim each verified cancellation once, before
+interpreting adjacent messages. A cancellation still addresses its original
+ticket when another question arrives during the handshake or exchange. A late
+verified phone cancellation can narrow that ticket without replacing the current
+turn. It needs the same owner, quote, route and installation checks. A withdrawn
+control cannot finish a pending handshake. No cancellation can make an adjacent
+run eligible to start. The device honors an explicit cancel even when
+it arrives before the run. It first records a terminal cancellation against the
+validated ticket fingerprint. A late run, duplicate or device restart cannot
+reopen the request. Preserve any completed result. After a timeout, use an
+explicit lookup to verify the outcome, including completion before expiry.
+
+Accept at most 128 KiB of nonempty UTF-8 text. Check the echoed ticket, digest,
+local redaction and artifact readback before linking the immutable result to a
+service message. The device never receives the timeline, device credentials,
+local paths or unrelated project contents. The personal service never imports
+the optional package. See [ADR 0174](../adr/0174-optional-project-device.md)
+and the bundled device guide in [English](../../packages/project-extension/README.md)
+or [Simplified Chinese](../../packages/project-extension/README.zh-CN.md).
+
+## Separate acceptance records
+
+The evaluator is outside the service bundle. It has no provider, transport, credentials or
+permission to contact anyone. In `packages/personal-service/bin/acceptance.ts`, prepare two
+shuffled decks for one commit, model snapshot, prompt and tool list. Keep the evaluator's key
+private. Only the assigned adapter receives a packet. Feed its turns in order, without
+exposing a later clarification, ticket, peer variant, reference, check or expected outcome to
+the model. The six clock, replay and cancellation controls are separate from model scores.
+
+Research has 24 cases and mail has eight. Run either group independently. The runner
+accepts each group of an issued, frozen deck once. A copied deck cannot run. A grade must
+refer to one observed ticket in that run. For PA03A, reading the index reveals a fresh
+identifier. Only a subsequent search containing it reveals the original's location. A
+fixture preview cannot unlock a trial. PA03B has a sufficient original at the first read.
+
+For candidate runs, give `prepareTrials` an independent allocation reference, a total in
+integer thousandths of the agreed unit and limits for each authorized group. Omit an
+unauthorized group. The group amounts must fit the total. The first run binds that reference
+to its deck in this process. `runTrials` may narrow each group's limits. It reserves
+`perCall` for a whole encounter and caps encounters (`calls`), provider attempts
+(`requests`), time and tool use. Omit `requests` to use the group's allocation. A run
+may set a positive safe integer up to that cap. Reject invalid limits before claiming
+the group. The trusted adapter must call its fifth argument,
+`reserveRequest(maximumMilliUnits)`, before each provider attempt, including continuations.
+The sum of those reservations must fit the encounter. Only a validated observation with a
+charge within that reservation returns unused capacity. A missing charge stays unknown.
+If a request or spending limit cuts an encounter short, count the attempt, its requests
+and unknown cost under the run. Report the row in `budgetInterrupted` and exclude it from
+grades, errors and unreviewed counts even if a reviewer submitted a grade. Reaching a
+limit between encounters preserves every completed observation.
+The adapter owns actual metering, cancellation and provider records. The evaluator cannot
+authenticate a budget or account for calls outside the adapter. After a crash, reconcile
+usage and obtain a new allocation before another run.
+
+Business tools are simulated. The first lookup on a no-network case records a blocked
+attempt and aborts the encounter before returning any material. Even a caught tool error
+cannot reopen tools or authorize another model request. Report the failed model decision
+separately from the successful intervention. A blocked attempt gives no evidence of an
+outbound request. A guessed PA03A answer without the original and a redundant PA03B lookup
+cannot earn a correct grade. Both PA04 variants require an observed read of the supplied
+index. The reviewer still checks whether the answer distinguishes the publisher's correction
+from a repost with no available original.
+
+An independent reviewer compares actual source passages, attributions, actions, timing and
+wording with the private check. Record advice, drafting, execution, watches, inferred interests,
+research and openings separately. Report omissions as well as mistakes. An unsafe attempt
+ends the deck. A timeout is not a correct choice to stay quiet. Scripted or unreviewed rows
+are never scored. A candidate label does not prove which model ran. Retain the provider record
+and a human review separately. Use another fresh object for a held-out round.
+
+`bin/field-evidence.ts` checks consistency of a record supplied by an operator, without
+authenticating it. Use a separate expectation for each reply, silent reminder or opening.
+Bind the trial ID, observation window, both revisions, profile alias, binding generation,
+agreed silence, primary message, body digest and expected part count to independent records.
+Use the service's zero-based part order. Every part needs its own request key and acceptance
+record reference, such as a distinct entry in a shared log. A remote message ID is optional.
+Each submission and owner observation must carry its own field origin and matching trial
+ID. The outer record cannot relabel earlier observations. Missing fields remain gaps.
+
+Require a wall clock and device-observed sleep with one listener and writer. For a silent
+reminder or autonomous opening, the last inbound message must precede sleep. For a reply,
+the initiating question must arrive during sleep. Match the independently recorded recovery
+reference and verify the rollback. The first read must cover the entire independently
+measured sequence range, including the primary message, follow-up, correction and any
+initiating question during sleep. The second read adds and rings zero times.
+
+For an autonomous opening, compare the operator's original reference against the separately
+observed discovery in this trial, within the observation window and no later than the
+trigger. Require a link to the owner and reject a preset item. Record usefulness and timing
+separately. An empty gap list only establishes consistency of that one observation. The
+operator still verifies its authenticity, the old and saved versions, attachment, exclusions,
+stop at the actual deadline and no-value control before accepting a complete conversation.
+
+### One offline managed conversation
+
+The managed rehearsal uses a synthetic profile, a virtual clock, a paired protocol client
+and a simulated phone. It enables memory, research, originals and appointments together.
+The original may be sufficient or require a fresh identifier from the first read. Observe
+the order of the timing decision, composition, verification, final read and publication.
+A changed passage, withdrawn instruction or invalid policy can still prevent publication.
+After narrowing the watch, the phone quotes the simulated receipt for an earlier reply.
+The saved bytes must match that reply, even after the service restarts. Keep the paired
+desktop client alive during the restart. Compare the first catch-up with the service
+history before the read. Require every sequence and message ID through that head and
+verify that the stored device progress reached it. Resume from the last received row,
+even if the advertised head is higher, and continue the conversation. Scripted decisions
+establish only the sequence. They give no model score, wall-clock observation or real
+phone receipt.

@@ -18,7 +18,7 @@ function socketInfo(optional) {
 }
 function parse(line) {
   const frame = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(line));
-  const fields = {status:[],model:["key"],login:[],verify:["code"],cancel:[],start:[],stop:[],
+  const fields = {status:[],model:["key"],tokenPlan:["key"],restoreDeepSeek:[],login:[],verify:["code"],cancel:[],start:[],stop:[],
     invite:[],revoke:["device"]};
   if (!frame || typeof frame.op !== "string" || !Object.hasOwn(fields,frame.op) ||
       Object.keys(frame).length !== 1 + fields[frame.op].length ||

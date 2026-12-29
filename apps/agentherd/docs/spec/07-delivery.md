@@ -872,6 +872,63 @@ document names, edit one version, recover a partial file and compare exact bytes
 The tests live in [personal-service](../../packages/personal-service/test). A passing
 simulation is not a claim about a sleeping Mac or a real Weixin account.
 
+### Standalone personal client
+
+In [the destination tests](../../apps/desktop/test/personal-build-destination.test.ts),
+choose a fresh output inside an installed Mac app or inside the client being packaged.
+Repeat through a directory alias. Require rejection before extraction and accept a
+separate sibling directory.
+
+Reject any new runtime import outside the inventory, linked or changed client files,
+and an unpinned Mac archive. Move the renderer or assets outside the package and
+link it back. Remove only the native prompt's execute permission. Require rejection
+both when creating the inventory and when checking it. Verify the final signature. In
+[the isolated client check](../../apps/desktop/test/check-personal-client.mjs),
+open the new client cold, pair the previous payload, switch to the new one and stop
+once. Supply a pre-ongoing build as the fourth argument. In separate unpaired homes,
+probe that build and the compatible previous build with 12 submissions and 9 model
+requests. Require the old reader to report 9 requests without submissions or send
+readiness. Reject it before moving the installed directory. Compare the build ID,
+directory identity, owner record, counters, invitations and stops. Require no sends.
+Roll back to the compatible candidate on the same profile, check both ongoing
+counters, remove the payload and reinstall it. Send one question and read the reply. Only the simulated SSH
+transport may spawn. Legacy approvals and callbacks must remain untouched. Check
+[the package inventory](../../apps/desktop/test/personal-runtime.test.ts) separately.
+
+### E2E-LULU-PERSONAL-INVENTORY
+
+From `apps/agentherd`, run `node packages/personal-service/bin/check-inventory.ts`.
+It reads two in-memory synthetic profiles and prints only aggregate counts.
+Expect 46 rows, two duplicates, 42 ready versions and two deletion markers
+across eight groups. The originals occupy 72 bytes across all versions
+and 31 bytes when counted once per distinct digest. Capacity allowances
+and the full peak remain unknown.
+
+In `packages/personal-service/test/inventory.test.ts`, check unchanged source
+records and SQLite change counts with writes disabled. Observe zero actions,
+intake, notifications or model calls. Separately import the same fixtures twice
+into an isolated writer and compare the audit proofs. Check exact links, changed
+text, conflicting identities, disputed ownership, equal-length corruption,
+partial uploads, terminal deletions, gaps across profiles and unsafe totals.
+Delete a message and an original at their existing revisions in another
+snapshot and replay the first snapshot. Require a match and no revival.
+Change only one stored lookup column at a time and verify that the previous
+reference fails and the audit rejects it. A changed opaque ID alone must
+also stop the audit even when the record still resolves.
+Withdraw a live message and its original at their existing revisions. Replay
+the earlier input and keep the action receipt without restoring either body.
+Check that an unpublished original, including a partial transfer, appears
+only in the offline audit. List, read and look up a saved sibling edition
+on the simulated device and through the evidence and pickup selectors.
+Ask for the current edition when the next slot is private. Expect the last
+visible edition. Edit that same edition. Verify a
+separate conflict copy and the unchanged private audit proof.
+Reopen an old writer's two-edition withdrawal without replay. Check device
+pages, context, search, unrelated receipts, a reply link and a second restart.
+Measure the retained bytes of a complete and partial retired original. Neither
+can produce a known physical peak from the visible inventory alone.
+These checks never open an existing profile or measure real archive sizes.
+
 ### E2E-LULU-SCOPED-MEMORY
 
 Use the synthetic owners, isolated SQLite databases and scripted Pi stream in
@@ -960,6 +1017,46 @@ understanding, production migration, remote delivery or actual provider access.
   Reject incomplete histories, altered original bytes and missing installed module
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
+
+### E2E-LULU-OFFLINE-RECOVERY
+
+Run `node packages/personal-service/bin/check-recovery.ts` from `apps/agentherd`.
+Check both synthetic source profiles, the eight history groups, exact mappings
+and a zero-addition replay. Interrupt the encrypted transfer after two verified
+chunks and resume it. Use a synthetic attachment larger than 16 MiB. Check old
+references, deleted history, accepted and unknown submissions, stopped work
+and revoked device credentials in a fresh isolated copy. Inject a stop in the
+backlog. Edit the old draft and withdraw new unsent work after takeover. Restore
+the reverse delta into a third fresh directory and check both versions, the
+stop, the receipts and the final sequence again. Count actual provider callbacks
+during replay. The expected count is zero.
+
+In `packages/personal-service/test/offline-recovery.test.ts`, reject an incorrect
+key, missing or reordered blocks, a changed same-size packet, an old checkpoint,
+a changed receipt, an incomplete upload, a missing module, a different account,
+an obsolete term, a discontinuous cursor and an incompatible counter range.
+Change the case of an earlier message or rewrite an edition and its checksum
+together. Remove an independent edition including its request. Reject each
+change. Accept an explicit deletion, retirement and a new edition. Interleave
+a delivery rejection and a cursor gap separately with the pause. Neither
+case can grant a new writer. Reject a cold import with configured providers
+or a prior forget marker but no owner row. Import a first-seen withdrawal
+twice. Require zero new messages, originals, deliveries and actions. Carry
+a scheduled reminder through a real stop, then try to retime, remove or
+reactivate it. Check pending and interrupted memory jobs in a detached copy,
+advance and rewind a forget marker, change a stopped watch at the same
+sequence, and try to advance it using an assistant reply or a stale source.
+Reject mismatched watch evidence. Accept a genuine later resume, forget,
+new watch and quiet control. Restore a stop from a mixed turn before and
+after a separate rejected change is settled. Reject attempts to reuse that
+turn to start or resume a watch. Retire sent content while keeping its sent
+action receipt. Refuse a delta that loses the receipt. Check cold imports
+of complete and partial retired originals against the actual upload,
+part and version tables. Capture and restore a legacy profile with a
+previously projected withdrawal. Verify that no partial image
+is published and that the old writer cannot act. The directories simulate
+machines. Do not use these results as evidence of
+physical failover, real phone delivery, full migration or live listener exclusion.
 
 ### E2E-LULU-PERSONAL-ORIGINALS
 
@@ -1115,6 +1212,178 @@ unattested text or a cancelled read. In the service test, connect this same
 adapter to the public loop and check that private context stays out of the
 search request. These fixtures do not contact the public internet.
 
+### E2E-LULU-MAIL-DRAFT-AND-DEFERRAL
+
+In `packages/personal-service/test/mail-model.test.ts`, use the Pi test
+stream to write A and then B. Propose A for “刚才那版”, C for a direct
+reply to B, and an old edition for a current or unnumbered report.
+Check that no wrong body is saved or submitted. Verify the latest draft,
+a direct quote of A, an explicit old edition and an independent writing
+request by inspecting the submitted bytes. A version in an address
+cannot select a document revision. Propose a nearby piece of advice or
+ordinary chat as the previous draft. No delivery action may be created.
+Remove the recorded composition before a conditional claim and check again.
+Exclude a draft and a document origin from automatic context. Check both the
+model input and the submission count. Select each again with an explicit
+quote or complete title. Exclude a draft while it waits for approval and
+check that the later claim cannot submit it.
+
+In `mail-service.test.ts`, make an earlier condition true while the
+classifier labels a direct pause as unrelated conversation. Insert a named
+recipient or the letter before the delivery verb. Move the addressed letter
+before the restriction too. Distinguish a name ending in 发 followed by a
+phone call from the same name followed by a mail command. Try pausing or
+cancelling a letter in either word order without a send verb. A quoted
+example or a subscription change must leave the pending letter alone.
+Try a named addressee without 给, stacked adverbs, 把 or 将 before the
+letter, 一下 after the verb, and 的发送 after the letter. Combine leading
+modifiers and a recipient with or without a count word. Compare an addressed
+subscription and quoted speech. Repeat with a later message
+in the same batch and after restart. Compare a reported pause, a title,
+a private draft, a new independent request and a targeted continuation.
+In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
+reopening and ticking a due week. Count zero submissions while held.
+In `recovery-checkpoints.test.ts`, recover holds with and without the
+optional order table and reject loss of a recorded order.
+In `scripts/lulu-v2/weixin/personal-channel.test.mjs`, produce the draft
+through the writer. A mixed or unsupported correction from the owner must
+block the next send. Outsider messages must leave the exact body and recipient
+intact. Replaying either page must not submit again.
+
+### E2E-LULU-PERSONAL-MAIL
+
+Use the isolated [Pi stream tests](../../packages/personal-service/test/mail-model.test.ts)
+for NL01–08. Compare advice and execution, drafting and writing for immediate
+delivery, resolving a recipient after each, and stopping or continuing an
+existing conditional request after a quotation. Inspect the actual tool list,
+full text, evidence ranges, step order, recipient source and version. Change the
+model output independently. Reject a truncated interpretation, extra CC, foreign
+address, late withdrawal, missing condition, wrong edition and bare recipient.
+Force an incorrect delivery proposal on a writing-only turn and omit or shorten
+a prerequisite. Check that the draft survives with no pending delivery. Place
+the same name in an unmarked title, a condition and the real destination. Check
+the exact source span. Supply a complete address after an unknown name. Repeat
+with actual directory choices, an unrelated address and a pause in the reply.
+Repeat with a direct prefix joined to an address, a different local part, a
+domain suffix, a path and a second address. Compare status inquiries with
+affirmative directives. Try to release a conditional step through a status
+question or a qualified clarification. Check that neither creates a submission.
+Exclude an attachment explicitly and request another file in a separate clause.
+Bracket the body, saved copy and attachment separately and together.
+Use a published V1 body with a later V2, and a copy title containing V2.
+Check the exact V1 bytes in the copy and envelope. Compare duplicate names,
+two body titles, a conflicting quote, a proposed substitute, an unnamed
+stale edition, and a private save misclassified as delivery. Change the
+source or publish another edition before a conditional claim.
+Inspect the model candidates and
+verify the attached bytes for the requested edition. With a missing edition,
+check the precise file label on the receipt and the original source range.
+Extend a proposed private copy name across a status question, a prerequisite
+or a missing photo, with and without punctuation. Preserve the chat draft
+without storing the false title or creating a delivery step. Compare a marked
+free-form name and a short copy name. Supply an address whose local part starts
+with `to`. Try the full address, a truncated proposal and a separate English
+prefix. Check the exact envelope and continuation range. Offer a date, duration
+or cadence to the one-shot workflow. Even a positive condition snapshot must
+leave zero steps. Keep a date inside a marked title and address literal.
+Try a holiday, a month boundary, an unknown prerequisite and a second
+action joined to a review. Only supported workflow facts can reach the
+satisfaction callback. Check a review plus every advisor's signature as
+one literal condition. Deny or defer a marked private save, truncate a name
+before a number and cite only the later delivery. Check the artifact list
+for zero writes. Repeat for a standalone save and a failed attachment.
+Compare an affirmative private save and a quoted body with a new copy name.
+Omit the edition of a marked attachment. Only an independently requested
+copy may be stored. No attachment manifest or submission may result.
+Repeat with two complete file clauses and a bare filename without a
+version. Read back the exact private bytes. Append a retraction to the
+filename before the version. Expect zero new copies. Place the workflow
+condition after a separate save. Check the copy now and the submission
+only after the workflow passes.
+
+In `mail-service.test.ts`, answer a request for a name and a request to
+choose between names. Quote an unrelated chat, a lookalike status or a
+corrected question. Expect zero claims. Compare a direct reply to the
+request, its actual question and an unquoted adjacent answer. In
+`mail-delivery.test.ts`, correct the question or remove its recorded link
+before a condition or a weekly slot becomes due. No retry may submit it.
+
+Propose a recipient that includes a denial, a delayed save, a date, another
+action or a file request. Repeat without punctuation, with a matching
+directory label, an author reference, a mismatched address type and a
+shortened name. Try a new name or address on the next turn. Check for
+zero copies, claims and submissions. Omit a known ambiguous name and
+try to replace the choices with an address. Compare a verified short name,
+a complete address and a genuine unknown salutation followed by a direct
+answer. Check both source ranges and the actual envelope.
+
+Give the scripted Pi model two verified contacts with overlapping names and
+different addresses. End the longer name with a delivery verb. Propose both
+names for the same writing-only request. Expect only the chat draft. Add a
+separate directive before or after the full name, then try a separated
+short name. Inspect the exact destination, evidence ranges and submission
+count. Repeat as a direct reply and a weekly mandate with a matching final.
+Try to hide a date, denial or enclosure in a matching label. Check for zero
+copies, actions, occurrences and submissions. Make directory lookup throw
+before selection. Check the outage message and the bytes of an independent
+copy, then try a replacement address. Compare a direct address during the
+outage. Add a newly matching contact before a reply or a longer label over
+the only delivery verb before retry. Change or lose the target before a
+weekly occurrence. Neither retry nor a repeated tick can submit the old
+interpretation.
+
+Remove the shorter contact. Give the only verified name a denial, a time
+or a request to attach a picture. Repeat as a direct reply, a choice
+qualifier, a conditional retry and a weekly request with a matching final.
+Check the retained draft, the request for a complete address and zero
+unintended writes or submissions. Compare a clear teacher title and a
+complete name ending in a delivery verb. Mix a valid choice with an
+unverified match or a bad address before the first instruction and before
+a reply. Try empty and duplicate identifiers and an empty qualifier.
+Verify that the chat draft and private copy survive, no free replacement
+address is accepted and the directory problem is visible. Compare a real
+empty result and invalid records for another owner or another name.
+Add blank, whitespace-only and unrelated malformed names before selection,
+a conditional retry and a weekly occurrence. The original target must
+receive one envelope and the standing rule must survive. Compare a broken
+matching label and an unverified namesake. Neither can permit a different
+address or a submission.
+
+In `mail-delivery.test.ts`, register two weekly reports. Quote the first
+request or its receipt and propose the second ID. Try a conflicting stop,
+a missing ID, a truncated citation, a corrected receipt, and unquoted
+rules sharing both title and recipient. Tick all three slots twice. Check
+that the old target is held, no replacement is armed and an unrelated
+report still runs. Compare a verified exact reply, one unique unquoted
+match, a follow-up to a mistaken revision, and a separate explicit pause.
+Check the bytes, prior receipts and submission count across a processed week.
+
+In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
+verify body, attachment and weekly results separately. Compare exact bytes,
+then corrupt, retire or rename the source, revoke support and change the account.
+A name inside a filename must never become a destination. A quoted body can
+have an independent named attachment. Request two files with only one in
+storage. Omit a requested edition or disable attachment support. Verify zero
+mail claims and retrieve the exact independently saved bytes through a fake
+owner pickup. Request a weekly attachment, advance to a matching final and
+check that no body-only schedule or submission exists. Repeat with the file
+instruction hidden in the proposed title, condition or recipient. For a
+recipient that includes a request to enclose photos, supply only a name
+on the next turn. Inspect the standing rule, due occurrence and envelope
+counts. Compare a genuine unknown recipient and valid reply. A matching final under
+the false title cannot trigger a submission. Supply a final with the same
+literal condition as a request to enclose photos. Advance to the due minute
+and expect no rule, occurrence or submission. Compare an explicit final
+with a complete approval condition in both supported languages. Verify an
+ordinary unmarked title and a marked title about attachments. Inject a local clock, repeated ticks,
+an absent or conflicting final, different time zones, revised rules, a stop,
+a gap, interruption before claim and timeout after claim. Reopen the writer.
+Inspect receipts and count actual submissions across recovery. Retain the
+[paired service](../../packages/personal-service/test/mail-service.test.ts) and
+[action fault](../../packages/personal-service/test/action-faults.test.ts) checks
+for WX01, WX02, WX08, T04–06 and T13. Scripted streams and local adapters do
+not measure a real model or prove live email delivery.
+
 ### E2E-LULU-PERSONAL-HOST
 
 Build into a new directory. Run `packages/personal-service/bin/check-host.mjs` against it.
@@ -1142,6 +1411,60 @@ must retain the original device, cursor and downloads without replaying old work
 Interrupt a submitted phone answer with a gap or listener loss. Drain before and after
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
+
+### E2E-LULU-WEIXIN-REPLY-WINDOW
+
+During an isolated writer handover, complete a receipt lookup while the source
+is settling. A confirmed login expiry must stop the switch before creating a
+manifest. An ordinary late refusal may settle the part without freezing the
+binding. Both controls use one submission and never retry an unknown result.
+
+
+
+Use a synthetic owner, a controlled clock, isolated SQLite and simulated HTTP.
+Run the personal service reply-window and reminder tests, the outer personal
+channel, managed listener and original tests, and the desktop owner-control
+and owner-session tests. Verify that a refusal during backoff preserves the
+cursor and listener. A new direct message can reply. A late refusal from
+the previous window cannot disable it. Keep an explicit session failure closed.
+At exactly 24 hours suppress sending even if polls continue. Ensure a restart,
+desktop input, an unresolved quote, a replay or conflicting events cannot
+extend the deadline. Ask about remaining time without exposing IDs or credentials.
+Check an old controller, a restricted sender, local clock changes and stale status.
+
+In `personal-channel.test.mjs`, compare a desktop stop, a completed answer
+and a running answer with the first eligible phone event. Check the timeline,
+the exact order of sent text and zero attempts for retired copies. Test a
+missing credential and a refresh within an open window separately.
+In `personal-listener.test.mjs`, queue an independent reply alongside a
+confirmation. At the exact due time, send only the reminder. The next
+desktop turn releases the queued reply once and leaves the confirmation retired.
+
+Schedule and move a reminder across the deadline. Preserve cancellation through
+catch-up. Allow one still-valid first submission at 30 minutes late, then repeat
+at 30 minutes plus 1 ms and expect only a grouped report. Reject the report and
+check that it produces no follow-up loop. Restart with unknown or accepted parts.
+Never send those parts again. Roll the service clock back 90 seconds after
+expiry, drain and restart. Verify that only a fresh eligible owner text restores
+sending. Roll back a receive transaction across expiry and retry the checkpoint.
+After 31 minutes, move an untouched appointment with a fresh instruction before
+and after retirement. Only the revised reminder may fire. Hold the same request
+from backlog. Move it only on a fresh owner request. With two appointments,
+restart after a recovered move. Fire the unrelated one, cancel the paused one
+and suppress its obsolete prompt. Quote the original confirmation from a phone
+or desktop to cancel that exact paused revision. Try another appointment's
+confirmation and keep the request on hold. Refuse to rearm seen, accepted,
+unknown or rejected parts.
+
+Keep the last refusal code and time through restart, a fresh message and a
+success. Replace it only on a new matching refusal. Verify that a binding
+change clears the pair and that neither field reaches the owner view.
+Compare seven and eight projected parts at scheduling and revision. Include
+the confirmation, desktop copies, earlier and simultaneous appointments and
+split messages. Exclude later appointments and seen or superseded copies.
+At 59,999 and 60,000 ms late, compare the estimate with the actual split.
+The estimate must not change the queue, counters or send gate.
+These fixtures cannot establish phone visibility.
 
 ### E2E-LULU-EXPLICIT-REMINDERS
 
@@ -1178,12 +1501,15 @@ isolated fake HTTP fixture. Run the outer `transport-layout.test.mjs` against a
 release directory that links to the installed locked SDK. Its transport must load
 with network access disabled. Prove management is available before chat, a second
 daemon fails and a long profile path works. Cancel a QR via command and EOF, expire
-one, reject a wrong login and retry a verification prompt. Accept a matching scan
-only. Check one-use pinned TLS pairing, revocation and invitation file retirement.
+one, reject a wrong login and retry a verification prompt. Keep the initial
+bot fixed. Check one-use pinned TLS pairing, revocation and invitation file retirement.
 Abort a real SQLite device deletion. Expect `storage` and a working token. Repair
 the write and retry, then require HTTP 401 and `device` on a repeat. Change the
 host request limit while paused and compare the active count. Restart between
 renewal and activation and require a new scan in both status and start.
+Before rotating a bot, seed a future appointment. An interrupted rotation must
+not consume it. Once activated, unrelated input from the new bot must not rearm
+the old appointment, even if scheduling was disabled during recovery.
 
 Check the redirect mode on every provider request. Simulate a redirect on the first
 phone answer. Require one charged submission and one unknown receipt. Crash the
@@ -1193,6 +1519,14 @@ durable cap across renewal. Return three HTTP 503 responses. Keep device access
 and report a failed model response independently. Restore the provider and require
 automatic polling with the same exhausted cap. Reject a wrong generation, missing database,
 symlink, unsafe mode and altered seal. Check the diagnostic and storage boundaries.
+
+Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --renewal`
+with the isolated providers. Reject a different sender, a new bot on a healthy
+profile and a mismatched selection. During expiry, interrupt the database write
+after updating the selection. Restart and require a fresh owner scan. Retain
+the device, history, feature choices and counters. Start with an empty cursor,
+drain, and use only a new owner message for a reply. Also rotate directly on a
+profile with five selected features.
 
 Run `node packages/personal-service/bin/check-manager.mjs BUILT_DIRECTORY --usage`
 with the same isolated providers. Reject missing, partial, duplicate, oversized,
@@ -1207,6 +1541,15 @@ send results, restart and fail a model request. Deny both transports after a liv
 policy fault. Return to the pilot with both limits exhausted. Check that chat
 cannot opt in, the last safe reservation succeeds and neither counter can wrap.
 Check paused and running totals and the conservative legacy fields.
+
+In `managed-pause.mjs`, interrupt an uncommitted usage change after dirty
+pages reach disk. Confirm SQLite reports error 776. Status must leave the
+database and journal intact. Pause explicitly, verify both committed counts
+and restart the manager without starting chat. Keep the original model and
+send counts. Reject a missing, empty, malformed, linked, replaced or public
+database, a changed generation, a busy writer and a missing usage policy.
+Check that a legacy profile can still read a clean database but cannot settle
+a hot journal without a verified file identity.
 
 In the outer [managed listener test](../../../../scripts/lulu-v2/weixin/personal-managed.test.mjs),
 advance a synthetic clock through two outages longer than three failed reads.
@@ -1381,7 +1724,10 @@ start a topic without supplying a field or deadline, pause it, deny a private
 projection and preserve a job's scope. In `web-sources.test.ts`, move from a
 general or recent index to an unseen publisher. Check a second read, a changed
 paragraph, an unrelated article, a conflicting edition, missing body evidence,
-expired dates, origin narrowing and compressed response limits. Record real
+expired dates and compressed response limits. Select one exact HTTPS origin.
+Keep its article in both indexes. Exclude a sibling host, a subdomain and
+a login page. Reject paths, duplicate origins and the search endpoints in
+the selection. Record real
 network reads, real model decisions and delivery evidence separately.
 
 ### E2E-LULU-PRIVATE-RESEARCH
@@ -1425,4 +1771,109 @@ or model. Require valid, unprepared and inactive. Reject a non-private
 parent, binding override, duplicate feature, mail or missing research policy.
 Do not print the request. The normal build keeps the v1 contract. Repeat
 the build with `--without-mail` and reject any rendered sender module.
+In `apps/desktop/test/personal-service-mail-build.test.ts`, inspect both module
+lists and run both outputs in Node. Only the ordinary service may export
+`createMailClassifier` or accept a v1 mail adapter. Check that the restricted
+build has no classifier tool or submission call, rejects direct mail options,
+and still holds an existing letter on an addressed pause.
 The operator must never appear under the signed Weixin program directory.
+
+### E2E-LULU-TOKEN-PLAN
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --token-plan`
+against an isolated built directory. Pair once, pause, select the plan, and use
+the same device and history. Reject a running change, a reused or mismatched key
+and a caller-supplied URL. Restart the manager. A simulated 401 must consume one
+attempt and must not submit to the original provider. Pause and explicitly restore.
+Verify that all four attempts remain counted and neither credential appears in plaintext.
+The transport tests also cover tool continuations, reminders, memory and research.
+
+### E2E-LULU-PROJECT-DEVICE
+
+In an isolated directory, build and install the
+[optional package](../../packages/project-extension/README.md) offline. Check
+both installed guides byte for byte against the English and Simplified Chinese
+sources. Before installation, confirm that chat works and a project request cannot run. Register
+one read-only patch task on one device with a private journal. Assert that only a
+hello and one run cross the boundary. After uninstalling, use the same paired
+session to find the completion notice and its source in history. Read the exact
+patch from that source in the catalog, refuse a different owner, check that the
+patch applies and ask another ordinary question. Reject an independent project
+route on managed and standalone reminder profiles. From a paired desktop on the
+read-only host and during managed recovery, check that a project command costs
+no model turn and an ordinary follow-up gets one. On a healthy connection send
+a delayed phone run after a newer desktop stop or chat. Check that it appears
+once in history, advances the cursor and sends no frames. A fresh run must work. No code
+change is made to the user's project. Run
+[device tests](../../packages/project-extension/test/device.test.ts) for duplicate
+requests, cancellation, corrupt receipts, recovery, device replacement, version
+mismatch, expired authority and a changed file. Interrupt hello and drain an
+empty page both before and after the delayed reply. Expect one hello and no run.
+Also queue an input just before and during a gap. Only a fresh command after
+recovery may perform a handshake. On the final recovery page, deliver an old
+run dated before, at and after the last successful poll. Check for zero frames
+across restart, a normal chat reply and one fresh run after recovery.
+Deliver a valid cancel before the run, reopen the device journal and deliver the
+same run again. Expect no execution. A cancelled ticket cannot replace an existing
+completion. Query a running task and send ordinary chat through a paired device.
+Verify that the job continues and two later lookups save one result. Repeat with
+explicit cancellation, owner stop, correction, binding loss and shutdown. Verify
+that each interrupts the active job. Have the transport return the device's
+running status or lose the reply while the handler is still busy. Repeat each
+interruption after ordinary chat and reject the late output. In the service
+bridge, keep the watch through an unknown, mismatched or corrupt lookup.
+Verify cleanup on a confirmed terminal response and on expiry without a poll.
+Send a quoted cancellation and chat in
+both orders, then send chat during each cancellation exchange. Check that chat
+can finish while the exchange waits. Repeat with a late phone cancellation,
+two tickets, duplicate input, a withdrawn control, an unrelated quote and a
+different owner. Only the cited active tickets may stop. No external account
+or production project is needed.
+
+### E2E-LULU-ACCEPTANCE-EVIDENCE
+
+Run `packages/personal-service/test/acceptance.test.ts` offline. Check 24 research cases,
+eight mail cases and six independent controls. Try a copied deck, repeated tickets, an
+allocation reused with another deck, unfunded mail and excess provider turns. Expect no
+extra authorized calls. Reject zero, fractional and excessive request limits before the
+first call. Narrow a run to one request, catch the second reservation failure and try a
+late lookup and reservation. Both must fail. Exhaust requests or spending midway through
+a later encounter. Keep the earlier grade, report one interrupted row and unknown charge,
+and exclude that row from scores and faults with or without a review.
+
+Inspect the first forbidden lookup even if the adapter catches
+the error, attempts another turn or never resolves. Verify a failed choice, one blocked
+attempt and unknown cost. Reject fabricated tool history, self-review, wrong targets and
+editions, late replies and results from another revision.
+
+Try a fixed original address, an identifier before the index read and a prior deck's
+locator. Only the first read followed by a matching search unlocks the PA03A original.
+Contrast PA03B, where an extra lookup costs the grade. Grade both PA04 variants without
+reading the index and expect two source errors. Read both variants and inspect the actual
+correction and the repost separately. A synthetic grade tests accounting only.
+
+Compare a phone record to an independent trial window, message, digest and sequence range.
+Reuse one acceptance reference across two parts, reverse submission times, omit a fragment,
+substitute both body digests, change the binding or replace owner receipt with an adapter
+response. Report gaps for each, including malformed records. Accept distinct log entries
+without remote IDs. A short first read or a second notification also fails the claim.
+Try a new trial label over old observations, a rehearsed fragment, a virtual clock,
+simulated sleep, a phone question during an otherwise quiet sleep and a sequence too short
+for the reported turns. Reject preset or unrelated discoveries, late source checks and an
+unverified recovery reference. Keep a phone-initiated reply as a separate positive control.
+These checks establish neither real model quality nor phone delivery.
+
+### E2E-LULU-MANAGED-JOURNEY
+
+Run `packages/personal-service/test/managed-journey.test.ts` offline. Keep the generated
+topic and initial request fixed while changing the first read. Compare a complete original
+with an index that needs a new query. Expect silence while busy, one checked opening and
+one simulated submission. Receive the comparison on the simulated phone, add an exclusion
+and quote the earlier comparison to save it. After restart verify the bytes, exclusion,
+stop, memory, same-order catch-up and desktop follow-up. Check the paired device's stored
+progress against the pre-read head. A second read adds nothing after a complete first read.
+Truncate the page after the comparison while retaining its advertised head. The first read
+must fail the check and the second must return the missing tail. Also reject a substituted
+message ID or an acknowledgement that did not advance the stored cursor.
+With no owner evidence, an unreadable original, a withdrawal, a revision during the wait
+or a changed policy, assert zero openings and inspect the stage actually reached.

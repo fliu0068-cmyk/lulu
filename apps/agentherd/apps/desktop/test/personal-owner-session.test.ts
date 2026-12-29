@@ -261,6 +261,69 @@ it("keeps a paired Mac on refresh during a receive outage and catch-up", async (
   }
 });
 
+it("keeps receiving when a response is limited, then refreshes without a scan", async () => {
+  const { owner, execute, state } = fixture();
+  const asOf = Date.UTC(2026, 11, 29);
+  const window = {
+    state: "limited",
+    asOf,
+    lastInboundAt: asOf - 60_000,
+    expiresAt: asOf + 86_340_000,
+    accepted: 2,
+    uncertain: 1,
+  };
+  const frame = {
+    ...settled,
+    weixin: "polling",
+    usagePolicy: "pilot",
+    ongoingCanSend: false,
+    submissions: 3,
+    remainingSends: 3,
+  };
+  try {
+    await owner.start(Promise.resolve(folder));
+    await owner.act(0, "connect");
+    const refresh = () => owner.act(owner.read().scope, "refresh");
+    execute
+      .mockClear()
+      .mockResolvedValueOnce({ ...frame, replyWindow: { ...window, extra: "private" } });
+    await refresh();
+    expect(owner.read().status).toMatchObject({ weixin: "polling", canSend: false });
+    expect(JSON.stringify(state.mock.calls)).not.toContain("private");
+    const [action, , help, heading] = nextStep(owner.read());
+    expect(action).toBe("refresh");
+    expect(heading).toContain("受限");
+    expect(help).toMatch(/收信.*微信.*文字/);
+    expect(help + heading).not.toMatch(/暂停|扫码|失效/);
+    execute.mockResolvedValueOnce({
+      ...frame,
+      canSend: true,
+      replyWindow: {
+        ...window,
+        state: "open",
+        lastInboundAt: asOf,
+        expiresAt: asOf + 86_400_000,
+        accepted: 0,
+        uncertain: 0,
+      },
+    });
+    await refresh();
+    expect(nextStep(owner.read())[3]).toContain("具备回复条件");
+    expect(owner.read().status?.replyWindow?.accepted).toBe(0);
+    execute.mockResolvedValueOnce({ ...frame, replyWindow: { ...window, state: "invalid" } });
+    await refresh();
+    expect(owner.read().status).toBeUndefined();
+    expect(owner.read().checked).toBeUndefined();
+    expect(execute.mock.calls.map(([, request]) => request.op)).toEqual([
+      "status",
+      "status",
+      "status",
+    ]);
+  } finally {
+    owner.close();
+  }
+});
+
 it("keeps a paired Mac on pause before a same-account scan when login expires", async () => {
   const { owner, execute } = fixture();
   try {
@@ -325,4 +388,34 @@ it("offers an explicit pause before renewing an expired automatic resume", async
   } finally {
     owner.close();
   }
+});
+
+it("keeps one model selection for the same connection and refuses changes on legacy or running hosts", async () => {
+  const { owner, execute, profile } = fixture();
+  await owner.start(Promise.resolve(undefined));
+  await owner.act(0, "choose");
+  const snapshot = profile.read();
+  await owner.act(0, "tokenPlan");
+  expect(execute.mock.calls.map(([, c]) => c.op)).not.toContain("tokenPlan");
+  let modelRoute = "deepseek-flash",
+    service = "stopped";
+  execute.mockImplementation(async (_open, c) => {
+    if (c.op === "tokenPlan") modelRoute = "deepseek-v4.1-flash-1214";
+    if (c.op === "restoreDeepSeek") modelRoute = "deepseek-flash";
+    if (c.op === "status") return { ...settled, service, modelRoute };
+    return { ok: true };
+  });
+  await owner.act(0, "refresh");
+  await owner.act(0, "tokenPlan");
+  expect(owner.read().status?.modelRoute).toBe("deepseek-v4.1-flash-1214");
+  service = "running";
+  await owner.act(0, "refresh");
+  await owner.act(0, "restoreDeepSeek");
+  expect(modelRoute).toBe("deepseek-v4.1-flash-1214");
+  service = "stopped";
+  await owner.act(0, "refresh");
+  await owner.act(0, "restoreDeepSeek");
+  expect(owner.read().status?.modelRoute).toBe("deepseek-flash");
+  expect(profile.read()).toEqual(snapshot);
+  owner.close();
 });

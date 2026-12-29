@@ -37,7 +37,42 @@ globalThis.fetch = async (input, init) => {
   if (req.redirect !== "error") note("redirect permitted");
   const mode = scenario();
   const json = (value) => Response.json(value);
+  if (
+    url.href ===
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"
+  ) {
+    const body = await req.json();
+    if (
+      !mode.startsWith("switch") ||
+      req.method !== "POST" ||
+      req.redirect !== "error" ||
+      req.headers.get("authorization") !== "Bearer sk-sp-" + synthetic("target") ||
+      body.model !== "deepseek-v4.1-flash-1214" ||
+      body.enable_thinking !== false ||
+      body.stream !== true ||
+      body.max_tokens !== 128
+    )
+      unsafe();
+    note("tokenPlan");
+    if (mode === "switch-failure") return new Response(null, { status: 401 });
+    const data = JSON.stringify({
+      id: "fixture",
+      object: "chat.completion.chunk",
+      model: body.model,
+      choices: [
+        { index: 0, delta: { role: "assistant", content: "套餐合成回答" }, finish_reason: "stop" },
+      ],
+    });
+    return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
   if (url.origin === "https://api.deepseek.com" && url.pathname === "/chat/completions") {
+    if (
+      mode.startsWith("switch") &&
+      req.headers.get("authorization") !== "Bearer sk-" + synthetic("original")
+    )
+      unsafe();
     const body = await req.json();
     if (body.model !== "deepseek-flash" || body.max_tokens !== 128) throw Error("model");
     note("model");
@@ -97,7 +132,7 @@ globalThis.fetch = async (input, init) => {
         ilink_user_id: mode === "other" ? "different" : owner,
         ilink_bot_id: mode === "bot" ? "other" : bot,
         baseurl: mode === "invalid" ? "http://example.invalid" : url.origin,
-        bot_token: synthetic("login"),
+        bot_token: synthetic(mode === "bot" ? "new login" : "login"),
       });
     }
     case "/ilink/bot/getuploadurl": {
@@ -127,6 +162,29 @@ globalThis.fetch = async (input, init) => {
     }
     case "/ilink/bot/getupdates": {
       const body = await req.json();
+      if (mode === "bot" || mode === "new-owner-message") {
+        if (req.headers.get("authorization") !== `Bearer ${synthetic("new login")}`) unsafe();
+        if (!body.get_updates_buf) return json({ ret: 0, msgs: [], get_updates_buf: "new-drain" });
+        if (!["new-drain", "new-received"].includes(body.get_updates_buf)) unsafe();
+        if (mode === "new-owner-message" && body.get_updates_buf === "new-drain")
+          return json({
+            ret: 0,
+            get_updates_buf: "new-received",
+            msgs: [
+              {
+                from_user_id: owner,
+                to_user_id: "other",
+                message_type: 1,
+                message_id: "821",
+                create_time_ms: Date.now(),
+                context_token: synthetic("new context"),
+                item_list: [{ type: 1, text_item: { text: "合成提问" } }],
+              },
+            ],
+          });
+        await delay(10, undefined, { signal: req.signal });
+        return json({ ret: 0, msgs: [], get_updates_buf: body.get_updates_buf });
+      }
       if (mode === "expired-poll") return json({ ret: -14 });
       if (mode === "recover-poll") note("recovered");
       if (mode === "offline") {
@@ -171,7 +229,15 @@ globalThis.fetch = async (input, init) => {
     }
     case "/ilink/bot/sendmessage": {
       const { msg } = await req.json();
-      if (msg.to_user_id !== owner || msg.context_token !== synthetic("context")) {
+      if (mode === "new-owner-message") {
+        if (
+          req.headers.get("authorization") !== `Bearer ${synthetic("new login")}` ||
+          msg.to_user_id !== owner ||
+          msg.context_token !== synthetic("new context")
+        )
+          unsafe();
+        note("new reply");
+      } else if (msg.to_user_id !== owner || msg.context_token !== synthetic("context")) {
         note("unsafe");
         throw Error("context mismatch");
       }

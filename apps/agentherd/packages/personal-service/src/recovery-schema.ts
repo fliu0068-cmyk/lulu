@@ -10,7 +10,9 @@ import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { OwnerMemory } from "./memory.ts";
 import { Presence } from "./presence.ts";
-import { hasReminders, installReminders } from "./reminders.ts";
+import { pendingReminders } from "./reminder-delivery.ts";
+import { hasReminders, installReminders, retireReminderReports } from "./reminders.ts";
+import { installReplyWindow } from "./reply-window.ts";
 import { Research } from "./research.ts";
 import { PersonalService } from "./run.ts";
 
@@ -35,6 +37,7 @@ type ModuleName =
   | "discoveryAssertions"
   | "mailOrder"
   | "mail"
+  | "replyWindow"
   | "reminders";
 
 function added(before: Set<string>, after: Set<string>) {
@@ -78,6 +81,8 @@ function references() {
     new OwnerMemory(service.store, service.timeline).close();
     const memory = objects(service.store.db);
     installInterestHolds(service.store.db);
+    const holds = objects(service.store.db);
+    installReplyWindow(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
       ["order", added(required, order)],
@@ -91,7 +96,8 @@ function references() {
       ["reminders", added(mail, reminders)],
       ["model", added(reminders, model)],
       ["memory", added(model, memory)],
-      ["memoryInterestHolds", added(memory, supported)],
+      ["memoryInterestHolds", added(memory, holds)],
+      ["replyWindow", added(holds, supported)],
     ];
     return { required, supported, groups };
   } finally {
@@ -105,7 +111,7 @@ function verifyOriginals(db: DatabaseSync) {
   const versions = db.prepare(`SELECT owner,artifact,version FROM pa_versions v
     WHERE NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)`);
   for (const row of versions.iterate()) {
-    if (!files.read(String(row.owner), String(row.artifact), Number(row.version))) {
+    if (!files.readForAudit(String(row.owner), String(row.artifact), Number(row.version))) {
       throw Error("Published original failed recovery integrity check");
     }
   }
@@ -161,6 +167,9 @@ export function verifyDatabase(db: DatabaseSync, previouslyInstalled?: ReadonlyS
 // Only the private backup is changed. Historical receipts, stop positions,
 // cursor values, conflicting versions and per-device progress remain evidence.
 export function deactivateBackup(db: DatabaseSync) {
+  const retireJobs = hasMemoryJobs(db)
+    ? "UPDATE personal_memory_jobs SET state='discarded',reason='restored' WHERE state NOT IN ('done','discarded');"
+    : "";
   // Preserve admission only for evidence already tied to a resolved source. Never
   // infer it from a non-actionable row, including a previously interrupted turn.
   // A later explicit resolution can leave the earlier uncertainty reason in place.
@@ -182,6 +191,7 @@ export function deactivateBackup(db: DatabaseSync) {
     PRAGMA secure_delete=ON;
     BEGIN IMMEDIATE;
     ${hasReminders(db) ? "UPDATE personal_reminders SET reason='restored' WHERE reason IS NULL;" : ""}
+    ${retireJobs}
     ${memorySources}
     UPDATE personal_inbox SET actionable=0,
       status=CASE WHEN status IN ('pending','processing','held') THEN 'stopped' ELSE status END
@@ -193,14 +203,38 @@ export function deactivateBackup(db: DatabaseSync) {
     UPDATE personal_bindings SET blocked=1,recovering=1;
     DELETE FROM personal_pairs;
     UPDATE personal_devices SET token='revoked:' || device;
-    COMMIT;
   `);
+  try {
+    retireReminderReports(db);
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function hasMemoryJobs(db: DatabaseSync) {
+  return !!db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_memory_jobs'")
+    .get();
 }
 
 export function verifyInactive(db: DatabaseSync) {
   if (
+    hasMemoryJobs(db) &&
+    db
+      .prepare("SELECT 1 FROM personal_memory_jobs WHERE state NOT IN ('done','discarded') LIMIT 1")
+      .get()
+  )
+    throw Error("Recovery copy still contains active memory jobs");
+  if (
     hasReminders(db) &&
-    db.prepare("SELECT 1 FROM personal_reminders WHERE reason IS NULL LIMIT 1").get()
+    db
+      .prepare(
+        `SELECT 1 FROM personal_reminders
+         WHERE reason IS NULL OR reason IN ${pendingReminders} OR reason GLOB '*-pending' LIMIT 1`,
+      )
+      .get()
   )
     throw Error("Recovery copy still contains active reminders");
   if (

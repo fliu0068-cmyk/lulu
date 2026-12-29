@@ -140,7 +140,7 @@ export class Actions {
     const held = this.store.db
       .prepare(`INSERT OR IGNORE INTO personal_action_holds(owner,id,seq)
         SELECT owner,id,? FROM personal_actions
-        WHERE owner=? AND seq<? AND step='mail:body' AND state='ready'`)
+        WHERE owner=? AND seq<? AND step IN ('mail:body','mail:attachment','mail:weekly') AND state='ready'`)
       .run(seq, owner, seq);
     if (!held.changes) return;
     installMailHoldOrder(this.store.db);
@@ -150,21 +150,24 @@ export class Actions {
       .prepare(`INSERT INTO personal_mail_hold_order(owner,id,seq,position)
         SELECT h.owner,h.id,h.seq,row_number() OVER (ORDER BY a.seq)
         FROM personal_action_holds h JOIN personal_actions a USING(owner,id)
-        WHERE h.owner=? AND h.seq=? AND a.step='mail:body'`)
+        WHERE h.owner=? AND h.seq=? AND a.step IN ('mail:body','mail:attachment','mail:weekly')`)
       .run(owner, seq);
   }
 
   /** Decide about *existing* work separately from the operation requested this turn. */
-  assess(owner: string, seq: number, impact: PendingImpact | undefined, resumeMail?: string) {
+  assess(owner: string, seq: number, impact: PendingImpact | undefined, resumeMailId?: string) {
     return this.store.write(() => {
       const { db } = this.store;
       const prior = this.list(owner).filter((a) => a.state === "ready" && a.seq < seq);
       if (typeof impact === "object" && !prior.some((a) => a.source === impact.stop))
         throw Error("No matching pending operation");
-      if (resumeMail && typeof impact === "object") throw Error("Conflicting prior instructions");
+      if (resumeMailId && typeof impact === "object") throw Error("Conflicting prior instructions");
       let note = "";
       for (const action of prior) {
-        if (action.source === resumeMail && action.step === "mail:body") {
+        if (
+          action.id === resumeMailId &&
+          ["mail:body", "mail:attachment", "mail:weekly"].includes(action.step)
+        ) {
           // Only semantic uncertainty observed while this exact step was waiting can
           // be superseded. Other steps retain their own holds. Invalid sources stay held.
           db.prepare(`UPDATE personal_inbox SET status='resolved',actionable=0

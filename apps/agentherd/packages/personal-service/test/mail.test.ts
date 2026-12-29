@@ -316,7 +316,10 @@ test("T06: a contact from a quoted message is absent from the owner instruction"
   const body = { kind: "message" as const, id: ref.id, version: 1 };
   const input = x.desk("这条你怎么看？", ref.id);
   x.decisions.push({ op: "send", body, recipient });
-  expect((await x.mail.handle(owner, input.id)).state).toBe("needs-recipient");
+  expect((await x.mail.handle(owner, input.id)).state).toBe("held");
+  x.decisions.push({ op: "supply-recipient", request: input.id, recipient });
+  await x.mail.handle(owner, x.desk(teacher.name).id);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
   expect(x.send).not.toHaveBeenCalled();
 });
 
@@ -408,7 +411,14 @@ test.each(["other-owner", "unverified", "invalid-address"] as const)(
   },
 );
 
-test("a deferred mail step survives a restart even after its inbox turn was resolved", async () => {
+test.each([
+  "先别投，只写一版简历",
+  "写一封信，别发。",
+  "先别给王老师发。",
+  "请不要把那封邮件发出去。",
+  "请暂停这封邮件的发送。",
+  "王老师那封邮件先别发。",
+])("a deferred mail step survives a restart after %s", async (text) => {
   const path = file();
   const x = fixture(path, { satisfied: () => false });
   const body = x.version();
@@ -416,7 +426,7 @@ test("a deferred mail step survives a restart even after its inbox turn was reso
   x.decisions.push({ op: "send", recipient, body, when: "通过" });
   const initial = await x.mail.handle(owner, original.id);
   expect(initial.state).toBe("ready");
-  const privateTurn = x.desk("先别投，只写一版简历");
+  const privateTurn = x.desk(text);
   x.s.inbox.resolve(owner, privateTurn.seq, "unrelated");
   x.s.close();
   const y = fixture(path, { satisfied: () => true });
@@ -432,7 +442,7 @@ test.each([false, true])(
     const path = file();
     const x = fixture(path, { satisfied: () => false });
     for (const draft of ["First", "Second"]) {
-      const input = x.desk(`通过后把${draft}发给王老师`);
+      const input = x.desk("通过后给王老师写好就发。");
       x.decisions.push({
         op: "compose-send",
         draft,
@@ -473,7 +483,7 @@ async function repeatedHolds(legacy: boolean, keepFirst = false) {
   const path = file();
   const x = fixture(path, { satisfied: () => false });
   const queue = async (f: typeof x, draft: string) => {
-    const input = f.s.inbox.desktop(owner, `mail-${draft}`, `通过后把${draft}发给王老师`);
+    const input = f.s.inbox.desktop(owner, `mail-${draft}`, "通过后给王老师写好就发。");
     if (!input) throw Error("missing mail");
     f.decisions.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
     expect((await f.mail.handle(owner, input.id)).state).toBe("ready");

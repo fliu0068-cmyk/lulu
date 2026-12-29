@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { redact } from "@agentherd/rules/redact";
+import { ReplyWindow } from "./reply-window.ts";
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 export const nonce = () => randomBytes(32).toString("base64url");
@@ -22,6 +23,7 @@ export interface StoreOptions {
   /** An isolated host must verify the selected profile before crash recovery writes. */
   checkProfile?: (db: DatabaseSync, existing: boolean) => void;
   now?: () => number;
+  replyZone?: string;
 }
 export interface Binding {
   owner: string;
@@ -83,6 +85,7 @@ type StoreListener = (owner: string, scope: ChangeScope) => void;
 export class PersonalStore {
   readonly db: DatabaseSync;
   readonly now: () => number;
+  readonly replyWindow: ReplyWindow;
   private closed = false;
   private writing = false;
   private listeners = new Set<StoreListener>();
@@ -90,6 +93,7 @@ export class PersonalStore {
 
   constructor(options: StoreOptions) {
     this.now = options.now ?? Date.now;
+    this.replyWindow = new ReplyWindow(this, options.replyZone ?? "UTC");
     if (!options.path) throw Error("explicit personal database path required");
     if (options.path !== ":memory:") {
       const stat = lstatSync(options.path, { throwIfNoEntry: false });

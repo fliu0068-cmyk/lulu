@@ -30,6 +30,13 @@ import { OwnerPickups, type PickupRequest } from "./pickup.ts";
 import { type InterestDirective, Proactive, type ProactiveOptions } from "./proactive.ts";
 import { isProfileControl, profileNotice } from "./profile-commands.ts";
 import {
+  claimProjectCancellation,
+  isProjectCommand,
+  type ProjectRoute,
+  projectCommand,
+  projectUnavailable,
+} from "./project-device.ts";
+import {
   checkReminderProfile,
   type ReminderOptions,
   Reminders,
@@ -37,7 +44,7 @@ import {
 } from "./reminders.ts";
 import { PersonalStore, type StoreOptions } from "./store.ts";
 import { Timeline } from "./timeline.ts";
-import type { Conversation } from "./types.ts";
+import type { Conversation, Message } from "./types.ts";
 
 export type Turn = Parameters<Conversation>[0];
 export type Interpretation = {
@@ -57,6 +64,7 @@ export interface PersonalOptions extends StoreOptions {
   conversation?: Conversation;
   /** Optional, owner-bound capability. The default entry has no mailbox or sender. */
   mail?: MailOptions;
+  project?: ProjectRoute;
   proactive?: ProactiveOptions;
   memory?: MemoryOptions;
   /** Standalone appointments are exclusive. Managed composition requires a pinned selection. */
@@ -85,6 +93,9 @@ export class PersonalService {
   private readonly options: PersonalOptions;
   private jobs = new Map<string, Promise<void>>();
   private running = new Map<string, AbortController>();
+  private readonly projectLifetime = new AbortController();
+  private projectBlockedThrough = 0;
+  private readonly projectCancellations = new Set<Promise<boolean>>();
   private requested = new Set<string>();
   private readonly desktop = new Map<string, number>();
   private closed = false;
@@ -101,6 +112,7 @@ export class PersonalService {
         options.conversation ||
         options.interpret ||
         options.mail ||
+        options.project ||
         options.proactive ||
         options.memory ||
         options.reminders !== undefined)
@@ -109,7 +121,12 @@ export class PersonalService {
     if (options.reminders !== undefined) {
       if (
         (options.managedReadOnly !== undefined && options.managedReadOnly !== false) ||
-        (!selection && (options.interpret || options.mail || options.proactive || options.memory))
+        (!selection &&
+          (options.interpret ||
+            options.mail ||
+            options.project ||
+            options.proactive ||
+            options.memory))
       )
         throw Error("incompatible reminder capabilities");
       validateReminderOptions(options.reminders);
@@ -117,6 +134,7 @@ export class PersonalService {
     this.options = options;
     this.store = new PersonalStore({
       ...options,
+      replyZone: options.reminders?.zone ?? options.proactive?.zone ?? options.replyZone,
       checkProfile(db, existing) {
         options.checkProfile?.(db, existing);
         if (existing && selection) {
@@ -145,9 +163,29 @@ export class PersonalService {
       this.store,
       this.timeline,
       this.actions,
-      managed || !!options.reminders || !!selection,
+      managed || !!options.reminders || !!selection || !!options.project,
       !!selection,
     );
+    this.artifacts = new ArtifactStore(this.store.db);
+    this.archive = new HistoryImport(this.store.db);
+    installEvidenceCutoff(this.store);
+    try {
+      this.store.write(() => {
+        for (const owner of this.archive.retireLegacyWithdrawals()) this.withdrawHistory(owner);
+      });
+    } catch (error) {
+      this.store.close();
+      throw error;
+    }
+    // A gap can open and drain before the scheduler even starts a turn. Remember
+    // the last input at the barrier. Reopening the store also strips pending authority.
+    if (options.project)
+      this.store.subscribe((owner) => {
+        if (owner !== options.project?.owner) return;
+        const binding = this.inbox.binding(owner);
+        if (binding?.recovering || binding?.blocked)
+          this.projectBlockedThrough = this.store.head(owner).latest;
+      });
     if (options.reminders) {
       try {
         this.reminders = new Reminders(
@@ -200,9 +238,6 @@ export class PersonalService {
       }
     }
     this.delivery = new Delivery(this.store, this.timeline, this.proactive, this.reminders);
-    this.artifacts = new ArtifactStore(this.store.db);
-    this.archive = new HistoryImport(this.store.db);
-    installEvidenceCutoff(this.store);
     this.pickups = new OwnerPickups(this);
     if (mailSupported && options.mail) this.mail = new PersonalMail(this, options.mail);
     this.devices = new DeviceApi(
@@ -225,12 +260,26 @@ export class PersonalService {
       (options.model &&
         createConversation({
           ...options.model,
+          replyStatus: ({ owner, through }) => this.store.replyWindow.reader(owner, through),
           lookup: ({ owner, through, query }) => {
             const rows = this.timeline.search(owner, query, through);
             return this.timeline.visible(rows);
           },
           lookupArtifacts: (request) => documentEvidence(this.store, this.artifacts, request),
         }));
+  }
+
+  /** A cold recovery rehearsal cannot share a worker with a configured provider. */
+  get offlineImportTarget() {
+    return !(
+      this.answer ||
+      this.options.interpret ||
+      this.capabilities ||
+      this.mail ||
+      this.proactive ||
+      this.memory ||
+      this.reminders
+    );
   }
 
   /** Trusted, offline import entry. No sender, device credential or action is passed in. */
@@ -261,18 +310,7 @@ export class PersonalService {
         link.run(item.replyTo ?? null, owner, item.id, item.replyTo ?? null);
       for (const { message, original } of this.archive.references(owner))
         linkOriginal(this.store, owner, message, original);
-      for (const id of this.archive.removed(owner)) {
-        const source = this.timeline.get(owner, id);
-        if (source && source.kind !== "deleted")
-          this.timeline.append(owner, {
-            eventKey: `archive-removed:${id}`,
-            source: "history",
-            role: source.role,
-            kind: "deleted",
-            text: "",
-            replyTo: id,
-          });
-      }
+      this.withdrawHistory(owner);
       // Only a trusted mapping from this verified import can establish identity.
       // Historical rows themselves remain non-actionable, including on re-import.
       if (this.memory && memoryOrigins.length && snapshot.verifiedOwner === owner) {
@@ -301,6 +339,25 @@ export class PersonalService {
       return result;
     });
   }
+  private withdrawHistory(owner: string) {
+    const unlink = this.store.db.prepare(`UPDATE personal_messages SET replyTo=NULL
+      WHERE owner=? AND source='history' AND kind!='deleted' AND replyTo=?`);
+    for (const id of this.archive.removed(owner)) {
+      const source = this.timeline.get(owner, id);
+      if (!source || source.kind === "deleted") continue;
+      if (source.source !== "history") throw Error("Archive projection identity mismatch");
+      unlink.run(owner, id);
+      this.timeline.append(owner, {
+        eventKey: `archive-removed:${id}`,
+        source: "history",
+        role: source.role,
+        kind: "deleted",
+        text: "",
+        replyTo: id,
+      });
+    }
+  }
+
   private supersedeDesktop(owner: string) {
     const seq = this.desktop.get(owner);
     if (seq === undefined) return;
@@ -309,9 +366,22 @@ export class PersonalService {
     this.inbox.holdInterrupted(owner, seq, true);
   }
 
+  private cancelProject(input: Message, late = false) {
+    const route = this.options.project;
+    if (!route || input.seq <= this.projectBlockedThrough) return false;
+    const work = claimProjectCancellation(this, route, input, this.projectLifetime.signal, late);
+    if (!work) return false;
+    this.projectCancellations.add(work);
+    const done = () => this.projectCancellations.delete(work);
+    void work.then(done, done);
+    return true;
+  }
+
   receive(batch: Batch) {
     const recovering = this.inbox.binding(batch.owner)?.recovering;
     const added = this.inbox.receive(batch);
+    if (!recovering && this.options.project?.owner === batch.owner)
+      for (const message of added) this.cancelProject(message, true);
     const latest = this.store.head(batch.owner).latest;
     const newTurn = added.some((message) => message.seq === latest);
     if (this.desktop.has(batch.owner)) {
@@ -351,7 +421,9 @@ export class PersonalService {
     void work.catch(() => {});
   }
   async idle(owner: string) {
-    while (this.jobs.has(owner)) await this.jobs.get(owner);
+    const controls = this.options.project?.owner === owner ? this.projectCancellations : undefined;
+    while (this.jobs.has(owner) || controls?.size)
+      await Promise.all([this.jobs.get(owner), ...(controls ?? [])]);
   }
   /** Resolve interrupted read-only turns after the recovery barrier. Never replay actions. */
   resume(owner: string) {
@@ -492,6 +564,15 @@ export class PersonalService {
     const rows = this.inbox.pending(owner);
     const pending = rows.filter((r) => r.status === "pending" || r.status === "processing");
     if (!pending.length) return;
+    // Claim every exact cancellation before any model work. Keep the original
+    // batch size so handling a cancellation never promotes a neighbouring run.
+    const controls = new Set<number>();
+    if (this.options.project?.owner === owner) {
+      for (const row of pending) {
+        const message = this.timeline.at(owner, row.seq);
+        if (message && this.cancelProject(message)) controls.add(row.seq);
+      }
+    }
     const last = pending[pending.length - 1];
     const unreviewed = (row: (typeof pending)[number]) =>
       row.reason === "recovered" &&
@@ -524,7 +605,8 @@ export class PersonalService {
     };
     const active = () =>
       !this.closed &&
-      (!selected || (selected.current() && matches(this.inbox.binding(owner), selected.account))) &&
+      (!selected ||
+        (selected.current() && !!matches(this.inbox.binding(owner), selected.account))) &&
       this.store.head(owner).latest === input.seq &&
       this.store.head(owner).stopped < input.seq &&
       (isolated
@@ -548,11 +630,20 @@ export class PersonalService {
           this.actions.assess(owner, input.seq, "uncertain");
         });
         if (!this.answer) throw Error("model unavailable");
-        const output = await abortable(this.answer(turn), controller.signal);
+        const project = isProjectCommand(input.text);
+        const output = project
+          ? projectUnavailable
+          : await abortable(this.answer(turn), controller.signal);
         if (!active() || controller.signal.aborted || !output.trim()) throw Error("interrupted");
         this.store.write(() => {
           this.inbox.resolve(owner, input.seq, "unrelated");
-          this.timeline.publish(owner, `reply:${input.id}`, output, "chat", input.id);
+          this.timeline.publish(
+            owner,
+            `reply:${input.id}`,
+            output,
+            project ? "status" : "chat",
+            input.id,
+          );
         });
         return;
       }
@@ -560,6 +651,7 @@ export class PersonalService {
       // Classify earlier messages individually, including those outside the prompt window.
       // They may narrow an existing mandate, but only the latest turn can start new work.
       for (const row of pending.slice(0, -1)) {
+        if (controls.has(row.seq)) continue;
         const prior = this.timeline.at(owner, row.seq);
         if (!prior || !active() || controller.signal.aborted) return;
         const earlier: Turn = {
@@ -644,11 +736,27 @@ export class PersonalService {
             );
         });
       }
+      if (controls.has(input.seq)) return;
+      if (isProjectCommand(input.text)) {
+        await projectCommand(
+          this,
+          this.options.project,
+          input,
+          !!last.actionable &&
+            !last.reason &&
+            pending.length === 1 &&
+            input.seq > this.projectBlockedThrough,
+          active,
+          controller.signal,
+          this.projectLifetime.signal,
+        );
+        return;
+      }
       // Earlier edits may now hide inputs that were visible when the batch arrived.
       if (this.memory && pending.length > 1) turn.history = this.timeline.visible(fixed, input.seq);
       let ordinary = false;
       let impact: PendingImpact | undefined;
-      if (this.mail && last.actionable) {
+      if (mailSupported && this.mail && last.actionable) {
         const result = await this.mail.handle(owner, input.id, controller.signal);
         if (result.state !== "conversation") {
           if (
@@ -765,11 +873,21 @@ export class PersonalService {
             if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
             if (decision.memory?.length && this.memory)
               this.memory.apply(owner, input.id, decision.memory);
+            // A recovered, single-purpose move can pause its exact target. Only
+            // a subsequent live command may create the replacement occurrence.
+            const pauseMove =
+              appointment.op === "reschedule" &&
+              last.reason === "recovered" &&
+              input.source === "weixin" &&
+              decision.pending === "unrelated" &&
+              !hasEffects &&
+              !decision.memory?.length &&
+              !decision.interests?.length;
             const hold =
               !!decision.pickup ||
               !!decision.save ||
               appointment.op === "uncertain" ||
-              (!last.actionable && appointment.op !== "cancel");
+              (!last.actionable && appointment.op !== "cancel" && !pauseMove);
             if (decision.interests !== undefined) {
               if (!this.proactive) throw Error("attention unavailable");
               const note = this.proactive.apply(
@@ -990,10 +1108,19 @@ export class PersonalService {
       }
       // A normal turn can release earlier, unsent work only after a distinct judgment
       // about that work. Do not infer permission from a successful chat response.
-      if (this.mail && hasEffects && previousImpact === "unrelated" && last.actionable) {
+      if (
+        mailSupported &&
+        this.mail &&
+        hasEffects &&
+        previousImpact === "unrelated" &&
+        last.actionable
+      ) {
         for (const step of this.actions.list(owner)) {
           if (!active() || controller.signal.aborted || this.actions.pauseReason(owner)) break;
-          if (step.step === "mail:body" && step.state === "ready")
+          if (
+            (step.step === "mail:body" || step.step === "mail:attachment") &&
+            step.state === "ready"
+          )
             await this.mail.submit(owner, step.source);
         }
       }
@@ -1050,6 +1177,7 @@ export class PersonalService {
   quiesce() {
     if (this.closed) return;
     this.closed = true;
+    this.projectLifetime.abort();
     this.actions.quiesce();
     this.proactive?.close();
     this.reminders?.close();
@@ -1073,10 +1201,32 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export { createProviderStream } from "./conversation.ts";
+// This offline entry does not construct a service or open its writer.
+export {
+  type CapacityInputs,
+  type HistoryInventory,
+  inventoryHistory,
+  reconcileHistory,
+} from "./data-inventory.ts";
 export { deviceHandler, pairDevice, personalClient } from "./device-transport.ts";
 export { personalHttps } from "./https.ts";
 export type { Change, Classifier, Evidence, JobFilters, Topic } from "./interests.ts";
-export type { MailDecision, MailIntent, MailOptions, MailResult, MailTurn } from "./mail.ts";
+export type {
+  MailAccount,
+  MailContact,
+  MailDecision,
+  MailEnvelope,
+  MailFinal,
+  MailIntent,
+  MailOccurrence,
+  MailOptions,
+  MailResult,
+  MailTrace,
+  MailTurn,
+  WeeklyRule,
+} from "./mail.ts";
+// The sender-free build provides an empty module and omits this adapter from its API.
+export * from "./mail-model.ts";
 export {
   type MemoryExtraction,
   type MemoryExtractor,
@@ -1095,6 +1245,7 @@ export type {
 export { createMemoryExtractor } from "./memory-model.ts";
 export { interpretOriginals } from "./original-commands.ts";
 export type { InterestDirective, ProactiveOptions } from "./proactive.ts";
+export type { ProjectFrame, ProjectRoute } from "./project-device.ts";
 export type { ReminderDecision, ReminderOptions } from "./reminders.ts";
 export type { Continuation, Original, ResearchProvider } from "./research.ts";
 

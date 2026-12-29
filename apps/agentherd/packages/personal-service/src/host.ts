@@ -16,11 +16,16 @@ import {
   claimModelAttempt,
   deepSeekModel,
   modelAttempts,
+  modelName,
   pipeKey,
+  tokenPlanModel,
+  tokenPlanName,
+  validTokenPlanKey,
 } from "./host-model.ts";
 import { personalHttps } from "./https.ts";
 import type { Account } from "./inbox.ts";
 import { type ManagedAdapters, managedCapabilities } from "./managed-capabilities.ts";
+import { hasReminders, retireReminderReports } from "./reminders.ts";
 import { type PersonalOptions, PersonalService, type Turn } from "./run.ts";
 
 // The optional transport is owned by its separate entry. No SDK or old account discovery here.
@@ -157,6 +162,13 @@ function openService(
         // Keep the same generation, cursor and device sessions. A login is not a mandate
         // to send anything queued under the old credentials. Preserve submitted facts.
         const { db } = service.store;
+        retireReminderReports(db, owner);
+        // A future appointment has no delivery row yet. The prior login may
+        // have missed a cancellation. Never revive it under new credentials.
+        if (hasReminders(db))
+          db.prepare(
+            "UPDATE personal_reminders SET reason='retired' WHERE owner=? AND reason IS NULL AND message IS NULL",
+          ).run(owner);
         db.prepare("UPDATE personal_bindings SET blocked=0 WHERE owner=?").run(owner);
         db.prepare(
           "UPDATE personal_delivery SET state='cancelled' WHERE owner=? AND state='ready'",
@@ -269,18 +281,24 @@ export async function managedHost(
   profile: string,
   key: string,
   channel: HostChannel,
+  route: typeof modelName | typeof tokenPlanName = modelName,
 ) {
   if (
     !channel.managedReadOnly ||
+    (route !== modelName && (route !== tokenPlanName || !validTokenPlanKey(key))) ||
     !/^[!-~]{12,512}$/u.test(key) ||
     (command !== "init" && command !== "serve")
   )
     throw Error("managed configuration");
-  return runHost([command, profile], channel, key);
+  return runHost([command, profile], channel, { key, route });
 }
 
-async function runHost(args: readonly string[], channel?: HostChannel, managedKey?: string) {
-  const managed = managedKey !== undefined;
+async function runHost(
+  args: readonly string[],
+  channel?: HostChannel,
+  selection?: { key: string; route: typeof modelName | typeof tokenPlanName },
+) {
+  const managed = selection !== undefined;
   let finishClose!: () => void;
   const closed = new Promise<void>((resolve) => {
     finishClose = resolve;
@@ -365,9 +383,10 @@ async function runHost(args: readonly string[], channel?: HostChannel, managedKe
         throw error;
       }
     };
+    const createModel = selection?.route === tokenPlanName ? tokenPlanModel : deepSeekModel;
     const model = limits
-      ? await deepSeekModel(
-          managedKey ?? (await pipeKey()),
+      ? await createModel(
+          selection?.key ?? (await pipeKey()),
           limits.output,
           () => {
             if (

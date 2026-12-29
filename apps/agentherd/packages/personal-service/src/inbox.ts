@@ -292,6 +292,7 @@ export class Inbox {
         return [];
       }
       const now = this.store.now();
+      this.store.replyWindow.checkpointTime(owner, now);
       const received: Message[] = [];
       const messages = batch.messages.filter(
         (m) =>
@@ -366,7 +367,10 @@ export class Inbox {
               id: order !== undefined && numeric(m.id) !== undefined ? m.id : undefined,
             };
         }
-        if (input && withinGap && !reason && !stopLine.test(m.text.trim())) {
+        // A delayed project command can predate checked and still arrive for
+        // the first time on the page that closes the recovery barrier.
+        const projectBacklog = b.recovering && m.text.startsWith("/project ");
+        if (input && (withinGap || projectBacklog) && !reason && !stopLine.test(m.text.trim())) {
           // Recovered owner text can inform the conversation, but cannot recreate old effects.
           db.prepare(
             "UPDATE personal_inbox SET actionable=0,reason='recovered' WHERE owner=? AND seq=? AND status='pending'",

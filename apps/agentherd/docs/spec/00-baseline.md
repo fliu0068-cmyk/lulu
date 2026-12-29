@@ -45,6 +45,8 @@ An [operator-selected usage policy](../adr/0170-managed-usage-policy.md) can lif
 pilot limits on the managed profile. Both counters remain durable. An update alone
 cannot change the policy. An expired login during automatic resume still requires
 an explicit pause before renewal. The standalone host keeps its configured request limit.
+The [Weixin reply window](../adr/0178-weixin-reply-window.md) limits outgoing attempts
+independently of the authenticated listener. A fresh direct message can restore reply eligibility.
 The personal entry never handles agent approvals. The original product retains all defaults below.
 
 ## Frozen defaults (0.2.0)
