@@ -1,3 +1,5 @@
+import { waitForLulu } from "./readiness.mjs";
+
 export const channel = "openclaw-weixin";
 export const mainSession = "agent:main:main";
 const inboundFields = new Set([
@@ -63,7 +65,7 @@ function receiver(cfg) {
   return selected(settings.weixin);
 }
 
-function scopedChannel(plugin, cfg) {
+function scopedChannel(plugin, cfg, waitForReady) {
   const gateway = plugin?.gateway;
   const outbound = plugin?.outbound;
   if (plugin?.id !== channel || typeof gateway?.startAccount !== "function"
@@ -84,15 +86,21 @@ function scopedChannel(plugin, cfg) {
     if (ctx.to !== binding.senderId || ctx.threadId != null) throw Error("Weixin recipient mismatch.");
     return outbound[method](ctx);
   };
+  const starting = (ctx) => {
+    ctx.abortSignal?.throwIfAborted();
+    const binding = current(ctx);
+    if (ctx.account?.accountId !== binding.accountId || ctx.account.configured !== true
+      || ctx.account.enabled !== true) throw Error("Weixin account is not ready.");
+    return binding;
+  };
   return {
     ...plugin,
     gateway: {
       ...gateway,
       async startAccount(ctx) {
-        const binding = current(ctx);
-        if (ctx.account?.accountId !== binding.accountId || ctx.account.configured !== true
-          || ctx.account.enabled !== true) throw Error("Weixin account is not ready.");
-        ctx.abortSignal?.throwIfAborted();
+        await waitForReady(starting(ctx), ctx.abortSignal);
+        // The account may have been disabled or replaced while waiting.
+        const binding = starting(ctx);
         return gateway.startAccount({ ...ctx, channelRuntime: bindWeixinRuntime(ctx.channelRuntime, binding) });
       },
     },
@@ -100,11 +108,11 @@ function scopedChannel(plugin, cfg) {
   };
 }
 
-export function registerBoundChannel(api, official) {
+export function registerBoundChannel(api, official, waitForReady = waitForLulu) {
   let channelEntry;
   const register = (entry) => {
     if (channelEntry) throw Error("Unexpected duplicate Weixin channel.");
-    channelEntry = { ...entry, plugin: scopedChannel(entry?.plugin, api.config) };
+    channelEntry = { ...entry, plugin: scopedChannel(entry?.plugin, api.config, waitForReady) };
   };
   official.register(overlay(api, "registerChannel", register));
   if (!channelEntry) throw Error("Weixin channel did not register.");

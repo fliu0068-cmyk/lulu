@@ -78,7 +78,9 @@ test("one scoped channel preserves registration, login, shutdown and authorized 
   };
   const registrations = [];
   const api = Object.freeze({ config: cfg, registerChannel: (entry) => registrations.push(entry) });
-  registerBoundChannel(api, { register(next) { next.registerChannel({ plugin: channelPlugin }); } });
+  const checked = [];
+  registerBoundChannel(api, { register(next) { next.registerChannel({ plugin: channelPlugin }); } },
+    async (owner) => { checked.push(owner); });
   assert.equal(registrations.length, 1);
   const plugin = registrations[0].plugin;
   assert.equal(plugin.auth, channelPlugin.auth);
@@ -88,6 +90,7 @@ test("one scoped channel preserves registration, login, shutdown and authorized 
   assert.equal((await plugin.gateway.startAccount(base)).ChannelContext.chat.luluMessageId, incoming.MessageSidFull);
   await assert.rejects(plugin.gateway.startAccount({ ...base, accountId: "other" }));
   await assert.rejects(plugin.gateway.startAccount({ ...base, account: { ...base.account, configured: false } }));
+  assert.deepEqual(checked, [binding]);
   const permitted = { cfg, accountId, to: senderId, text: "synthetic" };
   for (const method of ["sendText", "sendMedia"]) {
     assert.deepEqual(await plugin.outbound[method](permitted), { messageId: "test" });
