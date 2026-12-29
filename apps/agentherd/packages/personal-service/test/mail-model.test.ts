@@ -2283,3 +2283,129 @@ test("an excluded document cannot become the unnamed current edition", async () 
   });
   expect(x.send).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  ["attachment", "把《报告》V1 作为正文发给王老师，附上《data.bin》V1。"],
+  ["save", "把《报告》V1 另存为《副本》。"],
+  ["save-send", "把《报告》V1 另存为《副本》，再发给王老师。"],
+  ["all", "把《报告》V1 另存为《副本》，再附上《data.bin》V1 发给王老师。"],
+  ["copy-edition", "把《报告》V1 另存为《副本 V2》，再发给王老师。"],
+  ["ordinary", "把《报告》V1 作为正文发给王老师，附上data.bin V1。"],
+] as const)("the marked source keeps its own title and edition: %s", async (mode, text) => {
+  const x = setup();
+  const body = { ...x.doc(2), version: 1 };
+  const file = binary(x);
+  const attach = ["attachment", "all", "ordinary"].includes(mode);
+  const copy = ["save", "save-send", "all", "copy-edition"].includes(mode);
+  const title = mode === "copy-edition" ? "副本 V2" : "副本";
+  const send = mode !== "save";
+  const order = [
+    ...(copy ? ["save"] : []),
+    ...(attach ? ["attach"] : []),
+    ...(send ? ["send"] : []),
+  ];
+  const result = await x.turn(text, send ? "send" : "save", order, {
+    body,
+    ...(send ? { recipient } : { title }),
+    ...(send && copy ? { saveAs: title } : {}),
+    ...(attach ? { attachment: file } : {}),
+  });
+  expect
+    .soft(result.prompt.documents)
+    .toContainEqual({ artifactId: body.artifactId, title: "报告", version: 1 });
+  if (attach) expect(result.prompt.attachments).toMatchObject([{ ...file, title: "data.bin" }]);
+  expect(result.result?.state).toBe(send ? "accepted" : "saved");
+  expect(x.send).toHaveBeenCalledTimes(Number(send));
+  if (send) expect(x.send.mock.calls[0][0].body).toBe("body 1");
+  if (attach)
+    expect(x.send.mock.calls[0][0].attachment?.bytes).toEqual(Uint8Array.from([41, 51, 61]));
+  if (copy) {
+    const saved = result.result?.saved;
+    if (!saved) throw Error("Missing independent private copy");
+    expect(saved.title).toBe(title);
+    expect(saved.artifactId).not.toBe(body.artifactId);
+    const copy = x.s.artifacts.read(owner, saved.artifactId, saved.version);
+    if (!copy) throw Error("Unreadable private copy");
+    expect(Buffer.from(copy.bytes).toString()).toBe("body 1");
+  }
+});
+
+test.each([
+  "two-bodies",
+  "same-title",
+  "wrong-document",
+  "wrong-edition",
+  "stale",
+  "quote",
+  "save-as-send",
+] as const)("a second label cannot loosen original selection: %s", async (fault) => {
+  const x = setup();
+  const current = x.doc(2);
+  const other = x.s.timeline.publish(owner, "other-origin", "Other body");
+  const version = x.s.artifacts.save(owner, {
+    requestId: "other",
+    kind: "document",
+    title: fault === "same-title" ? "报告" : "调研",
+    sourceMessage: other.id,
+    bytes: Buffer.from("Other body"),
+  });
+  const body = {
+    kind: "document",
+    artifactId:
+      fault === "wrong-document" || fault === "quote" ? version.artifactId : current.artifactId,
+    version: fault === "wrong-edition" ? 2 : 1,
+  };
+  const source =
+    fault === "two-bodies"
+      ? "《报告》V1和《调研》V1"
+      : fault === "stale"
+        ? "《报告》"
+        : "《报告》V1";
+  const text = `把${source}另存为《副本》${fault === "save-as-send" ? "" : "，再发给王老师"}。`;
+  const r = await x.turn(
+    text,
+    "send",
+    ["save", "send"],
+    { body, recipient, saveAs: "副本" },
+    fault === "quote" ? other.id : undefined,
+  );
+  expect(r.result?.saved).toBeUndefined();
+  expect(x.s.artifacts.list(owner).some((f) => f.title === "副本")).toBe(false);
+  expect(x.s.actions.list(owner)).toHaveLength(0);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test.each(["intact", "corrected"] as const)(
+  "recheck a marked body beside an attachment at claim: %s",
+  async (change) => {
+    const x = setup();
+    const body = x.doc(1);
+    const file = binary(x);
+    const first = await x.turn(
+      "审核通过后，把《报告》V1 作为正文发给王老师，附上《data.bin》V1。",
+      "send",
+      ["attach", "send"],
+      { recipient, body, attachment: file, when: "审核通过" },
+    );
+    expect(first.result?.state).toBe("ready");
+    const origin = x.s.timeline.findEvent(owner, "assistant:origin");
+    if (!origin) throw Error("Missing document source");
+    if (change === "corrected")
+      x.s.timeline.publish(owner, "edit", "Corrected", "correction", origin.id);
+    else
+      x.s.artifacts.save(owner, {
+        requestId: "later",
+        title: "报告",
+        kind: "document",
+        artifactId: body.artifactId,
+        baseVersion: 1,
+        sourceMessage: origin.id,
+        bytes: Buffer.from("Newer version"),
+      });
+    x.satisfy();
+    await x.mail.submit(owner, first.message.id);
+    await x.mail.submit(owner, first.message.id);
+    expect(x.send).toHaveBeenCalledTimes(Number(change === "intact"));
+    if (change === "intact") expect(x.send.mock.calls[0][0].body).toBe("body 1");
+  },
+);

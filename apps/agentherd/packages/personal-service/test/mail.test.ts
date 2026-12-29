@@ -416,6 +416,8 @@ test.each([
   "写一封信，别发。",
   "先别给王老师发。",
   "请不要把那封邮件发出去。",
+  "请暂停这封邮件的发送。",
+  "王老师那封邮件先别发。",
 ])("a deferred mail step survives a restart after %s", async (text) => {
   const path = file();
   const x = fixture(path, { satisfied: () => false });

@@ -43,7 +43,7 @@ try {
     mandate: "request",
     revision: 1,
   });
-  const pause = service.inbox.desktop(owner, "pause", "先别给王老师发");
+  const pause = service.inbox.desktop(owner, "pause", "给王老师的那封邮件先暂停一下。");
   service.inbox.resolve(owner, pause.seq, "unrelated");
   assert.equal(service.actions.pauseReason(owner, id), "specific instruction unresolved");
 } finally {

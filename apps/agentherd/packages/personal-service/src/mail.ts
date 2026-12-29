@@ -3,6 +3,7 @@ import { bounded } from "./bounded.ts";
 import {
   attachmentAt,
   attachmentCandidates,
+  bodyOriginals,
   type MailService,
   matchesBody,
   type PinnedBody,
@@ -14,6 +15,7 @@ import {
   attachmentMention,
   deliveryEvidence,
   requestedCopy,
+  revisesWeekly,
   workflowCondition,
 } from "./mail-evidence.ts";
 import {
@@ -50,7 +52,7 @@ import {
   type WeeklySchedule,
   weeklyKey,
 } from "./mail-weekly.ts";
-import { linkOriginal, originalsAt } from "./originals.ts";
+import { linkOriginal } from "./originals.ts";
 import { digest } from "./store.ts";
 import type { Message } from "./types.ts";
 
@@ -82,6 +84,7 @@ interface Request {
   choices?: Choice[];
   clarification?: { id: string; proof: string; qualifier?: string };
   weekly?: WeeklySchedule;
+  revisionHold?: true;
   target?: Target;
   when?: string;
 }
@@ -196,7 +199,32 @@ export class PersonalMail {
     return input;
   }
 
-  #previous(input: Message) {
+  // Only an intact status event written for this request can stand in for it.
+  #receipt(input: Message, request: string, event: string) {
+    const { owner } = input;
+    const { store, timeline } = this.#s;
+    const entry = timeline.findEvent(owner, event);
+    const receipt = entry && timeline.get(owner, entry.id);
+    const original = timeline.get(owner, request);
+    if (
+      !original ||
+      receipt?.kind !== "status" ||
+      receipt.role !== "assistant" ||
+      receipt.source !== "service" ||
+      receipt.replyTo !== request ||
+      receipt.seq <= original.seq ||
+      receipt.seq >= input.seq ||
+      store.db
+        .prepare(
+          "SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'",
+        )
+        .get(owner, receipt.id)
+    )
+      return;
+    return receipt.id;
+  }
+
+  #recipientRequest(input: Message) {
     const { store } = this.#s;
     const old = store.db
       .prepare(`SELECT m.id FROM personal_messages m JOIN personal_inbox i USING(owner,seq)
@@ -204,6 +232,16 @@ export class PersonalMail {
       .get(input.owner, input.seq);
     if (!old) return;
     const original = this.#input(input.owner, String(old.id), "resolved");
+    if (!original) return;
+    const question = this.#receipt(input, original.id, `assistant:mail-recipient:${original.id}`);
+    if (!question || (input.replyTo && input.replyTo !== original.id && input.replyTo !== question))
+      return;
+    return original;
+  }
+
+  #previous(input: Message) {
+    const { store } = this.#s;
+    const original = this.#recipientRequest(input);
     if (!original) return;
     const row = this.#request(input.owner, original.id);
     if (
@@ -214,6 +252,24 @@ export class PersonalMail {
     )
       return;
     return { original, row };
+  }
+
+  // Rebuild the reply chain at claim. The 15-minute window applies when
+  // the owner answers, not when a later condition or weekly slot is due.
+  #confirmedReply(owner: string, row: Request) {
+    const { clarification, result } = row;
+    if (!clarification) return;
+    const reply = this.#input(owner, clarification.id, "resolved");
+    if (
+      !reply ||
+      proof(reply) !== clarification.proof ||
+      this.#recipientRequest(reply)?.id !== result.source ||
+      !this.#s.store.db
+        .prepare("SELECT 1 FROM personal_mail_links WHERE owner=? AND source=? AND request=?")
+        .get(owner, reply.id, result.source)
+    )
+      return;
+    return reply;
   }
 
   async handle(owner: string, source: string, signal?: AbortSignal): Promise<MailResult> {
@@ -234,14 +290,14 @@ export class PersonalMail {
     const guard = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let result: MailResult;
     try {
-      const named = originalsAt(store, input, {
+      const named = bodyOriginals(store, input, {
         kind: "document",
         named: true,
         referencedCopy: true,
       });
       const candidates = named.length
         ? named
-        : originalsAt(store, input, { kind: "document", referencedCopy: true }).filter((doc) => {
+        : bodyOriginals(store, input, { kind: "document", referencedCopy: true }).filter((doc) => {
             if (input.replyTo) return true;
             const origin = timeline.get(owner, doc.sourceMessage);
             return origin && timeline.visible([origin]).length;
@@ -268,7 +324,12 @@ export class PersonalMail {
             !this.#input(owner, source, "pending")
           )
             return;
-          const rows = originalsAt(store, input, { kind: "document", title, version });
+          const rows = bodyOriginals(store, input, {
+            kind: "document",
+            title,
+            version,
+            named: true,
+          });
           if (rows.length !== 1) return;
           return { title, version, artifactId: rows[0].artifactId };
         },
@@ -313,7 +374,7 @@ export class PersonalMail {
 
   #checkContinuation(input: Message, request: string) {
     const { owner, replyTo } = input;
-    const { store, timeline } = this.#s;
+    const { store } = this.#s;
     const rows = store.db
       .prepare(`SELECT a.id,a.step,a.source,h.seq,m.kind,m.text,p.position FROM personal_actions a
         LEFT JOIN personal_action_holds h USING(owner,id)
@@ -340,22 +401,8 @@ export class PersonalMail {
       : `assistant:mail-result:${request}:ready`;
     const instruction = mailContinuation(input.text);
     if (!instruction) throw Error("Missing direct continuation");
-    if (replyTo && replyTo !== request) {
-      const receipt = timeline.get(owner, replyTo);
-      if (
-        receipt?.kind !== "status" ||
-        receipt.role !== "assistant" ||
-        receipt.source !== "service" ||
-        receipt.replyTo !== request ||
-        timeline.findEvent(owner, event)?.id !== replyTo ||
-        store.db
-          .prepare(
-            `SELECT 1 FROM personal_messages WHERE owner=? AND replyTo=? AND kind='correction'`,
-          )
-          .get(owner, replyTo)
-      )
-        throw Error("Unrelated mail reference");
-    }
+    if (replyTo && replyTo !== request && this.#receipt(input, request, event) !== replyTo)
+      throw Error("Unrelated mail reference");
     if (instruction.position !== undefined) {
       // A missing position on a waiting sibling could have matched this ordinal.
       // Losing old evidence must never make a previously ambiguous choice unique.
@@ -395,7 +442,10 @@ export class PersonalMail {
       return this.#record(owner, row);
     }
     const resumeId = d.op === "resume" ? this.#checkContinuation(input, d.request) : undefined;
-    const note = actions.assess(owner, input.seq, d.pending, resumeId);
+    // A revision has its own target check. A model-supplied pending.stop
+    // must never cancel a second rule before that check.
+    const revising = d.op === "weekly" && (d.replace !== undefined || revisesWeekly(input.text));
+    const note = revising ? undefined : actions.assess(owner, input.seq, d.pending, resumeId);
     inbox.resolve(owner, input.seq, "unrelated");
     if (note) timeline.publish(owner, `mail-pending:${source}`, note, "status", source);
     if (d.op === "advice" || d.op === "compose") {
@@ -481,6 +531,8 @@ export class PersonalMail {
       const { weekday, time, when, title, replace } = d;
       const rule: WeeklyRule = { weekday, time, when, title, replace };
       row.weekly = { rule, zone, entries: [] };
+      if (revising && (!replace || (d.pending && d.pending !== "unrelated")))
+        return this.#holdRevision(input, row);
       row.recipient = d.recipient;
       return this.#start(input, row);
     }
@@ -517,7 +569,7 @@ export class PersonalMail {
       trace: evidence,
       title:
         body.kind === "document"
-          ? originalsAt(store, input, { ...body, referencedCopy: true })[0]?.title
+          ? bodyOriginals(store, input, { ...body, referencedCopy: true })[0]?.title
           : undefined,
       savedTitle: copy,
       recipient,
@@ -597,7 +649,7 @@ export class PersonalMail {
     const body = pinned?.body;
     let title = weekly?.rule.title;
     if (body?.kind === "document") {
-      const [manifest] = originalsAt(this.#s.store, input, {
+      const [manifest] = bodyOriginals(this.#s.store, input, {
         ...body,
         referencedCopy: !!pinned?.attachment || !!result.saved,
       });
@@ -637,6 +689,7 @@ export class PersonalMail {
 
   #start(input: Message, row: Request, directory = mailDirectory(this.#options, input.owner)) {
     const instruction = this.#instruction(input, row, directory);
+    if (row.weekly?.rule.replace && !instruction) return this.#holdRevision(input, row);
     if (directory.unavailable) {
       row.result.state = "unavailable";
       this.#publish(input.owner, row.result, "暂时无法读取通讯录，未发送。");
@@ -663,11 +716,69 @@ export class PersonalMail {
     return { kind: "message" as const, id: draft.id, version: draft.version };
   }
 
+  #weeklyRoots(input: Message, row: Request) {
+    const { owner, replyTo } = input;
+    const roots = this.#s.actions
+      .list(owner)
+      .filter(
+        (a) => a.step === "mail:weekly" && a.seq < input.seq && a.state === "ready" && !a.stopped,
+      );
+    const named = roots.filter(
+      (a) => this.#request(owner, a.source)?.weekly?.rule.title === row.weekly?.rule.title,
+    );
+    const quoted = replyTo
+      ? roots.filter(
+          (a) =>
+            replyTo === a.source ||
+            this.#receipt(input, a.source, `assistant:mail-scheduled:${a.source}`) === replyTo,
+        )
+      : [];
+    return { named, quoted };
+  }
+
+  #holdRevision(input: Message, row: Request) {
+    const { owner, seq } = input;
+    const { named, quoted } = this.#weeklyRoots(input, row);
+    // A conflict affects only the owner's possible targets. It cannot move
+    // an unrelated rule, and it cannot give a new rule a provider claim.
+    const hold = this.#s.store.db.prepare(
+      "INSERT OR IGNORE INTO personal_action_holds(owner,id,seq) VALUES(?,?,?)",
+    );
+    const target = row.account && row.target && targetKey(row.account, row.target);
+    const addressed = named.filter((a) => a.target === target);
+    const affected = quoted.length ? quoted : addressed.length ? addressed : named;
+    for (const item of affected) hold.run(owner, item.id, seq);
+    row.result.state = "held";
+    row.revisionHold = true;
+    this.#publish(
+      owner,
+      row.result,
+      "未能核实要更改的每周发送安排，未改期。请引用原请求或登记回执，写明时间、文稿和收件人。",
+    );
+    return this.#record(owner, row);
+  }
+
+  #replacement(input: Message, row: Request, target: string) {
+    const { named, quoted } = this.#weeklyRoots(input, row);
+    const matches = input.replyTo ? quoted : named.filter((a) => a.target === target);
+    if (matches.length !== 1 || matches[0].source !== row.weekly?.rule.replace) return;
+    const guard = matches[0];
+    const prior = this.#request(input.owner, guard.source);
+    if (
+      !prior?.weekly ||
+      prior.result.actionId !== guard.id ||
+      !this.#weeklyTarget(input.owner, prior, input)
+    )
+      return;
+    return { guard, through: prior.weekly.entries.at(-1)?.period ?? prior.weekly.through };
+  }
+
   #prepare(input: Message, row: Request, selection: Selection) {
     const { owner, id: source } = input;
     const { actions, timeline } = this.#s;
     const { result, pinned } = row;
     if (!pinned && !row.weekly) throw Error("Missing body");
+    if (row.weekly?.rule.replace && !("target" in selection)) return this.#holdRevision(input, row);
     if ("unavailable" in selection) {
       result.state = "unavailable";
       this.#publish(owner, result, invalidDirectory);
@@ -693,6 +804,7 @@ export class PersonalMail {
     } else {
       const account = verified(this.#options, owner, !!pinned?.attachment);
       if (!account) {
+        if (row.weekly?.rule.replace) return this.#holdRevision(input, row);
         result.state = "unavailable";
         this.#publish(
           owner,
@@ -707,16 +819,10 @@ export class PersonalMail {
         if (row.weekly) {
           const replaces = row.weekly.rule.replace;
           if (replaces) {
-            const prior = this.#request(owner, replaces);
-            if (
-              !prior?.weekly ||
-              !prior.result.actionId ||
-              this.result(owner, replaces)?.state !== "scheduled" ||
-              !this.#input(owner, replaces, "resolved")
-            )
-              throw Error("No current weekly mandate");
-            const guard = actions.get(owner, prior.result.actionId);
-            row.weekly.through = prior.weekly.entries.at(-1)?.period ?? prior.weekly.through;
+            const replacement = this.#replacement(input, row, targetKey(account, row.target));
+            if (!replacement) return this.#holdRevision(input, row);
+            const { guard, through } = replacement;
+            row.weekly.through = through;
             actions.advance(owner, "mandate", guard.mandate, guard.revision + 1);
           }
           result.actionId = actions.prepare(owner, {
@@ -807,8 +913,8 @@ export class PersonalMail {
     let recipientInput = this.#instruction(input, row, directory);
     if (!recipientInput) return;
     if (clarification) {
-      const reply = this.#input(owner, clarification.id, "resolved");
-      if (!reply || clarification.proof !== proof(reply)) return;
+      const reply = this.#confirmedReply(owner, row);
+      if (!reply) return;
       if (!clarification.qualifier) {
         if (!row.recipient) return;
         recipientInput = recipientReply(reply, row.recipient);
@@ -945,7 +1051,31 @@ export class PersonalMail {
     return schedule ? occurrences(this.#s, owner, schedule) : [];
   }
 
-  #weeklyTarget(owner: string, row: Request) {
+  // A fresh exact revision may supersede an earlier ambiguous revision.
+  // Never clear the old holds or allow the old slot to run in the meantime.
+  #supersedesRevisions(input: Message | undefined, actionId: string) {
+    if (!input?.replyTo || this.#s.actions.pauseReason(input.owner)) return false;
+    const holds = this.#s.store.db
+      .prepare(`SELECT h.seq,m.id FROM personal_action_holds h
+      LEFT JOIN personal_messages m USING(owner,seq) WHERE h.owner=? AND h.id=?`)
+      .all(input.owner, actionId);
+    return (
+      holds.length > 0 &&
+      holds.every((h) => {
+        if (!h.id || Number(h.seq) >= input.seq) return false;
+        const held = this.#request(input.owner, String(h.id));
+        const message = this.#input(input.owner, String(h.id), "resolved");
+        return (
+          !!message &&
+          held?.revisionHold === true &&
+          held.result.state === "held" &&
+          held.proof === proof(message)
+        );
+      })
+    );
+  }
+
+  #weeklyTarget(owner: string, row: Request, revision?: Message) {
     const {
       weekly,
       account,
@@ -964,6 +1094,15 @@ export class PersonalMail {
       verified(this.#options, owner) !== account
     )
       return;
+    const replaced = weekly.rule.replace;
+    if (
+      replaced &&
+      input.replyTo &&
+      (!this.#input(owner, replaced, "resolved") ||
+        (input.replyTo !== replaced &&
+          this.#receipt(input, replaced, `assistant:mail-scheduled:${replaced}`) !== input.replyTo))
+    )
+      return;
     const guard = this.#s.actions.get(owner, actionId);
     if (
       guard.source !== source ||
@@ -971,11 +1110,12 @@ export class PersonalMail {
       guard.object !== weeklyKey(weekly) ||
       guard.state !== "ready" ||
       guard.stopped ||
-      this.#s.actions.pauseReason(owner, actionId)
+      (this.#s.actions.pauseReason(owner, actionId) &&
+        !this.#supersedesRevisions(revision, actionId))
     )
       return;
-    const reply = clarification && this.#input(owner, clarification.id, "resolved");
-    if (clarification && (!reply || clarification.proof !== proof(reply))) return;
+    const reply = this.#confirmedReply(owner, row);
+    if (clarification && !reply) return;
     const directory = mailDirectory(this.#options, owner);
     const instruction = this.#instruction(input, row, directory);
     if (!instruction) return;

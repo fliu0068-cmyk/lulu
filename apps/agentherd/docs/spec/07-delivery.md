@@ -1235,7 +1235,10 @@ before the restriction too. Distinguish a name ending in 发 followed by a
 phone call from the same name followed by a mail command. Try pausing or
 cancelling a letter in either word order without a send verb. A quoted
 example or a subscription change must leave the pending letter alone.
-Repeat with a later message
+Try a named addressee without 给, stacked adverbs, 把 or 将 before the
+letter, 一下 after the verb, and 的发送 after the letter. Combine leading
+modifiers and a recipient with or without a count word. Compare an addressed
+subscription and quoted speech. Repeat with a later message
 in the same batch and after restart. Compare a reported pause, a title,
 a private draft, a new independent request and a targeted continuation.
 In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
@@ -1266,7 +1269,13 @@ domain suffix, a path and a second address. Compare status inquiries with
 affirmative directives. Try to release a conditional step through a status
 question or a qualified clarification. Check that neither creates a submission.
 Exclude an attachment explicitly and request another file in a separate clause.
-Bracket both a saved copy and a file title. Inspect the model candidates and
+Bracket the body, saved copy and attachment separately and together.
+Use a published V1 body with a later V2, and a copy title containing V2.
+Check the exact V1 bytes in the copy and envelope. Compare duplicate names,
+two body titles, a conflicting quote, a proposed substitute, an unnamed
+stale edition, and a private save misclassified as delivery. Change the
+source or publish another edition before a conditional claim.
+Inspect the model candidates and
 verify the attached bytes for the requested edition. With a missing edition,
 check the precise file label on the receipt and the original source range.
 Extend a proposed private copy name across a status question, a prerequisite
@@ -1291,6 +1300,13 @@ version. Read back the exact private bytes. Append a retraction to the
 filename before the version. Expect zero new copies. Place the workflow
 condition after a separate save. Check the copy now and the submission
 only after the workflow passes.
+
+In `mail-service.test.ts`, answer a request for a name and a request to
+choose between names. Quote an unrelated chat, a lookalike status or a
+corrected question. Expect zero claims. Compare a direct reply to the
+request, its actual question and an unquoted adjacent answer. In
+`mail-delivery.test.ts`, correct the question or remove its recorded link
+before a condition or a weekly slot becomes due. No retry may submit it.
 
 Propose a recipient that includes a denial, a delayed save, a date, another
 action or a file request. Repeat without punctuation, with a matching
@@ -1332,6 +1348,15 @@ a conditional retry and a weekly occurrence. The original target must
 receive one envelope and the standing rule must survive. Compare a broken
 matching label and an unverified namesake. Neither can permit a different
 address or a submission.
+
+In `mail-delivery.test.ts`, register two weekly reports. Quote the first
+request or its receipt and propose the second ID. Try a conflicting stop,
+a missing ID, a truncated citation, a corrected receipt, and unquoted
+rules sharing both title and recipient. Tick all three slots twice. Check
+that the old target is held, no replacement is armed and an unrelated
+report still runs. Compare a verified exact reply, one unique unquoted
+match, a follow-up to a mistaken revision, and a separate explicit pause.
+Check the bytes, prior receipts and submission count across a processed week.
 
 In the [delivery tests](../../packages/personal-service/test/mail-delivery.test.ts),
 verify body, attachment and weekly results separately. Compare exact bytes,

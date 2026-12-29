@@ -577,7 +577,12 @@ candidates and implicit body selection, including at claim time. An explicit
 quote or document title still identifies its original under the usual checks.
 Do not fall back to a different turn or substitute a chat origin
 for a published document. Resolve a document title and edition from the
-body clause alone. With no edition, use the highest published version of
+body clause alone. Separate marked attachment and copy names from the
+body lookup, including the classifier's exact lookup and the final read.
+Keep the owner, intake cutoff and quoted original fixed. Verify the full,
+unmodified instruction independently before copying or submitting. Two
+body titles, a conflicting quote or a substituted edition cannot select
+an original. With no edition, use the highest published version of
 each matching document at intake. A later publication cannot change it.
 Require a unique match. Without either a title or an edition, its source
 must also be the preceding message. Ask for the document or an exact
@@ -592,7 +597,12 @@ The recipient or letter can precede the delivery verb, as in
 also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
 does not turn a phone call into a mail restriction. A direct pause or
 cancellation can also name the letter without repeating the send verb,
-as in `请取消给王老师的邮件`. This holds unsent work for clarification or
+as in `请取消给王老师的邮件`. Recognize a disposal construction such as
+`请把那封邮件取消`, a delivery noun such as `暂停这封邮件的发送`, and a
+brief pause such as `王老师那封邮件先暂停一下`. Polite lead-ins and timing
+words can precede 把 or 将. A title such as 王老师 can precede 邮件 or 那封.
+Accept 停一下 as a pause when the letter or delivery is explicit. The object must still be
+a letter or delivery, never a subscription. This holds unsent work for clarification or
 an explicit continuation. It cannot recall a submitted letter. Check separate clauses
 outside quoted examples and marked titles. Keep
 private work available. A later chat in the same batch, an unrelated
@@ -692,6 +702,11 @@ private save. Recheck these properties before each provider claim.
 Keep advice and drafting in chat. A send after writing pins the exact new chat
 version. Ask only for the missing recipient. A direct reply within 15 minutes can
 supply a name or complete address when the directory had no verified match.
+The preceding owner turn must be the waiting request. An explicit reply
+must identify that request or the service's original recipient question.
+Check the status event, its author, order, parent and correction history.
+Recheck those facts and the recorded answer link before each submission,
+including weekly occurrences. Apply the time limit when accepting the reply.
 An ambiguous directory result still needs one of the original choices. Store the
 reply's own recipient range on the continuation. Use the same verified span
 for the complete address at selection and claim, including a short explicit
@@ -736,7 +751,15 @@ scheduled instant. The request identifies the title and literal condition.
 An ambiguous or missing final skips that occurrence. A repeated clock minute
 cannot create another step. Ignore missed minutes. An abandoned unclaimed step
 is cancelled. A newer rule retains prior receipts and cannot replay a processed
-week. A stopped rule, changed target, unresolved instruction, binding gap or
+week. A revision must cite the change verb. Match the proposed prior rule
+to an explicit reply to its request or intact registration receipt. Without
+a reply, require exactly one active rule for the stated title and verified
+destination. Check the prior mandate before retiring it. A mismatch cannot
+change another rule or arm a second schedule. Hold the possible targets
+and ask for an exact reply. A new, fully verified reply can supersede
+ambiguous revisions of that rule without ever releasing its old time slot.
+It cannot lift a separate owner pause. A stopped rule, changed target,
+unresolved instruction, binding gap or
 inactive recovered request cannot authorize a new submission. Read per-week
 outcomes with `mail.occurrences(owner, source)`. Acceptance leaves delivery and
 reading unknown. The managed host exposes none of these optional operations.

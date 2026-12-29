@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { MailIntent, MailOptions, MailTurn } from "../src/mail.ts";
+import { defersMail } from "../src/mail-policy.ts";
 import {
   deviceHandler,
   interpretOriginals,
@@ -811,10 +812,53 @@ test("a quoted original may be privately saved under a new title without being s
   expect(x.classify.mock.calls[1][0].documents.map((d) => d.title)).toEqual(["原稿"]);
 });
 
+test("a restriction composes with a request prefix, an addressee and a letter object", () => {
+  for (const lead of ["", "请先把", "帮我把", "麻烦你暂时先将"]) {
+    for (const object of ["邮件", "王老师那封", "王老师的邮件", "发给王老师的那封信"]) {
+      for (const decision of ["取消", "暂停一下", "先停一下", "先不要发"]) {
+        const text = `${lead}${object}${decision}。`;
+        expect(defersMail(text), text).toBe(true);
+        expect(defersMail(`他原话是“${text}”`), text).toBe(false);
+      }
+    }
+    for (const object of ["邮件订阅", "这份私稿", "王老师的电话"])
+      expect(defersMail(`${lead}${object}先停一下。`)).toBe(false);
+  }
+});
+
 test.each([
   ["先别发了，只写一版材料。", true],
   ["写一封信，别发。", true],
   ["先暂停发送。", true],
+  ["请把那封邮件取消。", true],
+  ["请暂停这封邮件的发送。", true],
+  ["那封邮件先暂停一下。", true],
+  ["给王老师的那封邮件先暂停一下。", true],
+  ["先暂停一下发送。", true],
+  ["邮件暂时先别发。", true],
+  ["王老师那封邮件先别发。", true],
+  ["王老师的邮件先别发了。", true],
+  ["先把发给王老师的那封邮件暂停一下。", true],
+  ["请把刚才那封邮件先停一下。", true],
+  ["请先把邮件取消。", true],
+  ["王老师那封先不要发。", true],
+  ["邮件先停一下。", true],
+  ["帮我把给王老师的邮件先取消。", true],
+  ["麻烦你暂时先将发给王老师的那一封信停一下吧。", true],
+  ["请你帮我把刚才那封邮件的发送先暂停一下。", true],
+  ["请先把邮件订阅取消。", false],
+  ["请取消发给王老师的邮件订阅。", false],
+  ["帮我先把这份私稿停一下，原邮件照常。", false],
+  ["请先把《王老师的邮件先别发了》收录到书单。", false],
+  ["他原话是‘请先把邮件取消。’", false],
+  ["请先帮我把王老师的电话挂断。", false],
+  ["麻烦你将给王老师的那封邮件先撤回一下吧。", true],
+  ["王老师的那封邮件先取消吧。", true],
+  ["他原话是‘请把那封邮件取消’。", false],
+  ["他原话是“先暂停发送”。", false],
+  ["请暂停一下邮件订阅。", false],
+  ["这份私稿先暂停一下，原邮件照常。", false],
+  ["请讲讲《先暂停一下发送》这本书。", false],
   ["先别给王老师发了，只写一版。", true],
   ["请不要把那封邮件发出去。", true],
   ["先不要给王老师寄这封信。", true],
@@ -856,6 +900,7 @@ test.each([
     await x.s.idle(owner);
     expect(x.conversation).toHaveBeenCalledOnce();
     await x.s.mail?.submit(owner, request.id);
+    expect.soft(defersMail(text)).toBe(hold);
     expect(x.send).toHaveBeenCalledTimes(Number(!hold));
     if (hold) {
       expect(x.s.mail?.result(owner, request.id)?.state).toBe("ready");
@@ -871,7 +916,11 @@ test.each([
   },
 );
 
-test("a later chat in the same page cannot undo a direct restriction or block a fresh draft", async () => {
+test.each([
+  "先别给王老师发了，只写一版材料。",
+  "请把那封邮件取消。",
+  "给王老师的那封邮件先暂停一下。",
+])("a later chat in the same page cannot undo %s or block a fresh draft", async (text) => {
   let ready = false;
   const x = await setup({ satisfied: () => ready }, 5000, async () => ({ pending: "unrelated" }));
   x.queue.push({ op: "compose-send", draft: "Original", recipient, when: "通过" });
@@ -881,7 +930,7 @@ test("a later chat in the same page cannot undo a direct restriction or block a 
   if (!id) throw Error("Missing action");
   ready = true;
   x.queue.push({ op: "conversation", pending: "unrelated" });
-  x.s.receive(x.batch("先别给王老师发了，只写一版材料。", "谢谢。"));
+  x.s.receive(x.batch(text, "谢谢。"));
   expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
   await x.s.idle(owner);
   x.queue.push({ op: "compose", draft: "Private only", pending: "unrelated" });
@@ -904,3 +953,65 @@ test("a later chat in the same page cannot undo a direct restriction or block a 
   );
   expect(x.s.actions.pauseReason(owner, id)).toBe("specific instruction unresolved");
 });
+
+test.each(
+  (["supply-recipient", "clarify"] as const).flatMap((op) =>
+    (["chat", "lookalike", "corrected", "question", "request", "none"] as const).map(
+      (reference) => ({ op, reference }),
+    ),
+  ),
+)(
+  "a recipient answer belongs to the pending question: $op / $reference",
+  async ({ op, reference }) => {
+    const x = await setup();
+    const old = x.s.timeline.publish(owner, "chat", "你之前说的授课老师是哪位？");
+    const clarify = op === "clarify";
+    if (clarify)
+      x.contacts.push({ ...teacher, id: "net", qualifier: "网络", address: "net@example.invalid" });
+    x.queue.push({
+      op: "compose-send",
+      draft: "Pinned",
+      recipient: clarify ? recipient : undefined,
+    });
+    const [request] = x.s.receive(x.batch(clarify ? "写好就发给王老师。" : "写好就发。"));
+    await x.s.idle(owner);
+    expect(x.s.mail?.result(owner, request.id)?.state).toBe("needs-recipient");
+    const question = x.s.timeline.page(owner, 0).messages.at(-1);
+    if (!question) throw Error("Missing question");
+    const ids = {
+      chat: old.id,
+      lookalike:
+        reference === "lookalike"
+          ? x.s.timeline.publish(owner, "lookalike", question.text, "status", request.id).id
+          : undefined,
+      corrected: question.id,
+      question: question.id,
+      request: request.id,
+      none: undefined,
+    };
+    if (reference === "corrected")
+      x.s.timeline.publish(owner, "correct-question", "Changed", "correction", question.id);
+    x.queue.push(
+      clarify
+        ? { op, request: request.id, qualifier: "数据库" }
+        : { op, request: request.id, recipient },
+    );
+    await x.client.send({
+      requestId: "answer",
+      text: clarify ? "教数据库的那位。" : "王老师。",
+      replyTo: ids[reference],
+    });
+    await x.s.idle(owner);
+    const allowed = ["question", "request", "none"].includes(reference);
+    expect(x.send).toHaveBeenCalledTimes(Number(allowed));
+    expect(x.s.actions.list(owner)).toHaveLength(Number(allowed));
+    expect(x.classify.mock.calls.at(-1)?.[0].clarification?.request).toBe(
+      allowed ? request.id : undefined,
+    );
+    if (allowed)
+      expect(x.send).toHaveBeenCalledWith(
+        expect.objectContaining({ body: "Pinned", to: teacher.address }),
+        expect.any(AbortSignal),
+      );
+  },
+);

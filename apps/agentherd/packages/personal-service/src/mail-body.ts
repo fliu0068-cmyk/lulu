@@ -1,6 +1,6 @@
 import { digest as bytesDigest } from "./artifact-storage.ts";
 import { documentEvidence } from "./evidence.ts";
-import { attachmentMention, type BodyReference } from "./mail-evidence.ts";
+import { attachmentMention, type BodyReference, bodyLookupText } from "./mail-evidence.ts";
 import { type AttachmentProof, type AttachmentRef, type MailBody, plain } from "./mail-policy.ts";
 import { originalsAt } from "./originals.ts";
 import type { PersonalService } from "./run.ts";
@@ -36,6 +36,24 @@ export function verifiedFile(service: MailService, owner: string, expected: Atta
   )
     throw Error("File edition changed");
   return file;
+}
+
+// Keep the original owner, cutoff and reply identity. A quoted document
+// must also agree with any explicit body title left after separating roles.
+export function bodyOriginals(
+  store: MailService["store"],
+  input: Message,
+  query: NonNullable<Parameters<typeof originalsAt>[2]>,
+) {
+  const text = bodyLookupText(input.text);
+  return originalsAt(
+    store,
+    { ...input, text },
+    {
+      ...query,
+      referencedCopy: query.referencedCopy && !/[《》]/u.test(text),
+    },
+  );
 }
 
 export function attachmentCandidates(service: MailService, input: Message) {
@@ -114,7 +132,7 @@ export function matchesBody(
     );
     return !linked.length;
   }
-  const candidates = originalsAt(service.store, input, {
+  const candidates = bodyOriginals(service.store, input, {
     kind: "document",
     title: reference?.title,
     version: reference?.version,
@@ -179,7 +197,7 @@ export function readBody(
   const { artifactId, version } = body;
   const referencedCopy = privateCopy || !!attachment;
   if (input.replyTo) {
-    const linked = originalsAt(service.store, input, { referencedCopy });
+    const linked = bodyOriginals(service.store, input, { referencedCopy });
     if (linked.length !== 1 || linked[0].artifactId !== artifactId || linked[0].version !== version)
       throw Error("The reply does not identify this original");
   }
@@ -191,7 +209,7 @@ export function readBody(
     signal: new AbortController().signal,
   });
   // The evidence layer may redact or omit data. Only the exact original can be sent.
-  const [manifest] = originalsAt(service.store, input, {
+  const [manifest] = bodyOriginals(service.store, input, {
     artifactId,
     version,
     kind: "document",

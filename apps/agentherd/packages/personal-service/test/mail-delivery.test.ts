@@ -622,6 +622,9 @@ test.each([
   ["weekly", "先别投，只写一版简历"],
   ["attachment", "写一封信，别发。"],
   ["weekly", "先暂停发送。"],
+  ["weekly", "先暂停一下发送。"],
+  ["weekly", "邮件暂时先别发。"],
+  ["attachment", "那封邮件先暂停一下。"],
   ["weekly", "先别给王老师发。"],
   ["attachment", "先不要把那封邮件发出去。"],
 ] as const)("deferring a submission at intake also holds a due %s after %s", async (kind, text) => {
@@ -778,3 +781,232 @@ test.each([
       });
   },
 );
+
+test.each(
+  (["conditional", "weekly"] as const).flatMap((kind) =>
+    (["intact", "corrected", "missing-link"] as const).map((change) => ({ kind, change })),
+  ),
+)("recheck the recipient question at claim: $kind / $change", async ({ kind, change }) => {
+  let ready = false;
+  const x = setup({ satisfied: () => ready });
+  const first =
+    kind === "weekly"
+      ? await x.issue("每周一 09:00，把本周已定稿的《周报》发出。", {
+          ...rule,
+          recipient: undefined,
+        })
+      : await x.issue("审核通过后，写好就发。", {
+          op: "compose-send",
+          draft: "Pinned",
+          when: "审核通过",
+        });
+  expect(first.state).toBe("needs-recipient");
+  const question = x.s.timeline.findEvent(owner, `assistant:mail-recipient:${first.source}`);
+  if (!question) throw Error("Missing mail question");
+  const bound = await x.issue(
+    "王老师。",
+    { op: "supply-recipient", request: first.source, recipient },
+    question.id,
+  );
+  expect(bound.state).toBe(kind === "weekly" ? "scheduled" : "ready");
+  if (change === "corrected")
+    x.s.timeline.publish(owner, "correct", "Other question", "correction", question.id);
+  if (change === "missing-link")
+    x.s.store.db
+      .prepare("DELETE FROM personal_mail_links WHERE owner=? AND request=?")
+      .run(owner, first.source);
+  ready = true;
+  x.clock(scheduled);
+  if (kind === "weekly") {
+    x.finish(first.source);
+    await x.mail.tick(owner);
+    await x.mail.tick(owner);
+  } else {
+    await x.mail.submit(owner, first.source);
+    await x.mail.submit(owner, first.source);
+  }
+  expect(x.send).toHaveBeenCalledTimes(Number(change === "intact"));
+});
+
+test.each([
+  ["wrong-id", false],
+  ["wrong-receipt-id", false],
+  ["wrong-unquoted-id", false],
+  ["wrong-recipient-id", false],
+  ["late-citation", false],
+  ["missing-id", false],
+  ["unrelated-quote", false],
+  ["lookalike", false],
+  ["corrected-receipt", false],
+  ["ambiguous", false],
+  ["ambiguous-quoted", true],
+  ["pending-stop", false],
+  ["request", true],
+  ["receipt", true],
+  ["unique", true],
+] as const)("a weekly replacement needs its own target: %s", async (mode, allowed) => {
+  const x = setup();
+  const first = await x.issue(weeklyText, rule);
+  const separate = mode === "wrong-recipient-id";
+  if (separate)
+    x.contacts.push({ ...teacher, name: "李老师", id: "another", address: "two@example.invalid" });
+  const sameTitle = separate || mode.startsWith("ambiguous");
+  const title = sameTitle ? "周报" : "调研";
+  const name = separate ? "李老师" : "王老师";
+  const other = await x.issue(`每周一 11:00，把本周已定稿的《${title}》发给${name}。`, {
+    ...rule,
+    recipient: { name },
+    time: "11:00",
+    title,
+    pending: "unrelated",
+  });
+  const receipt = x.s.timeline.findEvent(owner, `assistant:mail-scheduled:${first.source}`);
+  if (!receipt) throw Error("Missing schedule receipt");
+  let replyTo: string | undefined = first.source;
+  if (mode.includes("receipt")) replyTo = receipt.id;
+  if (separate || mode === "unique" || mode === "ambiguous" || mode === "wrong-unquoted-id")
+    replyTo = undefined;
+  if (mode === "unrelated-quote") replyTo = x.s.timeline.publish(owner, "old", "Which report?").id;
+  if (mode === "lookalike")
+    replyTo = x.s.timeline.publish(owner, "lookalike", "已安排", "status", first.source).id;
+  if (mode === "corrected-receipt")
+    x.s.timeline.publish(owner, "correct-receipt", "Correction", "correction", receipt.id);
+  const revised = await x.issue(
+    "改成每周一 10:00，把本周已定稿的《周报》发给王老师。",
+    {
+      ...rule,
+      time: "10:00",
+      replace:
+        mode === "missing-id" ? undefined : mode.startsWith("wrong") ? other.source : first.source,
+      pending: mode === "pending-stop" ? { stop: other.source } : "unrelated",
+      ...(mode === "late-citation"
+        ? { evidence: { instruction: "发给王老师。", order: ["weekly"] } }
+        : {}),
+    },
+    replyTo,
+  );
+  expect.soft(revised.state).toBe(allowed ? "scheduled" : "held");
+  expect.soft(x.mail.result(owner, first.source)?.state).toBe(allowed ? "cancelled" : "scheduled");
+  expect.soft(x.mail.result(owner, other.source)?.state).toBe("scheduled");
+  expect
+    .soft(x.s.actions.list(owner).filter((a) => a.step === "mail:weekly"))
+    .toHaveLength(allowed ? 3 : 2);
+  if (!allowed) expect.soft(x.s.timeline.page(owner, 0).messages.at(-1)?.text).toContain("引用");
+  x.clock(scheduled);
+  const version = x.finish(first.source);
+  x.finals.push({ ...x.finals[0], source: revised.source });
+  const independent = x.file(title, Buffer.from("Independent"), "document");
+  x.finals.push({
+    ...independent,
+    owner,
+    source: other.source,
+    period: "2026-12-28",
+    when: rule.when,
+    finalizedAt: scheduled,
+  });
+  for (const hours of [0, 1, 2]) {
+    x.clock(scheduled + hours * 3600000);
+    await x.mail.tick(owner);
+    await x.mail.tick(owner);
+  }
+  const expected = [
+    ...(allowed ? ["Final for 2026-12-28"] : []),
+    ...(mode === "ambiguous" ? [] : ["Independent"]),
+  ];
+  expect(x.send.mock.calls.map(([envelope]) => envelope.body)).toEqual(expected);
+  expect(x.mail.occurrences(owner, first.source)).toEqual([]);
+  if (allowed)
+    expect(x.mail.occurrences(owner, revised.source)).toMatchObject([
+      { artifactId: version.artifactId, state: "accepted" },
+    ]);
+});
+
+test("a weekly revision cannot lift a prior owner pause", async () => {
+  const x = setup();
+  const first = await x.issue(weeklyText, rule);
+  const hold = x.s.inbox.desktop(owner, "pause-rule", "先暂停一下发送。");
+  if (!hold) throw Error("Missing pause");
+  x.s.inbox.resolve(owner, hold.seq, "unrelated");
+  const change = await x.issue(
+    "改成每周一 10:00，把本周已定稿的《周报》发给王老师。",
+    {
+      ...rule,
+      time: "10:00",
+      replace: first.source,
+      pending: "unrelated",
+    },
+    first.source,
+  );
+  x.clock(scheduled + 3600000);
+  x.finish(change.source);
+  await x.mail.tick(owner);
+  expect(change.state).toBe("held");
+  expect(x.s.actions.list(owner)).toHaveLength(1);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("a corrected schedule receipt cannot support a later weekly claim", async () => {
+  const x = setup();
+  const first = await x.issue(weeklyText, rule);
+  const receipt = x.s.timeline.findEvent(owner, `assistant:mail-scheduled:${first.source}`);
+  if (!receipt) throw Error("Missing schedule receipt");
+  const replacement = await x.issue(
+    "改成每周一 10:00，把本周已定稿的《周报》发给王老师。",
+    {
+      ...rule,
+      time: "10:00",
+      replace: first.source,
+    },
+    receipt.id,
+  );
+  expect(replacement.state).toBe("scheduled");
+  x.s.timeline.publish(owner, "correct-receipt", "Correction", "correction", receipt.id);
+  x.clock(scheduled + 3600000);
+  x.finish(replacement.source);
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+});
+
+test("an exact new reply can supersede a mistaken revision without resuming the old slot", async () => {
+  const x = setup();
+  const first = await x.issue(weeklyText, rule);
+  const wrong = { ...rule, time: "10:00", replace: "not-the-rule", pending: "unrelated" as const };
+  const text = "改成每周一 10:00，把本周已定稿的《周报》发给王老师。";
+  expect((await x.issue(text, wrong, first.source)).state).toBe("held");
+  const corrected = await x.issue(text, { ...wrong, replace: first.source }, first.source);
+  expect(corrected.state).toBe("scheduled");
+  expect(x.mail.result(owner, first.source)?.state).toBe("cancelled");
+  x.clock(scheduled);
+  x.finish(first.source);
+  await x.mail.tick(owner);
+  expect(x.send).not.toHaveBeenCalled();
+  x.clock(scheduled + 3600000);
+  x.finish(corrected.source);
+  await x.mail.tick(owner);
+  expect(x.send).toHaveBeenCalledOnce();
+});
+
+test("the exact body lookup cannot select the marked copy or enclosure", async () => {
+  const selected: (string | undefined)[] = [];
+  const x = setup({
+    classify: async ({ input, findDocument }) => {
+      for (const title of ["报告", "副本", "data.bin"])
+        selected.push(findDocument(title, 1)?.artifactId);
+      return {
+        source: input.id,
+        text: input.text,
+        op: "advice",
+        answer: "Only inspect the candidates.",
+      };
+    },
+  });
+  const original = x.file("报告", Buffer.from("Original"), "document");
+  x.file("副本", Buffer.from("Existing copy"), "document");
+  x.file("data.bin", Buffer.from("Enclosure"), "document");
+  await x.issue("把《报告》V1 另存为《副本》，再附上《data.bin》V1 发给王老师。", {
+    op: "advice",
+    answer: "Only inspect the candidates.",
+  });
+  expect(selected).toEqual([original.artifactId, undefined, undefined]);
+  expect(x.send).not.toHaveBeenCalled();
+});
