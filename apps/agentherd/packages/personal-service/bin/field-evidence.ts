@@ -14,26 +14,34 @@ export interface FieldExpectation {
   generation: number;
   profile: string;
   quietMs: number;
+  rollback: string;
+  evidence?: string;
+}
+interface Origin {
+  trial: string;
+  source: "field" | "rehearsal";
 }
 export interface FieldRecord
-  extends Omit<FieldExpectation, "quietMs" | "windowFrom" | "windowUntil"> {
+  extends Omit<FieldExpectation, "quietMs" | "windowFrom" | "windowUntil" | "evidence">,
+    Origin {
   complete: boolean;
-  source: "field" | "rehearsal";
+  clock: "wall" | "virtual";
+  sleepSource: "device" | "simulated";
   writerCount: number;
   listenerCount: number;
   sleep: [number, number];
   lastInbound: number;
   quietFrom: number;
   trigger: number;
-  submissions: {
+  submissions: (Origin & {
     part: number;
     key: string;
     message: string;
     at: number;
     state: "unknown" | "accepted" | "rejected";
     receipt: string;
-  }[];
-  seen: { message: string; digest: string; at: number; by: "owner" | "adapter" }[];
+  })[];
+  seen: (Origin & { message: string; digest: string; at: number; by: "owner" | "adapter" })[];
   followUp: number;
   correction: number;
   firstSync: number;
@@ -43,8 +51,13 @@ export interface FieldRecord
   rings: number;
   sameOrder: boolean;
   correctionApplied: boolean;
-  rollback: string;
-  evidence?: string;
+  rollbackVerified: boolean;
+  discovery?: Origin & {
+    reference: string;
+    at: number;
+    method: "autonomous" | "preset";
+    ownerRelated: boolean;
+  };
   value?: boolean;
   timing?: boolean;
 }
@@ -53,6 +66,9 @@ function ordered(...xs: number[]) {
 }
 const present = (s: unknown) => typeof s === "string" && s.trim().length > 0;
 const record = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+function observed(r: FieldRecord, item: Origin) {
+  return record(item) && item.source === "field" && item.trial === r.trial;
+}
 function fragments(r: FieldRecord, seenAt: number) {
   const parts = r.submissions;
   if (!Array.isArray(parts) || !parts.length || r.parts !== parts.length || r.complete !== true)
@@ -62,7 +78,7 @@ function fragments(r: FieldRecord, seenAt: number) {
   let previous = r.trigger;
   for (const [index, part] of parts.entries()) {
     if (
-      !record(part) ||
+      !observed(r, part) ||
       part.part !== index ||
       !present(part.key) ||
       !present(part.receipt) ||
@@ -116,10 +132,12 @@ export function checkField(expected: FieldExpectation, r: FieldRecord): string[]
   )
     gaps.push("trial");
   if (
+    r.clock !== "wall" ||
+    r.sleepSource !== "device" ||
     !ordered(start, r.trigger, end) ||
     !(r.kind === "reply"
       ? ordered(start, r.lastInbound, r.trigger)
-      : ordered(r.lastInbound, r.trigger) &&
+      : ordered(r.lastInbound, start) &&
         ordered(r.quietFrom, r.trigger) &&
         Number.isSafeInteger(expected.windowFrom) &&
         r.quietFrom >= expected.windowFrom &&
@@ -131,7 +149,7 @@ export function checkField(expected: FieldExpectation, r: FieldRecord): string[]
   if (!fragments(r, receipt?.at ?? NaN)) gaps.push("submission");
   if (
     !receipt ||
-    !record(receipt) ||
+    !observed(r, receipt) ||
     receipt.by !== "owner" ||
     receipt.message !== r.primary ||
     receipt.digest !== r.body ||
@@ -144,7 +162,8 @@ export function checkField(expected: FieldExpectation, r: FieldRecord): string[]
     r.before < 0 ||
     r.before !== expected.before ||
     !Number.isSafeInteger(r.through) ||
-    r.through <= r.before ||
+    // The primary, follow-up and correction must all fit. A reply also needs its request.
+    r.through - r.before < (r.kind === "reply" ? 4 : 3) ||
     r.through !== expected.through ||
     r.firstAdded !== r.through - r.before ||
     r.extra !== 0 ||
@@ -153,9 +172,22 @@ export function checkField(expected: FieldExpectation, r: FieldRecord): string[]
     r.correctionApplied !== true
   )
     gaps.push("reconciliation");
-  if (!present(r.rollback)) gaps.push("rollback");
+  if (!present(r.rollback) || r.rollback !== expected.rollback || r.rollbackVerified !== true)
+    gaps.push("rollback");
   if (r.kind === "opening") {
-    if (!present(r.evidence)) gaps.push("source");
+    const d = r.discovery;
+    if (
+      !d ||
+      !observed(r, d) ||
+      !present(d.reference) ||
+      d.reference !== expected.evidence ||
+      d.method !== "autonomous" ||
+      d.ownerRelated !== true ||
+      !Number.isSafeInteger(d.at) ||
+      d.at < expected.windowFrom ||
+      d.at > r.trigger
+    )
+      gaps.push("source");
     if (r.value !== true) gaps.push("value");
     if (r.timing !== true) gaps.push("timing");
   }

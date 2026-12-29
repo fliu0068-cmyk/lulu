@@ -1033,14 +1033,22 @@ Bind the trial ID, observation window, both revisions, profile alias, binding ge
 agreed silence, primary message, body digest and expected part count to independent records.
 Use the service's zero-based part order. Every part needs its own request key and acceptance
 record reference, such as a distinct entry in a shared log. A remote message ID is optional.
-Malformed records leave gaps. Never reuse an earlier trial's evidence.
+Each submission and owner observation must carry its own field origin and matching trial
+ID. The outer record cannot relabel earlier observations. Missing fields remain gaps.
 
-Check measured sleep, a single listener and writer, separate owner and provider observations,
-correction and a tested recovery path. Match the first read's added count to the difference
-between independently observed pre-sleep and caught-up sequences. A second read adds and
-rings zero times. Ask separately whether an autonomous opening was useful and well timed.
-Missing evidence, a simulated device, a different build or a phone-initiated reply cannot
-prove silent delivery.
+Require a wall clock and device-observed sleep with one listener and writer. For a silent
+reminder or autonomous opening, the last inbound message must precede sleep. For a reply,
+the initiating question must arrive during sleep. Match the independently recorded recovery
+reference and verify the rollback. The first read must cover the entire independently
+measured sequence range, including the primary message, follow-up, correction and any
+initiating question during sleep. The second read adds and rings zero times.
+
+For an autonomous opening, compare the operator's original reference against the separately
+observed discovery in this trial, within the observation window and no later than the
+trigger. Require a link to the owner and reject a preset item. Record usefulness and timing
+separately. An empty gap list only establishes consistency of that one observation. The
+operator still verifies its authenticity, the old and saved versions, attachment, exclusions,
+stop at the actual deadline and no-value control before accepting a complete conversation.
 
 ### One offline managed conversation
 

@@ -1453,6 +1453,10 @@ Reuse one acceptance reference across two parts, reverse submission times, omit 
 substitute both body digests, change the binding or replace owner receipt with an adapter
 response. Report gaps for each, including malformed records. Accept distinct log entries
 without remote IDs. A short first read or a second notification also fails the claim.
+Try a new trial label over old observations, a rehearsed fragment, a virtual clock,
+simulated sleep, a phone question during an otherwise quiet sleep and a sequence too short
+for the reported turns. Reject preset or unrelated discoveries, late source checks and an
+unverified recovery reference. Keep a phone-initiated reply as a separate positive control.
 These checks establish neither real model quality nor phone delivery.
 
 ### E2E-LULU-MANAGED-JOURNEY

@@ -140,6 +140,8 @@ test("a scripted or missing judgment never becomes a real score, and a wrong edi
 });
 const window = {
   trial: "window-1",
+  rollback: "verified-backup",
+  evidence: "source-v2",
   windowFrom: 100,
   windowUntil: 650,
   parts: 1,
@@ -148,11 +150,14 @@ const window = {
   before: 17,
   through: 21,
 };
+const origin = { trial: window.trial, source: "field" as const };
 const field: FieldRecord = {
   ...window,
   firstAdded: 4,
   kind: "opening",
   source: "field",
+  clock: "wall",
+  sleepSource: "device",
   profile: "trial-1",
   complete: true,
   mac: "b".repeat(40),
@@ -165,9 +170,17 @@ const field: FieldRecord = {
   quietFrom: 110,
   trigger: 310,
   submissions: [
-    { part: 0, key: "k1", message: "m1", at: 320, state: "accepted", receipt: "provider-log-1" },
+    {
+      ...origin,
+      part: 0,
+      key: "k1",
+      message: "m1",
+      at: 320,
+      state: "accepted",
+      receipt: "provider-log-1",
+    },
   ],
-  seen: [{ message: "m1", digest: "body-digest", at: 350, by: "owner" }],
+  seen: [{ ...origin, message: "m1", digest: "body-digest", at: 350, by: "owner" }],
   followUp: 365,
   correction: 370,
   firstSync: 610,
@@ -176,8 +189,14 @@ const field: FieldRecord = {
   rings: 0,
   sameOrder: true,
   correctionApplied: true,
-  rollback: "verified-backup",
-  evidence: "source-v2",
+  rollbackVerified: true,
+  discovery: {
+    ...origin,
+    reference: "source-v2",
+    at: 305,
+    method: "autonomous",
+    ownerRelated: true,
+  },
   value: true,
   timing: true,
 };
@@ -836,4 +855,86 @@ test("both original paths can be independently reviewed using only observed rese
       tickets.map(({ ticket }) => ({ ticket, reviewer: "operator", errors: [] })),
     ),
   ).toMatchObject({ scored: 2, correct: 2, requests: 26 });
+});
+
+test("a field envelope cannot relabel old, simulated or missing receipt observations", () => {
+  for (const change of [
+    { trial: "prior-window" },
+    { source: "rehearsal" as const },
+    { source: undefined },
+    { trial: undefined },
+  ]) {
+    const submissions = [{ ...field.submissions[0], ...change }];
+    const seen = [{ ...field.seen[0], ...change }];
+    expect(checkField(expected, { ...field, submissions } as FieldRecord)).toContain("submission");
+    expect(checkField(expected, { ...field, seen } as FieldRecord)).toContain("owner receipt");
+  }
+  const rerun = { ...expected, trial: "next-window" };
+  expect(checkField(rerun, { ...field, trial: rerun.trial })).toEqual(
+    expect.arrayContaining(["submission", "owner receipt", "source"]),
+  );
+});
+
+test("a silent phone trial requires observed sleep with no intervening inbound message", () => {
+  for (const kind of ["opening", "reminder"] as const) {
+    const pair = { ...expected, kind, quietMs: 80 };
+    const record = { ...field, kind };
+    expect(checkField(pair, record)).toEqual([]);
+    for (const delta of [
+      { clock: "virtual" },
+      { sleepSource: "simulated" },
+      { clock: undefined },
+      { sleepSource: undefined },
+      { lastInbound: 200, quietFrom: 200 },
+      { lastInbound: 220, quietFrom: 220 },
+    ])
+      expect(checkField(pair, { ...record, ...delta } as FieldRecord)).toContain(
+        "sleep or silence",
+      );
+  }
+});
+
+test("the observed sequence must fit the opening, follow-up and correction or a full reply exchange", () => {
+  for (const kind of ["opening", "reply"] as const) {
+    const reply = kind === "reply";
+    const through = field.before + (reply ? 3 : 2);
+    const pair = { ...expected, through, kind, quietMs: reply ? 0 : 180 };
+    const short = {
+      ...field,
+      kind,
+      through,
+      lastInbound: reply ? 230 : 100,
+      firstAdded: through - field.before,
+    };
+    expect(checkField(pair, short)).toContain("reconciliation");
+    expect(
+      checkField(
+        { ...pair, through: through + 1 },
+        {
+          ...short,
+          through: through + 1,
+          firstAdded: short.firstAdded + 1,
+        },
+      ),
+    ).toEqual([]);
+  }
+});
+
+test("an autonomous opening needs a checked owner source and a verified recovery reference", () => {
+  for (const delta of [
+    { reference: "stale-original" },
+    { source: "rehearsal" },
+    { trial: "another" },
+    { method: "preset" },
+    { ownerRelated: false },
+    { at: field.trigger + 1 },
+    { at: 99 },
+  ]) {
+    const discovery = { ...field.discovery, ...delta };
+    expect(checkField(expected, { ...field, discovery } as FieldRecord)).toContain("source");
+  }
+  expect(checkField(expected, { ...field, discovery: undefined })).toContain("source");
+  expect(checkField({ ...expected, evidence: undefined }, field)).toContain("source");
+  expect(checkField(expected, { ...field, rollbackVerified: false })).toContain("rollback");
+  expect(checkField(expected, { ...field, rollback: "unverified" })).toContain("rollback");
 });
