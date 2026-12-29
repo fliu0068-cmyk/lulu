@@ -816,6 +816,9 @@ desktop or Weixin input and its matching control or evidence span, time
 and version. An assistant reply, history copy or stale control cannot
 restore a stopped watch. A later owner resume or explicit forget can.
 A quiet instruction can advance a control without changing the watch edition.
+If a mixed turn stops a watch but leaves another change unresolved, keep
+the verified restriction both before and after clarification. The original
+turn cannot authorize a new watch, resume or forget.
 Withdrawn messages and originals may carry a prior sent state. Keep the
 independent action and delivery receipts even after removing their content.
 A new reminder revision cannot rewrite a previous occurrence,
