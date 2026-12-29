@@ -1381,7 +1381,10 @@ start a topic without supplying a field or deadline, pause it, deny a private
 projection and preserve a job's scope. In `web-sources.test.ts`, move from a
 general or recent index to an unseen publisher. Check a second read, a changed
 paragraph, an unrelated article, a conflicting edition, missing body evidence,
-expired dates, origin narrowing and compressed response limits. Record real
+expired dates and compressed response limits. Select one exact HTTPS origin.
+Keep its article in both indexes. Exclude a sibling host, a subdomain and
+a login page. Reject paths, duplicate origins and the search endpoints in
+the selection. Record real
 network reads, real model decisions and delivery evidence separately.
 
 ### E2E-LULU-PRIVATE-RESEARCH

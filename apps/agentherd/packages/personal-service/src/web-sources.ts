@@ -124,7 +124,8 @@ export function publicWeb(config: Record<string, unknown>) {
     for (const origin of config.origins) {
       if (
         typeof origin !== "string" ||
-        !publicPage(`${origin}/`) ||
+        // The article validator requires a non-empty path. Only the origin is stored.
+        !publicPage(`${origin}/article`) ||
         new URL(origin).origin !== origin ||
         origins.has(origin)
       )
