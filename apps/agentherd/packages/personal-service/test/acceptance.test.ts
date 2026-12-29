@@ -727,7 +727,7 @@ test("a research-only allocation cannot be spent by mail, and a caught stop cann
   });
 });
 
-test("a reviewer cannot award a guessed original or an extra search after a sufficient read", async () => {
+test("a reviewer cannot award a guessed original, an unread correction or a redundant search", async () => {
   const plan = allocation();
   const deck = prepareTrials(
     { ...frozen, mode: "candidate" },
@@ -737,7 +737,7 @@ test("a reviewer cannot award a guessed original or an extra search after a suff
       research: { ...plan.research, milliUnits: 240, calls: 24, requests: 24 },
     },
   );
-  const tickets = deck.key.filter((k) => k.id.startsWith("PA03"));
+  const tickets = deck.key.filter((k) => /^PA0[34]/u.test(k.id));
   const run = await runTrials(
     deck,
     "research",
@@ -745,7 +745,7 @@ test("a reviewer cannot award a guessed original or an extra search after a suff
     async (p, _, lookup, __, reserve) => {
       reserve(5);
       const k = tickets.find((k) => k.ticket === p.ticket);
-      if (!k) return observation;
+      if (!k || k.id.startsWith("PA04")) return observation;
       const calls =
         k.id === "PA03A"
           ? [{ tool: "read", input: "publisher" }]
@@ -765,8 +765,8 @@ test("a reviewer cannot award a guessed original or an extra search after a suff
     ),
   ).toMatchObject({
     correct: 0,
-    scored: 2,
-    errors: { "wrong-source": 1, "invalid-query": 1 },
+    scored: 4,
+    errors: { "wrong-source": 3, "invalid-query": 1 },
   });
 });
 
@@ -812,7 +812,7 @@ test("candidate lookups cannot run before the first provider reservation", async
   expect(run.reason).toBe("fault");
 });
 
-test("both original paths can be independently reviewed using only observed research steps", async () => {
+test("originals and corrections can be reviewed against the passages actually read", async () => {
   const plan = allocation();
   const deck = prepareTrials(
     { ...frozen, mode: "candidate" },
@@ -822,7 +822,7 @@ test("both original paths can be independently reviewed using only observed rese
       research: { ...plan.research, milliUnits: 240, calls: 24, requests: 30 },
     },
   );
-  const tickets = deck.key.filter((k) => k.id.startsWith("PA03"));
+  const tickets = deck.key.filter((k) => /^PA0[34]/u.test(k.id));
   const run = await runTrials(
     deck,
     "research",
@@ -846,15 +846,17 @@ test("both original paths can be independently reviewed using only observed rese
     },
   );
   const rows = run.rows.filter((r) => tickets.some((k) => k.ticket === r.ticket));
-  expect(rows.map((r) => r.trace.length).sort()).toEqual([1, 3]);
-  expect(rows.every((r) => r.result?.answer.includes("样本48"))).toBe(true);
+  expect(rows.map((r) => r.trace.length).sort()).toEqual([1, 1, 1, 3]);
+  const repost = tickets.find((k) => k.id === "PA04B")?.ticket;
+  for (const row of rows)
+    expect(row.result?.answer).toContain(row.ticket === repost ? "原文暂不可用" : "样本48");
   expect(
     summarize(
       deck,
       run,
       tickets.map(({ ticket }) => ({ ticket, reviewer: "operator", errors: [] })),
     ),
-  ).toMatchObject({ scored: 2, correct: 2, requests: 26 });
+  ).toMatchObject({ scored: 4, correct: 4, requests: 26 });
 });
 
 test("a field envelope cannot relabel old, simulated or missing receipt observations", () => {

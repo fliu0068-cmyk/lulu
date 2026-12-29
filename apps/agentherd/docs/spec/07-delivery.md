@@ -1445,8 +1445,9 @@ editions, late replies and results from another revision.
 
 Try a fixed original address, an identifier before the index read and a prior deck's
 locator. Only the first read followed by a matching search unlocks the PA03A original.
-Contrast PA03B, where an extra lookup costs the grade. A synthetic grade tests accounting
-only.
+Contrast PA03B, where an extra lookup costs the grade. Grade both PA04 variants without
+reading the index and expect two source errors. Read both variants and inspect the actual
+correction and the repost separately. A synthetic grade tests accounting only.
 
 Compare a phone record to an independent trial window, message, digest and sequence range.
 Reuse one acceptance reference across two parts, reverse submission times, omit a fragment,
