@@ -21,6 +21,7 @@ import {
 import { personalHttps } from "./https.ts";
 import type { Account } from "./inbox.ts";
 import { type ManagedAdapters, managedCapabilities } from "./managed-capabilities.ts";
+import { hasReminders } from "./reminders.ts";
 import { type PersonalOptions, PersonalService, type Turn } from "./run.ts";
 
 // The optional transport is owned by its separate entry. No SDK or old account discovery here.
@@ -157,6 +158,12 @@ function openService(
         // Keep the same generation, cursor and device sessions. A login is not a mandate
         // to send anything queued under the old credentials. Preserve submitted facts.
         const { db } = service.store;
+        // A future appointment has no delivery row yet. The prior login may
+        // have missed a cancellation. Never revive it under new credentials.
+        if (hasReminders(db))
+          db.prepare(
+            "UPDATE personal_reminders SET reason='retired' WHERE owner=? AND reason IS NULL AND message IS NULL",
+          ).run(owner);
         db.prepare("UPDATE personal_bindings SET blocked=0 WHERE owner=?").run(owner);
         db.prepare(
           "UPDATE personal_delivery SET state='cancelled' WHERE owner=? AND state='ready'",

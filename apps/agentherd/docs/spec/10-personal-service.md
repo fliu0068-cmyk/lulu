@@ -669,6 +669,9 @@ a verified scan for the same Weixin sender. Keep the owner, generation, devices,
 history and counters. Rebind the unchanged version 2 selection, clear the old
 cursor, and require a fresh drain and owner message. A same-bot renewal retains
 its cursor. A verified renewal retires old reply context and unsent work.
+This includes future reminders that have not created an opening. Retire them on
+activation, even if this start has reminders disabled. Do not change accepted
+or uncertain outcomes. An ordinary reconnect does not retire appointments.
 See [ADR 0177](../adr/0177-weixin-bot-renewal.md).
 A scan that expires needs a manual retry. If the manager restarts after verifying
 a renewal but before activating it, report `expired` and require a fresh scan.

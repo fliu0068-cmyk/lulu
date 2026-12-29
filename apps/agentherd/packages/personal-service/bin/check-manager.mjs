@@ -183,6 +183,24 @@ async function checkRenewal() {
   inspect((db) => db.exec("UPDATE personal_bindings SET blocked=1,recovering=1"));
   const prior = binding();
   assert.ok(prior.cursor);
+  // The old transport may have missed a cancellation before it expired.
+  // Seed only the old scheduler row, before any opening or delivery exists.
+  const { installReminders } = await import("../src/reminders.ts");
+  const upcoming = () =>
+    inspect((db) =>
+      db.prepare("SELECT reason, message FROM personal_reminders WHERE occurrence='old'").get(),
+    );
+  inspect((db) => {
+    installReminders(db);
+    const result = db
+      .prepare(`INSERT INTO personal_reminders
+      (owner,generation,id,revision,source,seq,bodyVersion,start,end,zone,due,occurrence,reviewed)
+      SELECT owner,?,id,1,id,seq,version,0,length(text),'Asia/Shanghai',?,'old',seq
+      FROM personal_messages WHERE role='owner' AND source='weixin' ORDER BY seq LIMIT 1`)
+      .run(prior.generation, Date.now() + 60_000);
+    assert.equal(result.changes, 1);
+  });
+  assert.equal(upcoming().reason, null);
   const host = JSON.parse(readFileSync(file("host.json"), "utf8"));
   config("host.json", JSON.stringify({ ...host, capabilities: 1 }));
   const old = preparedSelection(prior, policy);
@@ -205,6 +223,7 @@ async function checkRenewal() {
   assert.equal((await login("bot")).error, "storage");
   assert.equal((await op("start")).error, "expired");
   await halt("SIGKILL");
+  assert.equal(upcoming().reason, null, "an interrupted rotation is not an activation");
   assert.deepEqual(binding(), prior);
   inspect((db) => db.exec("DROP TRIGGER interrupt_rotation"));
   await startDaemon();
@@ -239,6 +258,11 @@ async function checkRenewal() {
   assert.equal(count("send"), 2);
   assert.equal((await op("status")).ongoingCanSend, true);
   await pass("stop");
+  assert.deepEqual(
+    { ...upcoming() },
+    { reason: "retired", message: null },
+    "fresh traffic must not arm an old appointment",
+  );
   assert.equal((await login("normal")).error, "identity", "healthy bot stays bound");
   scenario("expired-poll");
   await pass("start");
