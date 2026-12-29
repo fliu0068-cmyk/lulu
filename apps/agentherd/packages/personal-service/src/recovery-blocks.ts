@@ -11,7 +11,10 @@ const changeLimit = headerSize + imageLimit + (imageLimit / blockSize) * 4;
 export const checksum = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 export function readBounded(path: string, kind: "image" | "changes"): Buffer {
-  const limit = kind === "image" ? imageLimit : changeLimit;
+  return readRecoveryFile(path, kind === "image" ? imageLimit : changeLimit);
+}
+
+export function readRecoveryFile(path: string, limit: number): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const file = fstatSync(fd);

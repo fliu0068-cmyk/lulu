@@ -994,6 +994,46 @@ understanding, production migration, remote delivery or actual provider access.
   tables. Never send from the restored copy. In `personal-build-destination.test.ts`,
   reject defaults, existing paths and aliases into the regular desktop package.
 
+### E2E-LULU-OFFLINE-RECOVERY
+
+Run `node packages/personal-service/bin/check-recovery.ts` from `apps/agentherd`.
+Check both synthetic source profiles, the eight history groups, exact mappings
+and a zero-addition replay. Interrupt the encrypted transfer after two verified
+chunks and resume it. Use a synthetic attachment larger than 16 MiB. Check old
+references, deleted history, accepted and unknown submissions, stopped work
+and revoked device credentials in a fresh isolated copy. Inject a stop in the
+backlog. Edit the old draft and withdraw new unsent work after takeover. Restore
+the reverse delta into a third fresh directory and check both versions, the
+stop, the receipts and the final sequence again. Count actual provider callbacks
+during replay. The expected count is zero.
+
+In `packages/personal-service/test/offline-recovery.test.ts`, reject an incorrect
+key, missing or reordered blocks, a changed same-size packet, an old checkpoint,
+a changed receipt, an incomplete upload, a missing module, a different account,
+an obsolete term, a discontinuous cursor and an incompatible counter range.
+Change the case of an earlier message or rewrite an edition and its checksum
+together. Remove an independent edition including its request. Reject each
+change. Accept an explicit deletion, retirement and a new edition. Interleave
+a delivery rejection and a cursor gap separately with the pause. Neither
+case can grant a new writer. Reject a cold import with configured providers
+or a prior forget marker but no owner row. Import a first-seen withdrawal
+twice. Require zero new messages, originals, deliveries and actions. Carry
+a scheduled reminder through a real stop, then try to retime, remove or
+reactivate it. Check pending and interrupted memory jobs in a detached copy,
+advance and rewind a forget marker, change a stopped watch at the same
+sequence, and try to advance it using an assistant reply or a stale source.
+Reject mismatched watch evidence. Accept a genuine later resume, forget,
+new watch and quiet control. Restore a stop from a mixed turn before and
+after a separate rejected change is settled. Reject attempts to reuse that
+turn to start or resume a watch. Retire sent content while keeping its sent
+action receipt. Refuse a delta that loses the receipt. Check cold imports
+of complete and partial retired originals against the actual upload,
+part and version tables. Capture and restore a legacy profile with a
+previously projected withdrawal. Verify that no partial image
+is published and that the old writer cannot act. The directories simulate
+machines. Do not use these results as evidence of
+physical failover, real phone delivery, full migration or live listener exclusion.
+
 ### E2E-LULU-PERSONAL-ORIGINALS
 
 In `packages/personal-service/test/original-commands.test.ts`, save a quoted

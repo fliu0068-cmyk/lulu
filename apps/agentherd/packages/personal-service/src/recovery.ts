@@ -49,16 +49,19 @@ function sourcePosition(db: DatabaseSync) {
   ]);
 }
 
-async function capture(
+/** Copy only a paused writer into a private, newly reserved staging directory. */
+export async function stageSnapshot(
   store: PersonalStore,
   directory: string,
+  limit: number,
   previouslyInstalled?: ReturnType<typeof verifyDatabase>,
 ) {
   const db = store.db;
   if (db.isTransaction) throw Error("Pause the writer before taking a recovery snapshot");
   const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
   const pages = Number(db.prepare("PRAGMA page_count").get()?.page_count);
-  if (pageSize * pages > imageLimit) throw Error("Offline recovery image exceeds 16 MiB");
+  if (pageSize * pages > limit)
+    throw Error(`Offline recovery image exceeds ${limit / 1024 / 1024} MiB`);
   const before = sourcePosition(db);
   const root = reserveDirectory(directory);
   const staging = join(root, "snapshot.partial");
@@ -66,7 +69,8 @@ async function capture(
   await backup(db, staging, {
     rate: 64,
     progress: ({ totalPages }) => {
-      if (totalPages * pageSize > imageLimit) throw Error("Offline recovery image exceeds 16 MiB");
+      if (totalPages * pageSize > limit)
+        throw Error(`Offline recovery image exceeds ${limit / 1024 / 1024} MiB`);
     },
   });
   if (db.isTransaction || before !== sourcePosition(db))
@@ -83,6 +87,20 @@ async function capture(
   }
   // Verify with a newly opened handle after SQLite closed and flushed the transaction.
   verifyFile(staging, false);
+  return { root, staging, installed };
+}
+
+async function capture(
+  store: PersonalStore,
+  directory: string,
+  previouslyInstalled?: ReturnType<typeof verifyDatabase>,
+) {
+  const { root, staging, installed } = await stageSnapshot(
+    store,
+    directory,
+    imageLimit,
+    previouslyInstalled,
+  );
   const bytes = readBounded(staging, "image");
   sync(staging);
   const file = join(root, "snapshot.sqlite");

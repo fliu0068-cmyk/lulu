@@ -241,6 +241,19 @@ export class PersonalService {
         }));
   }
 
+  /** A cold recovery rehearsal cannot share a worker with a configured provider. */
+  get offlineImportTarget() {
+    return !(
+      this.answer ||
+      this.options.interpret ||
+      this.capabilities ||
+      this.mail ||
+      this.proactive ||
+      this.memory ||
+      this.reminders
+    );
+  }
+
   /** Trusted, offline import entry. No sender, device credential or action is passed in. */
   importHistory(
     owner: string,
