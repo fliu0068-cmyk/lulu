@@ -166,6 +166,17 @@ export class PersonalService {
       managed || !!options.reminders || !!selection || !!options.project,
       !!selection,
     );
+    this.artifacts = new ArtifactStore(this.store.db);
+    this.archive = new HistoryImport(this.store.db);
+    installEvidenceCutoff(this.store);
+    try {
+      this.store.write(() => {
+        for (const owner of this.archive.retireLegacyWithdrawals()) this.withdrawHistory(owner);
+      });
+    } catch (error) {
+      this.store.close();
+      throw error;
+    }
     // A gap can open and drain before the scheduler even starts a turn. Remember
     // the last input at the barrier. Reopening the store also strips pending authority.
     if (options.project)
@@ -227,9 +238,6 @@ export class PersonalService {
       }
     }
     this.delivery = new Delivery(this.store, this.timeline, this.proactive, this.reminders);
-    this.artifacts = new ArtifactStore(this.store.db);
-    this.archive = new HistoryImport(this.store.db);
-    installEvidenceCutoff(this.store);
     this.pickups = new OwnerPickups(this);
     if (mailSupported && options.mail) this.mail = new PersonalMail(this, options.mail);
     this.devices = new DeviceApi(
@@ -289,18 +297,7 @@ export class PersonalService {
         link.run(item.replyTo ?? null, owner, item.id, item.replyTo ?? null);
       for (const { message, original } of this.archive.references(owner))
         linkOriginal(this.store, owner, message, original);
-      for (const id of this.archive.removed(owner)) {
-        const source = this.timeline.get(owner, id);
-        if (source && source.kind !== "deleted")
-          this.timeline.append(owner, {
-            eventKey: `archive-removed:${id}`,
-            source: "history",
-            role: source.role,
-            kind: "deleted",
-            text: "",
-            replyTo: id,
-          });
-      }
+      this.withdrawHistory(owner);
       // Only a trusted mapping from this verified import can establish identity.
       // Historical rows themselves remain non-actionable, including on re-import.
       if (this.memory && memoryOrigins.length && snapshot.verifiedOwner === owner) {
@@ -329,6 +326,25 @@ export class PersonalService {
       return result;
     });
   }
+  private withdrawHistory(owner: string) {
+    const unlink = this.store.db.prepare(`UPDATE personal_messages SET replyTo=NULL
+      WHERE owner=? AND source='history' AND kind!='deleted' AND replyTo=?`);
+    for (const id of this.archive.removed(owner)) {
+      const source = this.timeline.get(owner, id);
+      if (!source || source.kind === "deleted") continue;
+      if (source.source !== "history") throw Error("Archive projection identity mismatch");
+      unlink.run(owner, id);
+      this.timeline.append(owner, {
+        eventKey: `archive-removed:${id}`,
+        source: "history",
+        role: source.role,
+        kind: "deleted",
+        text: "",
+        replyTo: id,
+      });
+    }
+  }
+
   private supersedeDesktop(owner: string) {
     const seq = this.desktop.get(owner);
     if (seq === undefined) return;

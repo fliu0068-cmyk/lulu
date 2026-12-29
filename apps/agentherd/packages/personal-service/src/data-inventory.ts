@@ -97,16 +97,20 @@ function capacity(items: InventoryItem[], gaps: Gap[], inputs: CapacityInputs) {
     ? sum(Array.from(distinct.values()).reduce((a, b) => a + b, 0))
     : null;
   // The current store keeps a copy per version. Content deduplication is only an estimate.
-  const localPeakBytes = gaps.length
-    ? null
-    : sum(
-        originalBytes,
-        sizes.metadataBytes,
-        sizes.indexBytes,
-        sizes.uploadPeakBytes,
-        sizes.growthBytes,
-        sizes.cutoverCopyBytes,
-      );
+  // An existing target may still store retired editions or staged prefixes.
+  // Tombstones alone cannot establish their physical size.
+  const retired = items.some((item) => original(item.type) && item.status === "deleted");
+  const localPeakBytes =
+    gaps.length || retired
+      ? null
+      : sum(
+          originalBytes,
+          sizes.metadataBytes,
+          sizes.indexBytes,
+          sizes.uploadPeakBytes,
+          sizes.growthBytes,
+          sizes.cutoverCopyBytes,
+        );
   return {
     ...sizes,
     originalBytes,
