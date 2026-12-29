@@ -152,6 +152,10 @@ function messageRef(ref: SourceRef): SourceRef {
 export function normalize(row: SourceRecord): SourceRecord {
   const item: SourceRecord = { ...reference(row), at: row.at };
   if (!Number.isSafeInteger(row.at) || row.at < 0) throw Error("Invalid historical time");
+  // A withdrawn message or original carries no reusable body. A withdrawn
+  // action, by contrast, is an immutable receipt and must keep its state.
+  if (row.state === "withdrawn" && (row.type === "message" || original(row.type)))
+    return { ...item, deleted: true, state: "withdrawn" };
   if (row.deleted) return { ...item, deleted: true };
   if (row.state !== undefined) {
     if (

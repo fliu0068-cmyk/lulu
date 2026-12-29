@@ -87,6 +87,55 @@ sends active through an import. Verify [delivery scenarios](07-delivery.md) befo
 a switch. Real rollout requires a separate, authorized source inventory, capacity check,
 single-listener handover, backup and delta recovery, and phone test.
 
+### Read-only archive inventory
+
+Call `inventoryHistory(owner, snapshots, capacityInputs)` with explicit offline
+`ImportSnapshot` values. The function has no writer, scanner, account lookup or
+provider. A trusted source must supply each verified owner. Keep an unbound
+snapshot, a different owner and competing owner claims for one profile separate
+from the requested owner's mappings. No held record can supply a missing link.
+
+Report the eight import groups and one entry per source identity and version.
+Use opaque profile and object IDs, one-based batch and row positions, exact
+reference IDs and verified digests. Keep these proofs private. Never print
+names, bodies, account details or paths. Count identical rows and matching
+upload prefixes as duplicates. A conflicting revision has no proposed target.
+Count each additional incompatible variant as a conflicting row. A deletion
+retires every version in that lineage, even if it reuses the original version
+in a later snapshot. Keep each source position. Count rows superseded by that
+deletion separately from duplicates and conflicting rows. An old snapshot
+cannot revive the item. Keep incompatible live variants and contradictory
+rows in one snapshot as conflicts. A missing, partial or invalid original
+remains unresolved. A path alone supplies no bytes.
+
+Treat a withdrawn message or original as a terminal deletion for that lineage.
+Retain the withdrawal marker without the withdrawn body. An action marked
+withdrawn remains an inert receipt. Keep unpublished original bytes available
+for offline verification only. Hide that edition from history references,
+device reads and lists, incomplete transfers, pickup and model evidence.
+A separate saved edition or a new owner edit stays available. A private
+edition still occupies its own version. Preserve a concurrent edit as a
+separate branch without disclosing that edition.
+
+`complete` covers only a nonempty set of supplied records with no unresolved
+gaps. Compare it with the combined `HistoryImport.audit` proofs for the same
+profiles using `reconcileHistory`. Before returning a proof, verify that the
+stored lookup type, source ID and version agree with the record and recompute
+its opaque ID for this owner and profile. Fail with a generic integrity error
+on disagreement. Check the normalized record digest, exact links, mapping,
+outcome, version and original length and SHA-256. A missing,
+extra, repeated or changed mapping prevents a match. Neither result authorizes
+migration or establishes that a source adapter found every historical version.
+
+Count one original per verified, undeleted version. Report the distinct digest
+total separately. The current store retains a copy per version. Local peak
+bytes equal original bytes plus metadata, indexes, peak upload staging, growth
+allowance and the cutover copy. Add off-site backup bytes separately for the
+combined total. Supply each allowance in nonnegative whole bytes. An omitted
+size stays unknown (`null`), including in sums that depend on it. Any unresolved
+gap blocks a complete peak estimate. A real source inventory, including backups,
+recoverable Git revisions and uncommitted edits, requires separate access.
+
 ### Scoped owner memory
 
 Enable the optional memory module on the personal writer. A resolved, actionable owner

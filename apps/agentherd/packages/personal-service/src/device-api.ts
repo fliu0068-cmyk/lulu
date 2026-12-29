@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { publishedOriginal } from "./artifact-storage.ts";
 import type { ArtifactStore, ArtifactVersion, Upload } from "./artifacts.ts";
 import type { Inbox } from "./inbox.ts";
 import { originalTime } from "./originals.ts";
@@ -157,6 +158,7 @@ export class DeviceApi {
     const originals = this.store.db
       .prepare(`SELECT meta, ${originalTime} AS at FROM pa_versions v
       WHERE v.owner=? AND (? IS NULL OR (v.artifact=? AND v.version=?))
+      AND ${publishedOriginal}
       AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
       ORDER BY v.artifact,v.version`)
       .all(ownerId, verify?.artifactId ?? null, verify?.artifactId ?? null, verify?.version ?? null)
@@ -172,7 +174,8 @@ export class DeviceApi {
       AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=u.owner AND
         (r.artifact=u.reserved OR r.artifact=json_extract(u.plan,'$.artifactId')))
       AND (json_extract(u.plan,'$.historical') IS NULL OR EXISTS (SELECT 1 FROM pi_records r
-        WHERE r.owner=u.owner AND r.object=substr(u.request,8) AND r.deleted=0 AND r.reason='upload-pending'))`)
+        WHERE r.owner=u.owner AND r.object=substr(u.request,8) AND r.deleted=0 AND r.reason='upload-pending'
+        AND coalesce(json_extract(r.item,'$.state'),'') NOT IN ('unpublished','withdrawn')))`)
       .all(ownerId)
       .map((row) => {
         const { title, kind, length } = JSON.parse(String(row.plan)) as Upload;

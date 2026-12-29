@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { atomic, digest, requireId } from "./artifact-storage.ts";
 import { ArtifactStore, type ArtifactVersion, archiveId } from "./artifacts.ts";
+import { type Input, inspectOriginal, sameInput, sourceInput } from "./import-source.ts";
 import {
   emptyReport,
   type GapReason,
@@ -10,7 +11,6 @@ import {
   type ImportReport,
   type ImportSnapshot,
   messageId,
-  normalize,
   original,
   references,
   type SourceRecord,
@@ -56,6 +56,7 @@ export interface MappingProof {
   sourceVersion: number;
   references: string[];
   outcome: "imported" | "missing" | "deleted";
+  recordDigest?: string;
   target?: string;
   targetVersion?: number;
   digest?: string;
@@ -71,13 +72,6 @@ interface Mapping {
   deleted: number;
 }
 
-interface Input {
-  row: SourceRecord;
-  proof: string;
-  key: string;
-  bytes?: Uint8Array;
-}
-
 interface OriginalResult {
   reason?: GapReason;
   artifact?: string;
@@ -87,25 +81,17 @@ interface OriginalResult {
 function rowsOf(owner: string, batch: ImportSnapshot, report: ImportReport): Input[] {
   const unique = new Map<string, Input>();
   for (const raw of batch.rows) {
-    const row = normalize(raw);
-    const key = sourceKey(owner, batch.profile, row);
-    const proof = digest(JSON.stringify(row));
+    const input = sourceInput(owner, batch.profile, raw);
+    const { row, key } = input;
     const counts = report.ledger[groups[row.type]];
     counts.rows++;
     const prior = unique.get(key);
     if (prior) {
-      const a = prior.bytes;
-      const b = raw.bytes;
-      if (
-        prior.proof !== proof ||
-        (a && b && !Buffer.from(a.subarray(0, b.length)).equals(b.subarray(0, a.length)))
-      ) {
-        throw Error("Conflicting source rows");
-      }
+      if (!sameInput(prior, input)) throw Error("Conflicting source rows");
       counts.duplicates++;
-      if ((a?.length ?? 0) >= (b?.length ?? 0)) continue;
+      if ((prior.bytes?.length ?? 0) >= (input.bytes?.length ?? 0)) continue;
     } else counts.unique++;
-    unique.set(key, { row, proof, key, bytes: raw.bytes });
+    unique.set(key, input);
   }
   // Apply deletions first, then each object's available original versions in order.
   return Array.from(unique.values()).sort(
@@ -218,7 +204,8 @@ export class HistoryImport {
     for (const row of rows) {
       const item = JSON.parse(String(row.item)) as SourceRecord;
       const profile = String(row.profile);
-      if (!item.role || !item.text || item.state === "unpublished") continue;
+      if (!item.role || !item.text || item.state === "unpublished" || item.state === "withdrawn")
+        continue;
       const message: HistoricalMessage = {
         id: messageId(owner, profile, item.id, item.version),
         owner,
@@ -263,17 +250,13 @@ export class HistoryImport {
     if (type === "message") {
       const item = JSON.parse(record.item) as SourceRecord;
       const links = item.links?.filter((link) => original(link.type));
-      if (links?.length !== 1 || item.state === "unpublished") return;
+      if (links?.length !== 1 || item.state === "unpublished" || item.state === "withdrawn") return;
       record = this.#get(owner, profile, links[0]);
     } else if (!original(type)) return;
     if (!record?.artifact || !record.revision || record.deleted || record.reason) return;
-    const value = this.#verified(
-      owner,
-      profile,
-      JSON.parse(record.item),
-      record.artifact,
-      record.revision,
-    );
+    const item = JSON.parse(record.item) as SourceRecord;
+    if (item.state === "unpublished" || item.state === "withdrawn") return;
+    const value = this.#verified(owner, profile, item, record.artifact, record.revision);
     const { bytes: _bytes, ...meta } = value;
     return meta;
   }
@@ -283,11 +266,19 @@ export class HistoryImport {
     requireId(owner);
     requireId(profile);
     const mappings = this.#db
-      .prepare(`SELECT object,item,artifact,revision,reason,deleted
+      .prepare(`SELECT type,source,version,object,item,artifact,revision,reason,deleted
       FROM pi_records WHERE owner=? AND profile=? ORDER BY rowid`)
       .all(owner, profile);
     return mappings.map((row) => {
       const item = JSON.parse(String(row.item)) as SourceRecord;
+      // A valid blob is insufficient if the key used by resolve no longer reaches it.
+      if (
+        row.type !== item.type ||
+        row.source !== item.id ||
+        row.version !== item.version ||
+        row.object !== sourceKey(owner, profile, item)
+      )
+        throw Error("Archive mapping failed integrity check");
       const proof: MappingProof = {
         source: String(row.object),
         type: item.type,
@@ -296,6 +287,7 @@ export class HistoryImport {
         outcome: row.deleted ? "deleted" : row.reason ? "missing" : "imported",
       };
       if (proof.outcome !== "imported") return proof;
+      proof.recordDigest = digest(JSON.stringify(item));
       if (original(item.type)) {
         const artifact = this.#verified(
           owner,
@@ -345,7 +337,7 @@ export class HistoryImport {
   }
 
   #verified(owner: string, profile: string, item: SourceRecord, id: string, version: number) {
-    const artifact = this.#files.read(owner, id, version);
+    const artifact = this.#files.readForAudit(owner, id, version);
     if (
       !artifact ||
       artifact.digest !== item.digest ||
@@ -389,7 +381,7 @@ export class HistoryImport {
     let item = row;
     let target: OriginalResult = {};
     if (removed) {
-      item = { type, id, version, at: row.at, deleted: true };
+      item = row.deleted ? row : { type, id, version, at: row.at, deleted: true };
       this.#retire(owner, profile, row);
     } else if (prior && !prior.reason) {
       if (original(type)) {
@@ -435,39 +427,25 @@ export class HistoryImport {
   }
 
   #importFile(owner: string, profile: string, input: Input): OriginalResult {
-    const { row, key, bytes } = input;
-    const { type, id, title, length, digest: expected, version } = row;
-    if (!bytes?.length) return { reason: "missing-original" };
-    if (
-      !original(type) ||
-      !title?.trim() ||
-      !length ||
-      !Number.isSafeInteger(length) ||
-      !expected ||
-      !/^[a-f0-9]{64}$/.test(expected) ||
-      bytes.length > length ||
-      (bytes.length === length && digest(bytes) !== expected)
-    ) {
-      return { reason: "invalid-original" };
-    }
+    const { row, key } = input;
+    const { type, id, version } = row;
+    const checked = inspectOriginal(input);
+    if (checked.reason) return { reason: checked.reason };
     const requestId = `legacy-${key}`;
     const plan = {
-      kind: type,
-      title,
-      length,
-      digest: expected,
+      ...checked.manifest,
       requestId,
       sourceMessage: row.sourceMessage
         ? messageId(owner, profile, row.sourceMessage.id, row.sourceMessage.version)
         : requestId,
     };
     const lineage = JSON.stringify([profile, type, id]);
-    const result = this.#files.restore(owner, plan, lineage, version, bytes);
+    const result = this.#files.restore(owner, plan, lineage, version, checked.bytes);
     if (!result) return { reason: "upload-pending" };
     return { artifact: result.artifactId, revision: result.version };
   }
 
-  #retire(owner: string, profile: string, ref: SourceRef) {
+  #retire(owner: string, profile: string, ref: SourceRecord) {
     if (original(ref.type)) {
       this.#files.retire(owner, archiveId(owner, JSON.stringify([profile, ref.type, ref.id])));
     }
@@ -477,7 +455,14 @@ export class HistoryImport {
       .all(owner, profile, ref.type, ref.id);
     for (const record of prior) {
       const { at } = JSON.parse(String(record.item)) as SourceRecord;
-      const tombstone = { type: ref.type, id: ref.id, version: record.version, at, deleted: true };
+      const tombstone = {
+        type: ref.type,
+        id: ref.id,
+        version: record.version,
+        at,
+        deleted: true,
+        ...(ref.state === "withdrawn" ? { state: "withdrawn" } : {}),
+      };
       this.#db
         .prepare(`UPDATE pi_records SET deleted=1,item=?,reason=NULL WHERE
         owner=? AND profile=? AND type=? AND source=? AND version=?`)

@@ -1,3 +1,4 @@
+import { publishedOriginal } from "./artifact-storage.ts";
 import type { ArtifactVersion } from "./artifacts.ts";
 import type { PersonalStore } from "./store.ts";
 import type { Message } from "./types.ts";
@@ -60,6 +61,7 @@ export function originalsAt(
     AND (?=0 OR NOT EXISTS (SELECT 1 FROM personal_publications newer
       WHERE newer.owner=v.owner AND newer.artifact=v.artifact
         AND newer.version>v.version AND newer.position<=c.position))
+    AND ${publishedOriginal}
     AND NOT EXISTS (SELECT 1 FROM pa_retired r WHERE r.owner=v.owner AND r.artifact=v.artifact)
     AND (EXISTS (SELECT 1 FROM personal_messages m WHERE m.owner=v.owner AND m.id=json_extract(v.meta,'$.sourceMessage')
       AND m.seq<? AND m.kind!='deleted' AND NOT EXISTS (SELECT 1 FROM personal_messages e

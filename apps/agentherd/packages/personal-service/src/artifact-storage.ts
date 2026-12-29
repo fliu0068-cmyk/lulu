@@ -30,6 +30,15 @@ export function atomic<T>(db: DatabaseSync, run: () => T): T {
   }
 }
 
+// Use the ledger for visibility even for versions stored by an older importer.
+// The standalone artifact store has no archive tables or historical mappings.
+export const publishedOriginal = `(v.artifact NOT GLOB 'archive-*' OR EXISTS (
+  SELECT 1 FROM pa_uploads u WHERE u.owner=v.owner AND u.request=v.request
+    AND json_extract(u.plan,'$.historical') IS NULL) OR EXISTS (
+  SELECT 1 FROM pi_records r WHERE r.owner=v.owner AND r.object=substr(v.request,8)
+  AND r.artifact=v.artifact AND r.revision=v.version AND r.deleted=0 AND r.reason IS NULL
+  AND coalesce(json_extract(r.item,'$.state'),'') NOT IN ('unpublished','withdrawn')))`;
+
 export function initArtifacts(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS pa_uploads(
