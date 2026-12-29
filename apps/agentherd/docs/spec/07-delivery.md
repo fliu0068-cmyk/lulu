@@ -1467,6 +1467,10 @@ topic and initial request fixed while changing the first read. Compare a complet
 with an index that needs a new query. Expect silence while busy, one checked opening and
 one simulated submission. Receive the comparison on the simulated phone, add an exclusion
 and quote the earlier comparison to save it. After restart verify the bytes, exclusion,
-stop, memory, same-order catch-up and desktop follow-up. A second read adds nothing.
+stop, memory, same-order catch-up and desktop follow-up. Check the paired device's stored
+progress against the pre-read head. A second read adds nothing after a complete first read.
+Truncate the page after the comparison while retaining its advertised head. The first read
+must fail the check and the second must return the missing tail. Also reject a substituted
+message ID or an acknowledgement that did not advance the stored cursor.
 With no owner evidence, an unreadable original, a withdrawal, a revision during the wait
 or a changed policy, assert zero openings and inspect the stage actually reached.

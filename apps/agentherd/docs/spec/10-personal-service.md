@@ -1060,6 +1060,10 @@ The original may be sufficient or require a fresh identifier from the first read
 the order of the timing decision, composition, verification, final read and publication.
 A changed passage, withdrawn instruction or invalid policy can still prevent publication.
 After narrowing the watch, the phone quotes the simulated receipt for an earlier reply.
-The saved bytes must match that reply, even after the service restarts. The desktop then
-reads the same history and continues the conversation. Scripted decisions establish only
-the sequence. They give no model score, wall-clock observation or real phone receipt.
+The saved bytes must match that reply, even after the service restarts. Keep the paired
+desktop client alive during the restart. Compare the first catch-up with the service
+history before the read. Require every sequence and message ID through that head and
+verify that the stored device progress reached it. Resume from the last received row,
+even if the advertised head is higher, and continue the conversation. Scripted decisions
+establish only the sequence. They give no model score, wall-clock observation or real
+phone receipt.

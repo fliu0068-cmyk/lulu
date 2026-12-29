@@ -202,9 +202,10 @@ export async function managedJourney(root: string, subject: string, variant: Var
       },
     };
     await post();
-    const api = deviceHandler(origin, s.devices);
+    let api = deviceHandler(origin, s.devices);
     const paired = await pairDevice(origin, s.devices.invite(owner), api);
-    const desktop = personalClient(origin, paired.token, api);
+    // Only the service restarts. Keep the desktop's last continuous page across reconnect.
+    const desktop = personalClient(origin, paired.token, (request) => api(request));
     const say = async (text: string) => {
       await desktop.send({ requestId: randomUUID(), text });
       await s.idle(owner);
@@ -214,7 +215,14 @@ export async function managedJourney(root: string, subject: string, variant: Var
     await say("我用第一版。");
     if (variant !== "no-owner") await say(watch);
     await s.delivery.flush(account, route);
-    const offline = (await desktop.history(0)).latest;
+    const initial = await desktop.history(0);
+    const offline = initial.messages.at(-1)?.seq ?? 0;
+    if (
+      !offline ||
+      offline !== initial.latest ||
+      s.devices.progress(paired.token)?.progress !== offline
+    )
+      throw Error("Missing pre-sleep desktop progress");
     const priorReplies = sent.length;
     await desktop.typing(true);
     await s.proactive?.cycle(owner);
@@ -280,12 +288,28 @@ export async function managedJourney(root: string, subject: string, variant: Var
     s = open();
     now += 1000;
     await post();
-    const restored = personalClient(origin, paired.token, deviceHandler(origin, s.devices));
-    const sync = await restored.history(offline);
-    const secondSync = (await restored.history(sync.latest)).messages.length;
+    api = deviceHandler(origin, s.devices);
+    const expected = s.timeline.page(owner, offline);
+    const sync = await desktop.history(offline);
+    const catchUp = {
+      before: offline,
+      head: expected.latest,
+      received: sync.messages.at(-1)?.seq ?? offline,
+      acknowledged: s.devices.progress(paired.token)?.progress,
+    };
+    const firstSync =
+      sync.latest === catchUp.head &&
+      catchUp.received === catchUp.head &&
+      catchUp.acknowledged === catchUp.head &&
+      sync.messages.length === expected.messages.length &&
+      sync.messages.filter((m) => m.id === opening.id).length === 1 &&
+      sync.messages.every((m, i) => m.seq === offline + i + 1 && m.id === expected.messages[i].id);
+    const second = await desktop.history(catchUp.received);
+    const secondSync = second.messages.length;
+    const resumed = second.messages.at(-1)?.seq ?? catchUp.received;
     await s.delivery.flush(account, route);
     const extra = sent.length - prior;
-    const retrieved = await restored.original(copy.artifactId, copy.version);
+    const retrieved = await desktop.original(copy.artifactId, copy.version);
     const identical =
       Buffer.from(retrieved).toString() === body &&
       Buffer.from(mobile?.bytes ?? []).toString() === body;
@@ -296,10 +320,9 @@ export async function managedJourney(root: string, subject: string, variant: Var
           JSON.stringify(ctx.messages).includes(body) ? detail : "没有对应原话。",
         ),
     ]);
-    await restored.send({ requestId: "expand", text: "第二条具体指什么？", replyTo: reply?.id });
+    await desktop.send({ requestId: "expand", text: "第二条具体指什么？", replyTo: reply?.id });
     await s.idle(owner);
-    const continued =
-      !!reply && (await restored.history(sync.latest)).messages.at(-1)?.text === detail;
+    const continued = !!reply && (await desktop.history(resumed)).messages.at(-1)?.text === detail;
     return {
       ...base,
       version,
@@ -307,9 +330,8 @@ export async function managedJourney(root: string, subject: string, variant: Var
       identical,
       extra,
       continued,
-      firstSync:
-        sync.messages.filter((m) => m.id === opening.id).length === 1 &&
-        sync.messages.every((m, i) => m.seq === offline + i + 1),
+      catchUp,
+      firstSync,
       secondSync,
       remembered: s.memory?.recall(owner, { scope: "study" })[0]?.text === "我用第一版。",
       exclusions: s.proactive?.interests.get(owner, subject)?.exclusions,
