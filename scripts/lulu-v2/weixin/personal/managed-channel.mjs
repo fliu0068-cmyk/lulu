@@ -34,9 +34,7 @@ export function managedChannel(vault, verifiedRenewal, observe) {
     if (!available()) throw Error("unavailable");
     try { vault.claim(); }
     finally { if (vault.failed) interrupt(); }
-    const result = await sendPersonalText(params);
-    if (result.ret === -14 || result.errcode === -14) expire();
-    return result;
+    return sendPersonalText(params);
   }
   return {
     binding:{ sender:auth.owner, bot:auth.bot, generation:1 },
@@ -44,6 +42,7 @@ export function managedChannel(vault, verifiedRenewal, observe) {
     modelPolicy:vault.policy,
     verifiedRenewal,
     canSend:() => !!poller?.canSend() && !expired,
+    replyWindow:() => expired ? undefined : poller?.replyWindow(),
     onState(state) { observe(expired ? "expired" : state); },
     attach(service, account) {
       if (poller) throw Error("listener already attached");
@@ -85,9 +84,9 @@ export function managedChannel(vault, verifiedRenewal, observe) {
       observe("recovering");
       const upload = service.capabilities?.allows("pickup") ? uploadPersonalOriginal : undefined;
       const listener = listenPersonal(service,account,auth,{getUpdates,sendPersonalText:send,uploadPersonalOriginal:upload},
-        {context:vault.context,available});
+        {context:vault.context,available,expire});
       poller = listener;
-      // A rejected send can invalidate the binding during a poll or backoff.
+      // A hard binding failure must interrupt even a poll that is backing off.
       const unsubscribe = service.store.subscribe(() => {
         if (binding()?.blocked) expire();
       });

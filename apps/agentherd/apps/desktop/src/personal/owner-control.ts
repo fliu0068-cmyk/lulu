@@ -1,6 +1,11 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { join } from "node:path";
-import { failures, type OwnerError, type ServiceStatus } from "../shared/personal-owner.ts";
+import {
+  failures,
+  type OwnerError,
+  type ReplyWindow,
+  type ServiceStatus,
+} from "../shared/personal-owner.ts";
 
 export class ControlFailure extends Error {
   readonly code: OwnerError;
@@ -201,6 +206,35 @@ function count(value: unknown) {
   return value;
 }
 
+function replyWindowOf(value: unknown): ReplyWindow {
+  requireFrame(value && typeof value === "object" && !Array.isArray(value));
+  const frame = value as Frame;
+  const state = choice(frame.state, ["waiting", "open", "elapsed", "limited", "unknown"]);
+  const asOf = count(frame.asOf);
+  const lastInboundAt = count(frame.lastInboundAt);
+  const expiresAt = count(frame.expiresAt);
+  const accepted = count(frame.accepted);
+  const uncertain = count(frame.uncertain);
+  requireFrame(asOf !== null && Number.isFinite(new Date(asOf).getTime()));
+  requireFrame(accepted !== null && uncertain !== null);
+  if (lastInboundAt === null || expiresAt === null) {
+    requireFrame(
+      lastInboundAt === null && expiresAt === null && (state === "waiting" || state === "unknown"),
+    );
+    requireFrame(accepted === 0 && uncertain === 0);
+  } else {
+    requireFrame(
+      state !== "waiting" &&
+        expiresAt === lastInboundAt + 86_400_000 &&
+        Number.isFinite(new Date(expiresAt).getTime()),
+    );
+    if (state === "open" || state === "limited")
+      requireFrame(lastInboundAt <= asOf && asOf < expiresAt);
+    if (state === "elapsed") requireFrame(asOf >= expiresAt);
+  }
+  return { state, asOf, lastInboundAt, expiresAt, accepted, uncertain };
+}
+
 export function statusOf(frame: Frame): ServiceStatus {
   const service = choice(frame.service, ["stopped", "starting", "running", "failed"]);
   const model = choice(frame.model, ["missing", "configured", "exhausted", "unavailable"]);
@@ -237,6 +271,10 @@ export function statusOf(frame: Frame): ServiceStatus {
     limit,
     remainingSends,
   };
+  if ("replyWindow" in frame) {
+    status.replyWindow = replyWindowOf(frame.replyWindow);
+    if (canSend || ongoingCanSend) requireFrame(status.replyWindow.state === "open");
+  }
   if (!("usagePolicy" in frame || "submissions" in frame || "ongoingCanSend" in frame))
     return status;
 

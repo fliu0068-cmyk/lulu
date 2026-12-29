@@ -48,7 +48,7 @@ test("the personal uploader uses the SDK envelope, a scoped ticket and only the 
   assert.equal(sent, 1);
 });
 
-for (const mode of ["success", "revoked", "lost-context", "retired", "stopped"]) {
+for (const mode of ["success", "revoked", "lost-context", "retired", "stopped", "upload-failed", "rejected"]) {
   test(`one listener validates the file again after upload (${mode})`, async t => {
     const owner = account.owner;
     const s = new PersonalService({ path: ":memory:", interpret: async ({ input }) => ({
@@ -60,7 +60,7 @@ for (const mode of ["success", "revoked", "lost-context", "retired", "stopped"])
     const direct = { from_user_id: auth.owner, to_user_id: auth.bot, message_type: 1,
       message_id: "400", create_time_ms: Date.now(), context_token: randomUUID(),
       item_list: [{ type: 1, text_item: { text: "把《Notes.html》第1版发到我的微信" } }] };
-    let reads = 0, id = 500, active = true, uploaded = 0;
+    let reads = 0, id = 500, active = true, uploaded = 0, accepted = 0;
     const files = [];
     const uploadedGate = Promise.withResolvers();
     const resume = Promise.withResolvers();
@@ -90,11 +90,16 @@ for (const mode of ["success", "revoked", "lost-context", "retired", "stopped"])
         assert.deepEqual(Buffer.from(original.bytes), bytes);
         uploadedGate.resolve();
         await resume.promise;
+        if (mode === "upload-failed") throw Error("upload stopped before delivery");
         return { type: 4, file_item: { file_name: "Notes.html", len: String(bytes.length) } };
       },
       async sendPersonalText({ body }) {
         const { msg } = body;
-        if (msg.item_list[0].type === 4) files.push(msg);
+        if (msg.item_list[0].type === 4) {
+          files.push(msg);
+          if (mode === "rejected") return {ret:-2};
+        }
+        accepted++;
         return { ret: 0, message_id: String(++id) };
       },
     };
@@ -107,6 +112,8 @@ for (const mode of ["success", "revoked", "lost-context", "retired", "stopped"])
     });
     const limit = async promise => Promise.race([promise, delay(1200, null, { ref: false }).then(() => assert.fail("file stage did not run"))]);
     await limit(uploadedGate.promise);
+    assert.equal(listener.replyWindow().accepted,accepted);
+    assert.equal(listener.replyWindow().uncertain,0);
     if (mode === "revoked") active = false;
     if (mode === "retired") s.artifacts.retire(owner, one.artifactId);
     if (mode === "stopped") s.inbox.desktop(owner, "stop", "停止", undefined, true);
@@ -116,11 +123,19 @@ for (const mode of ["success", "revoked", "lost-context", "retired", "stopped"])
       while (s.actions.list(owner).some(a => a.state === "submitting")) await delay(5);
     })());
     assert.equal(uploaded, 1);
-    assert.equal(files.length, Number(mode === "success"));
+    assert.equal(files.length, Number(mode === "success" || mode === "rejected"));
+    if (mode !== "lost-context") {
+      assert.equal(listener.replyWindow().accepted,accepted);
+      assert.equal(listener.replyWindow().uncertain,0);
+    }
     if (files.length) {
       assert.equal(files[0].to_user_id, auth.owner);
       assert.equal(files[0].context_token, direct.context_token);
-      assert.equal(s.actions.list(owner)[0].state, "accepted");
+      assert.equal(s.actions.list(owner)[0].state, mode === "rejected" ? "rejected" : "accepted");
+    }
+    if (mode === "rejected") {
+      assert.equal(listener.replyWindow().state,"limited");
+      assert.equal(s.inbox.binding(owner).blocked,0);
     }
   });
 }

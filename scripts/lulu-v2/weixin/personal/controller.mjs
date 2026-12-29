@@ -56,8 +56,10 @@ export function controller(root, adapters) {
     const model = !key ? "missing" : usagePolicy === "unavailable" ? "unavailable" :
       attempts !== null && attempts >= (limit ?? Number.MAX_SAFE_INTEGER) ? "exhausted" :
       unavailable ? "unavailable" : "configured";
-    const ready = service === "running" && weixin === "polling" && !!channel?.canSend();
-    return {...ok,service,model,weixin:pendingScan ? "scanning" : weixin,
+    const polling = service === "running" && weixin === "polling";
+    const replyWindow = polling ? channel?.replyWindow() : undefined;
+    const ready = replyWindow?.state === "open" && !!channel?.canSend();
+    return {...ok,service,model,weixin:pendingScan ? "scanning" : weixin,replyWindow,
       canSend:ready && remainingSends > 0,attempts,limit,remainingSends,
       usagePolicy,submissions:vault.failed ? null : spent,ongoingCanSend:ongoing && ready};
   }

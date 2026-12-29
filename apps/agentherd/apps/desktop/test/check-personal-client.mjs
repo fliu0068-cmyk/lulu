@@ -276,6 +276,10 @@ async function electron() {
       await until(() => has("微信已具备回复条件"));
       assert(await has("持续模式"));
       assert(await has("累计提交 12 条"));
+      assert(await has("预计还剩"));
+      assert(await has("预计截止"));
+      assert(await has("本轮已记录受理 4 条"));
+      assert(await has("结果未知 1 条"));
       assert(await has("已请求 9 次"));
       assert(!(await has("试用剩余")));
     } else await until(() => has("等待微信发来消息"));
@@ -302,6 +306,7 @@ else if (process.argv[2] === "lulu-control") {
     const { op } = JSON.parse(line);
     assert(["status", "invite"].includes(op));
     if (op === "invite") appendFileSync("invitations", "1");
+    const asOf = Date.now();
     const data =
       op === "invite"
         ? { origin, cert: readFileSync("leaf.crt", "utf8"), invite: "x".repeat(43) }
@@ -321,6 +326,14 @@ else if (process.argv[2] === "lulu-control") {
                   limit: null,
                   submissions: 12,
                   remainingSends: null,
+                  replyWindow: {
+                    state: "open",
+                    asOf,
+                    lastInboundAt: asOf - 3_600_000,
+                    expiresAt: asOf + 82_800_000,
+                    accepted: 4,
+                    uncertain: 1,
+                  },
                 }
               : {}),
           };

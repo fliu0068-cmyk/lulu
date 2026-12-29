@@ -1143,6 +1143,25 @@ Interrupt a submitted phone answer with a gap or listener loss. Drain before and
 a late result. Count one model call and one visible hold. Reject a delivery while the
 listener stays attached and require the offline notification before the next poll.
 
+### E2E-LULU-WEIXIN-REPLY-WINDOW
+
+Use a synthetic owner, a controlled clock, isolated SQLite and simulated HTTP.
+Run the personal service reply-window and reminder tests, the outer personal
+channel, managed listener and original tests, and the desktop owner-control
+and owner-session tests. Verify that a refusal during backoff preserves the
+cursor and listener. A new direct message can reply. A late refusal from
+the previous window cannot disable it. Keep an explicit session failure closed.
+At exactly 24 hours suppress sending even if polls continue. Ensure a restart,
+desktop input, an unresolved quote, a replay or conflicting events cannot
+extend the deadline. Ask about remaining time without exposing IDs or credentials.
+Check an old controller, a restricted sender, local clock changes and stale status.
+
+Schedule and move a reminder across the deadline. Preserve cancellation through
+catch-up. Allow one still-valid first submission at 30 minutes late, then repeat
+at 30 minutes plus 1 ms and expect only a grouped report. Reject the report and
+check that it produces no follow-up loop. Restart with unknown or accepted parts.
+Never send those parts again. These fixtures cannot establish phone visibility.
+
 ### E2E-LULU-EXPLICIT-REMINDERS
 
 Run `packages/personal-service/test/reminders.test.ts` with the real personal

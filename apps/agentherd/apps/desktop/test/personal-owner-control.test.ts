@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { expect, it } from "vitest";
 import { exchange, statusOf } from "../src/personal/owner-control.ts";
+import { nextStep, replyStatusAt, windowLabel } from "../src/personal/owner-guidance.ts";
 
 function actor(line: string) {
   return () =>
@@ -140,4 +141,124 @@ it("accepts a checked ongoing signal without granting a legacy allowance", () =>
   expect(() => statusOf({ ...current, submissions: 6 })).toThrow();
   expect(() => statusOf({ ...current, ongoingCanSend: true })).toThrow();
   expect(() => statusOf({ ...current, usagePolicy: "unavailable" })).toThrow();
+});
+
+it("keeps the reply window separate from usage and rejects misleading availability", () => {
+  const lastInboundAt = Date.UTC(2026, 11, 28, 2);
+  const expiresAt = lastInboundAt + 86_400_000;
+  const window = {
+    state: "open",
+    asOf: expiresAt - 1,
+    lastInboundAt,
+    expiresAt,
+    accepted: 10,
+    uncertain: 1,
+  };
+  const frame = {
+    service: "running",
+    model: "configured",
+    weixin: "polling",
+    canSend: false,
+    remainingSends: null,
+    attempts: 4,
+    limit: null,
+    usagePolicy: "ongoing",
+    ongoingCanSend: true,
+    submissions: 40,
+  };
+  const status = statusOf({ ...frame, replyWindow: { ...window, extra: "private" } });
+  expect(status.replyWindow).toEqual(window);
+  expect(status.canSend).toBe(true);
+  expect(status.remainingSends).toBeNull();
+  const disabled = { ...frame, ongoingCanSend: false };
+  for (const replyWindow of [
+    { ...window, state: "limited" },
+    { ...window, state: "elapsed", asOf: expiresAt },
+    { ...window, state: "unknown" },
+    {
+      ...window,
+      state: "waiting",
+      lastInboundAt: null,
+      expiresAt: null,
+      accepted: 0,
+      uncertain: 0,
+    },
+  ]) {
+    expect(statusOf({ ...disabled, replyWindow }).replyWindow).toEqual(replyWindow);
+    expect(() => statusOf({ ...frame, replyWindow })).toThrow("invalid");
+  }
+  for (const replyWindow of [
+    null,
+    false,
+    [],
+    {},
+    { ...window, state: "expired" },
+    { ...window, state: "elapsed" },
+    { ...window, state: "waiting" },
+    { ...window, state: "waiting", lastInboundAt: null, expiresAt: null },
+    { ...window, state: "limited", asOf: expiresAt },
+    { ...window, state: "limited", asOf: lastInboundAt - 1 },
+    { ...window, lastInboundAt: null },
+    { ...window, expiresAt: null },
+    { ...window, expiresAt: expiresAt + 1 },
+    { ...window, asOf: expiresAt },
+    { ...window, asOf: lastInboundAt - 1 },
+    { ...window, asOf: Number.MAX_SAFE_INTEGER },
+    { ...window, accepted: -1 },
+    { ...window, accepted: null },
+    { ...window, uncertain: 1.5 },
+    { ...window, uncertain: "0" },
+  ])
+    expect(() => statusOf({ ...disabled, replyWindow })).toThrow("invalid");
+});
+
+it("expires the display on service time and never upgrades a restricted or offline report", () => {
+  const lastInboundAt = Date.UTC(2026, 11, 28, 2);
+  const expiresAt = lastInboundAt + 86_400_000;
+  const checked = Date.UTC(2026, 11, 31);
+  const replyWindow = {
+    state: "open" as const,
+    asOf: expiresAt - 60_000,
+    lastInboundAt,
+    expiresAt,
+    accepted: 2,
+    uncertain: 0,
+  };
+  const status = statusOf({
+    service: "running",
+    model: "configured",
+    weixin: "polling",
+    canSend: true,
+    limit: 20,
+    attempts: 4,
+    remainingSends: 4,
+    replyWindow,
+  });
+  const owner = { revision: 2, scope: 1, configured: true, paired: true, checked, status };
+  expect(windowLabel({ ...replyWindow, asOf: lastInboundAt })).toBe("预计还剩 24 小时");
+  expect(windowLabel({ ...replyWindow, asOf: expiresAt - 4_620_000 })).toBe(
+    "预计还剩 1 小时 17 分钟",
+  );
+  expect(windowLabel(replyWindow)).toBe("预计还剩 1 分钟");
+  const before = replyStatusAt(owner, checked + 59_999);
+  expect(before?.canSend).toBe(true);
+  expect(before?.replyWindow && windowLabel(before.replyWindow)).toBe("预计不足 1 分钟");
+  expect(replyStatusAt(owner, checked + 60_000)).toMatchObject({
+    canSend: false,
+    replyWindow: { state: "elapsed" },
+  });
+  expect(nextStep(owner, checked + 60_000)[3]).toContain("预计已结束");
+  expect(replyStatusAt(owner, checked - 1)).toMatchObject({
+    canSend: false,
+    replyWindow: { state: "unknown" },
+  });
+  expect(status.canSend).toBe(true);
+  const unavailable = { ...owner, status: { ...status, canSend: false } };
+  expect(replyStatusAt(unavailable, checked)?.canSend).toBe(false);
+  expect(nextStep(unavailable, checked)[3]).toContain("暂时不能发送");
+  for (const weixin of ["offline", "recovering", "expired"] as const) {
+    const blocked = { ...owner, status: { ...status, weixin, canSend: false } };
+    expect(nextStep(blocked, checked + 60_000)[3]).not.toContain("回复窗口");
+    expect(nextStep(blocked, checked)[0]).toBe(weixin === "expired" ? "pause" : "refresh");
+  }
 });

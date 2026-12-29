@@ -24,7 +24,11 @@ export interface Part {
   serverId: string | null;
   seen: number;
 }
-export type Receipt = { state: "accepted" | "unknown" | "rejected"; serverId?: string };
+export type Receipt = {
+  state: "accepted" | "unknown" | "rejected";
+  serverId?: string;
+  credentialExpired?: boolean;
+};
 export type SendPart = (part: Readonly<Part>, signal: AbortSignal) => Promise<Receipt>;
 type Choice = "send" | "skip" | "later";
 export interface OpeningPolicy {
@@ -34,6 +38,8 @@ export interface OpeningPolicy {
 export interface Route {
   available: () => boolean;
   send: SendPart;
+  /** The personal adapter gates ordinary refusals on the captured reply context. */
+  weixin?: boolean;
   /** A scheduled wake is allowed to submit only the newly published opening. */
   openingId?: string;
   /** An opening always needs a fresh, local check, including after lost context. */
@@ -102,6 +108,7 @@ export class Delivery {
         !route.available()
       )
         return;
+      this.reminders?.prepareDelivery(owner, route.openingId);
       const rows = db
         .prepare(`SELECT * FROM personal_delivery AS d WHERE owner=? AND generation=? AND state='ready'
         AND (? IS NULL OR message=?)
@@ -119,7 +126,23 @@ export class Delivery {
         if (route.openingId !== undefined && message?.kind !== "opening") continue;
         let choice: "send" | "skip" | "later" = "send";
         if (!message || message.kind === "deleted" || row.seen) choice = "skip";
-        else if (message.kind === "opening") {
+        else if (
+          message.kind === "status" &&
+          db
+            .prepare(`SELECT 1 FROM personal_messages
+          WHERE owner=? AND id=? AND eventKey GLOB 'assistant:appointment:*'`)
+            .get(owner, row.message)
+        ) {
+          // A queued confirmation can be superseded by an unread cancellation.
+          if (
+            !this.reminders ||
+            db
+              .prepare(`SELECT 1 FROM personal_inbox WHERE owner=?
+            AND status IN ('pending','held','processing') LIMIT 1`)
+              .get(owner)
+          )
+            choice = "later";
+        } else if (message.kind === "opening") {
           if (
             db
               .prepare(
@@ -163,7 +186,7 @@ export class Delivery {
       }
     });
   }
-  private finish(part: Part, result: Receipt, expected: "submitting" | "unknown") {
+  private finish(part: Part, result: Receipt, expected: "submitting" | "unknown", weixin = false) {
     const { owner, generation, message } = part;
     return this.store.write(() => {
       const { db } = this.store;
@@ -187,7 +210,13 @@ export class Delivery {
           part.part,
           expected,
         );
-      if (changed.changes && receipt.state === "rejected") {
+      if (changed.changes && receipt.state === "rejected" && weixin && !receipt.credentialExpired) {
+        this.reminders?.rejected(owner, generation, message);
+      } else if (
+        changed.changes &&
+        receipt.state === "rejected" &&
+        (expected === "submitting" || receipt.credentialExpired)
+      ) {
         const blocked = db
           .prepare("UPDATE personal_bindings SET blocked=1 WHERE owner=? AND generation=?")
           .run(owner, generation);
@@ -249,7 +278,7 @@ export class Delivery {
         } finally {
           clearTimeout(timer);
         }
-        if (this.finish(part, response, "submitting") !== "accepted") break;
+        if (this.finish(part, response, "submitting", route.weixin) !== "accepted") break;
       }
     } finally {
       this.busy.delete(owner);

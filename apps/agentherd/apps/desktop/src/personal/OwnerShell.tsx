@@ -3,7 +3,7 @@ import portrait from "../../../../../../desktop/renderer/lulu.png";
 import { PersonalConversation } from "../renderer/src/PersonalConversation.tsx";
 import { createPersonalStore, type PersonalStore } from "../renderer/src/personal-store.ts";
 import type { OwnerAction, OwnerBridge, OwnerState } from "../shared/personal-owner.ts";
-import { guidance, nextStep, pending } from "./owner-guidance.ts";
+import { guidance, nextStep, pending, replyStatusAt, windowLabel } from "./owner-guidance.ts";
 import "./owner.css";
 
 const service = { running: "运行中", stopped: "已暂停", starting: "启动中", failed: "启动失败" };
@@ -28,6 +28,15 @@ const timeline = {
   connecting: "正在同步",
   revoked: "配对已撤销",
 };
+const statusInterval = 25_000;
+const localTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 
 function Timeline({ session }: { session: PersonalStore }) {
   const { phase } = useSyncExternalStore(session.subscribe, session.getState);
@@ -45,7 +54,25 @@ function Settings({
   act: (action: OwnerAction) => void;
   back: () => void;
 }) {
-  const { status, busy, error, checked, configured, revoked, legacy } = state;
+  const { busy, error, checked, configured, revoked, legacy } = state;
+  const [tick, setTick] = useState<{ revision: number; at: number }>();
+  const local = Date.now();
+  const now = tick?.revision === state.revision ? Math.max(tick.at, local) : local;
+  // Reopening settings can expose a stale sample before the next status read starts.
+  const stale = checked !== undefined && (local < checked || now - checked >= statusInterval);
+  const sample = stale ? { ...state, status: undefined } : state;
+  const status = replyStatusAt(sample, now);
+  const reply =
+    status?.service === "running" && status.weixin === "polling" ? status.replyWindow : undefined;
+  const left =
+    reply?.state === "open" && reply.expiresAt !== null ? reply.expiresAt - reply.asOf : 0;
+  // Refresh the local estimate at the next displayed minute and at expiry, without polling.
+  useEffect(() => {
+    if (left <= 0) return;
+    const delay = Math.min(left, (left % 60_000) + 1);
+    const timer = setTimeout(() => setTick({ revision: state.revision, at: now + delay }), delay);
+    return () => clearTimeout(timer);
+  }, [left, state.revision, now]);
   const [confirm, setConfirm] = useState<"forget" | "pause" | "revoke">();
   const title = useRef<HTMLHeadingElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -55,7 +82,7 @@ function Settings({
   useEffect(() => {
     title.current?.focus();
   }, []);
-  const [action, label, help, heading] = nextStep(state);
+  const [action, label, help, heading] = nextStep(sample, now);
   function button(type: OwnerAction, text: string, primary = false) {
     const allowed = type === "cancel" || type === "forget";
     return (
@@ -159,6 +186,28 @@ function Settings({
                         )}
                     </dd>
                   </div>
+                  {reply && (
+                    <div>
+                      <dt>回复窗口</dt>
+                      <dd>
+                        {windowLabel(reply)}
+                        {reply.state !== "unknown" &&
+                          reply.lastInboundAt !== null &&
+                          reply.expiresAt !== null && (
+                            <>
+                              <small>上次来信 {localTime.format(reply.lastInboundAt)}</small>
+                              <small>
+                                预计截止 {localTime.format(reply.expiresAt)}（本机时间）
+                              </small>
+                              <small>
+                                本轮已记录受理 {reply.accepted} 条
+                                {reply.uncertain > 0 && ` · 结果未知 ${reply.uncertain} 条`}
+                              </small>
+                            </>
+                          )}
+                      </dd>
+                    </div>
+                  )}
                 </>
               )}
               <div>
@@ -244,11 +293,12 @@ export function OwnerShell({ owner }: { owner: OwnerBridge }) {
   const show = settings || !session;
   useEffect(() => {
     if (!show || !state?.configured || state.busy || state.error) return;
+    const age = Date.now() - (state.checked ?? 0);
     const timer = setTimeout(
       () => {
         void owner.act(state.scope, "refresh").then(receive, () => setError(true));
       },
-      Math.max(0, 25000 - (Date.now() - (state.checked ?? 0))),
+      age < 0 ? 0 : Math.max(0, statusInterval - age),
     );
     return () => clearTimeout(timer);
   }, [show, state, owner, receive]);

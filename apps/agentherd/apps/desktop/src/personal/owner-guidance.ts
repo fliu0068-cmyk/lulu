@@ -1,4 +1,4 @@
-import type { OwnerAction, OwnerError, OwnerState } from "../shared/personal-owner.ts";
+import type { OwnerAction, OwnerError, OwnerState, ReplyWindow } from "../shared/personal-owner.ts";
 
 export const guidance: Record<OwnerError, string> = {
   invalid: "连接信息不完整。请核对私人连接文件夹，再试一次。",
@@ -28,9 +28,35 @@ export const pending: Record<OwnerAction, string> = {
   forget: "正在断开…",
   cancel: "正在取消…",
 };
+// Use the server's clock for the estimate. Local elapsed time may only narrow availability.
+export function replyStatusAt({ status, checked }: OwnerState, now: number) {
+  const window = status?.replyWindow;
+  if (!status || !window || window.state !== "open") return status;
+  if (checked === undefined || now < checked || window.expiresAt === null)
+    return { ...status, canSend: false, replyWindow: { ...window, state: "unknown" as const } };
+  const asOf = window.asOf + (now - checked);
+  if (asOf >= window.expiresAt)
+    return { ...status, canSend: false, replyWindow: { ...window, state: "elapsed" as const } };
+  return { ...status, replyWindow: { ...window, asOf } };
+}
+
+export function windowLabel(window: ReplyWindow) {
+  if (window.state === "waiting") return "等待微信来信";
+  if (window.state === "limited") return "发送受限";
+  if (window.state === "elapsed") return "预计已结束";
+  if (window.state === "unknown" || window.expiresAt === null) return "暂时无法判断";
+  const left = window.expiresAt - window.asOf;
+  if (left <= 0) return "预计已结束";
+  if (left < 60_000) return "预计不足 1 分钟";
+  const minutes = Math.floor(left / 60_000);
+  const hours = Math.floor(minutes / 60);
+  return `预计还剩 ${hours ? `${hours} 小时 ` : ""}${minutes % 60 ? `${minutes % 60} 分钟` : ""}`.trim();
+}
+
 type Step = [action: OwnerAction, label: string, help: string, heading: string];
-export function nextStep(state: OwnerState): Step {
-  const { configured, status, paired, revoked } = state;
+export function nextStep(state: OwnerState, now = Date.now()): Step {
+  const { configured, paired, revoked } = state;
+  const status = replyStatusAt(state, now);
   if (!configured)
     return [
       "choose",
@@ -116,6 +142,44 @@ export function nextStep(state: OwnerState): Step {
       "微信试用发送次数已用完。重新扫码不会增加次数。",
       "微信试用发送已达上限",
     ];
+  if (status.weixin === "polling" && status.replyWindow) {
+    const reason = status.replyWindow.state;
+    if (reason === "limited")
+      return [
+        "refresh",
+        "刷新状态",
+        "仍在收信。请用本人微信发来一条文字消息，再刷新状态，查看能否恢复发送。",
+        "微信发送暂时受限",
+      ];
+    if (reason === "elapsed")
+      return [
+        "refresh",
+        "刷新状态",
+        "仍在收信。请用本人微信发来一条文字消息，刷新回复窗口。在 Mac 上聊天不会延长窗口。",
+        "微信回复窗口预计已结束",
+      ];
+    if (reason === "unknown")
+      return [
+        "refresh",
+        "刷新状态",
+        "仍在收信。请刷新状态，或用本人微信发来一条文字消息后再检查。",
+        "暂时无法确认微信回复窗口",
+      ];
+    if (reason === "open" && !status.canSend)
+      return [
+        "refresh",
+        "刷新状态",
+        "还在预计回复时间内，但当前无法发送。请稍后刷新状态。",
+        "微信暂时不能发送",
+      ];
+    if (reason === "waiting")
+      return [
+        "refresh",
+        "刷新状态",
+        "请用本人微信发来一条文字消息，再刷新状态。只有微信来信能开启回复窗口。",
+        "等待微信发来消息",
+      ];
+  }
   return [
     "refresh",
     "刷新状态",

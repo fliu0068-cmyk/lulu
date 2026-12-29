@@ -2,6 +2,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { type Account, matches, receiveContinuityMs } from "./inbox.ts";
 import { ownerSpan } from "./interest-evidence.ts";
 import { minute } from "./presence.ts";
+import {
+  appointmentTime,
+  isSummary,
+  labelLateParts,
+  lateAllowance,
+  pendingReports,
+  retireUnsent,
+  summarize,
+} from "./reminder-delivery.ts";
 import { digest, key, type PersonalStore } from "./store.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Message } from "./types.ts";
@@ -27,7 +36,7 @@ export interface ReminderOptions {
   }) => Promise<ReminderDecision>;
 }
 
-type Reminder = Target & {
+export type Reminder = Target & {
   owner: string;
   generation: number;
   source: string;
@@ -64,6 +73,16 @@ export function hasReminders(db: DatabaseSync) {
     .get();
 }
 
+/** A restored copy or renewed login cannot send notices from a former session. */
+export function retireReminderReports(db: DatabaseSync, owner?: string) {
+  if (!hasReminders(db)) return;
+  db.prepare(`UPDATE personal_reminders SET reason='retired'
+    WHERE (? IS NULL OR owner=?) AND reason IN ${pendingReports}`).run(
+    owner ?? null,
+    owner ?? null,
+  );
+}
+
 /** A standalone stop must also work when this optional module is no longer configured. */
 export function stopReminders(db: DatabaseSync, owner: string, through: number) {
   if (!hasReminders(db)) return;
@@ -74,7 +93,11 @@ export function stopReminders(db: DatabaseSync, owner: string, through: number) 
     ORDER BY d.started DESC, d.part DESC LIMIT 1`)
     .get(owner, through);
   db.prepare(`UPDATE personal_reminders SET reason='stopped',cancelledBy=?
-    WHERE owner=? AND seq<=? AND reason IS NULL`).run(through, owner, through);
+    WHERE owner=? AND seq<=? AND (reason IS NULL OR reason IN ${pendingReports})`).run(
+    through,
+    owner,
+    through,
+  );
   return submitted;
 }
 
@@ -151,9 +174,9 @@ export class Reminders {
     // Limit disclosure to outstanding appointments and an explicitly referenced result.
     const candidates = this.store.db
       .prepare(`SELECT * FROM personal_reminders r WHERE r.owner=?
-      AND r.generation=? AND r.reason IS NULL AND (r.message IS NULL OR r.message=? OR EXISTS (
+      AND r.generation=? AND (r.reason IN ${pendingReports} OR (r.reason IS NULL AND (r.message IS NULL OR r.message=? OR EXISTS (
         SELECT 1 FROM personal_delivery d WHERE d.owner=r.owner AND d.generation=r.generation
-          AND d.message=r.message AND d.state IN ('ready','submitting','unknown')))
+          AND d.message=r.message AND d.state IN ('ready','submitting','unknown')))))
       ORDER BY r.seq`)
       .all(input.owner, generation ?? null, input.replyTo ?? null) as unknown as Reminder[];
     const targets = candidates.flatMap((row) => {
@@ -183,7 +206,7 @@ export class Reminders {
     if (input.owner !== this.options.owner) return;
     this.store.db
       .prepare(`UPDATE personal_reminders AS r SET reviewed=?
-      WHERE owner=? AND reason IS NULL AND reviewed<? AND NOT EXISTS (
+      WHERE owner=? AND (reason IS NULL OR reason IN ${pendingReports}) AND reviewed<? AND NOT EXISTS (
         SELECT 1 FROM personal_inbox i WHERE i.owner=r.owner AND i.seq>r.reviewed AND i.seq<?)`)
       .run(input.seq, input.owner, input.seq, input.seq);
     this.store.changedFor(input.owner);
@@ -247,11 +270,19 @@ export class Reminders {
         throw Error("invalid reminder target");
       previous = db
         .prepare(`SELECT * FROM personal_reminders
-        WHERE owner=? AND generation=? AND id=? AND revision=? AND seq<? AND reason IS NULL`)
+        WHERE owner=? AND generation=? AND id=? AND revision=? AND seq<?
+          AND (reason IS NULL OR reason IN ${pendingReports})`)
         .get(owner, binding.generation, target, revision, seq) as unknown as Reminder | undefined;
       if (
         !previous ||
-        (decision.op === "reschedule" && (previous.message || !this.valid(previous, seq)))
+        (decision.op === "reschedule" &&
+          (!this.valid(previous, seq) ||
+            (previous.message &&
+              (this.store.now() > previous.due + lateAllowance ||
+                db
+                  .prepare(`SELECT 1 FROM personal_delivery WHERE owner=? AND generation=?
+                    AND message=? AND (state!='ready' OR attempts>0 OR seen=1) LIMIT 1`)
+                  .get(owner, binding.generation, previous.message)))))
       )
         throw Error("stale reminder target");
       const acknowledgment = this.timeline.findEvent(
@@ -266,7 +297,7 @@ export class Reminders {
       )
         throw Error("conflicting reminder reference");
       db.prepare(`UPDATE personal_reminders SET cancelledBy=?,reason=?
-        WHERE owner=? AND id=? AND revision=? AND reason IS NULL`).run(
+        WHERE owner=? AND id=? AND revision=? AND (reason IS NULL OR reason IN ${pendingReports})`).run(
         seq,
         decision.op === "cancel" ? "cancelled" : "rescheduled",
         owner,
@@ -321,12 +352,9 @@ export class Reminders {
         `${first}:${revision}`,
         seq,
       );
-      const when = new Intl.DateTimeFormat("zh-CN", {
-        timeZone: zone,
-        dateStyle: "medium",
-        timeStyle: "medium",
-      }).format(decision.due);
-      receipt = `已安排在 ${when}（${zone}）提醒你。`;
+      const when = appointmentTime({ due: decision.due, zone });
+      const warning = this.store.replyWindow.warning(owner, decision.due);
+      receipt = `已安排在 ${when}（${zone}）提醒你。${warning ? `\n${warning}` : ""}`;
     }
     this.timeline.publish(owner, `appointment:${id}`, receipt, "status", id);
   }
@@ -338,7 +366,7 @@ export class Reminders {
       .get(owner);
   }
 
-  private valid(row: Reminder, before?: number) {
+  private valid(row: Reminder, before?: number, report = false) {
     const { owner } = row;
     const binding = this.store.binding(owner);
     if (
@@ -347,7 +375,7 @@ export class Reminders {
       binding.recovering ||
       this.store.now() - binding.checked > receiveContinuityMs ||
       binding.generation !== row.generation ||
-      row.reason ||
+      (!report && row.reason) ||
       row.seq <= this.store.head(owner).stopped ||
       !this.body(row) ||
       this.pending(owner)
@@ -366,6 +394,72 @@ export class Reminders {
     );
   }
 
+  /** Record only the just-rejected occurrence. Historical failures and reports are not replayable. */
+  rejected(owner: string, generation: number, message: string) {
+    const { db } = this.store;
+    if (!db.isTransaction || owner !== this.options.owner) return;
+    const result = db
+      .prepare(`UPDATE personal_reminders SET reason='rejected-pending'
+      WHERE owner=? AND generation=? AND message=? AND reason IS NULL`)
+      .run(owner, generation, message);
+    if (result.changes)
+      db.prepare(`UPDATE personal_delivery SET state='cancelled'
+        WHERE owner=? AND generation=? AND message=? AND state='ready'`).run(
+        owner,
+        generation,
+        message,
+      );
+  }
+
+  private retireConfirmations(owner: string, generation: number, now: number) {
+    this.store.db
+      .prepare(`UPDATE personal_delivery SET state='cancelled'
+      WHERE owner=? AND generation=? AND state='ready' AND message IN (
+        SELECT m.id FROM personal_reminders r JOIN personal_messages m
+          ON m.owner=r.owner AND m.eventKey='assistant:appointment:' || r.source
+        WHERE r.owner=? AND r.generation=? AND r.due<=?)`)
+      .run(owner, generation, owner, generation, now);
+  }
+
+  /** The delivery claim owns this transaction, before it reads any queued part. */
+  prepareDelivery(owner: string, openingId?: string) {
+    const account = this.lease?.account;
+    const { db } = this.store;
+    const binding = this.store.binding(owner);
+    if (
+      !db.isTransaction ||
+      !account ||
+      account.owner !== owner ||
+      !this.current() ||
+      !binding ||
+      !matches(binding, account) ||
+      binding.blocked ||
+      binding.recovering
+    )
+      return;
+    const now = this.store.now();
+    this.retireConfirmations(owner, account.generation, now);
+    if (this.pending(owner) || now - binding.checked > receiveContinuityMs) return;
+    for (const row of this.waiting(now)) {
+      if (openingId && row.message !== openingId) continue;
+      if (now > row.due + lateAllowance) retireUnsent(db, row);
+      else if (row.message && now >= row.due + minute) {
+        const body = this.body(row);
+        if (body) labelLateParts(db, row, body);
+      }
+    }
+    // Never make a scoped timer wake flush the owner's unrelated queue.
+    if (openingId || this.store.replyWindow.snapshot(owner).state !== "open") return;
+    const reports = db
+      .prepare(`SELECT * FROM personal_reminders WHERE owner=? AND generation=?
+      AND reason IN ${pendingReports} ORDER BY due,seq`)
+      .all(owner, account.generation) as unknown as Reminder[];
+    summarize(
+      this.timeline,
+      reports.filter((row) => this.valid(row, undefined, true)),
+    );
+  }
+
   eligible(message: Message) {
     if (!this.current()) return "later" as const;
     const account = this.lease?.account;
@@ -378,31 +472,57 @@ export class Reminders {
     const row = this.store.db
       .prepare("SELECT * FROM personal_reminders WHERE owner=? AND message=?")
       .get(message.owner, message.id) as unknown as Reminder | undefined;
-    return row && row.due <= this.store.now() && this.valid(row) && this.body(row) === message.text
+    const now = this.store.now();
+    if (
+      !row &&
+      message.replyTo &&
+      isSummary(this.timeline, message.owner, account.generation, message.id, message.replyTo)
+    ) {
+      const binding = this.store.binding(message.owner);
+      return binding &&
+        !binding.recovering &&
+        !binding.blocked &&
+        now - binding.checked <= receiveContinuityMs &&
+        message.seq > this.store.head(message.owner).stopped &&
+        !this.pending(message.owner) &&
+        this.store.replyWindow.snapshot(message.owner).state === "open"
+        ? "send"
+        : "later";
+    }
+    return row &&
+      row.due <= now &&
+      now <= row.due + lateAllowance &&
+      this.valid(row) &&
+      this.body(row) === message.text
       ? "send"
       : "later";
   }
 
-  private waiting() {
+  private waiting(through = Number.MAX_SAFE_INTEGER) {
     if (!this.current()) return [];
     const rows = this.store.db
       .prepare(`SELECT * FROM personal_reminders r WHERE r.owner=?
-      AND r.reason IS NULL AND (r.message IS NULL OR EXISTS (
+      AND r.reason IS NULL AND r.due<=? AND (r.message IS NULL OR EXISTS (
         SELECT 1 FROM personal_delivery d WHERE d.owner=r.owner AND d.generation=r.generation
         AND d.message=r.message AND d.state='ready' AND NOT EXISTS (
           SELECT 1 FROM personal_delivery p WHERE p.owner=d.owner AND p.generation=d.generation
           AND p.message=d.message AND p.part<d.part AND p.state!='accepted')))`)
-      .all(this.options.owner) as unknown as Reminder[];
+      .all(this.options.owner, through) as unknown as Reminder[];
     return rows.filter((row) => this.valid(row));
   }
 
   private claim() {
     return this.store.write(() => {
-      const row = this.waiting()
-        .filter((r) => r.due <= this.store.now())
+      const now = this.store.now();
+      const account = this.lease?.account;
+      if (!account || !matches(this.store.binding(account.owner), account)) return;
+      this.retireConfirmations(account.owner, account.generation, now);
+      const rows = this.waiting(now);
+      for (const row of rows) if (now > row.due + lateAllowance) retireUnsent(this.store.db, row);
+      const row = rows
+        .filter((r) => now <= r.due + lateAllowance)
         .sort((a, b) => Number(!!a.message) - Number(!!b.message) || a.due - b.due)[0];
-      if (!row || !this.lease || !matches(this.store.binding(row.owner), this.lease.account))
-        return;
+      if (!row) return;
       if (row.message) return row.message;
       const body = this.body(row);
       if (!body) throw Error("unavailable reminder body");

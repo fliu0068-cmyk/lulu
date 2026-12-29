@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0178](../adr/0178-weixin-reply-window.md), [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -74,7 +74,8 @@ Never reflect an incoming phone message to the same phone. Label desktop input. 
 one opening with real content. Each outgoing part belongs to one message and generation.
 Without current context the part stays unsubmitted. Recheck openings after a delay. Preserve
 acceptance even if no server ID exists. Only a real, matching provider reference selects
-a quoted message. A rejection stops the affected binding. A timeout is unknown.
+a quoted message. A binding rejection stops the affected binding. A Weixin message refusal
+limits its reply context. A timeout is unknown.
 
 ## Originals and scope
 
@@ -552,10 +553,50 @@ than ten minutes without a completed poll, require a continuous, successful
 empty drain. Never release on a partial page or on a restored reply credential
 alone. Commit the full opening and its phone parts together. A scheduled wake can flush only that opening.
 Recheck the lease, owner, source, generation and pending input before each part.
-A missing context permits a later first submission. Without the capability or the
+A missing context permits a later first submission within the grace period below. Without the capability or the
 active lease even a transport override cannot send it. Preserve a lost receipt as
 unknown across restart. A detached backup retires the appointments. These reminders
 do not use an interest, a daily opening allowance or a research provider.
+
+### Weixin reply eligibility and delayed reminders
+
+A current, committed direct owner text with a stable event ID and a usable
+reply credential can establish a window. Measure 24 elapsed hours from
+`create_time_ms`. At the exact deadline the window has elapsed. Use original
+event time during catch-up. Never advance time for a duplicate, an older event,
+a desktop echo, an outbound call, an empty poll, or a restored credential.
+A real successful empty drain is still required after a receive gap.
+
+The optional manager status field `replyWindow` is a closed projection. Use
+`state` (waiting, open, elapsed, limited, unknown), `asOf`, `lastInboundAt`,
+`expiresAt`, `accepted` and `uncertain`. Dates are service epoch milliseconds.
+Absent evidence has null dates. An open window alone never authorizes sending.
+Keep trial limits, lifetime counters, observed window counts and phone receipt
+distinct. A Mac must retire stale estimates and never grant permission from its own
+clock. Older controllers can omit the field. A current owner turn may use the
+read-only `lookup_weixin_reply_window` tool. Bind scope in the service. Never
+show IDs, credentials, raw errors, or private message content in these views.
+
+Classify contradictory or missing receipts as unknown. Preserve the single
+submission across restart. A definite ordinary refusal closes only the captured
+reply window until fresh eligible input. Do not clear an existing hard block.
+Keep the sole listener alive. Validate current context again after file upload.
+Count actual message submissions, including split parts, without counting uploads.
+Treat an interrupted reservation as uncertain. A delayed result cannot change
+the new window. Suppress stale ordinary echoes on recovery. Re-evaluate openings
+and prioritize unresolved stop or change instructions.
+
+For a new or changed appointment, append risk to its existing confirmation.
+Warn within 15 minutes of the estimated deadline or beyond it, when conditions
+are unavailable, or after at least eight observed accepted or uncertain attempts.
+These defaults are advisory. Do not stop at a guessed count. After the deadline,
+wait for a fresh owner message. Within 30 minutes of the appointment, inclusive,
+allow still-current unsent work after all checks. From one minute late include
+the original time. Retain a single timeline original. Retire overdue confirmations.
+Past 30 minutes, retire unsent parts. Group missed, partial and refused outcomes
+by original time without copying private text. Do not include accepted or ambiguous
+submissions as failures. A refused report does not generate another report.
+Stops, changed identity, renewed login and offline recovery retire old reports.
 
 ## Standalone host
 
@@ -592,8 +633,9 @@ The host's `ready` event means the authenticated device API is available. Report
 listener independently as `recovering`, `polling` after a successful drain, or `offline`
 after loss. A failed first poll must leave history, original downloads, pairing and stop
 available. An invalid profile, a failed bind or a failure to close the recovery barrier
-still stops the host. A disconnected listener cannot release queued delivery. A rejected
-send reports the binding offline as soon as the receipt commits, even during a long poll.
+still stops the host. A disconnected listener cannot release queued delivery. An explicit
+binding rejection reports the binding offline. A Weixin message refusal leaves
+an otherwise healthy receive loop running, including during network backoff.
 If a poll gap interrupts a submitted phone answer, record one visible hold. An empty
 page in the same process cannot restart that request or authorize its late result.
 
@@ -661,7 +703,7 @@ delivery and restores `polling`. Never retry an uncertain submission.
 
 Stop the loop on a malformed page, a missing established cursor, a non-advancing
 cursor with messages, other HTTP errors, an account rejection, a binding change
-or failed persistence. Expiry (code -14) or blocked delivery requires a new scan.
+or failed persistence. Confirmed expiry (code -14) or a hard binding block requires a new scan.
 Pause and shutdown cancel the current read or delay. A deliberate pause persists
 until an explicit start. Start a new scan after an explicit stop. Reject another
 owner or bot. A verified renewal retires old reply context and unsent work.

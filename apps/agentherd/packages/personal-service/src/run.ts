@@ -117,6 +117,7 @@ export class PersonalService {
     this.options = options;
     this.store = new PersonalStore({
       ...options,
+      replyZone: options.reminders?.zone ?? options.proactive?.zone ?? options.replyZone,
       checkProfile(db, existing) {
         options.checkProfile?.(db, existing);
         if (existing && selection) {
@@ -225,6 +226,7 @@ export class PersonalService {
       (options.model &&
         createConversation({
           ...options.model,
+          replyStatus: ({ owner, through }) => this.store.replyWindow.reader(owner, through),
           lookup: ({ owner, through, query }) => {
             const rows = this.timeline.search(owner, query, through);
             return this.timeline.visible(rows);

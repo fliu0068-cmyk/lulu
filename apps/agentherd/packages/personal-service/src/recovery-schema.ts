@@ -10,7 +10,9 @@ import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { OwnerMemory } from "./memory.ts";
 import { Presence } from "./presence.ts";
-import { hasReminders, installReminders } from "./reminders.ts";
+import { pendingReports } from "./reminder-delivery.ts";
+import { hasReminders, installReminders, retireReminderReports } from "./reminders.ts";
+import { installReplyWindow } from "./reply-window.ts";
 import { Research } from "./research.ts";
 import { PersonalService } from "./run.ts";
 
@@ -35,6 +37,7 @@ type ModuleName =
   | "discoveryAssertions"
   | "mailOrder"
   | "mail"
+  | "replyWindow"
   | "reminders";
 
 function added(before: Set<string>, after: Set<string>) {
@@ -78,6 +81,8 @@ function references() {
     new OwnerMemory(service.store, service.timeline).close();
     const memory = objects(service.store.db);
     installInterestHolds(service.store.db);
+    const holds = objects(service.store.db);
+    installReplyWindow(service.store.db);
     const supported = objects(service.store.db);
     const groups: [ModuleName, string[]][] = [
       ["order", added(required, order)],
@@ -91,7 +96,8 @@ function references() {
       ["reminders", added(mail, reminders)],
       ["model", added(reminders, model)],
       ["memory", added(model, memory)],
-      ["memoryInterestHolds", added(memory, supported)],
+      ["memoryInterestHolds", added(memory, holds)],
+      ["replyWindow", added(holds, supported)],
     ];
     return { required, supported, groups };
   } finally {
@@ -193,14 +199,24 @@ export function deactivateBackup(db: DatabaseSync) {
     UPDATE personal_bindings SET blocked=1,recovering=1;
     DELETE FROM personal_pairs;
     UPDATE personal_devices SET token='revoked:' || device;
-    COMMIT;
   `);
+  try {
+    retireReminderReports(db);
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function verifyInactive(db: DatabaseSync) {
   if (
     hasReminders(db) &&
-    db.prepare("SELECT 1 FROM personal_reminders WHERE reason IS NULL LIMIT 1").get()
+    db
+      .prepare(
+        `SELECT 1 FROM personal_reminders WHERE reason IS NULL OR reason IN ${pendingReports} LIMIT 1`,
+      )
+      .get()
   )
     throw Error("Recovery copy still contains active reminders");
   if (

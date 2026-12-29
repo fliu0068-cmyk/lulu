@@ -1,5 +1,6 @@
 import type { AgentTool } from "@agentherd/herder-loop";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import type { ReplyWindow } from "./reply-window.ts";
 import { clean } from "./store.ts";
 import type { Message } from "./types.ts";
 
@@ -20,6 +21,7 @@ export type ArtifactBatch = { rows: ArtifactEvidence[]; omitted: boolean };
 type Results<T> = readonly T[] | Promise<readonly T[]>;
 
 export interface ConversationLookups {
+  replyStatus?: (scope: ReadScope) => ReturnType<ReplyWindow["reader"]>;
   lookup: (request: ReadScope & { query: string }) => Results<Message>;
   /** Resolve within the owner's visible archive. Never open a model-supplied file path. */
   lookupArtifacts?: (
@@ -49,7 +51,7 @@ const artifactParams = obj({
 });
 
 export function conversationTools(
-  { lookup, lookupArtifacts }: ConversationLookups,
+  { lookup, lookupArtifacts, replyStatus }: ConversationLookups,
   scope: ReadScope,
 ) {
   const citations = new Set<string>();
@@ -96,7 +98,25 @@ export function conversationTools(
       );
     },
   };
-  if (!lookupArtifacts) return { tools: [history], citations };
+  const read = replyStatus?.(scope);
+  const statusParams = obj({});
+  const status: AgentTool<typeof statusParams> = {
+    name: "lookup_weixin_reply_window",
+    label: "Check Weixin reply availability",
+    description:
+      "Use for current Weixin sending ability or time remaining. The 24 hour window is an estimate from the latest owner Weixin input. Remaining time is in milliseconds. An open window is not proof of delivery. Counts only cover outcomes observed since tracking began, including a possible mid-window upgrade. Never infer a fixed quota from counts. A fresh direct Weixin text can refresh a limited or elapsed window. This lookup sends nothing.",
+    parameters: statusParams,
+    async execute(_id, args) {
+      scope.signal.throwIfAborted();
+      if (!read || Object.keys(args).length) throw Error("Invalid Weixin status request");
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(read()) }],
+        details: undefined,
+      };
+    },
+  };
+  const tools = read ? [history, status] : [history];
+  if (!lookupArtifacts) return { tools, citations };
 
   const artifacts: AgentTool<typeof artifactParams> = {
     name: "lookup_artifacts",
@@ -131,5 +151,5 @@ export function conversationTools(
       );
     },
   };
-  return { tools: [history, artifacts], citations };
+  return { tools: [...tools, artifacts], citations };
 }

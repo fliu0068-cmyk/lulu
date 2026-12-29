@@ -33,6 +33,7 @@ async function fixture(t, responses, sendResult, selection) {
   t.mock.method(globalThis,"fetch",async (url,{signal,body})=>{
     if (url.endsWith("/sendmessage")) {
       stats.sends++;
+      if (typeof sendResult === "function") return Response.json(await sendResult(JSON.parse(body).msg));
       if (sendResult) return Response.json(await sendResult);
       throw lost; // No confirmation. Recovery must never repeat this submission.
     }
@@ -98,6 +99,7 @@ test("a managed poll survives two outages and drains before a single uncertain r
   assert.equal(stats.states.at(-1),"polling");
   assert.equal(channel.canSend(),true);
   assert.equal(stats.sends,1);
+  assert.equal(channel.replyWindow().uncertain,1);
   await tick(25);
   for (const ms of [500,2000,8000,30000]) await retry(ms);
   assert.equal(binding().recovering,1);
@@ -172,20 +174,65 @@ test("a failed reservation stops a managed listener without sending",async t=>{
   assert.equal(stats.states.at(-1),"offline");
 });
 
-test("a rejected send interrupts receive backoff and never reopens the binding",async t=>{
+test("a rejected send during receive backoff preserves the same poller until fresh owner input",async t=>{
   const result = Promise.withResolvers();
-  const {stats,tick,binding,vault} = await fixture(t,[page("a",question),page("b"),lost],result.promise);
+  const fresh = {...question,message_id:"43",context_token:randomUUID()};
+  const contexts = [];
+  const {stats,tick,binding,vault,channel} = await fixture(t,[
+    page("a",question),page("b"),lost,page("c",question),page("d"),page("e",fresh),
+  ],message=>{
+    contexts.push(message.context_token);
+    return contexts.length === 1 ? result.promise : {ret:0};
+  });
   await tick(25);
   assert.equal(stats.sends,1);
   await tick(25);
   assert.equal(stats.states.at(-1),"offline");
   result.resolve({ret:-2});
   await settle();
+  assert.equal(binding().blocked,0);
+  assert.equal(vault.state.expired,false);
+  assert.equal(channel.canSend(),false);
+  await tick(500);
+  await tick(25);
+  assert.equal(stats.states.at(-1),"polling");
+  assert.equal(channel.canSend(),false);
+  assert.equal(channel.replyWindow().state,"limited");
+  assert.equal(stats.sends,1);
+  await tick(25);
+  assert.equal(channel.canSend(),true);
+  assert.deepEqual(stats.polls,["","a","b","b","c","d"]);
+  assert.equal(stats.peak,1);
+  assert.equal(stats.spent,2);
+  assert.equal(stats.answers,2);
+  assert.deepEqual(contexts,[question.context_token,fresh.context_token]);
+});
+
+test("conflicting send evidence remains unknown and never stops a healthy poll",async t=>{
+  const {stats,tick,vault,channel,binding} = await fixture(t,[
+    page("a",question),page("b"),page("c"),
+  ],{ret:0,errcode:-14});
+  await tick(25);
+  await tick(25);
+  assert.equal(vault.state.expired,false);
+  assert.equal(binding().blocked,0);
+  assert.equal(stats.states.at(-1),"polling");
+  assert.equal(channel.replyWindow().uncertain,1);
+  assert.equal(channel.canSend(),true);
+  assert.equal(stats.sends,1);
+  assert.deepEqual(stats.polls,["","a","b"]);
+});
+
+test("a confirmed credential failure on send stops the current poller and requires renewal",async t=>{
+  const {stats,tick,vault,channel} = await fixture(t,[
+    page("a",question),page("b"),page("must-not-read"),
+  ],{ret:-14});
+  await tick(25);
   await tick(120000);
-  assert.equal(binding().blocked,1);
   assert.equal(vault.state.expired,true);
   assert.equal(stats.states.at(-1),"expired");
-  assert.equal(stats.polls.length,3);
+  assert.equal(channel.canSend(),false);
+  assert.deepEqual(stats.polls,["","a"]);
   assert.equal(stats.sends,1);
 });
 

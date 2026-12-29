@@ -178,3 +178,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0172](0172-personal-original-pickup.md) | Deliver one immutable original to its owner | Proposed |
 | [0175](0175-bound-personal-profile.md) | Bind built-in controls to the selected personal profile | Proposed |
 | [0176](0176-public-web-discovery.md) | Discover new public sources with a separate origin limit | Proposed |
+| [0178](0178-weixin-reply-window.md) | Separate Weixin reply eligibility from login and receiving | Local implementation |

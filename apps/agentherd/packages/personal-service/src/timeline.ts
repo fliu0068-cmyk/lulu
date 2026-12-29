@@ -17,7 +17,7 @@ function message(row: Record<string, unknown>) {
 }
 
 /** Count Unicode scalars so an emoji is never split into unpaired surrogates. */
-function pieces(text: string) {
+export function pieces(text: string) {
   const result: string[] = [];
   let current = "";
   for (const c of text) {

@@ -25,6 +25,7 @@ function setup(t) {
 test("provider evidence is distinct from visibility and contradictory results",()=>{
   for (const [result,state] of [[{ret:0},"accepted"],[{message_id:"2"},"accepted"],[{ret:-14},"rejected"],
     [{ret:0,errcode:-2},"unknown"],[{ret:-2,message_id:"22"},"unknown"],[{ret:0,message_id:"bad"},"unknown"],
+    [{ret:0,errcode:-14},"unknown"],[{ret:-2,errcode:-14},"unknown"],[{ret:-14,message_id:"31"},"unknown"],
     [null,"unknown"],[{},"unknown"],[{errmsg:"interrupted"},"unknown"]]) assert.equal(providerReceipt(result).state,state);
 });
 test("only a direct current owner supplies context; identical input replay gives one answer",async t=>{
@@ -64,6 +65,17 @@ test("a long negation, old pickup, attachment and weak ID never create a new ope
   assert.equal(await channel.flush(),0);
   assert.equal(sent.length,0);
 });
+test("conflicting copies of one phone event cannot extend the reply window", async t=>{
+  const {service,channel} = setup(t);
+  const first = {...message("hello","19",98),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[
+    {...first,create_time_ms:100},first,
+  ]});
+  await service.idle(account.owner);
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  assert.equal(channel.replyWindow().lastInboundAt,null);
+});
 test("changing the binding retires the old listener, context and references", async t=>{
   const {service,channel,transport}=setup(t);
   const raw={...message("hello"),context_token:crypto.randomUUID()};
@@ -87,11 +99,17 @@ test("owner pickup is bound to one version and one context across a replay", asy
   const plan={kind:"attachment",sourceMessage:origin.id,title:"Report"};
   const first=service.artifacts.save("owner",{...plan,requestId:"v1",bytes:Uint8Array.of(0,255,2)});
   service.artifacts.save("owner",{...plan,requestId:"v2",artifactId:first.artifactId,baseVersion:1,bytes:Uint8Array.of(1,2)});
-  const outgoing=[];
+  const outgoing=[], files=[];
   let receipt=200;
   const channel=personalChannel(service,account,{
-    send:async()=>({ret:0,message_id:String(++receipt)}),
-    sendOriginal:async item=>{outgoing.push(item);return {ret:0,message_id:"112"}},
+    send:async({body})=>{
+      if (body.msg.item_list[0].type===4) {
+        files.push(body.msg);
+        return {ret:0,message_id:"112"};
+      }
+      return {ret:0,message_id:String(++receipt)};
+    },
+    uploadOriginal:async item=>{outgoing.push(item);return {type:4,file_item:{file_name:"Report.bin"}}},
   });
   t.after(()=>{channel.close();service.close()});
   const raw={...message("把 Report 第 1 版发到我的微信"),context_token:crypto.randomUUID()};
@@ -103,7 +121,7 @@ test("owner pickup is bound to one version and one context across a replay", asy
   await channel.flush();
   assert.equal(outgoing.length,1);
   assert.equal(outgoing[0].to,account.sender);
-  assert.equal(outgoing[0].context,raw.context_token);
+  assert.deepEqual(files.map(m=>m.context_token),[raw.context_token]);
   assert.deepEqual([...outgoing[0].original.bytes],[0,255,2]);
   const steps=service.actions.list("owner");
   assert.equal(steps.length,1);
@@ -298,6 +316,129 @@ test("an old checkpoint and a replay after renewal cannot revive an obsolete rec
   resumed.receive({previous:"second",next:"third",continuous:true,messages:[next]});
   assert.equal(resumed.canSend(),false);
   assert.equal(await resumed.flush(),0);
+});
+
+test("a reply window uses the original phone time, even after empty polls, restart and desktop sync",async t=>{
+  const day = 24 * 60 * 60 * 1000;
+  let clock = 100;
+  const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
+  const {owner} = account;
+  let saved;
+  const sent = [];
+  const transport = {
+    context:{
+      invalidate(){ saved=undefined; },
+      load(){ return saved; },
+      store(_scope,value){ saved=value; },
+    },
+    async send({body}) { sent.push(body.msg); return {ret:0}; },
+  };
+  const open = () => new PersonalService({path,now:()=>clock,conversation:async()=>"reply"});
+  let service = open();
+  service.inbox.bind(account,1);
+  let channel = personalChannel(service,account,transport);
+  t.after(()=>{channel.close();service.close();unlinkSync(path);});
+  const initial = {...message("hello","11",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[initial]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),1);
+  channel.close();
+  service.close();
+  clock = 99+day-1;
+  service = open();
+  channel = personalChannel(service,account,transport);
+  assert.equal(channel.restore(),true);
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),true);
+  assert.deepEqual(channel.replyWindow(),{state:"open",asOf:clock,lastInboundAt:99,expiresAt:99+day,
+    accepted:1,uncertain:0});
+  const {token} = service.devices.pair(service.devices.invite(owner));
+  service.devices.send(token,{requestId:"desk",text:"from desktop"});
+  await service.idle(owner);
+  clock++;
+  channel.receive({previous:"two",next:"three",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),false);
+  assert.equal(channel.replyWindow().state,"elapsed");
+  assert.equal(await channel.flush(),0);
+  assert.equal(sent.length,1);
+  assert.equal(service.inbox.binding(owner).blocked,0);
+  const fresh = {...message("next","12",clock),context_token:crypto.randomUUID()};
+  channel.receive({previous:"three",next:"four",continuous:true,messages:[fresh]});
+  await service.idle(owner);
+  assert.equal(channel.canSend(),true);
+  assert.equal(channel.replyWindow().accepted,0);
+  assert.equal(channel.replyWindow().lastInboundAt,clock);
+  await channel.flush();
+  assert.ok(sent.length>=2);
+  assert.ok(sent.slice(1).every(item=>item.context_token===fresh.context_token));
+});
+
+test("a late business rejection cannot freeze a newer owner reply window",async t=>{
+  const {service,channel,transport} = setup(t);
+  const result = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const outgoing = [];
+  transport.send = async ({body})=>{
+    outgoing.push(body.msg.context_token);
+    started.resolve();
+    return outgoing.length === 1 ? result.promise : {ret:0};
+  };
+  const first = {...message("hello","11",98),context_token:crypto.randomUUID()};
+  const second = {...message("again","12",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[first]});
+  await service.idle(account.owner);
+  const inFlight = channel.flush();
+  await started.promise;
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[second]});
+  await service.idle(account.owner);
+  result.resolve({ret:-2});
+  await inFlight;
+  assert.equal(channel.canSend(),true);
+  assert.equal(channel.replyWindow().uncertain,0);
+  assert.equal(await channel.flush(),1);
+  assert.deepEqual(outgoing,[first.context_token,second.context_token]);
+});
+
+test("a refused reply stays limited through restart and replay, until a new owner message",async t=>{
+  const {owner} = account;
+  const path = join(tmpdir(),crypto.randomUUID()+".sqlite");
+  const open = () => new PersonalService({path,now:()=>100,conversation:async()=>"reply"});
+  let service = open(), saved, submitted = 0;
+  service.inbox.bind(account,1);
+  const transport = {
+    context:{
+      invalidate(){ saved=undefined; },
+      load(){ return saved; },
+      store(_scope,value){ saved=value; },
+    },
+    async send(){ return ++submitted===1 ? {ret:-2,errmsg:"sensitive provider detail"} : {ret:0}; },
+  };
+  let channel = personalChannel(service,account,transport);
+  t.after(()=>{channel.close();service.close();unlinkSync(path);});
+  const first = {...message("hello","20",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"",next:"one",continuous:true,messages:[first]});
+  await service.idle(owner);
+  assert.equal(await channel.flush(),1);
+  assert.equal(channel.replyWindow().state,"limited");
+  assert.equal(JSON.stringify(channel.replyWindow()).includes(first.context_token),false);
+  assert.equal(JSON.stringify(channel.replyWindow()).includes("sensitive provider detail"),false);
+  channel.close();
+  service.close();
+  service = open();
+  channel = personalChannel(service,account,transport);
+  channel.restore();
+  channel.receive({previous:"one",next:"two",continuous:true,messages:[]});
+  assert.equal(channel.replyWindow().state,"limited");
+  channel.receive({previous:"two",next:"three",continuous:true,messages:[first]});
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  const fresh = {...message("again","21",99),context_token:crypto.randomUUID()};
+  channel.receive({previous:"three",next:"four",continuous:true,messages:[fresh]});
+  await service.idle(owner);
+  assert.equal(channel.canSend(),true);
+  assert.equal(await channel.flush(),1);
+  assert.equal(submitted,2);
+  assert.equal(channel.replyWindow().accepted,1);
 });
 
 for (const split of ["one page", "two pages", "restart"]) {
