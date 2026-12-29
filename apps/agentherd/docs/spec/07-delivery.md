@@ -1877,3 +1877,21 @@ must fail the check and the second must return the missing tail. Also reject a s
 message ID or an acknowledgement that did not advance the stored cursor.
 With no owner evidence, an unreadable original, a withdrawal, a revision during the wait
 or a changed policy, assert zero openings and inspect the stage actually reached.
+
+## E2E-LULU-OPENCLAW
+
+Acceptance scenarios for the [separate OpenClaw profile](11-lulu-openclaw.md).
+Record each observed result in [Plan 027](../../plans/027-lulu-openclaw.md)
+or its linked change. Keep synthetic, loopback and physical evidence separate.
+
+| ID | Exercise | Expected result |
+| --- | --- | --- |
+| OC-01 | Ask a simple question while background observation fails | Native reply, no compulsory action-classifier call. |
+| OC-02 | Ask for a public lookup, an authorized Mac PDF and the same file offline | Only available grants run. Cloud chat remains usable. |
+| OC-03 | Repeat, correct, stop and forget an interest, then replay an earlier observation | One current watch, no revival or pending post after withdrawal. |
+| OC-04 | Change an original after research or type during preparation | No stale claim or interruption. A later eligible update can appear once. |
+| OC-05 | Exercise a follow-up, a social question and a reminder in overlapping periods | Distinct controls and one due occurrence. Optional silence leaves the reminder intact. |
+| OC-06 | Reply from the other client after an opening | The model can identify the original opening. No synthetic owner turn appears. |
+| OC-07 | Fail the model, disconnect after submission and restart | Count provider attempts. No silent fallback, duplicate or invented receipt. |
+| OC-08 | Detach the Mac, continue on the host and reconnect | Ordered history, no lost reference or second receiver. Record real Mac-off and phone checks separately. |
+| OC-09 | Start on a used path or a different identity, then disable the new entry | Refuse unsafe reuse. The original profile, data and receiver remain untouched. |
