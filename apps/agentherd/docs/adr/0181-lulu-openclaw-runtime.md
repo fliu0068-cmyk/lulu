@@ -1,59 +1,60 @@
-# ADR 0181: Evaluate OpenClaw as the personal runtime for Lulu
+# ADR 0181: Use OpenClaw for a separate Lulu personal profile
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-30
-- Related: [0180](0180-lulu-conversation-and-initiative.md), [0165](0165-lulu-personal-service.md), [0179](0179-personal-model-route.md), [Q01 and Q02](../../../../docs/lulu-personal-architecture.md)
+- Related: [0180](0180-lulu-conversation-and-initiative.md), [0182](0182-lulu-initiative-and-persona.md), [0165](0165-lulu-personal-service.md), [new profile](../spec/11-lulu-openclaw.md), [design review](../../../../docs/lulu-personal-architecture.md)
 
 ## Context
 
-The personal service uses a Pi-derived conversation loop. Lulu supplies
-[read-only chat tools](../../packages/personal-service/src/conversation-tools.ts)
-and separately wires discovery, reminders and the
-[Weixin transport](../../../../scripts/lulu-v2/weixin/transport.mjs).
-Using a channel package does not provide an OpenClaw Gateway. Replacing the
-model alone would leave these boundaries unchanged.
+The existing personal service uses a Pi-derived loop. Lulu supplies its
+[read-only chat tools](../../packages/personal-service/src/conversation-tools.ts),
+[Weixin transport](../../../../scripts/lulu-v2/weixin/transport.mjs), optional
+interpreters and scheduler. Using the Tencent package alone does not run
+OpenClaw. Swapping a model cannot supply missing tools or separate failures.
 
-Maintaining a second general assistant runtime adds integration work every
-time a tool, channel or recovery rule changes. Lulu's visible identity can be
-as small as a persona prompt and the desktop pet. Proactivity is a separate
-capability that should remain replaceable.
+A person should be able to ask about a paper from Weixin while the Mac is
+off and continue later from the pet. The pet and the assistant's character
+are the product. Rebuilding general chat, automation and memory in Lulu
+makes each change depend on another integration.
 
 ## Decision
 
-Prefer deep reuse of OpenClaw for the next design comparison (Q01).
-Evaluate the Gateway as the sole owner of the main session, model and tool
-loop, tool policy, channel routing, scheduling and delivery attempts.
-Prefer native memory, reminders and persona configuration where they meet the
-owner's requirements. Retain only the integrations needed to close proven gaps.
+Use an **opt-in, fresh OpenClaw profile** as the host for the new path. The
+continuously available Gateway owns one main conversation, model selection,
+tool policy, long-term memory, channel routing and scheduling. Use one
+receiver per binding. Keep owner reminders separate from optional openings.
+Use the normal model decision to answer or request tools. Enforce permission
+and effect checks in code. Do not add a mandatory classifier ahead of chat.
 
-Lulu supplies the persona content and pet client. The proactive component
-uses authorized evidence to maintain interests, research them and propose
-an opening. The host commits and delivers the accepted message through one
-path. The component must also work with delivery disabled.
+Use one catalog with different grants. A foreground request can use an
+authorized Mac capability while the device is connected. Research gets a
+bounded subset. A missing device does not disable cloud chat. The Mac holds
+the pet client and its optional local capabilities. The device has no copy
+of the authoritative agent state.
 
-Q02 keeps two candidates open. Adapt the current Lulu discovery logic or
-evaluate OpenClaw Soul behind the same publication boundary. Compare each
-against the same scenarios in the [design review](../../../../docs/lulu-personal-architecture.md).
-Hermes Muse and LIA are design references. Their runtimes are optional.
+Use one configured model. On failure report it without automatically
+switching provider, replaying the turn or repeating an uncertain effect.
+Check actual provider attempts separately from the number of calls Lulu
+makes to the host. A hidden retry prevents acceptance of this guarantee.
+
+Start with a new profile. Do not import or delete legacy history, pairings,
+credentials, pending work or delivery receipts. Keep the existing entry
+available. A second live listener on the same binding is forbidden.
 
 ## Alternatives
 
-| Scope | Benefit | Cost |
+| Choice | Benefit | Cost |
 | --- | --- | --- |
-| Keep the current service and Pi loop | Preserves existing ownership and storage | Lulu continues to maintain general capabilities. |
-| Use only the OpenClaw loop and tools | Limits changes to clients | Session, listener and scheduling integration stay in Lulu. |
-| Share more work but keep custom reminder and memory services | Preserves existing operations | Each new operation crosses two sets of contracts. |
-| Reuse the full host where compatible | Keeps the product layer small | Requires proof that one host can preserve existing behavior across clients and restarts. |
+| Keep the Pi service as the only implementation | No migration risk | Lulu keeps maintaining the general runtime. |
+| Use OpenClaw for the loop or part of the host | Fewer changes to clients | Ownership remains split across services. |
+| Run a complete host on both the Mac and server | Local autonomy during a server outage | Duplicate work, divergent history and harder recovery. |
+| Use a single always-on host with a pet and optional device | Works while the Mac is off | Requires a working host, channel and model. |
 
 ## Consequences
 
-Test one conversation across Weixin and the pet, one active receiver, scoped
-tools, a corrected interest, a cancelled reminder and an uncertain send. Keep
-one authority per record. A model prompt cannot enforce a stop, suppress a
-duplicate or prove delivery. A missing guarantee needs an explicit adapter or
-a documented reason to reconsider this proposal.
-
-Long-term memory ownership, access to Mac files, the source of the proactive
-component, physical packaging and migration remain open. The proposal does
-not supersede ADR 0165 or activate another listener. An implementation plan
-must identify the changed contracts, data handover and rollback first.
+The new profile needs real SDK and routing checks, a way to disable each
+optional capability, and a clean shutdown. A service acknowledgment cannot
+prove delivery to a phone. Mac-off continuity must be checked separately
+from local file availability. The [implementation plan](../../plans/027-lulu-openclaw.md)
+tracks the checks. This decision neither replaces ADR 0165 for existing
+profiles nor establishes production readiness.

@@ -184,4 +184,5 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0178](0178-weixin-reply-window.md) | Separate Weixin reply eligibility from login and receiving | Local implementation |
 | [0179](0179-personal-model-route.md) | One model selection for the private Lulu service | Proposed |
 | [0180](0180-lulu-conversation-and-initiative.md) | Separate personal chat, proactive openings and reminders | Accepted |
-| [0181](0181-lulu-openclaw-runtime.md) | Evaluate OpenClaw as the personal runtime for Lulu | Proposed |
+| [0181](0181-lulu-openclaw-runtime.md) | Use OpenClaw for a separate Lulu personal profile | Accepted |
+| [0182](0182-lulu-initiative-and-persona.md) | Keep initiative and persona independent of the host | Accepted |
