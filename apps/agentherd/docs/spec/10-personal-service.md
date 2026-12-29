@@ -590,7 +590,10 @@ pending action or replay difference must prevent completion. Check every
 owner table, even when no owner row is present. Refuse a cold target with
 a model, interpreter, memory worker, reminder, proactive, mail or managed
 capability configured. A first-seen withdrawal adds no visible message or
-original. Preserve a withdrawal receipt separately.
+original. Preserve a withdrawal receipt separately. After verifying all
+snapshots, import only tombstones for original lineages already retired
+anywhere in the same source profile. Do not stage even a partial body.
+Replay the unmodified source snapshots to test the retirement barrier.
 
 `captureArchive` takes a paused writer for one owner, a fresh private destination,
 an independently generated 32-byte key and an optional prior archive point.
@@ -616,8 +619,14 @@ Require a new deletion event for a withdrawn message and a retirement record
 for a removed original. New editions append to the prior version history.
 Include the installed owner controls, discovery records, reminder revisions
 and memory jobs in the checkpoint. Never drop a forgotten marker or move
-it backwards. A watch can change on a later owner turn or be explicitly
-forgotten. A new reminder revision cannot rewrite a previous occurrence,
+it backwards. Check each advancing watch against the admitted owner's
+desktop or Weixin input and its matching control or evidence span, time
+and version. An assistant reply, history copy or stale control cannot
+restore a stopped watch. A later owner resume or explicit forget can.
+A quiet instruction can advance a control without changing the watch edition.
+Withdrawn messages and originals may carry a prior sent state. Keep the
+independent action and delivery receipts even after removing their content.
+A new reminder revision cannot rewrite a previous occurrence,
 its cancellation, opening or stop. Preserve daily opening claims and
 unresolved control slots. Retire unfinished memory jobs in the detached
 copy without changing their attempt counts. Verify inactivity after reopening.

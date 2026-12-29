@@ -120,6 +120,38 @@ function totals(db: DatabaseSync) {
     .get();
 }
 
+/** Only after the full inventory has validated identities and conflicts. Do not
+ * stage even a prefix for an original already retired in this cold dataset. */
+function coldBatches(batches: readonly ImportSnapshot[]) {
+  const retired = new Map<string, "deleted" | "withdrawn">();
+  const lineage = (profile: string, row: SourceRecord) =>
+    JSON.stringify([profile, row.type, row.id]);
+  for (const { profile, rows } of batches) {
+    for (const row of rows) {
+      if (!original(row.type)) continue;
+      const id = lineage(profile, row);
+      if (row.state === "withdrawn") retired.set(id, "withdrawn");
+      else if (row.deleted && !retired.has(id)) retired.set(id, "deleted");
+    }
+  }
+  return batches.map((batch) => ({
+    ...batch,
+    rows: batch.rows.map((row): SourceRecord => {
+      const terminal = retired.get(lineage(batch.profile, row));
+      if (!terminal) return row;
+      const { type, id, version, at } = row;
+      return {
+        type,
+        id,
+        version,
+        at,
+        deleted: true,
+        ...(terminal === "withdrawn" ? { state: "withdrawn" } : {}),
+      };
+    }),
+  }));
+}
+
 /** Rehearse a cold import and replay in the same transaction. No live binding or device. */
 export function importOffline(
   service: PersonalService,
@@ -133,7 +165,7 @@ export function importOffline(
   return service.store.write(() => {
     if (ownerTables(db).some((table) => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()))
       throw Error("Offline import requires a new empty target");
-    const first = batches.map((batch) => service.importHistory(owner, batch));
+    const first = coldBatches(batches).map((batch) => service.importHistory(owner, batch));
     const counts = totals(db);
     const replay = batches.map((batch) => service.importHistory(owner, batch));
     if (

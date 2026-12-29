@@ -1,4 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { ownerSpan } from "./interest-evidence.ts";
+import type { Topic } from "./interests.ts";
+import { derivedCopy } from "./owner-source.ts";
 import { digest } from "./store.ts";
 
 /** Include optional modules when checking both occupancy and ownership. */
@@ -77,17 +80,96 @@ export function controlBarriers(db: DatabaseSync) {
   return queries;
 }
 
-export type OwnerControl = [id: string, through: number, proof?: string, forgottenBy?: string];
+export type OwnerControl = [
+  id: string,
+  through: number,
+  proof?: string,
+  forgottenBy?: string,
+  state?: Topic["state"],
+];
 
 function controlKey(group: string, id: unknown) {
   return digest(JSON.stringify([group, id]));
 }
 
+function admittedTurn(db: DatabaseSync, owner: string, seq: number, restriction = false) {
+  const input = db
+    .prepare(`SELECT m.id,m.text,m.version,m.at FROM personal_messages m
+    JOIN personal_inbox i USING(owner,seq) WHERE m.owner=? AND m.seq=?
+      AND m.source IN ('weixin','desktop') AND m.role='owner' AND m.kind IN ('chat','correction')
+      AND ((i.status='resolved' AND i.actionable=1) OR (?=1 AND (
+        (i.status='resolved' AND i.reason='interest restriction') OR
+        (i.status='held' AND i.reason='memory unresolved with interest restriction'))))`)
+    .get(owner, seq, Number(restriction));
+  if (!input || derivedCopy({ db }, owner, String(input.id)))
+    throw Error("Missing owner control source");
+  return input;
+}
+
+function verifyDecision(
+  db: DatabaseSync,
+  topic: Topic,
+  prior: OwnerControl | undefined,
+  forgotten: number,
+) {
+  const { owner, seq, control } = topic;
+  const through = prior?.[1] ?? 0;
+  const revoked = prior?.[4] === "stopped" && forgotten <= through;
+  const restricting =
+    topic.state !== "active" || (prior?.[4] === "active" && topic.mandateSeq <= through);
+  const input = admittedTurn(db, owner, seq, restricting);
+  // A scoped forget can also stop a second topic whose last evidence it removed.
+  if (
+    topic.state === "stopped" &&
+    db
+      .prepare("SELECT 1 FROM personal_interest_forgotten WHERE owner=? AND through=?")
+      .get(owner, seq)
+  )
+    return;
+  if (control) {
+    if (
+      control.source !== input.id ||
+      control.version !== input.version ||
+      control.at !== input.at ||
+      !ownerSpan(String(input.text), control.span)
+    )
+      throw Error("Invalid watch control source");
+  } else {
+    const evidence = db
+      .prepare(`SELECT start,end,kind FROM personal_interest_evidence
+      WHERE owner=? AND topic=? AND source=? AND version=? AND at=?`)
+      .get(owner, topic.topic, input.id, input.version, input.at);
+    if (
+      !evidence ||
+      topic.mandateSeq !== seq ||
+      topic.version !== seq ||
+      (topic.kind === "watch" && evidence.kind !== "watch") ||
+      !ownerSpan(String(input.text), [evidence.start, evidence.end])
+    )
+      throw Error("Missing watch control evidence");
+  }
+  if (revoked && topic.state === "active") {
+    const resume = topic.resumeSeq;
+    if (
+      !resume ||
+      !Number.isSafeInteger(resume) ||
+      resume <= through ||
+      resume > seq ||
+      topic.mandateSeq < resume ||
+      topic.mandateSeq > seq
+    )
+      throw Error("Missing owner control to resume watch");
+    admittedTurn(db, owner, resume);
+  }
+}
+
 /** A marker can advance. A watch can change on a newer turn, or be explicitly forgotten. */
-export function retainControls(db: DatabaseSync, prior: OwnerControl[] = []) {
+export function retainControls(db: DatabaseSync, prior?: OwnerControl[]) {
   const tables = new Set(ownerTables(db));
   const controls = new Map<string, OwnerControl>();
-  const limit = Number(db.prepare("SELECT seq FROM personal_owners").get()?.seq);
+  const head = db.prepare("SELECT owner,seq FROM personal_owners").get();
+  const limit = Number(head?.seq);
+  const previous = new Map(prior?.map((entry) => [entry[0], entry]));
   function record(row: OwnerControl) {
     if (!Number.isSafeInteger(row[1]) || row[1] < 1 || row[1] > limit)
       throw Error("Invalid owner control position");
@@ -101,23 +183,27 @@ export function retainControls(db: DatabaseSync, prior: OwnerControl[] = []) {
   if (tables.has("personal_interests")) {
     for (const row of db.prepare("SELECT topic,family,body FROM personal_interests").iterate()) {
       const body = String(row.body);
-      const topic = JSON.parse(body);
-      if (topic.topic !== row.topic || topic.family !== row.family)
+      const topic = JSON.parse(body) as Topic;
+      if (topic.owner !== head?.owner || topic.topic !== row.topic || topic.family !== row.family)
         throw Error("Invalid owner control identity");
-      record([
-        controlKey("watch", row.topic),
-        topic.seq,
-        digest(body),
-        controlKey("personal_interest_forgotten", row.family),
-      ]);
+      const key = controlKey("watch", row.topic);
+      const forgottenBy = controlKey("personal_interest_forgotten", row.family);
+      record([key, topic.seq, digest(body), forgottenBy, topic.state]);
+      const old = previous.get(key);
+      if (prior && (!old || topic.seq > old[1]))
+        verifyDecision(db, topic, old, controls.get(forgottenBy)?.[1] ?? 0);
     }
   }
   if (tables.has("personal_reminders"))
     for (const row of db.prepare("SELECT occurrence,reviewed FROM personal_reminders").iterate())
       record([controlKey("reviewed", row.occurrence), Number(row.reviewed)]);
-  for (const [id, through, proof, forgottenBy] of prior) {
+  for (const [id, through, proof, forgottenBy] of prior ?? []) {
     const next = controls.get(id);
-    if (!next && forgottenBy && (controls.get(forgottenBy)?.[1] ?? 0) > through) continue;
+    const forgotten = forgottenBy && controls.get(forgottenBy);
+    if (!next && forgotten && forgotten[1] > through) {
+      admittedTurn(db, String(head?.owner), forgotten[1]);
+      continue;
+    }
     if (!next || next[1] < through || (next[1] === through && next[2] !== proof))
       throw Error("Recovery owner control lost or rewound");
   }
