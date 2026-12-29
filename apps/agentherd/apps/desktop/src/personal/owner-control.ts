@@ -250,7 +250,10 @@ export function statusOf(frame: Frame): ServiceStatus {
     remainingSends,
   };
   if ("modelRoute" in frame)
-    status.modelRoute = choice(frame.modelRoute, ["deepseek-flash", "deepseek-v4.1-flash-1214"]);
+    status.modelRoute = choice(frame.modelRoute, [
+      "deepseek-flash",
+      "deepseek-v4.1-flash-1214",
+    ] as const);
   if (!("usagePolicy" in frame || "submissions" in frame || "ongoingCanSend" in frame))
     return status;
 
