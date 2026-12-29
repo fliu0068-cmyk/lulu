@@ -33,3 +33,19 @@ jobs:
           node-version: '24.24.0'
       - name: Check interest, persona and publication recovery
         run: npm --prefix apps/lulu-openclaw/core run ci
+
+  pet:
+    name: Lulu pet client and device grants
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Install the pinned Gateway client
+        run: npm --prefix apps/lulu-pet ci --ignore-scripts --no-audit --no-fund
+      - name: Test reconnect, confirmation and read-only lookup
+        run: npm --prefix apps/lulu-pet test
