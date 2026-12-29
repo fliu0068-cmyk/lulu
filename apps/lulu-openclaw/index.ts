@@ -1,6 +1,8 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { config, configSchema, main, sessionKey, version } from "./src/config.ts";
 import { pdfTool } from "./src/desktop.ts";
+import { installReminders } from "./src/reminder.ts";
+import { noteTool } from "./src/notes.ts";
 import { model } from "./src/model.ts";
 import { guardedRead, research } from "./src/research.ts";
 import { Service } from "./src/service.ts";
@@ -11,6 +13,10 @@ export function register(api: OpenClawPluginApi) {
   if (api.runtime.version !== version) throw Error("Lulu requires the tested OpenClaw runtime " + version);
   const runtime = api.runtime;
   let service: Service | undefined;
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => noteTool(ctx, (run, session) => service?.reminderTurn(run, session)),
+  }, { name: "lulu_owner_note", optional: true });
   if (c.macNodeId) {
     const id = c.macNodeId;
     api.registerTool({
@@ -19,6 +25,7 @@ export function register(api: OpenClawPluginApi) {
     }, { name: "lulu_find_pdf", optional: true });
   }
   if (api.registrationMode !== "full") return;
+  installReminders(api, c, (run, session) => service?.reminderTurn(run, session));
   api.registerService({
     id: "lulu", apiVersion: 2,
     start({ scheduler, stateDir, logger }) {

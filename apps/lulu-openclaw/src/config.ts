@@ -1,6 +1,7 @@
 import { buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
 import manifest from "../openclaw.plugin.json" with { type: "json" };
 import type { Policy } from "../core/types.ts";
+import { calendar, policy } from "../core/policy.ts";
 
 export const configSchema = buildJsonPluginConfigSchema(manifest.configSchema);
 export const sessionKey = "agent:main:main";
@@ -33,6 +34,7 @@ export function config(input: unknown): Config | undefined {
   if (!result?.success) throw Error("Invalid Lulu configuration");
   const c = result.data as Partial<Config>;
   if (c.enabled !== true) return;
+  calendar(policy(c.policy));
   if (!c.ownerId || c.sessionKey !== sessionKey || !(c.deviceId || c.weixin)) {
     throw Error("Lulu needs one isolated main session with an explicit owner and a paired input");
   }

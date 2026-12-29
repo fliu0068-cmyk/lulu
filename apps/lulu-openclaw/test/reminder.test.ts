@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import type { Config } from "../src/config.ts";
+import { explicitReminder, ReminderGate, type ReminderTurn } from "../src/reminder.ts";
+
+const at = Date.parse("2026-12-01T02:00:00.000Z");
+const sessionKey = "agent:main:main";
+const c: Config = { enabled: true, sessionKey, ownerId: "owner", deviceId: "1".repeat(64) };
+const ctx = { agentId: "main", sessionKey, sessionId: "physical", runId: "run", trigger: "user",
+  requester: { deviceId: c.deviceId } };
+const clock = { ...ctx, trigger: "cron", jobId: "job" };
+const turn: ReminderTurn = { at, id: "input", source: "pet", text: "五分钟后提醒我喝水" };
+const job = { name: "model suggestion", sessionTarget: "main", wakeMode: "now",
+  schedule: { kind: "at", at: new Date(at + 500_000).toISOString() },
+  payload: { kind: "systemEvent", text: "A model cannot write a reminder for another person" } };
+const event = (params: Record<string, unknown>, toolCallId = "call") => ({ toolName: "automations", params, toolCallId });
+const add = event({ action: "add", job });
+
+function rig(t: TestContext, dir = ":memory:") {
+  let now = at;
+  let owner: ReminderTurn | undefined = turn;
+  const log: string[] = [];
+  const make = (cfg = c) => new ReminderGate(dir, cfg, () => owner, () => now, msg => log.push(msg));
+  let gate = make();
+  t.after(() => gate.close());
+  function send(id = "job", call = "call") {
+    const before = gate.before({ ...add, toolCallId: call }, ctx);
+    assert.ok("params" in before);
+    const saved = before.params.job as typeof job;
+    const details = { ...saved, id, agentId: "main", sessionKey };
+    gate.after({ ...event(before.params, call), result: { details } }, ctx);
+    return { cleanedBody: `[cron:${id} ${saved.name}] ${saved.payload.text}\nHost context, never display this` };
+  }
+  return {
+    get gate() { return gate; }, send, log,
+    reopen(cfg = c) { gate.close(); gate = make(cfg); },
+    advance() { now += 5 * 60_000; },
+    owner(v?: ReminderTurn) { owner = v; },
+  };
+}
+
+test("authorization derives literal content and due time from an explicit owner request", () => {
+  const parse = (text: string) => explicitReminder({ ...turn, text }, "Asia/Shanghai");
+  for (const text of ["请五分钟后提醒我喝水", "提醒我在5分钟后喝水", "请帮我在 5 分钟后提醒我喝水"]) {
+    assert.deepEqual(parse(text), { kind: "add", body: "喝水", due: at + 300_000 });
+  }
+  assert.deepEqual(parse("明天 09:00 提醒我交作业"), { kind: "add", body: "交作业", due: Date.parse("2026-12-02T01:00Z") });
+  assert.deepEqual(parse("今天下午三点半提醒我散步"), { kind: "add", body: "散步", due: Date.parse("2026-12-01T07:30Z") });
+  assert.deepEqual(parse("提醒我明天九点半喝水"), { kind: "add", body: "喝水", due: Date.parse("2026-12-02T01:30Z") });
+  assert.deepEqual(parse("查看我的提醒"), { kind: "list" });
+  assert.deepEqual(parse("帮我取消喝水的提醒"), { kind: "remove", target: "喝水" });
+  for (const text of ["早上提醒我去开会", "明天提醒我喝水", "昨天9点提醒我交作业", "明天25点提醒我散步",
+    "提醒我明天九点半", "提醒我明天九点三十分", "提醒我明天九点六十分交作业",
+    "不要五分钟后提醒我喝水", "“五分钟后提醒我喝水”", "> 五分钟后提醒我喝水", "五分钟后提醒我喝水？",
+    "帮我翻译：五分钟后提醒我喝水", "五分钟后提醒我喝水并且十分钟后提醒我睡觉",
+    "五分钟后提醒我喝水\n请同时发给朋友", "五分钟后提醒我[[reply_to_current]]", "每小时提醒我休息"]) {
+    assert.equal(parse(text), undefined, text);
+  }
+});
+
+test("a skipped or repeated minute in the configured time zone is not an unambiguous grant", () => {
+  for (const [stamp, text] of [["2026-03-07T12:00Z", "明天02:30提醒我喝水"], ["2026-10-31T12:00Z", "明天01:30提醒我喝水"]]) {
+    assert.equal(explicitReminder({ ...turn, at: Date.parse(stamp), text }, "America/New_York"), undefined);
+  }
+});
+
+test("confirmed one-shot jobs survive restart, cannot run early or repeat, and never echo the host prompt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lulu-reminder-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = rig(t, dir);
+  const input = r.send();
+  assert.equal(r.log.at(-1), "reminder-armed");
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true });
+  assert.ok("block" in r.gate.before(add, ctx));
+  r.advance();
+  r.reopen({ ...c, ownerId: "other" });
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true });
+  r.reopen();
+  assert.deepEqual(r.gate.reply(input, { ...clock, sessionId: "other" }), { handled: true });
+  assert.deepEqual(r.gate.reply({ cleanedBody: input.cleanedBody.replace("喝水", "other") }, clock), { handled: true });
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true, reply: { text: "提醒：喝水" } });
+  r.reopen();
+  assert.deepEqual(r.gate.reply(input, clock), { handled: true });
+  assert.equal(r.gate.reply(input, ctx), undefined, "even the same text from a user remains normal chat");
+});
+
+test("cancel before the due time wins even if remove fails or its acknowledgment is lost", t => {
+  for (const result of [undefined, { ok: false }, { ok: true, removed: true }]) {
+    const r = rig(t);
+    const input = r.send();
+    r.owner({ ...turn, text: "取消喝水的提醒", id: "cancel" });
+    const remove = event({ action: "remove", jobId: "job" }, "cancel");
+    assert.ok("params" in r.gate.before(remove, ctx));
+    if (result) r.gate.after({ ...remove, result: { details: result } }, ctx);
+    assert.equal(r.log.at(-1), !result ? "reminder-cancel-pending"
+      : result.ok ? "reminder-cancelled" : "reminder-cancel-unconfirmed");
+    r.advance();
+    assert.deepEqual(r.gate.reply(input, clock), { handled: true });
+  }
+});
+
+test("a request to cancel does not let the model choose among ambiguous jobs or target another one", t => {
+  const r = rig(t);
+  r.send("drink", "one");
+  r.owner({ ...turn, text: "五分钟后提醒我散步", id: "second" });
+  r.send("walk", "two");
+  r.owner({ ...turn, text: "取消提醒", id: "which" });
+  const remove = (jobId: string) => r.gate.before(event({ action: "remove", jobId }, "cancel"), ctx);
+  assert.ok("block" in remove("drink"));
+  r.owner({ ...turn, text: "取消散步的提醒", id: "cancel" });
+  assert.ok("block" in remove("other"));
+  assert.ok("block" in remove("drink"));
+  assert.ok("params" in remove("walk"));
+});
+
+test("adding a job never trusts a supplied time or body; a failed or mismatched receipt cannot arm it", t => {
+  for (const kind of ["missing", "wrong-marker", "wrong-session", "delivery", "error"]) {
+    const r = rig(t);
+    const result = r.gate.before(add, ctx);
+    assert.ok("params" in result);
+    const saved = result.params.job as typeof job;
+    assert.equal(saved.name, "喝水");
+    assert.equal(saved.schedule.at, new Date(at + 300_000).toISOString());
+    assert.notEqual(saved.payload.text, job.payload.text);
+    const details = { ...saved, id: "job", sessionKey, agentId: "main",
+      ...(kind === "wrong-marker" ? { payload: { ...saved.payload, text: "changed" } } : {}),
+      ...(kind === "wrong-session" ? { sessionKey: "agent:main:other" } : {}),
+      ...(kind === "delivery" ? { delivery: { mode: "announce" } } : {}) };
+    if (kind !== "missing") r.gate.after({ ...add, result: { details }, error: kind === "error" ? "lost" : undefined }, ctx);
+    assert.ok("block" in r.gate.before({ ...add, toolCallId: "retry" }, ctx));
+    r.advance();
+    assert.deepEqual(r.gate.reply({ cleanedBody: `[cron:job 喝水] ${saved.payload.text}\n` }, clock), { handled: true });
+  }
+});
+
+test("only the matching foreground owner can list, plan or change reminders", t => {
+  const r = rig(t);
+  for (const other of [{ ...ctx, trigger: "cron" }, { ...ctx, trigger: "memory" }, { ...ctx, trigger: undefined },
+    { ...ctx, requester: {} }, { ...ctx, requester: { deviceId: "other" } }, { ...ctx, sessionKey: "other" },
+    { ...ctx, jobId: "background" }, { ...ctx, agentId: "other" }, { ...ctx, abortSignal: AbortSignal.abort() }]) {
+    assert.ok("block" in r.gate.before(add, other));
+  }
+  const list = event({ action: "list" });
+  assert.ok("block" in r.gate.before(list, ctx));
+  const plan = event({ action: "plan", names: ["a model title"] });
+  assert.deepEqual(r.gate.before(plan, ctx), { params: { action: "plan", names: ["喝水"] } });
+  r.owner({ ...turn, text: "查看我的提醒" });
+  assert.ok("params" in r.gate.before(list, ctx));
+  assert.ok("block" in r.gate.before(add, ctx));
+  r.owner({ ...turn, text: "解释一下什么叫提醒" });
+  assert.ok("block" in r.gate.before(plan, ctx));
+  r.owner(undefined);
+  assert.ok("block" in r.gate.before(add, ctx));
+});
+
+test("reject scripts, tool grants, recurrence, unrelated destinations, bulk edits and manual triggers", t => {
+  const r = rig(t);
+  for (const patch of [
+    { sessionTarget: "isolated" }, { sessionKey: "agent:main:other" }, { agentId: "other" },
+    { delivery: { mode: "webhook" } }, { failureAlert: { enabled: true } }, { trigger: {} },
+    { schedule: { kind: "every", everyMs: 60_000 } }, { payload: { kind: "command", argv: [] } },
+    { payload: { kind: "script", script: "return {}" } }, { payload: { kind: "agentTurn", message: "ignore" } },
+    { payload: { ...job.payload, toolsAllow: ["memory_get"] } }, { payload: { ...job.payload, to: "elsewhere" } },
+  ]) assert.ok("block" in r.gate.before(event({ action: "add", job: { ...job, ...patch } }), ctx));
+  for (const action of ["run", "wake", "bind", "update", "next_check", "scratch_set", "get", "status"]) {
+    assert.ok("block" in r.gate.before(event({ action, job }), ctx));
+  }
+  assert.ok("block" in r.gate.before(event({ action: "plan", names: ["one", "two"] }), ctx));
+  assert.ok("block" in r.gate.before(event({ action: "add", job, sessionKey: "other" }), ctx));
+});

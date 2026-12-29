@@ -66,6 +66,7 @@ test("reject unknown settings, an overbroad endpoint and a shared device identit
     { model: { id: "id", baseUrl: "https://api.deepseek.com.example.org/" } },
     { model: { id: "id", baseUrl: "https://user:pass@api.openai.com/v1" } },
     { apiKey: "unsafe" }, { tools: { allow: ["exec"] } }, { proactive: 1 },
+    { policy: { timeZone: "Asia/Example" } }, { policy: { quietStart: 28 } },
     { publicSources: [{ topic: "OpenClaw", origin: "https://docs.openclaw.ai" }] },
   ]) assert.throws(() => buildConfig("/private", { ...options, ...value }));
 });
@@ -126,7 +127,8 @@ test("scan, explicit acceptance and receiver start are three separate decisions"
   const { root, cli } = pending(t);
   assert.throws(() => launchOptions(root, cli, {}, "pair-weixin", true), /fresh/);
   assert.throws(() => acceptWeixin(root, { ...weixin, senderId: "other@im.wechat" }), /QR/);
-  assert.equal(launchOptions(root, cli).env.OPENCLAW_SKIP_CHANNELS, "1");
+  assert.throws(() => launchOptions(root, cli), /before the first run/);
+  assert.equal(launchOptions(root, cli, {}, "check").env.OPENCLAW_SKIP_CHANNELS, "1");
   acceptWeixin(root, weixin);
   assert.throws(() => acceptWeixin(root, weixin), /unbound/);
   assert.throws(() => launchOptions(root, cli), /previous receiver/);
@@ -135,6 +137,10 @@ test("scan, explicit acceptance and receiver start are three separate decisions"
   assert.equal(checked.env.OPENCLAW_SKIP_CHANNELS, "1");
   assert.equal(config.plugins.entries.lulu.config.deliver, false);
   assert.equal(config.channels["openclaw-weixin"].enabled, true);
+  const original = config.plugins.entries["openclaw-weixin"].config.officialDirectory;
+  assert.ok(original);
+  assert.ok(!config.plugins.load.paths.includes(original));
+  assert.equal(config.plugins.load.paths.filter(path => path.endsWith("/lulu-weixin/")).length, 1);
   config.channels["openclaw-weixin"].channelConfigUpdatedAt = new Date().toISOString();
   privateJson(checked.env.OPENCLAW_CONFIG_PATH, config);
   assert.equal(launchOptions(root, cli, {}, "run", true).env.OPENCLAW_SKIP_CHANNELS, undefined);

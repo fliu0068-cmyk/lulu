@@ -59,6 +59,7 @@ test("the installed SDK entry validates opt-in, stable owner, exact route and sh
   assert.throws(() => config({ ...profile, deliver: true }));
   assert.throws(() => config({ ...profile, unknown: true }));
   assert.throws(() => config({ ...profile, intervalMinutes: 0 }));
+  assert.throws(() => config({ ...profile, policy: { timeZone: "Asia/Example" } }));
   assert.throws(() => config({ ...profile, publicSources: [{ topic: "计划", origin: "https://localhost" }] }));
   assert.throws(() => config({ ...profile, publicSources: [{ topic: "计划", query: "138 8765 1234", origin: "https://example.org" }] }));
   assert.equal(config({ ...profile, weixin: w, deliver: true })?.sessionKey, sessionKey);

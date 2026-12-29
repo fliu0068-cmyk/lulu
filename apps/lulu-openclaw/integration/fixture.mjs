@@ -28,7 +28,7 @@ function stream(response, delta, finish) {
 
 export async function startModel() {
   const calls = [];
-  const plan = { lookup: false, rejectObservation: false, rejectChat: false };
+  const plan = { tool: undefined, rejectObservation: false, rejectChat: false };
   const server = createServer(async (request, response) => {
     try {
       if (request.url === "/v1/models") {
@@ -60,10 +60,11 @@ export async function startModel() {
         response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');
         return;
       }
-      if (kind === "CHAT" && plan.lookup && tools.includes("lulu_find_pdf")) {
-        plan.lookup = false;
+      if (kind === "CHAT" && plan.tool && tools.includes(plan.tool.name)) {
+        const { name, args } = plan.tool;
+        plan.tool = undefined;
         stream(response, { role: "assistant", tool_calls: [{ index: 0, id: "call_" + randomUUID(), type: "function",
-          function: { name: "lulu_find_pdf", arguments: JSON.stringify({ query }) } }] }, "tool_calls");
+          function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
         return;
       }
       const content = {

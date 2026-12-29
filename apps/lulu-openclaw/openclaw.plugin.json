@@ -10,10 +10,14 @@
       "read"
     ],
     "tools": [
+      "lulu_owner_note",
       "lulu_find_pdf"
     ]
   },
   "toolMetadata": {
+    "lulu_owner_note": {
+      "optional": true
+    },
     "lulu_find_pdf": {
       "optional": true
     }

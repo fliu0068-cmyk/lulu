@@ -8,11 +8,13 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPairable, checkWeixin, prepareWeixin, weixinChannelMatches } from "./weixin.mjs";
+import { calendar, policy } from "../../apps/lulu-openclaw/core/policy.ts";
 
 export const hostVersion = "2026.12.23";
 export const weixinVersion = "2.4.10";
 export const mainSession = "agent:main:main";
 const pluginRoot = fileURLToPath(new URL("../../apps/lulu-openclaw/", import.meta.url));
+const channelRoot = fileURLToPath(new URL("../../apps/lulu-weixin/", import.meta.url));
 const devicePattern = /^[a-f0-9]{64}$/u;
 const textId = /^[a-zA-Z0-9_.@-]{1,128}$/u;
 const privateFile = { flag: "wx", mode: 0o600, flush: true };
@@ -76,6 +78,10 @@ function settings(input) {
   for (const k of ["proactive", "deliver"]) {
     if (input[k] !== undefined) check(typeof input[k] === "boolean", "Use explicit booleans.");
   }
+  if (input.policy !== undefined) {
+    check(input.policy && Object.getPrototypeOf(input.policy) === Object.prototype, "Invalid initiative policy.");
+    calendar(policy(input.policy));
+  }
   if (input.searchPlugin !== undefined) extension(input.searchPlugin, "@openclaw/duckduckgo-plugin", hostVersion, "duckduckgo");
   check(input.publicSources === undefined || (Array.isArray(input.publicSources) &&
     (input.publicSources.length === 0 || input.searchPlugin)), "Public research needs a configured search provider.");
@@ -102,6 +108,8 @@ export function buildConfig(root, input, plugin = pluginRoot) {
   const { port, loopback } = settings(input);
   const { model, port: _port, weixin, weixinPlugin, searchPlugin, ...features } = input;
   const id = "lulu-model/" + model.id;
+  const tools = ["session_status", "memory_search", "memory_get", "lulu_owner_note", "web_fetch", "automations",
+    ...(searchPlugin ? ["web_search"] : []), ...(input.macNodeId ? ["lulu_find_pdf"] : [])];
   const cfg = {
     // Fresh profiles must not inherit historical automatic plugin enrollment.
     meta: { migrations: { skillWorkshopPlugin: true } },
@@ -125,24 +133,25 @@ export function buildConfig(root, input, plugin = pluginRoot) {
       entries: { main: { name: "Lulu" } },
     },
     session: { dmScope: "main" }, cron: { enabled: true },
-    tools: { toolSearch: false, web: {
+    tools: { toolSearch: false, allow: tools, gatewayPolicy: {
+      allow: tools, actions: { automations: ["plan", "add", "list", "remove"], lulu_owner_note: ["remember", "forget"] },
+      automations: { scope: "caller", allowCommandJobs: false },
+    }, web: {
       search: searchPlugin ? { enabled: true, provider: "duckduckgo", timeoutSeconds: 10, maxResults: 5 }
         : { enabled: false },
       fetch: { enabled: true, timeoutSeconds: 12, maxResponseBytes: 524288, maxCharsCap: 10000 },
-    },
-      allow: ["session_status", "memory_search", "memory_get", "web_fetch", "cron",
-      ...(searchPlugin ? ["web_search"] : []),
-      ...(input.macNodeId ? ["lulu_find_pdf"] : [])] },
-    plugins: { allow: ["lulu", "openai", "memory-core", ...(weixinPlugin ? ["openclaw-weixin"] : []), ...(searchPlugin ? ["duckduckgo"] : [])],
-      load: { paths: [plugin, ...[weixinPlugin, searchPlugin].filter(Boolean)] },
+    } },
+    plugins: { allow: ["lulu", "openai", "memory-core", ...(weixin ? ["openclaw-weixin"] : []), ...(searchPlugin ? ["duckduckgo"] : [])],
+      load: { paths: [plugin, ...(weixin ? [channelRoot] : []), ...(searchPlugin ? [searchPlugin] : [])] },
       slots: { memory: "memory-core" },
-      entries: { "skill-workshop": { enabled: false }, lulu: {
+      entries: { "skill-workshop": { enabled: false },
+        ...(weixin ? { "openclaw-weixin": { enabled: true, config: { officialDirectory: weixinPlugin } } } : {}), lulu: {
         enabled: true, hooks: { allowConversationAccess: true, allowPromptModification: true, allowModelRequest: true },
         config: { ...features, enabled: true, sessionKey: mainSession,
           ...(weixin ? { weixin: { ...weixin, channel: "openclaw-weixin" } } : {}) },
       } },
     },
-    ...(weixinPlugin ? { channels: { "openclaw-weixin": { enabled: Boolean(weixin) } } } : {}),
+    ...(weixin ? { channels: { "openclaw-weixin": { enabled: true } } } : {}),
   };
   return cfg;
 }
@@ -247,6 +256,9 @@ export function launchOptions(target, cli, env = process.env, mode = "run", prev
       "Unexpected login configuration.");
     return { cli: actual, args: ["channels", "login", "--channel", "openclaw-weixin", "--account", "lulu"],
       env: isolated };
+  }
+  if (mode === "run" && input.weixinPlugin && !input.weixin) {
+    throw Error("Finish Weixin enrollment before the first run, or use a fresh pet-only profile.");
   }
   if (input.weixin && mode === "run") {
     check(previousStopped === true, "Confirm that the previous receiver has stopped.");

@@ -7,6 +7,7 @@ import { main, sessionKey, ownerSource, type Config, type TurnContext } from "./
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { guardedRead, type research } from "./research.ts";
+import { reminderGuidance } from "./reminder.ts";
 
 type Runtime = OpenClawPluginApi["runtime"];
 type System = Runtime["system"];
@@ -170,7 +171,7 @@ export class Service {
   prepare(event: HookInput, ctx: TurnContext) {
     const source = ownerSource(this.#c, ctx);
     if (!source || !ctx.sessionId || !ctx.runId || this.#closed) return;
-    const prompt = { appendSystemContext: this.#c.persona ?? identity };
+    const prompt = { appendSystemContext: [this.#c.persona ?? identity, reminderGuidance].join("\n") };
     try {
       const active = this.#active.get(ctx.runId);
       const id = event.currentUserMessageId ?? ctx.runId;

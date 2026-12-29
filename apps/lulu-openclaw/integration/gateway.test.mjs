@@ -117,9 +117,9 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
         }
       });
       const history = async () => (await operator.request("chat.history", { sessionKey, limit: 40 })).messages;
-      async function send(message, lookup = false) {
+      async function send(message, tool) {
         const start = model.calls.length;
-        model.plan.lookup = lookup;
+        model.plan.tool = tool;
         const id = randomUUID();
         const accepted = await operator.request("chat.send", { sessionKey, message, deliver: false, idempotencyKey: id });
         const run = accepted.runId ?? id;
@@ -128,7 +128,7 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
         await until(() => model.calls.slice(start).some((c) => c.kind === "OBSERVE"), "observation");
         const calls = model.calls.slice(start);
         const chat = calls.filter((c) => c.kind === "CHAT");
-        assert.deepEqual(calls.map((c) => c.kind), lookup ? ["CHAT", "CHAT", "OBSERVE"] : ["CHAT", "OBSERVE"]);
+        assert.deepEqual(calls.map((c) => c.kind), tool ? ["CHAT", "CHAT", "OBSERVE"] : ["CHAT", "OBSERVE"]);
         assert.ok(chat[0].identity);
         assert.equal(text((await history()).at(-1)), reply);
         return chat;
@@ -137,7 +137,7 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
       const first = performance.now();
       const [direct] = await send("北极星" + feedback + "。");
       t.diagnostic("First direct answer and observation start after " + Math.round(performance.now() - first) + " ms");
-      assert.deepEqual(direct.tools.toSorted(), ["automations", "lulu_find_pdf", "memory_get",
+      assert.deepEqual(direct.tools.toSorted(), ["automations", "lulu_find_pdf", "lulu_owner_note", "memory_get",
         "memory_search", "session_status", "web_fetch", ...(process.env.LULU_TEST_SEARCH_PLUGIN ? ["web_search"] : [])]);
       await host.waitFor("lulu:review-accepted", 85_000);
       await host.waitFor("lulu:transcript-only");
@@ -148,7 +148,8 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
       assert.ok(next.reference, "next provider request should include the accepted opening as assistant data");
       assert.ok(next.reflection && next.curiosity, "owner feedback and verified curiosity inform future expression");
 
-      const offline = await send("帮我在 Mac 上找北极星 PDF。", true);
+      const pdf = { name: "lulu_find_pdf", args: { query } };
+      const offline = await send("帮我在 Mac 上找北极星 PDF。", pdf);
       assert.equal(offline[1].toolResult.state, "mac-offline");
       await pair(host, "node");
       const folder = join(dir, "permitted");
@@ -163,9 +164,17 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
       }, (status) => { connected = status === "online"; });
       node.start();
       await until(() => connected, "paired PDF node");
-      const online = await send("再在我的 Mac 搜一下北极星 PDF。", true);
+      const online = await send("再在我的 Mac 搜一下北极星 PDF。", pdf);
       assert.deepEqual(approvals, [query]);
       assert.deepEqual(online[1].toolResult, { state: "ok", names: [fileName], truncated: false });
+
+      const save = { name: "lulu_owner_note", args: { action: "remember" } };
+      const read = { name: "memory_get", args: { path: "memory/lulu-owner.md" } };
+      const remove = { name: "lulu_owner_note", args: { action: "forget" } };
+      assert.equal((await send("记住：我喜欢燕麦奶", save))[1].toolResult.state, "saved");
+      assert.match((await send("核对我的笔记", read))[1].toolResult.text, /燕麦奶/);
+      assert.equal((await send("忘记这条记忆：我喜欢燕麦奶", remove))[1].toolResult.state, "removed");
+      assert.doesNotMatch((await send("重新读这条笔记", read))[1].toolResult.text, /燕麦奶/);
 
       model.plan.rejectObservation = true;
       const start = model.calls.length;
