@@ -1,0 +1,31 @@
+{
+  "id": "openclaw-weixin",
+  "version": "0.1.0",
+  "channels": [
+    "openclaw-weixin"
+  ],
+  "channelConfigs": {
+    "openclaw-weixin": {
+      "schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "label": "Weixin",
+      "description": "Tencent's Weixin account settings."
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "officialDirectory"
+    ],
+    "properties": {
+      "officialDirectory": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    }
+  }
+}

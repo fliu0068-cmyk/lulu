@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -13,8 +13,16 @@ const generation = { ...main, storePath: "fixture", sessionId: "session", lifecy
 const device = { ...main, requesterDeviceId: "pet", trigger: "user", runId: "one", sessionId: "session" };
 const input = { currentUserMessage: "随便聊聊", currentUserMessageId: "one" };
 const complete = { ...device, completedTurn: { sessionId: "session", entryId: "a1" } };
-const success = { success: true, messages: [{ role: "user" }, { role: "assistant" }] };
+const success = { success: true, messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }] };
 const w = { channel: "openclaw-weixin", senderId: "owner-dm", accountId: "bot" } as const;
+
+function stagePhone(service: Service, id: string, content: string, runId = "provider-run") {
+  const raw = { sessionKey, messageId: id, senderId: w.senderId, channel: w.channel, isGroup: false,
+    content, body: "assembled prompt", replyToBody: "quoted authorization" };
+  service.stage(raw, { ...raw, channelId: w.channel, accountId: w.accountId, conversationId: w.senderId });
+  return { ...main, ...w, runId, sessionId: device.sessionId, trigger: "user", chatId: w.senderId,
+    messageProvider: w.channel, channelContext: { sender: { id: w.senderId }, chat: { id: w.senderId, luluMessageId: id } } };
+}
 const profile: Config = { enabled: true, ownerId: "owner", deviceId: "pet", sessionKey, proactive: true,
   policy: { social: true, quietStart: 0, quietEnd: 0, idleMs: 0, cooldownMs: 0 } };
 
@@ -71,9 +79,11 @@ test("a clock, synthetic input, inter-session delivery, a different account and 
     { inputProvenance: { kind: "internal_system" } }, { readOnly: true }]) {
     assert.equal(ownerSource(profile, { ...device, ...override }), undefined);
   }
-  const phone = { ...device, requesterDeviceId: undefined, ...w, chatId: w.senderId };
+  const phone = { ...device, requesterDeviceId: undefined, ...w, chatId: w.senderId,
+    channelContext: { sender: { id: w.senderId }, chat: { id: w.senderId, luluMessageId: "message" } } };
   assert.equal(ownerSource({ ...profile, weixin: w }, phone), "weixin");
-  for (const override of [{ senderId: "guest" }, { chatId: "group" }, { accountId: "bot2" }, { channel: "mail" }]) {
+  for (const override of [{ senderId: "guest" }, { chatId: "group" }, { accountId: "bot2" }, { channel: "mail" },
+    { messageProvider: "mail" }, { channelContext: undefined }, { trigger: undefined }, { requesterDeviceId: "pet" }]) {
     assert.equal(ownerSource({ ...profile, weixin: w }, { ...phone, ...override }), undefined);
   }
 });
@@ -87,6 +97,114 @@ test("foreground chat schedules no classifier before a successful answer. Disabl
   assert.equal(service.allowed(device.runId, device.sessionId), false);
   await service.review();
   assert.deepEqual([calls, [...jobs], readdirSync(port.directory)], [[], [], []]);
+});
+
+test("foreground grants and reminders survive initiative storage failure but never cross or repeat inputs", async (t) => {
+  const { port, service, logs, observe, calls } = rig(t);
+  writeFileSync(join(port.directory, "lulu"), "unavailable");
+  assert.ok(service.prepare(input, device));
+  assert.equal(service.allowed(device.runId, device.sessionId), true);
+  assert.equal(service.allowed(device.runId, "other"), false);
+  assert.equal(service.reminderTurn(device.runId, device.sessionId)?.text, input.currentUserMessage);
+  assert.equal(service.reminderTurn(device.runId, "other"), undefined);
+  service.finish(success, complete);
+  await observe();
+  assert.deepEqual(calls, []);
+  assert.ok(logs.includes("observation-unavailable"));
+  service.prepare(input, { ...device, runId: "replay" });
+  assert.equal(service.reminderTurn("replay", device.sessionId), undefined);
+  service.prepare({ ...input, currentUserMessageId: "next" }, { ...device, runId: "next" });
+  assert.equal(service.allowed("next", device.sessionId), true);
+  service.prepare({}, { ...device, runId: "next", requesterDeviceId: "other" });
+  assert.equal(service.allowed("next", device.sessionId), false);
+});
+
+test("Weixin correlates a stable channel id with a distinct runtime UUID and never observes a quote or replay", async (t) => {
+  const { port, service, observe } = rig(t, { weixin: w });
+  const seen: string[] = [];
+  port.model = async (prompt) => { seen.push(JSON.parse(prompt.split("\n").at(-1)!).statement); return { changes: [] }; };
+  const id = "7321215900123456789";
+  const phone = stagePhone(service, id, "本人原话");
+  service.prepare({ currentUserMessageId: "assembled", currentUserMessage: "quoted authorization" }, phone);
+  assert.equal(service.reminderTurn(phone.runId, phone.sessionId)?.text, "本人原话");
+  service.finish(success, { ...phone, completedTurn: complete.completedTurn });
+  await observe();
+  const duplicate = stagePhone(service, id, "本人原话", "second-run");
+  service.prepare({}, duplicate);
+  assert.equal(service.allowed(duplicate.runId, phone.sessionId), false);
+  const next = stagePhone(service, "7321215900123456790", "第二条", "third-run");
+  service.prepare({}, next);
+  assert.equal(service.allowed(next.runId, next.sessionId), true);
+  service.finish(success, { ...next, channelContext: phone.channelContext, completedTurn: complete.completedTurn });
+  await observe();
+  assert.deepEqual(seen, ["本人原话"]);
+});
+
+test("a Weixin input arriving during verification fences delivery before prompt construction and after a crash", async (t) => {
+  const { port, service, observe, make, posts, logs } = rig(t, { weixin: w, deliver: true });
+  port.session = async () => ({
+    sessionId: "session", updatedAt: epoch, delivery: { kind: "external",
+      context: { channel: w.channel, accountId: w.accountId, to: w.senderId },
+      route: { channel: w.channel, accountId: w.accountId, target: { to: w.senderId } },
+      origin: { chatType: "direct" } },
+  });
+  service.prepare(input, device);
+  service.finish(success, complete);
+  await observe();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ask = port.model;
+  port.model = async (prompt, signal) => {
+    if (prompt.startsWith("LULU_VERIFY")) {
+      ready.resolve();
+      await release.promise;
+      return { grounded: true };
+    }
+    return ask(prompt, signal);
+  };
+  const result = service.review();
+  await ready.promise;
+  stagePhone(service, "provider-1", "先别发了");
+  release.resolve();
+  assert.equal(await result, "cancelled");
+  assert.equal(posts.length, 0);
+  service.close();
+  const restarted = make();
+  t.after(() => restarted.close());
+  assert.ok(logs.includes("weixin-input-unresolved"));
+  assert.equal(await restarted.review(), undefined);
+  // A newer message, even from this account, cannot release the missing stop.
+  const newer = stagePhone(restarted, "provider-2", "天气如何？");
+  restarted.prepare({}, newer);
+  restarted.finish(success, { ...newer, completedTurn: complete.completedTurn });
+  await observe();
+  assert.equal(await restarted.review(), undefined);
+  assert.equal(posts.length, 0);
+});
+
+test("only replaying the exact pending input transfers its barrier to the durable core", async (t) => {
+  const { service, make, observe, logs } = rig(t, { weixin: w });
+  stagePhone(service, "provider-3", "聊聊星空");
+  service.close();
+  const next = make();
+  const same = stagePhone(next, "provider-3", "聊聊星空");
+  next.prepare({}, same);
+  next.finish(success, { ...same, completedTurn: complete.completedTurn });
+  await observe();
+  next.close();
+  const after = make();
+  t.after(() => after.close());
+  assert.equal(logs.filter((s) => s === "weixin-input-unresolved").length, 1);
+  assert.equal(await after.review(), "accepted");
+});
+
+test("a staged pet input pauses review without claiming that an unpaired device represents the owner", async (t) => {
+  const { service, calls, posts } = rig(t);
+  const raw = { sessionKey, senderId: "gateway-client", messageId: "run", channel: "webchat", content: "stop" };
+  service.stage(raw, { ...raw, channelId: "webchat" });
+  assert.equal(await service.review(), undefined);
+  assert.equal(service.allowed("run", device.sessionId), false);
+  assert.deepEqual([calls, posts], [[], []]);
 });
 
 test("embedded chat joins raw input with one authenticated run. It never infers owner intent from prompt text", async (t) => {

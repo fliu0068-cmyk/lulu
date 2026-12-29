@@ -65,6 +65,10 @@ export interface TurnContext {
   senderId?: string;
   chatId?: string;
   messageProvider?: string;
+  channelContext?: {
+    sender?: { id?: string };
+    chat?: { id?: string; luluMessageId?: unknown };
+  };
   requesterDeviceId?: string;
   inputProvenance?: { kind: string };
   readOnly?: boolean;
@@ -74,9 +78,17 @@ export function ownerSource(c: Config, ctx: TurnContext): "pet" | "weixin" | und
   if (ctx.agentId !== main.agentId || ctx.sessionKey !== sessionKey || !ctx.sessionId
     || !ctx.runId || ctx.jobId || ctx.readOnly || (ctx.trigger && ctx.trigger !== "user")
     || (ctx.inputProvenance && ctx.inputProvenance.kind !== "external_user")) return;
-  if (c.deviceId && ctx.requesterDeviceId === c.deviceId) return "pet";
+  if (c.deviceId && ctx.requesterDeviceId === c.deviceId && (!ctx.channel || ctx.channel === "webchat")
+    && (!ctx.messageProvider || ctx.messageProvider === "webchat")) return "pet";
   const w = c.weixin;
-  if (w && !ctx.requesterDeviceId && (ctx.channel ?? ctx.messageProvider) === w.channel
+  if (w && ctx.trigger === "user" && !ctx.requesterDeviceId && ctx.channel === w.channel
+    && (!ctx.messageProvider || ctx.messageProvider === w.channel)
     && ctx.accountId === w.accountId && ctx.senderId === w.senderId
-    && ctx.chatId === w.senderId) return "weixin";
+    && ctx.chatId === w.senderId && ctx.channelContext?.chat?.id === w.senderId
+    && ctx.channelContext?.sender?.id === w.senderId) return "weixin";
+}
+
+export function weixinMessageId(ctx: TurnContext): string | undefined {
+  const id = ctx.channelContext?.chat?.luluMessageId;
+  return typeof id === "string" && /^[\w.-]{1,160}$/u.test(id) ? id : undefined;
 }
