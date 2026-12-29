@@ -1,35 +1,34 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { Change, Decision, Persona, Turn, View } from "../core/types.ts";
-import { sessionKey } from "./config.ts";
+import { main } from "./config.ts";
 
-type Fork = OpenClawPluginApi["runtime"]["subagent"]["runForkedTurn"];
+type Complete = OpenClawPluginApi["runtime"]["llm"]["complete"];
 export type Anchor = { sessionId: string; entryId: string };
-export type Generation = { sessionId: string; lifecycleRevision: string | null };
-export type Model = (prompt: string, signal: AbortSignal, anchor?: Anchor) => Promise<Record<string, unknown>>;
+export type Model = (prompt: string, signal: AbortSignal) => Promise<Record<string, unknown>>;
 
 export function record(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-// A fork cannot publish, change the transcript or grant itself a tool.
-// Keep the source generation and the model locked. Never retry failures.
-export function model(run: Fork, generation: Generation): Model {
-  return async (prompt, signal, through) => {
+// Give the primary provider just the data for this decision. A conversation
+// fork would inherit chat history, prompt context and the tool catalogue.
+export function model(complete: Complete, primary: () => { provider: string; model: string } | undefined): Model {
+  return async (prompt, signal) => {
     signal.throwIfAborted();
-    const result = await run({
-      sessionKey, through, prompt, signal, tools: [], readOnly: true, maxTokens: 768, timeoutMs: 20_000,
-      onSettled(outcome) {
-        if (!outcome.ok || outcome.fallback || !outcome.text || !outcome.source
-          || outcome.source.sessionId !== generation.sessionId
-          || outcome.source.lifecycleRevision !== generation.lifecycleRevision) return;
-        return outcome.text;
-      },
+    const target = primary();
+    if (!target) throw Error("Missing primary model");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+    const result = await complete({
+      messages: [{ role: "user", content: prompt }],
+      purpose: "lulu.initiative", maxTokens: 768, signal: deadline,
     });
-    signal.throwIfAborted();
-    if (result.status !== "settled" || !result.value || result.value.length > 8192) {
+    deadline.throwIfAborted();
+    if (result.execution.mode !== "direct-provider" || result.agentId !== main.agentId
+      || result.model !== target.model || result.provider !== target.provider
+      || result.stopReason !== "stop" || !result.text || result.text.length > 8192) {
       throw Error("No authorized Lulu decision");
     }
-    const value: unknown = JSON.parse(result.value);
+    const value: unknown = JSON.parse(result.text);
     if (!record(value)) throw Error("Malformed Lulu decision");
     return value;
   };

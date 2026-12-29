@@ -1,5 +1,5 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { config, configSchema, sessionKey, version } from "./src/config.ts";
+import { config, configSchema, main, sessionKey, version } from "./src/config.ts";
 import { pdfTool } from "./src/desktop.ts";
 import { model } from "./src/model.ts";
 import { guardedRead, research } from "./src/research.ts";
@@ -32,7 +32,8 @@ export function register(api: OpenClawPluginApi) {
         capture: (params) => system.captureSessionGeneration(params),
         session: (params) => runtime.agent.session.getSessionEntryAsync(params),
         post: (params) => system.postSessionNotice(params),
-        model: (generation) => model((p) => runtime.subagent.runForkedTurn(p), generation),
+        model: model((p) => runtime.llm.complete(p),
+          () => runtime.modelConfig.resolveDefaultModelForAgent({ cfg: api.config, agentId: main.agentId })),
         ...(sources.length ? {
           research: research(sources, (params) => runtime.webSearch.search({ ...params, config: api.config })),
           recheck: guardedRead,
@@ -48,6 +49,7 @@ export function register(api: OpenClawPluginApi) {
   api.on("before_model_resolve", (_event, ctx) => {
     if (ctx.sessionKey === sessionKey) return { fallbacksOverride: [] };
   });
+  api.on("before_dispatch", (event, ctx) => { service?.stage(event, ctx); });
   api.on("before_prompt_build", (event, ctx) => service?.prepare(event, ctx));
   api.on("agent_end", (event, ctx) => service?.finish(event, ctx));
   api.on("before_reset", (_event, ctx) => {

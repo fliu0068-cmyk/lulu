@@ -15,6 +15,8 @@ type Session = Awaited<ReturnType<ReadSession>>;
 type Job = Parameters<PluginServiceSchedulerV1["schedule"]>[0];
 type Admission = { turn: Turn; sessionId: string; source: "pet" | "weixin" };
 type HookInput = { currentUserMessage?: string; currentUserMessageId?: string };
+type Message = { messageId?: string; senderId?: string; sessionKey?: string };
+type Candidate = { at: number; text: string; senderId: string; channel: string; accountId?: string };
 
 export interface Port {
   directory: string;
@@ -25,7 +27,7 @@ export interface Port {
   capture: System["captureSessionGeneration"];
   session: ReadSession;
   post: System["postSessionNotice"];
-  model: (generation: Generation) => Model;
+  model: Model;
   research?: ReturnType<typeof research>;
   recheck?: typeof guardedRead;
 }
@@ -67,6 +69,7 @@ export class Service {
   readonly #c: Config;
   readonly #port: Port;
   readonly #active = new Map<string, Admission>();
+  readonly #staged = new Map<string, Candidate>();
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   #hold = false;
@@ -98,6 +101,7 @@ export class Service {
 
   reset() {
     this.#active.clear();
+    this.#staged.clear();
     this.#state?.core.close();
     this.#state = undefined;
     this.#hold = false;
@@ -114,19 +118,46 @@ export class Service {
       && admission?.sessionId === sessionId && this.#port.now() - admission.turn.at < 30 * 60_000;
   };
 
+  // Embedded OpenClaw runs omit currentUserMessage. before_dispatch carries
+  // the raw input, but no device authority. Join by exact id, never prompt text.
+  stage(event: Message & { content: string; channel?: string; isGroup?: boolean },
+    ctx: Message & { channelId?: string; accountId?: string }) {
+    const { messageId: id, senderId, channelId: channel, accountId } = ctx;
+    if (this.#closed || !id || !senderId || !channel || ctx.sessionKey !== sessionKey
+      || event.sessionKey !== sessionKey || event.senderId !== senderId || event.messageId !== id
+      || event.channel !== channel || event.isGroup || !event.content?.trim()
+      || Buffer.byteLength(event.content) > 128 * 1024) return;
+    const w = this.#c.weixin;
+    if (!(this.#c.deviceId && channel === "webchat")
+      && !(w && w.channel === channel && w.accountId === accountId && w.senderId === senderId)) return;
+    const at = this.#port.now();
+    for (const [key, item] of this.#staged) if (at - item.at > 120_000) this.#staged.delete(key);
+    if (this.#staged.size >= 64) this.#staged.delete(this.#staged.keys().next().value!);
+    const previous = this.#staged.get(id);
+    const conflict = previous && (previous.text !== event.content || previous.senderId !== senderId
+      || previous.channel !== channel || previous.accountId !== accountId);
+    this.#staged.set(id, { at, text: conflict ? "" : event.content, senderId, channel, accountId });
+  }
+
   prepare(event: HookInput, ctx: TurnContext) {
     const source = ownerSource(this.#c, ctx);
     if (!source || !ctx.sessionId || !ctx.runId || this.#closed) return;
     const prompt = { appendSystemContext: this.#c.persona ?? identity };
-    const id = event.currentUserMessageId;
-    const text = event.currentUserMessage;
     try {
+      const active = this.#active.get(ctx.runId);
+      const id = event.currentUserMessageId ?? ctx.runId;
+      const candidate = this.#staged.get(id);
+      this.#staged.delete(id);
+      const matched = candidate && candidate.channel === (ctx.channel ?? ctx.messageProvider)
+        && candidate.accountId === ctx.accountId && candidate.senderId === ctx.senderId
+        && this.#port.now() - candidate.at <= 120_000;
+      const text = event.currentUserMessageId && event.currentUserMessage
+        ? event.currentUserMessage : matched ? candidate.text : active?.turn.text;
       if (!id || !text?.trim() || Buffer.byteLength(text) > 128 * 1024) {
         this.#hold = true;
         this.#port.log("missing-owner-admission");
         return prompt;
       }
-      const active = this.#active.get(ctx.runId);
       const key = fingerprint([source, id]);
       if (active && (active.turn.id !== key || active.turn.text !== text || active.sessionId !== ctx.sessionId)) {
         this.#active.delete(ctx.runId);
@@ -199,7 +230,9 @@ export class Service {
     this.#current();
     if (this.#state !== current) return;
     const topics = current.core.list().slice(-32).map((i) => i.topic);
-    const parsed = parseObservation(await port.model(g)(observationPrompt(turn, topics), port.signal, through));
+    const parsed = parseObservation(await port.model(observationPrompt(turn, topics), port.signal));
+    this.#current();
+    if (this.#state !== current || !same(g, await port.session({ ...main, readConsistency: "latest" }))) return;
     this.#current();
     if (this.#state !== current) return;
     const status = current.core.apply(turn, parsed.changes);
@@ -248,7 +281,10 @@ export class Service {
       this.#current();
       if (!g || this.#hold || this.#active.size || (this.#state && this.#state.id !== g.sessionId)) return;
       const core = this.#open(g.sessionId);
-      const ask = port.model(g);
+      const ask: Model = async (prompt, signal) => {
+        if (!await this.#available(g, signal)) throw Error("Lulu generation changed");
+        return port.model(prompt, signal);
+      };
       const result = await core.cycle({
         attention: async (signal) => (await this.#available(g, signal)) ? "idle" : "unknown",
         research: port.research,

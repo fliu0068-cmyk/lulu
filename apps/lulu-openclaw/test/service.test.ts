@@ -30,7 +30,7 @@ function rig(t: TestContext, options: Partial<Config> = {}) {
     capture: async () => generation,
     session: async () => ({ sessionId: "session", updatedAt: epoch }),
     post: async (p) => { posts.push(p); return { status: "posted", delivered: false }; },
-    model: () => async (prompt, signal) => {
+    model: async (prompt, signal) => {
       signal.throwIfAborted();
       calls.push(prompt.split("\n")[0]);
       if (prompt.startsWith("LULU_OBSERVE")) return { changes: [], mood: "curious" };
@@ -89,6 +89,53 @@ test("foreground chat schedules no classifier before a successful answer. Disabl
   assert.deepEqual([calls, [...jobs], readdirSync(port.directory)], [[], [], []]);
 });
 
+test("embedded chat joins raw input with one authenticated run. It never infers owner intent from prompt text", async (t) => {
+  const { service, port, observe } = rig(t);
+  const raw = { sessionKey, messageId: "one", senderId: "gateway-client", channel: "webchat", content: "今晚再聊北极星" };
+  const ctx = { ...device, senderId: raw.senderId, channel: "webchat" };
+  const transport = { ...raw, channelId: raw.channel };
+  const prompts: string[] = [];
+  port.model = async (prompt) => { prompts.push(prompt); return { changes: [] }; };
+  service.stage(raw, transport);
+  assert.equal(service.allowed("one", "session"), false);
+  assert.equal(service.prepare({}, { ...ctx, requesterDeviceId: "not-the-owner" }), undefined);
+  service.prepare({}, ctx);
+  service.prepare({}, ctx);
+  assert.equal(service.allowed("one", "session"), true);
+  assert.equal(prompts.length, 0);
+  service.finish(success, { ...ctx, completedTurn: complete.completedTurn });
+  await observe();
+  assert.equal(prompts.length, 1);
+  assert.equal(JSON.parse(prompts[0].split("\n").at(-1)!).statement, raw.content);
+  assert.equal(service.allowed("one", "session"), false);
+});
+
+test("a mismatched, conflicting or expired dispatch never grants tools or starts an observation", async (t) => {
+  const { service, port, calls, observe } = rig(t);
+  const raw = { sessionKey, senderId: "client", messageId: "one", channel: "webchat", content: "确认的原文" };
+  const ctx = { ...device, senderId: "client", channel: "webchat" };
+  const transport = { ...raw, channelId: raw.channel };
+  const attempt = (overrides = {}) => {
+    const run = { ...ctx, ...overrides };
+    service.prepare({}, run);
+    assert.equal(service.allowed(run.runId, run.sessionId), false);
+    service.finish(success, { ...run, completedTurn: complete.completedTurn });
+  };
+  service.stage(raw, transport);
+  attempt({ runId: "two" });
+  attempt({ senderId: "other" });
+  service.stage({ ...raw, isGroup: true }, transport);
+  attempt();
+  service.stage(raw, transport);
+  service.stage({ ...raw, content: "冲突" }, transport);
+  attempt();
+  service.stage(raw, transport);
+  port.now = () => epoch + 121_000;
+  attempt();
+  await observe();
+  assert.deepEqual(calls, []);
+});
+
 test("an optional opening is an assistant notice, never fake owner input. The next turn can refer to it after restart", async (t) => {
   const { service, calls, jobs, posts, logs, make, observe } = rig(t);
   service.prepare(input, device);
@@ -133,7 +180,7 @@ test("a failed or unverified turn stops related publication without blocking fut
 test("a rejected model decision is held, never retried, and never echoed to diagnostics", async (t) => {
   const { service, port, posts, logs, observe } = rig(t);
   let count = 0;
-  port.model = () => async () => { count++; throw Error("sensitive-request"); };
+  port.model = async () => { count++; throw Error("sensitive-request"); };
   service.prepare(input, device);
   service.finish(success, complete);
   await observe();
@@ -185,7 +232,7 @@ test("a stop arriving during background work cancels the pending opening", async
   await observe();
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  port.model = () => async () => { started.resolve(); await release.promise; return { action: "say", text: "不该发送" }; };
+  port.model = async () => { started.resolve(); await release.promise; return { action: "say", text: "不该发送" }; };
   const review = service.review();
   await started.promise;
   service.prepare({ currentUserMessage: "别说了", currentUserMessageId: "two" }, { ...device, runId: "two" });
@@ -194,16 +241,17 @@ test("a stop arriving during background work cancels the pending opening", async
   assert.equal(posts.length, 0);
 });
 
-test("fork requests stay tool-free and anchored. A model fallback or malformed observation does not commit", async () => {
+test("background completions only send the supplied evidence. Provider changes or malformed output are refused", async () => {
   const ask = model(async (p) => {
-    assert.deepEqual(p.tools, []);
-    assert.equal(p.through?.entryId, "a1");
-    assert.equal(p.readOnly, true);
-    return { status: "settled", runId: "background", value: await p.onSettled({
-      runId: "background", source: generation, ok: true, text: '{"changes":[]}', fallback: "runtime-only-chat-model",
-    }) };
-  }, generation);
-  await assert.rejects(ask("LULU_OBSERVE", new AbortController().signal, complete.completedTurn));
+    assert.deepEqual(p.messages, [{ role: "user", content: "LULU_OBSERVE" }]);
+    assert.ok(!("tools" in p) && !("model" in p) && !("execution" in p));
+    return {
+      agentId: "main", provider: "alternate", model: "test", text: '{"changes":[]}', stopReason: "stop",
+      usage: {}, execution: { mode: "direct-provider", owner: { kind: "provider", id: "alternate" } },
+      audit: { caller: { kind: "plugin" } },
+    };
+  }, () => ({ provider: "primary", model: "test" }));
+  await assert.rejects(ask("LULU_OBSERVE", new AbortController().signal));
   assert.throws(() => parseObservation({ changes: [], uncertain: true }));
   assert.throws(() => parseObservation({ changes: [{ action: "watch", topic: "x", excerpt: "x", send: true }] }));
   assert.equal(await verify(async () => ({ grounded: true }), {
