@@ -1050,7 +1050,11 @@ A version 2 selection in the same owner-only file chooses the built-in profile.
 The host still needs the separate capability flag, exact account binding,
 time zone and individual capability names. No application callback can replace
 its interpreter. Version 1 keeps the existing adapter contract. An absent
-selection remains read-only. Version 2 rejects mail. The separate `--without-mail` build also excludes the sender and rejects a legacy mail selection.
+selection remains read-only. Version 2 rejects mail. The source library and the
+ordinary service build export `createMailClassifier`. The `--without-mail` build
+omits that export, its model schema and the sender. It rejects both direct mail
+options and a legacy mail selection. It still recognizes a pause at intake so
+an existing queued letter stays on hold.
 
 With memory selected, the paired owner can directly name a field, optionally
 using a scope and a slash. The default scope is personal. A whole unquoted

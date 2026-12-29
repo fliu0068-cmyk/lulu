@@ -1572,4 +1572,9 @@ or model. Require valid, unprepared and inactive. Reject a non-private
 parent, binding override, duplicate feature, mail or missing research policy.
 Do not print the request. The normal build keeps the v1 contract. Repeat
 the build with `--without-mail` and reject any rendered sender module.
+In `apps/desktop/test/personal-service-mail-build.test.ts`, inspect both module
+lists and run both outputs in Node. Only the ordinary service may export
+`createMailClassifier` or accept a v1 mail adapter. Check that the restricted
+build has no classifier tool or submission call, rejects direct mail options,
+and still holds an existing letter on an addressed pause.
 The operator must never appear under the signed Weixin program directory.
