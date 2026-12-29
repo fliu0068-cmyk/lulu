@@ -43,7 +43,7 @@ export function fakeConnection(request) {
 
 // An isolated, short-lived protocol peer for the official SDK and Electron.
 // No real Gateway, phone binding, account, model or source files are touched.
-export async function testGateway() {
+export async function testGateway({ rejectSend } = {}) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const url = "ws://127.0.0.1:" + server.address().port;
@@ -81,6 +81,10 @@ export async function testGateway() {
         ok({ sessionKey, sessionId: "test-session", messages, sessionInfo: { hasActiveRun: false } });
       } else if (method === "chat.send") {
         const runId = params.idempotencyKey;
+        if (rejectSend) {
+          send({ type: "res", id, ok: false, ...rejectSend(runId) });
+          return;
+        }
         messages.push({ role: "user", content: params.message });
         ok({ status: "started", runId });
         messages.push({ role: "assistant", content: "接着微信的话题说，北极星。" });

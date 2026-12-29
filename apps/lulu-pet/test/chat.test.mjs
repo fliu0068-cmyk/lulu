@@ -2,8 +2,9 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { GatewayClientRequestError } from "@openclaw/gateway-client";
 import { openChat } from "../chat.mjs";
-import { deviceStorage } from "../profile.mjs";
+import { deviceStorage, openReceipts } from "../profile.mjs";
 import { fakeConnection, fixture, testGateway, until } from "./fixture.mjs";
 
 test("the pinned SDK restores Weixin history, submits once and receives an opening after reconnect", async t => {
@@ -82,6 +83,138 @@ test("an unacknowledged send survives a restart by ID, without a text copy or re
   assert.equal(again.snapshot().unresolved, 0);
   assert.equal(restored.calls.filter(c => c.method === "chat.send").length, 0);
   await again.close();
+});
+
+test("unknown Gateway errors keep the same ID through an error event, restart and later receipt", async t => {
+  for (const [timing, details] of [
+    ["after", undefined], ["before", { reason: "future-admission-outcome" }],
+    ["none", { reason: "chat-input-failed" }],
+  ]) {
+    const profile = fixture(t);
+    const { sessionKey } = profile;
+    let id;
+    const errorEvent = () => host.event("chat", {
+      sessionKey, runId: id, state: "error", errorMessage: "private failure detail",
+    });
+    const host = fakeConnection((method, params) => {
+      if (method === "chat.send") {
+        id = params.idempotencyKey;
+        if (timing === "before") errorEvent();
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE", message: "private failure detail", details, retryable: timing === "none",
+        });
+      }
+      return { sessionKey, messages: [] };
+    });
+    const chat = openChat(profile, () => {}, host.factory);
+    chat.start();
+    await until(() => chat.snapshot().status === "online");
+    assert.equal(await chat.send("one submission"), "unknown");
+    if (timing === "after") errorEvent();
+    assert.equal(chat.snapshot().unresolved, 1);
+    assert.match(chat.snapshot().note, /待核对/);
+    assert.doesNotMatch(chat.snapshot().note, /拒绝|private/);
+    assert.deepEqual(openReceipts(profile).pending(), [id]);
+    assert.equal(host.calls.filter(c => c.method === "chat.send").length, 1);
+    await chat.close();
+
+    let consumed = false;
+    const restored = fakeConnection((_method, params) => {
+      assert.deepEqual(params.inputRunIds, [id]);
+      return { sessionKey, messages: [], inputReceipts: [
+        consumed ? { runId: id, state: "consumed", consumedByEventId: "owner-event" }
+          : { runId: id, state: "pending", queued: true },
+      ] };
+    });
+    const again = openChat(profile, () => {}, restored.factory);
+    again.start();
+    await until(() => again.snapshot().status === "online");
+    assert.equal(again.snapshot().unresolved, 1);
+    consumed = true;
+    await again.refresh();
+    assert.equal(again.snapshot().unresolved, 0);
+    assert.deepEqual(openReceipts(profile).pending(), []);
+    assert.equal(restored.calls.some(c => c.method === "chat.send"), false);
+    await again.close();
+  }
+});
+
+test("only a confirmed SDK rejection clears this submission without a history receipt", async t => {
+  for (const [code, reason] of [
+    ["UNAVAILABLE", "chat-input-failed"], ["INVALID_REQUEST", "chat-request-conflict"],
+    ["INVALID_REQUEST", "session-incarnation-changed"],
+  ]) {
+    const profile = fixture(t);
+    const { sessionKey } = profile;
+    const host = fakeConnection((method) => {
+      if (method === "chat.send") {
+        throw new GatewayClientRequestError({ code, details: { reason }, message: "private rejection" });
+      }
+      return { sessionKey, messages: [] };
+    });
+    const chat = openChat(profile, () => {}, host.factory);
+    chat.start();
+    await until(() => chat.snapshot().status === "online");
+    assert.equal(await chat.send("one submission"), "rejected");
+    assert.match(chat.snapshot().note, /拒绝/);
+    assert.equal(chat.snapshot().unresolved, 0);
+    assert.deepEqual(openReceipts(profile).pending(), []);
+    assert.equal(host.calls.filter(c => c.method === "chat.send").length, 1);
+    await chat.close();
+  }
+});
+
+test("wire-level SDK refusals cannot discard a different unresolved input", async t => {
+  const ids = [];
+  const host = await testGateway({ rejectSend(runId) {
+    ids.push(runId);
+    return {
+      error: { code: "UNAVAILABLE", message: "private storage failure",
+        ...(ids.length === 1 ? {} : { details: { reason: "chat-input-failed" } }) },
+      payload: { status: "error", runId: ids.length === 2 ? "another-input" : runId },
+    };
+  } });
+  const profile = fixture(t, host.url);
+  deviceStorage(profile, "operator").storeDeviceAuthToken({
+    role: "operator", deviceId: profile.operator.deviceId, token: "fixture", scopes: ["operator.read", "operator.write"],
+  });
+  const chat = openChat(profile, () => {});
+  try {
+    chat.start();
+    await until(() => chat.snapshot().status === "online");
+    assert.equal(await chat.send("first"), "unknown");
+    assert.equal(await chat.send("second"), "unknown");
+    assert.equal(await chat.send("third"), "rejected");
+    assert.equal(ids.length, 3);
+    assert.deepEqual(openReceipts(profile).pending(), ids.slice(0, 2));
+    assert.equal(chat.snapshot().unresolved, 2);
+    assert.doesNotMatch(chat.snapshot().note, /private/);
+  } finally {
+    await chat.close();
+    await host.close();
+  }
+});
+
+test("an early chat error and started acknowledgment alone cannot prove a transcript write", async t => {
+  for (const committed of [true, false]) {
+    const profile = fixture(t);
+    const { sessionKey } = profile;
+    const host = fakeConnection((method, params) => {
+      if (method !== "chat.send") return { sessionKey, messages: [] };
+      const runId = params.idempotencyKey;
+      host.event("chat", { sessionKey, runId, state: "error" });
+      return { runId, status: "started", ...(committed ? { messageSeq: 1 } : {}) };
+    });
+    const chat = openChat(profile, () => {}, host.factory);
+    chat.start();
+    await until(() => chat.snapshot().status === "online");
+    assert.equal(await chat.send("once"), committed ? "accepted" : "unknown");
+    assert.equal(chat.snapshot().unresolved, committed ? 0 : 1);
+    assert.equal(chat.snapshot().pending, false);
+    assert.match(chat.snapshot().note, committed ? /失败/ : /待核对/);
+    assert.equal(host.calls.filter(c => c.method === "chat.send").length, 1);
+    await chat.close();
+  }
 });
 
 test("a stale history response and another session cannot overwrite the current projection", async t => {
