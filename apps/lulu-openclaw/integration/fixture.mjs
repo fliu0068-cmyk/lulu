@@ -1,0 +1,82 @@
+// Local synthetic OpenAI transport. The installed Gateway, plugin, scheduler,
+// device identities, tool dispatch and session transcript all run for real.
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
+
+export const opening = "今天有想聊的新话题吗？";
+export const query = "北极星";
+export const fileName = query + "研究.pdf";
+export const reply = "我记得北极星。";
+
+export async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server.address().port;
+}
+
+function stream(response, delta, finish) {
+  const meta = { id: "chatcmpl-" + randomUUID(), object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000), model: "fixture" };
+  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+  for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: finish }]) {
+    response.write("data: " + JSON.stringify({ ...meta, choices: [{ index: 0, ...choice }] }) + "\n\n");
+  }
+  response.end("data: [DONE]\n\n");
+}
+
+export async function startModel() {
+  const calls = [];
+  const plan = { lookup: false, rejectObservation: false };
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.url === "/v1/models") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ object: "list", data: [{ object: "model", id: "fixture" }] }));
+        return;
+      }
+      if (request.method !== "POST" || request.url !== "/v1/chat/completions") throw Error("Unexpected endpoint");
+      let body = "";
+      request.setEncoding("utf8");
+      for await (const chunk of request) {
+        body += chunk;
+        if (body.length > 2_000_000) throw Error("Oversized fixture request");
+      }
+      const data = JSON.parse(body);
+      if (!data.stream || data.model !== "fixture") throw Error("Wrong provider");
+      const last = data.messages.at(-1);
+      const prompt = JSON.stringify(last.content);
+      const kind = ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
+      const joined = JSON.stringify(data.messages);
+      const tools = data.tools?.map((t) => t.function?.name) ?? [];
+      calls.push({ kind, turns: data.messages.length, tools, identity: joined.includes("噜噜"),
+        reference: joined.includes(opening) && joined.includes("lastAssistantOpening"),
+        toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined });
+      if (kind === "OBSERVE" && plan.rejectObservation) {
+        response.writeHead(503, { "Content-Type": "application/json" });
+        response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');
+        return;
+      }
+      if (kind === "CHAT" && plan.lookup && tools.includes("lulu_find_pdf")) {
+        plan.lookup = false;
+        stream(response, { role: "assistant", tool_calls: [{ index: 0, id: "call_" + randomUUID(), type: "function",
+          function: { name: "lulu_find_pdf", arguments: JSON.stringify({ query }) } }] }, "tool_calls");
+        return;
+      }
+      const content = {
+        CHAT: reply,
+        OBSERVE: JSON.stringify({ changes: [], mood: "curious" }),
+        DECIDE: JSON.stringify({ action: "say", text: opening }),
+        VERIFY: JSON.stringify({ grounded: true }),
+      }[kind];
+      stream(response, { role: "assistant", content }, "stop");
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  const port = await listen(server);
+  return {
+    calls, plan, url: "http://127.0.0.1:" + port + "/v1",
+    close() { server.close(); server.closeAllConnections(); },
+  };
+}

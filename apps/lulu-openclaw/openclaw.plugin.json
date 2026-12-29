@@ -1,0 +1,192 @@
+{
+  "id": "lulu",
+  "name": "Lulu",
+  "description": "Share the main conversation with a pet and optionally review topics in the background.",
+  "categories": [
+    "other"
+  ],
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ],
+    "tools": [
+      "lulu_find_pdf"
+    ]
+  },
+  "toolMetadata": {
+    "lulu_find_pdf": {
+      "optional": true
+    }
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean"
+      },
+      "ownerId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^\\S+$"
+      },
+      "sessionKey": {
+        "type": "string",
+        "const": "agent:main:main"
+      },
+      "deviceId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^\\S+$"
+      },
+      "weixin": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "channel",
+          "accountId",
+          "senderId"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string",
+            "const": "openclaw-weixin"
+          },
+          "accountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^\\S+$"
+          },
+          "senderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^\\S+$"
+          }
+        }
+      },
+      "macNodeId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^\\S+$"
+      },
+      "proactive": {
+        "type": "boolean"
+      },
+      "deliver": {
+        "type": "boolean"
+      },
+      "intervalMinutes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1440
+      },
+      "persona": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1500
+      },
+      "publicSources": {
+        "type": "array",
+        "maxItems": 24,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "topic",
+            "origin"
+          ],
+          "properties": {
+            "topic": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "origin": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          }
+        }
+      },
+      "policy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "updates": {
+            "type": "boolean"
+          },
+          "followups": {
+            "type": "boolean"
+          },
+          "social": {
+            "type": "boolean"
+          },
+          "timeZone": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "quietStart": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "quietEnd": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "dailyLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "idleMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000
+          },
+          "cooldownMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 604800000
+          },
+          "reviewIntervalMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 604800000
+          },
+          "socialCooldownMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 604800000
+          },
+          "maxSourceAgeMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 86400000
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 300000
+          }
+        }
+      }
+    }
+  }
+}
