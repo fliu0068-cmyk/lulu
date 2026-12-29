@@ -47,6 +47,8 @@
 
 请在 Apple Silicon Mac 上自行构建，建议使用 macOS 14 或更新版本。主线构建也可能显示 1.0.4，比较功能时请核对 `git rev-parse HEAD`。
 
+**独立源码预览**　[在 OpenClaw 上运行 Lulu](apps/lulu-openclaw/README.md) · [连接桌宠与授权目录](apps/lulu-pet/README.md)。使用全新档案，保留旧入口。微信收件和 Mac 真关机仍待现场验证。
+
 ## 直接说你想做的事
 
 - **查一个 PR**　“帮我查一下 [React #1](https://github.com/facebook/react/pull/1) 合并了吗？附上来源。”

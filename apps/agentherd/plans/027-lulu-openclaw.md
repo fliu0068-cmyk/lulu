@@ -2,7 +2,7 @@
 
 ## Status
 
-- Milestone: opt-in Lulu personal profile, IN PROGRESS
+- Milestone: isolated source preview, field checks pending
 - Size: L
 - Risk: HIGH for real routing and effects
 - Depends on: [ADR 0180](../docs/adr/0180-lulu-conversation-and-initiative.md), [0181](../docs/adr/0181-lulu-openclaw-runtime.md), [0182](../docs/adr/0182-lulu-initiative-and-persona.md)
@@ -15,7 +15,7 @@ One owner can ask about a paper on Weixin, continue on the pet and later
 reply to a verified update. A disconnected Mac removes only its own
 capabilities. A failed optional activity must not block the initial answer.
 
-## Current state
+## Baseline
 
 The baseline [personal service](../docs/spec/10-personal-service.md) owns a
 Pi-derived loop and a separate read-only tool list. The listener coordinates
@@ -96,14 +96,54 @@ of reports. Attach exact verification commands to the owning change.
 Check the final diff independently after each change, run applicable
 workflows, and confirm the actual main commit after merging.
 
+## Integration record
+
+The [source preview](../../lulu-openclaw/README.md) uses a new directory and a
+single Gateway. [Core #155](https://github.com/fliu0068-cmyk/lulu/pull/155)
+and [pet #156](https://github.com/fliu0068-cmyk/lulu/pull/156) merged in
+that order. The [host change #157](https://github.com/fliu0068-cmyk/lulu/pull/157)
+owns the combined tests. The source preview leaves the installed service
+alone. These findings concern this profile only.
+
+| Scenarios | Evidence | Boundary |
+| --- | --- | --- |
+| OC-01, OC-07 | A paired client sent an ordinary message to OpenClaw 2026.12.23. The first answer and start of observation took about 2.8 seconds in one local run. Independent foreground and observation 503 cases count provider requests. A new owner turn can succeed after failure. | The model endpoint is a synthetic HTTP server. The timing is a sample, not an SLA. |
+| OC-02 | A real paired node returned one filename from a selected directory. Offline and revoked cases were checked separately. A public page fetch succeeded. A public web search timed out and returned a provider error. | The search tool was exposed. No successful public query is claimed. No private PDF content was read. |
+| OC-03, OC-04 | The independent core tests exercise duplicate evidence, out-of-order completion, scoped forgetting, changing originals and interrupted publication. The adapter also fences a message arriving between dispatch and prompt preparation. | Test sources and controlled owner events, not live publication. |
+| OC-05 | The installed scheduler created two one-shot reminders through the paired operator. One was cancelled. After a Gateway restart, the remaining literal reminder appeared once without a model request at the due time. The independent opening types have separate eligibility checks. | Main conversation only. A stop between claiming a reminder and recording its text can lose that occurrence. |
+| OC-06, OC-08 | One assistant opening was read from history and referenced in the following model request. The client restored simulated Weixin history after disconnect. The offline route replay uses Tencent 2.4.10, SDK functions and synthetic inputs. | The replay projects some host events. It does not exercise login, a phone, a physical Mac shutdown or production networking. |
+| OC-09 | The CLI checked fresh, login-only and selected configurations. Reuse, wrong owner, mixed credentials, an existing receiver lock and changed settings are rejected. | A directory check cannot establish whether a remote listener has stopped. |
+
+A terminal assistant error can accompany an SDK success event. The adapter
+requires an actual completed answer before optional model work. Disabling
+ordinary provider retry alone did not stop two independent context checkpoint
+requests. The profile also disables automatic pre-compaction, idle summaries
+and automatic memory flush. A separate `before_model_request` policy stops
+the pinned host's overflow recovery from silently summarizing and retrying a
+request. With a synthetic `context_length_exceeded` response, the client got
+an error after one provider request, three earlier replies stayed in the
+same session and a fresh turn succeeded. Explicit notes use an owner-only action in the
+host workspace. The native memory index can lag a file update.
+
+One local rerun had less than 512 MiB free. The Gateway reported ready
+while plugin source loading failed. The launcher now checks the volume
+before startup. Both the conversation and reminder services must signal
+readiness before the Weixin receiver starts. The reminder test also checks
+registration and verifies the stored job marker before trusting a schedule.
+
+See the [operator guide](../../lulu-openclaw/README.md) for exact commands,
+known hold behavior, setup and rollback. Do not promote this evidence to a
+live Weixin delivery, a model quality evaluation or a release approval.
+
 ## Done criteria
 
-- [ ] Accepted decisions and their implementation boundaries are indexed.
-- [ ] Initiative and persona tests pass, including restart and withdrawal.
-- [ ] A real host loads the plugin and handles chat, tools and failures.
-- [ ] The pet keeps the same conversation and loses only local capabilities when offline.
-- [ ] The combined route handles an opening, a reply, a cancellation and a lost acknowledgment without duplicates.
-- [ ] Each result distinguishes fixtures, loopback, live provider, physical device and rollout.
+- [x] Accepted decisions and their implementation boundaries are indexed.
+- [x] Initiative and persona tests pass, including restart and withdrawal.
+- [x] A real host loads the plugin and handles chat, tools and failures.
+- [x] The pet keeps the same conversation and loses only local capabilities when offline.
+- [x] The isolated route covers opening and reply, cancellation and lost-acknowledgment recovery across the Gateway and client suites.
+- [ ] Check one live conversation across Weixin and the pet with the Mac powered off and back on, then confirm phone receipt separately.
+- [x] Each result distinguishes fixtures, loopback, live provider, physical device and rollout.
 
 ## Stop conditions and rollback
 

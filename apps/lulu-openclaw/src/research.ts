@@ -1,0 +1,103 @@
+import { createHash } from "node:crypto";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { Original } from "../core/types.ts";
+import type { Source } from "./config.ts";
+import { record } from "./model.ts";
+
+type Search = OpenClawPluginApi["runtime"]["webSearch"]["search"];
+type Read = (url: string, signal: AbortSignal) => Promise<Original | null>;
+
+export function candidateUrl(origin: string, raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > 1024 || !raw.startsWith(origin + "/")
+    || !/^https:\/\/[a-z0-9.-]+\/[a-zA-Z0-9/_~.-]+$/u.test(raw)) return;
+  const url = URL.parse(raw);
+  if (url?.origin === origin && raw === url.href && !url.username && !url.password) return raw;
+}
+
+// Search is a pointer only. No conversation text, model-generated query,
+// recognition excerpt or arbitrary off-origin URL crosses this boundary.
+export function research(sources: readonly Source[], search: Search, read: Read = guardedRead) {
+  return async (interest: { topic: string }, signal: AbortSignal) => {
+    const source = sources.find((s) => s.topic === interest.topic);
+    if (!source) return null;
+    const query = source.query ?? source.topic;
+    signal.throwIfAborted();
+    const { result } = await search({
+      args: { query: query + " site:" + new URL(source.origin).hostname, count: 5 },
+      signal, assertCurrent: () => signal.throwIfAborted(),
+    });
+    signal.throwIfAborted();
+    if (!Array.isArray(result.results)) return null;
+    for (const row of result.results.slice(0, 5)) {
+      const url = candidateUrl(source.origin, record(row) ? row.url : undefined);
+      if (!url) continue;
+      const original = await read(url, signal);
+      signal.throwIfAborted();
+      if (!original || original.url !== url) continue;
+      const text = (original.title + " " + original.excerpt).normalize("NFKC").toLowerCase();
+      if (text.includes(query.normalize("NFKC").toLowerCase())) return original;
+    }
+    return null;
+  };
+}
+
+const maxBytes = 384 * 1024;
+async function readText(response: Response, signal: AbortSignal) {
+  if (!response.body || Number(response.headers.get("content-length")) > maxBytes) return;
+  const stream = response.body.getReader();
+  try {
+    let length = 0;
+    let text = "";
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for (;;) {
+      signal.throwIfAborted();
+      const { value, done } = await stream.read();
+      if (done) return text + decoder.decode();
+      length += value.byteLength;
+      if (length > maxBytes) return;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await stream.cancel().catch(() => {});
+    stream.releaseLock();
+  }
+}
+
+// Only simple standalone articles with a literal title, date and paragraph
+// qualify. Opaque widgets, login pages and script-generated text do not.
+export function article(url: string, html: string, now: number): Original | null {
+  const plain = (v: string) => v.replace(/\s+/gu, " ").trim();
+  const document = html.replace(/<!--[\s\S]*?-->|<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, "");
+  const canonical = Array.from(document.matchAll(/<link\b[^>]*\brel=["']canonical["'][^>]*>/giu));
+  if (canonical.length !== 1 || /\bhref=["']([^"']+)["']/iu.exec(canonical[0][0])?.[1] !== url) return null;
+  const title = plain(/<title\b[^>]*>([^<]+)<\/title\s*>/iu.exec(document)?.[1] ?? "");
+  const date = /<time\b[^>]*\bdatetime=["']([^"']+)["']/iu.exec(document)?.[1];
+  const body = /<article\b[^>]*>([\s\S]*?)<\/article\s*>/iu.exec(document)?.[1];
+  if (!title || !date || !body || !/^\d{4}-\d\d-\d\d(?:T.*)?$/u.test(date)
+    || !Number.isFinite(Date.parse(date)) || Date.parse(date) > now) return null;
+  const excerpt = Array.from(body.matchAll(/<p\b[^>]*>([^<]{40,1800})<\/p\s*>/giu))
+    .map((m) => plain(m[1])).find((s) => s.length >= 40);
+  if (!excerpt) return null;
+  const version = createHash("sha256").update(JSON.stringify([url, title, date, excerpt])).digest("hex");
+  return { url, title, version, excerpt, fetchedAt: now };
+}
+
+export async function guardedRead(url: string, signal: AbortSignal): Promise<Original | null> {
+  const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
+  signal.throwIfAborted();
+  const request = await fetchWithSsrFGuard({
+    url, signal, requireHttps: true, maxRedirects: 0, timeoutMs: 8_000,
+    pinDns: true, capture: false, beforeRequest: () => signal.throwIfAborted(),
+    init: { credentials: "omit", headers: { Accept: "text/html", "Cache-Control": "no-cache" } },
+  });
+  try {
+    const r = request.response;
+    if (r.status !== 200 || request.finalUrl !== url
+      || !/^text\/html(?:;|$)/iu.test(r.headers.get("content-type") ?? "")) return null;
+    const html = await readText(r, signal);
+    signal.throwIfAborted();
+    return html ? article(url, html, Date.now()) : null;
+  } finally {
+    await request.release();
+  }
+}

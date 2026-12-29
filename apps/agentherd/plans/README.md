@@ -38,4 +38,4 @@ States: `TODO`, `IN PROGRESS`, `DONE`, `BLOCKED: <reason>`, `REJECTED: <reason>`
 | [024](024-lulu-online-service.md) | Recover receiving, retain usage and respect newer desktop decisions during catch-up | Lulu | M | 023 | IN PROGRESS (receive and paired Mac recovery, Mac guidance, usage policy, expired resume and cross-channel order tested locally) |
 | [025](025-bound-personal-profile.md) | Built-in owner controls and bounded research on the managed connection | Lulu | M | 024, ADR 0175, ADR 0176 | IN PROGRESS (code and offline configuration checks, field acceptance pending) |
 | [026](026-weixin-reply-window.md) | Keep receiving after refusal, estimate queued replies and recover reminders | Lulu | M | 024, 025 | IN PR, synthetic checks only |
-| [027](027-lulu-openclaw.md) | Continue one Lulu conversation on OpenClaw while the Mac is off | Lulu | L | ADRs 0180–0182 | IN PROGRESS |
+| [027](027-lulu-openclaw.md) | Continue one Lulu conversation on OpenClaw while the Mac is off | Lulu | L | ADRs 0180–0182 | Source preview, field checks pending |
