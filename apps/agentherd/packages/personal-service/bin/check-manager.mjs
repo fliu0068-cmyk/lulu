@@ -36,7 +36,12 @@ const originalsMode = process.argv[3] === "--originals";
 const profileMode = process.argv[3] === "--profile";
 assert.ok(
   process.argv.length === 3 ||
-    ((tokenPlanMode || continuityMode || renewalMode || usageMode || originalsMode || profileMode) &&
+    ((tokenPlanMode ||
+      continuityMode ||
+      renewalMode ||
+      usageMode ||
+      originalsMode ||
+      profileMode) &&
       process.argv.length === 4),
   "usage: check-manager.mjs LAYOUT [--token-plan|--continuity|--renewal|--usage|--originals|--profile]",
 );
