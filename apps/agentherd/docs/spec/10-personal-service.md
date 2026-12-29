@@ -1333,7 +1333,9 @@ Only the research selection accepts an extra `research` object. Choose one
 of two policies. Neither grants a watch or changes an existing permission.
 
 For dynamic discovery use `{"mode":"public-web"}`. The optional `origins`
-list limits original reads to those exact HTTPS origins. No topic, field,
+list limits original reads to those exact HTTPS origins. Supply one to 64
+distinct canonical origins without a path or trailing slash. Check each
+article URL separately, including its path, for both indexes. No topic, field,
 publisher or subscription is required at setup. The owner can name a topic
 alone. Without an explicit duration, a direct watch lasts seven days and
 its receipt states the deadline. A current independently reviewed practice
