@@ -70,6 +70,8 @@ export function createPersonalStore(client: PersonalClient) {
   let readAgain = false;
   let sending: Parameters<PersonalClient["send"]>[0] | undefined;
   let stopId: string | undefined;
+  // A temporary hole takes precedence in the UI, but cannot settle a lost reply.
+  let beforeGap: PersonalState["notice"];
   let through = 0;
   const pending = new Map<number, Message>();
   const lines = new Map<string, PersonalLine>();
@@ -143,6 +145,7 @@ export function createPersonalStore(client: PersonalClient) {
     pending.clear();
     seen.clear();
     through = 0;
+    beforeGap = undefined;
     sending = undefined;
     stopId = undefined;
     setState({ ...blank(), phase }, true);
@@ -175,6 +178,7 @@ export function createPersonalStore(client: PersonalClient) {
     // Retries share a key only while the same owner request is current. A new
     // local request can be stopped even before its timeline echo arrives.
     stopId = undefined;
+    if (beforeGap === "stop-unknown" || beforeGap === "stop-submitted") beforeGap = undefined;
     const { stopping, notice } = getState();
     if (stopping || notice === "stop-unknown" || notice === "stop-submitted") {
       setState({ stopping: false, notice: undefined });
@@ -235,6 +239,8 @@ export function createPersonalStore(client: PersonalClient) {
         drain();
         if (through === after && (through < page.latest || pending.size !== 0)) {
           if (missing) {
+            const { notice } = getState();
+            if (notice !== "gap") beforeGap = notice;
             setState({ notice: "gap" });
             throw new Error("missing messages");
           }
@@ -248,8 +254,9 @@ export function createPersonalStore(client: PersonalClient) {
       setState({
         phase: "online",
         lastSyncAt: Date.now(),
-        notice: getState().notice === "gap" ? undefined : getState().notice,
+        notice: getState().notice === "gap" ? beforeGap : getState().notice,
       });
+      beforeGap = undefined;
     } catch (error) {
       if (current === epoch && !revoked(error)) project();
       failed(error, current, scope);
@@ -435,7 +442,7 @@ export function createPersonalStore(client: PersonalClient) {
     if (!client.saveOriginal || phase !== "online" || !originals || originals.saving) return;
     const { rows } = originals;
     const saving = rows.find((item) => item.artifactId === artifactId && item.version === version);
-    if (!saving) return;
+    if (!saving || saving.pending) return;
     const current = epoch;
     const scope = deviceScope;
     setState({ originals: { rows, saving } });

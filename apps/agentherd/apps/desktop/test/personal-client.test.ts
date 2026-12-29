@@ -336,6 +336,32 @@ describe("Lulu personal conversation", () => {
     );
   });
 
+  it.each(["send", "stop"] as const)(
+    "restores the unknown %s result when a history gap closes without confirmation",
+    async (action) => {
+      const f = fixture([line(1)]);
+      await f.store.reconnect();
+      f.store.edit("private draft");
+      f.store.reply("m1");
+      f.client[action].mockRejectedValueOnce(new Error("lost response"));
+      await f.store[action]();
+      const hole = { messages: [line(3)], latest: 3 };
+      f.client.history.mockResolvedValueOnce(hole).mockResolvedValueOnce(hole);
+      await f.store.reconnect();
+      expect(f.store.getState()).toMatchObject({ sequence: 1, phase: "offline", notice: "gap" });
+      f.messages.push(line(2), line(3));
+      await f.store.reconnect();
+      expect(f.store.getState()).toMatchObject({
+        phase: "online",
+        sequence: 3,
+        notice: `${action}-unknown`,
+        draft: "private draft",
+        replyTo: "m1",
+      });
+      expect(f.client[action]).toHaveBeenCalledOnce();
+    },
+  );
+
   it("retries a lost stop response for the same owner turn, even after assistant updates", async () => {
     const f = fixture([line(1, { role: "owner", source: "desktop" })]);
     await f.store.reconnect();

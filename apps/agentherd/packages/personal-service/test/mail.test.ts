@@ -408,6 +408,161 @@ test.each(["other-owner", "unverified", "invalid-address"] as const)(
   },
 );
 
+test("a deferred mail step survives a restart even after its inbox turn was resolved", async () => {
+  const path = file();
+  const x = fixture(path, { satisfied: () => false });
+  const body = x.version();
+  const original = x.desk("通过后发给王老师");
+  x.decisions.push({ op: "send", recipient, body, when: "通过" });
+  const initial = await x.mail.handle(owner, original.id);
+  expect(initial.state).toBe("ready");
+  const privateTurn = x.desk("先别投，只写一版简历");
+  x.s.inbox.resolve(owner, privateTurn.seq, "unrelated");
+  x.s.close();
+  const y = fixture(path, { satisfied: () => true });
+  expect(y.s.actions.pauseReason(owner)).toBeUndefined();
+  expect(y.s.actions.pauseReason(owner, initial.actionId)).toBe("specific instruction unresolved");
+  expect((await y.mail.submit(owner, original.id)).state).toBe("ready");
+  expect(y.send).not.toHaveBeenCalled();
+});
+
+test.each([false, true])(
+  "after reopen a deferred ordinal needs durable evidence, legacy=%s",
+  async (legacy) => {
+    const path = file();
+    const x = fixture(path, { satisfied: () => false });
+    for (const draft of ["First", "Second"]) {
+      const input = x.desk(`通过后把${draft}发给王老师`);
+      x.decisions.push({
+        op: "compose-send",
+        draft,
+        recipient,
+        when: "通过",
+        pending: "unrelated",
+      });
+      expect((await x.mail.handle(owner, input.id)).state).toBe("ready");
+    }
+    const [first, second] = x.s.actions.list(owner);
+    const hold = x.desk("先别投，只写一版简历");
+    x.s.inbox.resolve(owner, hold.seq, "unrelated");
+    if (legacy) x.s.store.db.exec("DROP TABLE personal_mail_hold_order");
+    x.s.close();
+    const y = fixture(path, { satisfied: () => true });
+    const ordinal = y.s.inbox.desktop(owner, "ordinal", "第二封继续发。");
+    if (!ordinal) throw Error("missing continuation");
+    y.decisions.push({ op: "resume", request: second.source });
+    const result = await y.mail.handle(owner, ordinal.id);
+    expect(result.state).toBe(legacy ? "held" : "accepted");
+    if (legacy) {
+      expect(y.send).not.toHaveBeenCalled();
+      expect(y.s.actions.pauseReason(owner, second.id)).toBe("specific instruction unresolved");
+      const quote = y.s.inbox.desktop(owner, "quote", "继续发。", second.source);
+      if (!quote) throw Error("missing quote");
+      y.decisions.push({ op: "resume", request: second.source });
+      expect((await y.mail.handle(owner, quote.id)).state).toBe("accepted");
+    }
+    expect(y.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: "Second" }),
+      expect.any(AbortSignal),
+    );
+    expect(y.s.actions.pauseReason(owner, first.id)).toBe("specific instruction unresolved");
+  },
+);
+
+async function repeatedHolds(legacy: boolean, keepFirst = false) {
+  const path = file();
+  const x = fixture(path, { satisfied: () => false });
+  const queue = async (f: typeof x, draft: string) => {
+    const input = f.s.inbox.desktop(owner, `mail-${draft}`, `通过后把${draft}发给王老师`);
+    if (!input) throw Error("missing mail");
+    f.decisions.push({ op: "compose-send", draft, recipient, when: "通过", pending: "unrelated" });
+    expect((await f.mail.handle(owner, input.id)).state).toBe("ready");
+  };
+  const defer = (f: typeof x, key: string) => {
+    const hold = f.s.inbox.desktop(owner, key, "先别投，只写一版简历");
+    if (!hold) throw Error("missing hold");
+    f.s.inbox.resolve(owner, hold.seq, "unrelated");
+  };
+  await queue(x, "A");
+  await queue(x, "B");
+  defer(x, "old");
+  if (legacy) x.s.store.db.exec("DROP TABLE personal_mail_hold_order");
+  expect(x.send).not.toHaveBeenCalled();
+  x.s.close();
+
+  let ready = false;
+  const y = fixture(path, { satisfied: () => ready });
+  const [a, b] = y.s.actions.list(owner);
+  if (!keepFirst) y.s.timeline.publish(owner, "withdraw-a", "", "deleted", a.source);
+  await queue(y, "C");
+  defer(y, "new");
+  ready = true;
+  const c = y.s.actions.list(owner)[2];
+  const positions = y.s.store.db.prepare(`SELECT p.position FROM personal_action_holds h
+    LEFT JOIN personal_mail_hold_order p USING(owner,id,seq) WHERE h.owner=? AND h.id=? ORDER BY h.seq`);
+  expect(positions.all(owner, b.id).map((r) => r.position)).toEqual([
+    legacy ? null : 2,
+    keepFirst ? 2 : 1,
+  ]);
+  expect(positions.all(owner, c.id).map((r) => r.position)).toEqual([keepFirst ? 3 : 2]);
+  const resume = async (source: string, text: string, replyTo?: string) => {
+    y.decisions.push({ op: "resume", request: source });
+    return (await y.mail.handle(owner, y.desk(text, replyTo).id)).state;
+  };
+  return { ...y, a, b, c, resume };
+}
+
+test.each([
+  { legacy: false, quote: false },
+  { legacy: true, quote: false },
+  { legacy: false, quote: true },
+  { legacy: true, quote: true },
+])(
+  "repeated holds cannot turn lost evidence into permission, legacy=$legacy, quote=$quote",
+  async ({ legacy, quote }) => {
+    const { s, mail, send, b, c, resume } = await repeatedHolds(legacy);
+    expect(await resume(c.source, "第二封继续发。", quote ? c.source : undefined)).toBe("held");
+    for (const step of [b, c]) {
+      expect((await mail.submit(owner, step.source)).state).toBe("ready");
+      expect(s.actions.pauseReason(owner, step.id)).toBe("specific instruction unresolved");
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(s.actions.list(owner).map((a) => a.state)).toEqual(["cancelled", "ready", "ready"]);
+    const reference = quote
+      ? s.timeline.findEvent(owner, `assistant:mail-result:${c.source}:ready`)?.id
+      : c.source;
+    expect(reference).toBeTruthy();
+    expect(await resume(c.source, "继续发。", reference)).toBe("accepted");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: "C" }),
+      expect.any(AbortSignal),
+    );
+    expect(s.actions.pauseReason(owner, b.id)).toBe("specific instruction unresolved");
+  },
+);
+
+test("repeated holds preserve a consistent ordinal", async () => {
+  const { s, send, a, b, c, resume } = await repeatedHolds(false, true);
+  expect(await resume(b.source, "第二封继续发。")).toBe("accepted");
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "B" }),
+    expect.any(AbortSignal),
+  );
+  for (const step of [a, c])
+    expect(s.actions.pauseReason(owner, step.id)).toBe("specific instruction unresolved");
+});
+
+test("repeated holds ignore a withdrawn competitor with a missing position", async () => {
+  const { s, send, b, c, resume } = await repeatedHolds(true);
+  s.timeline.publish(owner, "withdraw-b", "", "deleted", b.source);
+  expect(await resume(c.source, "第二封继续发。")).toBe("accepted");
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "C" }),
+    expect.any(AbortSignal),
+  );
+  expect(s.actions.list(owner).map((a) => a.state)).toEqual(["cancelled", "cancelled", "accepted"]);
+});
+
 test("T13: a timeout after a successful save survives reopen, lookups cannot resend", async () => {
   const path = file();
   const send = vi.fn(async () => {
