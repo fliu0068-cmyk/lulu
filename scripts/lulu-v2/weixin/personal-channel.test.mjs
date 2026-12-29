@@ -362,8 +362,22 @@ test("a reply window uses the original phone time, even after empty polls, resta
   assert.equal(await channel.flush(),0);
   assert.equal(sent.length,1);
   assert.equal(service.inbox.binding(owner).blocked,0);
+  // A backwards adjustment and a restart must not make that old receipt usable again.
+  clock -= 90_000;
+  channel.receive({previous:"three",next:"regressed",continuous:true,messages:[]});
+  assert.equal(channel.canSend(),false);
+  channel.close();
+  service.close();
+  service = open();
+  channel = personalChannel(service,account,transport);
+  assert.equal(channel.restore(),true);
+  channel.receive({previous:"regressed",next:"drained",continuous:true,messages:[]});
+  assert.equal(channel.replyWindow().state,"unknown");
+  assert.equal(channel.canSend(),false);
+  assert.equal(await channel.flush(),0);
+  assert.equal(sent.length,1);
   const fresh = {...message("next","12",clock),context_token:crypto.randomUUID()};
-  channel.receive({previous:"three",next:"four",continuous:true,messages:[fresh]});
+  channel.receive({previous:"drained",next:"four",continuous:true,messages:[fresh]});
   await service.idle(owner);
   assert.equal(channel.canSend(),true);
   assert.equal(channel.replyWindow().accepted,0);

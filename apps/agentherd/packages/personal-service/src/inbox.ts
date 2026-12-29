@@ -292,6 +292,7 @@ export class Inbox {
         return [];
       }
       const now = this.store.now();
+      this.store.replyWindow.checkpointTime(owner, now);
       const received: Message[] = [];
       const messages = batch.messages.filter(
         (m) =>

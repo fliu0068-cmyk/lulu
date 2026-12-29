@@ -10,7 +10,7 @@ import { Interests } from "./interests.ts";
 import { PersonalMail } from "./mail.ts";
 import { OwnerMemory } from "./memory.ts";
 import { Presence } from "./presence.ts";
-import { pendingReports } from "./reminder-delivery.ts";
+import { pendingReminders } from "./reminder-delivery.ts";
 import { hasReminders, installReminders, retireReminderReports } from "./reminders.ts";
 import { installReplyWindow } from "./reply-window.ts";
 import { Research } from "./research.ts";
@@ -214,7 +214,7 @@ export function verifyInactive(db: DatabaseSync) {
     hasReminders(db) &&
     db
       .prepare(
-        `SELECT 1 FROM personal_reminders WHERE reason IS NULL OR reason IN ${pendingReports} LIMIT 1`,
+        `SELECT 1 FROM personal_reminders WHERE reason IS NULL OR reason IN ${pendingReminders} LIMIT 1`,
       )
       .get()
   )

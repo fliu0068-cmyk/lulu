@@ -1160,7 +1160,15 @@ Schedule and move a reminder across the deadline. Preserve cancellation through
 catch-up. Allow one still-valid first submission at 30 minutes late, then repeat
 at 30 minutes plus 1 ms and expect only a grouped report. Reject the report and
 check that it produces no follow-up loop. Restart with unknown or accepted parts.
-Never send those parts again. These fixtures cannot establish phone visibility.
+Never send those parts again. Roll the service clock back 90 seconds after
+expiry, drain and restart. Verify that only a fresh eligible owner text restores
+sending. Roll back a receive transaction across expiry and retry the checkpoint.
+After 31 minutes, move an untouched appointment with a fresh instruction before
+and after retirement. Only the revised reminder may fire. Hold the same request
+from backlog. Move it only on a fresh owner request. With two appointments,
+restart after a recovered move. Fire the unrelated one, cancel the paused one
+and suppress its obsolete prompt. Refuse to rearm seen, accepted, unknown or rejected parts.
+These fixtures cannot establish phone visibility.
 
 ### E2E-LULU-EXPLICIT-REMINDERS
 

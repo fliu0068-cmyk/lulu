@@ -767,11 +767,21 @@ export class PersonalService {
             if (appointment.op === "cancel") this.reminders?.apply(input, appointment, true);
             if (decision.memory?.length && this.memory)
               this.memory.apply(owner, input.id, decision.memory);
+            // A recovered, single-purpose move can pause its exact target. Only
+            // a subsequent live command may create the replacement occurrence.
+            const pauseMove =
+              appointment.op === "reschedule" &&
+              last.reason === "recovered" &&
+              input.source === "weixin" &&
+              decision.pending === "unrelated" &&
+              !hasEffects &&
+              !decision.memory?.length &&
+              !decision.interests?.length;
             const hold =
               !!decision.pickup ||
               !!decision.save ||
               appointment.op === "uncertain" ||
-              (!last.actionable && appointment.op !== "cancel");
+              (!last.actionable && appointment.op !== "cancel" && !pauseMove);
             if (decision.interests !== undefined) {
               if (!this.proactive) throw Error("attention unavailable");
               const note = this.proactive.apply(

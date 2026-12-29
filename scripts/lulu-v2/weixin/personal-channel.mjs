@@ -308,8 +308,8 @@ export function personalChannel(service, account, transport) {
       releaseStatus();
       stopOpenings?.();
       stopReminders?.();
-      detach();
       try {
+        detach();
         // Detaching this listener must not leave a reusable drain for an appointment.
         if (scheduled && service.store.db.isOpen && active()) service.inbox.suspend(binding);
       } finally {

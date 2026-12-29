@@ -7,6 +7,7 @@ import {
   isSummary,
   labelLateParts,
   lateAllowance,
+  pendingReminders,
   pendingReports,
   retireUnsent,
   summarize,
@@ -77,7 +78,7 @@ export function hasReminders(db: DatabaseSync) {
 export function retireReminderReports(db: DatabaseSync, owner?: string) {
   if (!hasReminders(db)) return;
   db.prepare(`UPDATE personal_reminders SET reason='retired'
-    WHERE (? IS NULL OR owner=?) AND reason IN ${pendingReports}`).run(
+    WHERE (? IS NULL OR owner=?) AND reason IN ${pendingReminders}`).run(
     owner ?? null,
     owner ?? null,
   );
@@ -93,7 +94,7 @@ export function stopReminders(db: DatabaseSync, owner: string, through: number) 
     ORDER BY d.started DESC, d.part DESC LIMIT 1`)
     .get(owner, through);
   db.prepare(`UPDATE personal_reminders SET reason='stopped',cancelledBy=?
-    WHERE owner=? AND seq<=? AND (reason IS NULL OR reason IN ${pendingReports})`).run(
+    WHERE owner=? AND seq<=? AND (reason IS NULL OR reason IN ${pendingReminders})`).run(
     through,
     owner,
     through,
@@ -174,7 +175,7 @@ export class Reminders {
     // Limit disclosure to outstanding appointments and an explicitly referenced result.
     const candidates = this.store.db
       .prepare(`SELECT * FROM personal_reminders r WHERE r.owner=?
-      AND r.generation=? AND (r.reason IN ${pendingReports} OR (r.reason IS NULL AND (r.message IS NULL OR r.message=? OR EXISTS (
+      AND r.generation=? AND (r.reason IN ${pendingReminders} OR (r.reason IS NULL AND (r.message IS NULL OR r.message=? OR EXISTS (
         SELECT 1 FROM personal_delivery d WHERE d.owner=r.owner AND d.generation=r.generation
           AND d.message=r.message AND d.state IN ('ready','submitting','unknown')))))
       ORDER BY r.seq`)
@@ -206,7 +207,7 @@ export class Reminders {
     if (input.owner !== this.options.owner) return;
     this.store.db
       .prepare(`UPDATE personal_reminders AS r SET reviewed=?
-      WHERE owner=? AND (reason IS NULL OR reason IN ${pendingReports}) AND reviewed<? AND NOT EXISTS (
+      WHERE owner=? AND (reason IS NULL OR reason IN ${pendingReminders}) AND reviewed<? AND NOT EXISTS (
         SELECT 1 FROM personal_inbox i WHERE i.owner=r.owner AND i.seq>r.reviewed AND i.seq<?)`)
       .run(input.seq, input.owner, input.seq, input.seq);
     this.store.changedFor(input.owner);
@@ -250,10 +251,16 @@ export class Reminders {
       decision.span[1] !== input.text.length
     )
       throw Error("untrusted reminder instruction");
+    const pauseMove =
+      narrowOnly &&
+      decision.op === "reschedule" &&
+      source.actionable === 0 &&
+      source.reason === "recovered" &&
+      source.generation === binding.generation &&
+      input.source === "weixin";
     if (
       decision.op !== "cancel" &&
-      (narrowOnly ||
-        source.actionable !== 1 ||
+      ((!pauseMove && (narrowOnly || source.actionable !== 1)) ||
         this.store.head(owner).latest !== seq ||
         this.pending(owner) ||
         !Number.isSafeInteger(decision.due) ||
@@ -271,35 +278,30 @@ export class Reminders {
       previous = db
         .prepare(`SELECT * FROM personal_reminders
         WHERE owner=? AND generation=? AND id=? AND revision=? AND seq<?
-          AND (reason IS NULL OR reason IN ${pendingReports})`)
+          AND (reason IS NULL OR reason IN ${pendingReminders})`)
         .get(owner, binding.generation, target, revision, seq) as unknown as Reminder | undefined;
-      if (
-        !previous ||
-        (decision.op === "reschedule" &&
-          (!this.valid(previous, seq) ||
-            (previous.message &&
-              (this.store.now() > previous.due + lateAllowance ||
-                db
-                  .prepare(`SELECT 1 FROM personal_delivery WHERE owner=? AND generation=?
-                    AND message=? AND (state!='ready' OR attempts>0 OR seen=1) LIMIT 1`)
-                  .get(owner, binding.generation, previous.message)))))
-      )
+      if (!previous || (decision.op === "reschedule" && !this.canMove(previous, seq)))
         throw Error("stale reminder target");
+      const pausedBy =
+        previous.reason === "move-pending" && previous.cancelledBy !== null
+          ? this.timeline.at(owner, previous.cancelledBy)
+          : undefined;
       const acknowledgment = this.timeline.findEvent(
         owner,
-        `assistant:appointment:${previous.source}`,
+        `assistant:appointment:${pausedBy?.id ?? previous.source}`,
       )?.id;
       if (
         input.replyTo &&
         input.replyTo !== previous.source &&
+        input.replyTo !== pausedBy?.id &&
         input.replyTo !== previous.message &&
         input.replyTo !== acknowledgment
       )
         throw Error("conflicting reminder reference");
       db.prepare(`UPDATE personal_reminders SET cancelledBy=?,reason=?
-        WHERE owner=? AND id=? AND revision=? AND (reason IS NULL OR reason IN ${pendingReports})`).run(
+        WHERE owner=? AND id=? AND revision=? AND (reason IS NULL OR reason IN ${pendingReminders})`).run(
         seq,
-        decision.op === "cancel" ? "cancelled" : "rescheduled",
+        decision.op === "cancel" ? "cancelled" : pauseMove ? "move-pending" : "rescheduled",
         owner,
         target,
         revision,
@@ -314,7 +316,9 @@ export class Reminders {
     }
     this.reviewed(input);
     let receipt: string;
-    if (decision.op === "cancel") {
+    if (pauseMove && previous) {
+      receipt = `原定 ${appointmentTime(previous)} 的提醒已暂停。断线期间收到的改期没有自动生效。请重新说明这条提醒的新时间，或告诉我取消它。`;
+    } else if (decision.op === "cancel") {
       const submitted = previous?.message
         ? db
             .prepare(`SELECT state FROM personal_delivery
@@ -392,6 +396,20 @@ export class Reminders {
         AND (? IS NULL OR seq<?) LIMIT 1`)
         .get(owner, row.reviewed, before ?? null, before ?? null)
     );
+  }
+
+  // The late cutoff retires the old delivery. A new live instruction may still move
+  // that exact revision until it is reported, provided no part was seen or submitted.
+  private canMove(row: Reminder, before: number) {
+    const retired = row.reason === "missed-pending" || row.reason === "move-pending";
+    if (!this.valid(row, before, retired)) return false;
+    if (!row.message) return true;
+    const parts = this.store.db
+      .prepare(`SELECT COUNT(*) AS total,
+        SUM(CASE WHEN state=? AND attempts=0 AND seen=0 THEN 1 ELSE 0 END) AS untouched
+        FROM personal_delivery WHERE owner=? AND generation=? AND message=?`)
+      .get(retired ? "cancelled" : "ready", row.owner, row.generation, row.message);
+    return !!parts?.total && parts.total === parts.untouched;
   }
 
   /** Record only the just-rejected occurrence. Historical failures and reports are not replayable. */

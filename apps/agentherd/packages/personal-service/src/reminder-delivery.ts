@@ -53,7 +53,10 @@ export function retireUnsent(db: DatabaseSync, row: Reminder) {
     WHERE owner=? AND occurrence=? AND reason IS NULL`).run(reason, row.owner, row.occurrence);
 }
 
-export const pendingReports = "('missed-pending','rejected-pending','partial-pending')";
+const reports = "'missed-pending','rejected-pending','partial-pending'";
+export const pendingReports = `(${reports})`;
+// A move awaiting a fresh instruction is never a missed-delivery report.
+export const pendingReminders = `(${reports},'move-pending')`;
 
 function summaryKey(row: Pick<Reminder, "generation" | "occurrence">) {
   return `reminder:summary:${digest(JSON.stringify([row.generation, row.occurrence]))}`;

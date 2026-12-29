@@ -7,9 +7,11 @@ export const replyPeriod = 86_400_000;
 // These are advisory thresholds for a warning, never provider quotas or send gates.
 const nearDeadline = 15 * 60_000;
 const highVolume = 8;
+// The existing gate is monotonic per event: 0 permits, 1 is a refusal, 2 seals expiry.
+const expiredGate = 2;
 type Evidence = { at: number; id: string; checkpoint: number };
 type WindowKey = { owner: string; scope: string; seq: number };
-type Live = WindowKey & Evidence;
+type Live = WindowKey & Evidence & { expiry?: "observed" | "saved" };
 type Row = WindowKey & {
   at: number;
   accepted: number;
@@ -96,8 +98,35 @@ export class ReplyWindow {
       .get(owner) as unknown as Row | undefined;
   }
 
+  // Status reads may notice expiry but never write to the database. Checkpoint
+  // that observation on the next poll, submission check or listener transition.
+  checkpointTime(owner: string, now: number) {
+    const current = this.live.get(owner);
+    if (
+      !current ||
+      current.expiry === "saved" ||
+      (!current.expiry && now < current.at + replyPeriod)
+    )
+      return;
+    current.expiry = "observed";
+    this.store.write(() => {
+      this.store.db
+        .prepare(`UPDATE personal_reply_window SET limited=?
+          WHERE owner=? AND scope=? AND seq=? AND limited<?`)
+        .run(expiredGate, owner, current.scope, current.seq, expiredGate);
+    });
+    // A surrounding receive transaction may still roll back. A later check can
+    // confirm the durable gate after commit or retry the same conditional update.
+    if (!this.store.db.isTransaction) current.expiry = "saved";
+  }
+
   detach(account: Account) {
-    if (this.live.get(account.owner)?.scope === scopeOf(account)) this.live.delete(account.owner);
+    if (this.live.get(account.owner)?.scope !== scopeOf(account)) return;
+    try {
+      this.checkpointTime(account.owner, this.store.now());
+    } finally {
+      this.live.delete(account.owner);
+    }
   }
 
   attach(account: Account, evidence: Evidence): boolean {
@@ -129,6 +158,7 @@ export class ReplyWindow {
       .get(owner, generation, event, at, owner, generation, checkpoint);
     if (!actual) return false;
     const seq = Number(actual.seq);
+    this.checkpointTime(owner, this.store.now());
     const admitted = this.store.write(() => {
       installReplyWindow(db);
       const row = this.row(owner);
@@ -162,6 +192,7 @@ export class ReplyWindow {
     });
     if (!admitted) return false;
     this.live.set(owner, { owner, scope, seq, id, at, checkpoint });
+    this.checkpointTime(owner, Math.max(binding.checked, this.store.now()));
     return true;
   }
 
@@ -182,8 +213,17 @@ export class ReplyWindow {
     if (!row || row.scope !== current.scope || row.seq !== current.seq || row.at !== current.at)
       return { ...empty, state: "unknown" };
     const expiresAt = row.at + replyPeriod;
+    if (row.limited === expiredGate)
+      current.expiry = this.store.db.isTransaction ? "observed" : "saved";
+    if (asOf >= expiresAt) current.expiry ??= "observed";
     const state =
-      asOf < row.at ? "unknown" : asOf >= expiresAt ? "elapsed" : row.limited ? "limited" : "open";
+      asOf >= expiresAt
+        ? "elapsed"
+        : asOf < row.at || current.expiry
+          ? "unknown"
+          : row.limited
+            ? "limited"
+            : "open";
     return {
       state,
       asOf,
@@ -196,12 +236,16 @@ export class ReplyWindow {
 
   allows(account: Account, evidence: Evidence) {
     const live = this.live.get(account.owner);
+    if (
+      !live ||
+      live.scope !== scopeOf(account) ||
+      live.at !== evidence.at ||
+      live.id !== evidence.id ||
+      live.checkpoint !== evidence.checkpoint
+    )
+      return false;
+    this.checkpointTime(account.owner, this.store.now());
     return (
-      !!live &&
-      live.scope === scopeOf(account) &&
-      live.at === evidence.at &&
-      live.id === evidence.id &&
-      live.checkpoint === evidence.checkpoint &&
       !this.store.binding(account.owner)?.recovering &&
       this.snapshot(account.owner).state === "open"
     );

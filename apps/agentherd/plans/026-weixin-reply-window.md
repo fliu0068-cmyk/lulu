@@ -17,6 +17,16 @@ and [025](025-bound-personal-profile.md).
 5. Check [the synthetic scenario](../docs/spec/07-delivery.md#e2e-lulu-weixin-reply-window).
    Stop on a second submission, wrong identity, exposed credential or stale approval.
 
+## Recovery checks
+
+- After a clock correction, keep an observed expiry closed across a poll,
+  restart and reattachment. Require a fresh eligible event to resume.
+- Separate a live revision from a recovered request. After the old cutoff,
+  an exact, untouched occurrence can still move until it has been reported.
+  A recovered request can only narrow work or leave it on hold. Check a
+  fresh reissue and cancellation of a paused move across restart, and prove
+  that the second appointment can still fire independently.
+
 ## Scope
 
 The implementation uses simulated providers. No live phone, alternate

@@ -534,7 +534,14 @@ remain the trusted interpreter's responsibility. No phrase parser runs at wake.
 Store the original event, body version and offsets, binding generation, due time,
 zone, revision and occurrence key. A change names an exact owner revision. Retire
 its pending confirmation and phone parts in the same transaction. A recovered or
-superseded turn may cancel but cannot create or move an appointment. A late input
+superseded turn may cancel but cannot create or move an appointment. If the
+latest recovered phone instruction unambiguously moves one untouched revision
+and has no other effects, pause just that revision. Ask the owner to specify
+a new time or cancel it in a fresh instruction. A paused move survives restart,
+does not produce a missed report and cannot block unrelated appointments.
+Retire its unsent prompt on revision or cancellation and retire the pause on
+stop, verified renewal or detached recovery. Keep mixed or uncertain requests
+on hold. A late input
 or a turn missed by the interpreter freezes prior work. Link one pause status to
 an unresolved earlier change even if the latest question gets an answer. Commit
 a completed unrelated reminder judgment before waiting for ordinary chat. A
@@ -566,6 +573,11 @@ reply credential can establish a window. Measure 24 elapsed hours from
 event time during catch-up. Never advance time for a duplicate, an older event,
 a desktop echo, an outbound call, an empty poll, or a restored credential.
 A real successful empty drain is still required after a receive gap.
+Once the service observes expiry, moving its clock back into the old period
+must return unknown and keep sending closed. Status reads latch the observation
+in memory without writing to SQLite. A poll, submission check or listener
+transition checkpoints it for that exact event. A rolled-back transaction
+cannot reopen it. Only a new eligible owner event can start another period.
 
 The optional manager status field `replyWindow` is a closed projection. Use
 `state` (waiting, open, elapsed, limited, unknown), `asOf`, `lastInboundAt`,
@@ -593,7 +605,12 @@ These defaults are advisory. Do not stop at a guessed count. After the deadline,
 wait for a fresh owner message. Within 30 minutes of the appointment, inclusive,
 allow still-current unsent work after all checks. From one minute late include
 the original time. Retain a single timeline original. Retire overdue confirmations.
-Past 30 minutes, retire unsent parts. Group missed, partial and refused outcomes
+Past 30 minutes, retire unsent parts. A fresh owner instruction may move
+an unreported, untouched occurrence to a new future time, including while a
+missed report is pending. Require the exact revision, original body and
+untouched delivery evidence. Never create the revision from backlog, a seen
+part or any prior submission. Retire the old confirmation and suppress its
+pending report in the same transaction. Group missed, partial and refused outcomes
 by original time without copying private text. Do not include accepted or ambiguous
 submissions as failures. A refused report does not generate another report.
 Stops, changed identity, renewed login and offline recovery retire old reports.

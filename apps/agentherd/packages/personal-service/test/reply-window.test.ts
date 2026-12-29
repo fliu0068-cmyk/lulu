@@ -202,3 +202,43 @@ test("non-owner material or an unresolved reference cannot renew a limited windo
   ).toBe(false);
   expect(win.snapshot(owner).state).toBe("limited");
 });
+
+test("a backwards clock cannot reopen a window that has already elapsed", () => {
+  const { win, receive, advance, service } = setup();
+  const original = receive("701");
+  expect(win.attach(account, original)).toBe(true);
+  advance(day);
+  const changes = () => service.store.db.prepare("SELECT total_changes() AS n").get()?.n;
+  const before = changes();
+  expect(win.snapshot(owner).state).toBe("elapsed");
+  advance(-90_000);
+  expect(win.snapshot(owner).state).toBe("unknown");
+  expect(changes()).toBe(before);
+  expect(win.allows(account, original)).toBe(false);
+  expect(win.begin(account, original)).toBeUndefined();
+  win.detach(account);
+  expect(win.attach(account, original)).toBe(true);
+  expect(win.snapshot(owner).state).not.toBe("open");
+  const fresh = receive("702");
+  expect(win.attach(account, fresh)).toBe(true);
+  expect(win.allows(account, fresh)).toBe(true);
+});
+
+test("a rolled-back poll cannot discard observed expiry or prevent a later checkpoint", () => {
+  const { service, win, receive, advance } = setup();
+  const original = receive("711");
+  expect(win.attach(account, original)).toBe(true);
+  advance(day);
+  expect(() =>
+    service.store.write(() => {
+      win.checkpointTime(owner, service.store.now());
+      expect(win.snapshot(owner).state).toBe("elapsed");
+      throw Error("poll failed");
+    }),
+  ).toThrow("poll failed");
+  advance(-1000);
+  expect(win.snapshot(owner).state).toBe("unknown");
+  win.detach(account);
+  expect(win.attach(account, original)).toBe(true);
+  expect(win.allows(account, original)).toBe(false);
+});

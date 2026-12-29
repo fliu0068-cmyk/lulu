@@ -1238,3 +1238,129 @@ test("a cancellation in the recovery backlog prevents an overdue report and its 
   expect(b.s.reminders?.list()[0].reason).toBe("cancelled");
   expect(h.sent.every((text) => !text.includes(body) && !text.includes("错过"))).toBe(true);
 });
+
+test.each(["live", "retired", "backlog"])(
+  "a %s revision cannot replay the overdue reminder",
+  async (mode) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    const input = await a.send(request, false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const [old] = a.openings();
+    a.close();
+    vi.setSystemTime(due + 31 * 60_000);
+    const b = h.open();
+    b.channel.startReminders();
+    const change = "Move this unsent reminder to one minute from now.";
+    const revised = Date.now() + 60_000;
+    h.decisions.set(change, {
+      op: "reschedule",
+      target: { id: input.id, revision: 1 },
+      span: [0, change.length],
+      due: revised,
+    });
+    if (mode === "backlog") {
+      b.page([b.raw(change)], true);
+      expect(await b.channel.flush()).toBe(0);
+      b.page([]);
+      await b.s.idle(owner);
+      await b.channel.flush();
+      expect(b.s.reminders?.list()).toHaveLength(1);
+      expect(h.sent.every((text) => !text.includes(body) && !text.includes("错过"))).toBe(true);
+      expect(b.s.reminders?.list()[0].reason).toBe("move-pending");
+      expect(h.sent.filter((text) => text.includes("改期没有自动生效"))).toHaveLength(1);
+    } else b.page([]);
+    if (mode === "retired") {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(b.s.reminders?.list()[0].reason).toBe("missed-pending");
+    }
+    await b.send(change);
+    await b.channel.flush();
+    expect(b.s.reminders?.list()).toMatchObject([
+      { reason: "rescheduled", revision: 1 },
+      { reason: null, revision: 2, due: revised },
+    ]);
+    expect(b.s.delivery.parts(owner, old.id)).toMatchObject([{ state: "cancelled", attempts: 0 }]);
+    expect(h.sent.every((text) => !text.includes(body) && !text.includes("错过"))).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.sent.filter((text) => text.includes(body))).toEqual([body]);
+  },
+);
+
+test.each(["accepted", "unknown", "rejected", "seen"])(
+  "a new revision cannot rearm an %s occurrence",
+  async (outcome) => {
+    const h = fixture();
+    const a = h.open();
+    a.channel.startReminders();
+    const input = await a.send(request, outcome !== "seen");
+    if (outcome === "unknown") h.submit.mockResolvedValueOnce({});
+    if (outcome === "rejected") h.submit.mockResolvedValueOnce({ ret: -2 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const [old] = a.openings();
+    if (outcome === "seen") a.s.delivery.seen(owner, old.id);
+    else expect(a.s.delivery.parts(owner, old.id)[0].state).toBe(outcome);
+    const change = "Move the old occurrence to the next minute.";
+    h.decisions.set(change, {
+      op: "reschedule",
+      target: { id: input.id, revision: 1 },
+      span: [0, change.length],
+      due: Date.now() + 60_000,
+    });
+    await a.send(change);
+    await a.channel.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(a.s.reminders?.list()).toHaveLength(1);
+    expect(h.sent.filter((text) => text.includes(body))).toHaveLength(outcome === "seen" ? 0 : 1);
+  },
+);
+
+test("a recovered move pauses only its target across restart and a fresh cancellation retires its prompt", async () => {
+  const h = fixture();
+  const first = h.open();
+  const input = await first.send(request);
+  const otherBody = "Check the oven.";
+  const other = `At midnight. ${otherBody}`;
+  h.decisions.set(other, schedule(other, otherBody));
+  await first.send(other);
+  first.close();
+
+  const recovered = h.open();
+  recovered.channel.startReminders();
+  const target = { id: input.id, revision: 1 };
+  const change = "Move the meeting alert one hour later.";
+  h.decisions.set(change, {
+    op: "reschedule",
+    target,
+    span: [0, change.length],
+    due: due + 3_600_000,
+  });
+  recovered.page([recovered.raw(change)], true);
+  recovered.page([]);
+  await recovered.s.idle(owner);
+  expect(recovered.s.reminders?.list()).toMatchObject([
+    { reason: "move-pending", revision: 1 },
+    { reason: null, revision: 1 },
+  ]);
+  const prompt = recovered.history().at(-1);
+  expect(prompt?.text).toContain("改期没有自动生效");
+  recovered.close();
+
+  const current = h.open();
+  expect(current.channel.restore()).toBe(true);
+  current.channel.startReminders();
+  current.page([]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.sent).toEqual([otherBody]);
+  const cancel = "Cancel the meeting reminder.";
+  h.decisions.set(cancel, { op: "cancel", target, span: [0, cancel.length] });
+  await current.send(cancel);
+  await current.channel.flush();
+  expect(current.s.reminders?.list()[0].reason).toBe("cancelled");
+  expect(current.s.delivery.parts(owner, prompt?.id ?? "")[0].state).toBe("cancelled");
+  expect(h.sent.some((text) => text.includes("已取消"))).toBe(true);
+  expect(h.sent.every((text) => !text.includes(body) && !text.includes("改期没有自动生效"))).toBe(
+    true,
+  );
+});
