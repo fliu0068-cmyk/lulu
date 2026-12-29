@@ -113,6 +113,36 @@ export class HistoryImport {
     db.exec(schema);
   }
 
+  /** Only the service writer upgrades old projections. Query-only archive
+   * readers and backup verification must never change the source. */
+  retireLegacyWithdrawals() {
+    if (!this.#db.isTransaction) throw Error("Archive upgrade requires the writer");
+    const owners = new Set<string>();
+    const rows = this.#db
+      .prepare(`SELECT r.*,p.owner AS verified FROM pi_records r
+      LEFT JOIN pi_profiles p ON p.profile=r.profile WHERE r.deleted=0
+      AND r.type IN ('message','document','html','attachment')
+      AND json_extract(r.item,'$.state')='withdrawn'`)
+      .all();
+    for (const row of rows) {
+      const owner = String(row.owner);
+      const profile = String(row.profile);
+      const item = JSON.parse(String(row.item)) as SourceRecord;
+      if (
+        row.verified !== owner ||
+        item.type !== row.type ||
+        item.id !== row.source ||
+        item.version !== row.version ||
+        row.object !== sourceKey(owner, profile, item) ||
+        row.proof !== digest(String(row.item))
+      )
+        throw Error("Archive withdrawal failed integrity check");
+      this.#retire(owner, profile, item);
+      owners.add(owner);
+    }
+    return owners;
+  }
+
   run(owner: string, batch: ImportSnapshot): ImportReport {
     requireId(owner);
     requireId(batch.profile);

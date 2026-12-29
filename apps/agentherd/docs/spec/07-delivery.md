@@ -899,6 +899,10 @@ only in the offline audit. List, read and look up a saved sibling edition
 on the simulated device and through the evidence and pickup selectors.
 Edit the last visible edition when the next slot is private. Verify a
 separate conflict copy and the unchanged private audit proof.
+Reopen an old writer's two-edition withdrawal without replay. Check device
+pages, context, search, unrelated receipts, a reply link and a second restart.
+Measure the retained bytes of a complete and partial retired original. Neither
+can produce a known physical peak from the visible inventory alone.
 These checks never open an existing profile or measure real archive sizes.
 
 ### E2E-LULU-SCOPED-MEMORY
