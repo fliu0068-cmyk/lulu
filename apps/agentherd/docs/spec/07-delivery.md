@@ -1133,13 +1133,19 @@ check that the later claim cannot submit it.
 
 In `mail-service.test.ts`, make an earlier condition true while the
 classifier labels a direct pause as unrelated conversation. Insert a named
-recipient or the letter before the delivery verb. Repeat with a later message
+recipient or the letter before the delivery verb. Move the addressed letter
+before the restriction too. Distinguish a name ending in 发 followed by a
+phone call from the same name followed by a mail command. Repeat with a later message
 in the same batch and after restart. Compare a reported pause, a title,
 a private draft, a new independent request and a targeted continuation.
 In `mail.test.ts` and `mail-delivery.test.ts`, try submitting manually,
 reopening and ticking a due week. Count zero submissions while held.
 In `recovery-checkpoints.test.ts`, recover holds with and without the
 optional order table and reject loss of a recorded order.
+In `scripts/lulu-v2/weixin/personal-channel.test.mjs`, produce the draft
+through the writer. A mixed or unsupported correction from the owner must
+block the next send. Outsider messages must leave the exact body and recipient
+intact. Replaying either page must not submit again.
 
 ### E2E-LULU-PERSONAL-MAIL
 

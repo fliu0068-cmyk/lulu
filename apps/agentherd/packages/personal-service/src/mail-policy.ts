@@ -199,6 +199,16 @@ function defersDeliveryClause(words: string) {
   if (!verb) return false;
   if (verb.index === 0) return true;
   const object = rest.slice(0, verb.index).trim();
+  // A name ending in 发 can be the object of an unrelated call or greeting.
+  // Keep a later delivery verb eligible even when the name contains 发.
+  if (
+    verb[0] === "发" &&
+    /^(?:给|向|替|帮|对)/u.test(object) &&
+    /^(?:打电话|回电话|打招呼|打分|评分|问好|道歉|回电|留言)[了吧啊嘛呀呢哦啦 ]*$/u.test(
+      rest.slice(verb.index + 1).trim(),
+    )
+  )
+    return false;
   return (
     /^(?:把|将|给|向|往|替|帮|对)(?:[\p{L}\p{N}\p{M}._+@·\s-]{0,300})$/u.test(object) ||
     /^(?:(?:这|那|上一|之前的|刚才的)?封(?:邮件|信)?|邮件|信件|原邮件|旧信)(?:再|继续)?$/u.test(
@@ -220,8 +230,14 @@ export function defersMail(text: string) {
   return direct.split(/[，,。；;！!？?\n]/u).some((clause) => {
     const words = clause
       .trim()
+      .replace(/^(?:请|麻烦你?|还是|但(?:是)?)?\s*/u, "")
+      // The addressed letter may precede the restriction in either word order.
       .replace(
-        /^(?:请|麻烦你?|还是|但(?:是)?)?\s*(?:(?:(?:之前|刚才|先前|原来)?[那这]封|第[一二三四五六七八九十0-9]+封)(?:邮件|信)?|原邮件|旧信|邮件)?\s*(?:也|都)?(?:先|暂时)?\s*/u,
+        /^((?:[那这]|上一)封)?(?:发给|寄给|给|致)[\p{L}\p{N}\p{M}._+@·\s-]{1,300}?的(?=(?:[这那]封|上一封|邮件|信))/u,
+        "$1",
+      )
+      .replace(
+        /^(?:(?:(?:之前|刚才|先前|原来)?[那这]封|第[一二三四五六七八九十0-9]+封)(?:邮件|信)?|原邮件|旧信|邮件)?\s*(?:也|都)?(?:先|暂时)?\s*/u,
         "",
       );
     return (

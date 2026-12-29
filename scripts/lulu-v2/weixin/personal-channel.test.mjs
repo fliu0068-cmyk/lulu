@@ -174,17 +174,23 @@ for (const scenario of ["mixed", "unsupported", "outsiders"]) {
     const service = new PersonalService({
       path: ":memory:", now: () => 100,
       mail: {
-        classify: async ({input}) => ({
+        classify: async ({input}) => input.text === "帮我写一封进展邮件。" ? {
+          op: "compose", source: input.id, text: input.text, draft: "Progress.",
+        } : ({
           op: "send", source: input.id, text: input.text, recipient: { name: "王老师" },
           body: { kind: "message", id: draft.id, version: draft.version },
         }),
         contacts: () => [{owner,id:"1",name:"王老师",qualifier:"课程",verified:true,address:"test@example.invalid"}],
         account: () => ({owner,id:"fixture",verified:true,canSendBody:true}),
-        send: async item => { sent.push(item); return { state: "accepted" }; },
+        send: async item => { sent.push(item); return { state: "accepted", receipt: "fixture-mail" }; },
       },
     });
     service.inbox.bind(account, 1);
-    draft = service.timeline.publish(owner,"draft","Progress.");
+    const compose = service.inbox.desktop(owner, "draft", "帮我写一封进展邮件。");
+    assert.equal((await service.mail.handle(owner, compose.id)).state, "composed");
+    draft = service.timeline.page(owner, 0).messages.at(-1);
+    assert.equal(draft.text, "Progress.");
+    assert.equal(sent.length, 0);
     const channel = personalChannel(service, account, {});
     t.after(() => { channel.close(); service.close(); });
     const mixed = mixedCorrection();
@@ -196,6 +202,10 @@ for (const scenario of ["mixed", "unsupported", "outsiders"]) {
     const accepted = channel.receive(batch);
     await service.idle(owner);
     assert.equal(sent.length, scenario === "outsiders" ? 1 : 0);
+    if (scenario === "outsiders") {
+      assert.equal(sent[0].body, draft.text);
+      assert.equal(sent[0].to, "test@example.invalid");
+    }
     assert.equal(accepted.length, scenario === "outsiders" ? 1 : 2);
     assert.equal(channel.receive(batch).length, 0);
     assert.equal(service.inbox.cursor(owner), "1");

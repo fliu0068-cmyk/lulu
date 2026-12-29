@@ -1,6 +1,6 @@
 # 10. Lulu personal service
 
-Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0173](../adr/0173-personal-mail-instructions.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
+Applied ADRs: [0176](../adr/0176-public-web-discovery.md), [0175](../adr/0175-bound-personal-profile.md), [0172](../adr/0172-personal-original-pickup.md), [0170](../adr/0170-managed-usage-policy.md), [0169](../adr/0169-signed-personal-update.md), [0168](../adr/0168-private-mac-connection.md), [0167](../adr/0167-private-owner-controller.md), [0166](../adr/0166-personal-service-host.md), [0165](../adr/0165-lulu-personal-service.md) and the
 [existing coding guard](../adr/0007-tiered-decisions-fail-open-to-human.md).
 
 ## Lifecycle and language
@@ -497,6 +497,8 @@ Unknown submission results need independent evidence before resolution.
 
 ### Optional mail instructions
 
+[ADR 0173](../adr/0173-personal-mail-instructions.md) separates interpretation from submission.
+
 Use `createMailClassifier({model, streamFn})` for a one-call Pi adapter. Supply the
 complete request and quote, at most 24 recent whole turns, pending request IDs,
 clarification choices and bounded file metadata. The sole proposal tool is
@@ -529,7 +531,9 @@ A direct send cannot replace that writing step with an old draft.
 At intake, hold every earlier ready mail root on a direct restriction such
 as `先别发了，只写一版材料。`, `写一封信，别发。` or `先暂停发送。`.
 The recipient or letter can precede the delivery verb, as in
-`先别给王老师发` or `请不要把那封邮件发出去`. Check separate clauses
+`先别给王老师发` or `请不要把那封邮件发出去`. The addressed letter can
+also come first, as in `给王老师的那封邮件先别发`. A name ending in 发
+does not turn a phone call into a mail restriction. Check separate clauses
 outside quoted examples and marked titles. Keep
 private work available. A later chat in the same batch, an unrelated
 classification, a satisfied condition, a manual retry, restart or clock

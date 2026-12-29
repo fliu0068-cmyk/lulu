@@ -622,6 +622,8 @@ test.each([
   ["weekly", "先别投，只写一版简历"],
   ["attachment", "写一封信，别发。"],
   ["weekly", "先暂停发送。"],
+  ["weekly", "先别给王老师发。"],
+  ["attachment", "先不要把那封邮件发出去。"],
 ] as const)("deferring a submission at intake also holds a due %s after %s", async (kind, text) => {
   let ready = false;
   const x = setup({ satisfied: () => ready });

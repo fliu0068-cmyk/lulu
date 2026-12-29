@@ -2222,8 +2222,8 @@ test.each(["advice", "conversation"] as const)(
   },
 );
 
-test.each(["missing", "excluded"])(
-  "a conditional claim rechecks a %s composition behind an implicit draft",
+test.each(["missing", "excluded", "intact"])(
+  "a conditional claim rechecks its implicit draft (%s)",
   async (reason) => {
     const x = setup(true);
     await x.turn("帮我写一份稿子。", "compose", ["compose"], { draft: "Private letter" });
@@ -2236,13 +2236,15 @@ test.each(["missing", "excluded"])(
     });
     expect(turn.result?.state).toBe("ready");
     if (reason === "excluded") x.s.memory?.omitFromContext(m);
-    else
+    if (reason === "missing")
       x.s.store.db
         .prepare("DELETE FROM personal_mail_requests WHERE owner=? AND source=?")
         .run(owner, m.replyTo);
-    x.satisfy();
-    await x.mail.tick(owner);
     expect(x.send).not.toHaveBeenCalled();
+    x.satisfy();
+    const result = await x.mail.submit(owner, turn.message.id);
+    expect(result.state).toBe(reason === "intact" ? "accepted" : "cancelled");
+    expect(x.send).toHaveBeenCalledTimes(Number(reason === "intact"));
   },
 );
 
