@@ -1423,6 +1423,9 @@ Abort a real SQLite device deletion. Expect `storage` and a working token. Repai
 the write and retry, then require HTTP 401 and `device` on a repeat. Change the
 host request limit while paused and compare the active count. Restart between
 renewal and activation and require a new scan in both status and start.
+Before rotating a bot, seed a future appointment. An interrupted rotation must
+not consume it. Once activated, unrelated input from the new bot must not rearm
+the old appointment, even if scheduling was disabled during recovery.
 
 Check the redirect mode on every provider request. Simulate a redirect on the first
 phone answer. Require one charged submission and one unknown receipt. Crash the
