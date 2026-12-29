@@ -1,0 +1,35 @@
+name: Lulu OpenClaw
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/lulu-openclaw/**'
+      - 'apps/lulu-pet/**'
+      - 'scripts/lulu-openclaw/**'
+      - '.github/workflows/lulu-openclaw.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/lulu-openclaw/**'
+      - 'apps/lulu-pet/**'
+      - 'scripts/lulu-openclaw/**'
+      - '.github/workflows/lulu-openclaw.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  initiative:
+    name: Lulu initiative
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Check interest, persona and publication recovery
+        run: npm --prefix apps/lulu-openclaw/core run ci
