@@ -15,7 +15,17 @@ export class ControlFailure extends Error {
   }
 }
 type Command =
-  | { op: "status" | "model" | "login" | "start" | "stop" | "invite" }
+  | {
+      op:
+        | "status"
+        | "model"
+        | "tokenPlan"
+        | "restoreDeepSeek"
+        | "login"
+        | "start"
+        | "stop"
+        | "invite";
+    }
   | { op: "revoke"; device: string };
 type Frame = Record<string, unknown>;
 type Child = ChildProcessWithoutNullStreams;
@@ -79,7 +89,8 @@ export function exchange(
       shown = false,
       verifying = false,
       challenges = 0;
-    const interactive = command.op === "login" || command.op === "model";
+    const credential = command.op === "model" || command.op === "tokenPlan";
+    const interactive = command.op === "login" || credential;
     const timer = setTimeout(
       () => fail(interactive ? "expired" : "unavailable"),
       interactive ? 180000 : 22000,
@@ -115,9 +126,10 @@ export function exchange(
       if (finished || result) return;
       requireFrame(Object.keys(frame).length === 1);
       if (frame.op === "cancel") return cancel();
-      if (command.op === "model" && !remote) {
+      if (credential && !remote) {
         requireFrame(typeof frame.key === "string" && /^[!-~]{12,512}$/u.test(frame.key));
-        return send({ op: "model", key: frame.key });
+        if (command.op === "tokenPlan") requireFrame(/^sk-sp-/u.test(frame.key));
+        return send({ op: command.op, key: frame.key });
       }
       requireFrame(
         command.op === "login" &&
@@ -135,7 +147,7 @@ export function exchange(
         const failed = () => fail("prompt");
         listen(helper, onPrompt, failed, 4096);
         helper.once("close", () => {
-          if (!result && !(command.op === "model" && remote)) failed();
+          if (!result && !(credential && remote)) failed();
         });
       }
       write(helper, frame);
@@ -187,10 +199,10 @@ export function exchange(
     if (signal.aborted) return cancel();
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      if (command.op === "model") show({ op: "model" });
+      if (credential) show({ op: "model" });
       else send(command);
     } catch {
-      fail(command.op === "model" ? "prompt" : "unavailable");
+      fail(credential ? "prompt" : "unavailable");
     }
   });
 }
@@ -275,6 +287,8 @@ export function statusOf(frame: Frame): ServiceStatus {
     status.replyWindow = replyWindowOf(frame.replyWindow);
     if (canSend || ongoingCanSend) requireFrame(status.replyWindow.state === "open");
   }
+  if ("modelRoute" in frame)
+    status.modelRoute = choice(frame.modelRoute, ["deepseek-flash", "deepseek-v4.1-flash-1214"]);
   if (!("usagePolicy" in frame || "submissions" in frame || "ongoingCanSend" in frame))
     return status;
 

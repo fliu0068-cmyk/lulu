@@ -180,3 +180,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0176](0176-public-web-discovery.md) | Discover new public sources with a separate origin limit | Proposed |
 | [0177](0177-weixin-bot-renewal.md) | Renew the Weixin bot for the verified owner | Local implementation |
 | [0178](0178-weixin-reply-window.md) | Separate Weixin reply eligibility from login and receiving | Local implementation |
+| [0179](0179-personal-model-route.md) | One model selection for the private Lulu service | Proposed |

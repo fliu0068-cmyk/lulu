@@ -262,3 +262,43 @@ it("expires the display on service time and never upgrades a restricted or offli
     expect(nextStep(blocked, checked)[0]).toBe(weixin === "expired" ? "pause" : "refresh");
   }
 });
+
+it("offers the plan only on an advertised route and submits its key only on the private link", async () => {
+  const base = {
+    service: "stopped",
+    model: "configured",
+    weixin: "offline",
+    canSend: false,
+    attempts: 2,
+    limit: 8,
+    remainingSends: 5,
+  };
+  expect(statusOf(base).modelRoute).toBeUndefined();
+  const modelRoute = "deepseek-v4.1-flash-1214";
+  expect(statusOf({ ...base, modelRoute, secret: "hidden" })).toEqual({ ...base, modelRoute });
+  expect(() => statusOf({ ...base, modelRoute: "unknown" })).toThrow();
+  const remote = actor(
+    'send({ok:frame.op==="tokenPlan" && frame.key==="sk-sp-"+"x".repeat(16) && Object.keys(frame).length===2})',
+  );
+  await expect(
+    exchange(
+      remote,
+      { op: "tokenPlan" },
+      signal,
+      actor('if(frame.op==="model") send({key:"sk-sp-"+"x".repeat(16)})'),
+    ),
+  ).resolves.toEqual({ ok: true });
+  let opened = false;
+  await expect(
+    exchange(
+      () => {
+        opened = true;
+        return remote();
+      },
+      { op: "tokenPlan" },
+      signal,
+      actor('send({key:"sk-"+"x".repeat(16)})'),
+    ),
+  ).rejects.toThrow();
+  expect(opened).toBe(false);
+});

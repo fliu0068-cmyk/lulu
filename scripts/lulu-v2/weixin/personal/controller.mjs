@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts } from "../../run.mjs";
+import { tokenPlanName, checkDatabase, hostFiles, interpretOriginals, managedHost, modelAttempts, validTokenPlanKey } from "../../run.mjs";
 import { managedChannel } from "./managed-channel.mjs";
 import { scan } from "./scan.mjs";
 import { checkPrivate, openVault, rotateBot, validModel } from "./vault.mjs";
@@ -15,6 +15,8 @@ export function controller(root, adapters) {
   const files = hostFiles(root);
   if (!files.limits) throw Error("profile");
   const vault = openVault(root);
+  const route = () => vault.state.v === 2 ? tokenPlanName : files.mode;
+  const selectedKey = () => vault.state.v === 2 ? vault.state.tokenPlanKey : vault.state.key;
   let host, channel, active, pendingScan, unavailable = false;
   // Until automatic resume succeeds, the profile still needs an explicit
   // pause. Even an expired login cannot turn a failed resume into a stop.
@@ -49,17 +51,17 @@ export function controller(root, adapters) {
       service = "failed";
       usagePolicy = "unavailable";
     }
-    const {key,spent} = vault.state;
+    const {spent} = vault.state;
     const ongoing = usagePolicy === "ongoing";
     if (ongoing) limit = null;
     const remainingSends = ongoing ? null : usagePolicy === "pilot" ? Math.max(0,6 - spent) : 0;
-    const model = !key ? "missing" : usagePolicy === "unavailable" ? "unavailable" :
+    const model = !selectedKey() ? "missing" : usagePolicy === "unavailable" ? "unavailable" :
       attempts !== null && attempts >= (limit ?? Number.MAX_SAFE_INTEGER) ? "exhausted" :
       unavailable ? "unavailable" : "configured";
     const polling = service === "running" && weixin === "polling";
     const replyWindow = polling ? channel?.replyWindow() : undefined;
     const ready = replyWindow?.state === "open" && !!channel?.canSend();
-    return {...ok,service,model,weixin:pendingScan ? "scanning" : weixin,replyWindow,
+    return {...ok,service,model,modelRoute:route(),weixin:pendingScan ? "scanning" : weixin,replyWindow,
       canSend:ready && remainingSends > 0,attempts,limit,remainingSends,
       usagePolicy,submissions:vault.failed ? null : spent,ongoingCanSend:ongoing && ready};
   }
@@ -92,7 +94,8 @@ export function controller(root, adapters) {
   }
   async function start() {
     if (host) return failure("busy");
-    const {key,auth,database} = vault.state;
+    const {auth,database} = vault.state;
+    const key = selectedKey();
     if (!key || !auth) return failure("unconfigured");
     if (needsScan()) return failure("expired");
     const resumePolicy = vault.beginUsage();
@@ -105,7 +108,7 @@ export function controller(root, adapters) {
         if (lstatSync(files.database,{throwIfNoEntry:false})) throw Error("profile");
         vault.update({database:"creating"});
         const initial = managedChannel(vault,false,()=>{});
-        await managedHost("init",root,key,initial);
+        await managedHost("init",root,key,initial,route());
         vault.update({database:"ready"});
       } else if (database !== "ready") throw Error("profile");
       checkDatabase(files.database);
@@ -115,7 +118,7 @@ export function controller(root, adapters) {
       // The host reads the current selection on each start, including after a pause.
       channel.adapters = { interpret: interpretOriginals, ...adapters };
       channel.onModelResponse = available => { unavailable = !available; };
-      const opened = await managedHost("serve",root,key,channel);
+      const opened = await managedHost("serve",root,key,channel,route());
       if (!opened) throw Error("startup");
       host = opened;
       vault.update({resume:true,resumePolicy,pending:false});
@@ -155,9 +158,22 @@ export function controller(root, adapters) {
   }
   async function execute(request, link) {
     switch (request.op) {
+      case "tokenPlan":
+        if (phase !== "stopped" || vault.state.resume) return failure("busy");
+        if (!validTokenPlanKey(request.key) || request.key === vault.state.key) return failure("invalid");
+        vault.update({v:2,tokenPlanKey:request.key});
+        unavailable = false;
+        return ok;
+      case "restoreDeepSeek":
+        if (phase !== "stopped" || vault.state.resume) return failure("busy");
+        if (vault.state.v !== 2) return failure("invalid");
+        vault.update({v:1,tokenPlanKey:undefined});
+        unavailable = false;
+        return ok;
       case "model":
-        if (phase !== "stopped") return failure("busy");
-        if (!validModel(request.key)) return failure("invalid");
+        if (phase !== "stopped" || vault.state.resume) return failure("busy");
+        // Older Mac clients may rotate a DeepSeek credential only.
+        if (vault.state.v !== 1 || !validModel(request.key) || request.key.startsWith("sk-sp-")) return failure("invalid");
         vault.update({key:request.key});
         unavailable = false;
         return ok;

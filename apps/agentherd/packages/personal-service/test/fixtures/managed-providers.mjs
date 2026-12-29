@@ -37,7 +37,42 @@ globalThis.fetch = async (input, init) => {
   if (req.redirect !== "error") note("redirect permitted");
   const mode = scenario();
   const json = (value) => Response.json(value);
+  if (
+    url.href ===
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"
+  ) {
+    const body = await req.json();
+    if (
+      !mode.startsWith("switch") ||
+      req.method !== "POST" ||
+      req.redirect !== "error" ||
+      req.headers.get("authorization") !== "Bearer sk-sp-" + synthetic("target") ||
+      body.model !== "deepseek-v4.1-flash-1214" ||
+      body.enable_thinking !== false ||
+      body.stream !== true ||
+      body.max_tokens !== 128
+    )
+      unsafe();
+    note("tokenPlan");
+    if (mode === "switch-failure") return new Response(null, { status: 401 });
+    const data = JSON.stringify({
+      id: "fixture",
+      object: "chat.completion.chunk",
+      model: body.model,
+      choices: [
+        { index: 0, delta: { role: "assistant", content: "套餐合成回答" }, finish_reason: "stop" },
+      ],
+    });
+    return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
   if (url.origin === "https://api.deepseek.com" && url.pathname === "/chat/completions") {
+    if (
+      mode.startsWith("switch") &&
+      req.headers.get("authorization") !== "Bearer sk-" + synthetic("original")
+    )
+      unsafe();
     const body = await req.json();
     if (body.model !== "deepseek-flash" || body.max_tokens !== 128) throw Error("model");
     note("model");

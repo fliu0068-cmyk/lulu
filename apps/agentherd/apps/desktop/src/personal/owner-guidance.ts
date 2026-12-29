@@ -1,7 +1,7 @@
 import type { OwnerAction, OwnerError, OwnerState, ReplyWindow } from "../shared/personal-owner.ts";
 
 export const guidance: Record<OwnerError, string> = {
-  invalid: "连接信息不完整。请核对私人连接文件夹，再试一次。",
+  invalid: "请核对连接或所选模型的密钥。阿里云选项需要中国站 Token Plan 密钥。",
   busy: "另一项操作正在进行。请稍后刷新状态。",
   unconfigured: "请先设置模型密钥，再用本人微信扫码。",
   expired: "验证已过期。若服务正在运行，请先暂停，再重新扫码。",
@@ -20,7 +20,9 @@ export const guidance: Record<OwnerError, string> = {
 export const pending: Record<OwnerAction, string> = {
   choose: "请选择私人连接文件夹",
   refresh: "正在核对服务状态…",
-  model: "请在私人窗口中输入密钥",
+  model: "请在私人窗口中输入 DeepSeek 密钥",
+  tokenPlan: "请在私人窗口输入阿里云中国站 Token Plan 密钥",
+  restoreDeepSeek: "正在恢复 DeepSeek 配置…",
   login: "请在私人窗口中扫码或输入验证码",
   connect: "正在连接同一段对话…",
   pause: "正在暂停服务…",
@@ -80,7 +82,7 @@ export function nextStep(state: OwnerState, now = Date.now()): Step {
     if (status.model === "missing")
       return [
         "model",
-        "设置模型密钥",
+        "设置 DeepSeek 密钥",
         "请准备 DeepSeek API 密钥。密钥保存在私人服务中。",
         "还需设置模型",
       ];

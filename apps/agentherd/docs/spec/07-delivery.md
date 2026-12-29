@@ -1473,3 +1473,13 @@ parent, binding override, duplicate feature, mail or missing research policy.
 Do not print the request. The normal build keeps the v1 contract. Repeat
 the build with `--without-mail` and reject any rendered sender module.
 The operator must never appear under the signed Weixin program directory.
+
+### E2E-LULU-TOKEN-PLAN
+
+Run `node packages/personal-service/bin/check-manager.mjs LAYOUT --token-plan`
+against an isolated built directory. Pair once, pause, select the plan, and use
+the same device and history. Reject a running change, a reused or mismatched key
+and a caller-supplied URL. Restart the manager. A simulated 401 must consume one
+attempt and must not submit to the original provider. Pause and explicitly restore.
+Verify that all four attempts remain counted and neither credential appears in plaintext.
+The transport tests also cover tool continuations, reminders, memory and research.

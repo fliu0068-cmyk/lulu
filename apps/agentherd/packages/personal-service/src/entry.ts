@@ -2,7 +2,7 @@
 
 export { type HostChannel, type HostChannelState, hostCommand, managedHost } from "./host.ts";
 export { checkDatabase, hostFiles, privateDirectory, readPrivate } from "./host-files.ts";
-export { modelAttempts } from "./host-model.ts";
+export { modelAttempts, tokenPlanName, validTokenPlanKey } from "./host-model.ts";
 export {
   appointmentInterpreter,
   checkProfileRequest,

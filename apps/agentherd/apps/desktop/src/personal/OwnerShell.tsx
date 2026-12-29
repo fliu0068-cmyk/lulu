@@ -73,7 +73,9 @@ function Settings({
     const timer = setTimeout(() => setTick({ revision: state.revision, at: now + delay }), delay);
     return () => clearTimeout(timer);
   }, [left, state.revision, now]);
-  const [confirm, setConfirm] = useState<"forget" | "pause" | "revoke">();
+  const [confirm, setConfirm] = useState<
+    "forget" | "pause" | "revoke" | "tokenPlan" | "restoreDeepSeek"
+  >();
   const title = useRef<HTMLHeadingElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -91,7 +93,14 @@ function Settings({
         className={primary ? "owner-primary" : undefined}
         disabled={!!confirm || (!!busy && !allowed)}
         onClick={() => {
-          if (type === "forget" || type === "revoke" || type === "pause") setConfirm(type);
+          if (
+            type === "forget" ||
+            type === "revoke" ||
+            type === "pause" ||
+            type === "tokenPlan" ||
+            type === "restoreDeepSeek"
+          )
+            setConfirm(type);
           else act(type);
         }}
       >
@@ -100,6 +109,7 @@ function Settings({
     );
   }
   const pause = status?.service === "stopped";
+  const tokenPlan = status?.modelRoute === "deepseek-v4.1-flash-1214";
   return (
     <main className="lulu-personal owner-settings">
       <header>
@@ -135,7 +145,7 @@ function Settings({
                   : "请稍候，完成后会更新此页。"
                 : help}
             </p>
-            {busy === "login" || busy === "model"
+            {busy === "login" || busy === "model" || busy === "tokenPlan"
               ? button("cancel", "取消操作")
               : button(action, label, true)}
           </div>
@@ -160,6 +170,13 @@ function Settings({
                     <dt>模型</dt>
                     <dd>
                       {status ? model[status.model] : "待核对"}
+                      {status?.modelRoute && (
+                        <small>
+                          {tokenPlan
+                            ? "阿里云 Token Plan · DeepSeek V4.1 Flash 1214"
+                            : "DeepSeek Flash"}
+                        </small>
+                      )}
                       {status && status.attempts !== null && (
                         <small>
                           已请求 {status.attempts}
@@ -227,13 +244,17 @@ function Settings({
         {confirm ? (
           <div className="owner-confirm">
             <p role="alert">
-              {confirm === "pause"
-                ? "暂停会中断微信收发和 Mac 对话，也会暂停自动恢复。"
-                : confirm === "revoke"
-                  ? "撤销后会清空本窗口的消息和草稿。私人服务保留历史对话。"
-                  : legacy
-                    ? "将断开这次临时连接并清空窗口草稿。已保存的私人连接会保留，重新打开个人版即可恢复。"
-                    : "将清空本机连接和窗口草稿。远端服务和设备授权仍保留。若需取消授权，请先撤销配对。"}
+              {confirm === "tokenPlan"
+                ? "所有功能共用阿里云 Token Plan 的 DeepSeek V4.1 Flash 1214。对话、记忆、提醒和查证会使用这份套餐。请核对套餐适用范围，输入中国站 Token Plan 密钥。"
+                : confirm === "restoreDeepSeek"
+                  ? "将移除 Token Plan 密钥，所有功能恢复使用原 DeepSeek 官方 API。如原先没有密钥，需先设置。"
+                  : confirm === "pause"
+                    ? "暂停会中断微信收发和 Mac 对话，也会暂停自动恢复。"
+                    : confirm === "revoke"
+                      ? "撤销后会清空本窗口的消息和草稿。私人服务保留历史对话。"
+                      : legacy
+                        ? "将断开这次临时连接并清空窗口草稿。已保存的私人连接会保留，重新打开个人版即可恢复。"
+                        : "将清空本机连接和窗口草稿。远端服务和设备授权仍保留。若需取消授权，请先撤销配对。"}
             </p>
             <button ref={cancel} type="button" onClick={() => setConfirm(undefined)}>
               取消
@@ -246,12 +267,25 @@ function Settings({
                 act(confirm);
               }}
             >
-              确认{confirm === "pause" ? "暂停" : confirm === "revoke" ? "撤销" : "断开"}
+              确认
+              {confirm === "tokenPlan"
+                ? "使用套餐"
+                : confirm === "restoreDeepSeek"
+                  ? "切回 DeepSeek 官方 API"
+                  : confirm === "pause"
+                    ? "暂停"
+                    : confirm === "revoke"
+                      ? "撤销"
+                      : "断开"}
             </button>
           </div>
         ) : (
           <div className="owner-options">
-            {pause && action !== "model" && button("model", "更换模型密钥")}
+            {pause && !tokenPlan && action !== "model" && button("model", "更换 DeepSeek 官方密钥")}
+            {pause &&
+              status?.modelRoute &&
+              button("tokenPlan", tokenPlan ? "更换 Token Plan 密钥" : "切换到阿里云 Token Plan")}
+            {pause && tokenPlan && button("restoreDeepSeek", "切回 DeepSeek 官方 API")}
             {pause && action !== "login" && button("login", "重新扫码")}
             {status?.service === "running" && action !== "pause" && button("pause", "暂停服务")}
             {!legacy &&

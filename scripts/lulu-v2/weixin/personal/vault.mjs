@@ -6,7 +6,7 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  checkDatabase, hostFiles, preparedSelection, privateDirectory, profileBinding, readPrivate,
+  checkDatabase, hostFiles, preparedSelection, privateDirectory, profileBinding, readPrivate, validTokenPlanKey,
 } from "../../run.mjs";
 import { validateLogin } from "./listener.mjs";
 
@@ -142,7 +142,11 @@ export function verifiedLogin(value) {
   return auth;
 }
 function validate(state) {
-  if (!state || state.v !== 1 || !Number.isSafeInteger(state.spent) ||
+  // A v1-only daemon must refuse a Token Plan profile, even on an accidental downgrade.
+  // The original key remains sealed and can only be reselected while stopped.
+  if (!state || (state.v === 1 ? state.tokenPlanKey !== undefined :
+      state.v !== 2 || !validTokenPlanKey(state.tokenPlanKey) || state.key === state.tokenPlanKey) ||
+      !Number.isSafeInteger(state.spent) ||
       state.spent < 0 || (state.key !== null && !validModel(state.key)) ||
       (state.resumePolicy !== undefined && !["pilot","ongoing"].includes(state.resumePolicy)) ||
       !["fresh","creating","ready"].includes(state.database) ||
