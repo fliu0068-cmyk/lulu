@@ -3,6 +3,7 @@ import { config, configSchema, main, sessionKey, version } from "./src/config.ts
 import { pdfTool } from "./src/desktop.ts";
 import { installReminders } from "./src/reminder.ts";
 import { noteTool } from "./src/notes.ts";
+import { serviceReadiness } from "./src/readiness.ts";
 import { model } from "./src/model.ts";
 import { guardedRead, research } from "./src/research.ts";
 import { Service } from "./src/service.ts";
@@ -25,10 +26,21 @@ export function register(api: OpenClawPluginApi) {
     }, { name: "lulu_find_pdf", optional: true });
   }
   if (api.registrationMode !== "full") return;
-  installReminders(api, c, (run, session) => service?.reminderTurn(run, session));
+  const mark = serviceReadiness(c);
+  installReminders(api, c, (run, session) => service?.reminderTurn(run, session),
+    ok => mark("reminders", ok));
+  // OpenClaw's overflow recovery bypasses both maxRetries and compaction.enabled.
+  // It can summarize twice and then replay an unanswered owner request.
+  api.on("before_model_request", (event, ctx) => {
+    if (event.requestKind === "compaction" && ctx.sessionKey === sessionKey && ctx.trigger === "overflow") {
+      api.logger.info("lulu:overflow-replay-blocked");
+      throw Error("Context full. Do not replay this message. Review the session before compacting it.");
+    }
+  });
   api.registerService({
     id: "lulu", apiVersion: 2,
     start({ scheduler, stateDir, logger }) {
+      mark("conversation", false);
       service?.close();
       const system = runtime.system;
       const sources = c.publicSources ?? [];
@@ -46,9 +58,11 @@ export function register(api: OpenClawPluginApi) {
           recheck: guardedRead,
         } : {}),
       });
+      mark("conversation", true);
       logger.info("lulu:ready:" + (c.proactive ? "initiative" : "chat"));
     },
     stop() {
+      mark("conversation", false);
       service?.close();
       service = undefined;
     },

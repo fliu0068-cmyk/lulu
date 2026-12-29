@@ -4,9 +4,42 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { gateway, isPaired } from "../../../apps/lulu-pet/profile.mjs";
 import { mainSession } from "../profile.mjs";
 import { cancelledMarker, dueMarker, reminder } from "./scenario.mjs";
+
+// Readiness belongs to this process. A previous Gateway's log file is not
+// evidence that a restarted service loaded, even when /readyz is healthy.
+export function watchLuluService(child) {
+  let started = false;
+  const marker = "lulu:ready:initiative";
+  for (const stream of [child.stdout, child.stderr]) {
+    let tail = "";
+    stream.setEncoding("utf8").on("data", chunk => {
+      if (started) return;
+      const text = tail + chunk;
+      started = text.includes(marker);
+      tail = text.slice(1 - marker.length);
+    });
+  }
+  return async (rpc, signal, waitMs = 3_000) => {
+    const result = await rpc("plugins.list");
+    const active = result?.plugins?.some(p => p.id === "lulu" && p.enabled === true && p.runtime?.state === "active");
+    assert.ok(active, "Gateway is responding but the Lulu plugin is not active");
+    const deadline = Date.now() + waitMs;
+    while (!started && Date.now() < deadline) await delay(100, undefined, { signal });
+    assert.ok(started, "Lulu is listed but its initiative service has not reported ready");
+  };
+}
+
+export function checkSavedReminder(saved, body) {
+  assert.ok(saved?.id && saved.name === body && saved.sessionTarget === "main");
+  assert.equal(saved.payload.kind, "systemEvent");
+  assert.deepEqual(saved.payload.toolsAllow, []);
+  assert.notEqual(saved.payload.text, body);
+  assert.match(saved.payload.text, /^LULU_NOTICE_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    "Expected a one-time Lulu marker in place of user text");
+  assert.equal(saved.delivery, undefined);
+}
 
 export function modelFixture() {
   let step;
@@ -63,6 +96,7 @@ export function modelFixture() {
   });
 
   async function arrange(profile, token, signal) {
+    const { gateway, isPaired } = await import("../../../apps/lulu-pet/profile.mjs");
     const completed = new Map();
     async function connect(bootstrap) {
       const next = Promise.withResolvers();
@@ -113,15 +147,13 @@ export function modelFixture() {
         { action: "add", job: reminder(body, Date.now() + 35_000) },
       ]);
       assert.equal(plan?.type, "automation_creation_plan");
-      assert.ok(saved?.id && saved.name === body && saved.sessionTarget === "main");
-      assert.equal(saved.payload.kind, "systemEvent");
-      assert.deepEqual(saved.payload.toolsAllow, []);
-      assert.equal(saved.delivery, undefined);
+      checkSavedReminder(saved, body);
       return saved;
     }
     try {
       const due = await add(dueMarker);
       const cancelled = await add(cancelledMarker);
+      assert.notEqual(due.payload.text, cancelled.payload.text, "Different reminders need independent markers");
       const [list, result] = await send("取消" + cancelledMarker + "的提醒", [
         { action: "list" }, { action: "remove", jobId: cancelled.id },
       ]);

@@ -106,6 +106,48 @@ test("cancel before the due time wins even if remove fails or its acknowledgment
   }
 });
 
+test("a replayed cancellation cannot consume a new reminder with the same title after restart", t => {
+  for (const ack of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), "lulu-reminder-replay-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const r = rig(t, dir);
+    r.send("old", "create-old");
+    const cancel = { ...turn, text: "取消喝水的提醒", id: "cancel-old" };
+    const remove = event({ action: "remove", jobId: "old" }, "remove-old");
+    r.owner(cancel);
+    assert.ok("params" in r.gate.before(event({ action: "list" }, "list"), ctx));
+    assert.ok("params" in r.gate.before(remove, ctx));
+    if (ack) r.gate.after({ ...remove, result: { details: { ok: true, removed: true } } }, ctx);
+    r.reopen();
+    r.owner({ ...turn, id: "new-owner-input" });
+    const input = r.send("new", "create-new");
+    r.owner(cancel);
+    const replay = event({ action: "remove", jobId: "new" }, "different-remove");
+    assert.ok("block" in r.gate.before(replay, { ...ctx, runId: "replayed-run" }));
+    assert.ok("block" in r.gate.before(event({ action: "list" }, "another-list"), ctx));
+    r.advance();
+    assert.deepEqual(r.gate.reply(input, { ...clock, jobId: "new" }), { handled: true, reply: { text: "提醒：喝水" } });
+  }
+});
+
+test("one owner turn authorizes one write across tool calls, run IDs and session generations", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lulu-reminder-turn-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = rig(t, dir);
+  const plan = event({ action: "plan", names: ["喝水"] }, "plan");
+  assert.ok("params" in r.gate.before(plan, ctx));
+  r.send();
+  assert.ok("block" in r.gate.before(plan, ctx));
+  assert.ok("block" in r.gate.before({ ...add, toolCallId: "second" }, ctx));
+  r.reopen();
+  const other = { ...ctx, sessionId: "new-generation", runId: "new-run" };
+  assert.ok("block" in r.gate.before({ ...add, toolCallId: "replay" }, other));
+  r.owner({ ...turn, text: "取消喝水的提醒" });
+  assert.ok("block" in r.gate.before(event({ action: "remove", jobId: "job" }, "same-input"), ctx));
+  r.owner({ ...turn, text: "取消喝水的提醒", id: "fresh-owner-input" });
+  assert.ok("params" in r.gate.before(event({ action: "remove", jobId: "job" }, "fresh"), ctx));
+});
+
 test("a request to cancel does not let the model choose among ambiguous jobs or target another one", t => {
   const r = rig(t);
   r.send("drink", "one");

@@ -244,7 +244,8 @@ export class Service {
     }
     const prompt = { appendSystemContext: [this.#c.persona ?? identity, reminderGuidance,
       "用 session_status 核对正在使用的模型。搜索、设备、提醒和记忆均按实际工具结果回答。"
-        + "查不到、没有权限、连接失败和没有结果要分开说明。",
+        + "没有权限、连接失败和未返回结果要分开说明。搜索工具返回错误时，应说明检索未完成，不能推断没有资料。"
+        + "只有工具明确报告超时时才说超时。零条结果只表示本次没有可解析的结果。",
       this.#c.proactive ? "关注和撤回在答复后核对，不能提前声称已生效。" : "主动关注和开场已关闭。",
     ].join("\n") };
     try {

@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
-  realpathSync, writeFileSync, mkdtempSync, renameSync, unlinkSync,
+  realpathSync, writeFileSync, mkdtempSync, renameSync, statfsSync, unlinkSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -269,12 +269,73 @@ export function launchOptions(target, cli, env = process.env, mode = "run", prev
   const token = read(join(target, "gateway.key")).trim();
   check(/^[a-f0-9]{64}$/u.test(token), "Invalid gateway credential.");
   isolated.OPENCLAW_GATEWAY_TOKEN = token;
+  if (mode === "run") {
+    isolated.LULU_SERVICE_READY = join(target, "tmp", "lulu-" + randomBytes(16).toString("hex") + ".ready");
+  }
   if (!loopback) {
     check(env.LULU_MODEL_API_KEY?.trim(), "Set LULU_MODEL_API_KEY for the chosen provider.");
     isolated.LULU_MODEL_API_KEY = env.LULU_MODEL_API_KEY;
   }
   const args = mode === "check" ? ["config", "validate"] : ["gateway", "run", "--bind", "loopback", "--port", String(port)];
-  return { cli: actual, args, env: isolated };
+  return { cli: actual, args, env: isolated, binding: input.weixin };
+}
+
+export function requirePluginSpace({ bavail, bsize }) {
+  if (!(bavail * bsize >= 512 * 1024 * 1024)) {
+    throw Error("OpenClaw requires at least 512 MiB free to load plugins. Host not started.");
+  }
+}
+
+export function servicesReady(path, pid, binding) {
+  if (!path || !lstatSync(path, { throwIfNoEntry: false })) return false;
+  const marker = JSON.parse(read(path));
+  check(Number.isSafeInteger(pid) && pid > 0 && marker.pid === pid &&
+    marker.accountId === binding?.accountId && marker.senderId === binding?.senderId,
+    "Unexpected service owner or process.");
+  return true;
+}
+
+// A ready Gateway can still have failed plugins. Do not accept that as a
+// running Lulu host. A later service shutdown also stops this launch.
+async function supervise(target, cmd) {
+  requirePluginSpace(statfsSync(join(target, "tmp")));
+  const child = spawn(process.execPath, [cmd.cli, ...cmd.args], { env: cmd.env, stdio: "inherit", cwd: target });
+  const ready = cmd.env.LULU_SERVICE_READY;
+  let seen = false, stopping = false, failure, timer;
+  const start = Date.now();
+  function stop(signal) {
+    stopping = true;
+    child.kill(signal);
+  }
+  const interrupt = () => stop("SIGINT");
+  const terminate = () => stop("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  if (ready) timer = setInterval(() => {
+    if (stopping || child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      if (servicesReady(ready, child.pid, cmd.binding)) { seen = true; return; }
+      if (!seen && Date.now() - start < 60_000) return;
+    } catch { /* A mismatched marker is never a signal to continue. */ }
+    failure = Error("Lulu services unavailable. Stopping the isolated Gateway.");
+    terminate();
+  }, 250);
+  try {
+    const code = await new Promise((done, fail) => {
+      child.once("error", fail);
+      child.once("exit", value => done(value ?? 1));
+    });
+    if (failure) throw failure;
+    if (ready && !seen && !stopping) throw Error("Gateway exited before Lulu was ready.");
+    return code;
+  } finally {
+    clearInterval(timer);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+    if (ready) for (const file of [ready, ready + ".new"]) {
+      if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) unlinkSync(file);
+    }
+  }
 }
 
 function equivalent(a, b) {
@@ -321,12 +382,7 @@ async function main() {
       return;
     }
     const cmd = launchOptions(target, arg, process.env, mode, stopped);
-    const child = spawn(process.execPath, [cmd.cli, ...cmd.args], { env: cmd.env, stdio: "inherit", cwd: target });
-    for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
-    process.exitCode = await new Promise((done, fail) => {
-      child.once("error", fail);
-      child.once("exit", code => done(code ?? 1));
-    });
+    process.exitCode = await supervise(target, cmd);
     if (mode === "pair-weixin" && process.exitCode === 0) {
       prepareWeixin(target);
       console.log("扫码结果已保存。请用 show-weixin 查看并核对，接收器尚未启动。");

@@ -28,7 +28,7 @@ function stream(response, delta, finish) {
 
 export async function startModel() {
   const calls = [];
-  const plan = { tool: undefined, rejectObservation: false, rejectChat: false };
+  const plan = { tool: undefined, rejectObservation: false, rejectChat: false, overflow: false };
   const server = createServer(async (request, response) => {
     try {
       if (request.url === "/v1/models") {
@@ -56,6 +56,15 @@ export async function startModel() {
         curiosity: joined.replaceAll("\\", "").includes('"interests":["天文"]'),
         reference: joined.includes(opening) && joined.includes("lastAssistantOpening"),
         toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined });
+      if (kind === "CHAT" && plan.overflow) {
+        plan.overflow = false;
+        response.writeHead(400, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: {
+          type: "invalid_request_error", code: "context_length_exceeded",
+          message: "This model's maximum context length is 32000 tokens. Please reduce the length of the messages.",
+        } }));
+        return;
+      }
       if (kind === "CHECKPOINT" || (kind === "OBSERVE" && plan.rejectObservation) || (kind === "CHAT" && plan.rejectChat)) {
         response.writeHead(503, { "Content-Type": "application/json" });
         response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');

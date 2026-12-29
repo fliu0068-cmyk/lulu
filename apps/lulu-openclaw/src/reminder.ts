@@ -32,6 +32,7 @@ const only = (v: Fields, ...keys: string[]) => Object.keys(v).every(k => keys.in
 const denied = (why: string): Result => ({ block: true, blockReason: why });
 const blocked = "此操作未获授权。请核对本人原话、时间、内容和唯一目标，不要重试。";
 const unavailable = "提醒服务不可用，执行结果未确认。不要重试。";
+const duplicate = "这条指令已经提交过。请核对原结果，不要重复操作。";
 const scheduled = (ctx: TurnContext) => ctx.trigger === "cron" || !!ctx.jobId;
 const isAutomation = (name: string) => name === "automations" || name === "cron";
 
@@ -197,19 +198,33 @@ export class ReminderGate {
     const p = e.params;
     const session = hash(ctx.sessionId);
     const call = hash(session, ctx.runId, toolCall);
-    const evidence = hash(session, turn.source, turn.id);
+    // A channel can replay an owner message with a different SDK run or
+    // session ID. Also recognize earlier session-scoped creation receipts.
+    const evidence = hash(turn.source, turn.id);
+    if (this.#db.prepare("SELECT 1 FROM reminders WHERE evidence IN (?,?)")
+      .get(evidence, hash(session, turn.source, turn.id))) return denied(duplicate);
     if (p.action === "list" && cmd.kind !== "add" && only(p, "action", "includeDisabled", "limit", "offset")) {
       return { params: { action: "list", includeDisabled: false, limit: 50, offset: 0 } };
     }
     if (cmd.kind === "remove" && p.action === "remove" && only(p, "action", "jobId", "id")) {
       const job = p.jobId ?? p.id;
       if (typeof job !== "string" || (p.id !== undefined && p.id !== job)) return denied(blocked);
-      const rows = this.#db.prepare(`SELECT job FROM reminders WHERE session=? AND state='armed'
-        AND (?='' OR job=? OR body=?) LIMIT 2`).all(session, cmd.target, cmd.target, cmd.target);
-      if (rows.length !== 1 || rows[0].job !== job) return denied("请核对需要取消的具体提醒，目标不唯一或未获授权。");
-      // A cancellation is effective locally even if the remove reply is lost.
-      if (!this.#db.prepare(`UPDATE reminders SET state='cancelling',call=?,body=NULL,marker=NULL
-        WHERE job=? AND session=? AND state='armed'`).run(call, job, session).changes) return denied(unavailable);
+      // Claim the cancellation input and revoke the grant in one commit,
+      // even if the host never returns a receipt. Keep no cancellation text.
+      this.#db.exec("BEGIN IMMEDIATE");
+      try {
+        const rows = this.#db.prepare(`SELECT job FROM reminders WHERE session=? AND state='armed'
+          AND (?='' OR job=? OR body=?) LIMIT 2`).all(session, cmd.target, cmd.target, cmd.target);
+        if (rows.length !== 1 || rows[0].job !== job) return denied("请核对需要取消的具体提醒，目标不唯一或未获授权。");
+        const claimed = this.#db.prepare(`INSERT OR IGNORE INTO reminders(evidence,session,state,due)
+          VALUES(?,?,'cancel-input',0)`).run(evidence, session);
+        if (!claimed.changes) return denied(duplicate);
+        if (!this.#db.prepare(`UPDATE reminders SET state='cancelling',call=?,body=NULL,marker=NULL
+          WHERE job=? AND session=? AND state='armed'`).run(call, job, session).changes) return denied(unavailable);
+        this.#db.exec("COMMIT");
+      } finally {
+        if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      }
       this.#log("reminder-cancel-pending");
       return { params: { action: "remove", jobId: job } };
     }
@@ -227,7 +242,7 @@ export class ReminderGate {
     const marker = "LULU_NOTICE_" + randomUUID();
     const result = this.#db.prepare(`INSERT OR IGNORE INTO reminders(evidence,session,call,state,body,marker,due)
       VALUES(?,?,?,'pending',?,?,?)`).run(evidence, session, call, cmd.body, marker, cmd.due);
-    if (!result.changes) return denied("这条指令已经提交过。请核对原结果，不要重复创建。");
+    if (!result.changes) return denied(duplicate);
     this.#log("reminder-create-pending");
     return { params: { ...p, job: {
       name: cmd.body, sessionTarget: "main", wakeMode: "now", enabled: true, deleteAfterRun: true,
@@ -290,18 +305,20 @@ export class ReminderGate {
   }
 }
 
-export function installReminders(api: OpenClawPluginApi, c: Config, owner: Owner) {
+export function installReminders(api: OpenClawPluginApi, c: Config, owner: Owner, ready?: (ok: boolean) => void) {
   let gate: ReminderGate | undefined;
   api.registerService({
     id: "lulu-reminders", apiVersion: 2,
     start({ stateDir, scheduler, logger }) {
+      ready?.(false);
       gate?.close();
       gate = new ReminderGate(stateDir, c, owner, () => scheduler.now(), msg => {
         if (/unconfirmed|unverified|unclear|mismatch|unsupported/u.test(msg)) logger.warn("lulu:" + msg);
         else logger.info("lulu:" + msg);
       });
+      ready?.(true);
     },
-    stop() { gate?.close(); gate = undefined; },
+    stop() { ready?.(false); gate?.close(); gate = undefined; },
   });
   api.on("before_tool_call", (e, ctx) => {
     if (scheduled(ctx)) return denied("定时提醒不允许使用工具。");

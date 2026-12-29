@@ -118,8 +118,18 @@ A terminal assistant error can accompany an SDK success event. The adapter
 requires an actual completed answer before optional model work. Disabling
 ordinary provider retry alone did not stop two independent context checkpoint
 requests. The profile also disables automatic pre-compaction, idle summaries
-and automatic memory flush. Explicit notes use an owner-only action in the
+and automatic memory flush. A separate `before_model_request` policy stops
+the pinned host's overflow recovery from silently summarizing and retrying a
+request. With a synthetic `context_length_exceeded` response, the client got
+an error after one provider request, three earlier replies stayed in the
+same session and a fresh turn succeeded. Explicit notes use an owner-only action in the
 host workspace. The native memory index can lag a file update.
+
+One local rerun had less than 512 MiB free. The Gateway reported ready
+while plugin source loading failed. The launcher now checks the volume
+before startup. Both the conversation and reminder services must signal
+readiness before the Weixin receiver starts. The reminder test also checks
+registration and verifies the stored job marker before trusting a schedule.
 
 See the [operator guide](../../lulu-openclaw/README.md) for exact commands,
 known hold behavior, setup and rollback. Do not promote this evidence to a

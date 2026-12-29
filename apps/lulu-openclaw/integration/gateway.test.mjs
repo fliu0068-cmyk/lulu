@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { grantFolder, openPdfNode } from "../../lulu-pet/pdf.mjs";
 import { gateway, isPaired, openProfile } from "../../lulu-pet/profile.mjs";
 import { feedback, fileName, listen, opening, query, reply, startModel } from "./fixture.mjs";
-import { createProfile, launchOptions } from "../../../scripts/lulu-openclaw/profile.mjs";
+import { createProfile, launchOptions, servicesReady } from "../../../scripts/lulu-openclaw/profile.mjs";
 const cli = process.env.LULU_OPENCLAW_CLI
   ? resolve(process.env.LULU_OPENCLAW_CLI)
   : resolve(dirname(fileURLToPath(import.meta.resolve("openclaw"))), "../openclaw.mjs");
@@ -59,7 +59,8 @@ async function boot(dir, model) {
     async waitFor(line, timeout) {
       await until(() => {
         if (closed()) throw Error("Isolated Gateway exited before " + line);
-        return log.includes(line);
+        return log.includes(line) && (!line.startsWith("lulu:ready:") ||
+          servicesReady(cmd.env.LULU_SERVICE_READY, child.pid, cmd.binding));
       }, line, timeout);
     },
     async close() {
@@ -216,6 +217,62 @@ test("Gateway admits paired turns, posts once, exposes the next reference and is
     } finally {
       try {
         await Promise.allSettled([node?.revoke(), operator?.stopAndWait()]);
+        await host?.close();
+      } finally {
+        model?.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+test("a context overflow is reported once without a hidden summary, replay or loss of earlier replies",
+  { timeout: 120_000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lulu-overflow-"));
+    let model, host, client;
+    try {
+      model = await startModel();
+      host = await boot(dir, model);
+      await host.waitFor("[gateway] ready", 50_000);
+      await host.waitFor("lulu:ready:initiative");
+      await pair(host, "operator");
+      const { sessionKey } = host.profile;
+      const completed = new Map();
+      client = await connect(host, "operator", false, ({ event, payload }) => {
+        if (event === "chat" && ["final", "error", "aborted"].includes(payload?.state)) {
+          completed.set(payload.runId, payload.state);
+        }
+      });
+      async function send(message, expected) {
+        const id = randomUUID();
+        const accepted = await client.request("chat.send", { sessionKey, message, deliver: false, idempotencyKey: id });
+        const run = accepted.runId ?? id;
+        await until(() => completed.has(run), "chat response", 20_000);
+        assert.equal(completed.get(run), expected);
+      }
+      const history = () => client.request("chat.history", { sessionKey, limit: 50 });
+      for (const word of ["北极星", "北斗", "夏季大三角"]) {
+        const start = model.calls.length;
+        await send("我们聊聊" + word, "final");
+        await until(() => model.calls.slice(start).some(c => c.kind === "OBSERVE"), "initial observation");
+      }
+      const before = await history();
+      const start = model.calls.length;
+      model.plan.overflow = true;
+      await send("此请求由测试服务返回超窗错误", "error");
+      await host.waitFor("lulu:overflow-replay-blocked");
+      assert.deepEqual(model.calls.slice(start).map(c => c.kind), ["CHAT"]);
+      const after = await history();
+      assert.ok(before.sessionId);
+      assert.equal(after.sessionId, before.sessionId);
+      const replies = h => h.messages.filter(m => m.role === "assistant" && text(m) === reply).length;
+      assert.equal(replies(before), 3);
+      assert.equal(replies(after), 3);
+      await send("这是一条新的请求", "final");
+      assert.equal(replies(await history()), 4);
+      assert.equal(model.calls.slice(start).filter(c => c.kind === "CHAT").length, 2);
+    } finally {
+      try {
+        await client?.stopAndWait();
         await host?.close();
       } finally {
         model?.close();

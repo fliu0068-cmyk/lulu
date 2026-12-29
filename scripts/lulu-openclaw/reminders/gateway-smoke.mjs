@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createProfile, launchOptions, mainSession } from "../profile.mjs";
 import { openProfile } from "../../../apps/lulu-pet/profile.mjs";
-import { modelFixture } from "./owner-fixture.mjs";
+import { modelFixture, watchLuluService } from "./owner-fixture.mjs";
 import { verify } from "./scenario.mjs";
 
 const run = promisify(execFile);
@@ -32,12 +32,17 @@ const cancel = new AbortController();
 const { signal } = cancel;
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => cancel.abort());
 
-async function start(port) {
+async function start(port, dueAt = Infinity) {
   const options = launchOptions(root, cli);
   const env = { ...options.env, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_OFFLINE: "1", CI: "1" };
+  // End a slow restart before its pending job can become due without Lulu.
+  const budget = Math.min(60_000, dueAt - Date.now() - 2_000);
+  assert.ok(budget > 0, "No time left to verify Lulu before the pending reminder");
+  const startup = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
   const child = spawn(process.execPath, [options.cli, ...options.args], {
-    env, cwd: root, stdio: "ignore",
+    env, cwd: root, stdio: ["ignore", "pipe", "pipe"],
   });
+  const checkService = watchLuluService(child);
   const closed = once(child, "close");
   async function stop() {
     if (child.exitCode !== null || child.signalCode !== null) return closed;
@@ -45,29 +50,31 @@ async function start(port) {
     const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
     try { await closed; } finally { clearTimeout(timer); }
   }
-  async function rpc(name, params = {}) {
+  async function rpc(name, params = {}, requestSignal = signal) {
     const args = [options.cli, "gateway", "call", name, "--params", JSON.stringify(params),
       "--json", "--timeout", "15000"];
     let result;
     try {
-      result = await run(process.execPath, args, { env, cwd: root, signal, timeout: 25_000 });
+      result = await run(process.execPath, args, { env, cwd: root, signal: requestSignal, timeout: 25_000 });
     } catch (err) {
       throw Error("Local Gateway RPC failed at " + name + " (" + err.code + ")");
     }
     return JSON.parse(result.stdout);
   }
   try {
-    const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
-      signal.throwIfAborted();
+    while (true) {
+      startup.throwIfAborted();
       assert.ok(child.exitCode === null && child.signalCode === null, "Gateway exited during startup");
       const response = await fetch("http://127.0.0.1:" + port + "/readyz", {
-        signal: AbortSignal.timeout(1_000), redirect: "error",
+        signal: AbortSignal.any([startup, AbortSignal.timeout(1_000)]), redirect: "error",
       }).catch(() => undefined);
-      if (response?.ok) return { rpc, stop, token: env.OPENCLAW_GATEWAY_TOKEN };
-      await delay(300, undefined, { signal });
+      if (response?.ok) {
+        await checkService(name => rpc(name, {}, startup), startup);
+        startup.throwIfAborted();
+        return { rpc, stop, token: env.OPENCLAW_GATEWAY_TOKEN };
+      }
+      await delay(300, undefined, { signal: startup });
     }
-    throw Error("Timed out waiting for the local Gateway");
   } catch (err) { await stop(); throw err; }
 }
 
@@ -87,10 +94,7 @@ try {
   gateway = await start(port);
   const { due, at, cancelled, lastDue } = await fixture.arrange(profile, gateway.token, signal);
   await gateway.stop();
-  gateway = await start(port);
-  const { plugins } = await gateway.rpc("plugins.list");
-  assert.ok(plugins.some(p => p.id === "lulu" && p.enabled && p.runtime?.state === "active"),
-    "Lulu must be running with dailyLimit set to zero");
+  gateway = await start(port, at);
   const { jobs } = await gateway.rpc("cron.list", { includeDisabled: true });
   assert.deepEqual(jobs.map(job => job.id), [due], "Only the due job should survive restart");
   assert.ok(jobs[0].enabled && jobs[0].schedule.at === new Date(at).toISOString());
