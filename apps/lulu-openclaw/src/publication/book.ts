@@ -565,15 +565,10 @@ export class PublicationBook {
       });
     }
     const expectedRoute = proposal.snapshot.route?.routeRef ?? null;
-    if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) {
-      this.#discard(proposalId, "route_changed");
-      return finish(proposalId, {
-        outcome: "blocked", reason: "route_changed", reads, verifyModelCalls: 1, externalRequested,
-      });
-    }
     const externalEnabled = this.#externalDelivery === "enabled" && hostSession.deliveryApproved
       && hostSession.routeRef !== null;
     let deliver = false;
+    let policyRouteProblem: string | null = null;
     if (policyEval) {
       // The policy can only ask for the same selected opening to be synced.
       // The production default (closed) and an unproven host route downgrade
@@ -585,6 +580,9 @@ export class PublicationBook {
         } else if (!hostSession.deliveryApproved || hostSession.routeRef === null) {
           externalDecision = "main_only_fallback";
           externalReason = "host_delivery_unproven";
+        } else if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) {
+          // A proven but different route must never receive the old content.
+          policyRouteProblem = "route_changed";
         } else {
           deliver = true;
         }
@@ -596,6 +594,16 @@ export class PublicationBook {
         };
       }
     } else {
+      // Legacy no-policy path keeps its unconditional proposal-route safety
+      // check. The injected policy path only checks the WeChat route when it
+      // would actually sync (or has a proven different route); not_requested
+      // and main_only_fallback need no WeChat binding/route at all.
+      if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) {
+        this.#discard(proposalId, "route_changed");
+        return finish(proposalId, {
+          outcome: "blocked", reason: "route_changed", reads, verifyModelCalls: 1, externalRequested,
+        });
+      }
       const legacyRequested = input.external === true;
       deliver = legacyRequested && externalEnabled;
       externalDecision = legacyRequested
@@ -608,6 +616,14 @@ export class PublicationBook {
         decision: externalDecision, reason: externalReason, checks: {}, observedAt: null,
         recovery: false, snapshot: null,
       };
+    }
+    if (policyRouteProblem !== null) {
+      this.#discard(proposalId, policyRouteProblem);
+      return finish(proposalId, {
+        outcome: "blocked", reason: policyRouteProblem, reads, verifyModelCalls: 1, externalRequested,
+        externalDecision, externalReason,
+        external: externalEvidence,
+      });
     }
     const externalFallback = externalDecision === "main_only_fallback" && !deliver;
 
@@ -678,7 +694,7 @@ export class PublicationBook {
           (attempt_id, proposal_id, delivery_requested, external_requested, verify_budget_ref, created_at, updated_at)
           VALUES (?,?,?,?,?,?,?)
           ON CONFLICT(attempt_id) DO UPDATE SET updated_at = excluded.updated_at`).run(
-          attemptId, proposalId, deliver ? 1 : 0, externalRequested ? 1 : 0,
+          attemptId, proposalId, deliver ? 1 : 0, deliver ? 1 : 0,
           verifyKey.jobId + ":" + verifyKey.stepId + ":" + verifyKey.meter, claimNow, claimNow,
         );
         tx.db.prepare(`INSERT INTO publication_attempt_context
@@ -745,12 +761,17 @@ export class PublicationBook {
     const currentRevision = hostNow?.routeRevision === undefined ? null : String(hostNow.routeRevision);
     const routeRevisionProblem = expectedRevision === null ? null
       : currentRevision === null || currentRevision !== expectedRevision ? "route_changed" : null;
+    // Legacy (no policy) keeps its unconditional route safety check. With an
+    // injected policy, the WeChat route only matters when this attempt is
+    // actually going to sync externally; main-only/not_requested publication
+    // is not blocked by a WeChat route change.
+    const routeCheckRequired = policyEval === null || deliver;
     const routeProblem = (hostNow === null
       ? "host_session_unknown"
       : hostNow.sessionId !== hostSession.sessionId || hostNow.generationRef !== hostSession.generationRef
         ? "session_changed"
-        : expectedRoute !== null && hostNow.routeRef !== expectedRoute ? "route_changed"
-          : routeRevisionProblem);
+        : routeCheckRequired && expectedRoute !== null && hostNow.routeRef !== expectedRoute ? "route_changed"
+          : routeCheckRequired ? routeRevisionProblem : null);
     let deliverFinal = deliver;
     let finalExternalDecision: OpeningExternalDecision | null = externalDecision;
     let finalExternalReason: string | null = externalReason;
@@ -793,7 +814,8 @@ export class PublicationBook {
       const handed = tx.recordAttemptReceipt({ attemptId, state: "handed_off" });
       if (handed.outcome !== "applied") return { ok: false as const, reason: handed.reason ?? "handoff_failed" };
       if (downgraded) {
-        tx.db.prepare("UPDATE publication_attempt_meta SET delivery_requested = 0, updated_at = ? WHERE attempt_id = ?")
+        tx.db.prepare(`UPDATE publication_attempt_meta SET delivery_requested = 0, external_requested = 0,
+          updated_at = ? WHERE attempt_id = ?`)
           .run(now, attemptId);
         this.#applyLayersTx(tx, attemptId, { channel: "not_requested" }, "pre_call_fallback", null, false, now);
         this.#setRouteSignalTx(tx, attemptId, "not_requested", "pre_call_fallback", now);
@@ -1690,6 +1712,10 @@ export class PublicationBook {
       return deny("session_changed");
     }
     checks.host_session = "ok";
+    const meta = tx.db.prepare("SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    const externalRequested = count(meta?.external_requested) === 1;
+    if (!externalRequested) return deny("not_external_request");
     const expectedRoute = context.route_ref === null || context.route_ref === undefined ? null : text(context.route_ref);
     if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) return deny("route_changed");
     const expectedRevision = context.route_revision === null || context.route_revision === undefined
@@ -1699,13 +1725,11 @@ export class PublicationBook {
       if (currentRevision === "") return deny("route_revision_unknown");
       if (currentRevision !== expectedRevision) return deny("route_changed");
     }
-    const meta = tx.db.prepare("SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?")
-      .get(attemptId) as Row | undefined;
-    if (count(meta?.external_requested) === 1 && (expectedRoute === null || hostSession.routeRef === null)) {
+    if (expectedRoute === null || hostSession.routeRef === null) {
       return deny("route_unknown");
     }
     checks.route = "ok";
-    if (count(meta?.external_requested) === 1 && this.#externalPolicy) {
+    if (this.#externalPolicy) {
       // Decisions 08/09 at recovery: re-evaluate the original attempt against
       // the latest permission, eligibility, binding/route version, listener,
       // health, mute and pet state. Anything but sync blocks this channel call;
