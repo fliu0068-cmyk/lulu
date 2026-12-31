@@ -22,6 +22,7 @@ Import from `core/reflection/index.ts` (also re-exported by `core/index.ts`).
 | `types.ts` | C09 vocabulary: experience, applicability, trajectory, trials, strategy suggestions, compute/model ports |
 | `support.ts` | Pure helpers: conditions, trigger priority, stage thresholds, gap attribution, compute outcome mapping |
 | `book.ts` | `ReflectionBook`: declaration, trials, attribution, reads/apply, reconciliation, strategy review, compute advice |
+| `recompute.ts` | `ReflectionRecomputeDriver` / `runReflectionRecompute`: consume W01 `pending_task` recompute rows, reconcile each experience, settle done/blocked; ownership matcher `isReflectionRecomputeTask` |
 | `adapter.ts` | `ResearchReflectionAdapter` implementing the W08 reflection port |
 | `index.ts` | Public exports |
 
@@ -118,10 +119,87 @@ current/unexpired (non-qualifying audit rows without support stay visible);
 pass `{ includeInvalidSupport: true }` for the raw audit list, and `{ now }` to
 evaluate expiry at a specific time. None of these reads grants authority.
 
-`reconcile` is not called anywhere in S7 production code. W12 owns driving it,
-including in response to W01 `pending_task` `recompute` rows
-(`target_type = 'derived'`) created when revocations invalidate a derived
-object that still has an independent complete group.
+`reconcile` is not called by the service in this package yet; W13/W12 must
+wire one of the entry points below. W01 `pending_task` `recompute` rows
+(`kind = 'recompute'`, `target_type = 'derived'`) are created when revocations
+invalidate a derived object that still has a complete support group; W09 now
+provides the consumer in `recompute.ts`.
+
+## Recomputation task driver (W01 pending_task → W09 reconcile)
+
+```ts
+import { ReflectionBook, ReflectionRecomputeDriver, runReflectionRecompute } from "./index.ts";
+
+const report = runReflectionRecompute(book);      // one-shot convenience
+const driver = new ReflectionRecomputeDriver(book);
+const next = driver.run({ recoverRunning: true }); // reuse across wakes
+```
+
+W01 task API used by the driver (all on the existing `pending_task` table,
+no schema/column change): `store.task(id)`, `store.tasks(filter)`,
+`store.claimPendingTask({ id?, kind?, targetType?, targetId?, targetRevision?, now? })`,
+`store.settleTask({ id, attempt, state: "done" | "blocked", note?, now? })`,
+`store.releaseTask({ id, attempt, note?, now? })`,
+`store.requeueTask({ id, note?, now? })` and
+`store.recoverRunningTasks({ kind?, targetType?, targetId?, targetRevision?, note?, now? })`.
+`attempts` is the implicit claim epoch (`pending → running` increments it);
+there is no separate `claim_epoch`/lease column. Claim/settle/release are
+short single-writer transactions; settle/release require the claimed
+`attempt`, return `stale` for an older attempt, and repeat settlement of the
+same attempt/state returns `duplicate` without another write. A blocked task is
+retried only by an explicit `requeueTask`; `recoverRunningTasks` is an explicit
+crash-recovery call for idempotent work (W01 does not decide safety).
+
+Ownership matching: `pending_task` has no owner/derived-type column.
+`isReflectionRecomputeTask(tx, task)` therefore claims a task only when all of
+these hold:
+
+1. `kind === 'recompute'` (cleanup is always left to W12);
+2. `targetType === 'derived'` (or the explicit alias `'reflection_experience'`);
+3. every `derived_object` row for `(targetId, targetRevision)` has type
+   `reflection_experience` (a foreign type at the same key is ambiguous and
+   stays pending);
+4. when no derived row exists at that revision (manual task with
+   `targetRevision = 0`, or a row cleaned by W12), a `reflection_experience` row
+   exists for the target and no foreign derived type uses the same id.
+
+Tasks failing this test are left pending and counted in the report as
+`otherRecomputePending` or `cleanupPending`; they are never marked done by W09.
+
+One `driver.run()` does: (a) if `recoverRunning !== false` (default true),
+release W09-owned `running` tasks with their observed attempt so a crash
+between claim and settle is retried; (b) repeatedly claim one owned pending
+task; (c) call `ReflectionBook.reconcileExperience(targetId, at)` where `at` is
+the store's trusted time (`tx.now()`, captured once per run) — the same
+deterministic rules as `reconcile()` but limited to that experience so
+unrelated experiences are untouched; (d) settle `done` with note
+`reconcile:<rebuilt|suspended|retired|unchanged>` (or `target_missing` if the
+experience row was cleaned). If reconciliation throws, the transaction rolls
+back and the task is settled `blocked` with note
+`reconcile_error:<reason>`; no evidence or reflection row is deleted, and a
+later run does not auto-retry it. Repeated/restart runs are idempotent: done
+tasks are not claimed, already-reconciled experiences return `unchanged`, and
+a restarted driver only re-runs the idempotent reconcile. The report exposes
+`reclaimed, claimed, done, blocked, rebuilt, suspended, retired, unchanged,
+targetMissing, lostClaims, remainingOwnedPending, remainingOwnedRunning,
+blockedOwned, otherRecomputePending, cleanupPending, noop, outcomes`.
+
+W12/W13 integration: call `runReflectionRecompute(book)` (or reuse a driver)
+after opening the store and on each background wake, independently of the W12
+physical cleanup pass. W09 never claims or settles `cleanup` rows; W12 keeps
+owning cleanup. W12's existing raw-SQL cleanup `UPDATE pending_task ... WHERE
+kind = 'cleanup'` is compatible with this API (no schema change), though it
+bypasses attempt accounting; switching it to
+`claimPendingTask({ kind: "cleanup" })` + `settleTask` is optional.
+
+Expiry paths: W06 `sweepExpired` still flips evidence rows directly without
+enqueuing a W01 task. W09 reads already reject expired/unexpired support and
+expired experiences before any reconcile, and `reconcile`/the driver retire an
+expired experience or drop expired/superseded support groups when a task does
+exist (tests in `core/test/recompute.test.ts`). The task driver does not scan
+experiences without a task; W12 remains responsible for a periodic global
+`ReflectionBook.reconcile()` (or equivalent expiry scheduling) if it wants
+taskless expiries finalized. That is intentionally not a W09 background worker.
 
 ## W10 read/apply API and disabled mode
 
@@ -220,8 +298,10 @@ actions, local synthetic source adapter, zero real network/model/channel):
   by the host trajectory; semantic verification quality is E3/W14.
 - W05 compute advice is deliberately not authoritative; a host must still call
   `reconcile`/`reduce` and re-check current grants and versions.
-- W12 must consume W01 `pending_task` cleanup/recompute rows and call
-  `ReflectionBook.reconcile()`; W01 currently exposes task listing/enqueueing
-  (`LayerStore.tasks()` / `LayerTx.enqueueTask`) but no public claim/settle
-  API for pending tasks, so that interop is documented rather than wired.
+- W09 now includes the `pending_task` recompute driver (`recompute.ts`), but
+  it is not wired into `src/service.ts`/`index.ts` in this package. W12/W13
+  must call `runReflectionRecompute(book)` on startup and periodic wakes.
+  W12 still owns cleanup tasks and taskless expiry sweeps. The W01 task API
+  uses the existing `pending_task` columns; no migration copy-table change is
+  required.
 - No independent review has been performed for W09; this is a self-check.

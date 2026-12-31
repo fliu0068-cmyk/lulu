@@ -435,6 +435,18 @@ export interface ReconciliationResult {
   readonly revision: number;
 }
 
+export type ExperienceReconciliationAction = "rebuilt" | "suspended" | "retired" | "unchanged";
+
+/** Result of reconciling one experience (the same deterministic rules as
+ *  `reconcile`, so repeated calls are idempotent). `revision` is the
+ *  reflection_meta revision after the call. */
+export interface ExperienceReconciliation {
+  readonly at: number;
+  readonly experienceId: string;
+  readonly action: ExperienceReconciliationAction;
+  readonly revision: number;
+}
+
 export interface ReflectionComputeInput {
   readonly as_of: number;
   readonly experience_ref: string;

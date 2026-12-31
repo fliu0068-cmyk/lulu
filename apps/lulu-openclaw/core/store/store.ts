@@ -6,7 +6,9 @@ import type {
   AttemptClaimInput, AttemptReceiptInput, AttemptRecord, AttemptResult, CommandResult, ConflictRecord,
   DerivedInput, DerivedRecord, EvidenceInput, EvidenceRecord, HoldRecord, InboundEvent, InboundStatus,
   InboundStatusResult, JobClaimInput, JobClaimResult, JobRecord, JobRef, JobSettleInput, RegisterResult,
-  RecheckResult, RevokeInput, RevokeResult, ScopeState, StoreOptions, StoreRecovery, TaskRecord,
+  RecheckResult, RevokeInput, RevokeResult, ScopeState, StoreOptions, StoreRecovery, TaskClaimInput,
+  TaskClaimResult, TaskFilter, TaskRecord, TaskRecoverInput, TaskRecoverResult, TaskReleaseInput,
+  TaskRequeueInput, TaskResult, TaskSettleInput,
 } from "./types.ts";
 
 export class LayerStore {
@@ -146,6 +148,33 @@ export class LayerStore {
     return this.transaction((tx) => tx.enqueueTask(kind, targetType, targetId, targetRevision, reason));
   }
 
+  /** Claim one pending task atomically; see LayerTx.claimPendingTask. */
+  claimPendingTask(input: TaskClaimInput = {}): TaskClaimResult {
+    return this.transaction((tx) => tx.claimPendingTask(input));
+  }
+
+  /** Settle the exact claimed attempt (attempts acts as the claim epoch). */
+  settleTask(input: TaskSettleInput): TaskResult {
+    return this.transaction((tx) => tx.settleTask(input));
+  }
+
+  /** Release a running attempt back to pending (attempt-guarded retry). */
+  releaseTask(input: TaskReleaseInput): TaskResult {
+    return this.transaction((tx) => tx.releaseTask(input));
+  }
+
+  /** Explicitly retry a blocked task (blocked -> pending); never automatic. */
+  requeueTask(input: TaskRequeueInput): TaskResult {
+    return this.transaction((tx) => tx.requeueTask(input));
+  }
+
+  /** Explicit crash/restart recovery for idempotent running tasks. */
+  recoverRunningTasks(input: TaskRecoverInput = {}): TaskRecoverResult {
+    return this.transaction((tx) => tx.recoverRunningTasks(input));
+  }
+
+  task(id: string): TaskRecord | undefined { return this.tx.task(id); }
+
   job(jobId: string, stepId: string, meter = "work"): JobRecord | undefined {
     return this.tx.job(jobId, stepId, meter);
   }
@@ -178,7 +207,7 @@ export class LayerStore {
   holds(): HoldRecord[] { return this.tx.holds(); }
   evidence(): EvidenceRecord[] { return this.tx.evidence(); }
   derivedObjects(): DerivedRecord[] { return this.tx.derivedObjects(); }
-  tasks(): TaskRecord[] { return this.tx.tasks(); }
+  tasks(filter: TaskFilter = {}): TaskRecord[] { return this.tx.tasks(filter); }
   jobs(): JobRecord[] { return this.tx.jobs(); }
   attempts(): AttemptRecord[] { return this.tx.attempts(); }
   conflicts(): ConflictRecord[] { return this.tx.conflicts(); }

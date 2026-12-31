@@ -124,6 +124,107 @@ export interface TaskRecord {
   note: string | null;
 }
 
+export type TaskKind = TaskRecord["kind"];
+export type TaskState = TaskRecord["state"];
+export type TaskSettlement = "done" | "blocked";
+
+/**
+ * Selector shared by task listing and claiming. `pending_task` has no owner
+ * column; callers distinguish owners through `targetType`/`targetId` (W01
+ * itself distinguishes `cleanup` from `recompute` through `kind`).
+ */
+export interface TaskSelector {
+  id?: string;
+  kind?: TaskKind;
+  targetType?: string;
+  targetId?: string;
+  targetRevision?: number;
+}
+
+export interface TaskFilter extends TaskSelector {
+  state?: TaskState | readonly TaskState[];
+}
+
+/**
+ * Claim one pending task. The claimed row moves pending -> running,
+ * `attempts` is incremented and becomes the caller's claim epoch (there is no
+ * separate claim_epoch/lease column), and `updated_at` is set to `now` (the
+ * store's trusted clock unless explicitly overridden). The winning claim is
+ * selected in one short `BEGIN IMMEDIATE` transaction, so two writers on the
+ * same SQLite file cannot claim the same row.
+ */
+export interface TaskClaimInput extends TaskSelector {
+  now?: number;
+}
+
+export interface TaskClaimResult extends CommandResult {
+  task: TaskRecord | null;
+}
+
+/**
+ * Settle a claimed attempt as `done` or `blocked`. `attempt` must equal the
+ * claimed row's `attempts` (the implicit claim epoch); a stale worker whose
+ * work was released/recovered and reclaimed gets `stale`, and a repeated
+ * settle of the same attempt/state is `duplicate` without another write.
+ * A different terminal state for an already-settled attempt is `denied`.
+ */
+export interface TaskSettleInput {
+  id: string;
+  attempt: number;
+  state: TaskSettlement;
+  note?: string | null;
+  now?: number;
+}
+
+/**
+ * Release a still-running attempt back to `pending` for a later retry. The
+ * attempt guard is the same as settle; `attempts` is not incremented again
+ * (the next claim increments it). `note` is left unchanged when omitted.
+ */
+export interface TaskReleaseInput {
+  id: string;
+  attempt: number;
+  note?: string | null;
+  now?: number;
+}
+
+/**
+ * Explicitly retry a `blocked` task by moving it back to `pending`. This is
+ * an operator/consumer decision, not automatic retry: driver runs never
+ * requeue blocked rows on their own. Refused while another open task with the
+ * same (kind, target_type, target_id, target_revision) exists.
+ */
+export interface TaskRequeueInput {
+  id: string;
+  note?: string | null;
+  now?: number;
+}
+
+/**
+ * Crash/restart recovery: move matching `running` rows back to `pending` so
+ * they can be claimed again. W01 does not decide whether a task is safe to
+ * re-run; the caller must only recover idempotent work (or reconcile any
+ * external side effect first). `attempts` is preserved, so a worker from the
+ * crashed attempt can no longer settle after the task is reclaimed.
+ */
+export interface TaskRecoverInput {
+  kind?: TaskKind;
+  targetType?: string;
+  targetId?: string;
+  targetRevision?: number;
+  note?: string | null;
+  now?: number;
+}
+
+export interface TaskResult extends CommandResult {
+  task: TaskRecord | null;
+}
+
+export interface TaskRecoverResult extends CommandResult {
+  tasks: TaskRecord[];
+  count: number;
+}
+
 export type JobState = "reserved" | "started" | "settled" | "released" | "unknown";
 
 export interface JobRecord {
