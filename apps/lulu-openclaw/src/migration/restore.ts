@@ -107,8 +107,14 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
     return;
   }
   if (increment.kind === "term") {
-    db.exec("CREATE TABLE IF NOT EXISTS grant_term_v2 (grant_id TEXT PRIMARY KEY, term_kind TEXT NOT NULL, term_source TEXT NOT NULL, expires_at INTEGER, next_review_at INTEGER, received_at INTEGER, version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
-    if (payload.term) upsertRow(db, "grant_term_v2", payload.term as Row);
+    if (payload.term) {
+      db.exec("CREATE TABLE IF NOT EXISTS grant_term_v2 (grant_id TEXT PRIMARY KEY, term_kind TEXT NOT NULL, term_source TEXT NOT NULL, expires_at INTEGER, next_review_at INTEGER, received_at INTEGER, version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+      upsertRow(db, "grant_term_v2", payload.term as Row);
+    }
+    if (payload.controlTerm) {
+      db.exec(controlsSchema);
+      upsertRow(db, "control_grant_term", payload.controlTerm as Row);
+    }
     return;
   }
   if (increment.kind === "usage") {
@@ -291,10 +297,14 @@ export function journalInvitation(store: LayerStore, attemptId: string, journalF
 
 /** Append a grant-term increment (fixed or until_cancelled) for restore. */
 export function journalGrantTerm(store: LayerStore, grantId: string, journalFile: string, now = Date.now()): number | null {
-  if (!has(store.db, "grant_term_v2")) return null;
-  const term = rowOrUndefined(store.db, "SELECT * FROM grant_term_v2 WHERE grant_id = ?", grantId);
-  if (!term) return null;
-  return appendIncrement(journalFile, "term", { term }, now);
+  const term = has(store.db, "grant_term_v2")
+    ? rowOrUndefined(store.db, "SELECT * FROM grant_term_v2 WHERE grant_id = ?", grantId) : undefined;
+  const controlTerm = has(store.db, "control_grant_term")
+    ? rowOrUndefined(store.db, "SELECT * FROM control_grant_term WHERE grant_id = ?", grantId) : undefined;
+  if (!term && !controlTerm) return null;
+  return appendIncrement(journalFile, "term", {
+    ...(term ? { term } : {}), ...(controlTerm ? { controlTerm } : {}),
+  }, now);
 }
 
 export function journalBudgetUsage(store: LayerStore, dayId: string, journalFile: string, now = Date.now()): number | null {

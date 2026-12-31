@@ -2,7 +2,11 @@
 // initiative format (user_version 1/2): an old preview process must never
 // write this file, and this process never upgrades a preview file in place.
 export const LAYER_FORMAT = "lulu.layer10.v1";
-export const LAYER_SCHEMA_VERSION = 3;
+// 2.1 (L10-1231-C) bumps only the recognizable user_version. The format name
+// stays stable so v3 readers reject v4 by version instead of silently reading
+// new semantics; v3 files remain read-only migration sources and are never
+// upgraded in place.
+export const LAYER_SCHEMA_VERSION = 4;
 
 export const layerSchema = `
 CREATE TABLE store_meta (
