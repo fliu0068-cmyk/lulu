@@ -116,3 +116,32 @@ test("do not combine upstream and adapter registrations, or load an unverified p
   assert.throws(() => adapter.register({ runtime: { version: "2026.12.23" },
     pluginConfig: { officialDirectory }, config: { plugins: { load: { paths: [officialDirectory] } } } }), /alongside/u);
 });
+
+test("Lulu bridge preserves extra platform receipt fields and inbound ReplyToId when upstream supplies them", async () => {
+  const cfg = config();
+  const upstreamResult = {
+    channel, messageId: "client-1", serverMessageId: "7321215900123456789012345",
+    receipt: { primaryPlatformMessageId: "7321215900123456789012345",
+      platformMessageIds: ["7321215900123456789012345"],
+      parts: [{ index: 0, platformMessageId: "7321215900123456789012345", kind: "text" }] },
+  };
+  const channelPlugin = {
+    id: channel,
+    gateway: { async startAccount() {}, async stopAccount() {} },
+    outbound: { sendText: async () => upstreamResult, sendMedia: async () => upstreamResult },
+  };
+  const registrations = [];
+  const api = Object.freeze({ config: cfg, registerChannel: (entry) => registrations.push(entry) });
+  registerBoundChannel(api, { register(next) { next.registerChannel({ plugin: channelPlugin }); } }, async () => {});
+  const plugin = registrations[0].plugin;
+  const permitted = { cfg, accountId, to: senderId, text: "synthetic" };
+  assert.deepEqual(await plugin.outbound.sendText(permitted), upstreamResult);
+  assert.deepEqual(await plugin.outbound.sendMedia(permitted), upstreamResult);
+
+  const quote = { ReplyToId: "7321215900123456789012345", ReplyToIsQuote: true, ReplyToBody: "opening" };
+  const bound = bindWeixinRuntime({ reply: { finalizeInboundContext: (ctx) => ctx } }, binding);
+  const result = bound.reply.finalizeInboundContext({ ...incoming, ...quote });
+  assert.equal(result.ReplyToId, quote.ReplyToId);
+  assert.equal(result.ReplyToIsQuote, true);
+  assert.equal(result.ReplyToBody, quote.ReplyToBody);
+});
