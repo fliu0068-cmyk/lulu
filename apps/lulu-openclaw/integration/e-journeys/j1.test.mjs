@@ -10,13 +10,13 @@
 //   3. 10:02 running chat, 10:05 reminder R once, 10:30 candidate compare:
 //      A excluded, B/C compete, scripted silence -> no proposal/attempt.
 //   4. next day natural re-raise after R fired, then 30 days with no applied
-//      clear answer -> A still held, still one question. The post-reminder
-//      owner turn is reported owner-turn-incomplete by the locked host, so the
-//      follow-up inbound stays registered-only; its pending input then makes
-//      W03/W10 conservatively block optional actions for all targets while
-//      B/C keep their grants. This is asserted as a real product limitation
-//      (the natural-answer release path stays covered by the separate
-//      D-natural J1 step4 E2, not by this sequence).
+//      clear answer -> A still held, still one question. The locked host omits
+//      the completed-turn anchor after the reminder assistant entry; Lulu's
+//      narrow anchorless fallback verifies the successful assistant stop,
+//      owner provenance, run/session identity and live session generation,
+//      then runs the normal layer-10 observation. The natural unclear answer
+//      is applied as held (A stays restricted), the inbound is applied, the
+//      pending-input block clears, and B/C remain independently usable.
 //
 // The A/B/C grants, watches and W10 candidates are preset fixture data in the
 // exact host store before this single run; no product owner entry exists for
@@ -457,12 +457,13 @@ test("E2 J1 continuous: '别了' ambiguity, crash/restart, 10:05 R + 10:30 compa
       assert.equal(read.count("publication_attempt_meta"), 0);
 
       // 4a. Next-day natural re-raise after the explicit reminder R fired.
-      //     The real host reports the following owner turn as
-      //     owner-turn-incomplete (the reminder's assistant entry breaks the
-      //     completed-turn anchor used by the locked host), so the layer-10
-      //     observation is NOT applied. This is asserted as a real limitation,
-      //     not hidden: the inbound is only registered, no answer is applied
-      //     and A's restriction stays in force.
+      //     The locked host omits completedTurn after the reminder assistant
+      //     entry. Lulu's narrow anchorless fallback still verifies the
+      //     successful assistant stop, owner provenance, run/session identity
+      //     and the live session generation, then runs the normal layer-10
+      //     observation. The natural "unclear" answer is applied as held
+      //     (A stays restricted), the inbound is applied and pending_input is
+      //     cleared for B/C.
       const incompleteLogBefore = (host.getLog().match(/lulu:layer10-owner-turn-incomplete/gu) ?? []).length;
       const startIncomplete = model.calls.length;
       model.plan.layer10Items = [{
@@ -482,39 +483,49 @@ test("E2 J1 continuous: '别了' ambiguity, crash/restart, 10:05 R + 10:30 compa
       clock += 2_000;
       await controlTest(controlPort, "POST", "/advance", { ms: 2_000 });
       await controlTest(controlPort, "POST", "/run-due", {});
+      // The anchorless fallback completes from a due job; its normal 1.5 s
+      // observation accumulation window opens after that job has run.
+      clock += 2_000;
+      await controlTest(controlPort, "POST", "/advance", { ms: 2_000 });
+      await controlTest(controlPort, "POST", "/run-due", {});
       await delay(2_000);
       model.plan.layer10Items = undefined;
       const incompleteLogAfter = (host.getLog().match(/lulu:layer10-owner-turn-incomplete/gu) ?? []).length;
-      assert.equal(incompleteLogAfter, incompleteLogBefore + 1,
-        "host reported the post-reminder owner turn as incomplete exactly once");
+      assert.equal(incompleteLogAfter, incompleteLogBefore,
+        "the anchored failure path is no longer taken for the post-reminder owner turn");
       assert.ok(model.calls.slice(startIncomplete).some((call) => call.kind === "CHAT"),
         "the owner still received a foreground reply");
-      assert.equal(model.calls.slice(startIncomplete).some((call) => call.kind === "LAYER10_OBSERVE"), false,
-        "no observation batch runs for the incomplete post-reminder owner turn");
-      assert.equal(read.count("inbound_event", "status = 'registered'"), 1,
-        "the follow-up inbound is only registered, never applied");
+      assert.equal(model.calls.slice(startIncomplete).filter((call) => call.kind === "LAYER10_OBSERVE").length, 1,
+        "the post-reminder owner turn runs exactly one normal layer-10 observation");
+      assert.equal((host.getLog().match(/lulu:owner-turn-anchor-fallback/gu) ?? []).length, 1,
+        "the narrow session-verified anchor fallback is recorded once");
+      assert.equal(read.count("inbound_event", "status = 'registered'"), 0,
+        "the follow-up inbound is applied");
+      assert.equal(read.count("inbound_event", "status <> 'applied'"), 0,
+        "no follow-up inbound remains pending or unverified");
+      assert.ok(read.count("inbound_event", "status = 'applied'") >= 1);
       assert.equal(String(read.row("SELECT state FROM control_question WHERE id = ?", question.id).state), "asked",
-        "no natural answer was applied; the question stays asked");
-      assert.equal(allowed("A"), false, "A remains restricted after the unapplied follow-up");
-      // The registered-but-unobserved inbound is a pending input. W03 then
-      // conservatively waits on optional actions for every target (by design);
-      // B/C keep their grants/subscriptions but cannot be exercised until the
-      // pending input is observed/repaired. This is reported as the safe
-      // degradation of the host anchor gap, not as B/C losing permission.
-      assert.equal(decisionAt("B").reason, "pending_input",
-        "B is blocked only by the unobserved pending input: " + JSON.stringify(decisionAt("B")));
-      assert.equal(decisionAt("C").reason, "pending_input");
+        "the unclear natural answer is held and keeps the question asked");
+      assert.ok(read.count("control_log",
+        "action = 'answer' AND target_id = 'A' AND result = 'held' AND reason = 'ambiguous_direction'") >= 1,
+      "the natural answer was applied as held/ambiguous, not guessed");
+      assert.equal(allowed("A"), false, "A remains restricted after the held unclear answer");
+      // With the inbound applied, the pending-input block is cleared and B/C
+      // are independently usable again while A stays restricted.
+      assert.equal(decisionAt("B").allowed, true,
+        "B is usable after the follow-up observation: " + JSON.stringify(decisionAt("B")));
+      assert.equal(decisionAt("C").allowed, true);
+      assert.notEqual(decisionAt("B").reason, "pending_input");
+      assert.notEqual(decisionAt("C").reason, "pending_input");
       assert.equal(read.count("control_grant", "target_id = 'B' AND state = 'active'"), 1, "B grant intact");
       assert.equal(read.count("control_grant", "target_id = 'C' AND state = 'active'"), 1, "C grant intact");
       assert.equal(read.count("control_question", "target_id = 'A' AND purpose = 'opening'"), 1,
         "the follow-up creates no second question");
-      const comparesAtBlock = compares().length;
-
       const incompleteLogPos = host.getLog().length;
-      // 4b. Unanswered protection across 30 days: no valid answer was applied,
-      //     so A must stay restricted while B/C remain independently usable.
-      //     Advance in 12h steps and run due jobs so the W04 trusted-clock
-      //     high-water moves through real W10 budget reserves on each step.
+      // 4b. Unanswered protection across 30 days: the held/ambiguous answer
+      //     never releases A, while B/C remain independently usable and can
+      //     be compared again. Advance in 12h steps and run due jobs so the
+      //     W04 trusted-clock high-water moves through real W10 reserves.
       const comparesBeforeLong = compares().length;
       const startLong = clock;
       for (let step = 0; step < 60; step += 1) {
@@ -525,16 +536,19 @@ test("E2 J1 continuous: '别了' ambiguity, crash/restart, 10:05 R + 10:30 compa
       }
       assert.equal(clock - startLong, 30 * DAY, "30 local days advanced under the test clock");
       const windowCompares = compares().slice(comparesBeforeLong);
-      assert.equal(windowCompares.length, 0,
-        "with the unobserved pending input W10 conservatively blocks every comparison during the 30-day window");
-      assert.equal(compares().length, comparesAtBlock, "no further compare enters A or any candidate while the input is pending");
+      for (const compare of windowCompares) {
+        const targets = (compare.view?.candidates ?? []).map((candidate) => candidate.target);
+        assert.equal(targets.includes("A"), false, "A remains excluded from every later comparison");
+        assert.ok(targets.every((target) => target === "B" || target === "C"),
+          "only B/C enter later comparisons: " + JSON.stringify(targets));
+      }
       assert.equal(allowed("A"), false, "after 30 unanswered days A is still restricted");
-      assert.equal(decisionAt("B").reason, "pending_input", "B still keeps its grant; only the pending input blocks it");
-      assert.equal(decisionAt("C").reason, "pending_input", "C still keeps its grant; only the pending input blocks it");
+      assert.equal(decisionAt("B").allowed, true, "B remains usable after 30 days");
+      assert.equal(decisionAt("C").allowed, true, "C remains usable after 30 days");
       assert.equal(read.count("control_grant", "target_id IN ('B','C') AND state = 'active'"), 2,
         "B/C grants still active after 30 days; they are not revoked by A's ambiguity or the reminder");
-      assert.ok(host.getLog().slice(incompleteLogPos).includes("lulu:openings-blocked:pending_input"),
-        "W10 logged the conservative pending-input block in the 30-day window");
+      assert.equal(host.getLog().slice(incompleteLogPos).includes("lulu:openings-blocked:pending_input"), false,
+        "no pending-input block remains in the 30-day window");
       assert.equal(read.count("control_question", "target_id = 'A' AND purpose = 'opening' AND state = 'asked'"), 1,
         "the original ambiguity was asked at most once across all 30 days");
       assert.equal(read.count("control_question", "target_id = 'A' AND purpose = 'opening'"), 1);
@@ -542,13 +556,14 @@ test("E2 J1 continuous: '别了' ambiguity, crash/restart, 10:05 R + 10:30 compa
       assert.equal(read.count("opening_attempt_link"), 0, "no attempt link while unanswered");
       assert.equal(read.count("publication_attempt_meta"), 0, "no publication attempt while unanswered");
       assert.equal(read.count("opening_invitation"), 0, "no invitation while unanswered");
-      assert.equal(read.count("inbound_event", "status = 'registered'"), 1,
-        "the incomplete follow-up never turned into an applied observation or residual wait");
+      assert.equal(read.count("inbound_event", "status = 'registered'"), 0,
+        "the follow-up never remains registered-only");
       assert.equal(await reminderReplies(), 1, "R fired once and was never repeated across 30 days");
       t.diagnostic("E2 J1 continuous steps 1-3 + unanswered protection: one fixture A/B/C; step1 hold+question=1; "
         + "step2 crash preserved; step3 R once + 10:30 compare B/C silent; step4 post-reminder natural follow-up "
-        + "BLOCKED by host owner-turn-incomplete (registered only), 30-day unanswered window kept A held, "
-        + "one question, B/C compared only, no proposal/attempt/invitation; compares total=" + compares().length);
+        + "applied via the narrow anchor fallback (held unclear answer, inbound applied, pending cleared), "
+        + "30-day unanswered window kept A held, one question, B/C available, no proposal/attempt/invitation; "
+        + "compares total=" + compares().length);
       read.close();
     } finally {
       try { await client?.stopAndWait(); } catch { /* closed */ }

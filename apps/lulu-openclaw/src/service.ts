@@ -1852,13 +1852,28 @@ export class Service {
     // A completed SDK run can still end with a provider-error message.
     // It did not produce an answer and cannot authorize more model work.
     const last = event.messages.at(-1);
-    const complete = !!sessionId && !!source && event.success && !!last && typeof last === "object"
+    const baseComplete = !!sessionId && !!source && event.success && !!last && typeof last === "object"
       && "role" in last && last.role === "assistant" && "stopReason" in last && last.stopReason === "stop"
       && !("errorMessage" in last && last.errorMessage)
-      && !!through?.entryId && through.sessionId === sessionId
       && ownerSource(this.#c, { ...ctx, runId }) === source
       && (!event.runId || event.runId === runId)
       && (!layerRun || source !== "weixin" || weixinMessageId(ctx) === layerRun.messageId);
+    const complete = baseComplete && !!through?.entryId && through.sessionId === sessionId;
+    // A locked host may omit the completed-turn transcript anchor after an
+    // explicit reminder/system-event turn. The host still reports a successful
+    // run ending in an assistant stop for the same authenticated owner turn,
+    // same run/session and same W02 layer run. Accept only that narrow
+    // anchorless shape, never a partial/error/tainted turn or a mismatched
+    // anchor, and re-check the live session generation before completion.
+    const anchorless = !complete && baseComplete && through === undefined && !!layerRun
+      && layerRun.source === source
+      && ctx.sessionId === layerRun.sessionId
+      && (!admission || admission.sessionId === layerRun.sessionId)
+      && (ctx as { turnTainted?: unknown }).turnTainted !== true;
+    if (anchorless) {
+      this.#completeAnchorless(runId, sessionId!);
+      return;
+    }
     if (!complete) {
       this.#port.log("owner-turn-incomplete");
       this.#obs()?.incomplete(runId);
@@ -1886,6 +1901,49 @@ export class Service {
     } catch {
       this.#prompts.delete(turn.id);
       this.#port.log("observation-not-scheduled");
+    }
+  }
+
+  /**
+   * Narrow fallback for the locked host's reminder-turn anchor omission.
+   * `baseComplete` already verified event success, final assistant stop,
+   * owner provenance and run/session identity, and the caller verified this is
+   * a live layer-10 run with a matching admission/session and an untainted
+   * turn. Re-check the live generation/session before recording completion;
+   * the derived anchor is explicitly run-scoped, never a fabricated
+   * transcript entry id.
+   */
+  #completeAnchorless(runId: string, sessionId: string): void {
+    try {
+      this.#port.schedule({
+        id: "lulu-complete-owner:" + runId, delayMs: 0,
+        run: async () => {
+          try {
+            if (this.#closed || this.#port.signal.aborted) return;
+            const current = this.#obs()?.currentRun(runId);
+            if (!current || current.sessionId !== sessionId) {
+              this.#port.log("owner-turn-anchor-rejected");
+              this.#obs()?.incomplete(runId);
+              return;
+            }
+            const g = await this.#port.capture(main);
+            const row = await this.#port.session({ ...main, readConsistency: "latest" });
+            if (!g || !row || g.sessionId !== sessionId || row.sessionId !== sessionId || !same(g, row)) {
+              this.#port.log("owner-turn-anchor-rejected");
+              this.#obs()?.incomplete(runId);
+              return;
+            }
+            this.#obs()?.complete(runId, { sessionId, entryId: "run:" + runId });
+            this.#port.log("owner-turn-anchor-fallback");
+          } catch {
+            this.#port.log("owner-turn-anchor-unavailable");
+            this.#obs()?.incomplete(runId);
+          }
+        },
+      });
+    } catch {
+      this.#port.log("owner-turn-anchor-unavailable");
+      this.#obs()?.incomplete(runId);
     }
   }
 
