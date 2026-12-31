@@ -219,6 +219,8 @@ export function normalizeSourceArticle(raw: RawSourceArticle, options: Normalize
     parserVersion,
     version,
     contentFingerprint,
+    completeness: "complete",
+    integrity: "verified",
     normalizedText,
     excerpt,
     quotes,
@@ -230,6 +232,7 @@ export function normalizeSourceArticle(raw: RawSourceArticle, options: Normalize
 /** A record's version, fingerprint and quote spans must all agree. */
 export function isSelfConsistentRecord(record: SourceRecord): boolean {
   if (!record.parserVersion || !record.version) return false;
+  if (record.completeness !== "complete" || record.integrity !== "verified") return false;
   if (record.version !== sourceVersion(record.parserVersion, record.contentFingerprint)) return false;
   if (record.contentFingerprint !== fingerprintText(record.normalizedText)) return false;
   for (const quote of record.quotes) {

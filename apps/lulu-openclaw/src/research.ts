@@ -3,8 +3,10 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { Original } from "../core/types.ts";
 import type { Source } from "./config.ts";
 import { record } from "./model.ts";
+import { createGuardedFullTextRead } from "./sources/index.ts";
 import type {
-  SourceCheckPlan, SourceGroupResult, SourceRecheckResult, SourceRecord, SourceRuntime,
+  GuardedFullTextReadOptions, HostRead, SourceCheckPlan, SourceGroupResult, SourceRecheckResult,
+  SourceRecord, SourceRuntime,
 } from "./sources/index.ts";
 
 type Search = OpenClawPluginApi["runtime"]["webSearch"]["search"];
@@ -103,6 +105,32 @@ export async function guardedRead(url: string, signal: AbortSignal): Promise<Ori
   } finally {
     await request.release();
   }
+}
+
+/**
+ * W07 full-body read port for `createHostSourceAdapter({ read })`.
+ *
+ * `guardedRead` above stays excerpt-only. This helper binds the locked host
+ * SSRF guard (`fetchWithSsrFGuard`) as the injected fetch port of the bounded
+ * full-text reader; it never falls back to an unguarded direct fetch. The
+ * adapter/runtime still enforce canonical URL, allow lists, source type,
+ * terms/private text, time windows, live W03 grants and W04 `external_read`
+ * metering. A missing/truncated/summary-only body is `incomplete`, never
+ * `found`/`unchanged`.
+ */
+export function guardedFullRead(options: Omit<GuardedFullTextReadOptions, "fetch"> = {}): HostRead {
+  return createGuardedFullTextRead({
+    ...options,
+    fetch: async (params) => {
+      const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
+      return fetchWithSsrFGuard(params);
+    },
+  });
+}
+
+/** Alias for the full-body guarded read port. */
+export function fullTextRead(options: Omit<GuardedFullTextReadOptions, "fetch"> = {}): HostRead {
+  return guardedFullRead(options);
 }
 
 // ---- Layer-10 W07 opt-in source path --------------------------------------
