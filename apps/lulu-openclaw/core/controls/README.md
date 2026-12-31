@@ -161,3 +161,75 @@ research, publish or touch reminders.
   logical dependent rows and relies on W01 replay marks for non-content replay
   protection.
 - No independent review has been performed for this package.
+
+## Delegation, terms and research registration (2.1 / C02–C04)
+
+`ControlBook.delegate` / `applyDelegation` accept only a verified owner
+delegation (`purpose` exactly `research` or `opening`): a catalog target or an
+event-local slot plus `new_label`, a unique literal owner quote, and a term.
+`fixed`/`explicit` requires a literal `time_quote` computed by
+`resolveDelegationTime` from the W01 inbox `received_at` and the locked
+`scope_state.time_zone`; missing/unparseable/oversize phrases become a local
+`held` decision, never `until_cancelled`. `short` with no specified time is
+7×24h from that first trusted receipt and is never extended by replay, late
+processing or restart. `until_cancelled` requires an owner-literal ongoing
+phrase, stores `expires_at = null`, an independent `next_review_at`
+(default 30 days) and `basis`. `reviewDelegation` only moves that review date
+(continue/downgrade); it never changes expiry, grant version or creates a
+right. Unknown term kinds, no direct-request intent, reported speech,
+identity mismatch, missing public-research permission and `watch` alone never
+create a grant. A fresh delegation never releases a restriction, global stop
+or later stop.
+
+The decision key is derived from scope, binding epoch, event id, normalized
+target id, purpose and `delegate`; wording, retry and the raw slot are never
+part of it. Same key + same meaning returns the original decision without
+touching the grant term/version or registration; same key + different meaning
+places a local `delegation_conflict` hold and requires a new verified owner
+event. Same-event `slot:1`/`slot:2` resolve to event-local `evt.*` targets in
+`control_event_slot` (stable on replay, isolated across events, local on
+label conflict). Term metadata is stored in `control_grant_term`, leaving the
+existing `control_grant` column shape untouched.
+
+`control_decision` has one row per applied/held decision. `control_registration`
+is W03's research-only todo (`registration_id, decision_id, target_id,
+grant_revision, policy_revision, plan_revision, question_id, state,
+claim_epoch, next_due, attempts, reason` plus lease fields; no conversation
+text). W08 consumes it atomically:
+
+```ts
+book.processRegistration({
+  registrationId, holder, claimTtlMs,
+  register: (tx, registration) => ({ ok: true, questionId, planRevision }),
+});
+```
+
+`processRegistration` claims (bounded lease), rechecks scope/binding, decision,
+grant revision, expiry, stop/hold/pending-input state, runs `register` and
+settles in one W01 transaction; a throw rolls the claim back. Exported
+`*InTransaction` helpers allow the same inside an existing transaction.
+`claimRegistration` takes over an expired claim with `claim_epoch + 1`;
+`settleRegistration` refuses an expired or old epoch;
+`requeueRegistration` returns a claimed/blocked/failed row to pending;
+`registrations`, `registration`, `registrationForTarget`,
+`delegationDecisions` and the read-only `traceTarget` provide owner-query
+traceability. Stop withdraws affected registrations (`purpose = all` covers
+all purposes; stopping `opening` leaves `research` untouched); forget deletes
+them; expiry moves them to `expired`.
+
+`answerQuestion` now also checks optional `expectedVersion`, scope/binding and
+`inputSeq`: an answer older than a newer decision for that target/purpose is
+`stale`/`answer_overtaken`, an old button is `duplicate`, and only a valid
+current answer releases that question's own `unresolved:*`/
+`clarification_pending` hold. Question version mismatch no longer re-claims a
+pending question.
+
+For lost originals, `previewLostOriginalScope` shows the actual affected
+grants/subscriptions/registrations and counts plus a `scopeVersion`.
+`resolveLostOriginalScoped` accepts only that exact snapshot, requires an
+explicit owner disposition with literal evidence, revokes/stops only the shown
+scope, keeps the global-risk hold unless the whole store was shown, and
+returns `stale`/`scope_changed` on any change. A bare "继续"/"continue" is
+refused for a whole-store scope. The legacy `resolveLostOriginal` still
+performs the broad disposition but now also requires an explicit whole-store
+phrase and returns `affected` counts. `repairTrustedOriginal` is unchanged.
