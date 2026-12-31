@@ -16,6 +16,7 @@ import { clearExpression, rememberDirection, separateFeedback } from "./expressi
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { Layer10Observer, type Layer10Options } from "./observation/index.ts";
 import type { ObservationCatalog } from "./observation/protocol.ts";
+import { deniedToolResult, hostToolGuidance, type Layer10ToolResult } from "./observation/tools.ts";
 import { guardedRead, type research } from "./research.ts";
 import { reminderGuidance } from "./reminder.ts";
 import {
@@ -277,6 +278,14 @@ export class Service {
         // joint observation; when it is off the B transaction must not ingest
         // W06 learning. A test-injected catalog is never overridden.
         ...(this.#formal ? { learning: this.#capabilities.learning } : {}),
+        // W02 C01/C02: only the formal configuration supplies the public
+        // research allowance/opening switch. Injected E1 tests keep the
+        // explicit allow-by-default behavior unless they pass their own.
+        ...(this.#formal && options.layer10.delegationAllowed === undefined ? {
+          delegationAllowed: (purpose: "research" | "opening") => purpose === "research"
+            ? this.#capabilities.research && this.#effective.query.publicScope.length > 0
+            : this.#capabilities.opening,
+        } : {}),
         ...(this.#formal && options.layer10.catalog === undefined
           ? { catalog: () => this.#controlCatalog() } : {}),
       });
@@ -481,12 +490,15 @@ export class Service {
   // is included; labels come from what the owner previously verified.
   #controlCatalog(): ObservationCatalog {
     const handle = this.#layer10?.storeHandle();
-    if (!handle) return { targets: [], globalTargets: [], newSlots: [] };
+    if (!handle) return { targets: [], globalTargets: [], newSlots: [], questions: [] };
     let subscriptions: ReturnType<ControlBook["subscriptions"]> = [];
+    let questions: ReturnType<ControlBook["questions"]> = [];
     try {
-      subscriptions = new ControlBook(handle.store, { now: this.#port.now }).subscriptions();
+      const book = new ControlBook(handle.store, { now: this.#port.now });
+      subscriptions = book.subscriptions();
+      questions = book.questions();
     } catch {
-      return { targets: [], globalTargets: [], newSlots: [] };
+      return { targets: [], globalTargets: [], newSlots: [], questions: [] };
     }
     const targets: { id: string; label?: string }[] = [];
     const seen = new Set<string>();
@@ -500,6 +512,11 @@ export class Service {
       targets,
       globalTargets: ["*"],
       newSlots: ["slot:1", "slot:2", "slot:3", "slot:4", "slot:5", "slot:6", "slot:7", "slot:8"],
+      // Only the current asked questions are offered. The id/version pair is
+      // opaque; no question text or owner quote is included.
+      questions: questions.filter((question) => question.state === "asked").slice(0, 16).map((question) => ({
+        id: question.id, version: question.questionVersion, options: ["yes", "no"] as const,
+      })),
     };
   }
 
@@ -821,6 +838,99 @@ export class Service {
     });
   }
 
+  /**
+   * W02 C01: restricted foreground delegation tool. It never waits for the
+   * observation batch, research, compute or network and never writes outside
+   * the observer's local SQLite transaction.
+   */
+  requestDelegation(runId: string, sessionId: string, args: unknown): Layer10ToolResult {
+    if (!this.allowed(runId, sessionId)) return deniedToolResult("not_authorized_current_turn");
+    const observer = this.#obs();
+    if (!observer) return deniedToolResult("layer10_unavailable", "unavailable");
+    return observer.requestDelegation(runId, sessionId, args);
+  }
+
+  /** W02 C01: restricted foreground clarification answer (same checks as W03). */
+  answerClarification(runId: string, sessionId: string, args: unknown): Layer10ToolResult {
+    if (!this.allowed(runId, sessionId)) return deniedToolResult("not_authorized_current_turn");
+    const observer = this.#obs();
+    if (!observer) return deniedToolResult("layer10_unavailable", "unavailable");
+    return observer.answerClarification(runId, sessionId, args);
+  }
+
+  /**
+   * W02 C12: read-only owner status/query for the current verified turn. It
+   * accepts only an optional opaque target id and never changes state.
+   */
+  ownerStatusForTurn(runId: string, sessionId: string, args: unknown): unknown {
+    const denied = { outcome: "denied", reason: "not_authorized_current_turn", view: null };
+    if (!this.allowed(runId, sessionId)) return denied;
+    const observer = this.#obs();
+    if (!observer || !observer.isForegroundTurn(runId, sessionId)) return denied;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return { outcome: "denied", reason: "store_unavailable", view: null };
+    let target: string | undefined;
+    if (args !== undefined && args !== null) {
+      if (typeof args !== "object" || Array.isArray(args)) {
+        return { outcome: "denied", reason: "args_not_object", view: null };
+      }
+      const keys = Object.keys(args as Record<string, unknown>);
+      if (keys.some((key) => key !== "target")) {
+        return { outcome: "denied", reason: "unknown_field", view: null };
+      }
+      const raw = (args as { target?: unknown }).target;
+      if (raw !== undefined) {
+        if (typeof raw !== "string" || raw.length === 0 || raw.length > 200 || raw.trim() !== raw) {
+          return { outcome: "denied", reason: "invalid_target", view: null };
+        }
+        target = raw;
+      }
+    }
+    const status = this.ownerStatus({
+      ownerVerified: true, scopeRef: handle.scopeRef, bindingEpoch: handle.bindingEpoch,
+      currentBindingEpoch: handle.bindingEpoch,
+    });
+    if (status.outcome !== "applied" || !status.view) return status;
+    if (target === undefined) return status;
+    try {
+      const book = new ControlBook(handle.store, { now: this.#port.now });
+      const trace = book.traceTarget(target);
+      const known = trace.grants.length > 0 || trace.subscriptions.length > 0 || trace.decisions.length > 0
+        || trace.registrations.length > 0 || trace.holds.some((hold) => hold.targetId === target)
+        || status.view.grants.some((item) => item.target === target)
+        || status.view.holds.some((item) => item.target === target)
+        || status.view.restrictions.some((item) => item.target === target);
+      if (!known) return { outcome: "applied", reason: null, target, known: false, view: null };
+      const purposes = [...new Set([
+        ...trace.grants.map((item) => item.purpose),
+        ...trace.subscriptions.map((item) => item.purpose),
+        ...trace.decisions.map((item) => item.purpose),
+        ...trace.registrations.map((item) => item.purpose),
+      ])];
+      const states = purposes.map((purpose) => {
+        const decision = book.evaluate({ target, purpose });
+        const registration = purpose === "research" ? book.registrationForTarget(target) : null;
+        return {
+          purpose, allowed: decision.allowed, reason: decision.reason, nextCondition: decision.nextCondition,
+          grant: trace.grants.filter((grant) => grant.purpose === purpose).map((grant) => ({
+            state: grant.state, version: grant.version, expiresAt: grant.expiresAt,
+            termKind: grant.termKind, termSource: grant.termSource, nextReviewAt: grant.nextReviewAt,
+          })),
+          registration: registration ? {
+            state: registration.state, questionId: registration.questionId, attempts: registration.attempts,
+            nextDue: registration.nextDue, reason: registration.reason,
+          } : null,
+        };
+      });
+      return {
+        outcome: "applied", reason: null, target, known: true, view: status.view,
+        trace, states,
+      };
+    } catch {
+      return { outcome: "denied", reason: "status_unavailable", view: null };
+    }
+  }
+
   /** Redacted diagnostics: ids/enums/counts only, never content or paths. */
   diagnostics(): RedactedDiagnostics | undefined {
     const handle = this.#layer10?.storeHandle();
@@ -885,7 +995,8 @@ export class Service {
       this.#c.proactive ? "关注和撤回在答复后核对，不能提前声称已生效。" : "主动关注和开场已关闭。",
     ].join("\n") };
     if (this.#obs()) {
-      prompt.appendSystemContext += "\n回答完成后由后台联合核对本人输入；未核实前不要声称关注、停推或遗忘已经生效。";
+      prompt.appendSystemContext += "\n回答完成后由后台联合核对本人输入；未核实前不要声称关注、停推或遗忘已经生效。\n"
+        + hostToolGuidance;
     }
     try {
       const active = this.#active.get(ctx.runId);

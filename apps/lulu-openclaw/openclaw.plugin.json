@@ -11,7 +11,10 @@
     ],
     "tools": [
       "lulu_owner_note",
-      "lulu_find_pdf"
+      "lulu_find_pdf",
+      "lulu_request_delegation",
+      "lulu_answer_clarification",
+      "lulu_owner_status"
     ]
   },
   "toolMetadata": {
@@ -19,6 +22,15 @@
       "optional": true
     },
     "lulu_find_pdf": {
+      "optional": true
+    },
+    "lulu_request_delegation": {
+      "optional": true
+    },
+    "lulu_answer_clarification": {
+      "optional": true
+    },
+    "lulu_owner_status": {
       "optional": true
     }
   },

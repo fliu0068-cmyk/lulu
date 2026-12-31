@@ -64,6 +64,10 @@ export interface ReadinessFacts {
   readonly library?: ReadinessCheck & { readonly targetVersion?: string; readonly supportedVersion?: string };
   readonly openingHost?: ReadinessCheck;
   readonly externalDelivery?: ReadinessCheck;
+  /** W02: the restricted main-session tools are registered/allowlisted. */
+  readonly tools?: ReadinessCheck;
+  /** W02: the host speaks the same observation.v2 unit as the controller. */
+  readonly observationProtocol?: ReadinessCheck;
 }
 
 export type CapabilityState = "ready" | "disabled" | "blocked" | "degraded";
@@ -114,6 +118,8 @@ const nextConditionFor: Record<string, string> = {
   channel_not_bound: "bind_owner_channel_and_enable_deliver",
   channel_unverified: "verify_channel_plugin",
   external_delivery_unverified: "verify_host_queue_recovery",
+  host_tools_unavailable: "register_observation_v2_tools",
+  observation_protocol_unavailable: "verify_observation_v2_protocol",
 };
 
 function nextCondition(reason: string): string | null {
@@ -159,6 +165,18 @@ export function capabilityReadiness(c: Config, facts: ReadinessFacts): Capabilit
     const specific: (Block | null)[] = [];
     if (capability === "learning" && !effective.capabilities.observation) {
       specific.push({ reason: "requires_observation", nextCondition: nextCondition("requires_observation") });
+    }
+    if (capability === "observation") {
+      if (facts.tools !== undefined && !facts.tools.ok) {
+        const reason = facts.tools.reason ?? "host_tools_unavailable";
+        specific.push({ reason, nextCondition: nextCondition(reason) });
+      }
+      if (facts.observationProtocol !== undefined && !facts.observationProtocol.ok) {
+        const reason = facts.observationProtocol.reason ?? "observation_protocol_unavailable";
+        specific.push({
+          reason, nextCondition: nextCondition(reason),
+        });
+      }
     }
     if (capability === "research") {
       specific.push(missing(facts.search, "search_unavailable"));

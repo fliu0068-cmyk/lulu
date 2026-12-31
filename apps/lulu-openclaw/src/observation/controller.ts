@@ -7,17 +7,21 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  LayerStore, StorageError, applyObservationControls, ingestInterestObservation, resetInterestSession,
+  ControlBook, LayerStore, StorageError, applyObservationControls, ingestInterestObservation, resetInterestSession,
 } from "../../core/index.ts";
+import type { AppliedControlRecord, DelegationInput, QuestionAnswerInput } from "../../core/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
 import type { Model } from "../model.ts";
 import { DEFAULT_MAX_BATCH_CHARS, eligibilityAt, fitBatch, headUnresolved, readyRun } from "./batch.ts";
 import {
-  OBSERVATION_FORMAT, ObservationFormatError, UNBOUNDED_TARGET, boundedCatalog, isTightening, observationPromptV1,
-  parseObservationV1,
-  type ControlKind, type ObservationCatalog, type ParsedItem, type ParsedObservationV1,
+  OBSERVATION_FORMAT, OBSERVATION_FORMAT_V2, ObservationFormatError, UNBOUNDED_TARGET, boundedCatalog, isTightening,
+  observationPromptV1, observationPromptV2, parseObservationV1, parseObservationV2,
+  validateAnswerToolArgs, validateDelegateToolArgs,
+  type AnswerRequest, type ControlKind, type DelegateRequest, type ObservationCatalog, type ParsedItem,
+  type ParsedItemV2, type ParsedObservationV2, type RequestProposal,
 } from "./protocol.ts";
+import { deniedToolResult, type Layer10ToolResult, type RegistrationView } from "./tools.ts";
 
 type Job = Parameters<PluginServiceSchedulerV1["schedule"]>[0];
 
@@ -67,6 +71,21 @@ export interface Layer10Options {
     materialImpact?: boolean;
     naturalReminder?: boolean;
   } | undefined;
+  /**
+   * W02 C01/C02: whether the current formal configuration authorizes a new
+   * explicit owner delegation for this purpose. W03 still computes the final
+   * term/permission; this only supplies the public research allowance (and
+   * the opening capability switch). Omitted means the injected/E1 path keeps
+   * its historical allow-by-default behavior.
+   */
+  delegationAllowed?: (purpose: "research" | "opening") => boolean;
+  /**
+   * W02 C02: the controller speaks one explicit observation unit. Formal
+   * layer-10 configuration always selects "observation.v2"; direct embedders
+   * that still inject the old v1 fixture keep "observation.v1" unless they
+   * opt in. The two prompts/parsers are never mixed in one response.
+   */
+  observationFormat?: "v1" | "v2";
 }
 
 export interface Layer10InboundReference {
@@ -453,6 +472,189 @@ export class Layer10Observer {
     return this.#runs.get(runId);
   }
 
+  /** W02 C01: this run is the currently admitted foreground owner turn. */
+  isForegroundTurn(runId: string, sessionId: string): boolean {
+    return this.#toolTurn(runId, sessionId) !== undefined;
+  }
+
+  /**
+   * Foreground delegation proposal. The current turn's verified owner text is
+   * re-checked with the same request validator as observation.v2; W03 computes
+   * the final term, permission and durable decision in one local transaction.
+   */
+  requestDelegation(runId: string, sessionId: string, args: unknown): Layer10ToolResult {
+    const turn = this.#toolTurn(runId, sessionId);
+    if (!turn) return deniedToolResult("not_authorized_current_turn", "denied");
+    const { store, event, text } = turn;
+    const catalog = this.#catalog();
+    const checked = validateDelegateToolArgs(args, text, catalog);
+    if (!checked.ok) return this.#invalidToolResult(store, event.id, "delegate", null, null, checked.reason);
+    const request = checked.request;
+    try {
+      const book = new ControlBook(store, { now: this.#host.now });
+      const record = store.transaction((tx) => book.applyDelegation(tx, {
+        kind: "delegate", target: request.target, purpose: request.purpose, quote: request.quote,
+        term: request.term,
+        ...(request.new_label !== undefined ? { new_label: request.new_label } : {}),
+        ...(request.time_quote !== undefined ? { time_quote: request.time_quote } : {}),
+        ...(request.source_quote !== undefined ? { source_quote: request.source_quote } : {}),
+        eventId: event.id, text, catalog, scopeRef: this.#scopeRef, bindingEpoch: this.#bindingEpoch,
+        policyAllowed: this.#delegationAllowed(request.purpose), evidenceTrusted: true,
+      }));
+      const target = record.target ?? request.target;
+      const opId = record.decisionId
+        ?? this.#opId("delegate", event.id, target, request.purpose, request.term);
+      const state = this.#resultState(store, record, "delegate", target, request.purpose);
+      return {
+        op_id: opId, outcome: record.result, reason: record.reason,
+        current_revision: store.state().controlRevision,
+        next_condition: this.#nextCondition(state),
+        registration_state: state,
+      };
+    } catch {
+      return {
+        op_id: this.#opId("delegate", event.id, request.target, request.purpose, request.term),
+        outcome: "unavailable", reason: "storage_error", current_revision: store.state().controlRevision,
+        next_condition: "retry_when_store_available", registration_state: "failed",
+      };
+    }
+  }
+
+  /**
+   * Foreground clarification answer. Only the current question version, owner
+   * literal quote, binding and input order can change the single question;
+   * an unclear reply keeps the scoped hold.
+   */
+  answerClarification(runId: string, sessionId: string, args: unknown): Layer10ToolResult {
+    const turn = this.#toolTurn(runId, sessionId);
+    if (!turn) return deniedToolResult("not_authorized_current_turn", "denied");
+    const { store, event, text } = turn;
+    const catalog = this.#catalog();
+    const checked = validateAnswerToolArgs(args, catalog);
+    if (!checked.ok) return this.#invalidToolResult(store, event.id, "answer", null, null, checked.reason);
+    const request: AnswerRequest = checked.request;
+    try {
+      const book = new ControlBook(store, { now: this.#host.now });
+      const record = book.answerQuestion({
+        questionId: request.question_ref, expectedVersion: request.expected_version,
+        choice: request.direction === "unclear" ? "ambiguous" : request.direction,
+        ownerEventId: event.id, quote: request.quote, ownerText: text, inputSeq: event.inputSeq,
+        scopeRef: this.#scopeRef, bindingEpoch: this.#bindingEpoch,
+      });
+      const opId = this.#opId("answer", event.id, request.question_ref, String(request.expected_version),
+        request.direction);
+      const state = this.#resultState(store, record, "answer", record.target, record.purpose ?? undefined);
+      return {
+        op_id: opId, outcome: record.result, reason: record.reason,
+        current_revision: store.state().controlRevision,
+        next_condition: this.#nextCondition(state), registration_state: state,
+      };
+    } catch {
+      return {
+        op_id: this.#opId("answer", event.id, request.question_ref, String(request.expected_version),
+          request.direction),
+        outcome: "unavailable", reason: "storage_error", current_revision: store.state().controlRevision,
+        next_condition: "retry_when_store_available", registration_state: "failed",
+      };
+    }
+  }
+
+  #toolTurn(runId: string, sessionId: string): { store: LayerStore; event: InboundEvent; text: string } | undefined {
+    if (this.#closed) return undefined;
+    const run = this.#runs.get(runId);
+    if (!run || run.sessionId !== sessionId) return undefined;
+    const store = this.#ensureOpen();
+    if (!store) return undefined;
+    const event = store.inboundEvents().find((candidate) => candidate.id === run.eventId);
+    if (!event || (event.status !== "registered" && event.status !== "ready")) return undefined;
+    if (event.sessionEpoch !== store.state().sessionEpoch) return undefined;
+    const text = this.#texts.get(event.id);
+    if (text === undefined || sha256(text) !== run.textDigest) return undefined;
+    return { store, event, text };
+  }
+
+  #delegationAllowed(purpose: "research" | "opening"): boolean {
+    try {
+      return this.#options.delegationAllowed ? this.#options.delegationAllowed(purpose) : true;
+    } catch {
+      return false;
+    }
+  }
+
+  #opId(kind: string, eventId: string, target: string, purpose: string, extra: string): string {
+    return "op." + short(JSON.stringify([
+      this.#scopeRef, this.#bindingEpoch, kind, eventId, target, purpose, extra,
+    ]), 40);
+  }
+
+  #invalidToolResult(
+    store: LayerStore, eventId: string, kind: "delegate" | "answer",
+    target: string | null, purpose: string | null, reason: string,
+  ): Layer10ToolResult {
+    return {
+      op_id: this.#opId(kind, eventId, target ?? "", purpose ?? "", reason),
+      outcome: "invalid", reason, current_revision: store.state().controlRevision,
+      next_condition: "review_request", registration_state: "failed",
+    };
+  }
+
+  #nextCondition(state: RegistrationView): string | null {
+    switch (state) {
+      case "executable": return null;
+      case "pending_verification": return "await_owner_verification";
+      case "pending_registration": return "await_question_registration";
+      case "restricted": return "review_restriction";
+      case "failed": return "review_request";
+      case "ended": return "new_explicit_owner_request";
+    }
+  }
+
+  #resultState(
+    store: LayerStore, record: AppliedControlRecord, kind: "delegate" | "answer",
+    target: string | null | undefined, purpose: string | undefined,
+  ): RegistrationView {
+    if (record.result === "held") {
+      const reason = record.reason ?? "";
+      if (reason.startsWith("delegation_") && reason !== "delegation_conflict") return "pending_verification";
+      return "restricted";
+    }
+    if (record.result === "denied") return "restricted";
+    if (record.result === "invalid") {
+      return record.reason === "already_expired" ? "ended" : "failed";
+    }
+    if (record.result === "stale") return "ended";
+    if (record.result === "unavailable") return "failed";
+    if (!target || !purpose) return "failed";
+    return this.#registrationState(store, target, purpose);
+  }
+
+  #registrationState(store: LayerStore, target: string, purpose: string): RegistrationView {
+    try {
+      const book = new ControlBook(store, { now: this.#host.now });
+      const decision = book.evaluate({ target, purpose });
+      if (!decision.allowed) {
+        const reason = decision.reason ?? "";
+        if (reason === "pending_input" || reason === "unverified_input_pending") return "pending_verification";
+        if (reason.startsWith("restricted:") || reason.startsWith("hold:")) return "restricted";
+        if (reason === "grant_expired" || reason === "grant_revoked") return "ended";
+        if (reason === "grant_missing" || reason === "identity_mismatch") return "failed";
+        return "restricted";
+      }
+      if (purpose !== "research") return "executable";
+      // "Researchable" requires both a current purpose grant AND the core
+      // question registration; a pending todo is not executable yet.
+      const registration = book.registrationForTarget(target);
+      if (!registration) return "failed";
+      if (registration.state === "pending" || registration.state === "claimed") return "pending_registration";
+      if (registration.state === "registered") return "executable";
+      if (registration.state === "blocked") return "restricted";
+      if (registration.state === "failed") return "failed";
+      return "ended";
+    } catch {
+      return "failed";
+    }
+  }
+
   /** finish: only after a verified successful completion and host anchor. */
   complete(runId: string, anchor: { sessionId: string; entryId: string }): void {
     if (this.#closed) return;
@@ -737,7 +939,8 @@ export class Layer10Observer {
         record.modelCalls = 1;
         this.#counts.observationCalls++;
         const catalog = this.#catalog();
-        const prompt = observationPromptV1({
+        const format = this.#options.observationFormat ?? "v1";
+        const prompt = (format === "v2" ? observationPromptV2 : observationPromptV1)({
           events: selected.map(({ event, text }) => ({ id: event.id, seq: event.inputSeq, text })),
           priorEvents: events.filter((event) => event.inputSeq < head.inputSeq && event.sessionEpoch === head.sessionEpoch)
             .slice(-8).map((event) => ({ id: event.id, seq: event.inputSeq })),
@@ -769,20 +972,29 @@ export class Layer10Observer {
         }
         const latest = store.inboundEvents();
         const currentById = new Map(latest.map((event) => [event.id, event]));
-        let parsed: ParsedObservationV1;
+        let parsed: ParsedObservationV2;
         try {
-          parsed = parseObservationV1(raw, {
+          const parseOptions = {
             expected: selected.map(({ event, text }) => ({
               id: event.id, seq: event.inputSeq, text, sessionEpoch: event.sessionEpoch, receivedAt: event.receivedAt,
             })),
             catalog,
-            earlierEvent: (prior, eventId) => {
+            earlierEvent: (prior: string, eventId: string) => {
               const before = currentById.get(prior);
               const current = currentById.get(eventId);
               return !!before && !!current && before.inputSeq < current.inputSeq
                 && before.sessionEpoch === current.sessionEpoch;
             },
-          });
+          };
+          if (format === "v2") {
+            parsed = parseObservationV2(raw, parseOptions);
+          } else {
+            const legacy = parseObservationV1(raw, parseOptions);
+            parsed = {
+              format: OBSERVATION_FORMAT_V2,
+              items: legacy.items.map((item) => ({ ...item, requests: [] })),
+            };
+          }
         } catch (error) {
           const reason = error instanceof ObservationFormatError ? error.reason : "invalid_shape";
           this.#counts.invalidResponses++;
@@ -853,7 +1065,7 @@ export class Layer10Observer {
    */
   #commit(
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
-    parsedById: ReadonlyMap<string, ParsedItem>, latest: readonly InboundEvent[],
+    parsedById: ReadonlyMap<string, ParsedItemV2>, latest: readonly InboundEvent[],
   ): { outcome: string; reason: string | null } {
     try {
       const result = store.commitObservation({
@@ -877,7 +1089,7 @@ export class Layer10Observer {
             const recorded = {
               controls: [] as ParsedItem["controls"], interests: [] as ParsedItem["interests"],
               feedback: [] as ParsedItem["feedback"], amends: [] as ParsedItem["amends"],
-              unresolved: [] as ParsedItem["unresolved"],
+              unresolved: [] as ParsedItem["unresolved"], requests: [] as RequestProposal[],
             };
             const recordEvidence = (purpose: string, fact: string, signal: string, quote: string, expiresAt?: number) => {
               const contribution = tx.recordContribution({
@@ -918,9 +1130,15 @@ export class Layer10Observer {
                 recorded.unresolved.push(unresolved);
               }
             }
+            for (const request of item.requests) {
+              if (recordEvidence("observation.request", JSON.stringify(request), request.kind, request.quote)) {
+                recorded.requests.push(request);
+              }
+            }
             if (evidence.size) {
               const payload = {
-                format: OBSERVATION_FORMAT, event: event.id, ...recorded, dropped: item.dropped,
+                format: this.#options.observationFormat === "v2" ? OBSERVATION_FORMAT_V2 : OBSERVATION_FORMAT,
+                event: event.id, ...recorded, dropped: item.dropped,
               };
               const added = tx.addDerived({
                 type: "lulu.observation.proposal.v1", id: event.id,
@@ -968,10 +1186,32 @@ export class Layer10Observer {
                 purpose: firstUnresolved.purpose, reason: firstUnresolved.reason,
               })
               : undefined;
+            const delegations: DelegationInput[] = [];
+            const answers: QuestionAnswerInput[] = [];
+            for (const request of recorded.requests) {
+              if (request.kind === "delegate") {
+                delegations.push({
+                  kind: "delegate", target: request.target, purpose: request.purpose, quote: request.quote,
+                  term: request.term,
+                  ...(request.new_label !== undefined ? { new_label: request.new_label } : {}),
+                  ...(request.time_quote !== undefined ? { time_quote: request.time_quote } : {}),
+                  ...(request.source_quote !== undefined ? { source_quote: request.source_quote } : {}),
+                  policyAllowed: this.#delegationAllowed(request.purpose), evidenceTrusted: true,
+                });
+              } else {
+                answers.push({
+                  questionId: request.question_ref, expectedVersion: request.expected_version,
+                  choice: request.direction === "unclear" ? "ambiguous" : request.direction,
+                  ownerEventId: event.id, quote: request.quote, ownerText: this.#texts.get(event.id),
+                  inputSeq: event.inputSeq, scopeRef: this.#scopeRef, bindingEpoch: this.#bindingEpoch,
+                });
+              }
+            }
             applyObservationControls(tx, {
               incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
               text: this.#texts.get(event.id), catalog: this.#catalog(),
               controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
+              delegations, answers,
               contentInstance: this.#options.contentInstance,
               question: ambiguity?.question,
               closing: ambiguity?.closing,

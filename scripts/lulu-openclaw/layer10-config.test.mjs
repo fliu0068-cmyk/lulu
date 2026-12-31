@@ -117,3 +117,26 @@ test("P10.d generator creates a fresh profile carrying the layer-10 config and r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("P10.d generator/manifest: observation.v2 restricted tools are declared and allowlisted only with observation", () => {
+  const tools = ["lulu_request_delegation", "lulu_answer_clarification", "lulu_owner_status"];
+  for (const name of tools) {
+    assert.ok(manifest.contracts.tools.includes(name), "manifest declares " + name);
+    assert.equal(manifest.toolMetadata[name].optional, true);
+  }
+  const off = buildConfig("/tmp/lulu-layer10-config-fixture", base);
+  assert.deepEqual(off.tools.allow.filter((name) => tools.includes(name)), []);
+  assert.deepEqual(off.tools.gatewayPolicy.allow.filter((name) => tools.includes(name)), []);
+  const on = buildConfig("/tmp/lulu-layer10-config-fixture", { ...base, layer10: { observation: true } });
+  assert.deepEqual(on.tools.allow.filter((name) => tools.includes(name)), tools);
+  assert.deepEqual(on.tools.gatewayPolicy.allow.filter((name) => tools.includes(name)), tools);
+  // The generated profile still parses; the new switch is the existing
+  // observation capability, not a new preview-capability default.
+  assert.ok(config(on.plugins.entries.lulu.config));
+  assert.equal(layer10Policy(config(on.plugins.entries.lulu.config)).observation.format, "observation.v2");
+  // A non-observation layer-10 capability does not get the tools.
+  const researchOnly = buildConfig("/tmp/lulu-layer10-config-fixture", {
+    ...base, layer10: { research: true },
+  });
+  assert.deepEqual(researchOnly.tools.allow.filter((name) => tools.includes(name)), []);
+});
