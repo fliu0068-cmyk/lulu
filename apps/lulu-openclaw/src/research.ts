@@ -3,6 +3,9 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { Original } from "../core/types.ts";
 import type { Source } from "./config.ts";
 import { record } from "./model.ts";
+import type {
+  SourceCheckPlan, SourceGroupResult, SourceRecheckResult, SourceRecord, SourceRuntime,
+} from "./sources/index.ts";
 
 type Search = OpenClawPluginApi["runtime"]["webSearch"]["search"];
 type Read = (url: string, signal: AbortSignal) => Promise<Original | null>;
@@ -100,4 +103,41 @@ export async function guardedRead(url: string, signal: AbortSignal): Promise<Ori
   } finally {
     await request.release();
   }
+}
+
+// ---- Layer-10 W07 opt-in source path --------------------------------------
+//
+// The preview `research` function above is untouched: it still returns the
+// first verified `Original` or `null`. W08/W11 explicitly opt in to the
+// per-article C08 adapter path below. Failures, truncation, expired grants and
+// budget exhaustion are never collapsed into `null`/no-change here.
+
+/** Run a W07 source plan for an interest; `null` means the interest has no plan. */
+export function researchWithSources(
+  runtime: SourceRuntime,
+  plan: (interest: { topic: string }) => SourceCheckPlan | null,
+): (interest: { topic: string }, signal: AbortSignal) => Promise<SourceGroupResult | null> {
+  return async (interest, signal) => {
+    const request = plan(interest);
+    if (!request) return null;
+    return runtime.check(request, signal);
+  };
+}
+
+/**
+ * W11 hook: authoritative pre-publication re-read of the exact known record.
+ * It always calls the adapter and consumes a fresh `external_read` unit.
+ */
+export function prePublicationRecheck(
+  runtime: SourceRuntime,
+): (
+  known: SourceRecord,
+  signal: AbortSignal,
+  options?: { roundId?: string; requiredQuotes?: readonly string[] },
+) => Promise<SourceRecheckResult> {
+  return (known, signal, options = {}) => runtime.recheck({
+    known,
+    ...(options.roundId !== undefined ? { roundId: options.roundId } : {}),
+    ...(options.requiredQuotes !== undefined ? { requiredQuotes: options.requiredQuotes } : {}),
+  }, signal);
 }
