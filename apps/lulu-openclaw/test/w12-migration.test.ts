@@ -359,6 +359,32 @@ test("P10.b preview v1/v2 migration reuses the W01 base conversion, preserves pr
   assert.equal(sha256(v1), v1Before);
 });
 
+test("P10.b an empty new-format store migrates to an empty verified target without inventing facts", (t) => {
+  const dir = privateDir(t, "lulu-w12-empty-");
+  const file = join(dir, "empty-source.sqlite");
+  const store = LayerStore.open({
+    file, scopeRef, bindingEpoch, sessionEpoch: "s1", timeZone: "Asia/Shanghai", create: true, now: () => startAt,
+  });
+  store.close();
+  chmodSync(file, 0o600);
+  const options = baseOptions(dir, file, "target-empty.sqlite", { migrationId: "mig-empty" });
+  const result = migrate(options);
+  assert.equal(result.outcome, "applied");
+  assert.equal(result.plan.phase, "verified");
+  assert.equal(result.report?.inputHighWater, 0);
+  assert.equal(result.report?.attemptKeys.length, 0);
+  assert.deepEqual(result.report?.pendingKeys, []);
+  assert.equal(result.report?.recordCounts.w01?.inbound_event, 0);
+  const target = LayerStore.open({ file: options.targetFile, scopeRef, bindingEpoch, readOnly: true });
+  try {
+    assert.equal(target.inboundEvents().length, 0);
+    assert.equal(target.state().inputSeq, 0);
+  } finally {
+    target.close();
+  }
+  assert.equal(migrate(options).outcome, "duplicate");
+});
+
 test("P10.b an operator lock and a changed active generation refuse cutover without touching the source", (t) => {
   const { dir, file } = layerSource(t);
   const before = sha256(file);
