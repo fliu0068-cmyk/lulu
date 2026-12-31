@@ -7,7 +7,9 @@ import type {
   ConflictRecord, DerivedInput, DerivedMemberInput, DerivedRecord, DraftRecord, EvidenceInput, EvidenceRecord,
   HoldRecord, InboundEvent, InboundStatus, InboundStatusResult, JobClaimInput, JobClaimResult,
   JobRecord, JobRef, JobSettleInput, RegisterResult, RecheckResult, RevokeInput, RevokeResult,
-  ScopeState, StoreRecovery, TaskRecord,
+  ScopeState, StoreRecovery, TaskClaimInput, TaskClaimResult, TaskFilter, TaskRecord,
+  TaskRecoverInput, TaskRecoverResult, TaskReleaseInput, TaskRequeueInput, TaskResult,
+  TaskSettleInput,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -131,6 +133,45 @@ function task(row: Row): TaskRecord {
     attempts: num(row.attempts),
     note: str(row.note),
   };
+}
+
+const TASK_KINDS = ["recompute", "cleanup"] as const;
+const TASK_STATES = ["pending", "running", "done", "blocked"] as const;
+
+function taskWhere(filter: TaskFilter): { clause: string; args: Array<string | number> } {
+  const parts: string[] = [];
+  const args: Array<string | number> = [];
+  const push = (sql: string, value: string | number) => { parts.push(sql); args.push(value); };
+  if (filter.id !== undefined) push("id = ?", filter.id);
+  if (filter.kind !== undefined) {
+    if (!TASK_KINDS.includes(filter.kind)) throw new StorageError("invalid", "Unknown task kind");
+    push("kind = ?", filter.kind);
+  }
+  if (filter.targetType !== undefined) push("target_type = ?", filter.targetType);
+  if (filter.targetId !== undefined) push("target_id = ?", filter.targetId);
+  if (filter.targetRevision !== undefined) {
+    if (!Number.isSafeInteger(filter.targetRevision)) throw new StorageError("invalid", "targetRevision must be an integer");
+    push("target_revision = ?", filter.targetRevision);
+  }
+  if (filter.state !== undefined) {
+    const states = Array.isArray(filter.state) ? filter.state : [filter.state];
+    if (states.length === 0) {
+      parts.push("0");
+    } else {
+      for (const state of states) {
+        if (!TASK_STATES.includes(state)) throw new StorageError("invalid", "Unknown task state");
+      }
+      parts.push(`state IN (${states.map(() => "?").join(",")})`);
+      args.push(...states);
+    }
+  }
+  return { clause: parts.length > 0 ? ` WHERE ${parts.join(" AND ")}` : "", args };
+}
+
+function taskAt(value: number | undefined, fallback: number): number {
+  const at = value ?? fallback;
+  if (typeof at !== "number" || !Number.isFinite(at)) throw new StorageError("invalid", "Task time must be finite");
+  return at;
 }
 
 function hold(row: Row): HoldRecord {
@@ -762,6 +803,202 @@ export class LayerTx {
     return Number(result.changes);
   }
 
+  // ---- pending task consumption (W01) ----------------------------------------
+  // `pending_task` has no claim_epoch, lease or claimed_by column, so the task
+  // row itself is the lock and `attempts` is the implicit claim epoch:
+  //   pending --claim--> running (attempts + 1, updated_at = now)
+  //   running --settle(attempt)--> done | blocked
+  //   running --release(attempt)--> pending (same attempts, retry later)
+  //   blocked --requeueTask--> pending (explicit retry, never automatic)
+  //   running --recoverRunningTasks--> pending (explicit crash recovery)
+  // Claim/settle/release each run inside one short single-writer transaction.
+  // No external side effect happens here, and W01 never automatically retries
+  // a blocked or stale running task; the consumer chooses and records that.
+
+  task(id: string): TaskRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM pending_task WHERE id = ?").get(id) as Row | undefined;
+    return row ? task(row) : undefined;
+  }
+
+  /** List tasks with optional filters, in stable (created_at, id) order. */
+  tasks(filter: TaskFilter = {}): TaskRecord[] {
+    const { clause, args } = taskWhere(filter);
+    return rowsOf<Row>(this.db.prepare(`SELECT * FROM pending_task${clause} ORDER BY created_at, id`).all(...args)).map(task);
+  }
+
+  /**
+   * Claim at most one pending task matching the selector. The first matching
+   * row in (created_at, id) order is moved to `running`, `attempts` is
+   * incremented (the returned `attempts` is the claim epoch for settle/release)
+   * and `updated_at` becomes `now` (store clock by default). A second claim
+   * cannot see the row: it is already `running`.
+   */
+  claimPendingTask(input: TaskClaimInput = {}): TaskClaimResult {
+    const at = taskAt(input.now, this.now());
+    const current = this.state().ledgerRevision;
+    const { clause, args } = taskWhere({ ...input, state: "pending" });
+    const row = this.db.prepare(`SELECT * FROM pending_task${clause} ORDER BY created_at, id LIMIT 1`).get(...args) as Row | undefined;
+    if (!row) {
+      const existing = input.id !== undefined
+        ? this.db.prepare("SELECT * FROM pending_task WHERE id = ?").get(input.id) as Row | undefined
+        : undefined;
+      const reason = !existing ? "no_pending_task" : String(existing.state) !== "pending" ? "task_not_pending" : "filter_mismatch";
+      return { outcome: "denied", reason, currentRevision: current, task: existing ? task(existing) : null };
+    }
+    const id = String(row.id);
+    const updated = this.db.prepare(`UPDATE pending_task SET state = 'running', attempts = attempts + 1, updated_at = ?
+      WHERE id = ? AND state = 'pending'`).run(at, id);
+    if (Number(updated.changes) !== 1) {
+      return { outcome: "denied", reason: "task_not_pending", currentRevision: current, task: this.task(id) ?? null };
+    }
+    this.touch();
+    return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, task: this.task(id) ?? null };
+  }
+
+  /**
+   * Finish the claimed attempt as `done` or `blocked` with an optional note.
+   * Requires the claim epoch (`attempts`) returned by claimPendingTask:
+   *  - applied: this exact running attempt was settled;
+   *  - duplicate: the same attempt/state was already settled (no new write);
+   *  - stale: the attempt was released and reclaimed, or the task is pending;
+   *  - denied: another terminal state was already recorded for that attempt;
+   *  - invalid: the id is unknown (or the input is malformed).
+   */
+  settleTask(input: TaskSettleInput): TaskResult {
+    nonEmpty(input.id, "id");
+    if (input.state !== "done" && input.state !== "blocked") throw new StorageError("invalid", "Unknown task settlement state");
+    if (!Number.isSafeInteger(input.attempt) || input.attempt <= 0) throw new StorageError("invalid", "attempt must be a positive integer");
+    const at = taskAt(input.now, this.now());
+    const row = this.db.prepare("SELECT * FROM pending_task WHERE id = ?").get(input.id) as Row | undefined;
+    if (!row) return { outcome: "invalid", reason: "unknown_task", currentRevision: this.state().ledgerRevision, task: null };
+    const currentTask = task(row);
+    const current = this.state().ledgerRevision;
+    if (currentTask.attempts !== input.attempt) {
+      return {
+        outcome: "stale", reason: currentTask.state === "running" ? "claim_epoch" : "attempt_superseded",
+        currentRevision: current, task: currentTask,
+      };
+    }
+    if (currentTask.state === "running") {
+      this.db.prepare("UPDATE pending_task SET state = ?, note = ?, updated_at = ? WHERE id = ? AND state = 'running' AND attempts = ?")
+        .run(input.state, input.note ?? null, at, input.id, input.attempt);
+      this.touch();
+      return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, task: this.task(input.id) ?? null };
+    }
+    if (currentTask.state === "pending") {
+      return { outcome: "stale", reason: "task_released", currentRevision: current, task: currentTask };
+    }
+    if (currentTask.state === input.state) {
+      return { outcome: "duplicate", reason: "already_settled", currentRevision: current, task: currentTask };
+    }
+    return { outcome: "denied", reason: "already_settled", currentRevision: current, task: currentTask };
+  }
+
+  /**
+   * Release a still-running attempt back to `pending` for a later retry,
+   * keeping `attempts` unchanged. The same attempt guard as settle applies:
+   * a stale worker (claim epoch advanced), a released task (`duplicate`) or a
+   * settled task (`denied`) cannot undo another worker's progress.
+   */
+  releaseTask(input: TaskReleaseInput): TaskResult {
+    nonEmpty(input.id, "id");
+    if (!Number.isSafeInteger(input.attempt) || input.attempt <= 0) throw new StorageError("invalid", "attempt must be a positive integer");
+    const at = taskAt(input.now, this.now());
+    const row = this.db.prepare("SELECT * FROM pending_task WHERE id = ?").get(input.id) as Row | undefined;
+    if (!row) return { outcome: "invalid", reason: "unknown_task", currentRevision: this.state().ledgerRevision, task: null };
+    const currentTask = task(row);
+    const current = this.state().ledgerRevision;
+    if (currentTask.attempts !== input.attempt) {
+      return {
+        outcome: "stale", reason: currentTask.state === "running" ? "claim_epoch" : "attempt_superseded",
+        currentRevision: current, task: currentTask,
+      };
+    }
+    if (currentTask.state === "pending") {
+      return { outcome: "duplicate", reason: "already_released", currentRevision: current, task: currentTask };
+    }
+    if (currentTask.state !== "running") {
+      return { outcome: "denied", reason: "task_settled", currentRevision: current, task: currentTask };
+    }
+    if (input.note !== undefined) {
+      this.db.prepare("UPDATE pending_task SET state = 'pending', note = ?, updated_at = ? WHERE id = ? AND state = 'running' AND attempts = ?")
+        .run(input.note, at, input.id, input.attempt);
+    } else {
+      this.db.prepare("UPDATE pending_task SET state = 'pending', updated_at = ? WHERE id = ? AND state = 'running' AND attempts = ?")
+        .run(at, input.id, input.attempt);
+    }
+    this.touch();
+    return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, task: this.task(input.id) ?? null };
+  }
+
+  /**
+   * Explicit retry of a blocked task: blocked -> pending. Never called
+   * automatically by a driver run; an operator or the owning consumer decides
+   * (for example after fixing the cause recorded in `note`). Refused with
+   * `duplicate_open_task` while another pending/running task with the same
+   * natural key exists, because the open-task unique index must hold.
+   */
+  requeueTask(input: TaskRequeueInput): TaskResult {
+    nonEmpty(input.id, "id");
+    const at = taskAt(input.now, this.now());
+    const row = this.db.prepare("SELECT * FROM pending_task WHERE id = ?").get(input.id) as Row | undefined;
+    if (!row) return { outcome: "invalid", reason: "unknown_task", currentRevision: this.state().ledgerRevision, task: null };
+    const currentTask = task(row);
+    const current = this.state().ledgerRevision;
+    if (currentTask.state === "pending") {
+      return { outcome: "duplicate", reason: "already_pending", currentRevision: current, task: currentTask };
+    }
+    if (currentTask.state !== "blocked") {
+      return { outcome: "denied", reason: "task_not_blocked", currentRevision: current, task: currentTask };
+    }
+    const conflict = this.db.prepare(`SELECT id FROM pending_task WHERE id != ? AND kind = ? AND target_type = ?
+      AND target_id = ? AND target_revision = ? AND state IN ('pending','running') LIMIT 1`)
+      .get(input.id, currentTask.kind, currentTask.targetType, currentTask.targetId, currentTask.targetRevision) as Row | undefined;
+    if (conflict) {
+      return { outcome: "denied", reason: "duplicate_open_task", currentRevision: current, task: currentTask };
+    }
+    const note = input.note !== undefined ? input.note : currentTask.note;
+    this.db.prepare("UPDATE pending_task SET state = 'pending', note = ?, updated_at = ? WHERE id = ? AND state = 'blocked'")
+      .run(note, at, input.id);
+    this.touch();
+    return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, task: this.task(input.id) ?? null };
+  }
+
+  /**
+   * Explicit crash/restart recovery for idempotent work: every matching
+   * `running` task is moved back to `pending` (attempts unchanged) so a later
+   * claim can re-run it. A worker holding the old attempt then gets `stale` on
+   * settle/release. W01 does not know which consumers are safe to re-run, so
+   * this is never automatic; cleanup/external-effect tasks must be reconciled
+   * by their owner first (or left running).
+   */
+  recoverRunningTasks(input: TaskRecoverInput = {}): TaskRecoverResult {
+    const at = taskAt(input.now, this.now());
+    const { clause, args } = taskWhere({
+      kind: input.kind, targetType: input.targetType, targetId: input.targetId,
+      targetRevision: input.targetRevision, state: "running",
+    });
+    const rows = rowsOf<Row>(this.db.prepare(`SELECT * FROM pending_task${clause} ORDER BY created_at, id`).all(...args));
+    const recovered: TaskRecord[] = [];
+    for (const row of rows) {
+      const id = String(row.id);
+      if (input.note !== undefined) {
+        this.db.prepare("UPDATE pending_task SET state = 'pending', note = ?, updated_at = ? WHERE id = ? AND state = 'running'")
+          .run(input.note, at, id);
+      } else {
+        this.db.prepare("UPDATE pending_task SET state = 'pending', updated_at = ? WHERE id = ? AND state = 'running'").run(at, id);
+      }
+      const updated = this.task(id);
+      if (updated) recovered.push(updated);
+    }
+    if (recovered.length > 0) this.touch();
+    return {
+      outcome: recovered.length > 0 ? "applied" : "denied",
+      reason: recovered.length > 0 ? null : "no_running_tasks",
+      currentRevision: this.state().ledgerRevision, tasks: recovered, count: recovered.length,
+    };
+  }
+
   // ---- C boundary: job claim/settle ------------------------------------------
 
   job(jobId: string, stepId: string, meter = "work"): JobRecord | undefined {
@@ -963,10 +1200,6 @@ export class LayerTx {
 
   derivedObjects(): DerivedRecord[] {
     return rowsOf<Row>(this.db.prepare("SELECT * FROM derived_object ORDER BY created_at, id, revision").all()).map(derived);
-  }
-
-  tasks(): TaskRecord[] {
-    return rowsOf<Row>(this.db.prepare("SELECT * FROM pending_task ORDER BY created_at, id").all()).map(task);
   }
 
   jobs(): JobRecord[] {

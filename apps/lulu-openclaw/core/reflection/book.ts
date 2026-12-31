@@ -18,7 +18,7 @@ import {
   type ApplyExperienceInput, type ApplyExperienceResult, type Conditions, type ExperienceApplicability,
   type ExperienceInput, type ExperienceRecordResult, type ExperienceResult, type ExperienceSupportMember,
   type GapAttribution, type NegativeResultInput, type OwnerInstructionInput, type OwnerInstructionRecord,
-  type ReadExperienceFilter, type ReconciliationResult, type ReflectionActionStep, type ReflectionBookOptions,
+  type ExperienceReconciliation, type ReadExperienceFilter, type ReconciliationResult, type ReflectionActionStep, type ReflectionBookOptions,
   type ReflectionComputeAdvice, type ReflectionComputeInput, type ReflectionComputeOutcome,
   type ExperienceStatus, type ReflectionExperienceView, type ReflectionModelPort, type ReflectionModelRequest, type ReflectionRules,
   type ReflectionStage, type ReflectionStatus, type ReflectionTrialRecord, type ReviewCheckInput,
@@ -1077,6 +1077,27 @@ export class ReflectionBook {
   #metaRevision(tx: LayerTx): number {
     const row = tx.db.prepare("SELECT revision FROM reflection_meta WHERE id = 1").get() as Row | undefined;
     return num(row?.revision);
+  }
+
+  /**
+   * Reconcile exactly one experience with the same deterministic rules as
+   * `reconcile()` (rebuild only from remaining independent, current and
+   * comparable support groups; suspend/retire otherwise; never resurrect an
+   * explicitly revoked/forgotten experience). Does not touch other
+   * experiences or any W01 pending task. Idempotent and side-effect free
+   * outside the store; intended for a task driver that already knows the
+   * experience id from a W01 recompute task. `now` defaults to the store's
+   * trusted clock via tx.now().
+   */
+  reconcileExperience(experienceId: string, now?: number | null): ExperienceReconciliation {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const at = now ?? tx.now();
+      const action = this.#reconcileExperienceTx(tx, experienceId, at);
+      const changed = action !== "unchanged";
+      const revision = changed ? this.#bump(tx, at) : this.#metaRevision(tx);
+      return { at, experienceId, action, revision };
+    });
   }
 
   withdrawRoot(rootId: string, reason: string): { revoke: ReturnType<LayerTx["revoke"]>; reconcile: ReconciliationResult } {
