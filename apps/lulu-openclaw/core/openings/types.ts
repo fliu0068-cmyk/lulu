@@ -278,6 +278,111 @@ export interface OpeningRouteSnapshot {
   readonly sessionEpoch?: string;
 }
 
+// ------------------- C10@2.0 / decisions 08 and 09 --------------------------
+//
+// Independent WeChat permission, at-time eligibility and channel readiness are
+// host-verified facts supplied through an explicitly injected policy port.
+// W10 never enables real external delivery: it only evaluates and records the
+// decision. W11 remains the sole publisher and keeps external delivery closed
+// unless its own explicit opt-in and host proof are configured.
+
+export const OPENING_EXTERNAL_DECISIONS = [
+  "not_requested", "sync", "main_only_fallback", "deferred_pending_recheck", "blocked",
+] as const;
+export type OpeningExternalDecision = (typeof OPENING_EXTERNAL_DECISIONS)[number];
+
+export const OPENING_WECHAT_PERMISSIONS = ["granted", "not_requested", "revoked", "unverified"] as const;
+export type OpeningWechatPermission = (typeof OPENING_WECHAT_PERMISSIONS)[number];
+export const OPENING_WECHAT_CAPABILITIES = ["ready", "not_ready", "unknown"] as const;
+export type OpeningWechatCapability = (typeof OPENING_WECHAT_CAPABILITIES)[number];
+export const OPENING_WECHAT_ELIGIBILITIES = ["eligible", "ineligible", "unknown"] as const;
+export type OpeningWechatEligibility = (typeof OPENING_WECHAT_ELIGIBILITIES)[number];
+export const OPENING_LISTENER_STATES = ["unique", "duplicate", "none", "unknown"] as const;
+export type OpeningListenerState = (typeof OPENING_LISTENER_STATES)[number];
+export const OPENING_CHANNEL_HEALTHS = ["healthy", "degraded", "unknown"] as const;
+export type OpeningChannelHealth = (typeof OPENING_CHANNEL_HEALTHS)[number];
+export const OPENING_WECHAT_AVAILABILITIES = ["available", "unavailable", "unknown"] as const;
+export type OpeningWechatAvailability = (typeof OPENING_WECHAT_AVAILABILITIES)[number];
+export const OPENING_PET_STATES = ["online", "offline", "unknown"] as const;
+export type OpeningPetState = (typeof OPENING_PET_STATES)[number];
+
+export interface OpeningExternalBinding {
+  readonly bindingEpoch: string;
+  readonly routeRef: string;
+  readonly routeRevision: string;
+  /**
+   * Opaque host-verified channel/account binding reference. When a record has
+   * one, a recovery evaluation must present the same one; a different or
+   * missing reference never inherits the old route.
+   */
+  readonly channelBindingRef?: string;
+}
+
+export interface OpeningExternalPetSnapshot {
+  readonly state: OpeningPetState;
+  readonly observedAt: number | null;
+}
+
+export interface OpeningExternalPolicySnapshot {
+  readonly observedAt: number;
+  readonly permission: OpeningWechatPermission;
+  readonly capability: OpeningWechatCapability;
+  readonly eligibility: OpeningWechatEligibility;
+  readonly listener: OpeningListenerState;
+  readonly inbound: OpeningChannelHealth;
+  readonly outbound: OpeningChannelHealth;
+  readonly availability: OpeningWechatAvailability;
+  readonly binding: OpeningExternalBinding | null;
+  readonly pet: OpeningExternalPetSnapshot;
+  /** Mute/quiet-host gate independent from the opening permission. */
+  readonly muted: boolean | "unknown";
+}
+
+/** Explicitly injected test/host policy port. There is no live product switch. */
+export type OpeningExternalPolicyPort = (
+  input: { readonly proposalId: string; readonly attemptId: string | null; readonly signal?: AbortSignal },
+) => OpeningExternalPolicySnapshot | null | Promise<OpeningExternalPolicySnapshot | null>;
+
+export interface OpeningExternalSyncInput {
+  readonly proposalId: string;
+  readonly attemptId?: string;
+  readonly snapshot: OpeningExternalPolicySnapshot;
+  readonly at?: number;
+  readonly mode?: "initial" | "recovery";
+}
+
+export interface OpeningExternalSyncResult {
+  readonly decision: OpeningExternalDecision;
+  readonly reason: string | null;
+  readonly proposalId: string;
+  readonly attemptId: string | null;
+  readonly evaluatedAt: number;
+  readonly observedAt: number | null;
+  readonly recovery: boolean;
+  readonly checks: Readonly<Record<string, string>>;
+  readonly snapshot: OpeningExternalPolicySnapshot | null;
+}
+
+export interface OpeningExternalRefreshInput {
+  readonly proposalId: string;
+  readonly attemptId?: string;
+  readonly at?: number;
+  readonly signal?: AbortSignal;
+  readonly mode?: "initial" | "recovery";
+}
+
+export interface OpeningExternalSyncState {
+  readonly proposalId: string;
+  readonly attemptId: string | null;
+  readonly decision: OpeningExternalDecision;
+  readonly reason: string | null;
+  readonly evaluatedAt: number;
+  readonly observedAt: number | null;
+  readonly recovery: boolean;
+  readonly checks: Readonly<Record<string, string>>;
+  readonly snapshot: OpeningExternalPolicySnapshot | null;
+}
+
 export interface OpeningModelDecision {
   readonly action: "skip" | "defer" | "say";
   readonly candidateId?: string;
@@ -462,6 +567,10 @@ export interface OpeningAttemptInput {
   readonly at?: number;
   readonly state?: "claimed" | "handed_off" | "recorded" | "cancelled_before_call" | "unknown";
   readonly budgetRef?: string | null;
+  /** Host route revision observed when the attempt was claimed. */
+  readonly routeRevision?: string | null;
+  /** Opaque channel/account binding reference observed for the attempt. */
+  readonly channelBindingRef?: string | null;
 }
 
 export interface OpeningAttemptRecord {
@@ -478,6 +587,8 @@ export interface OpeningAttemptRecord {
   readonly dayId: string;
   readonly budgetRef: string | null;
   readonly routeRef: string | null;
+  readonly routeRevision: string | null;
+  readonly channelBindingRef: string | null;
   readonly state: string;
   readonly createdAt: number;
   readonly updatedAt: number;

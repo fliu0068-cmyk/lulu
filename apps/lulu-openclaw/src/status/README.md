@@ -58,3 +58,25 @@ existing single-writer connection from `Service.ownerStatus` /
   failure version across endpoints and only through an authorized, available
   entry; without one the state stays owner-query-visible (`state_only`).
   Unknown external handoff is reconcile-only and never retried.
+
+## C10@2.0 read-only channel view (L10-1231-D)
+
+- `channelStatusQuery(store, { now?, maxAgeMs?, petFreshnessMs?, limits? })`
+  (exported from `src/status/index.ts`) is a strictly SELECT-only view for
+  host/tool callers. It reports, separately, the latest W10/W11 external-sync
+  decision and readiness fields: independent WeChat permission, capability,
+  at-time eligibility, availability, unique/duplicate listener, inbound and
+  outbound health, mute, binding epoch/route/route revision/channel binding,
+  pet online/offline/unknown with `observedAt` and `fresh` flags, last
+  failures, notification de-duplication groups and recent delivery records
+  (`hostCall/transcript/channel/phone/visibility`, suppression, effective
+  decision and `normalPath`).
+- Missing tables/columns or absent values return `null`, never a guessed
+  ready/true. The query never registers a failure, claims a notice, switches a
+  capability, claims a delivery, publishes or reconciles; it is safe on a
+  read-only store connection. `notificationDedupeQuery(store)` is the
+  failure-key grouping helper (dedupe key `failure_key+failure_version`, with
+  superseded `state_only` versions kept visible).
+- Production switches remain absent: `channelStatusQuery` cannot enable
+  WeChat, and external delivery still defaults to W11's `externalDelivery:
+  "closed"`.

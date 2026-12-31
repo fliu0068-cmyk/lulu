@@ -38,14 +38,26 @@ import type {
   PublicationSegmentEvidenceResult, PublicationWithdrawInput, PublicationWithdrawResult,
   RecordProvenanceInput, RecordSegmentEvidenceInput, PublicationHostSession,
   OpeningTimingInput, RecordCorrectionInput, RecordCorrectionResult, RecordReferenceInput, ReferenceRecordResult,
-  ReferenceResolution, ResolveReferenceInput,
+  ReferenceResolution, ResolveReferenceInput, PublicationExternalEvidence, PublicationExternalPolicy,
+  PublicationDeliveryRecord, PublicationSuppressionResult, RecordSuppressionInput,
+  PublicationExternalRecord,
 } from "./types.ts";
+import type {
+  OpeningExternalDecision, OpeningExternalPolicySnapshot, OpeningExternalSyncResult,
+} from "../../core/openings/index.ts";
 
-type Layer = "host_call" | "transcript" | "channel" | "phone" | "attribution" | "route" | "visibility" | "delivery_claim";
+type Layer = "host_call" | "transcript" | "channel" | "phone" | "attribution" | "route" | "visibility"
+  | "delivery_claim" | "suppression" | "external";
 type Row = Record<string, unknown>;
 
 const text = (value: unknown): string => (value === null || value === undefined ? "" : String(value));
 const count = (value: unknown): number => Number(value ?? 0);
+const nnum = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+
+function parseJsonSafe<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || value === "") return fallback;
+  try { return JSON.parse(value) as T; } catch { return fallback; }
+}
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -60,8 +72,14 @@ function finish(proposalId: string, overrides: Partial<PublicationResult> = {}):
   return {
     outcome: "blocked", reason: null, proposalId, attemptId: null, attempt: null, receipt: null, layers: null,
     hostCalls: 0, reads: 0, verifyModelCalls: 0, externalRequested: false, delivered: false,
-    externalSubmitted: false, externalFallback: false, routeSignal: "unknown", visibility: "unknown", ...overrides,
+    externalSubmitted: false, externalFallback: false, routeSignal: "unknown", visibility: "unknown",
+    externalDecision: null, externalReason: null, external: null, ...overrides,
   };
+}
+
+/** Opaque channel/account binding reference used for recovery binding checks. */
+export function publicationChannelBindingRef(channel: string, accountId: string): string {
+  return "bind:" + sha256(channel + "\n" + accountId).slice(0, 24);
 }
 
 function layersOf(attempt: AttemptRecord, context?: Row): AttemptLayers {
@@ -97,6 +115,8 @@ const ADVANCES: Record<Layer, Record<string, readonly string[]>> = {
   route: {},
   visibility: {},
   delivery_claim: {},
+  suppression: {},
+  external: {},
 };
 
 function advance(layer: Layer, current: string, next: string | undefined): string {
@@ -148,6 +168,7 @@ export class PublicationBook {
   readonly #timing: PublicationOptions["timing"];
   readonly #budget: BudgetConfig;
   readonly #externalDelivery: "closed" | "enabled";
+  readonly #externalPolicy?: PublicationExternalPolicy;
   readonly #timeZone: string;
   readonly #ruleVersion: "c11@1.0" | "c11@2.0";
   readonly references: ReferenceBook;
@@ -165,6 +186,7 @@ export class PublicationBook {
     this.#timing = options.timing;
     this.#budget = options.budget ?? {};
     this.#externalDelivery = options.externalDelivery ?? "closed";
+    this.#externalPolicy = options.externalPolicy;
     this.#timeZone = options.timeZone ?? this.#budget.timeZone ?? "Asia/Shanghai";
     this.#ruleVersion = options.ruleVersion ?? "c11@2.0";
     this.references = new ReferenceBook({
@@ -212,6 +234,89 @@ export class PublicationBook {
     }
   }
 
+  async #freshExternalPolicy(
+    proposalId: string, attemptId: string | null, signal: AbortSignal,
+  ): Promise<OpeningExternalPolicySnapshot | null> {
+    if (!this.#externalPolicy) return null;
+    try {
+      return await this.#externalPolicy({
+        proposalId, attemptId, ...(signal ? { signal } : {}),
+      }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  #evaluateExternal(
+    proposalId: string, attemptId: string | null, snapshot: OpeningExternalPolicySnapshot, recovery: boolean,
+  ): OpeningExternalSyncResult | null {
+    try {
+      return this.#openings.evaluateExternalSync({
+        proposalId, ...(attemptId !== null ? { attemptId } : {}), snapshot,
+        at: this.#now(), mode: recovery ? "recovery" : "initial",
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  #recordExternal(
+    proposalId: string, attemptId: string | null, snapshot: OpeningExternalPolicySnapshot, recovery: boolean,
+  ): OpeningExternalSyncResult | null {
+    try {
+      return this.#openings.recordExternalSync({
+        proposalId, ...(attemptId !== null ? { attemptId } : {}), snapshot,
+        at: this.#now(), mode: recovery ? "recovery" : "initial",
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  #externalEvidence(
+    result: OpeningExternalSyncResult, decision?: OpeningExternalDecision, reason?: string | null,
+  ): PublicationExternalEvidence {
+    return {
+      decision: decision ?? result.decision, reason: reason === undefined ? result.reason : reason,
+      checks: result.checks, observedAt: result.observedAt, recovery: result.recovery, snapshot: result.snapshot,
+    };
+  }
+
+  #setExternalStateTx(
+    tx: LayerTx, attemptId: string, decision: OpeningExternalDecision, reason: string | null,
+    snapshot: OpeningExternalPolicySnapshot | null, recovery: boolean, at: number,
+  ): boolean {
+    const row = tx.db.prepare(
+      "SELECT external_decision, external_reason FROM publication_attempt_context WHERE attempt_id = ?",
+    ).get(attemptId) as Row | undefined;
+    if (!row) return false;
+    const snapshotJson = snapshot ? JSON.stringify(snapshot) : null;
+    tx.db.prepare(`UPDATE publication_attempt_context SET external_decision = ?, external_reason = ?,
+      external_snapshot_json = ?, external_checked_at = ?, external_recovery = ?, updated_at = ?
+      WHERE attempt_id = ?`).run(decision, reason, snapshotJson, at, recovery ? 1 : 0, at, attemptId);
+    const changed = text(row.external_decision) !== decision || (text(row.external_reason) || null) !== reason;
+    if (changed) {
+      this.#log(tx.db, attemptId, "external", decision, "external_policy", reason, true, at);
+    }
+    return changed;
+  }
+
+  #recordSuppressionTx(
+    tx: LayerTx, attemptId: string, reason: string | null, evidenceRef: string | null, source: string, at: number,
+  ): boolean {
+    const row = tx.db.prepare(
+      "SELECT suppressed, suppression_reason FROM publication_attempt_context WHERE attempt_id = ?",
+    ).get(attemptId) as Row | undefined;
+    if (!row) return false;
+    const currentReason = row.suppression_reason === null || row.suppression_reason === undefined
+      ? null : text(row.suppression_reason);
+    if (count(row.suppressed) === 1 && currentReason === reason) return false;
+    tx.db.prepare(`UPDATE publication_attempt_context SET suppressed = 1, suppression_reason = ?,
+      updated_at = ? WHERE attempt_id = ?`).run(reason, at, attemptId);
+    this.#log(tx.db, attemptId, "suppression", "true", source, evidenceRef, true, at);
+    return true;
+  }
+
   // ------------------------------ publication --------------------------------
 
   async publish(proposalId: string, input: PublicationPublishInput = {}): Promise<PublicationResult> {
@@ -250,7 +355,41 @@ export class PublicationBook {
       return finish(proposalId, { outcome: discard ? "discarded" : "blocked", reason });
     }
 
-    const externalRequested = input.external === true;
+    let externalRequested = input.external === true;
+    let policyEval: OpeningExternalSyncResult | null = null;
+    let externalDecision: OpeningExternalDecision | null = null;
+    let externalReason: string | null = null;
+    let externalEvidence: PublicationExternalEvidence | null = null;
+    if (this.#externalPolicy) {
+      // Decisions 08/09: evaluate the independent permission/eligibility/
+      // readiness/binding/listener/health/pet facts before any read, review,
+      // placeholder or count. A confirmed deferral keeps the proposal and
+      // candidate re-evaluable and spends nothing.
+      const snapshot = await this.#freshExternalPolicy(proposalId, null, signal);
+      policyEval = snapshot ? this.#evaluateExternal(proposalId, null, snapshot, false) : null;
+      if (!policyEval) {
+        const evidence: PublicationExternalEvidence = {
+          decision: "deferred_pending_recheck", reason: "policy_unknown", checks: { policy: "unavailable" },
+          observedAt: null, recovery: false, snapshot: null,
+        };
+        return finish(proposalId, {
+          outcome: "blocked", reason: "external_policy_unknown", externalRequested: false,
+          externalDecision: "deferred_pending_recheck", externalReason: "policy_unknown", external: evidence,
+        });
+      }
+      // Persist the pre-claim decision on the proposal for host/W12 visibility.
+      this.#recordExternal(proposalId, null, policyEval.snapshot!, false);
+      externalDecision = policyEval.decision;
+      externalReason = policyEval.reason;
+      externalEvidence = this.#externalEvidence(policyEval);
+      externalRequested = policyEval.decision !== "not_requested";
+      if (policyEval.decision === "deferred_pending_recheck" || policyEval.decision === "blocked") {
+        return finish(proposalId, {
+          outcome: "blocked", reason: policyEval.reason ?? ("external_" + policyEval.decision),
+          externalRequested, externalDecision, externalReason, external: externalEvidence,
+        });
+      }
+    }
     let reads = 0;
 
     // Every necessary original is re-read through W07 before wording review.
@@ -434,8 +573,43 @@ export class PublicationBook {
     }
     const externalEnabled = this.#externalDelivery === "enabled" && hostSession.deliveryApproved
       && hostSession.routeRef !== null;
-    const deliver = externalRequested && externalEnabled;
-    const externalFallback = externalRequested && !deliver;
+    let deliver = false;
+    if (policyEval) {
+      // The policy can only ask for the same selected opening to be synced.
+      // The production default (closed) and an unproven host route downgrade
+      // to the main session; they never queue a later backfill.
+      if (policyEval.decision === "sync") {
+        if (this.#externalDelivery !== "enabled") {
+          externalDecision = "main_only_fallback";
+          externalReason = "external_delivery_closed";
+        } else if (!hostSession.deliveryApproved || hostSession.routeRef === null) {
+          externalDecision = "main_only_fallback";
+          externalReason = "host_delivery_unproven";
+        } else {
+          deliver = true;
+        }
+      }
+      if (externalEvidence) {
+        externalEvidence = {
+          ...externalEvidence, decision: externalDecision ?? externalEvidence.decision,
+          reason: externalReason,
+        };
+      }
+    } else {
+      const legacyRequested = input.external === true;
+      deliver = legacyRequested && externalEnabled;
+      externalDecision = legacyRequested
+        ? (deliver ? "sync" : "main_only_fallback")
+        : "not_requested";
+      externalReason = legacyRequested && !deliver
+        ? (this.#externalDelivery !== "enabled" ? "external_delivery_closed" : "host_delivery_unproven")
+        : null;
+      externalEvidence = {
+        decision: externalDecision, reason: externalReason, checks: {}, observedAt: null,
+        recovery: false, snapshot: null,
+      };
+    }
+    const externalFallback = externalDecision === "main_only_fallback" && !deliver;
 
     // ---- E boundary: one short W01 transaction --------------------------------
     const pinnedState = this.#store.state();
@@ -460,6 +634,8 @@ export class PublicationBook {
     ]));
     const claimNow = this.#now();
     const routeRevision = hostSession.routeRevision === undefined ? "unknown" : String(hostSession.routeRevision);
+    const channelBindingRef = hostSession.channel !== undefined && hostSession.accountId !== undefined
+      ? publicationChannelBindingRef(hostSession.channel, hostSession.accountId) : null;
     const claimCtx: ClaimContext = {
       proposalId, contentEventId: proposal.contentEventId, effectiveVersion: proposal.version,
       substanceKey, sessionEpoch: proposal.sessionEpoch, target: candidate.target,
@@ -493,6 +669,7 @@ export class PublicationBook {
         const linked = this.#openings.recordAttempt({
           attemptId, proposalId, at: claimNow, state: "claimed",
           budgetRef: attemptId + ":attempt:opening_attempt",
+          routeRevision, channelBindingRef,
         });
         if (linked.outcome !== "applied" && linked.outcome !== "duplicate") {
           throw new PublicationRollback(linked.reason ?? "attempt_link_failed");
@@ -507,14 +684,20 @@ export class PublicationBook {
         tx.db.prepare(`INSERT INTO publication_attempt_context
           (attempt_id, proposal_id, scope_ref, binding_epoch, route_revision, policy_revision, session_epoch,
            session_id, generation_ref, route_ref, input_seq, day_id, content_event_id, effective_version,
-           target, content_key, required_grants_json, route_signal, visibility, created_at, updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(attempt_id) DO UPDATE SET updated_at = excluded.updated_at`).run(
+           target, content_key, recipient_ref, required_grants_json, route_signal, visibility,
+           external_decision, external_reason, external_snapshot_json, external_checked_at, external_recovery,
+           created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(attempt_id) DO UPDATE SET updated_at = excluded.updated_at`).run(
           attemptId, proposalId, claimCtx.scopeRef, claimCtx.bindingEpoch, claimCtx.routeRevision,
           claimCtx.policyRevision, claimCtx.sessionEpoch, claimCtx.sessionId, claimCtx.generationRef,
           claimCtx.routeRef, claimCtx.inputSeq, dayId, claimCtx.contentEventId, claimCtx.effectiveVersion,
-          claimCtx.target, claimCtx.contentKey, claimCtx.requiredGrantsJson,
-          deliver ? "pending" : "not_requested", "unknown", claimNow, claimNow,
+          claimCtx.target, claimCtx.contentKey, candidate.recipientRef,
+          claimCtx.requiredGrantsJson,
+          deliver ? "pending" : "not_requested", "unknown",
+          externalDecision, externalReason,
+          policyEval?.snapshot ? JSON.stringify(policyEval.snapshot) : null, claimNow, 0,
+          claimNow, claimNow,
         );
         return { kind: "claim" as const, result };
       });
@@ -540,17 +723,37 @@ export class PublicationBook {
       });
     }
     const claimedAttempt = claim.attempt;
+    if (policyEval && externalDecision === policyEval.decision) {
+      // Attach the pre-handoff policy decision to the original attempt. This
+      // is observability only; it never creates another attempt or count.
+      this.#recordExternal(proposalId, attemptId, policyEval.snapshot!, false);
+    }
 
     // ---- final local + route check before the irreversible handoff ----------
     const hostNow = await this.#host.current(signal);
     // The last host timing read happens after the placeholder and immediately
     // before the handoff transaction; `#timing` is never the earlier snapshot.
     const callTiming = await this.#freshTiming(signal);
+    // Decisions 08/09: the last look immediately before the irreversible
+    // handoff. Fresh facts can only keep sync, fall back to main-only or
+    // cancel; a main-only attempt is never upgraded to a later backfill.
+    const finalPolicySnapshot = this.#externalPolicy
+      ? await this.#freshExternalPolicy(proposalId, attemptId, signal) : null;
+    const finalPolicyEval = finalPolicySnapshot
+      ? this.#evaluateExternal(proposalId, attemptId, finalPolicySnapshot, true) : null;
+    const expectedRevision = routeRevision === "unknown" ? null : routeRevision;
+    const currentRevision = hostNow?.routeRevision === undefined ? null : String(hostNow.routeRevision);
+    const routeRevisionProblem = expectedRevision === null ? null
+      : currentRevision === null || currentRevision !== expectedRevision ? "route_changed" : null;
     const routeProblem = (hostNow === null
       ? "host_session_unknown"
       : hostNow.sessionId !== hostSession.sessionId || hostNow.generationRef !== hostSession.generationRef
         ? "session_changed"
-        : expectedRoute !== null && hostNow.routeRef !== expectedRoute ? "route_changed" : null);
+        : expectedRoute !== null && hostNow.routeRef !== expectedRoute ? "route_changed"
+          : routeRevisionProblem);
+    let deliverFinal = deliver;
+    let finalExternalDecision: OpeningExternalDecision | null = externalDecision;
+    let finalExternalReason: string | null = externalReason;
     const cancelled = this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
       const now = this.#now();
@@ -560,6 +763,28 @@ export class PublicationBook {
         const timing = this.#openings.checkPreCallTiming(proposalId, now, callTiming);
         if (!timing.allowed) reason = timing.reason ?? "timing_denied";
       }
+      let downgraded = false;
+      if (reason === null && deliver) {
+        if (this.#externalPolicy) {
+          if (!finalPolicyEval) {
+            reason = "external_policy_unknown";
+          } else if (finalPolicyEval.decision === "sync") {
+            finalExternalDecision = "sync";
+            finalExternalReason = finalPolicyEval.reason;
+          } else if (finalPolicyEval.decision === "main_only_fallback") {
+            // Confirmed WeChat unavailability with a fresh online pet: the
+            // same attempt/placeholder continues in the main session only,
+            // and is never queued for a later backfill.
+            deliverFinal = false;
+            downgraded = true;
+            finalExternalDecision = "main_only_fallback";
+            finalExternalReason = finalPolicyEval.reason ?? "wechat_unavailable";
+          } else {
+            reason = "external_" + finalPolicyEval.decision
+              + (finalPolicyEval.reason ? ":" + finalPolicyEval.reason : "");
+          }
+        }
+      }
       if (reason) {
         tx.cancelAttemptBeforeCall(attemptId, reason);
         this.#log(tx.db, attemptId, "host_call", "skipped", "pre_call_recheck", reason, true, now);
@@ -567,6 +792,16 @@ export class PublicationBook {
       }
       const handed = tx.recordAttemptReceipt({ attemptId, state: "handed_off" });
       if (handed.outcome !== "applied") return { ok: false as const, reason: handed.reason ?? "handoff_failed" };
+      if (downgraded) {
+        tx.db.prepare("UPDATE publication_attempt_meta SET delivery_requested = 0, updated_at = ? WHERE attempt_id = ?")
+          .run(now, attemptId);
+        this.#applyLayersTx(tx, attemptId, { channel: "not_requested" }, "pre_call_fallback", null, false, now);
+        this.#setRouteSignalTx(tx, attemptId, "not_requested", "pre_call_fallback", now);
+      }
+      this.#setExternalStateTx(
+        tx, attemptId, finalExternalDecision ?? "not_requested", finalExternalReason,
+        finalPolicyEval?.snapshot ?? policyEval?.snapshot ?? null, true, now,
+      );
       this.#log(tx.db, attemptId, "host_call", "pending", "handoff", null, true, now);
       return { ok: true as const, reason: null };
     });
@@ -586,7 +821,17 @@ export class PublicationBook {
         layers: this.#layers(attempt), reads, verifyModelCalls: 1, externalRequested, externalFallback,
         routeSignal: text(this.#context(attemptId)?.route_signal) || "unknown",
         visibility: text(this.#context(attemptId)?.visibility) || "unknown",
+        externalDecision: finalExternalDecision, externalReason: finalExternalReason,
+        external: externalEvidence ? {
+          ...externalEvidence, decision: finalExternalDecision ?? externalEvidence.decision,
+          reason: finalExternalReason,
+        } : null,
       });
+    }
+    if (finalPolicyEval && deliver) {
+      // Persist the last-look decision on the original attempt (same attempt;
+      // this is not a new selection, placeholder or count).
+      this.#recordExternal(proposalId, attemptId, finalPolicyEval.snapshot!, true);
     }
 
     // ---- one host publication call, after the handoff ----------------------
@@ -603,9 +848,10 @@ export class PublicationBook {
             effectiveVersion: proposal.version, idempotencyKey, kind: proposal.origin,
           },
         },
-        deliver, routeRef: hostSession.routeRef, generationRef: hostSession.generationRef,
+        deliver: deliverFinal, routeRef: hostSession.routeRef, generationRef: hostSession.generationRef,
         sessionId: hostSession.sessionId, contentEventId: proposal.contentEventId,
         effectiveVersion: proposal.version, origin: proposal.origin, target: candidate.target,
+        recipientRef: candidate.recipientRef,
       }, signal);
     } catch {
       thrown = true;
@@ -614,8 +860,8 @@ export class PublicationBook {
     let outcome: PublicationOutcome = "unknown";
     let reason: string | null = thrown ? "host_call_unknown" : null;
     if (!thrown && receipt) {
-      const next = receiptLayers(receipt, deliver, this.#ruleVersion === "c11@1.0");
-      const routeSignal = !deliver ? "not_requested"
+      const next = receiptLayers(receipt, deliverFinal, this.#ruleVersion === "c11@1.0");
+      const routeSignal = !deliverFinal ? "not_requested"
         : receipt.status === "posted"
           ? (receipt.delivered === true ? "delivered_true" : receipt.delivered === false ? "delivered_false" : "unknown")
           : "unknown";
@@ -630,9 +876,18 @@ export class PublicationBook {
       });
       if (applied.attempt) finalAttempt = applied.attempt;
       this.#recordReceiptProvenance(attemptId, receipt, hostSession);
+      if (receipt.suppressed === true) {
+        this.recordSuppression({
+          attemptId, trusted: true, evidenceRef: "host_receipt",
+          ...(receipt.suppressionReason !== undefined ? { reason: receipt.suppressionReason } : {}),
+        });
+        const suppressedAttempt = this.#attempt(attemptId);
+        if (suppressedAttempt) finalAttempt = suppressedAttempt;
+      }
       if (receipt.status === "posted") {
         outcome = "published";
-        reason = externalFallback ? "external_not_proven" : null;
+        reason = finalExternalDecision === "main_only_fallback" || finalExternalDecision === "not_requested"
+          ? finalExternalReason : null;
         if (receipt.messageId !== undefined && applied.attempt) {
           const recorded = this.references.recordReference({
             attemptId, platformMessageId: receipt.messageId, trusted: true,
@@ -671,9 +926,9 @@ export class PublicationBook {
       const applied = this.#store.transaction((tx) => {
         this.#ensure(tx.db, tx.now());
         const layers = this.#applyLayersTx(tx, attemptId, {
-          hostCall: "unknown", transcript: "unknown", channel: deliver ? "unknown" : "not_requested",
+          hostCall: "unknown", transcript: "unknown", channel: deliverFinal ? "unknown" : "not_requested",
         }, "host_receipt", "host_call_timeout", false);
-        this.#setRouteSignalTx(tx, attemptId, deliver ? "unknown" : "not_requested", "host_receipt", this.#now());
+        this.#setRouteSignalTx(tx, attemptId, deliverFinal ? "unknown" : "not_requested", "host_receipt", this.#now());
         return layers;
       });
       if (applied.attempt) finalAttempt = applied.attempt;
@@ -686,6 +941,11 @@ export class PublicationBook {
       externalSubmitted: finalAttempt.channel === "submitted" || finalAttempt.channel === "accepted",
       routeSignal: finalContext ? text(finalContext.route_signal) || "unknown" : "unknown",
       visibility: finalContext ? text(finalContext.visibility) || "unknown" : "unknown",
+      externalDecision: finalExternalDecision, externalReason: finalExternalReason,
+      external: externalEvidence ? {
+        ...externalEvidence, decision: finalExternalDecision ?? externalEvidence.decision,
+        reason: finalExternalReason,
+      } : null,
     });
   }
 
@@ -808,7 +1068,11 @@ export class PublicationBook {
     if (hostSession.routeRef !== null) this.#recordProvenanceSafe(attemptId, "route_ref", hostSession.routeRef, "host_receipt");
     if (receipt.status !== "skipped") {
       if (receipt.clientId !== undefined) this.#recordProvenanceSafe(attemptId, "client_id", receipt.clientId, "host_receipt");
-      const serverId = receipt.serverMessageId ?? (receipt.status === "posted" ? receipt.messageId : undefined);
+      // c11@2.0: a generic `messageId` is not known to be a server message id;
+      // only an explicit serverMessageId is recorded as one. The legacy
+      // c11@1.0 adapter keeps its old mapping.
+      const serverId = receipt.serverMessageId
+        ?? (this.#ruleVersion === "c11@1.0" && receipt.status === "posted" ? receipt.messageId : undefined);
       if (serverId !== undefined) this.#recordProvenanceSafe(attemptId, "server_message_id", serverId, "host_receipt");
       for (const segment of receipt.segments ?? []) {
         this.#recordSegmentSafe(attemptId, segment, "host_receipt");
@@ -959,6 +1223,11 @@ export class PublicationBook {
         }
         changedExtra = this.#setRouteSignalTx(tx, input.attemptId, input.routeSignal, source, at) || changedExtra;
       }
+      if (input.suppressed === true) {
+        changedExtra = this.#recordSuppressionTx(
+          tx, input.attemptId, input.suppressionReason ?? null, input.evidenceRef ?? null, source, at,
+        ) || changedExtra;
+      }
       const attempt = result.attempt ?? current;
       const changed = result.changed.length > 0 || changedExtra;
       return {
@@ -1001,6 +1270,12 @@ export class PublicationBook {
       if (probe.peerRef !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "peer_ref", probe.peerRef, "host_probe");
       if (probe.clientId !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "client_id", probe.clientId, "host_probe");
       if (probe.serverMessageId !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "server_message_id", probe.serverMessageId, "host_probe");
+      if (probe.suppressed === true) {
+        this.#store.transaction((tx) => {
+          this.#ensure(tx.db, tx.now());
+          this.#recordSuppressionTx(tx, attempt.attemptId, null, probe.evidenceRef ?? "host_probe", "host_probe", this.#now());
+        });
+      }
       for (const segment of probe.segments ?? []) {
         this.#recordSegmentSafe(attempt.attemptId, segment, "host_probe");
       }
@@ -1327,8 +1602,11 @@ export class PublicationBook {
   #deliveryDecision(
     tx: LayerTx, attemptId: string, timing: OpeningTimingInput | null,
     hostSession: PublicationHostSession | null, claim: boolean,
+    policySnapshot: OpeningExternalPolicySnapshot | null = null,
   ): PublicationPreDeliveryDecision {
     const checks: Record<string, string> = {};
+    let externalDecision: OpeningExternalDecision | null = null;
+    let externalReason: string | null = null;
     const attempt = tx.attempts().find((item) => item.attemptId === attemptId);
     if (!attempt) return { outcome: "invalid", reason: "unknown_attempt", attemptId, checks: { attempt: "missing" }, claimId: null, requiredCall: null };
     const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
@@ -1338,6 +1616,7 @@ export class PublicationBook {
     }
     const deny = (reason: string): PublicationPreDeliveryDecision => ({
       outcome: "denied", reason, attemptId, checks: { ...checks, [reason]: "fail" }, claimId: null, requiredCall: null,
+      externalDecision, externalReason,
     });
     checks.attempt = "ok";
     if (attempt.state === "cancelled_before_call") return deny("cancelled_before_call");
@@ -1413,19 +1692,61 @@ export class PublicationBook {
     checks.host_session = "ok";
     const expectedRoute = context.route_ref === null || context.route_ref === undefined ? null : text(context.route_ref);
     if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) return deny("route_changed");
+    const expectedRevision = context.route_revision === null || context.route_revision === undefined
+      ? "" : text(context.route_revision);
+    const currentRevision = hostSession.routeRevision === undefined ? "" : String(hostSession.routeRevision);
+    if (expectedRevision !== "" && expectedRevision !== "unknown") {
+      if (currentRevision === "") return deny("route_revision_unknown");
+      if (currentRevision !== expectedRevision) return deny("route_changed");
+    }
     const meta = tx.db.prepare("SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?")
       .get(attemptId) as Row | undefined;
     if (count(meta?.external_requested) === 1 && (expectedRoute === null || hostSession.routeRef === null)) {
       return deny("route_unknown");
     }
     checks.route = "ok";
+    if (count(meta?.external_requested) === 1 && this.#externalPolicy) {
+      // Decisions 08/09 at recovery: re-evaluate the original attempt against
+      // the latest permission, eligibility, binding/route version, listener,
+      // health, mute and pet state. Anything but sync blocks this channel call;
+      // the old content is never redirected to a newer account.
+      if (!policySnapshot) {
+        externalDecision = "deferred_pending_recheck";
+        externalReason = "policy_unknown";
+        return deny("external_policy_unknown");
+      }
+      let evaluated: OpeningExternalSyncResult | null = null;
+      try {
+        evaluated = this.#openings.evaluateExternalSync({
+          proposalId: text(context.proposal_id), attemptId, snapshot: policySnapshot,
+          at: now, mode: "recovery",
+        });
+      } catch {
+        evaluated = null;
+      }
+      if (!evaluated) {
+        externalDecision = "deferred_pending_recheck";
+        externalReason = "policy_unknown";
+        return deny("external_policy_unknown");
+      }
+      externalDecision = evaluated.decision;
+      externalReason = evaluated.reason;
+      checks.external = evaluated.decision;
+      if (evaluated.decision !== "sync") {
+        return deny("external_" + evaluated.decision
+          + (evaluated.reason ? ":" + evaluated.reason : ""));
+      }
+    }
     if (text(context.delivery_aborted_reason) !== "") return deny("delivery_aborted");
     if (text(context.delivery_claim_state) === "used") return deny("already_claimed");
     if (text(context.delivery_claim_state) === "claimed" && text(context.delivery_claim_id) !== "") {
       return deny("already_claimed");
     }
     checks.claim = claim ? "ready" : "ok";
-    return { outcome: "allowed", reason: null, attemptId, checks, claimId: null, requiredCall: null };
+    return {
+      outcome: "allowed", reason: null, attemptId, checks, claimId: null, requiredCall: null,
+      externalDecision, externalReason,
+    };
   }
 
   /** Read-only review of every gate that must hold before handing an already
@@ -1440,9 +1761,12 @@ export class PublicationBook {
     let hostSession: PublicationHostSession | null = null;
     try { hostSession = await this.#host.current(signal); } catch { hostSession = null; }
     const timing = input.timing ?? await this.#freshTiming(signal);
+    const proposalId = text(this.#context(attemptId)?.proposal_id);
+    const policySnapshot = this.#externalPolicy
+      ? await this.#freshExternalPolicy(proposalId, attemptId, signal) : null;
     return this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
-      return this.#deliveryDecision(tx, attemptId, timing, hostSession, false);
+      return this.#deliveryDecision(tx, attemptId, timing, hostSession, false, policySnapshot);
     });
   }
 
@@ -1464,9 +1788,12 @@ export class PublicationBook {
     let hostSession: PublicationHostSession | null = null;
     try { hostSession = await this.#host.current(signal); } catch { hostSession = null; }
     const timing = input.timing ?? await this.#freshTiming(signal);
-    return this.#store.transaction((tx) => {
+    const proposalId = text(this.#context(attemptId)?.proposal_id);
+    const policySnapshot = this.#externalPolicy
+      ? await this.#freshExternalPolicy(proposalId, attemptId, signal) : null;
+    const decision = this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
-      const decision = this.#deliveryDecision(tx, attemptId, timing, hostSession, true);
+      const decision = this.#deliveryDecision(tx, attemptId, timing, hostSession, true, policySnapshot);
       if (decision.outcome !== "allowed") return decision;
       const now = this.#now();
       const claimId = "claim:" + sha256(JSON.stringify([attemptId, now, text((tx.db.prepare(
@@ -1477,10 +1804,28 @@ export class PublicationBook {
         .run(claimId, now, now, attemptId);
       this.#log(tx.db, attemptId, "delivery_claim", "claimed", "pre_delivery_claim", claimId, true, now);
       return {
-        outcome: "allowed", reason: null, attemptId, checks: decision.checks, claimId,
+        outcome: "allowed" as const, reason: null, attemptId, checks: decision.checks, claimId,
         requiredCall: "host_channel_call_once:" + claimId,
+        externalDecision: decision.externalDecision, externalReason: decision.externalReason,
       };
     });
+    const meta = this.#store.db.prepare("SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    if (this.#externalPolicy && count(meta?.external_requested) === 1
+      && this.#attempt(attemptId)?.state === "handed_off") {
+      // Persist the recovery decision (also when denied) on W10 and the W11
+      // record so host callers can observe why the channel call was blocked.
+      const recorded = policySnapshot ? this.#recordExternal(proposalId, attemptId, policySnapshot, true) : null;
+      const effectiveDecision = decision.externalDecision ?? recorded?.decision ?? "deferred_pending_recheck";
+      const effectiveReason = decision.externalReason ?? recorded?.reason ?? "policy_unknown";
+      this.#store.transaction((tx) => {
+        this.#ensure(tx.db, tx.now());
+        this.#setExternalStateTx(
+          tx, attemptId, effectiveDecision, effectiveReason, policySnapshot, true, this.#now(),
+        );
+      });
+    }
+    return decision;
   }
 
   releaseDeliveryClaim(attemptId: string, claimId: string, reason = "before_call_abandoned"): PublicationPreDeliveryDecision {
@@ -1515,6 +1860,116 @@ export class PublicationBook {
         .run(this.#now(), attemptId);
       return { outcome: "allowed", reason: null, attemptId, checks: { claim: "used" } as Record<string, string>, claimId, requiredCall: null };
     });
+  }
+
+  // ---------------------- suppression / delivery records ---------------------
+
+  /**
+   * Record an explicit, trusted suppression fact for a handed-off attempt.
+   * Suppression is separate from channel acceptance and from `delivered`; it
+   * never triggers a resend, a second attempt, a phone/visibility receipt or
+   * an unanswered count.
+   */
+  recordSuppression(input: RecordSuppressionInput): PublicationSuppressionResult {
+    const attempt = this.#attempt(input.attemptId);
+    if (!attempt) return { outcome: "invalid", reason: "unknown_attempt", attempt: null };
+    if (input.trusted !== true) return { outcome: "denied", reason: "untrusted_suppression", attempt };
+    if (attempt.state === "claimed" || attempt.state === "cancelled_before_call") {
+      return { outcome: "denied", reason: "not_handed_off", attempt };
+    }
+    const at = input.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const current = tx.attempts().find((item) => item.attemptId === input.attemptId);
+      if (!current) return { outcome: "invalid" as const, reason: "unknown_attempt", attempt: null };
+      const changed = this.#recordSuppressionTx(
+        tx, input.attemptId, input.reason ?? null, input.evidenceRef ?? null,
+        input.reason ? "suppression_evidence" : "suppression", at,
+      );
+      return {
+        outcome: changed ? "applied" as const : "duplicate" as const,
+        reason: changed ? null : "no_suppression_change",
+        attempt: this.#attempt(input.attemptId) ?? current,
+      };
+    });
+  }
+
+  /** Complete Lulu-visible record for one attempt (read-only). */
+  deliveryRecord(attemptId: string): PublicationDeliveryRecord | null {
+    const attempt = this.#attempt(attemptId);
+    if (!attempt) return null;
+    const context = this.#context(attemptId);
+    const provenance = this.provenanceView(attemptId);
+    const quarantined = this.quarantinedMappings(attemptId);
+    const receipts = this.receipts(attemptId);
+    let external: PublicationExternalRecord | null = null;
+    if (context && text(context.external_decision) !== "") {
+      const snapshot = parseJsonSafe<{ observedAt?: unknown } | null>(context.external_snapshot_json, null);
+      external = {
+        decision: text(context.external_decision), reason: text(context.external_reason) || null,
+        observedAt: snapshot && typeof snapshot.observedAt === "number" ? snapshot.observedAt : null,
+        recovery: count(context.external_recovery) === 1,
+      };
+    }
+    let normalPath: PublicationDeliveryRecord["normalPath"] = "none";
+    if (attempt.state === "claimed") normalPath = "first_send";
+    else if (attempt.state === "handed_off" && attempt.hostCall === "pending") normalPath = "revalidated_recovery";
+    else if (isUnknownAttempt(attempt)) normalPath = "reconcile_only";
+    const suppressedValue = context?.suppressed === null || context?.suppressed === undefined
+      ? null : count(context.suppressed) === 1;
+    return {
+      attemptId,
+      idempotencyKey: attempt.idempotencyKey,
+      proposalId: context ? text(context.proposal_id) || null : null,
+      contentEventId: context ? text(context.content_event_id) || null : attempt.contentEventId,
+      effectiveVersion: context ? text(context.effective_version) || null : attempt.effectiveVersion,
+      substanceKey: attempt.substanceKey,
+      state: attempt.state,
+      layers: this.#layers(attempt),
+      identity: {
+        scopeRef: context ? text(context.scope_ref) : "",
+        bindingEpoch: context ? text(context.binding_epoch) : "",
+        sessionEpoch: context ? text(context.session_epoch) : attempt.sessionEpoch,
+        generationRef: context ? text(context.generation_ref) : "",
+        sessionId: context ? text(context.session_id) : "",
+        routeRef: context && context.route_ref !== null && context.route_ref !== undefined
+          ? text(context.route_ref) : attempt.routeRef,
+        routeRevision: context ? text(context.route_revision) : "unknown",
+        recipientRef: context && context.recipient_ref !== null && context.recipient_ref !== undefined
+          ? text(context.recipient_ref) : null,
+        policyRevision: context ? nnum(context.policy_revision) : attempt.policyRevision,
+        inputSeq: context ? nnum(context.input_seq) : attempt.inputSeq,
+        dayId: context ? text(context.day_id) || null : attempt.dayId,
+        contentEventId: context ? text(context.content_event_id) || null : attempt.contentEventId,
+        effectiveVersion: context ? text(context.effective_version) || null : attempt.effectiveVersion,
+        target: context ? text(context.target) || null : null,
+        contentKey: context ? text(context.content_key) || null : null,
+      },
+      external,
+      suppression: {
+        suppressed: suppressedValue,
+        reason: context && context.suppression_reason !== null && context.suppression_reason !== undefined
+          ? text(context.suppression_reason) : null,
+      },
+      provenance, quarantined, receipts,
+      deliveryGate: context ? {
+        state: text(context.delivery_claim_state) || "none",
+        claimId: text(context.delivery_claim_id) || null,
+        claimedAt: nnum(context.delivery_claimed_at),
+        abortedReason: text(context.delivery_aborted_reason) || null,
+      } : null,
+      normalPath,
+      reconcileOnly: normalPath === "reconcile_only",
+    };
+  }
+
+  deliveryRecords(): PublicationDeliveryRecord[] {
+    const out: PublicationDeliveryRecord[] = [];
+    for (const attempt of this.#store.attempts()) {
+      const record = this.deliveryRecord(attempt.attemptId);
+      if (record) out.push(record);
+    }
+    return out;
   }
 
   // ------------------------------ references ---------------------------------

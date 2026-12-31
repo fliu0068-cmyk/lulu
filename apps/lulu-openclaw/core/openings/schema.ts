@@ -3,7 +3,7 @@
 // schema is never altered and no table here duplicates chat content.
 
 export const OPENINGS_RULE_VERSION = "c10@1.0";
-export const OPENINGS_SCHEMA_VERSION = 2;
+export const OPENINGS_SCHEMA_VERSION = 3;
 
 export const OPENING_TABLES = [
   "opening_meta",
@@ -94,6 +94,12 @@ CREATE TABLE IF NOT EXISTS opening_proposal (
   state TEXT NOT NULL,
   revision INTEGER NOT NULL DEFAULT 1,
   snapshot_json TEXT NOT NULL,
+  external_decision TEXT,
+  external_reason TEXT,
+  external_evaluated_at INTEGER,
+  external_mode TEXT,
+  external_snapshot_json TEXT,
+  external_checks_json TEXT,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS opening_proposal_content ON opening_proposal(content_key, state, expires_at);
@@ -111,7 +117,15 @@ CREATE TABLE IF NOT EXISTS opening_attempt_link (
   day_id TEXT NOT NULL,
   budget_ref TEXT,
   route_ref TEXT,
+  route_revision TEXT,
+  channel_binding_ref TEXT,
   state TEXT NOT NULL,
+  external_decision TEXT,
+  external_reason TEXT,
+  external_evaluated_at INTEGER,
+  external_mode TEXT,
+  external_snapshot_json TEXT,
+  external_checks_json TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -238,4 +252,32 @@ export const OPENING_INVITATION_COLUMN_MIGRATIONS: Readonly<Record<string, strin
   response_observed_at: "INTEGER",
   ineligible_reason: "TEXT",
   ineligible_at: "INTEGER",
+});
+
+/**
+ * Additive C10@2.0 columns for decisions 08/09. They record the latest
+ * external-sync decision on the proposal and, once claimed, on the attempt
+ * link. Missing values on old rows stay NULL (unknown), never "not_requested".
+ */
+export const OPENING_EXTERNAL_COLUMN_MIGRATIONS: Readonly<
+  Record<"opening_proposal" | "opening_attempt_link", Readonly<Record<string, string>>>
+> = Object.freeze({
+  opening_proposal: Object.freeze({
+    external_decision: "TEXT",
+    external_reason: "TEXT",
+    external_evaluated_at: "INTEGER",
+    external_mode: "TEXT",
+    external_snapshot_json: "TEXT",
+    external_checks_json: "TEXT",
+  }),
+  opening_attempt_link: Object.freeze({
+    route_revision: "TEXT",
+    channel_binding_ref: "TEXT",
+    external_decision: "TEXT",
+    external_reason: "TEXT",
+    external_evaluated_at: "INTEGER",
+    external_mode: "TEXT",
+    external_snapshot_json: "TEXT",
+    external_checks_json: "TEXT",
+  }),
 });

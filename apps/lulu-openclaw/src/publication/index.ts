@@ -1,5 +1,5 @@
 // Layer-10 W11: unique publication, layered receipts and cross-end references.
-export { PublicationBook } from "./book.ts";
+export { PublicationBook, publicationChannelBindingRef } from "./book.ts";
 export { ReferenceBook } from "./reference.ts";
 export { openClawPublication, type OpenClawPublicationBindings, type OpenClawPublicationPorts } from "./openclaw.ts";
 export { publicationRecheck, researchSourceResolver, type PublicationSourceOptions } from "./source.ts";
