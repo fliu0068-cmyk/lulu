@@ -7,10 +7,11 @@
 // Everything here is advice plus durable coordination; the host decides writes.
 
 import type { BudgetConfig } from "../budget/index.ts";
+import type { DelegationDecisionRecord, RegistrationRecord } from "../controls/index.ts";
 
 export type ResearchSubjectKind = "owner_watch" | "owner_interest" | "lulu_own";
 
-export type ResearchQuestionStatus = "open" | "waiting" | "paused" | "closed";
+export type ResearchQuestionStatus = "open" | "waiting" | "paused" | "closed" | "superseded";
 
 export type ResearchDecision =
   | "change_tool" | "change_source" | "change_hypothesis" | "wait" | "finish" | "pause";
@@ -346,6 +347,17 @@ export interface ResearchRegisterInput {
   /** A claim with a locatable source claim quote may be supported by one
    *  independent family. Default false (two independent families). */
   readonly singleSourceOk?: boolean;
+  /** C08@2.0 evolution: root/parent/gap/revision and plan version metadata. */
+  readonly rootQuestionId?: string;
+  readonly parentId?: string;
+  readonly gapRef?: string;
+  readonly changeReason?: string;
+  readonly revision?: number;
+  readonly planRevision?: string;
+  /** W03 delegation provenance (verified references only, never raw text). */
+  readonly registrationId?: string;
+  readonly delegationDecisionId?: string;
+  readonly delegatedGrantVersion?: number;
 }
 
 export interface ResearchQuestionRecord {
@@ -392,6 +404,18 @@ export interface ResearchQuestionRecord {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly sourcePlan: ResearchSourcePlanRecord;
+  /** C08@2.0 question lineage and plan/grant snapshot. */
+  readonly rootQuestionId: string;
+  readonly parentId: string | null;
+  readonly gapRef: string | null;
+  readonly changeReason: string | null;
+  readonly revision: number;
+  readonly mergedInto: string | null;
+  readonly registrationId: string | null;
+  readonly delegationDecisionId: string | null;
+  readonly planRevision: string;
+  readonly planDigest: string;
+  readonly delegatedGrantVersion: number | null;
 }
 
 export interface ResearchAuthorization {
@@ -571,6 +595,8 @@ export interface ResearchCycleResult {
   readonly wake: "processed" | "idle" | "cancelled";
   readonly steps: readonly ResearchStepResult[];
   readonly reasons: readonly string[];
+  /** Registration handoffs consumed by this wake (when a plan hook is wired). */
+  readonly registrations?: readonly ResearchRegistrationConsumption[];
 }
 
 export interface ResearchBookOptions {
@@ -586,6 +612,107 @@ export interface ResearchBookOptions {
    *  trajectory and may propose a strategy decision during review. Advice
    *  only: every next read still re-checks the current grant and budget. */
   readonly reflection?: ResearchReflectionPort;
+  /** Host-built, verified public research plan for a W03 registration todo.
+   *  When set, `cycle()` consumes due registrations after startup recovery
+   *  and before normal scheduling. */
+  readonly registrationPlan?: (registration: RegistrationRecord, decision: DelegationDecisionRecord | null) => ResearchRegistrationPlan | null;
+  readonly registrationHolder?: string;
+}
+
+/** A host-built public research plan for one W03 delegation registration.
+ *  It must be derived from the public research catalog, never from private
+ *  owner text. The research layer still checks public terms and scope. */
+export interface ResearchRegistrationPlan {
+  readonly hypothesis: string;
+  readonly label?: string;
+  readonly importance?: number;
+  readonly claims: readonly ResearchClaimInput[];
+  readonly sourcePlan: ResearchSourcePlanInput;
+  readonly excludedHypotheses?: readonly string[];
+  readonly singleSourceOk?: boolean;
+  readonly nextDue?: number;
+  readonly planRevision?: string;
+}
+
+export interface ResearchRegistrationProcessOptions {
+  readonly holder?: string;
+  readonly registrationId?: string;
+  readonly target?: string;
+  readonly now?: number;
+  readonly claimTtlMs?: number;
+  /** Required hook: maps a claimed W03 registration to a public plan. */
+  readonly plan: (registration: RegistrationRecord, decision: DelegationDecisionRecord | null) => ResearchRegistrationPlan | null;
+}
+
+export interface ResearchRegistrationConsumption {
+  readonly registrationId: string;
+  readonly targetId: string;
+  readonly questionId: string | null;
+  readonly outcome: "registered" | "duplicate" | "blocked" | "failed" | "denied" | "not_found" | "invalid";
+  readonly reason: string | null;
+  readonly registration: RegistrationRecord | null;
+}
+
+export interface ResearchEvolutionRecord {
+  readonly id: number;
+  readonly rootQuestionId: string;
+  readonly questionId: string;
+  readonly action: string;
+  readonly parentId: string | null;
+  readonly gapRef: string | null;
+  readonly relatedIds: readonly string[];
+  readonly changeReason: string | null;
+  readonly revision: number;
+  readonly actor: string | null;
+  readonly createdAt: number;
+}
+
+export interface ResearchEvolutionResult {
+  readonly outcome: "applied" | "duplicate" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly questionIds: readonly string[];
+  readonly questions?: readonly ResearchQuestionRecord[];
+}
+
+export interface ResearchSplitChildInput {
+  readonly questionId?: string;
+  readonly gapRef: string;
+  readonly hypothesis: string;
+  readonly label?: string;
+  readonly importance?: number;
+  readonly claims?: readonly ResearchClaimInput[];
+  readonly sourcePlan: ResearchSourcePlanInput;
+  readonly excludedHypotheses?: readonly string[];
+  readonly singleSourceOk?: boolean;
+  readonly changeReason?: string;
+  readonly nextDue?: number;
+}
+
+export interface ResearchSplitInput {
+  readonly reason: string;
+  readonly revision?: number;
+  readonly children: readonly ResearchSplitChildInput[];
+  readonly now?: number;
+}
+
+export interface ResearchMergeInput {
+  readonly questionIds: readonly string[];
+  readonly reason: string;
+  readonly now?: number;
+}
+
+export interface ResearchReviseInput {
+  readonly reason: string;
+  readonly hypothesis?: string;
+  readonly importance?: number;
+  readonly claims?: readonly ResearchClaimInput[];
+  readonly sourcePlan?: ResearchSourcePlanInput;
+  readonly excludedHypotheses?: readonly string[];
+  readonly now?: number;
+}
+
+export interface ResearchResumeOptions {
+  readonly now?: number;
 }
 
 /** W09 reflection receives each bounded round's outcome (advice-only port). */

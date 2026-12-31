@@ -12,21 +12,28 @@ import {
   type BudgetConfig, type ReserveMeter,
 } from "../budget/index.ts";
 import { nextLocalMidnight } from "../budget/calendar.ts";
-import type { ControlBook, GrantRecord } from "../controls/index.ts";
+import {
+  claimRegistrationInTransaction, settleRegistrationInTransaction,
+  type ControlBook, type DelegationDecisionRecord, type GrantRecord, type RegistrationRecord,
+} from "../controls/index.ts";
 import type { InterestBook } from "../interests/index.ts";
 import type { LayerStore, LayerTx } from "../store/index.ts";
 import { ensureResearchSchema, hasResearchSchema, RESEARCH_RULE_VERSION } from "./schema.ts";
 import {
-  compareDue, isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict, normalizeKey,
-  priorityValue as computePriority, researchDigest, reputationScore, reputationWeight, roleApplies,
+  canonicalPlanKey, compareDue, isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict,
+  mergeCompatiblePlans, normalizeKey, planNarrowingError, priorityValue as computePriority, researchDigest,
+  reputationScore, reputationWeight, roleApplies, type ResearchPlanShape,
 } from "./support.ts";
 import {
   DEFAULT_RESEARCH_RULES,
   type ResearchAuthorization, type ResearchBookOptions, type ResearchClaimInput, type ResearchClaimRecord,
   type ResearchClaimStatus, type ResearchClaimVerdict, type ResearchComputeAdvice, type ResearchCursor,
-  type ResearchCycleResult, type ResearchDecision, type ResearchEvidenceLink, type ResearchFinding,
-  type ResearchGapRecord, type ResearchGrantSnapshot, type ResearchModelAdvice,
-  type ResearchPlanAdvice, type ResearchQuestionRecord, type ResearchReflectionSuggestion, type ResearchRegisterInput, type ResearchRoundOutcome,
+  type ResearchCycleResult, type ResearchDecision, type ResearchEvidenceLink, type ResearchEvolutionRecord,
+  type ResearchEvolutionResult, type ResearchFinding, type ResearchGapRecord, type ResearchGrantSnapshot,
+  type ResearchMergeInput, type ResearchModelAdvice, type ResearchPlanAdvice, type ResearchQuestionRecord,
+  type ResearchReflectionSuggestion, type ResearchRegisterInput, type ResearchRegistrationConsumption,
+  type ResearchRegistrationPlan, type ResearchRegistrationProcessOptions, type ResearchResumeOptions, type ResearchReviseInput,
+  type ResearchRoundOutcome, type ResearchSplitInput,
   type ResearchRoundRecord, type ResearchRoundReflectionInput, type ResearchRules, type ResearchSourceContext, type ResearchSourceGroup,
   type ResearchSourceItem, type ResearchSourcePlanInput, type ResearchSourcePlanRecord, type ResearchSourceRecord,
   type ResearchSourceReputation, type ResearchStepResult, type ResearchStrategyReviewRecord,
@@ -36,6 +43,24 @@ import type { DerivedMemberInput, EvidenceRecord, TaskRecord } from "../store/ty
 
 type Row = Record<string, unknown>;
 type FieldValue = string | number | null;
+
+/** Internal control-flow errors: W03's processRegistration rolls the whole
+ *  transaction (including the claim) back when the callback throws. */
+class ResearchRegistrationAbort extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+class ResearchEvolutionAbort extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 const REPUTATION_NEGATIVE = new Set(["retraction", "retracted", "withdrawal", "撤稿", "errata", "erratum", "correction", "corrected", "勘误"]);
 
@@ -88,6 +113,8 @@ export class ResearchBook {
   readonly #model: ResearchBookOptions["model"];
   readonly #compute: ResearchBookOptions["compute"];
   readonly #reflection: ResearchBookOptions["reflection"];
+  readonly #registrationPlan: ResearchBookOptions["registrationPlan"];
+  readonly #registrationHolder: string;
   readonly #budget: BudgetConfig;
   readonly #rules: ResearchRules;
   #current?: AbortController;
@@ -101,6 +128,8 @@ export class ResearchBook {
     this.#model = options.model;
     this.#compute = options.compute;
     this.#reflection = options.reflection;
+    this.#registrationPlan = options.registrationPlan;
+    this.#registrationHolder = options.registrationHolder ?? "w08";
     this.#budget = options.budget ?? {};
     this.#rules = { ...DEFAULT_RESEARCH_RULES, ...(options.rules ?? {}) };
   }
@@ -212,6 +241,17 @@ export class ResearchBook {
       createdAt: num(row.created_at),
       updatedAt: num(row.updated_at),
       sourcePlan: plan,
+      rootQuestionId: nullableStr(row.root_question_id) ?? questionId,
+      parentId: nullableStr(row.parent_id),
+      gapRef: nullableStr(row.gap_ref),
+      changeReason: nullableStr(row.change_reason),
+      revision: num(row.revision) || 1,
+      mergedInto: nullableStr(row.merged_into),
+      registrationId: nullableStr(row.registration_id),
+      delegationDecisionId: nullableStr(row.delegation_decision_id),
+      planRevision: str(row.plan_revision) || "0",
+      planDigest: str(row.plan_digest),
+      delegatedGrantVersion: nullableNum(row.delegated_grant_version),
     };
   }
 
@@ -506,14 +546,30 @@ export class ResearchBook {
         importance, gapCount: claims.length, progress: false,
         estimatedCost: Math.min(1, plan.terms.length > 0 ? 1 : 0) + Math.min(1, plan.targets.length > 0 ? 1 : 0),
       });
+      const rootQuestionId = input.rootQuestionId?.trim() || questionId;
+      const parentId = input.parentId?.trim() || null;
+      const gapRef = input.gapRef?.trim() || null;
+      const changeReason = input.changeReason?.trim() || null;
+      const revision = Number.isSafeInteger(input.revision) && (input.revision ?? 0) > 0 ? input.revision! : 1;
+      const registrationId = input.registrationId?.trim() || null;
+      const delegationDecisionId = input.delegationDecisionId?.trim() || null;
+      const planRevision = input.planRevision?.trim() || "0";
+      const planDigest = researchDigest(canonicalPlanKey(plan));
+      const delegatedGrantVersion = Number.isSafeInteger(input.delegatedGrantVersion)
+        ? input.delegatedGrantVersion! : null;
       tx.db.prepare(`INSERT INTO research_question(
         question_id, subject_id, hypothesis, domain, importance, single_source_ok, status, claims_json,
         round_counter, excluded_json, gap_count, gap_summary, next_due, priority_value, priority_reason,
-        grant_target, grant_revision, grant_state, created_at, updated_at, version)
-        VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, ?, ?, ?, ?, ?, ?, 'none', 'unchecked', ?, ?, 1)`).run(
+        grant_target, grant_revision, grant_state, root_question_id, parent_id, gap_ref, change_reason,
+        revision, registration_id, delegation_decision_id, plan_revision, plan_digest, delegated_grant_version,
+        created_at, updated_at, version)
+        VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, ?, ?, ?, ?, ?, ?, 'none', 'unchecked', ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, 1)`).run(
         questionId, subjectId, hypothesis, plan.domain, importance, input.singleSourceOk === true ? 1 : 0,
         json(claims), json(excluded), claims.length, claims.map((claim) => claim.claimRef).join(","),
-        nextDue, priority, "important/gaps/cost", grantTarget, now, now,
+        nextDue, priority, "important/gaps/cost", grantTarget, rootQuestionId, parentId, gapRef, changeReason,
+        revision, registrationId, delegationDecisionId, planRevision, planDigest, delegatedGrantVersion,
+        now, now,
       );
       tx.db.prepare(`INSERT INTO research_source_plan(question_id, terms_json, source_types_json, origins_json,
         source_ids_json, targets_json, read_window_json, applicable_window_json, domain, updated_at)
@@ -533,6 +589,237 @@ export class ResearchBook {
       this.#refreshGapSummary(tx, questionId, now);
       return { outcome: "applied", reason: null, question: this.#question(tx, questionId) ?? null };
     });
+  }
+
+  // ---- W03 registration consumption (C08@2.0 / C04) ---------------------------
+
+  /** Stable core-question id for one valid research delegation to a target. */
+  delegationQuestionId(target: string): string {
+    return "q-" + researchDigest(this.store.scopeRef, this.store.bindingEpoch, String(target).trim(), "research").slice(0, 40);
+  }
+
+  #prepareRegistrationPlan(
+    registration: RegistrationRecord, decision: DelegationDecisionRecord | null,
+    plan: ResearchRegistrationPlan | null,
+  ): { ok: true; plan: ResearchRegistrationPlan; effectivePlanRevision: string } | { ok: false; reason: string } {
+    if (!plan) return { ok: false, reason: "plan_unavailable" };
+    if (!String(plan.hypothesis ?? "").trim()) return { ok: false, reason: "invalid_question" };
+    const claims = (plan.claims ?? []).map((claim) => ({
+      claimRef: String(claim.claimRef ?? "").trim(), text: String(claim.text ?? "").trim(),
+    })).filter((claim) => claim.claimRef && claim.text);
+    if (claims.length === 0) return { ok: false, reason: "claims_required" };
+    if (new Set(claims.map((claim) => claim.claimRef)).size !== claims.length) {
+      return { ok: false, reason: "duplicate_claim_ref" };
+    }
+    let sourcePlan: ResearchSourcePlanRecord;
+    try {
+      sourcePlan = this.#planFromInput(plan.sourcePlan);
+    } catch {
+      return { ok: false, reason: "private_owner_text" };
+    }
+    if (sourcePlan.origins.length === 0 || (sourcePlan.terms.length === 0 && sourcePlan.targets.length === 0)) {
+      return { ok: false, reason: "invalid_source_plan" };
+    }
+    const pinned = registration.planRevision && registration.planRevision !== "0" ? registration.planRevision : null;
+    const supplied = plan.planRevision?.trim() || null;
+    if (pinned !== null && supplied !== null && pinned !== supplied) {
+      return { ok: false, reason: "plan_conflict" };
+    }
+    const effectivePlanRevision = pinned ?? supplied ?? "p0";
+    // A verified owner quote may exist only as a minimal W03 reference. The
+    // public question/plan must never copy that sentence: program-built public
+    // terms are fine, a raw conversation copy is not.
+    const quote = normalizeKey(decision?.quoteSpan ?? "");
+    const copied = (text: string): boolean => {
+      const value = normalizeKey(text);
+      return quote.length >= 8 && value.length > 0 && value.includes(quote);
+    };
+    if (copied(plan.hypothesis) || copied(plan.label ?? "")
+      || claims.some((claim) => copied(claim.text))) {
+      return { ok: false, reason: "private_owner_text" };
+    }
+    if (sourcePlan.terms.some((term) => normalizeKey(term) === quote)) {
+      return { ok: false, reason: "private_owner_text" };
+    }
+    return {
+      ok: true,
+      plan: { ...plan, claims },
+      effectivePlanRevision,
+    };
+  }
+
+  #delegatedEquivalence(
+    existing: ResearchQuestionRecord, registration: RegistrationRecord,
+    plan: ResearchRegistrationPlan, effectivePlanRevision: string,
+  ): string | null {
+    if (existing.subjectKind !== "owner_watch" || existing.subjectRef !== registration.targetId
+      || existing.grantTarget !== registration.targetId) {
+      return "subject_mismatch";
+    }
+    const expected = new Map((plan.claims ?? []).map((claim) => [String(claim.claimRef).trim(), String(claim.text).trim()]));
+    const actual = new Map(existing.claims.map((claim) => [claim.claimRef, claim.text]));
+    if (expected.size !== actual.size) return "claims_mismatch";
+    for (const [claimRef, text] of expected) if (actual.get(claimRef) !== text) return "claims_mismatch";
+    let planRecord: ResearchSourcePlanRecord;
+    try {
+      planRecord = this.#planFromInput(plan.sourcePlan);
+    } catch {
+      return "plan_conflict";
+    }
+    if (existing.planDigest !== researchDigest(canonicalPlanKey(planRecord))) return "plan_conflict";
+    if (existing.planRevision !== effectivePlanRevision) return "plan_conflict";
+    if (existing.delegatedGrantVersion !== registration.grantRevision) return "grant_conflict";
+    return null;
+  }
+
+  #consumeRegistrationTx(
+    tx: LayerTx, registration: RegistrationRecord, plan: ResearchRegistrationPlan,
+    effectivePlanRevision: string, decision: DelegationDecisionRecord | null,
+  ): { ok: boolean; questionId?: string; planRevision?: string; reason?: string } {
+    const at = tx.now();
+    this.#ensure(tx);
+    if (registration.scopeRef !== this.store.scopeRef || registration.bindingEpoch !== this.store.bindingEpoch) {
+      throw new ResearchRegistrationAbort("identity_mismatch");
+    }
+    if (registration.purpose !== "research") throw new ResearchRegistrationAbort("purpose_not_research");
+    if (!decision || decision.targetId !== registration.targetId || decision.purpose !== "research"
+      || decision.decisionId !== registration.decisionId) {
+      throw new ResearchRegistrationAbort("decision_mismatch");
+    }
+    if (decision.grantRevision !== null && decision.grantRevision !== registration.grantRevision) {
+      throw new ResearchRegistrationAbort("grant_revision_changed");
+    }
+    if (registration.policyRevision !== this.store.state().policyRevision) {
+      throw new ResearchRegistrationAbort("policy_revision_changed");
+    }
+    let candidatePlan: ResearchSourcePlanRecord;
+    try {
+      candidatePlan = this.#planFromInput(plan.sourcePlan);
+    } catch {
+      return { ok: false, reason: "private_owner_text" };
+    }
+    const candidate = {
+      grantTarget: registration.targetId, subjectKind: "owner_watch" as const,
+      subjectRef: registration.targetId, sourcePlan: candidatePlan,
+    };
+    const auth = this.#authorize(candidate, at);
+    if (!auth.allowed) throw new ResearchRegistrationAbort(auth.reason ?? "not_authorized");
+    const questionId = this.delegationQuestionId(registration.targetId);
+    const existing = this.#question(tx, questionId);
+    if (existing) {
+      if (existing.status === "paused" || existing.status === "closed" || existing.status === "superseded") {
+        throw new ResearchRegistrationAbort("question_" + existing.status);
+      }
+      const conflict = this.#delegatedEquivalence(existing, registration, plan, effectivePlanRevision);
+      if (conflict !== null) return { ok: false, questionId: existing.questionId, reason: conflict };
+      const latest = this.#authorize(existing, at);
+      this.#recordGrant(tx, existing, latest, at);
+      if (!latest.allowed) throw new ResearchRegistrationAbort(latest.reason ?? "not_authorized");
+      return { ok: true, questionId: existing.questionId, planRevision: effectivePlanRevision };
+    }
+    const created = this.registerQuestion({
+      questionId, subjectKind: "owner_watch", subjectRef: registration.targetId,
+      label: plan.label ?? plan.hypothesis, grantTarget: registration.targetId,
+      hypothesis: plan.hypothesis, importance: plan.importance, claims: plan.claims,
+      sourcePlan: plan.sourcePlan, excludedHypotheses: plan.excludedHypotheses,
+      singleSourceOk: plan.singleSourceOk, nextDue: plan.nextDue,
+      planRevision: effectivePlanRevision, registrationId: registration.registrationId,
+      delegationDecisionId: registration.decisionId, delegatedGrantVersion: registration.grantRevision,
+    });
+    if (created.outcome !== "applied" || !created.question) {
+      return { ok: false, questionId: created.question?.questionId, reason: created.reason ?? "register_invalid" };
+    }
+    const inserted = this.#question(tx, questionId);
+    if (!inserted) return { ok: false, reason: "register_invalid" };
+    const latest = this.#authorize(inserted, at);
+    if (!latest.allowed) throw new ResearchRegistrationAbort(latest.reason ?? "not_authorized");
+    this.#recordGrant(tx, inserted, latest, at);
+    return { ok: true, questionId, planRevision: effectivePlanRevision };
+  }
+
+  /**
+   * Consume due W03 `control_registration` todos. Each registration is claimed
+   * and settled through W03's `processRegistration`, and the W08 question is
+   * inserted inside that same transaction callback. W03 owns leases, epochs,
+   * decision/policy/grant rechecks and terminal states; W08 additionally
+   * verifies its own subject/watch/interest authorization and the public plan.
+   */
+  processRegistrations(options: ResearchRegistrationProcessOptions): ResearchRegistrationConsumption[] {
+    const controls = this.#controls;
+    if (!controls) return [];
+    const now = options.now ?? this.#now();
+    const holder = options.holder ?? this.#registrationHolder;
+    let records = controls.registrations().filter((registration) => registration.purpose === "research");
+    if (options.registrationId) records = records.filter((registration) => registration.registrationId === options.registrationId);
+    if (options.target) records = records.filter((registration) => registration.targetId === options.target);
+    const results: ResearchRegistrationConsumption[] = [];
+    for (const registration of records) {
+      const base = {
+        registrationId: registration.registrationId, targetId: registration.targetId,
+        questionId: registration.questionId, registration,
+      };
+      if (registration.state === "registered") {
+        results.push({ ...base, outcome: "denied", reason: "already_registered" });
+        continue;
+      }
+      if (registration.state !== "pending" && registration.state !== "claimed"
+        && registration.state !== "failed" && registration.state !== "blocked") {
+        results.push({ ...base, outcome: "denied", reason: registration.state });
+        continue;
+      }
+      if (registration.state === "claimed" && registration.claimExpiresAt !== null && registration.claimExpiresAt > now) {
+        results.push({ ...base, outcome: "denied", reason: "already_claimed" });
+        continue;
+      }
+      if (!options.registrationId && !options.target && registration.nextDue > now) {
+        results.push({ ...base, outcome: "denied", reason: "not_due" });
+        continue;
+      }
+      const questionId = this.delegationQuestionId(registration.targetId);
+      const current = this.question(questionId);
+      if (current && current.status !== "open" && current.status !== "waiting") {
+        results.push({ ...base, questionId, outcome: "blocked", reason: "question_" + current.status });
+        continue;
+      }
+      const decision = controls.delegationDecisions({ targetId: registration.targetId, purpose: "research" })
+        .find((entry) => entry.decisionId === registration.decisionId) ?? null;
+      let plan: ResearchRegistrationPlan | null = null;
+      try {
+        plan = options.plan(registration, decision);
+      } catch {
+        plan = null;
+      }
+      const prepared = this.#prepareRegistrationPlan(registration, decision, plan);
+      if (!prepared.ok) {
+        results.push({
+          ...base, outcome: prepared.reason === "plan_unavailable" ? "blocked" : "failed", reason: prepared.reason,
+        });
+        continue;
+      }
+      let consumed: ReturnType<ControlBook["processRegistration"]>;
+      try {
+        consumed = controls.processRegistration({
+          registrationId: registration.registrationId, holder, now, claimTtlMs: options.claimTtlMs,
+          register: (tx, claimed) => this.#consumeRegistrationTx(
+            tx, claimed, prepared.plan, prepared.effectivePlanRevision, decision,
+          ),
+        });
+      } catch (error) {
+        if (error instanceof ResearchRegistrationAbort) {
+          results.push({ ...base, outcome: "blocked", reason: error.reason });
+        } else {
+          results.push({ ...base, outcome: "invalid", reason: "registration_failed" });
+        }
+        continue;
+      }
+      results.push({
+        registrationId: registration.registrationId, targetId: registration.targetId,
+        questionId: consumed.registration?.questionId ?? consumed.registerResult?.questionId ?? null,
+        outcome: consumed.outcome, reason: consumed.reason ?? consumed.registerResult?.reason ?? null,
+        registration: consumed.registration,
+      });
+    }
+    return results;
   }
 
   // ---- claim views ------------------------------------------------------------
@@ -645,12 +932,20 @@ export class ResearchBook {
     return `grant:${decisionGrant.version}:${decisionGrant.targetId}:c${controlRevision}`;
   }
 
-  #authorize(question: ResearchQuestionRecord, at: number): ResearchAuthorization {
+  #authorize(
+    question: Pick<ResearchQuestionRecord, "grantTarget" | "subjectKind" | "subjectRef" | "sourcePlan">,
+    at: number,
+  ): ResearchAuthorization {
     const target = question.grantTarget;
     const deny = (reason: string, kind: ResearchAuthorization["kind"], grantRevision = "grant:none", expiresAt: number | null = null): ResearchAuthorization =>
       ({ allowed: false, reason, kind, target, grantRevision, expiresAt });
     if (!this.#controls) return deny("controls_unavailable", "grant");
     if (!this.#interests && question.subjectKind !== "owner_watch") return deny("interest_book_unavailable", "subject");
+    if (question.subjectKind === "lulu_own" && question.grantTarget !== question.subjectRef) {
+      // Lulu's own idea never borrows an owner grant by pointing at the
+      // owner's target; its grant scope is its own idea id only.
+      return deny("lulu_grant_scope_mismatch", "subject");
+    }
     const decision = this.#controls.evaluate({
       target, purpose: "research", now: at, scopeRef: this.store.scopeRef, bindingEpoch: this.store.bindingEpoch,
     });
@@ -806,12 +1101,542 @@ export class ResearchBook {
       this.#ensure(tx);
       const question = this.#question(tx, questionId);
       if (!question) return false;
+      if (question.status === "closed" || question.status === "superseded" || question.status === "paused") return false;
       this.#setQuestion(tx, questionId, {
         status: "paused", next_reason: reason, next_trigger: "manual", next_due: at + this.#rules.strategyWaitMs,
         last_reason: reason, updated_at: at,
       });
+      this.#evolutionTx(tx, {
+        rootQuestionId: question.rootQuestionId, questionId, action: "pause", parentId: question.parentId,
+        gapRef: question.gapRef, relatedIds: [], changeReason: reason, revision: question.revision,
+        actor: "w08", at,
+      });
       return true;
     });
+  }
+
+  // ---- question evolution (C08@2.0, decision 05) ------------------------------
+
+  #evolutionTx(tx: LayerTx, input: {
+    rootQuestionId: string; questionId: string; action: string; parentId?: string | null;
+    gapRef?: string | null; relatedIds?: readonly string[]; changeReason?: string | null;
+    revision: number; actor?: string | null; at: number;
+  }): void {
+    tx.db.prepare(`INSERT INTO research_evolution(root_question_id, question_id, action, parent_id, gap_ref,
+      related_ids_json, change_reason, revision, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      input.rootQuestionId, input.questionId, input.action, input.parentId ?? null, input.gapRef ?? null,
+      json(input.relatedIds ?? []), input.changeReason ?? null, input.revision, input.actor ?? null, input.at,
+    );
+  }
+
+  evolution(questionId?: string): ResearchEvolutionRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      if (questionId) {
+        const question = this.#question(tx, questionId);
+        if (!question) return [];
+        const rows = tx.db.prepare(`SELECT * FROM research_evolution WHERE root_question_id = ?
+          ORDER BY id`).all(question.rootQuestionId) as Row[];
+        return rows.map((row) => ({
+          id: num(row.id), rootQuestionId: str(row.root_question_id), questionId: str(row.question_id),
+          action: str(row.action), parentId: nullableStr(row.parent_id), gapRef: nullableStr(row.gap_ref),
+          relatedIds: parseJson<string[]>(row.related_ids_json, []), changeReason: nullableStr(row.change_reason),
+          revision: num(row.revision), actor: nullableStr(row.actor), createdAt: num(row.created_at),
+        }));
+      }
+      const rows = tx.db.prepare("SELECT * FROM research_evolution ORDER BY id").all() as Row[];
+      return rows.map((row) => ({
+        id: num(row.id), rootQuestionId: str(row.root_question_id), questionId: str(row.question_id),
+        action: str(row.action), parentId: nullableStr(row.parent_id), gapRef: nullableStr(row.gap_ref),
+        relatedIds: parseJson<string[]>(row.related_ids_json, []), changeReason: nullableStr(row.change_reason),
+        revision: num(row.revision), actor: nullableStr(row.actor), createdAt: num(row.created_at),
+      }));
+    });
+  }
+
+  #replacePlanTx(tx: LayerTx, questionId: string, plan: ResearchSourcePlanRecord, at: number): void {
+    tx.db.prepare(`UPDATE research_source_plan SET terms_json = ?, source_types_json = ?, origins_json = ?,
+      source_ids_json = ?, targets_json = ?, read_window_json = ?, applicable_window_json = ?, domain = ?,
+      updated_at = ? WHERE question_id = ?`).run(
+      json(plan.terms), json(plan.sourceTypes), json(plan.origins), json(plan.sourceIds), json(plan.targets),
+      plan.readWindow === null ? null : json(plan.readWindow),
+      plan.applicableWindow === null ? null : json(plan.applicableWindow), plan.domain, at, questionId,
+    );
+  }
+
+  /** Copy already-current source records/evidence into a derived/merged
+   *  question and recompute its claim support under its own W01 subject. */
+  #transferEvidenceTx(tx: LayerTx, target: ResearchQuestionRecord, sourceQuestionIds: readonly string[], at: number): void {
+    const docs = new Map<string, Row>();
+    for (const questionId of new Set(sourceQuestionIds)) {
+      const rows = tx.db.prepare("SELECT * FROM research_document WHERE question_id = ? AND state = 'current'")
+        .all(questionId) as Row[];
+      for (const row of rows) {
+        const url = str(row.canonical_url);
+        if (!url) continue;
+        const existing = docs.get(url);
+        if (!existing || num(row.updated_at) > num(existing.updated_at)) docs.set(url, row);
+      }
+    }
+    const records: ResearchSourceRecord[] = [];
+    const items: ResearchSourceItem[] = [];
+    for (const row of docs.values()) {
+      const record = parseJson<ResearchSourceRecord | null>(row.record_json, null);
+      if (!record || !record.canonicalUrl) continue;
+      records.push(record);
+      items.push({
+        state: "found", canonicalUrl: record.canonicalUrl, sourceId: record.sourceId,
+        originFamily: record.originFamily, sourceType: record.sourceType, record, reason: null, cursor: null,
+        verifiedVersion: record.version, previousVersion: null, comparison: "found", usable: true,
+        invalidatesDraft: false,
+      });
+    }
+    if (records.length === 0) return;
+    this.#acceptRecordsTx(tx, target, null, records, items, at);
+    const views = target.claims.map((claim) => this.#claimView(tx, target, claim));
+    if (views.some((view) => view.status !== "unknown")) {
+      this.#upsertFindingTx(tx, target.questionId, null, views, at);
+    }
+  }
+
+  #supersedeTx(tx: LayerTx, question: ResearchQuestionRecord, input: {
+    reason: string; changeReason: string; mergedInto?: string | null;
+    invalidateFindings: boolean; at: number;
+  }): void {
+    if (question.openRoundId) {
+      const round = this.#roundRow(tx, question.openRoundId);
+      if (round && (str(round.status) === "started" || str(round.status) === "incomplete")) {
+        this.#setRound(tx, question.openRoundId, {
+          status: "revoked", outcome: "revoked", finished_at: input.at, next_reason: input.reason,
+          cursor_after: null,
+        });
+      }
+    }
+    tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(question.questionId);
+    if (input.invalidateFindings) {
+      tx.db.prepare(`UPDATE research_finding SET state = 'invalid', summary = '', claim_statuses_json = '[]',
+        updated_at = ?, version = version + 1 WHERE question_id = ?`).run(input.at, question.questionId);
+    }
+    tx.db.prepare("UPDATE research_gap SET state = 'closed', reason = ?, updated_at = ?, closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE question_id = ? AND state = 'open'")
+      .run(input.reason, input.at, input.at, question.questionId);
+    this.#setQuestion(tx, question.questionId, {
+      status: "superseded", merged_into: input.mergedInto ?? null, closed_at: input.at,
+      open_round_id: null, cursor: null, cursor_round_id: null, next_trigger: "superseded",
+      next_reason: input.reason, last_reason: input.reason, change_reason: input.changeReason,
+      revision: question.revision + 1, updated_at: input.at,
+    });
+    this.#refreshGapSummary(tx, question.questionId, input.at);
+  }
+
+  /** Withdraw a still-pending/claimed W03 todo that belongs to a finished or
+   *  superseded question. A registration already pointing at another question
+   *  is left untouched. */
+  #withdrawPendingRegistrationTx(tx: LayerTx, question: ResearchQuestionRecord, at: number, reason: string): string | null {
+    if (!this.#controls) return null;
+    const registration = this.#controls.registrationForTarget(question.grantTarget);
+    if (!registration) return null;
+    if (registration.state !== "pending" && registration.state !== "claimed") return registration.state;
+    if (registration.questionId !== null && registration.questionId !== question.questionId) return registration.state;
+    if (registration.state === "claimed") {
+      const direct = settleRegistrationInTransaction(tx, {
+        registrationId: registration.registrationId, claimEpoch: registration.claimEpoch,
+        state: "withdrawn", reason, now: at,
+      });
+      if (direct.outcome === "settled") return direct.registration?.state ?? null;
+    }
+    const claimed = claimRegistrationInTransaction(tx, {
+      registrationId: registration.registrationId, holder: "w08-evolution", now: at,
+    });
+    if (claimed.outcome !== "claimed" || !claimed.registration) return claimed.registration?.state ?? registration.state;
+    const settled = settleRegistrationInTransaction(tx, {
+      registrationId: registration.registrationId, claimEpoch: claimed.registration.claimEpoch,
+      state: "withdrawn", reason, now: at,
+    });
+    return settled.registration?.state ?? null;
+  }
+
+  /**
+   * Split by evidence gaps. Derived questions must narrow the parent's public
+   * scope and claims, share the same root, have unique root+gap and form no
+   * cycle. The parent stops being scheduled; children share its root fairness
+   * slot and W04 budget.
+   */
+  splitQuestion(questionId: string, input: ResearchSplitInput): ResearchEvolutionResult {
+    try {
+      return this.store.transaction((tx) => {
+        this.#ensure(tx);
+        const now = input.now ?? tx.now();
+        const parent = this.#question(tx, questionId);
+        if (!parent) return { outcome: "invalid", reason: "unknown_question", questionIds: [] };
+        if (parent.status !== "open" && parent.status !== "waiting") {
+          return { outcome: "denied", reason: "question_not_active", questionIds: [] };
+        }
+        const auth = this.#authorize(parent, now);
+        this.#recordGrant(tx, parent, auth, now);
+        if (!auth.allowed) {
+          // A split is a new handoff; revoked/expired work is never revived.
+          return { outcome: "denied", reason: auth.reason ?? "not_authorized", questionIds: [] };
+        }
+        const reason = input.reason?.trim();
+        if (!reason) return { outcome: "invalid", reason: "change_reason_required", questionIds: [] };
+        if (!input.children || input.children.length === 0) {
+          return { outcome: "invalid", reason: "children_required", questionIds: [] };
+        }
+        const rootId = parent.rootQuestionId || parent.questionId;
+        const gapRefs = new Set<string>();
+        const prepared: {
+          child: ResearchSplitInput["children"][number]; childId: string;
+          claims: ResearchClaimInput[]; plan: ResearchSourcePlanRecord;
+        }[] = [];
+        for (const child of input.children) {
+          const gapRef = String(child.gapRef ?? "").trim();
+          if (!gapRef) return { outcome: "invalid", reason: "gap_ref_required", questionIds: [] };
+          if (gapRefs.has(gapRef)) return { outcome: "denied", reason: "duplicate_split_gap", questionIds: [] };
+          gapRefs.add(gapRef);
+          const existingGap = tx.db.prepare(
+            "SELECT question_id FROM research_question WHERE root_question_id = ? AND gap_ref = ?",
+          ).get(rootId, gapRef) as Row | undefined;
+          if (existingGap) {
+            return { outcome: "duplicate", reason: "duplicate_split", questionIds: [str(existingGap.question_id)] };
+          }
+          const claims = (child.claims ?? parent.claims).map((claim) => ({
+            claimRef: String(claim.claimRef ?? "").trim(), text: String(claim.text ?? "").trim(),
+          })).filter((claim) => claim.claimRef && claim.text);
+          if (claims.length === 0) return { outcome: "invalid", reason: "claims_required", questionIds: [] };
+          if (new Set(claims.map((claim) => claim.claimRef)).size !== claims.length) {
+            return { outcome: "invalid", reason: "duplicate_claim_ref", questionIds: [] };
+          }
+          for (const claim of claims) {
+            const parentClaim = parent.claims.find((entry) => entry.claimRef === claim.claimRef);
+            if (!parentClaim || parentClaim.text !== claim.text) {
+              return { outcome: "denied", reason: "scope_widening", questionIds: [] };
+            }
+          }
+          if (child.singleSourceOk === true && !parent.singleSourceOk) {
+            return { outcome: "denied", reason: "scope_widening", questionIds: [] };
+          }
+          let plan: ResearchSourcePlanRecord;
+          try {
+            plan = this.#planFromInput(child.sourcePlan);
+          } catch {
+            return { outcome: "invalid", reason: "private_owner_text", questionIds: [] };
+          }
+          if (plan.origins.length === 0 || (plan.terms.length === 0 && plan.targets.length === 0)) {
+            return { outcome: "invalid", reason: "invalid_source_plan", questionIds: [] };
+          }
+          const narrowing = planNarrowingError(parent.sourcePlan, plan);
+          if (narrowing !== null) return { outcome: "denied", reason: narrowing, questionIds: [] };
+          const childId = child.questionId?.trim()
+            || "q-" + researchDigest(tx.scopeRef, tx.bindingEpoch, rootId, parent.questionId, gapRef).slice(0, 40);
+          if (childId === parent.questionId) return { outcome: "denied", reason: "cycle", questionIds: [] };
+          const seen = new Set<string>();
+          let cursor: string | null = parent.questionId;
+          while (cursor) {
+            if (cursor === childId) return { outcome: "denied", reason: "cycle", questionIds: [] };
+            if (seen.has(cursor)) return { outcome: "denied", reason: "cycle", questionIds: [] };
+            seen.add(cursor);
+            cursor = this.#question(tx, cursor)?.parentId ?? null;
+          }
+          if (this.#question(tx, childId)) {
+            return { outcome: "denied", reason: "question_conflict", questionIds: [] };
+          }
+          prepared.push({ child, childId, claims, plan });
+        }
+        const revision = Number.isSafeInteger(input.revision) && (input.revision ?? 0) > 0
+          ? input.revision! : parent.revision + 1;
+        const childIds: string[] = [];
+        for (const item of prepared) {
+          const gapRef = String(item.child.gapRef).trim();
+          const created = this.registerQuestion({
+            questionId: item.childId, subjectKind: parent.subjectKind, subjectRef: parent.subjectRef,
+            label: item.child.label ?? parent.label, grantTarget: parent.grantTarget,
+            hypothesis: item.child.hypothesis, importance: item.child.importance ?? parent.importance,
+            claims: item.claims, sourcePlan: item.child.sourcePlan,
+            excludedHypotheses: item.child.excludedHypotheses ?? parent.excludedHypotheses,
+            singleSourceOk: item.child.singleSourceOk === true, nextDue: item.child.nextDue,
+            rootQuestionId: rootId, parentId: parent.questionId, gapRef,
+            changeReason: item.child.changeReason ?? reason, revision, planRevision: parent.planRevision,
+          });
+          if (created.outcome !== "applied" || !created.question) {
+            throw new ResearchEvolutionAbort(created.reason ?? "child_invalid");
+          }
+          const childId = created.question.questionId;
+          childIds.push(childId);
+          this.#transferEvidenceTx(tx, created.question, [parent.questionId], now);
+          const current = this.#question(tx, childId);
+          if (current) {
+            const childAuth = this.#authorize(current, now);
+            this.#recordGrant(tx, current, childAuth, now);
+          }
+          this.#evolutionTx(tx, {
+            rootQuestionId: rootId, questionId: childId, action: "split", parentId: parent.questionId,
+            gapRef, relatedIds: [parent.questionId], changeReason: item.child.changeReason ?? reason,
+            revision, actor: "w08", at: now,
+          });
+        }
+        this.#supersedeTx(tx, parent, {
+          reason: "split:" + [...gapRefs].join(","), changeReason: reason, invalidateFindings: true, at: now,
+        });
+        this.#evolutionTx(tx, {
+          rootQuestionId: rootId, questionId: parent.questionId, action: "split", parentId: parent.parentId,
+          gapRef: parent.gapRef, relatedIds: childIds, changeReason: reason, revision: parent.revision,
+          actor: "w08", at: now,
+        });
+        return {
+          outcome: "applied", reason: null, questionIds: childIds,
+          questions: childIds.map((id) => this.#question(tx, id)!).filter(Boolean),
+        };
+      });
+    } catch (error) {
+      if (error instanceof ResearchEvolutionAbort) return { outcome: "invalid", reason: error.reason, questionIds: [] };
+      throw error;
+    }
+  }
+
+  /**
+   * Merge compatible questions into the primary. Subject and grant target
+   * must match, evidence scope is the intersection of all plans and claim
+   * refs must not conflict. Old ids/sources stay traceable; absorbed
+   * questions stop being scheduled and their stale findings are invalidated.
+   */
+  mergeQuestions(primaryQuestionId: string, input: ResearchMergeInput): ResearchEvolutionResult {
+    try {
+      return this.store.transaction((tx) => {
+        this.#ensure(tx);
+        const now = input.now ?? tx.now();
+        const primary = this.#question(tx, primaryQuestionId);
+        if (!primary) return { outcome: "invalid", reason: "unknown_question", questionIds: [] };
+        const reason = input.reason?.trim();
+        if (!reason) return { outcome: "invalid", reason: "change_reason_required", questionIds: [] };
+        const ids = [...new Set((input.questionIds ?? []).map((id) => String(id).trim()).filter(Boolean))]
+          .filter((id) => id !== primaryQuestionId);
+        if (ids.length === 0) return { outcome: "invalid", reason: "merge_questions_required", questionIds: [] };
+        const members: ResearchQuestionRecord[] = [primary];
+        for (const id of ids) {
+          const member = this.#question(tx, id);
+          if (!member) return { outcome: "invalid", reason: "unknown_question", questionIds: [] };
+          members.push(member);
+        }
+        for (const member of members) {
+          if (member.status !== "open" && member.status !== "waiting") {
+            return { outcome: "denied", reason: "question_not_active", questionIds: [] };
+          }
+          const auth = this.#authorize(member, now);
+          this.#recordGrant(tx, member, auth, now);
+          if (!auth.allowed) return { outcome: "denied", reason: auth.reason ?? "not_authorized", questionIds: [] };
+          if (member.subjectKind !== primary.subjectKind || member.subjectRef !== primary.subjectRef) {
+            return { outcome: "denied", reason: "subject_mismatch", questionIds: [] };
+          }
+          if (member.grantTarget !== primary.grantTarget) {
+            return { outcome: "denied", reason: "grant_scope_mismatch", questionIds: [] };
+          }
+        }
+        const mergedPlan = mergeCompatiblePlans(members.map((member) => member.sourcePlan));
+        if (!mergedPlan.ok) return { outcome: "denied", reason: mergedPlan.reason, questionIds: [] };
+        const claimMap = new Map<string, string>();
+        for (const member of members) for (const claim of member.claims) {
+          const existing = claimMap.get(claim.claimRef);
+          if (existing !== undefined && existing !== claim.text) {
+            return { outcome: "denied", reason: "claim_conflict", questionIds: [] };
+          }
+          claimMap.set(claim.claimRef, claim.text);
+        }
+        if (claimMap.size === 0) return { outcome: "invalid", reason: "claims_required", questionIds: [] };
+        const claims: ResearchClaimInput[] = [...claimMap].map(([claimRef, text]) => ({ claimRef, text }));
+        const singleSourceOk = members.every((member) => member.singleSourceOk);
+        const importance = Math.max(...members.map((member) => member.importance));
+        const excluded = [...new Set(members.flatMap((member) => member.excludedHypotheses))];
+        const revision = Math.max(...members.map((member) => member.revision)) + 1;
+        this.#replacePlanTx(tx, primary.questionId, mergedPlan.plan, now);
+        tx.db.prepare(`UPDATE research_question SET domain = ?, importance = ?, single_source_ok = ?,
+          claims_json = ?, excluded_json = ?, change_reason = ?, revision = ?, status = 'waiting',
+          next_due = ?, next_reason = 'merged', next_trigger = 'merge', last_reason = 'merged',
+          updated_at = ?, version = version + 1 WHERE question_id = ?`).run(
+          mergedPlan.plan.domain, importance, singleSourceOk ? 1 : 0, json(claims), json(excluded),
+          reason, revision, now, now, primary.questionId,
+        );
+        const mergedQuestion = this.#question(tx, primary.questionId)!;
+        this.#transferEvidenceTx(tx, mergedQuestion, members.map((member) => member.questionId), now);
+        this.#refreshGapSummary(tx, primary.questionId, now);
+        for (const member of members.slice(1)) {
+          this.#supersedeTx(tx, member, {
+            reason: "merged_into:" + primary.questionId, changeReason: "merged",
+            mergedInto: primary.questionId, invalidateFindings: true, at: now,
+          });
+          this.#evolutionTx(tx, {
+            rootQuestionId: member.rootQuestionId, questionId: member.questionId, action: "merge",
+            parentId: member.parentId, gapRef: member.gapRef, relatedIds: [primary.questionId],
+            changeReason: reason, revision: member.revision, actor: "w08", at: now,
+          });
+        }
+        this.#evolutionTx(tx, {
+          rootQuestionId: primary.rootQuestionId, questionId: primary.questionId, action: "merge",
+          parentId: primary.parentId, gapRef: primary.gapRef, relatedIds: ids, changeReason: reason,
+          revision, actor: "w08", at: now,
+        });
+        const questionIds = [primary.questionId, ...ids];
+        return {
+          outcome: "applied", reason: null, questionIds,
+          questions: questionIds.map((id) => this.#question(tx, id)!).filter(Boolean),
+        };
+      });
+    } catch (error) {
+      if (error instanceof ResearchEvolutionAbort) return { outcome: "invalid", reason: error.reason, questionIds: [] };
+      throw error;
+    }
+  }
+
+  /** Resume a paused question only after the current grant/subject permission
+   *  is re-verified. A revoked or expired delegation never resumes. */
+  resumeQuestion(questionId: string, options: ResearchResumeOptions = {}): { outcome: "applied" | "denied" | "invalid"; reason: string | null } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const now = options.now ?? tx.now();
+      const question = this.#question(tx, questionId);
+      if (!question) return { outcome: "invalid", reason: "unknown_question" };
+      if (question.status !== "paused") return { outcome: "denied", reason: "not_paused" };
+      const auth = this.#authorize(question, now);
+      this.#recordGrant(tx, question, auth, now);
+      if (!auth.allowed) {
+        this.#setQuestion(tx, questionId, {
+          next_reason: auth.reason, last_reason: auth.reason, updated_at: now,
+        });
+        return { outcome: "denied", reason: auth.reason ?? "not_authorized" };
+      }
+      this.#setQuestion(tx, questionId, {
+        status: "waiting", next_reason: "resumed", next_trigger: "resume", next_due: now,
+        last_reason: "resumed", updated_at: now,
+      });
+      this.#evolutionTx(tx, {
+        rootQuestionId: question.rootQuestionId, questionId, action: "resume", parentId: question.parentId,
+        gapRef: question.gapRef, relatedIds: [], changeReason: "resumed", revision: question.revision,
+        actor: "w08", at: now,
+      });
+      return { outcome: "applied", reason: null };
+    });
+  }
+
+  /** Finish a question: cancel its open round, clear its cursor, close open
+   *  gaps and withdraw a still-pending W03 handoff. Late results are rejected
+   *  by the round finalizer because the question is no longer active. */
+  finishQuestion(questionId: string, input: { reason?: string; now?: number } = {}): ResearchEvolutionResult {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const now = input.now ?? tx.now();
+      const question = this.#question(tx, questionId);
+      if (!question) return { outcome: "invalid", reason: "unknown_question", questionIds: [] };
+      if (question.status === "closed") return { outcome: "duplicate", reason: "already_closed", questionIds: [questionId] };
+      if (question.status === "superseded") return { outcome: "denied", reason: "question_superseded", questionIds: [] };
+      const reason = input.reason?.trim() || "finished";
+      this.#withdrawPendingRegistrationTx(tx, question, now, "question_finished");
+      if (question.openRoundId) {
+        this.#setRound(tx, question.openRoundId, {
+          status: "revoked", outcome: "revoked", finished_at: now, next_reason: "question_finished",
+          cursor_after: null,
+        });
+      }
+      tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+      tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = ?, updated_at = ?,
+        closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE question_id = ? AND state = 'open'`)
+        .run(reason, now, now, questionId);
+      this.#setQuestion(tx, questionId, {
+        status: "closed", closed_at: now, open_round_id: null, cursor: null, cursor_round_id: null,
+        next_reason: reason, next_trigger: "finish", last_reason: reason, change_reason: reason,
+        revision: question.revision + 1, updated_at: now,
+      });
+      this.#refreshGapSummary(tx, questionId, now);
+      this.#evolutionTx(tx, {
+        rootQuestionId: question.rootQuestionId, questionId, action: "finish", parentId: question.parentId,
+        gapRef: question.gapRef, relatedIds: [], changeReason: reason, revision: question.revision + 1,
+        actor: "w08", at: now,
+      });
+      return {
+        outcome: "applied", reason: null, questionIds: [questionId],
+        questions: [this.#question(tx, questionId)!].filter(Boolean),
+      };
+    });
+  }
+
+  /**
+   * A new version of the same core question at a normal review. Permission is
+   * re-verified; a revoked/expired/cancelled delegation never revives. The
+   * public source scope and claims can only narrow. Grant expiry/review dates
+   * are never changed here (no background renewal).
+   */
+  reviseQuestion(questionId: string, input: ResearchReviseInput): ResearchEvolutionResult {
+    try {
+      return this.store.transaction((tx) => {
+        this.#ensure(tx);
+        const now = input.now ?? tx.now();
+        const question = this.#question(tx, questionId);
+        if (!question) return { outcome: "invalid", reason: "unknown_question", questionIds: [] };
+        if (question.status === "closed" || question.status === "superseded") {
+          return { outcome: "denied", reason: "question_not_active", questionIds: [] };
+        }
+        if (question.status !== "open" && question.status !== "waiting") {
+          return { outcome: "denied", reason: "question_not_active", questionIds: [] };
+        }
+        const auth = this.#authorize(question, now);
+        this.#recordGrant(tx, question, auth, now);
+        if (!auth.allowed) return { outcome: "denied", reason: auth.reason ?? "not_authorized", questionIds: [] };
+        const reason = input.reason?.trim();
+        if (!reason) return { outcome: "invalid", reason: "change_reason_required", questionIds: [] };
+        let claims = question.claims;
+        if (input.claims) {
+          claims = input.claims.map((claim) => ({
+            claimRef: String(claim.claimRef ?? "").trim(), text: String(claim.text ?? "").trim(),
+          })).filter((claim) => claim.claimRef && claim.text);
+          if (claims.length === 0) return { outcome: "invalid", reason: "claims_required", questionIds: [] };
+          if (new Set(claims.map((claim) => claim.claimRef)).size !== claims.length) {
+            return { outcome: "invalid", reason: "duplicate_claim_ref", questionIds: [] };
+          }
+          for (const claim of claims) {
+            const previous = question.claims.find((entry) => entry.claimRef === claim.claimRef);
+            if (!previous || previous.text !== claim.text) {
+              return { outcome: "denied", reason: "scope_widening", questionIds: [] };
+            }
+          }
+        }
+        let plan = question.sourcePlan;
+        if (input.sourcePlan) {
+          try {
+            plan = this.#planFromInput(input.sourcePlan);
+          } catch {
+            return { outcome: "invalid", reason: "private_owner_text", questionIds: [] };
+          }
+          if (plan.origins.length === 0 || (plan.terms.length === 0 && plan.targets.length === 0)) {
+            return { outcome: "invalid", reason: "invalid_source_plan", questionIds: [] };
+          }
+          const narrowing = planNarrowingError(question.sourcePlan, plan);
+          if (narrowing !== null) return { outcome: "denied", reason: narrowing, questionIds: [] };
+        }
+        const hypothesis = input.hypothesis?.trim() || question.hypothesis;
+        const importance = typeof input.importance === "number" && Number.isFinite(input.importance)
+          ? Math.max(0, Math.min(1, input.importance)) : question.importance;
+        const excluded = input.excludedHypotheses === undefined
+          ? question.excludedHypotheses
+          : [...new Set(input.excludedHypotheses.map((item) => String(item).trim()).filter(Boolean))];
+        this.#setQuestion(tx, questionId, {
+          hypothesis, domain: plan.domain, importance, claims_json: json(claims),
+          excluded_json: json(excluded), change_reason: reason, revision: question.revision + 1,
+          updated_at: now,
+        });
+        if (input.sourcePlan) this.#replacePlanTx(tx, questionId, plan, now);
+        this.#refreshGapSummary(tx, questionId, now);
+        this.#evolutionTx(tx, {
+          rootQuestionId: question.rootQuestionId, questionId, action: "revise", parentId: question.parentId,
+          gapRef: question.gapRef, relatedIds: [], changeReason: reason, revision: question.revision + 1,
+          actor: "w08", at: now,
+        });
+        return {
+          outcome: "applied", reason: null, questionIds: [questionId],
+          questions: [this.#question(tx, questionId)!].filter(Boolean),
+        };
+      });
+    } catch (error) {
+      if (error instanceof ResearchEvolutionAbort) return { outcome: "invalid", reason: error.reason, questionIds: [] };
+      throw error;
+    }
   }
 
   // ---- reputation -------------------------------------------------------------
@@ -946,9 +1771,23 @@ export class ResearchBook {
   }
 
   #closeTx(tx: LayerTx, questionId: string, at: number, finding: string | null, reason: string): void {
+    void finding;
+    const question = this.#question(tx, questionId);
+    if (question) this.#withdrawPendingRegistrationTx(tx, question, at, "question_finished");
+    tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+    tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = ?, updated_at = ?,
+      closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE question_id = ? AND state = 'open'`)
+      .run(reason, at, at, questionId);
     this.#setQuestion(tx, questionId, {
       status: "closed", closed_at: at, next_reason: reason, next_trigger: "closed",
-      next_due: at + this.#rules.strategyWaitMs, last_reason: reason, updated_at: at,
+      next_due: at + this.#rules.strategyWaitMs, last_reason: reason, change_reason: reason,
+      revision: (question?.revision ?? 0) + 1, open_round_id: null, cursor: null, cursor_round_id: null,
+      updated_at: at,
+    });
+    if (question) this.#evolutionTx(tx, {
+      rootQuestionId: question.rootQuestionId, questionId, action: "finish", parentId: question.parentId,
+      gapRef: question.gapRef, relatedIds: [], changeReason: reason, revision: question.revision + 1,
+      actor: "strategy", at,
     });
   }
 
@@ -970,17 +1809,39 @@ export class ResearchBook {
     const combined = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     const steps: ResearchStepResult[] = [];
     const reasons: string[] = [];
+    const registrations: ResearchRegistrationConsumption[] = [];
     try {
       this.#begin();
       const now = this.#now();
       this.#recoverInterrupted(now);
+      if (this.#controls && this.#registrationPlan) {
+        // C08@2.0: registration handoffs are consumed after startup recovery
+        // and before normal scheduling. W03 owns the claim/lease/settle; W08
+        // inserts the question inside that same transaction callback.
+        registrations.push(...this.processRegistrations({ now, plan: this.#registrationPlan }));
+        reasons.push(...registrations.map((entry) => "registration:" + entry.outcome));
+      }
       this.#sweepUnauthorized(now);
       const due = this.#due(now, steps);
-      if (due.length === 0) return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons: steps.map((step) => step.reason ?? step.action) };
+      if (due.length === 0) {
+        return {
+          wake: steps.length > 0 || registrations.some((entry) => entry.outcome === "registered") ? "processed" : "idle",
+          steps, reasons: reasons.length > 0 || registrations.length > 0
+            ? reasons : steps.map((step) => step.reason ?? step.action),
+          registrations,
+        };
+      }
       let processed = 0;
+      const servedRoots = new Set<string>();
       for (let index = 0; index < due.length; index += 1) {
         if (combined.aborted) { reasons.push("aborted"); break; }
         if (processed >= this.#rules.maxQuestionsPerWake) { reasons.push("wake_cap"); break; }
+        const rootId = due[index]!.question.rootQuestionId || due[index]!.question.questionId;
+        // Derived children share their root's fairness opportunity: at most
+        // one member of a root group takes an external step per wake. The
+        // sibling stays due for the next wake and the independent question
+        // still gets its own step.
+        if (servedRoots.has(rootId)) continue;
         const remaining = this.#remaining();
         if (remaining.externalRead !== null && remaining.externalRead <= 0) {
           for (const rest of due.slice(index)) {
@@ -994,13 +1855,16 @@ export class ResearchBook {
           break;
         }
         const step = await this.#runQuestion(due[index]!, combined, remaining);
-        if (step) steps.push(step);
+        if (step) {
+          steps.push(step);
+          servedRoots.add(rootId);
+        }
         processed += 1;
       }
-      return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons };
+      return { wake: steps.length > 0 || registrations.some((entry) => entry.outcome === "registered") ? "processed" : "idle", steps, reasons, registrations };
     } catch (error) {
       if (combined.aborted) return { wake: "cancelled", steps, reasons: ["aborted"] };
-      return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons: ["cycle_failed"] };
+      return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons: ["cycle_failed"], registrations };
     } finally {
       if (this.#current === controller) this.#current = undefined;
     }
@@ -1194,6 +2058,7 @@ export class ResearchBook {
     const setup: QuestionSetup = this.store.transaction((tx): QuestionSetup => {
       const question = this.#question(tx, item.question.questionId);
       if (!question) return { kind: "skip" as const };
+      if (question.status !== "open" && question.status !== "waiting") return { kind: "skip" as const };
       const auth = this.#authorize(question, now);
       if (!auth.allowed) return { kind: "denied" as const, auth };
       let roundId = question.openRoundId;
@@ -1234,14 +2099,15 @@ export class ResearchBook {
         if (local.action === "none") {
           // No feasible authorized next step. Never start an automatic round.
           this.#setQuestion(tx, question.questionId, { updated_at: now });
+          const fresh = this.#question(tx, question.questionId) ?? question;
           return {
-            kind: "no_step", auth, question,
-            unresolved: question.claims.some((claim) => {
-              const view = this.#claimView(tx, question, claim);
+            kind: "no_step", auth, question: fresh,
+            unresolved: fresh.claims.some((claim) => {
+              const view = this.#claimView(tx, fresh, claim);
               return view.status !== "support" && view.status !== "refute";
             }),
-            allResolved: question.claims.every((claim) => {
-              const view = this.#claimView(tx, question, claim);
+            allResolved: fresh.claims.every((claim) => {
+              const view = this.#claimView(tx, fresh, claim);
               return view.status === "support" || view.status === "refute";
             }),
           };
@@ -1286,7 +2152,7 @@ export class ResearchBook {
           opportunities: question.opportunities + 1, last_opportunity_at: now, updated_at: now,
         });
       }
-      return { kind: "ready" as const, auth, roundId, plan: plan!, question };
+      return { kind: "ready" as const, auth, roundId, plan: plan!, question: this.#question(tx, question.questionId) ?? question };
     });
     if (setup.kind === "skip") return null;
     if (setup.kind === "denied") {
@@ -1356,6 +2222,9 @@ export class ResearchBook {
     const checkAuth = this.store.transaction((tx) => {
       const current = this.#question(tx, question.questionId);
       if (!current) return { allowed: false, reason: "unknown_question", kind: "grant" as const };
+      if (current.status !== "open" && current.status !== "waiting") {
+        return { allowed: false, reason: "question_inactive", kind: "plan" as const };
+      }
       const latest = this.#authorize(current, this.#now());
       this.#recordGrant(tx, current, latest, this.#now());
       if (!latest.allowed) this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", this.#now());
@@ -1566,6 +2435,21 @@ export class ResearchBook {
         const roundRow = this.#roundRow(tx, roundId);
         if (!current || !roundRow) return null;
         const at = tx.now();
+        if ((current.status !== "open" && current.status !== "waiting") || str(roundRow.status) !== "started") {
+          // Finished/superseded/paused during the read: no late content.
+          this.#setRound(tx, roundId, {
+            status: "revoked", outcome: "revoked", finished_at: at, next_reason: "question_inactive",
+            cursor_after: null, budget_refs_json: json(group.budgetRefs), items_json: "[]", candidates_json: "[]",
+          });
+          tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(current.questionId);
+          if (current.openRoundId === roundId) {
+            this.#setQuestion(tx, current.questionId, {
+              open_round_id: null, cursor: null, cursor_round_id: null, next_reason: "question_inactive",
+              last_reason: "question_inactive", updated_at: at,
+            });
+          }
+          return { revoked: true as const, reason: "question_inactive", progress: false };
+        }
         const latest = this.#authorize(current, at);
         this.#recordGrant(tx, current, latest, at);
         if (!latest.allowed) {
@@ -1658,6 +2542,20 @@ export class ResearchBook {
       const roundRow = this.#roundRow(tx, roundId);
       if (!current || !roundRow) return null;
       const at = tx.now();
+      if ((current.status !== "open" && current.status !== "waiting") || str(roundRow.status) !== "started") {
+        this.#setRound(tx, roundId, {
+          status: "revoked", outcome: "revoked", finished_at: at, next_reason: "question_inactive",
+          cursor_after: null, budget_refs_json: json(group.budgetRefs), items_json: "[]", candidates_json: "[]",
+        });
+        tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(current.questionId);
+        if (current.openRoundId === roundId) {
+          this.#setQuestion(tx, current.questionId, {
+            open_round_id: null, cursor: null, cursor_round_id: null, next_reason: "question_inactive",
+            last_reason: "question_inactive", updated_at: at,
+          });
+        }
+        return { revoked: true as const, reason: "question_inactive" };
+      }
       const latest = this.#authorize(current, at);
       if (!latest.allowed) {
         this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", at);
@@ -1800,7 +2698,7 @@ export class ResearchBook {
   }
 
   #acceptRecordsTx(
-    tx: LayerTx, question: ResearchQuestionRecord, roundId: string, records: readonly ResearchSourceRecord[],
+    tx: LayerTx, question: ResearchQuestionRecord, roundId: string | null, records: readonly ResearchSourceRecord[],
     items: readonly ResearchSourceItem[], now: number,
   ): { progress: boolean; counterEvidence: boolean } {
     const before = new Map<string, number>();
@@ -2141,7 +3039,7 @@ export class ResearchBook {
     }
     this.store.transaction((tx) => {
       const current = this.#question(tx, questionId);
-      if (!current) return;
+      if (!current || (current.status !== "open" && current.status !== "waiting")) return;
       const reviewId = "review-" + researchDigest(tx.scopeRef, tx.bindingEpoch, questionId, roundId ?? "none", trigger, current.version, now).slice(0, 32);
       const remainingGap = snapshot.gaps.join("; ") || null;
       tx.db.prepare(`INSERT INTO research_strategy_review(review_id, question_id, round_id, trigger, stall_count,
@@ -2155,10 +3053,24 @@ export class ResearchBook {
       this.#setQuestion(tx, questionId, {
         status: chosen.nextStatus, next_reason: chosen.nextReason, next_trigger: "strategy",
         next_due: chosen.nextDue, last_reason: chosen.reason, excluded_json: json(excluded), updated_at: now,
-        ...(chosen.nextStatus === "closed" ? { closed_at: now } : {}),
+        ...(chosen.nextStatus === "closed"
+          ? { closed_at: now, revision: current.revision + 1, change_reason: chosen.reason } : {}),
       });
       if (chosen.decision === "finish" && snapshot.claims.some((claim) => claim.status !== "unknown")) {
         this.#upsertFindingTx(tx, questionId, roundId, snapshot.claims, now);
+      }
+      if (chosen.nextStatus === "closed") {
+        // Finish closes old handoffs and excludes late/stale outputs.
+        this.#withdrawPendingRegistrationTx(tx, current, now, "question_finished");
+        tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+        tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = ?, updated_at = ?,
+          closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE question_id = ? AND state = 'open'`)
+          .run(chosen.reason, now, now, questionId);
+        this.#evolutionTx(tx, {
+          rootQuestionId: current.rootQuestionId, questionId, action: "finish", parentId: current.parentId,
+          gapRef: current.gapRef, relatedIds: [], changeReason: chosen.reason,
+          revision: current.revision + 1, actor: "strategy", at: now,
+        });
       }
       this.#refreshGapSummary(tx, questionId, now);
     });
