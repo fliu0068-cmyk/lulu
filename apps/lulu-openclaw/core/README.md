@@ -97,3 +97,72 @@ assistant persona, review times, hashed replay markers and outcome metadata.
 The core never stores a second conversation log. Digests are for deduplication,
 not confidentiality. Keep the directory private. Do not use the legacy
 personal database, copy account credentials or migrate a live profile.
+
+## Layer-10 ledger foundation (W01)
+
+The layer-10 store is separate from the preview `Ledger`. It uses its own
+format version (`user_version = 3`, format `lulu.layer10.v1`) in a file for
+one verified profile/binding pair. The preview `Ledger` still reads and writes
+versions 1 and 2 only; it never opens the new format. Importing the core still
+does not open a database or load OpenClaw.
+
+```ts
+import { LayerStore, convertPreview } from "./index.ts";
+
+const store = LayerStore.open({
+  file, scopeRef: "opaque-profile-binding", bindingEpoch: "b1",
+  create: true,                 // omit on every normal startup
+});
+const admitted = store.registerInbound({
+  sourceNamespace: "wechat", sourceMessageId: "m1",
+  contentFingerprint: "host-supplied", receivedAt: Date.now(),
+});
+const committed = store.commitObservation({
+  incidentId: "incident-1", inboundIds: [admitted.event!.id],
+  apply: (tx) => { /* verified controls, holds or evidence */ },
+});
+store.close();
+```
+
+- **Fail closed on storage.** `LayerStore.open` refuses a missing file unless
+  `create` is explicit, refuses empty/corrupt/unknown-format files and a
+  different scope or binding, and never adopts a preview file. Writes on a
+  read-only or busy store fail as `StorageError`. A caller keeps the host's
+  original input; a missing store is not replaced by an empty one.
+- **A boundary.** `registerInbound` deduplicates by source namespace and
+  message id, advances `input_seq`, records a pending event and invalidates
+  open drafts in one transaction. Same-id different text is quarantined in
+  `inbound_conflict` and never replaces the original.
+- **B boundary.** `commitObservation` applies only the oldest unresolved
+  contiguous input batch. The `apply` callback runs in the same transaction
+  and can write holds, evidence or derived objects. A thrown callback rolls
+  everything back; an unverified input keeps the batch on hold.
+- **C boundary.** `claimJob` uses a lease and claim epoch; `startJob` records
+  the hand-off to external work; `settleJob` is a separate transaction.
+  Expired reserved work can be reclaimed. Expired started work becomes
+  `unknown` and is never auto-run again.
+- **D boundary.** `revoke` increments the revocation watermark, invalidates
+  matching evidence and every dependent derived object immediately, blocks
+  replay, and enqueues cleanup plus recompute work only where an independent
+  support group is still complete.
+- **E boundary.** `claimAttempt` records one unique attempt as `pending` /
+  `unknown` before any host call, consumes no chance for a refused check and
+  never reuses a content version, substance key or idempotency key. Receipts
+  keep host, transcript, channel, phone and attribution separate.
+- **Evidence.** `recordContribution` is idempotent per root + purpose +
+  subject + fact and requires the expected revision to supersede a fact. A
+  superseded, invalid or stale revision cannot become current again.
+- **Preview conversion.** `convertPreview` opens preview v1/v2 strictly
+  read-only, proves the snapshot with a fingerprint, and writes a fresh
+  layer-10 target with compatibility tables for profile, interests, marks,
+  attempts, last opening and queued classifications. Pending turns become
+  blocking `unverified` inbound events; queued classifications stay
+  `reviewed` and are never promoted to applied. Unknown versions, a wrong
+  expected scope or a non-fresh target stop. Repeating the same migration id
+  and source on the same target returns the stored report without writing.
+
+The layer-10 tests use synthetic identities, temporary SQLite files, a fixed
+clock and child processes that exit at a declared boundary. They do not
+exercise a real channel, model, phone or personal profile. The store is not
+wired into the plugin yet; W02 and later packages add observation, control,
+budget and publication semantics.
