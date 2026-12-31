@@ -10,6 +10,7 @@ import {
   type ResearchRegistrationPlan, type OpeningExternalSyncResult, type OpeningExternalSyncState,
   type ResearchSplitInput, type ResearchMergeInput, type ResearchReviseInput,
   type ResearchEvolutionResult, type ResearchQuestionRecord, type ResearchResumeOptions,
+  type OwnResearchCycle, type OwnResearchCycleResult, type OwnResearchPort, type OwnResearchQuestion,
 } from "../core/index.ts";
 import {
   layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
@@ -96,9 +97,25 @@ export interface Port {
 /** W08 scheduler shape the host service needs. The production ResearchBook
  * also exposes the registration plan it was built with so the service can
  * consume W03 registration todos once on startup. */
+export interface SourceOrderingExperienceHost {
+  /** Declare the explicitly configured low-risk experience once. */
+  declare?(): void;
+  /** After each real W08 cycle, record the observed decision/trial/control. */
+  afterCycle?(): void;
+  /** Revoke the recommendation permanently. */
+  rollback?(reason: string): { outcome: "applied" | "invalid"; reason: string | null; revision: number };
+}
+
 export type ResearchSchedulerLike = Pick<ResearchBook, "cycle" | "abort" | "sessionReset"> & {
   processRegistrations?: ResearchBook["processRegistrations"];
   registrationPlan?: NonNullable<ResearchBookOptions["registrationPlan"]>;
+  /** E step-3 own-question lifecycle port (optional for injected schedulers). */
+  registerQuestion?: ResearchBook["registerQuestion"];
+  question?: ResearchBook["question"];
+  claims?: ResearchBook["claims"];
+  evidence?: ResearchBook["evidence"];
+  /** Explicitly configured test/host source-ordering experience driver. */
+  experienceHost?: SourceOrderingExperienceHost;
   /** W08 question-evolution host path (optional so old injected schedulers
    *  keep working unchanged). */
   questions?: ResearchBook["questions"];
@@ -136,6 +153,18 @@ export interface ServiceResearchOptions {
   }) => ResearchSchedulerLike;
   /** Optional research wake period; defaults to 30 minutes. */
   intervalMinutes?: number;
+}
+
+export interface ServiceOwnResearchOptions {
+  /** True only when an explicitly approved autonomous catalog is configured.
+   *  When false/absent the ordinary research cycle runs unchanged. */
+  available?: () => boolean;
+  create: (env: {
+    readonly store: LayerStore;
+    readonly now: () => number;
+    readonly controls: ControlBook;
+    readonly research: OwnResearchPort;
+  }) => { run(signal?: AbortSignal): Promise<OwnResearchCycleResult> };
 }
 
 export interface ServiceOpeningsOptions {
@@ -231,6 +260,12 @@ export interface ServiceOptions {
    */
   research?: ServiceResearchOptions;
   /**
+   * E step 3: own-question lifecycle inside the same research background wake.
+   * It never creates W03 grants and its catalog comes only from explicitly
+   * approved host configuration; absent/disabled it is a no-op.
+   */
+  ownResearch?: ServiceOwnResearchOptions;
+  /**
    * Explicit opt-in for layer-10 opening competition. It is independent from
    * preview `review()` and from research scheduling. When omitted the preview
    * behavior is unchanged.
@@ -302,6 +337,10 @@ export class Service {
   #openingsRun?: AbortController;
   #publicationRun?: AbortController;
   readonly #research?: ResearchSchedulerLike;
+  readonly #ownResearch?: { run(signal?: AbortSignal): Promise<OwnResearchCycleResult> };
+  readonly #ownResearchAvailable?: () => boolean;
+  #ownResearchCycles?: { calls: number };
+  readonly #experience?: SourceOrderingExperienceHost;
   readonly #openings?: OpeningSchedulerLike;
   readonly #publication?: PublicationScheduler;
   readonly #prompts = new Set<string>();
@@ -384,6 +423,49 @@ export class Service {
       }
       if (scheduler) {
         this.#research = scheduler;
+        // E step 3: the explicitly configured source-ordering experience
+        // driver (attached by the host only under its approved test profile).
+        const experienceHost = scheduler.experienceHost;
+        if (experienceHost) {
+          this.#experience = experienceHost;
+          try {
+            experienceHost.declare?.();
+          } catch {
+            port.log("source-ordering-experience-unavailable");
+          }
+        }
+        // E step 3: own-question lifecycle in the same wake. The host passes
+        // this factory only when the research capability is on; its catalog is
+        // null unless an explicitly approved catalog is configured.
+        const ownHandle = this.#layer10?.storeHandle();
+        if (options.ownResearch && ownHandle) {
+          if (scheduler.registerQuestion && scheduler.question && scheduler.claims && scheduler.evidence) {
+            try {
+              const cycles = { calls: 0 };
+              const researchPort: OwnResearchPort = {
+                registerQuestion: (input) => scheduler.registerQuestion!(input),
+                cycle: async (signal) => {
+                  cycles.calls += 1;
+                  return await scheduler.cycle(signal) as unknown as OwnResearchCycle;
+                },
+                question: (questionId) => scheduler.question!(questionId) as unknown as OwnResearchQuestion | undefined,
+                claims: (questionId) =>
+                  scheduler.claims!(questionId) as unknown as ReturnType<OwnResearchPort["claims"]>,
+                evidence: (questionId, filter) =>
+                  scheduler.evidence!(questionId, filter) as unknown as ReturnType<OwnResearchPort["evidence"]>,
+              };
+              this.#ownResearchCycles = cycles;
+              this.#ownResearch = options.ownResearch.create({
+                store: ownHandle.store, now: port.now,
+                controls: new ControlBook(ownHandle.store, { now: port.now }),
+                research: researchPort,
+              });
+              this.#ownResearchAvailable = options.ownResearch.available;
+            } catch {
+              port.log("own-research-unavailable");
+            }
+          }
+        }
         // W08: consume any registration todo that survived a restart before
         // the first scheduled research wake. cycle() consumes later ones after
         // its own startup recovery.
@@ -879,11 +961,43 @@ export class Service {
     const controller = new AbortController();
     this.#researchRun = controller;
     try {
-      const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
-      if (result.wake !== "idle") port.log("research-" + result.wake);
+      const signal = AbortSignal.any([port.signal, controller.signal]);
+      let result: ResearchCycleResult;
+      if (this.#ownResearch && this.#ownResearchAvailable?.()) {
+        // E step 3: the own-question cycle calls the same W08 `cycle()` itself
+        // when it has tracked own questions. Exactly one W08 cycle per wake:
+        // when it did not consume it, the ordinary cycle below runs once.
+        const cycles = this.#ownResearchCycles;
+        if (cycles) cycles.calls = 0;
+        const own = await this.#ownResearch.run(signal);
+        if (own.wake !== "idle") port.log("own-research-" + own.wake);
+        if (own.ideasCreated > 0 || own.questionsRegistered > 0 || own.evidenceUpdates > 0 || own.revoked > 0) {
+          port.log("own-research:ideas=" + own.ideasCreated + ":questions=" + own.questionsRegistered
+            + ":evidence=" + own.evidenceUpdates + ":revoked=" + own.revoked);
+        }
+        if (cycles && cycles.calls > 0) {
+          result = {
+            wake: own.wake === "processed" ? "processed" : own.wake === "cancelled" ? "cancelled" : "idle",
+            steps: [],
+            reasons: own.steps.map((step) =>
+              step.kind + ":" + step.outcome + (step.reason ? ":" + step.reason : "")),
+          };
+        } else {
+          result = await scheduler.cycle(signal);
+          if (result.wake !== "idle") port.log("research-" + result.wake);
+        }
+      } else {
+        result = await scheduler.cycle(signal);
+        if (result.wake !== "idle") port.log("research-" + result.wake);
+      }
       // W08 review path: an authority loss closes the question before late
       // results can be handed off. Ordinary rounds never auto-renew a term.
       this.#evolveResearch(port);
+      try {
+        this.#experience?.afterCycle?.();
+      } catch {
+        port.log("source-ordering-experience-unavailable");
+      }
       return result;
     } catch {
       port.log("research-unavailable");
@@ -891,6 +1005,13 @@ export class Service {
     } finally {
       if (this.#researchRun === controller) this.#researchRun = undefined;
     }
+  }
+
+  /** Explicit host rollback of the first low-risk source-ordering experience.
+   *  Permanent: W09 replay marks prevent a later trial from resurrecting it. */
+  rollbackSourceOrderingExperience(reason = "owner_request"): { outcome: "applied" | "invalid"; reason: string | null; revision: number } | undefined {
+    if (this.#closed) return undefined;
+    return this.#experience?.rollback?.(reason);
   }
 
   /**
