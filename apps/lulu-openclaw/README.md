@@ -110,7 +110,7 @@ node "$PROFILE_CLI" run "$PROFILE" "$OC" --previous-receiver-stopped
 | `LULU_LAYER10_STORE_DIR=/private/path` | 启用并指定私有目录。 |
 | `LULU_LAYER10_PROVISION=1` | 允许为尚无账本的绑定新建文件；正常启动不要设置。 |
 
-每个已核实档案/绑定对应一个 `lulu.layer10.v1` 账本。启用后，成功回答只登记待核对输入，按 1.5 秒静默、累计 3 条或首条后 5 秒合批，经现有模型路径调用一次 `observation.v1` 联合观察；结果只写成待核对提案/证据或保护性挂起，不直接写授权。控制语义、预算、Python、兴趣和真实发表仍属 W03/W04/W05/W06/W11。缺账本、身份/绑定或来源不符时拒绝或保留待核对，前台对话和原提醒路径继续。细节、精确写入范围和已知缺口见 [src/observation/README.md](src/observation/README.md)。
+每个已核实档案/绑定对应一个 `lulu.layer10.v1` 账本。启用后，成功回答只登记待核对输入，按 1.5 秒静默、累计 3 条或首条后 5 秒合批，经现有模型路径调用一次 `observation.v1` 联合观察；结果先写成待核对提案/证据或保护性挂起，并在同一 W01 事务内由 `core/controls` 按本人输入顺序应用为限定用途的许可/限制、局部暂缓和一次澄清（W03）。模型输出仍不能直接写授权；预算、Python、兴趣、候选与真实发表属 W04/W05/W06/W10/W11。缺账本、身份/绑定或来源不符时拒绝或保留待核对，前台对话和原提醒路径继续。细节、精确写入范围和已知缺口见 [src/observation/README.md](src/observation/README.md) 与 [core/controls/README.md](core/controls/README.md)。
 
 ## 可复现检查
 

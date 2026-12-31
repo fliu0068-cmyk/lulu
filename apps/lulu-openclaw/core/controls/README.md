@@ -1,0 +1,163 @@
+# Layer-10 controls, holds and clarification (W03)
+
+`core/controls` owns the C03 purpose matrix, ordered application of verified
+owner controls, scoped local holds, one-time clarification, withdrawal /
+correction / forgetting and unverified repair. It is a consumer of the W01
+`LayerStore`: every write runs inside the caller's W01 transaction on the same
+SQLite connection, and W03's tables are created lazily (`CREATE TABLE IF NOT
+EXISTS`) the first time W03 writes. W01's schema and source files are not
+changed. W02's observation controller calls W03 inside
+`commitObservation.apply`, so the observation, holds, controls, versions and
+revocation records commit or roll back together.
+
+## Purpose matrix (C03)
+
+Optional actions are evaluated by `ControlBook.evaluate({ target, purpose,
+contentKey?, now? })`. `purpose` is one of `opening`, `research`, `learning`,
+`reflection` or `all`. **Explicit reminders are not managed here**: the
+`reminder` purpose is neither granted nor cancelled by any W03 path; its
+schedule, cancellation and delivery stay with the host/reminder layer.
+
+An optional action is allowed only when all of the following hold:
+
+1. identity matches the opened scope/binding (when an assertion is supplied);
+2. the target/purpose has no active scoped hold (W01 `hold`, including
+   `unresolved:*`, `clarification_pending`, `skip_once_content_unknown` and
+   global `*` holds);
+3. no pending inbound input exists: `registered`, `ready`, `reviewed` or
+   `unverified`. An `unverified` input is reported as
+   `unverified_input_pending`; any other pending input as `pending_input`;
+4. no active `stop`/`pause` restriction matches the target (including explicit
+   aliases and old targets of a `replace` correction), the purpose or `*`, and
+   `now < expires_at` when a deadline exists;
+5. the content instance was not marked by `skip_once` and was not invalidated
+   by an earlier control;
+6. a current grant exists for exactly that target and purpose (a grant with
+   purpose `all` covers all optional purposes; grants never propagate through
+   aliases, parent/child or sibling relations), is `active`, and has not
+   expired (`now >= expires_at` is expired).
+
+`evaluate` returns `allowed`, an `outcome`, a machine-readable `reason`
+(`grant_missing`, `grant_expired`, `grant_revoked`, `identity_mismatch`,
+`pending_input`, `unverified_input_pending`, `hold:<reason>`,
+`restricted:stop`, `restricted:pause`, `skipped_once`, `content_invalidated`,
+`purpose_not_managed`), a `nextCondition` and the matching holds/restrictions.
+It is safe on a read-only connection and never changes permissions.
+
+### Positive and restrictive controls
+
+| Control | Effect | Does not do |
+|---|---|---|
+| `grant` (API, not a model control) | Current grant for one target/purpose with owner evidence and a required retention/expiry deadline. Releasing an exact older restriction for the same target/purpose is permitted; wildcard or `all`-purpose restrictions remain. | Never grants a whole scope or reminders; a `*` target or missing retention is rejected. |
+| `watch` / `followup` | Owner-literal subscription for the named target and purpose. A new slot requires `new_label` and gets a stable mapped target. | Creates no C03 grant and never enables research or opening. |
+| `stop` | Active restriction (timed if `until` is present, otherwise indefinite) and, unless timed/global-to-a-purpose-only, revokes the matching grant. Scoped draft/content invalidation and a recompute task. | One purpose never revokes another; independent research grants survive stopping a push. A `*` request stays wildcard and is never narrowed to the latest item. |
+| `pause` | Timed or indefinite restriction; grant is preserved. Drafts for the target are invalidated so a missed draft is never replayed. | After expiry a new content instance is evaluated fresh; expiry never creates a research or opening grant. |
+| `resume` | Releases active restrictions for exactly the named target/purpose (including inherited alias/replace restrictions when a current grant still exists). | Cannot lift a restriction without a still-valid original grant; never creates or extends a grant; a later input-order decision wins. |
+| `skip_once` | Suppresses only the given `contentKey` (or the registered current content instance) for that target/purpose. | Not a long-term stop; unknown content instance becomes a scoped hold. |
+| `forget` | Deletes W03 grants/restrictions/subscriptions/skips/questions/content/aliases for the target, revokes exclusively linked W01 evidence roots (W01 `revoke` creates the replay marks and invalidates dependent derived objects), scrubs target-bearing log rows and keeps non-content replay keys. | Does not revoke roots shared with another task (it enqueues a recompute instead) and never touches reminders, host notes or unrelated roots. |
+| `correct` | Adds a reversible `replace` mapping `previous -> target`, copies still-valid grants/subscriptions, revokes old authority, invalidates old content/drafts and old derived results through W01 roots, and enqueues recompute work. | Old restrictions follow the corrected target; a late old result cannot overwrite the replacement. |
+| `unresolved` | Creates a scoped hold on the verified risk targets/purpose (or `*` for the stated purpose when the scope is unbounded) and a pending clarification question. | Does not grant anything or create a global wait when a scope is known. |
+
+Aliases are explicit and reversible (`addAlias` / `removeAlias`): synonym
+mappings propagate *restrictions and holds* in both directions, but never
+grants. Parent/child/sibling propagation is intentionally absent; W06 owns
+that relation logic and must not widen permission through it.
+
+## Ordered application
+
+`applyObservationControls(tx, input)` is the W02 integration entry point and
+must be called inside W01 `commitObservation.apply`. Controls are applied in
+their verified array order; a conflict (two kinds for the same target and
+purpose in one event) becomes `conflicting_control_proposals` and applies
+none of that group. Every event gets one `control_applied_event` row; a
+replayed event is a duplicate and an event whose `input_seq` is older than an
+already-applied event is rejected as stale, so a late older observation cannot
+overturn a newer decision.
+
+`ControlBook.submitResult` is the buffer for results that complete out of
+order: a later result waits in `control_pending_result` until every earlier
+input has committed, then W01's ordered `commitObservation` applies the
+contiguous prefix. `drainPending()` resumes after restart. A late duplicate for
+an applied event returns `duplicate` and writes nothing. `ControlBook.observe`
+is a small synthetic helper (used by core tests) that registers one event,
+marks it `ready`, and commits its verified controls.
+
+`control_log` records `incident_id`, `event_id`, `input_seq`, ordinal,
+`action`, `target_id`/`source_target`, `purpose`, `effective_version` (the W03
+control revision; W01 `control_revision` is bumped with real state changes),
+`result`, `reason`, time and a `forgotten` flag.
+
+## Holds, clarification and questions
+
+- A verified but ambiguous observation (`unresolved`) writes a scoped W01
+  `hold` on each verified target/purpose and completes the original
+  observation in the same W01 transaction. Unrelated targets and purposes
+  stay evaluable; an explicit reminder is independent.
+- One clarification per stable ambiguity: the W01 hold's
+  `clarification_claimed` flag plus a `control_question` row keyed by the
+  original incident/target/purpose. A duplicate request, a reworded message,
+  a new question version or a restart cannot reset the claim. A request while
+  the owner is closing the conversation is denied (`owner_closing`); asking
+  for an immaterial ambiguity is denied (`not_material`).
+- A question has an `action` (`close`, `skip` or `clarify`) and `yes`/`no`
+  meanings (`apply`, `keep` or `clarify`). `ControlBook.openQuestion` records a
+  question Lulu is about to ask (placing its scoped hold and claiming the W01
+  clarification). `ControlBook.answerQuestion` validates that the question is
+  currently `asked`, not expired, has a literal owner response, and maps only
+  the single meaning; "别了" with an unresolved direction (`ambiguous`) keeps
+  the local hold and applies nothing. Missing context, an unknown question, an
+  invalid/expired choice or a non-literal quote apply nothing. Question expiry
+  closes only the reply entry: the hold and all permission state remain.
+- No fixed-wait timeout releases a hold. `expires_at` on a pause/stop is
+  re-evaluated when that restriction is checked; it does not act on holds.
+
+## Unverified repair
+
+`repairTrustedOriginal` accepts only a trusted original whose text/fingerprint
+matches the event's stored `content_fingerprint`; it returns the event to
+`ready` for ordered re-observation without clearing any hold. A mismatch
+leaves the event `unverified`.
+
+`resolveLostOriginal` requires `scopeShown` and a new explicit owner decision
+with literal evidence. It first invalidates old W03 authority across the
+provable-loss scope (all active grants and subscriptions), closes the
+unverified event without inferring any old instruction, and only then applies
+the new decision (if supplied). It is the only W03 path that can release a
+global `*`/`all` risk hold for a lost original. Unrelated replies, ordinary
+`releaseHold` without `scopeShown`, question expiry and ordinary observation
+cannot clear an unverified/global-risk hold. `ControlBook.status()` exposes
+unverified events, active holds and pending input counts.
+
+## Integration with W02
+
+`src/observation/controller.ts` continues to write its inert `observation.*`
+evidence, derived proposal payload and protective `verified_control:*` /
+`unresolved:*` holds for audit and compatibility. In the same
+`commitObservation.apply` callback, after those writes, it calls W03 with the
+validated controls, unresolved items, amends, verified owner text, program
+catalog and optional `contentInstance` / `ambiguity` options. W03's tables are
+authoritative for purpose checks. A W02 `verified_control:<kind>` placeholder
+is ignored by `evaluate` once a matching W03 control was applied for that
+incident; the placeholder remains as audit. The observer still does not open,
+research, publish or touch reminders.
+
+## Known boundaries
+
+- W03 does not implement budgets (W04), interests/persona (W06), source
+  adapters/research scheduling (W07/W08), reflection (W09), candidate
+  selection/opening copy (W10) or channel receipts (W11). It exposes
+  `evaluate`, grant/restriction/alias/content APIs and the control log for
+  those packages.
+- W01's hold/draft tables have no public release or scoped-invalidation API.
+  W03 transitions the existing `hold.state` to `released` and invalidates
+  linked `draft` rows inside the same transaction using the documented schema
+  states; this is the workaround for those two missing W01 helpers, not a W01
+  schema change. W12 should decide whether to promote them to W01 methods.
+- A `correct`/`forget` that shares an owner event root with another task does
+  not revoke that root; it enqueues a recompute for the target instead, so a
+  later W09/W12 pass can rebuild the shared root without deleting an unrelated
+  task.
+- Physical cleanup, backup handling and host notes remain W12; W03 removes
+  logical dependent rows and relies on W01 replay marks for non-content replay
+  protection.
+- No independent review has been performed for this package.
