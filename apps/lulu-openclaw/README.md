@@ -112,6 +112,10 @@ node "$PROFILE_CLI" run "$PROFILE" "$OC" --previous-receiver-stopped
 
 每个已核实档案/绑定对应一个 `lulu.layer10.v1` 账本。启用后，成功回答只登记待核对输入，按 1.5 秒静默、累计 3 条或首条后 5 秒合批，经现有模型路径调用一次 `observation.v1` 联合观察；结果先写成待核对提案/证据或保护性挂起，并在同一 W01 事务内由 `core/controls` 按本人输入顺序应用为限定用途的许可/限制、局部暂缓和一次澄清（W03）。模型输出仍不能直接写授权；预算、Python、兴趣、候选与真实发表属 W04/W05/W06/W10/W11。缺账本、身份/绑定或来源不符时拒绝或保留待核对，前台对话和原提醒路径继续。细节、精确写入范围和已知缺口见 [src/observation/README.md](src/observation/README.md) 与 [core/controls/README.md](core/controls/README.md)。
 
+## 第 10 层来源适配与版本（W07，显式选用）
+
+默认预览研究路径 `src/research.ts` 的 `research` 不变。W08/W11 显式使用 [src/sources/README.md](src/sources/README.md) 中的 `SourceRuntime`：受控查询/读取经 `SourcePolicy`（可用 W03 `controlBookGrant`）在适配器 I/O 前校验允许的公共词、来源类型、范围、时段与授权；每个搜索、初读和发前复读分别通过 `budgetSourceMeter` 占用 W04 `external_read`。结果区分 `found / unchanged / no_match / incomplete / source_error / revoked`，保存规范地址、出处族、适用时间、正文版本、解析器版本与可定位引用。发前 `recheck` 总是重新读取，不能由缓存代替；末段实质变化、引句丢失或解析器版本不可比使旧稿失效。当前只有本地合成适配器（E1），没有真实联网来源适配器；研究调度与信誉计算归 W08/W09，唯一发表与回执归 W11。
+
 ## 可复现检查
 
 安装上述固定依赖后，在仓库根目录运行。集成测试只使用合成身份和本机模型，受控微信重放会禁止网络连接。它调用固定版本实际发布的腾讯处理函数、OpenClaw 路由与钩子，部分宿主调度上下文按该版本投影。升级前必须重新核对这些映射。
