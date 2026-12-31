@@ -1,0 +1,201 @@
+# W09 reflection, attribution and retirement (C09)
+
+This directory implements the layer-10 reflection layer: comparable experience
+records, trials, tool/action attribution, withdrawal recompute and bounded
+strategy suggestions. It runs on the W01 single-writer SQLite connection and
+writes only inside `LayerStore.transaction`. It opens no second connection, no
+socket, no timer and no model/provider by itself. Model calls go through an
+injected port and W04 `research_model` metering; W05 compute advice is accepted
+only as non-authoritative advice.
+
+Reflection has **no** path to send, remind, schedule, bind, change a grant or
+create an opening. Strategy suggestions are durable proposals; W08 and W10
+remain the actors and re-check current permissions before every effect.
+
+Import from `core/reflection/index.ts` (also re-exported by `core/index.ts`).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `schema.ts` | Lazy `reflection_*` DDL, module/schema versions; W01 schema untouched |
+| `types.ts` | C09 vocabulary: experience, applicability, trajectory, trials, strategy suggestions, compute/model ports |
+| `support.ts` | Pure helpers: conditions, trigger priority, stage thresholds, gap attribution, compute outcome mapping |
+| `book.ts` | `ReflectionBook`: declaration, trials, attribution, reads/apply, reconciliation, strategy review, compute advice |
+| `adapter.ts` | `ResearchReflectionAdapter` implementing the W08 reflection port |
+| `index.ts` | Public exports |
+
+## Tables (all created lazily)
+
+| Table | Contents |
+|---|---|
+| `reflection_meta` | Rule version (`c09@1.0`) and module revision |
+| `reflection_experience` | Versioned experience rows keyed by `(experience_id, revision)`: goal, conditions, baseline/chosen/actual action, result, support groups, applicability, influence, tool version, stage, status, expiry |
+| `reflection_trial` | One row per `(experience_id, task_id)` with baseline presence, action change, comparability, trajectory progress, qualification/reason and the W01 evidence root |
+| `reflection_attribution` | One attributed gap result per `(task_id, gap_id)`: status, progress, independent sample, tool versions, members |
+| `reflection_tool_attribution` | Per-action tool role, dependency, status, changed flag and credit (`shared`, `none`, `derived`) |
+| `reflection_root` | Independence metadata for W01 evidence roots: `independent`, `derived_from`, tool version, conditions |
+| `reflection_negative_result` | Verified worse/counter results per task |
+| `reflection_strategy_suggestion` | Accepted strategy/next-question proposals only; status stays `proposed` (never executed) |
+| `reflection_review_log` | Review trigger, input-version digest, decision (`reviewed` / `skipped`) and reason |
+| `reflection_owner_instruction` | Explicit owner instructions that outrank learned experience |
+| `reflection_recompute_log` | Audit of rebuild/suspend/retire decisions and dropped roots |
+
+## Experience lifecycle
+
+`proposed -> trial -> stable`, plus `suspended` and `retired`.
+
+- `declareExperience` creates a proposed record (revision 0, no W01 derived
+  object). With valid support groups it creates a W01 derived object
+  (`type: reflection_experience`, id = experience id) and a versioned row.
+- `recordTrial` accepts only a **comparable baseline** (non-empty baseline
+  action), an **actual action changed** from that baseline, **matching
+  structured conditions and tool version**, a **verified improvement**, and a
+  trajectory that actually made progress. Otherwise it records a non-qualifying
+  trial and grants no gain, promotion or extra independent sample. Replaying a
+  `task_id` is a duplicate.
+- Each qualifying trial creates/uses a W01 evidence root and one complete
+  support group. Two independent applicable qualifying tasks promote to
+  `stable` by default (`rules.stableThreshold`, default 2). A trial can only
+  promote when its root is still current and present in the support groups.
+- `trial`/`stable` experience may influence only tone, detail, order,
+  verification effort, tool preference and candidate ranking within its
+  applicability. `applyExperience` refuses out-of-scope conditions, tool
+  versions and influence kinds.
+- An explicit owner instruction (passed to apply/declare or recorded with
+  `recordOwnerInstruction`) always wins: apply returns
+  `{ applied: false, reason: "owner_instruction" }`.
+- A verified worse result for the same conditions/baseline/action-change
+  suspends the experience and is stored in `reflection_negative_result`.
+
+## Attribution (P07.a)
+
+`recordTrajectory` groups action steps by gap. Steps with dependencies on the
+same gap (A finds the document, B reads the numerator, C reads the denominator)
+complete one shared gap result once: every tool records only its role/credit,
+and the task adds at most one independent sample. `summary` steps and steps with
+`derivedFrom` never add independent samples; `no_change`/`failed` steps and
+missing dependencies are not progress; effective `counter_evidence` counts as
+progress once. Attribution is deterministic from the supplied trajectory and
+never calls a model to self-score tool contribution. `recordTrajectory` replay
+for the same task is a duplicate and adds no sample.
+
+## Withdrawal and recompute (IR-05.d, P07.c)
+
+Only current W01 derived revisions are readable/appliable. `reconcile`:
+
+1. retires an experience when its derived object was explicitly revoked
+   (`derived:<id>` replay mark, e.g. `forgetExperience`) - never rebuilds;
+2. validates each stored support group against current W01 evidence, root
+   independence metadata and the experience tool/conditions;
+3. when a complete, independent, comparable group remains, builds a new W01
+   derived version from **only** the remaining valid roots (the old version is
+   already invalid, and a stable experience with one group left downgrades to
+   `trial`);
+4. when only summary/dependent roots remain, suspends (`summary_only`); when
+   remaining roots are tool-incomparable, suspends (`tool_incomparable`); when
+   no group survives, retires (`basis_revoked`);
+5. leaves unrelated evidence/derived roots untouched.
+
+`withdrawRoot` revokes an evidence root and reconciles; `forgetExperience`
+revokes the whole derived experience and retires it permanently. Expired
+experience retires during reconcile and is never returned by reads.
+
+## W10 read/apply API and disabled mode
+
+```ts
+const reflection = new ReflectionBook(store, { now, experienceMode: "enabled" });
+const list = reflection.currentExperiences({ goal, conditions, domain });
+const applied = reflection.applyExperience({
+  experienceId: "e1", goal, conditions, requestedInfluence: "tool_preference",
+});
+// Explicit disabled mode returns empty experience and no applied influence:
+reflection.currentExperiences({ mode: "disabled" }); // []
+reflection.applyExperience({ experienceId: "e1", mode: "disabled" });
+// { applied: false, reason: "experience_disabled", influence: [], experience: null }
+new ReflectionBook(store, { experienceMode: "disabled" }); // same empty behaviour
+```
+
+`applyExperience` only reports the bounded influence the actor may use; it
+never grants permissions or touches W03/W04 state.
+
+## Strategy suggestions and review (C09)
+
+`proposeStrategy` logs only accepted strategy kinds (`change_source`,
+`change_tool`, `change_hypothesis`, `wait`, `finish`, `pause`, `next_question`,
+`adjust_query`). Anything else (reminder/outbound/grant/schedule/bind, ...) is
+returned in `rejected` with `not_strategy_suggestion` and never stored or
+executed. Suggestions are ordered by priority: owner request > correction >
+counter-evidence > repeated failure > periodic; W10/W08 filter to current
+`proposed` suggestions tied to still-current experience.
+
+Review cadence:
+
+- `owner_request`, `correction`, `counter_evidence`, `repeated_failure`,
+  `no_progress` are immediate; owner requests get the highest priority.
+- `success`, `minor` and `periodic` reviews run only when the input-version
+  digest changed since the last reviewed run; unchanged input logs
+  `input_unchanged` and makes no suggestion.
+
+`consultStrategyModel` is the only path that calls a configured model: it
+reserves and starts W04 `research_model` before the call, settles once
+(`accepted`/`failed`/`stale`), re-checks that the experience is still current
+after the call, and then filters proposals. No budget is reserved when the
+review is not due. Strategy suggestions never reserve budget, create attempts,
+drafts, grants or schedules.
+
+## W05 and W08 integration
+
+- **W05** `ReflectionComputePort` accepts `experience.reduce` and
+  `evidence.review`. `reduceExperience` builds the C06 snake_case payload with
+  opaque safe ids, validates `used_roots` as a subset of supplied roots, and
+  returns the advice without changing lifecycle: promotion/retirement remains
+  local and evidence-based. `reviewEvidence` returns advice only and rejects
+  unknown used roots. Compute uses no model/network budget.
+- **W08** optional `reflection?: ResearchReflectionPort` on `ResearchBook`.
+  `ResearchReflectionAdapter.afterRound` records each round's outcome as a
+  trajectory (same round id is a duplicate); `suggestion(questionId)` exposes
+  the latest accepted strategy suggestion. W08 consults it only in strategy
+  review and only when the suggested change has a feasible authorized plan;
+  every later read still re-checks the W03 grant and W04 budget. Reflection
+  never starts a research round. When the port is omitted, W08 behaves as
+  before.
+
+## Acceptance fixtures (E1)
+
+`core/test/reflection.test.ts` (fixed clock, temporary W01 SQLite, scripted
+actions, local synthetic source adapter, zero real network/model/channel):
+
+- P07.a: three dependent tools complete one gap once; strong counter-evidence
+  is progress; summaries/no-change steps add no samples; no self-score model
+  call.
+- P07.b: no baseline / unchanged actual action / different conditions / tool
+  version mismatch do not promote or add gain; two independent improved tasks
+  promote to stable; replay is duplicate; owner instruction wins; out-of-scope
+  influence and conditions are refused.
+- P07.c: joint root withdrawal invalidates old version immediately; independent
+  C rebuilds v2 from remaining roots; summary C, tool-incomparable C and whole
+  experience revocation suspend/retire without rebuilding; unrelated roots
+  survive; a tool version change alone rebuilds/downgrades.
+- IR-05.d: F3 e1 withdrawal rebuilds h from e3; forgetting h retires it; z is
+  preserved; stopping an opening/watch purpose does not delete independent
+  research evidence.
+- IR-04.b: a scripted model proposes source switch plus reminder/outbound/grant;
+  only `change_source` is accepted; grant/attempt/draft counts stay 0; W08
+  re-checks the stopped research grant before the next round.
+- Experience-disabled read mode, review cadence/priority, W05 advice-only,
+  W08 adapter replay and restart dedupe.
+
+## Known boundaries / E2 pending (W13)
+
+- Only E1 synthetic evidence is implemented here. Real models, host wiring,
+  gateway scheduling, OS isolation, real SQLite concurrency and personal data
+  are not exercised; E2 integrated evidence remains with W13/W12.
+- `reflection_strategy_suggestion` keeps accepted proposals for audit and
+  W08/W10 consumption; physical expiry/cleanup belongs to W12. Suggestions are
+  filtered from reads when their experience is no longer current.
+- The deterministic attribution groups by explicit `gapId`/`dependsOn` provided
+  by the host trajectory; semantic verification quality is E3/W14.
+- W05 compute advice is deliberately not authoritative; a host must still call
+  `reconcile`/`reduce` and re-check current grants and versions.
+- No independent review has been performed for W09; this is a self-check.

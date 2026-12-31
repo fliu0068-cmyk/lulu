@@ -26,8 +26,8 @@ import {
   type ResearchClaimStatus, type ResearchClaimVerdict, type ResearchComputeAdvice, type ResearchCursor,
   type ResearchCycleResult, type ResearchDecision, type ResearchEvidenceLink, type ResearchFinding,
   type ResearchGapRecord, type ResearchGrantSnapshot, type ResearchModelAdvice,
-  type ResearchPlanAdvice, type ResearchQuestionRecord, type ResearchRegisterInput, type ResearchRoundOutcome,
-  type ResearchRoundRecord, type ResearchRules, type ResearchSourceContext, type ResearchSourceGroup,
+  type ResearchPlanAdvice, type ResearchQuestionRecord, type ResearchReflectionSuggestion, type ResearchRegisterInput, type ResearchRoundOutcome,
+  type ResearchRoundRecord, type ResearchRoundReflectionInput, type ResearchRules, type ResearchSourceContext, type ResearchSourceGroup,
   type ResearchSourceItem, type ResearchSourcePlanInput, type ResearchSourcePlanRecord, type ResearchSourceRecord,
   type ResearchSourceReputation, type ResearchStepResult, type ResearchStrategyReviewRecord,
   type ResearchSubjectKind, type ResearchSubjectView, type ResearchTrigger, type ResearchWindow,
@@ -87,6 +87,7 @@ export class ResearchBook {
   readonly #sources: ResearchBookOptions["sources"];
   readonly #model: ResearchBookOptions["model"];
   readonly #compute: ResearchBookOptions["compute"];
+  readonly #reflection: ResearchBookOptions["reflection"];
   readonly #budget: BudgetConfig;
   readonly #rules: ResearchRules;
   #current?: AbortController;
@@ -99,6 +100,7 @@ export class ResearchBook {
     this.#sources = options.sources;
     this.#model = options.model;
     this.#compute = options.compute;
+    this.#reflection = options.reflection;
     this.#budget = options.budget ?? {};
     this.#rules = { ...DEFAULT_RESEARCH_RULES, ...(options.rules ?? {}) };
   }
@@ -1298,7 +1300,13 @@ export class ResearchBook {
       const pendingQuestion = setup.question;
       if (!pendingQuestion) return null;
       if (setup.allResolved || setup.unresolved) {
-        return this.#strategyReview(pendingQuestion.questionId, null, "no_feasible_plan", signal);
+        const reviewed = await this.#strategyReview(pendingQuestion.questionId, null, "no_feasible_plan", signal);
+        this.#notifyReflection({
+          questionId: pendingQuestion.questionId, subjectRef: pendingQuestion.subjectRef, roundId: null,
+          outcome: reviewed.outcome, reason: reviewed.reason, trigger: "no_feasible_plan",
+          progress: reviewed.progress,
+        });
+        return reviewed;
       }
       return null;
     }
@@ -1405,7 +1413,31 @@ export class ResearchBook {
         reason: aborted ? "aborted" : "reader_failed", externalBudgetRefs: [], modelCalls: 0, progress: false,
       };
     }
-    return this.#applyGroup(question, roundId, auth, group, now, signal);
+    const applied = await this.#applyGroup(question, roundId, auth, group, now, signal);
+    this.#notifyReflection({
+      questionId: question.questionId, subjectRef: question.subjectRef, roundId,
+      outcome: applied.outcome, reason: applied.reason, trigger: null, progress: applied.progress,
+      grantRevision: auth.grantRevision,
+    });
+    return applied;
+  }
+
+  #notifyReflection(input: {
+    questionId: string; subjectRef: string; roundId: string | null;
+    outcome: ResearchRoundReflectionInput["outcome"]; reason: string | null;
+    trigger: ResearchRoundReflectionInput["trigger"]; progress: boolean; grantRevision?: string | null;
+  }): void {
+    if (!this.#reflection?.afterRound) return;
+    try {
+      this.#reflection.afterRound({
+        questionId: input.questionId, subjectRef: input.subjectRef, roundId: input.roundId,
+        outcome: input.outcome, reason: input.reason, trigger: input.trigger,
+        progress: input.progress, grantRevision: input.grantRevision ?? null,
+        occurredAt: this.#now(),
+      });
+    } catch {
+      // Reflection is advice and must never break a research cycle.
+    }
   }
 
   #finishRound(fn: (tx: LayerTx) => void): void {
@@ -2079,6 +2111,32 @@ export class ResearchBook {
           nextReason: requested,
           finding: advice.finding ?? decision.finding,
         };
+      }
+    }
+    if (!(advice && advice.decision) && this.#reflection?.suggestion) {
+      let reflected: ResearchReflectionSuggestion | null = null;
+      try {
+        reflected = this.#reflection.suggestion(questionId);
+      } catch {
+        reflected = null;
+      }
+      if (reflected) {
+        const requested = reflected.decision;
+        const allowed: ResearchDecision[] = ["change_tool", "change_source", "change_hypothesis", "wait", "finish", "pause"];
+        const needsPlan = requested === "change_tool" || requested === "change_source" || requested === "change_hypothesis";
+        if (allowed.includes(requested) && (!needsPlan || snapshot.feasible.feasible)) {
+          chosen = {
+            decision: requested,
+            reason: reflected.reason?.trim() || decision.reason,
+            nextStatus: requested === "finish" ? "closed" : requested === "wait" ? "waiting"
+              : requested === "pause" ? "paused" : snapshot.feasible.feasible ? "waiting" : "paused",
+            nextDue: requested === "wait" ? now + this.#rules.strategyWaitMs
+              : requested === "pause" || requested === "finish" ? now + this.#rules.strategyWaitMs
+              : needsPlan && snapshot.feasible.feasible ? now + this.#rules.reviewIntervalMs : now + this.#rules.strategyWaitMs,
+            nextReason: requested,
+            finding: decision.finding,
+          };
+        }
       }
     }
     this.store.transaction((tx) => {
