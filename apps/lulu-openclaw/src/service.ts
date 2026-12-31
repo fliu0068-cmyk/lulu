@@ -14,6 +14,7 @@ import { configureBudget, ensureBudget } from "../core/budget/index.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { Layer10Observer, type Layer10Options } from "./observation/index.ts";
+import type { ObservationCatalog } from "./observation/protocol.ts";
 import { guardedRead, type research } from "./research.ts";
 import { reminderGuidance } from "./reminder.ts";
 import {
@@ -83,7 +84,20 @@ export interface ServiceResearchOptions {
    * Explicitly constructed layer-10 research scheduler (W08). The host owns
    * its W01 store, W03 grants, W04 budget, W05 compute and W07 source ports.
    */
-  scheduler: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  scheduler?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  /**
+   * W13: production assembly factory. The service owns the shared W01 store;
+   * the host builds W08 with W03/W06/W09 ports and the W07 source adapter.
+   * Used only when `scheduler` is absent.
+   */
+  create?: (env: {
+    readonly store: LayerStore;
+    readonly now: () => number;
+    readonly model: Model;
+    readonly controls: ControlBook;
+    readonly signal: AbortSignal;
+    readonly log: (event: string) => void;
+  }) => Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
   /** Optional research wake period; defaults to 30 minutes. */
   intervalMinutes?: number;
 }
@@ -132,7 +146,8 @@ export interface ServicePublicationOptions {
     readonly signal: AbortSignal;
     readonly log: (event: string) => void;
   }) => {
-    readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+    readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
+      & Partial<Pick<OpeningBook, "recordInvitationResponse">>;
     readonly publisher: PublicationScheduler;
   };
   /** Optional scheduled unknown-attempt reconciliation period; defaults to 30 minutes. */
@@ -242,14 +257,40 @@ export class Service {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
         schedule: (job) => port.schedule(job), model: port.model,
-      }, options.layer10);
+      }, {
+        ...options.layer10,
+        // W13: formal switches. The `learning` capability is independent from
+        // joint observation; when it is off the B transaction must not ingest
+        // W06 learning. A test-injected catalog is never overridden.
+        ...(this.#formal ? { learning: this.#capabilities.learning } : {}),
+        ...(this.#formal && options.layer10.catalog === undefined
+          ? { catalog: () => this.#controlCatalog() } : {}),
+      });
       if (this.#formal) this.#startLayer10(port);
     }
     if (options.research) {
-      this.#research = options.research.scheduler;
-      const period = (options.research.intervalMinutes ?? 30) * 60_000;
-      // Research is scheduled even when preview openings are disabled.
-      port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+      let scheduler = options.research.scheduler;
+      if (!scheduler && options.research.create) {
+        const handle = this.#layer10?.storeHandle();
+        if (!handle) port.log("research-store-unavailable");
+        else {
+          try {
+            scheduler = options.research.create({
+              store: handle.store, now: port.now, model: port.model,
+              controls: new ControlBook(handle.store, { now: port.now }),
+              signal: port.signal, log: port.log,
+            });
+          } catch {
+            port.log("research-unavailable");
+          }
+        }
+      }
+      if (scheduler) {
+        this.#research = scheduler;
+        const period = (options.research.intervalMinutes ?? 30) * 60_000;
+        // Research is scheduled even when preview openings are disabled.
+        port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+      }
     }
     if (options.openings) {
       this.#openings = options.openings.scheduler;
@@ -277,12 +318,19 @@ export class Service {
           if (resolver) {
             this.#layer10?.setReference((input) => {
               if (!input.replyTo) return;
-              resolver({
+              const resolved = resolver({
                 ...input.replyTo, source: input.source,
                 ...(input.senderId !== undefined ? { senderId: input.senderId } : {}),
                 ...(input.channel !== undefined ? { channel: input.channel } : {}),
                 ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
               });
+              // W10: an exact, host-verified reference to a recorded opening is
+              // an attributed owner response. Record one W01 root from this
+              // inbound event and let W10 recompute invitation/cooldown state.
+              // Unmapped/short replies stay unattributed and never change it.
+              if (resolved && resolved.tier === "exact" && resolved.attemptId) {
+                this.#invitationReply(built.openings, resolved.attemptId, input.eventId);
+              }
             });
           }
           const period = (options.publication.intervalMinutes ?? 30) * 60_000;
@@ -358,6 +406,66 @@ export class Service {
     } catch {
       this.#cleanupFailed = true;
       port.log("layer10-cleanup-unavailable");
+    }
+  }
+
+  // W13: program-issued observation catalog derived from the W03 watch /
+  // followup subscriptions that already exist for this scope. No owner text
+  // is included; labels come from what the owner previously verified.
+  #controlCatalog(): ObservationCatalog {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return { targets: [], globalTargets: [], newSlots: [] };
+    let subscriptions: ReturnType<ControlBook["subscriptions"]> = [];
+    try {
+      subscriptions = new ControlBook(handle.store, { now: this.#port.now }).subscriptions();
+    } catch {
+      return { targets: [], globalTargets: [], newSlots: [] };
+    }
+    const targets: { id: string; label?: string }[] = [];
+    const seen = new Set<string>();
+    for (const item of subscriptions) {
+      if (item.state !== "active" || item.targetId === "*" || seen.has(item.targetId)) continue;
+      seen.add(item.targetId);
+      targets.push({ id: item.targetId, ...(item.label ? { label: item.label } : {}) });
+      if (targets.length >= 64) break;
+    }
+    return {
+      targets,
+      globalTargets: ["*"],
+      newSlots: ["slot:1", "slot:2", "slot:3", "slot:4", "slot:5", "slot:6", "slot:7", "slot:8"],
+    };
+  }
+
+  // W13: W10 invitation response. The W11 resolver proved the owner's reply
+  // points at this exact attempt; a W01 evidence root keeps the later response
+  // revocable together with that owner input.
+  #invitationReply(
+    openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
+      & Partial<Pick<OpeningBook, "recordInvitationResponse">>,
+    attemptId: string, eventId: string,
+  ) {
+    if (!openings.recordInvitationResponse) return;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    try {
+      const event = handle.store.inboundEvents().find((item) => item.id === eventId);
+      if (!event) return;
+      const at = this.#port.now();
+      const rootId = handle.store.transaction((tx) => {
+        const recorded = tx.recordContribution({
+          rootType: "inbound", rootId: event.id, rootVersion: String(event.revision),
+          purpose: "observation.reply", subjectId: "owner", factId: "invitation-reply:" + attemptId,
+          signal: "reference_exact", occurredAt: at,
+        });
+        return recorded.evidence?.id;
+      });
+      if (!rootId) return;
+      const outcome = openings.recordInvitationResponse({
+        attemptId, status: "replied", rootId, attributed: true, at,
+      });
+      if (outcome.outcome === "applied") this.#port.log("invitation-replied");
+    } catch {
+      this.#port.log("invitation-reply-unavailable");
     }
   }
 

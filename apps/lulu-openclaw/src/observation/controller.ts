@@ -37,6 +37,12 @@ export interface Layer10Options {
   /** Observation lease; should exceed the existing 20 s model timeout. */
   leaseMs?: number;
   busyTimeoutMs?: number;
+  /**
+   * W13: when the formal configuration keeps `learning` off while
+   * `observation` is on, the W06 ingest in the B transaction must not run.
+   * Omitted means enabled, so injected/E1 observation tests are unchanged.
+   */
+  learning?: boolean;
   /** W03: current content instance for a skip-once control (W10/W11 supply it). */
   contentInstance?: (target: string, purpose: string) => string | undefined;
   /**
@@ -975,11 +981,16 @@ export class Layer10Observer {
             // W06: turn the already verified interest/feedback proposals into
             // deduplicated, subject-scoped learning in this same B transaction.
             // Control authority stays with W03; W06 only writes its own tables
-            // and its own W01 evidence contributions.
-            ingestInterestObservation(tx, {
-              incidentId, eventId: event.id, text: this.#texts.get(event.id) ?? "",
-              interests: recorded.interests, feedback: recorded.feedback,
-            });
+            // and its own W01 evidence contributions. W13: the formal
+            // `learning` capability is independent from joint observation, so
+            // an explicitly disabled learning switch skips the ingest. The
+            // observation evidence/proposal above is still recorded inertly.
+            if (this.#options.learning !== false) {
+              ingestInterestObservation(tx, {
+                incidentId, eventId: event.id, text: this.#texts.get(event.id) ?? "",
+                interests: recorded.interests, feedback: recorded.feedback,
+              });
+            }
           }
         },
       });
