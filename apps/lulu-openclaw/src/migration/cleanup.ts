@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { StorageError } from "../../core/store/errors.ts";
 import type { LayerStore } from "../../core/store/store.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
+import { ReflectionBook } from "../../core/reflection/index.ts";
+import { runReflectionRecompute } from "../../core/reflection/recompute.ts";
 import { appendIncrement } from "./journal.ts";
 import {
   CLEANUP_COPY_CATEGORIES, CLEANUP_EXPIRY_STEPS, CLEANUP_FORGET_STEPS, MIGRATION_SCHEMA,
@@ -88,6 +90,86 @@ function placeholders(values: readonly unknown[]): string {
   return values.map(() => "?").join(",");
 }
 
+function tableColumns(db: DatabaseSync, table: string): Set<string> {
+  if (!has(db, table)) return new Set();
+  return new Set((db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as Row[])
+    .map((row) => String(row.name)));
+}
+
+/** Withdraw W10 invitations for forgotten/cancelled attempts and remove their
+ * invitation evidence. Invitations are never left countable after a cancel or
+ * forget; no W10 source file is changed. */
+function withdrawInvitationsForAttempts(db: DatabaseSync, attemptIds: readonly string[], now: number): number {
+  if (attemptIds.length === 0 || !has(db, "opening_invitation")) return 0;
+  const columns = tableColumns(db, "opening_invitation");
+  const ph = placeholders(attemptIds);
+  let changed = 0;
+  if (columns.has("ineligible_reason")) {
+    changed += Number(db.prepare(`UPDATE opening_invitation SET response_state = 'withdrawn',
+      ineligible_reason = 'withdrawn', ineligible_at = COALESCE(ineligible_at, ?), updated_at = ?
+      WHERE attempt_id IN (${ph}) AND response_state NOT IN ('replied','refused','withdrawn','expired','skipped')`)
+      .run(now, now, ...attemptIds).changes);
+  } else {
+    changed += Number(db.prepare(`UPDATE opening_invitation SET response_state = 'withdrawn', updated_at = ?
+      WHERE attempt_id IN (${ph}) AND response_state NOT IN ('replied','refused')`)
+      .run(now, ...attemptIds).changes);
+  }
+  if (has(db, "opening_invitation_evidence")) {
+    db.prepare(`DELETE FROM opening_invitation_evidence WHERE attempt_id IN (${ph})`).run(...attemptIds);
+  }
+  return changed;
+}
+
+function withdrawInvitationsForProposals(
+  db: DatabaseSync, proposalIds: readonly string[], contentKeys: readonly string[], now: number,
+): number {
+  if (!has(db, "opening_invitation")) return 0;
+  const ids = new Set<string>();
+  if (proposalIds.length > 0) {
+    const ph = placeholders(proposalIds);
+    for (const row of db.prepare(`SELECT attempt_id FROM opening_invitation WHERE proposal_id IN (${ph})`).all(...proposalIds) as Row[]) {
+      ids.add(String(row.attempt_id));
+    }
+  }
+  if (contentKeys.length > 0) {
+    const ph = placeholders(contentKeys);
+    for (const row of db.prepare(`SELECT attempt_id FROM opening_invitation WHERE content_key IN (${ph})`).all(...contentKeys) as Row[]) {
+      ids.add(String(row.attempt_id));
+    }
+  }
+  return withdrawInvitationsForAttempts(db, [...ids], now);
+}
+
+/** Optional 2.1 registration/clarification tables owned by other packages.
+ * If present, their target-linked rows are removed with the target; absent
+ * tables are simply skipped. */
+const OPTIONAL_TARGET_TABLES = [
+  "registration_task", "registration_task_v2", "registration_ledger", "registration", "clarification",
+  "clarification_request", "w03_registration", "control_clarification",
+] as const;
+
+function deleteOptionalTargetRows(db: DatabaseSync, target: string): void {
+  for (const table of OPTIONAL_TARGET_TABLES) {
+    if (!has(db, table)) continue;
+    const cols = tableColumns(db, table);
+    if (cols.has("target_id")) db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(target);
+    else if (cols.has("target")) db.prepare(`DELETE FROM ${table} WHERE target = ?`).run(target);
+  }
+}
+
+function deleteOptionalAttemptRows(db: DatabaseSync, attemptIds: readonly string[]): void {
+  if (attemptIds.length === 0) return;
+  const ph = placeholders(attemptIds);
+  for (const table of [
+    "publication_provenance", "publication_provenance_quarantine", "publication_segment",
+    "opening_invitation_evidence", "send_link", "send_link_v2", "publication_send_link",
+  ]) {
+    if (!has(db, table)) continue;
+    const cols = tableColumns(db, table);
+    if (cols.has("attempt_id")) db.prepare(`DELETE FROM ${table} WHERE attempt_id IN (${ph})`).run(...attemptIds);
+  }
+}
+
 // ------------------------------------------------------------- forget -----
 
 export interface ForgetSelectors {
@@ -142,6 +224,9 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (has(db, "control_subscription")) db.prepare("DELETE FROM control_subscription WHERE target_id = ?").run(target);
     if (has(db, "control_skip")) db.prepare("DELETE FROM control_skip WHERE target_id = ?").run(target);
     if (has(db, "control_content")) db.prepare("DELETE FROM control_content WHERE target_id = ?").run(target);
+    if (has(db, "grant_term_v2")) {
+      db.prepare("DELETE FROM grant_term_v2 WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+    }
     if (has(db, "control_grant")) db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(target);
     if (has(db, "control_restriction")) db.prepare("DELETE FROM control_restriction WHERE target_id = ?").run(target);
     if (has(db, "control_evidence_link")) db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
@@ -150,6 +235,15 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
       db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
         .run(target, target);
     }
+    if (has(db, "opening_candidate") && has(db, "opening_proposal")) {
+      const proposalIds = (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE candidate_id IN
+        (SELECT candidate_id FROM opening_candidate WHERE target = ?) OR content_key IN
+        (SELECT content_key FROM opening_candidate WHERE target = ?)`).all(target, target) as Row[]).map((row) => String(row.proposal_id));
+      const keys = (db.prepare("SELECT DISTINCT content_key FROM opening_candidate WHERE target = ?").all(target) as Row[])
+        .map((row) => String(row.content_key));
+      withdrawInvitationsForProposals(db, proposalIds, keys, now);
+    }
+    deleteOptionalTargetRows(db, target);
     if (has(db, "opening_candidate")) {
       db.prepare("UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ? WHERE target = ?")
         .run(now, target);
@@ -205,6 +299,11 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (keys.size > 0) {
       const list = [...keys];
       const ph = placeholders(list);
+      const proposalIds = has(db, "opening_proposal")
+        ? (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE content_key IN (${ph})`).all(...list) as Row[])
+          .map((row) => String(row.proposal_id))
+        : [];
+      withdrawInvitationsForProposals(db, proposalIds, list, now);
       db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
         WHERE content_key IN (${ph})`).run(now, ...list);
       if (has(db, "opening_proposal")) {
@@ -219,6 +318,8 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
   }
   if (attemptIds.length > 0) {
     const ph = placeholders(attemptIds);
+    withdrawInvitationsForAttempts(db, attemptIds, now);
+    deleteOptionalAttemptRows(db, attemptIds);
     if (has(db, "publication_reference")) db.prepare(`DELETE FROM publication_reference WHERE attempt_id IN (${ph})`).run(...attemptIds);
     if (has(db, "publication_correction")) db.prepare(`DELETE FROM publication_correction WHERE attempt_id IN (${ph})`).run(...attemptIds);
     if (has(db, "publication_attempt_meta")) db.prepare(`DELETE FROM publication_attempt_meta WHERE attempt_id IN (${ph})`).run(...attemptIds);
@@ -428,10 +529,19 @@ function w10Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): numb
     db.prepare("UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]' WHERE at <= ?").run(now - (retention.draftDays ?? 30) * DAY_MS);
   }
   // W11 gap: a pre-call cancellation may leave a W10 invitation pending.
-  // Reconcile it to `unknown` here without modifying W10.
+  // Withdraw it here without modifying W10. A cancelled attempt is never
+  // countable as unanswered and the invitation never becomes visible.
   if (has(db, "opening_invitation") && has(db, "opening_attempt")) {
-    deleted += countChanges(db, `UPDATE opening_invitation SET response_state = 'unknown', updated_at = ?
-      WHERE response_state = 'pending' AND attempt_id IN (SELECT attempt_id FROM opening_attempt WHERE state = 'cancelled_before_call')`, [now]);
+    const cols = tableColumns(db, "opening_invitation");
+    if (cols.has("ineligible_reason")) {
+      deleted += countChanges(db, `UPDATE opening_invitation SET response_state = 'withdrawn',
+        ineligible_reason = 'withdrawn', ineligible_at = COALESCE(ineligible_at, ?), updated_at = ?
+        WHERE response_state = 'pending' AND attempt_id IN (SELECT attempt_id FROM opening_attempt WHERE state = 'cancelled_before_call')`,
+      [now, now]);
+    } else {
+      deleted += countChanges(db, `UPDATE opening_invitation SET response_state = 'withdrawn', updated_at = ?
+        WHERE response_state = 'pending' AND attempt_id IN (SELECT attempt_id FROM opening_attempt WHERE state = 'cancelled_before_call')`, [now]);
+    }
   }
   return deleted;
 }
@@ -440,6 +550,52 @@ function w11Cleanup(tx: LayerTx, now: number): number {
   const db = tx.db;
   if (!has(db, "publication_reference")) return 0;
   return countChanges(db, "DELETE FROM publication_reference WHERE expires_at <= ? OR revoked_at IS NOT NULL", [now]);
+}
+
+/** First 2.1 cleanup phase: block invalid/forgotten content from all reads.
+ * Revoked evidence/derived rows that arrived late (backup replay or a racing
+ * writer) are invalidated again, and cancelled invitations are withdrawn.
+ * Nothing here is allowed to be revived by a later W09 recompute. */
+function blockInvalidTx(tx: LayerTx, now: number): number {
+  const db = tx.db;
+  let changed = 0;
+  if (has(db, "replay_mark") && has(db, "evidence_use")) {
+    for (const row of db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[]) {
+      const root = String(row.key).slice("evidence_root:".length);
+      changed += Number(db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
+        WHERE root_id = ? AND state = 'current'`).run(now, root).changes);
+    }
+  }
+  if (has(db, "replay_mark") && has(db, "derived_object")) {
+    for (const row of db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[]) {
+      const root = String(row.key).slice("evidence_root:".length);
+      changed += Number(db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
+        WHERE state = 'current' AND (payload LIKE ? OR id = ?)`).run(now, `%${root}%`, root).changes);
+    }
+  }
+  if (has(db, "opening_invitation") && has(db, "opening_attempt")) {
+    const cancelled = (db.prepare("SELECT attempt_id FROM opening_attempt WHERE state = 'cancelled_before_call'").all() as Row[])
+      .map((row) => String(row.attempt_id));
+    changed += withdrawInvitationsForAttempts(db, cancelled, now);
+  }
+  return changed;
+}
+
+function w09Reconcile(store: LayerStore, now: number): { readonly tasks: number; readonly rebuilt: number; readonly suspended: number; readonly retired: number } {
+  if (!has(store.db, "reflection_experience")) {
+    return { tasks: 0, rebuilt: 0, suspended: 0, retired: 0 };
+  }
+  const book = new ReflectionBook(store, { now: () => now });
+  let report: ReturnType<typeof runReflectionRecompute> | null = null;
+  let reconciliation: ReturnType<ReflectionBook["reconcile"]> | null = null;
+  try { report = runReflectionRecompute(book, {}); } catch { report = null; }
+  try { reconciliation = book.reconcile(now); } catch { reconciliation = null; }
+  return {
+    tasks: report ? report.claimed + report.done + report.blocked : 0,
+    rebuilt: reconciliation?.rebuilt ?? 0,
+    suspended: reconciliation?.suspended ?? 0,
+    retired: reconciliation?.retired ?? 0,
+  };
 }
 
 function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
@@ -467,15 +623,50 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
     const n = Number((db.prepare("SELECT count(*) AS n FROM control_grant WHERE target_id = ?").get(selectors.targetId) as Row).n);
     if (n > 0) problems.push(`grant:${n}`);
   }
+  if (has(db, "grant_term_v2") && has(db, "control_grant")) {
+    const n = Number((db.prepare(`SELECT count(*) AS n FROM grant_term_v2 WHERE grant_id NOT IN
+      (SELECT id FROM control_grant)`).get() as Row).n);
+    if (n > 0) problems.push(`grant_term:${n}`);
+  }
+  if (selectors.attemptIds && selectors.attemptIds.length > 0) {
+    const ph = placeholders(selectors.attemptIds);
+    for (const table of [
+      "publication_provenance", "publication_provenance_quarantine", "publication_segment",
+      "opening_invitation_evidence",
+    ]) {
+      if (!has(db, table)) continue;
+      const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE attempt_id IN (${ph})`)
+        .get(...selectors.attemptIds) as Row).n);
+      if (n > 0) problems.push(`${table}:${n}`);
+    }
+  }
+  if (selectors.targetId) {
+    for (const table of OPTIONAL_TARGET_TABLES) {
+      if (!has(db, table)) continue;
+      const cols = tableColumns(db, table);
+      if (!cols.has("target_id")) continue;
+      const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`).get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`${table}:${n}`);
+    }
+  }
   if (problems.length > 0) throw new StorageError("unavailable", "cleanup_incomplete:" + problems.join(","));
 }
 
-function runStep(tx: LayerTx, step: string, now: number, retention: CleanupRetention, run: Row): void {
+function runStep(store: LayerStore, tx: LayerTx, step: string, now: number, retention: CleanupRetention, run: Row): void {
   const db = tx.db;
   const selectors = run.selectors_json ? JSON.parse(String(run.selectors_json)).selectors as ForgetSelectors : {};
   const deletedJson = run.deleted_json ? JSON.parse(String(run.deleted_json)) as Record<string, number> : {};
   let deleted = 0;
-  if (step === "w01_invalidated") deleted = w01Invalidated(tx, now);
+  if (step === "block_invalid") {
+    const blocked = blockInvalidTx(tx, now);
+    // W09 reconcile/recompute happens AFTER invalid content is blocked and
+    // BEFORE W12 physical cleanup; it only uses remaining independent support.
+    const reconciled = w09Reconcile(store, now);
+    deleted = blocked + w01Invalidated(tx, now);
+    db.prepare("UPDATE w12_cleanup_step SET detail = ?, updated_at = ? WHERE run_id = ? AND step = ?")
+      .run(`blocked=${blocked};w09_reconcile=${reconciled.tasks}/${reconciled.rebuilt}/${reconciled.suspended}/${reconciled.retired}`,
+        now, String(run.run_id), step);
+  } else if (step === "w01_invalidated") deleted = w01Invalidated(tx, now);
   else if (step === "w01_tasks") deleted = w01Tasks(tx, now);
   else if (step === "w06_cleanup") deleted = w06Cleanup(tx, now, retention);
   else if (step === "w08_cleanup") deleted = w08Cleanup(tx, now, retention);
@@ -484,6 +675,9 @@ function runStep(tx: LayerTx, step: string, now: number, retention: CleanupReten
   else if (step === "w11_cleanup") deleted = w11Cleanup(tx, now);
   else if (step === "verify") verifyForgetRun(tx, selectors);
   else if (step === "expiry") {
+    const blocked = blockInvalidTx(tx, now);
+    w09Reconcile(store, now);
+    deleted += blocked;
     deleted += w01Invalidated(tx, now);
     deleted += w01Tasks(tx, now);
     deleted += w06Cleanup(tx, now, retention);
@@ -495,8 +689,11 @@ function runStep(tx: LayerTx, step: string, now: number, retention: CleanupReten
     throw new StorageError("invalid", "Unknown cleanup step");
   }
   deletedJson[step] = (deletedJson[step] ?? 0) + deleted;
+  const detail = step === "block_invalid"
+    ? `deleted=${deleted};phase_order=block_invalid>w09_reconcile>w12_cleanup`
+    : `deleted=${deleted}`;
   db.prepare("UPDATE w12_cleanup_step SET state = 'done', detail = ?, updated_at = ? WHERE run_id = ? AND step = ?")
-    .run(`deleted=${deleted}`, now, String(run.run_id), step);
+    .run(detail, now, String(run.run_id), step);
   void selectors;
   syncRunDeleted(tx, String(run.run_id), deletedJson, now);
 }
@@ -579,7 +776,7 @@ export function runCleanup(store: LayerStore, options: CleanupRunOptions = {}): 
       try {
         store.transaction((tx) => {
           const fresh = tx.db.prepare("SELECT * FROM w12_cleanup_run WHERE run_id = ?").get(String(run.run_id)) as Row;
-          runStep(tx, step, now(), retention, fresh);
+          runStep(store, tx, step, now(), retention, fresh);
           const next = cursor + 1;
           tx.db.prepare("UPDATE w12_cleanup_run SET cursor = ?, updated_at = ? WHERE run_id = ?").run(next, now(), String(run.run_id));
           if (next >= steps.length) {

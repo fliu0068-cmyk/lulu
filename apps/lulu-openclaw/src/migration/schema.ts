@@ -7,6 +7,8 @@ export const MIGRATION_TABLES = [
   "w12_cleanup_step",
   "w12_cleanup_copy",
   "w12_backup",
+  "w12_failure_notice",
+  "w12_lost_disposition",
 ] as const;
 
 export const MIGRATION_SCHEMA = `
@@ -65,6 +67,31 @@ CREATE TABLE IF NOT EXISTS w12_backup (
   journal_baseline INTEGER NOT NULL,
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS w12_failure_notice (
+  failure_key TEXT NOT NULL,
+  failure_version TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  next_condition TEXT,
+  deadline_risk TEXT NOT NULL,
+  urgency TEXT NOT NULL,
+  notice_state TEXT NOT NULL,
+  notice_endpoint TEXT,
+  noticed_at INTEGER,
+  retry_attempts INTEGER NOT NULL DEFAULT 0,
+  first_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(failure_key, failure_version)
+);
+CREATE TABLE IF NOT EXISTS w12_lost_disposition (
+  disposition_id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  event_revision INTEGER NOT NULL,
+  scope_fingerprint TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  target TEXT,
+  result TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 `;
 
 export const CLEANUP_COPY_CATEGORIES = [
@@ -74,10 +101,15 @@ export type CleanupCopyCategory = (typeof CLEANUP_COPY_CATEGORIES)[number];
 export type CleanupCopyState = "unverified" | "cleared" | "purged" | "not_managed";
 
 export const CLEANUP_FORGET_STEPS = [
-  "w01_invalidated", "w01_tasks", "w06_cleanup", "w08_cleanup", "w09_cleanup", "w10_cleanup", "w11_cleanup", "verify",
+  "block_invalid", "w01_tasks", "w06_cleanup", "w08_cleanup", "w09_cleanup", "w10_cleanup", "w11_cleanup", "verify",
 ] as const;
 
 export const CLEANUP_EXPIRY_STEPS = ["expiry"] as const;
+
+/** Logical 2.1 cleanup order inside the first step / startup expiry path:
+ * block invalid content first, then let W09 reconcile/recompute what still
+ * needs it, then W12 physical cleanup. */
+export const CLEANUP_PHASE_ORDER = ["block_invalid", "w09_reconcile", "w12_cleanup"] as const;
 
 export function hasW12Schema(db: { prepare(sql: string): { get(...args: unknown[]): unknown } }): boolean {
   try {

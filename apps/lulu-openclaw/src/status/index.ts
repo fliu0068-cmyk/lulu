@@ -2,7 +2,22 @@
 export { ownerQuery } from "./owner.ts";
 export type {
   OwnerQueryOptions, OwnerQueryResult, OwnerView, OwnerTargetView, OwnerUsageMeter, OwnerUsageView,
-  OwnerAttemptView, OwnerResearchView, OwnerNextStep,
+  OwnerAttemptView, OwnerResearchView, OwnerNextStep, OwnerCondition, OwnerFailureView,
 } from "./owner.ts";
 export { redactedDiagnostics, assertRedacted } from "./diagnostics.ts";
 export type { RedactedDiagnostics } from "./diagnostics.ts";
+export {
+  classifyFailure, registerFailure, failureRecord, failureNotices, recoverFailure, planFailureRetry,
+  authorizeFailureRetry, claimFailureNotice, confirmFailureNotice, releaseFailureNotice,
+} from "./failure.ts";
+export type {
+  FailureClassification, FailureRecord, RegisterFailureInput, RegisterFailureResult, RetryPlan,
+  NoticeEntry, NoticeClaimResult, FailureUrgency, DeadlineRisk, FailureNoticeState, FailureHandoff,
+} from "./failure.ts";
+export {
+  lostOriginalScope, lostOriginalImpact, repairTrustedOriginalFromSnapshot, disposeLostOriginal,
+} from "./lost-original.ts";
+export type {
+  LostOriginalScope, LostOriginalScopeResult, LostOriginalGrant, LostOriginalSubscription, LostOriginalHold,
+  LostOriginalDisposition, DisposeLostOriginalInput, RepairTrustedFromSnapshotInput, LostOriginalCoreResult,
+} from "./lost-original.ts";

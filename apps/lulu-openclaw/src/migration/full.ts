@@ -19,6 +19,7 @@ import {
 } from "./plan.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
 import { OWNER_ORDER, OWNER_TABLES } from "./tables.ts";
+import { ensureGrantTermSchema } from "./terms.ts";
 import type {
   ActiveWriterPointer, MigrationOptions, MigrationPlan, MigrationReport, MigrationRunResult, QuarantinedItem,
   RecordCounts,
@@ -40,7 +41,7 @@ function lockFileOf(options: MigrationOptions): string {
 }
 
 function ensureGroupSchema(owner: string, target: DatabaseSync): void {
-  if (owner === "w03") target.exec(controlsSchema);
+  if (owner === "w03") { target.exec(controlsSchema); ensureGrantTermSchema(target); }
   else if (owner === "w04") target.exec(BUDGET_SCHEMA);
   else if (owner === "w06") target.exec(interestsSchema);
   else if (owner === "w08") target.exec(RESEARCH_SCHEMA);
@@ -210,9 +211,11 @@ function verifyLayerCopied(plan: MigrationPlan, quarantined: readonly Quarantine
   try {
     const names = tableNames(db);
     const counts: RecordCounts = {};
-    for (const owner of OWNER_ORDER) {
+    const owners = [...OWNER_ORDER, ...Object.keys(plan.recordCounts).filter((owner) => !OWNER_ORDER.includes(owner))];
+    for (const owner of owners) {
       const tables: Record<string, number> = {};
-      for (const table of OWNER_TABLES[owner] ?? []) {
+      const ownedTables = OWNER_TABLES[owner] ?? (owner === "other" ? Object.keys(plan.recordCounts.other ?? {}) : []);
+      for (const table of ownedTables) {
         if (!names.has(table)) continue;
         tables[table] = Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as Row).n);
       }
@@ -364,6 +367,40 @@ function copyLayer(options: MigrationRunOptions, plan: MigrationPlan, now: () =>
         if (options.haltAt === "copy" && owner === "w01") {
           target.exec("COMMIT");
           return { ...copyingPlan };
+        }
+      }
+      // Generic coverage for 2.1 tables owned by packages whose schema helper
+      // is not present in this build (registration, clarification, send
+      // linkage, ...). The source table DDL/rows are copied intact; W12 never
+      // invents semantics for them.
+      const owned = new Set(OWNER_ORDER.flatMap((owner) => OWNER_TABLES[owner] ?? []));
+      for (const table of sourceNames) {
+        if (table.startsWith("sqlite_") || table.startsWith("w12_") || table === "store_meta" || owned.has(table)) continue;
+        if (!tableNames(target).has(table)) {
+          const ddl = source.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) as { sql?: string } | undefined;
+          if (!ddl?.sql) throw new StorageError("invalid", `Target schema cannot represent source table ${table}`);
+          target.exec(ddl.sql);
+          for (const index of source.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table) as { sql: string }[]) {
+            target.exec(index.sql);
+          }
+        }
+        const sourceColumns = tableColumns(source, table);
+        const targetColumns = new Set(tableColumns(target, table));
+        for (const column of sourceColumns) {
+          if (!targetColumns.has(column)) {
+            throw new StorageError("invalid", `Source schema has an unknown column in ${table}`);
+          }
+        }
+        target.exec(`DELETE FROM "${table.replaceAll('"', '""')}"`);
+        const rows = source.prepare(`SELECT * FROM "${table.replaceAll('"', '""')}"`).all() as Row[];
+        for (const row of rows) {
+          try {
+            insertRow(target, table, sourceColumns, row);
+          } catch (error) {
+            const reason = (error as { errcode?: unknown })?.errcode !== undefined
+              ? `sqlite_${String((error as { errcode?: unknown }).errcode)}` : "insert_rejected";
+            quarantined.push({ table, key: rowKey(source, table, row), reason });
+          }
         }
       }
       target.exec("COMMIT");
