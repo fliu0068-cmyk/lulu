@@ -876,7 +876,8 @@ test("P09.b: real worker idle exit, restart and host shutdown remove the child",
   assert.equal(first.status, "ok");
   const firstPid = client.health().pid;
   assert.notEqual(firstPid, null);
-  await waitFor(() => client.health().state === "stopped" && client.health().lastExit === "idle_exit", "idle exit");
+  await waitFor(() => client.health().state === "stopped" && client.health().lastExit === "idle_exit"
+    && (firstPid === null || !pidAlive(firstPid)), "idle exit and child reap");
   assert.equal(firstPid === null || pidAlive(firstPid), false, "idle child must be reaped");
   assert.equal(client.diagnostics().childStarts, 1);
   const second = await client.submit(requestOf("interest.reduce", interestInput()));
