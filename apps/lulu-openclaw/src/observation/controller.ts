@@ -6,7 +6,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import { LayerStore, StorageError, applyObservationControls } from "../../core/index.ts";
+import {
+  LayerStore, StorageError, applyObservationControls, ingestInterestObservation, resetInterestSession,
+} from "../../core/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
 import type { Model } from "../model.ts";
@@ -429,7 +431,7 @@ export class Layer10Observer {
       const base = this.#hostSessionBase
         ?? ("s:" + short(JSON.stringify([this.#scopeRef, this.#bindingEpoch, randomUUID()]), 32));
       const epoch = base + ":r:" + randomUUID();
-      const result = store.beginSession(epoch);
+      const result = resetInterestSession(store, epoch);
       if (result.outcome === "applied" || result.outcome === "duplicate") {
         // Ready inputs from the old session generation must not be observed by
         // the new session; keep them protected for reconciliation.
@@ -890,6 +892,14 @@ export class Layer10Observer {
               closing: ambiguity?.closing,
               materialImpact: ambiguity?.materialImpact,
               naturalReminder: ambiguity?.naturalReminder,
+            });
+            // W06: turn the already verified interest/feedback proposals into
+            // deduplicated, subject-scoped learning in this same B transaction.
+            // Control authority stays with W03; W06 only writes its own tables
+            // and its own W01 evidence contributions.
+            ingestInterestObservation(tx, {
+              incidentId, eventId: event.id, text: this.#texts.get(event.id) ?? "",
+              interests: recorded.interests, feedback: recorded.feedback,
             });
           }
         },
