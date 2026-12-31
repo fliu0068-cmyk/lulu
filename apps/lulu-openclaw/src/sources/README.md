@@ -278,6 +278,8 @@ const adapter = createHostSourceAdapter({
     timeoutMs: 8_000,                // default, max 60 s
     parserVersion: HOST_SOURCE_PARSER_VERSION,
     metadata: (url) => hostSourceRegistryLookup(url), // identity/role/originFamily/times
+    // Optional host-injected complete-body claim extraction (E step 2):
+    // extractClaims: ({ url, text }) => [{ id, text, quote }]
   }),
   identify: hostSourceRegistry,      // candidate identity verification
   allowedOrigins: context.plan.origins,
@@ -304,6 +306,20 @@ live W03 grants, per-action `external_read` metering and pre-publication
 re-read. The port returns only the full body plus optional metadata/title/time;
 the runtime fingerprints the normalized substantive body, indexes quote spans
 and stamps `completeness`/`integrity` on the record.
+
+**Claim extraction seam (E step 2).** `createGuardedFullTextRead` accepts an
+optional injected `extractClaims` port. It runs only on a complete decoded body
+(never on a summary, truncated response, error or revoked read) and returns
+`{ id, text, quote }` claims whose quotes are then located in the exact
+normalized body by `normalizeSourceArticle`; a missing or ambiguous quote
+rejects the whole read as `source_error`/`quote_unlocatable` and a thrown or
+malformed extraction is `source_error`/`extraction_failed`. No socket, model
+or provider is opened by this module; production must inject a governed
+extractor (rules or a separately budgeted model port) while tests use the
+deterministic scripted extractor. Without `extractClaims` the read still
+produces a verified full-body version but no claim quotes, so W08 can create
+no evidence/verdict from it. This closes the extraction seam only; real
+extraction quality/coverage remains W14/E3 work.
 
 W13 still has to replace the excerpt-only `hostRead` in `index.ts` with
 `guardedFullRead(...)` (and pass the host registry metadata), then run the

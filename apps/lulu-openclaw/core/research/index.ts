@@ -9,3 +9,11 @@ export {
   isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict, reputationScore, reputationWeight,
   researchDigest, roleApplies,
 } from "./support.ts";
+export {
+  buildPublicResearchCatalog, canonicalPublicOrigin, canonicalPublicUrl, createCatalogRegistrationPlan,
+  resolveCatalogRegistrationPlan,
+} from "./scopes.ts";
+export type {
+  BuildPublicResearchCatalogInput, CatalogPlanResolution, PublicResearchCatalog, PublicResearchDimension,
+  PublicResearchSourceConfig, PublicResearchSourceType, PublicResearchTarget, PublicResearchTargetConfig,
+} from "./scopes.ts";

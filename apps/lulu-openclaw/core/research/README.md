@@ -22,6 +22,7 @@ for the actual I/O. Import from `core/research/index.ts` (also re-exported by
 | `types.ts` | C08 vocabulary: subject/plan/question/round/gap/cursor/grant/claim/evidence/reputation/strategy request and result types |
 | `support.ts` | Pure helpers: origin-family independence, literal E1 claim matcher, verified later-result filter/weights, priority ordering |
 | `book.ts` | `ResearchBook`: registration, authorization, fair cycle, bounded round, claim/evidence writes, reputation, strategy review, close/reopen, invalidation |
+| `scopes.ts` | Pure public research catalog: per-question registration plans derived from the verified W03 target and the host's public scope/sources (`buildPublicResearchCatalog`, `createCatalogRegistrationPlan`, `resolveCatalogRegistrationPlan`) |
 | `index.ts` | Public exports |
 
 ## Tables (all created lazily)
@@ -149,6 +150,78 @@ wiring is therefore either:
 (`registered`/`blocked`/`failed`/`denied`/...). W08 does not extend W03 grant
 expiry, review dates or registration state. A new delegation for a target
 whose registration is already registered does not create a new question.
+
+## Per-question public plans from the verified catalog (E step 2)
+
+`scopes.ts` is a pure, I/O-free helper for the host's `registrationPlan` hook.
+It replaces one global term/origin list with a **public research catalog**:
+each W03 catalog target maps to one or more public dimensions (for example the
+release-notes and security-advisory dimensions of one project), and each
+dimension carries program-authored hypothesis/claims, public terms, curated
+origins/source ids/source types, optional host-known article targets, bounded
+time windows and a domain.
+
+```ts
+import {
+  buildPublicResearchCatalog, createCatalogRegistrationPlan, resolveCatalogRegistrationPlan,
+} from "./core/research/index.ts";
+
+// Host config -> public catalog. No owner message, profile or private text is
+// an input to the catalog.
+const catalog = buildPublicResearchCatalog({
+  targets: [
+    { targetId: "project-alpha-release", label: "Project Alpha release notes", project: "project-alpha" },
+    { targetId: "project-alpha-security", label: "Project Alpha security advisories", project: "project-alpha" },
+  ],
+  publicScope: effective.query.publicScope,       // configured public terms
+  sources: c.publicSources ?? [],                 // curated public origins/topics
+});
+const registrationPlan = createCatalogRegistrationPlan(catalog);
+```
+
+* **Bounded by the existing permission catalog.** Every dimension term must be
+  in `catalog.allowedTerms` (the configured public scope), every origin/source
+  id/type must be in the curated public-source registry, host-known targets
+  must stay on those origins and windows must fit the host's outer window.
+  Anything else resolves to `ok:false` (for example
+  `term_not_in_public_scope`, `origin_not_in_public_scope`,
+  `target_origin_not_in_scope`, `read_window_out_of_scope` or
+  `empty_public_scope`). The hook returns `null` for those, so
+  `processRegistrations` leaves the todo `blocked`/`plan_unavailable`: no
+  question, no grant change and no source I/O.
+* **Ambiguity is not guessed.** A target absent from the catalog is
+  `target_not_in_catalog`. With several dimensions on one target the resolver
+  needs a pinned `registration.planRevision` matching one public dimension id,
+  or a verified `source_quote` that names exactly one public `selectors` alias;
+  otherwise it returns `dimension_ambiguous`/`dimension_unknown`. The owner
+  quote is used only to choose; it is never emitted.
+* **No private text becomes a query.** A term, label, hypothesis or claim that
+  repeats (or is contained in) a verified owner delegation snippet
+  (`quoteSpan`, `timeQuote`, `sourceQuote`, `basis`) resolves to
+  `private_owner_text` even if it was listed in the catalog. The W08
+  `#prepareRegistrationPlan` check and W07 `SourcePolicy` remain as
+  defense-in-depth.
+* **Plan != fact.** The catalog only produces `ResearchRegistrationPlan`
+  (hypothesis, public claims, source plan). Search hits, documents, quotes and
+  evidence are discovered later and stored separately; `book.evidence()` /
+  `book.findings()` are empty until a verified source step runs.
+* **Derivation from existing config.** `buildPublicResearchCatalog` assigns a
+  public term/source to the target whose public token (target id, label or
+  project, with hyphen/space equivalence) is the unique most specific match.
+  A term/source matching two targets equally (for example a bare shared
+  project name) is dropped, never sent to both; targets can alternatively
+  supply explicit `dimensions` with their own selectors.
+* Stable `planRevision` is the pinned registration revision, or
+  `public-<digest(target, dimension, claims, terms, origins, targets)>`.
+  Two dimensions of one project therefore yield distinct stable plan
+  revisions/digests and question ids `delegationQuestionId(target)`.
+
+Host wiring (E-host): in `index.ts`, build the catalog from
+`effective.query.publicScope`, `c.publicSources` and the curated W03 target
+ids, then pass `createCatalogRegistrationPlan(catalog)` where
+`hostRegistrationPlan(...)` is used today. `src/service.ts` already consumes
+`scheduler.registrationPlan` at startup; no W08 table/schema change is
+required.
 
 ## Question evolution (C08@2.0, decision 05)
 
