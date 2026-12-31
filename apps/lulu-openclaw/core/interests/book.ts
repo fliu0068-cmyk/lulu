@@ -1403,13 +1403,18 @@ export class InterestBook {
       }
       const topicRows = tx.db.prepare(`SELECT DISTINCT topic_id FROM interest_contribution
         WHERE delegation_id = ? AND state = 'current'`).all(delegationId) as Row[];
-      const evidenceRows = tx.db.prepare(`SELECT evidence_id FROM interest_contribution
-        WHERE delegation_id = ? AND state = 'current' AND evidence_id IS NOT NULL`).all(delegationId) as Row[];
+      const evidenceRows = tx.db.prepare(`SELECT DISTINCT c.evidence_id FROM interest_contribution AS c
+        JOIN evidence_use AS e ON e.id = c.evidence_id
+        WHERE c.delegation_id = ? AND c.state = 'current' AND c.evidence_id IS NOT NULL
+          AND e.state = 'current'`).all(delegationId) as Row[];
       let revokedEvidence = 0;
       for (const evidence of evidenceRows) {
-        const result = tx.db.prepare("UPDATE evidence_use SET state = 'invalid', invalidated_at = ? WHERE id = ? AND state = 'current'")
-          .run(at, String(evidence.evidence_id));
-        revokedEvidence += Number(result.changes);
+        // Invalidate through W01 so dependents built on this delegated use
+        // (derived objects / reflection experience) follow the support graph
+        // and W12 receives cleanup/recompute tasks. The independent inferred
+        // use of the same root has its own evidence row and is untouched.
+        const result = tx.revoke({ targetType: "evidence", targetId: String(evidence.evidence_id), reason: "delegation_revoked" });
+        revokedEvidence += result.invalidatedEvidence;
       }
       tx.db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE delegation_id = ? AND state = 'current'")
         .run(at, delegationId);
@@ -1657,20 +1662,38 @@ function applySessionResetTx(tx: LayerTx, options: {
   const ownerUnconfirmedBefore = tx.db.prepare(`SELECT count(*) AS n FROM interest_state
     WHERE subject = 'owner' AND confirmed = 0 AND state != 'archived'`).get() as Row | undefined;
   const archivedTopics = num(ownerUnconfirmedBefore?.n ?? 0);
-  const scope = `subject = 'owner' AND state = 'current' AND (attribution = 'clue'
-    OR delegation_id IS NOT NULL
-    OR topic_id IN (SELECT topic_id FROM interest_state WHERE subject = 'owner' AND confirmed = 0))`;
+  const scopeFor = (alias: string): string => `${alias}subject = 'owner' AND ${alias}state = 'current' AND (${alias}attribution = 'clue'
+    OR ${alias}delegation_id IS NOT NULL
+    OR ${alias}topic_id IN (SELECT topic_id FROM interest_state WHERE subject = 'owner' AND confirmed = 0))`;
+  const scope = scopeFor("");
   const marks = INTEREST_EVIDENCE_PURPOSES.map(() => "?").join(",");
-  const evidenceUpdate = tx.db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = ?
-    WHERE state = 'current' AND purpose IN (${marks}) AND id IN (
-      SELECT evidence_id FROM interest_contribution WHERE ${scope} AND evidence_id IS NOT NULL
-    )`).run(at, ...INTEREST_EVIDENCE_PURPOSES);
+  // Select exactly the evidence rows the reset used to UPDATE directly, then
+  // revoke each one through W01 in this same transaction. Target "evidence"
+  // (not "evidence_root") is deliberate: one root can also carry
+  // confirmed-interest evidence, the other purpose of a shared interest, W02
+  // observation evidence or feedback, each with its own lifetime/whitelist
+  // semantics. Revoking the root would erase evidence D01 keeps readable.
+  // tx.revoke marks the row invalid, writes the replay mark, invalidates
+  // dependent derived objects through support groups and enqueues
+  // cleanup/recompute tasks for W12.
+  const contributionEvidence = tx.db.prepare(`SELECT DISTINCT c.evidence_id FROM interest_contribution AS c
+    JOIN evidence_use AS e ON e.id = c.evidence_id
+    WHERE ${scopeFor("c.")} AND c.evidence_id IS NOT NULL
+      AND e.state = 'current' AND e.purpose IN (${marks})`).all(...INTEREST_EVIDENCE_PURPOSES) as Row[];
+  const feedbackEvidenceRows = tx.db.prepare(`SELECT DISTINCT f.evidence_id FROM interest_feedback AS f
+    JOIN evidence_use AS e ON e.id = f.evidence_id
+    WHERE f.subject = 'owner' AND f.state = 'current' AND f.evidence_id IS NOT NULL
+      AND e.state = 'current' AND e.purpose IN (${marks})`).all(...INTEREST_EVIDENCE_PURPOSES) as Row[];
+  const invalidatedEvidenceIds = uniqueSorted(
+    [...contributionEvidence, ...feedbackEvidenceRows].map((row) => String(row.evidence_id)),
+  );
+  let invalidatedEvidence = 0;
+  for (const evidenceId of invalidatedEvidenceIds) {
+    const revoked = tx.revoke({ targetType: "evidence", targetId: evidenceId, reason: "session_reset" });
+    invalidatedEvidence += revoked.invalidatedEvidence;
+  }
   const contributionUpdate = tx.db.prepare(`UPDATE interest_contribution SET state = 'invalid', updated_at = ?
     WHERE ${scope}`).run(at);
-  const feedbackEvidence = tx.db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = ?
-    WHERE state = 'current' AND purpose IN (${marks}) AND id IN (
-      SELECT evidence_id FROM interest_feedback WHERE subject = 'owner' AND state = 'current' AND evidence_id IS NOT NULL
-    )`).run(at, ...INTEREST_EVIDENCE_PURPOSES);
   const feedbackUpdate = tx.db.prepare(`UPDATE interest_feedback SET state = 'invalid', updated_at = ?
     WHERE subject = 'owner' AND state = 'current'`).run(at);
   const delegationBefore = tx.db.prepare(`SELECT count(*) AS n FROM interest_delegation
@@ -1681,8 +1704,8 @@ function applySessionResetTx(tx: LayerTx, options: {
     support_count = 0, support_root_ids = '[]', support_dates = '[]', last_independent_at = NULL,
     review_at = NULL, version = version + 1, updated_at = ?
     WHERE subject = 'owner' AND confirmed = 0`).run(at);
-  anyW06Change = archivedTopics + Number(evidenceUpdate.changes) + Number(contributionUpdate.changes)
-    + Number(feedbackEvidence.changes) + Number(feedbackUpdate.changes) + Number(delegationUpdate.changes)
+  anyW06Change = archivedTopics + invalidatedEvidence + Number(contributionUpdate.changes)
+    + Number(feedbackUpdate.changes) + Number(delegationUpdate.changes)
     + Number(stateUpdate.changes) > 0;
   if (anyW06Change) revision = bumpMeta(tx, at, rules);
 
