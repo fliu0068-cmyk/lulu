@@ -14,6 +14,12 @@ export interface LayerOpenOptions {
   create?: boolean;
   readOnly?: boolean;
   busyTimeoutMs?: number;
+  /**
+   * W12 migration-only escape hatch: open a historical v3 layer file
+   * read-only so it can be copied into an independent v4 target. Never used
+   * by the active/new reader path.
+   */
+  allowLegacyVersion?: boolean;
 }
 
 export interface OpenLayerDatabase {
@@ -52,9 +58,9 @@ function configure(db: DatabaseSync, readOnly: boolean) {
   if (!readOnly) db.exec("PRAGMA secure_delete=ON;");
 }
 
-function verify(db: DatabaseSync) {
+function verify(db: DatabaseSync, allowLegacyVersion = false) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (version !== LAYER_SCHEMA_VERSION) {
+  if (version !== LAYER_SCHEMA_VERSION && !(allowLegacyVersion && version === 3)) {
     throw new StorageError(
       "invalid",
       version === 1 || version === 2
@@ -107,7 +113,7 @@ export function openLayerDatabase(options: LayerOpenOptions): OpenLayerDatabase 
       if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
         throw new StorageError("invalid", "Empty file is not a layer store; refuse to adopt it");
       }
-      verify(db);
+      verify(db, options.allowLegacyVersion === true);
       checkIdentity(db, options.scopeRef, options.bindingEpoch);
       return { db, created: false, now };
     } catch (error) {
@@ -197,7 +203,7 @@ export function openPreviewReadOnly(sourceFile: string): PreviewOpen {
     if (String(quick?.quick_check) !== "ok") throw new StorageError("corrupt", "Preview file failed its integrity check");
     const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
     if (version !== 1 && version !== 2) {
-      throw new StorageError("invalid", version === LAYER_SCHEMA_VERSION
+      throw new StorageError("invalid", version === LAYER_SCHEMA_VERSION || version === 3
         ? "This is already a layer store, not a preview source"
         : "Unknown preview format version");
     }

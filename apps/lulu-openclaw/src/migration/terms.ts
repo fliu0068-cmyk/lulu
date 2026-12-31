@@ -162,17 +162,12 @@ export function defineGrantTerm(input: DefineGrantTermInput): DefineGrantTermRes
       VALUES (?,?,?,?,?,?,1,?,?)`).run(
       input.grantId, input.termKind, termSource, expiresAt, nextReviewAt, receivedAt, now, now,
     );
-    if (has(tx.db, CONTROL_GRANT_TERM_TABLE)) {
-      tx.db.prepare(`INSERT INTO control_grant_term
-        (grant_id, term_kind, term_source, next_review_at, updated_at) VALUES (?,?,?,?,?)`).run(
-        input.grantId, input.termKind,
-        input.termKind === "until_cancelled" ? "until_cancelled" : termSource,
-        nextReviewAt, now,
-      );
-      if (input.termKind === "fixed" && has(tx.db, "control_grant")) {
-        tx.db.prepare("UPDATE control_grant SET expires_at = ?, updated_at = ? WHERE id = ?").run(expiresAt, now, input.grantId);
-      }
-    }
+    // W12's grant_term_v2 is a legacy/backfill view only. When c-core owns
+    // the authoritative control_grant_term table, W12 never inserts a second
+    // authoritative row or rewrites control_grant: a c-core term (fixed
+    // explicit for every new grant) is immutable from W12's perspective.
+    // Backfill rows written here remain readable only when no authoritative
+    // control_grant_term row exists; merging does not duplicate them.
     return { outcome: "applied" as const, reason: null, term: readGrantTerm(tx.db, input.grantId, now) };
   });
 }
@@ -249,20 +244,6 @@ export function inspectGrantTerms(store: LayerStore, now = Date.now()): TermInsp
   const db = store.db;
   const unknown: string[] = [];
   const terms: GrantTerm[] = [];
-  if (has(db, GRANT_TERM_TABLE)) {
-    for (const row of db.prepare("SELECT * FROM grant_term_v2 ORDER BY grant_id").all() as Row[]) {
-      const kind = String(row.term_kind);
-      if (kind !== "fixed" && kind !== "until_cancelled") {
-        unknown.push(`grant_term:${String(row.grant_id)}:${kind}`);
-        continue;
-      }
-      if (kind === "until_cancelled" && (row.next_review_at === null || row.next_review_at === undefined)) {
-        unknown.push(`grant_term:${String(row.grant_id)}:missing_next_review`);
-        continue;
-      }
-      terms.push(termFromRow(row, now));
-    }
-  }
   const explicitIds = new Set(terms.map((term) => term.grantId));
   // c-core C03/C04 authoritative per-grant term table (control_grant_term).
   if (has(db, CONTROL_GRANT_TERM_TABLE)) {
@@ -288,6 +269,25 @@ export function inspectGrantTerms(store: LayerStore, now = Date.now()): TermInsp
         terms.push(term);
         explicitIds.add(id);
       }
+    }
+  }
+  // Legacy/backfill terms: only for grants the authoritative c-core table
+  // does not cover. A duplicate legacy row never overrides authority.
+  if (has(db, GRANT_TERM_TABLE)) {
+    for (const row of db.prepare("SELECT * FROM grant_term_v2 ORDER BY grant_id").all() as Row[]) {
+      const id = String(row.grant_id);
+      if (explicitIds.has(id)) continue;
+      const kind = String(row.term_kind);
+      if (kind !== "fixed" && kind !== "until_cancelled") {
+        unknown.push(`grant_term:${id}:${kind}`);
+        continue;
+      }
+      if (kind === "until_cancelled" && (row.next_review_at === null || row.next_review_at === undefined)) {
+        unknown.push(`grant_term:${id}:missing_next_review`);
+        continue;
+      }
+      terms.push(termFromRow(row, now));
+      explicitIds.add(id);
     }
   }
   // Legacy grants without a 2.1 row stay visible to readers: a finite

@@ -140,9 +140,11 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
   const fingerprint = sha256File(options.sourceFile);
   const opened = openLayerDatabase({
     file: options.sourceFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch, readOnly: true,
+    allowLegacyVersion: true,
   });
   try {
     const db = opened.db;
+    const sourceVersion = Number((db.prepare("PRAGMA user_version").get() as Row | undefined)?.user_version ?? LAYER_SCHEMA_VERSION);
     const meta = db.prepare("SELECT format, scope_ref, binding_epoch FROM store_meta WHERE id = 1").get() as Row | undefined;
     if (!meta || String(meta.format) !== LAYER_FORMAT) throw new StorageError("invalid", "Unknown layer source format");
     if (String(meta.scope_ref) !== options.scopeRef || String(meta.binding_epoch) !== options.bindingEpoch) {
@@ -206,7 +208,7 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
     }
     if (Object.keys(extra).length > 0) recordCounts.other = extra;
     return {
-      kind: "layer", file: options.sourceFile, version: LAYER_SCHEMA_VERSION, format: LAYER_FORMAT, fingerprint,
+      kind: "layer", file: options.sourceFile, version: sourceVersion, format: LAYER_FORMAT, fingerprint,
       scopeRef: String(meta.scope_ref), bindingEpoch: String(meta.binding_epoch),
       sessionEpoch: String(state.session_epoch), timeZone: String(state.time_zone),
       inputHighWater: Number(state.input_seq), lastInboundSeq: Number(state.input_seq),
@@ -240,7 +242,7 @@ export function inspectSource(options: MigrationOptions): SourceSnapshot {
     probe.close();
   }
   if (version === 1 || version === 2) return previewSnapshot(options);
-  if (version === LAYER_SCHEMA_VERSION) {
+  if (version === LAYER_SCHEMA_VERSION || version === 3) {
     if (!options.scopeRef?.trim() || !options.bindingEpoch?.trim()) {
       throw new StorageError("invalid", "A layer migration requires the expected scope and binding epoch");
     }

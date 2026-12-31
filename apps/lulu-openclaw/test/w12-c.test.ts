@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -88,6 +88,9 @@ test("X06: terms distinguish fixed/default_short/until_cancelled and old missing
   const idA = idOf("topic-A");
   const idB = idOf("topic-B");
   const idC = idOf("topic-C");
+  // c-core owns control_grant_term for every new grant. Simulate legacy
+  // grants without an authoritative term row for the W12 backfill paths.
+  store.db.prepare("DELETE FROM control_grant_term WHERE grant_id IN (?,?,?)").run(idA, idB, idC);
 
   // default_short anchors to the first trusted receipt, not now; replay does
   // not extend it.
@@ -138,6 +141,17 @@ test("X06: terms distinguish fixed/default_short/until_cancelled and old missing
   }).result;
   assert.equal(idOld, "applied");
   const oldGrantId = (store.db.prepare("SELECT id FROM control_grant WHERE target_id = 'topic-D' AND purpose = 'opening'").get() as { id: string }).id;
+  // A c-core authoritative term is never overwritten or duplicated by W12's
+  // legacy/backfill term table.
+  const ccoreTerm = defineGrantTerm({
+    store, grantId: oldGrantId, termKind: "fixed", termSource: "default_short", receivedAt: now - 2 * DAY, now,
+  });
+  assert.equal(ccoreTerm.outcome, "denied");
+  assert.equal(ccoreTerm.reason, "term_conflict");
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM control_grant_term WHERE grant_id = ?")
+    .get(oldGrantId) as { n: number }).n), 1);
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM grant_term_v2 WHERE grant_id = ?")
+    .get(oldGrantId) as { n: number }).n), 0);
   const finiteOld = grantTerm(store, oldGrantId, now)!;
   assert.equal(finiteOld.kind, "fixed");
   assert.equal(finiteOld.expiresAt, now + 10 * DAY);
@@ -153,6 +167,8 @@ test("X06: old/new readers reject unknown semantics; migration copies terms and 
   const src = layerSource(t);
   const controls = new ControlBook(src.store, { now: () => src.now });
   const grant = { id: (src.store.db.prepare("SELECT id FROM control_grant WHERE target_id = 'topic-A' AND purpose = 'research'").get() as { id: string }).id };
+  // Legacy source: backfill the ongoing term without an authoritative c-core row.
+  src.store.db.prepare("DELETE FROM control_grant_term WHERE grant_id = ?").run(grant.id);
   assert.equal(defineGrantTerm({
     store: src.store, grantId: grant.id, termKind: "until_cancelled", nextReviewAt: src.now + 5 * DAY, now: src.now,
   }).outcome, "applied");
@@ -176,7 +192,7 @@ test("X06: old/new readers reject unknown semantics; migration copies terms and 
     assert.equal(terms.currentReader.allowed, true);
     assert.equal(terms.terms.ongoing.length, 1);
     assert.equal(terms.oldReader.allowed, false, "pre-2.1 reader refuses ongoing term semantics");
-    assert.equal(terms.oldReader.reason, "ongoing_term_unrepresentable");
+    assert.equal(terms.oldReader.reason, "new_layer_schema");
     const provenance = target.prepare("SELECT count(*) AS n FROM publication_provenance WHERE value = 'q-mig'").get() as { n: number };
     assert.equal(provenance.n, 1, "new send linkage table is migrated");
     const segment = target.prepare("SELECT count(*) AS n FROM publication_segment WHERE attempt_id = ?").get(attempt.attemptId) as { n: number };
@@ -194,6 +210,7 @@ test("X06: old/new readers reject unknown semantics; migration copies terms and 
   // Fixed finite term can roll back without new facts.
   const src2 = layerSource(t);
   const grant2 = { id: (src2.store.db.prepare("SELECT id FROM control_grant WHERE target_id = 'topic-A' AND purpose = 'research'").get() as { id: string }).id };
+  src2.store.db.prepare("DELETE FROM control_grant_term WHERE grant_id = ?").run(grant2.id);
   assert.equal(defineGrantTerm({
     store: src2.store, grantId: grant2.id, termKind: "fixed", expiresAt: src2.now + 20 * DAY, now: src2.now,
   }).outcome, "applied");
@@ -241,9 +258,12 @@ test("X06: c-core C03/C04 decision/event_slot/registration/grant_term tables are
       VALUES ('reg:1', 'reg-key:1', ?, ?, 'dec:1', 'topic-A', 'research', 1, 1, 'pending', ?, ?, ?)`).run(
       scopeRef, bindingEpoch, src.now, src.now, src.now,
     );
-    tx.db.prepare(`INSERT INTO control_grant_term
-      (grant_id, term_kind, term_source, next_review_at, updated_at)
-      VALUES (?, 'until_cancelled', 'until_cancelled', ?, ?)`).run(grantId, src.now + 5 * DAY, src.now);
+    // c-core already created a fixed explicit term for this grant: update the
+    // authoritative row rather than inserting a duplicate.
+    const updated = tx.db.prepare(`UPDATE control_grant_term SET term_kind = 'until_cancelled',
+      term_source = 'until_cancelled', next_review_at = ?, updated_at = ? WHERE grant_id = ?`)
+      .run(src.now + 5 * DAY, src.now, grantId);
+    assert.equal(Number(updated.changes), 1, "c-core created exactly one authoritative term row");
   });
   // The authoritative c-core term table is understood by W12 readers and is
   // never downgraded to a legacy finite term.
@@ -270,13 +290,117 @@ test("X06: c-core C03/C04 decision/event_slot/registration/grant_term tables are
     assert.equal(semantics.currentReader.allowed, true);
     assert.equal(semantics.terms.ongoing.some((item) => item.grantId === grantId), true);
     assert.equal(semantics.oldReader.allowed, false);
-    assert.equal(semantics.oldReader.reason, "ongoing_term_unrepresentable");
+    assert.equal(semantics.oldReader.reason, "new_layer_schema");
   } finally {
     target.close();
   }
   const rollback = rollbackMigration(options);
   assert.equal(rollback.outcome, "denied");
   assert.equal(rollback.reason, "ongoing_term_unrepresentable");
+});
+
+test("X06: layer schema v4 — v3 source migrates only to an independent v4 target; old v3 reader rejects v4; source is untouched", (t) => {
+  const src = layerSource(t);
+  src.store.close();
+  const raw = new DatabaseSync(src.file);
+  raw.exec("PRAGMA user_version = 3");
+  raw.close();
+  chmodSync(src.file, 0o600);
+  const beforeHash = createHash("sha256").update(readFileSync(src.file)).digest("hex");
+  const beforeVersion = Number((new DatabaseSync(src.file, { readOnly: true }).prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+  assert.equal(beforeVersion, 3);
+
+  // The active v4 reader does not silently open a v3 file.
+  assert.throws(
+    () => LayerStore.open({ file: src.file, scopeRef, bindingEpoch }),
+    /Unknown layer store format version/,
+  );
+  const options = migrateOptions(src.dir, src.file, "v3-target.sqlite");
+  const migrated = migrate(options);
+  assert.equal(migrated.outcome, "applied", JSON.stringify(migrated));
+  assert.equal(migrated.report?.sourceVersion, "lulu.layer10.v1/3");
+  assert.equal(migrated.report?.targetVersion, "lulu.layer10.v1/4");
+
+  // v3 source is read-only/migratable, never upgraded or overwritten in place.
+  assert.equal(createHash("sha256").update(readFileSync(src.file)).digest("hex"), beforeHash);
+  assert.equal(Number((new DatabaseSync(src.file, { readOnly: true }).prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 3);
+
+  const target = new DatabaseSync(options.targetFile, { readOnly: true });
+  try {
+    assert.equal(Number((target.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 4);
+    const semantics = inspectSemantics(target, src.now);
+    assert.equal(semantics.currentReader.allowed, true, "v4 reader accepts the new target");
+    assert.equal(semantics.oldReader.allowed, false, "legacy v3 reader rejects v4");
+    assert.equal(semantics.oldReader.reason, "new_layer_schema");
+  } finally {
+    target.close();
+  }
+  // The independent v4 target opens normally; rollback without new facts or
+  // ongoing terms is allowed back to the still-valid v3 source.
+  const opened = LayerStore.open({ file: options.targetFile, scopeRef, bindingEpoch });
+  try {
+    assert.equal(opened.db.prepare("PRAGMA user_version").get()?.user_version, 4);
+  } finally {
+    opened.close();
+  }
+  const rollback = rollbackMigration(options);
+  assert.equal(rollback.outcome, "applied", JSON.stringify(rollback));
+});
+
+test("X06: W08 research_evolution and c08@2.0 research_question columns are copied to the v4 target and survive rollback", (t) => {
+  const src = layerSource(t);
+  const questionId = "research_question:test";
+  src.store.transaction((tx) => {
+    // The generic fixture leaves a TEXT PRIMARY KEY nullable; give the row a
+    // stable id before updating the c08@2.0 columns.
+    tx.db.prepare("UPDATE research_question SET question_id = ? WHERE question_id IS NULL").run(questionId);
+    tx.db.prepare(`UPDATE research_question SET root_question_id = ?, parent_id = ?, gap_ref = ?, change_reason = ?,
+      revision = 7, merged_into = ?, registration_id = ?, delegation_decision_id = ?, plan_revision = ?,
+      plan_digest = ?, delegated_grant_version = ? WHERE question_id = ?`).run(
+      "root:research", "parent:research", "gap:research", "split_reason", "merged:target",
+      "reg:research", "dec:research", "plan:42", "digest:research", 9, questionId,
+    );
+    tx.db.prepare(`INSERT INTO research_evolution
+      (root_question_id, question_id, action, parent_id, gap_ref, related_ids_json, change_reason, revision, actor, created_at)
+      VALUES ('root:research', ?, 'split', ?, 'gap:research', '[]', 'split_reason', 7, 'owner', ?)`).run(
+      questionId, "parent:research", src.now,
+    );
+  });
+  src.store.close();
+  chmodSync(src.file, 0o600);
+  const options = migrateOptions(src.dir, src.file, "research-target.sqlite");
+  const migrated = migrate(options);
+  assert.equal(migrated.outcome, "applied", JSON.stringify(migrated));
+  const target = new DatabaseSync(options.targetFile, { readOnly: true });
+  try {
+    const question = target.prepare(`SELECT root_question_id, parent_id, gap_ref, change_reason, revision, merged_into,
+      registration_id, delegation_decision_id, plan_revision, plan_digest, delegated_grant_version
+      FROM research_question WHERE question_id = ?`).get(questionId) as Record<string, unknown>;
+    assert.deepEqual({ ...question }, {
+      root_question_id: "root:research", parent_id: "parent:research", gap_ref: "gap:research",
+      change_reason: "split_reason", revision: 7, merged_into: "merged:target", registration_id: "reg:research",
+      delegation_decision_id: "dec:research", plan_revision: "plan:42", plan_digest: "digest:research",
+      delegated_grant_version: 9,
+    });
+    const evolution = target.prepare(`SELECT root_question_id, question_id, action, parent_id, gap_ref, revision, actor
+      FROM research_evolution WHERE root_question_id = 'root:research'`).get() as Record<string, unknown>;
+    assert.deepEqual({ ...evolution }, {
+      root_question_id: "root:research", question_id: questionId, action: "split",
+      parent_id: "parent:research", gap_ref: "gap:research", revision: 7, actor: "owner",
+    });
+  } finally {
+    target.close();
+  }
+  const rollback = rollbackMigration(options);
+  assert.equal(rollback.outcome, "applied", JSON.stringify(rollback));
+  const source = new DatabaseSync(src.file, { readOnly: true });
+  try {
+    assert.equal(Number((source.prepare("SELECT count(*) AS n FROM research_evolution WHERE root_question_id = 'root:research'")
+      .get() as { n: number }).n), 1);
+    assert.equal((source.prepare("SELECT plan_digest FROM research_question WHERE question_id = ?").get(questionId) as { plan_digest: string }).plan_digest, "digest:research");
+  } finally {
+    source.close();
+  }
 });
 
 // ---------------------------------------------------------- X10 lost original --

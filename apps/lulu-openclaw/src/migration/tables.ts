@@ -27,7 +27,7 @@ export const OWNER_TABLES: Readonly<Record<string, readonly string[]>> = Object.
     "research_meta", "research_subject", "research_question", "research_source_plan", "research_claim",
     "research_gap", "research_round", "research_document", "research_evidence_link", "research_finding",
     "research_grant", "research_cursor", "research_strategy_review", "research_source_reputation",
-    "research_reputation_event", "research_invalidation",
+    "research_reputation_event", "research_invalidation", "research_evolution",
   ],
   w09: [
     "reflection_meta", "reflection_experience", "reflection_trial", "reflection_attribution",
