@@ -65,6 +65,11 @@ export interface OwnerAttemptView {
   readonly attribution: string;
   readonly unknown: boolean;
   readonly receipts: readonly { readonly layer: string; readonly value: string; readonly source: string }[];
+  readonly idempotencyKey: string;
+  readonly routeSignal: string;
+  readonly visibility: string;
+  readonly provenance: readonly { readonly kind: string; readonly value: string; readonly segmentSeq: number | null }[];
+  readonly segments: readonly { readonly seq: number; readonly state: string; readonly source: string }[];
 }
 
 export interface OwnerResearchView {
@@ -87,6 +92,26 @@ export interface OwnerNextStep {
   readonly actions: readonly string[];
 }
 
+export interface OwnerCondition {
+  readonly code:
+    "unauthorized" | "waiting_verification" | "pending_confirmation" | "quota_exhausted"
+    | "source_incomplete" | "active_silence" | "channel_unknown";
+  readonly target?: string;
+  readonly capability?: string;
+  readonly reason: string | null;
+  readonly nextCondition: string | null;
+}
+
+export interface OwnerFailureView {
+  readonly failureKey: string;
+  readonly failureVersion: string;
+  readonly reason: string;
+  readonly nextCondition: string | null;
+  readonly deadlineRisk: string;
+  readonly noticeState: string;
+  readonly urgency: string;
+}
+
 export interface OwnerView {
   readonly capabilities: readonly CapabilityReadiness[];
   readonly targets: readonly OwnerTargetView[];
@@ -99,6 +124,11 @@ export interface OwnerView {
   readonly unknown: { readonly attempts: readonly string[]; readonly submit: string | null };
   readonly pending: { readonly inputs: number; readonly unverified: number; readonly holds: number };
   readonly nextSteps: readonly OwnerNextStep[];
+  /** Structured distinctions for the owner query (C12). */
+  readonly conditions: readonly OwnerCondition[];
+  readonly failures: readonly OwnerFailureView[];
+  /** Explicit silence / pending-confirmation / source reasons for display. */
+  readonly silence: { readonly active: boolean; readonly reasons: readonly string[] };
   readonly explanations: readonly string[];
   readonly generatedAt: number;
 }
@@ -200,12 +230,20 @@ function attemptsView(db: DatabaseSync, limit: number): OwnerAttemptView[] {
   const rowsList = rows(db, "SELECT * FROM opening_attempt ORDER BY claimed_at DESC, attempt_id DESC LIMIT ?", [limit]);
   const receipts = has(db, "publication_receipt")
     ? rows(db, "SELECT attempt_id, layer, value, source FROM publication_receipt ORDER BY id") : [];
+  const contexts = has(db, "publication_attempt_context")
+    ? new Map(rows(db, "SELECT * FROM publication_attempt_context").map((row) => [String(row.attempt_id), row]))
+    : new Map<string, Row>();
+  const provenance = has(db, "publication_provenance")
+    ? rows(db, "SELECT attempt_id, kind, value, segment_seq FROM publication_provenance ORDER BY id") : [];
+  const segments = has(db, "publication_segment")
+    ? rows(db, "SELECT attempt_id, segment_seq, state, source FROM publication_segment ORDER BY segment_seq") : [];
   return rowsList.map((row) => {
     const attemptId = String(row.attempt_id);
     const own = receipts.filter((receipt) => String(receipt.attempt_id) === attemptId)
       .map((receipt) => ({ layer: String(receipt.layer), value: String(receipt.value), source: String(receipt.source) }));
     const state = String(row.state);
     const layered = [row.host_call, row.transcript, row.channel, row.phone].map(String);
+    const context = contexts.get(attemptId);
     return {
       attemptId, state, dayId: String(row.day_id), claimedAt: Number(row.claimed_at),
       hostCall: String(row.host_call), transcript: String(row.transcript), channel: String(row.channel),
@@ -213,6 +251,16 @@ function attemptsView(db: DatabaseSync, limit: number): OwnerAttemptView[] {
       unknown: ["claimed", "handed_off"].includes(state) || layered.some((layer) => layer === "pending" || layer === "unknown")
         || own.some((receipt) => UNKNOWN_LAYERS.has(receipt.value)),
       receipts: own,
+      idempotencyKey: String(row.idempotency_key ?? ""),
+      routeSignal: context ? String(context.route_signal ?? "unknown") : "unknown",
+      visibility: context ? String(context.visibility ?? "unknown") : "unknown",
+      provenance: provenance.filter((item) => String(item.attempt_id) === attemptId).map((item) => ({
+        kind: String(item.kind), value: String(item.value),
+        segmentSeq: item.segment_seq === null || item.segment_seq === undefined ? null : Number(item.segment_seq),
+      })),
+      segments: segments.filter((item) => String(item.attempt_id) === attemptId).map((item) => ({
+        seq: Number(item.segment_seq), state: String(item.state), source: String(item.source),
+      })),
     };
   });
 }
@@ -385,6 +433,100 @@ function nextStepsFor(
   return steps;
 }
 
+function failureViews(db: DatabaseSync): OwnerFailureView[] {
+  if (!has(db, "w12_failure_notice")) return [];
+  return rows(db, "SELECT * FROM w12_failure_notice ORDER BY updated_at DESC, failure_key, failure_version").map((row) => ({
+    failureKey: String(row.failure_key), failureVersion: String(row.failure_version),
+    reason: String(row.reason),
+    nextCondition: row.next_condition === null || row.next_condition === undefined ? null : String(row.next_condition),
+    deadlineRisk: String(row.deadline_risk), noticeState: String(row.notice_state), urgency: String(row.urgency),
+  }));
+}
+
+function conditionViews(
+  db: DatabaseSync, now: number, targets: readonly OwnerTargetView[], holds: OwnerView["holds"],
+  attempts: readonly OwnerAttemptView[], usage: OwnerUsageView, research: readonly OwnerResearchView[],
+  pending: OwnerView["pending"], grants: OwnerView["grants"],
+): { conditions: OwnerCondition[]; silence: { active: boolean; reasons: string[] } } {
+  const conditions: OwnerCondition[] = [];
+  for (const target of targets) {
+    if (!grants.some((grant) => grant.target === target.target)) {
+      conditions.push({
+        code: "unauthorized", target: target.target, reason: "grant_missing_or_expired",
+        nextCondition: "explicit_owner_grant",
+      });
+    }
+  }
+  if (pending.unverified > 0) {
+    conditions.push({
+      code: "waiting_verification", reason: "unverified_input", nextCondition: "trusted_original_or_clarification",
+    });
+  }
+  if (has(db, "control_question")) {
+    for (const row of rows(db, "SELECT target_id FROM control_question WHERE state IN ('asked','pending') ORDER BY target_id")) {
+      conditions.push({
+        code: "pending_confirmation", target: String(row.target_id), reason: "clarification_pending",
+        nextCondition: "owner_answer",
+      });
+    }
+  }
+  for (const hold of holds) {
+    if (hold.reason.startsWith("unresolved:") || hold.reason.includes("ambiguous") || hold.reason.includes("clarif")) {
+      conditions.push({
+        code: "pending_confirmation", target: hold.target, reason: hold.reason, nextCondition: "owner_answer",
+      });
+    }
+  }
+  for (const meter of usage.meters) {
+    if (meter.limit !== null && meter.remaining === 0) {
+      conditions.push({
+        code: "quota_exhausted", capability: meter.meter, reason: "limit_" + meter.meter,
+        nextCondition: "wait_next_day_or_adjust_limits",
+      });
+    }
+  }
+  for (const item of research) {
+    if (item.openGaps > 0) {
+      conditions.push({
+        code: "source_incomplete", target: item.questionId, reason: "open_research_gaps",
+        nextCondition: "complete_source_read",
+      });
+    }
+  }
+  if (has(db, "research_document")) {
+    const incomplete = Number((db.prepare(
+      "SELECT count(*) AS n FROM research_document WHERE state IN ('incomplete','partial')",
+    ).get() as Row).n);
+    if (incomplete > 0) {
+      conditions.push({
+        code: "source_incomplete", reason: "research_document_incomplete", nextCondition: "read_full_source",
+      });
+    }
+  }
+  const silenceReasons: string[] = [];
+  if (has(db, "opening_cooldown")) {
+    for (const row of rows(db, "SELECT kind, key, until, reason FROM opening_cooldown WHERE until > ? ORDER BY kind, key", [now])) {
+      silenceReasons.push(`cooldown:${String(row.kind)}:${String(row.key)}:${String(row.reason)}`);
+    }
+  }
+  for (const hold of holds) {
+    if (/quiet|silence|cooldown|busy/iu.test(hold.reason)) silenceReasons.push(`held:${hold.reason}`);
+  }
+  if (silenceReasons.length > 0) {
+    conditions.push({
+      code: "active_silence", reason: silenceReasons[0] ?? "active_silence",
+      nextCondition: "quiet_or_cooldown_ends",
+    });
+  }
+  for (const attempt of attempts.filter((item) => item.unknown)) {
+    conditions.push({
+      code: "channel_unknown", target: attempt.attemptId, reason: "attempt_result_unknown",
+      nextCondition: "reconcile_with_original_attempt",
+    });
+  }
+  return { conditions, silence: { active: silenceReasons.length > 0, reasons: silenceReasons } };
+}
+
 /**
  * Owner-only, read-only explanation view. The host must authenticate the
  * current owner and binding first; a non-owner, old binding or unknown source
@@ -419,6 +561,9 @@ export function ownerQuery(options: OwnerQueryOptions): OwnerQueryResult {
   }
   const pending = { inputs: pendingInputs, unverified, holds: targets.holds.length };
   const capabilities = options.capabilities ?? [];
+  const conditionResult = conditionViews(
+    db, options.now, targets.targets, targets.holds, attempts, usage, research, pending, targets.grants,
+  );
   const view: OwnerView = {
     capabilities,
     targets: targets.targets, holds: targets.holds, restrictions: targets.restrictions, grants: targets.grants,
@@ -426,10 +571,14 @@ export function ownerQuery(options: OwnerQueryOptions): OwnerQueryResult {
     unknown: { attempts: attempts.filter((attempt) => attempt.unknown).map((attempt) => attempt.attemptId), submit: attempts.some((attempt) => attempt.unknown) ? "unknown" : null },
     pending,
     nextSteps: nextStepsFor(capabilities, targets.holds, targets.restrictions, attempts, usage, research, pending),
+    conditions: conditionResult.conditions,
+    failures: failureViews(db),
+    silence: conditionResult.silence,
     explanations: [
       "conversation_and_reminders_independent",
       "host_notes_and_sent_messages_have_their_own_deletion_controls",
       "query_has_no_side_effects",
+      "conditions_distinguish_unauthorized_waiting_pending_quota_source_silence_and_channel_unknown",
     ],
     generatedAt: options.now,
   };

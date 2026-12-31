@@ -5,6 +5,7 @@ import { openLayerDatabase } from "../../core/store/open.ts";
 import { LayerStore } from "../../core/store/store.ts";
 import { BUDGET_SCHEMA } from "../../core/budget/schema.ts";
 import { controlsSchema } from "../../core/controls/schema.ts";
+import { OPENINGS_SCHEMA } from "../../core/openings/schema.ts";
 import { ensurePublicationSchema } from "../publication/schema.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
 import { applyForgetTx, type ForgetSelectors } from "./cleanup.ts";
@@ -77,9 +78,37 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
     if (attempt) upsertRow(db, "opening_attempt", attempt);
     if (payload.meta || Array.isArray(payload.receipts)) ensurePublicationSchema(db);
     if (payload.meta) upsertRow(db, "publication_attempt_meta", payload.meta as Row);
+    if (payload.context) upsertRow(db, "publication_attempt_context", payload.context as Row);
     if (Array.isArray(payload.receipts)) {
       for (const receipt of payload.receipts as Row[]) upsertRow(db, "publication_receipt", receipt);
     }
+    if (Array.isArray(payload.provenance)) {
+      for (const row of payload.provenance as Row[]) upsertRow(db, "publication_provenance", row);
+    }
+    if (Array.isArray(payload.segments)) {
+      for (const row of payload.segments as Row[]) upsertRow(db, "publication_segment", row);
+    }
+    if (payload.invitation) {
+      db.exec(OPENINGS_SCHEMA);
+      upsertRow(db, "opening_invitation", payload.invitation as Row);
+    }
+    if (Array.isArray(payload.invitationEvidence)) {
+      db.exec(OPENINGS_SCHEMA);
+      for (const row of payload.invitationEvidence as Row[]) upsertRow(db, "opening_invitation_evidence", row);
+    }
+    return;
+  }
+  if (increment.kind === "invitation") {
+    db.exec(OPENINGS_SCHEMA);
+    if (payload.invitation) upsertRow(db, "opening_invitation", payload.invitation as Row);
+    if (Array.isArray(payload.evidence)) {
+      for (const row of payload.evidence as Row[]) upsertRow(db, "opening_invitation_evidence", row);
+    }
+    return;
+  }
+  if (increment.kind === "term") {
+    db.exec("CREATE TABLE IF NOT EXISTS grant_term_v2 (grant_id TEXT PRIMARY KEY, term_kind TEXT NOT NULL, term_source TEXT NOT NULL, expires_at INTEGER, next_review_at INTEGER, received_at INTEGER, version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    if (payload.term) upsertRow(db, "grant_term_v2", payload.term as Row);
     return;
   }
   if (increment.kind === "usage") {
@@ -234,7 +263,38 @@ export function journalAttempt(store: LayerStore, attemptId: string, journalFile
     ? rowOrUndefined(store.db, "SELECT * FROM publication_attempt_meta WHERE attempt_id = ?", attemptId) : undefined;
   const receipts = has(store.db, "publication_receipt")
     ? store.db.prepare("SELECT * FROM publication_receipt WHERE attempt_id = ? ORDER BY id").all(attemptId) as Row[] : [];
-  return appendIncrement(journalFile, "attempt", { attempt, ...(meta ? { meta } : {}), receipts }, now);
+  const context = has(store.db, "publication_attempt_context")
+    ? rowOrUndefined(store.db, "SELECT * FROM publication_attempt_context WHERE attempt_id = ?", attemptId) : undefined;
+  const provenance = has(store.db, "publication_provenance")
+    ? store.db.prepare("SELECT * FROM publication_provenance WHERE attempt_id = ? ORDER BY id").all(attemptId) as Row[] : [];
+  const segments = has(store.db, "publication_segment")
+    ? store.db.prepare("SELECT * FROM publication_segment WHERE attempt_id = ? ORDER BY segment_seq").all(attemptId) as Row[] : [];
+  const invitation = has(store.db, "opening_invitation")
+    ? rowOrUndefined(store.db, "SELECT * FROM opening_invitation WHERE attempt_id = ?", attemptId) : undefined;
+  const invitationEvidence = has(store.db, "opening_invitation_evidence")
+    ? store.db.prepare("SELECT * FROM opening_invitation_evidence WHERE attempt_id = ? ORDER BY recorded_at").all(attemptId) as Row[] : [];
+  return appendIncrement(journalFile, "attempt", {
+    attempt, ...(meta ? { meta } : {}), ...(context ? { context } : {}), receipts,
+    provenance, segments, ...(invitation ? { invitation } : {}), invitationEvidence,
+  }, now);
+}
+
+/** Append an invitation (with evidence) increment for restore. */
+export function journalInvitation(store: LayerStore, attemptId: string, journalFile: string, now = Date.now()): number | null {
+  if (!has(store.db, "opening_invitation")) return null;
+  const invitation = rowOrUndefined(store.db, "SELECT * FROM opening_invitation WHERE attempt_id = ?", attemptId);
+  if (!invitation) return null;
+  const evidence = has(store.db, "opening_invitation_evidence")
+    ? store.db.prepare("SELECT * FROM opening_invitation_evidence WHERE attempt_id = ? ORDER BY recorded_at").all(attemptId) as Row[] : [];
+  return appendIncrement(journalFile, "invitation", { invitation, evidence }, now);
+}
+
+/** Append a grant-term increment (fixed or until_cancelled) for restore. */
+export function journalGrantTerm(store: LayerStore, grantId: string, journalFile: string, now = Date.now()): number | null {
+  if (!has(store.db, "grant_term_v2")) return null;
+  const term = rowOrUndefined(store.db, "SELECT * FROM grant_term_v2 WHERE grant_id = ?", grantId);
+  if (!term) return null;
+  return appendIncrement(journalFile, "term", { term }, now);
 }
 
 export function journalBudgetUsage(store: LayerStore, dayId: string, journalFile: string, now = Date.now()): number | null {

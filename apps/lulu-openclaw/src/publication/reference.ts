@@ -265,6 +265,18 @@ export class ReferenceBook {
     });
   }
 
+  /** Revoke every live platform mapping of one original attempt (withdraw). */
+  revokeForAttempt(attemptId: string, at = this.#now()): { outcome: "applied" | "denied"; reason: string | null; revoked: number } {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      const result = tx.db.prepare(
+        "UPDATE publication_reference SET revoked_at = ? WHERE attempt_id = ? AND revoked_at IS NULL",
+      ).run(at, attemptId);
+      const revoked = Number(result.changes);
+      return { outcome: revoked > 0 ? "applied" : "denied", reason: revoked > 0 ? null : "no_live_reference", revoked };
+    });
+  }
+
   references(): ReferenceRecord[] {
     return this.#store.transaction((tx) => {
       this.#ensure(tx);

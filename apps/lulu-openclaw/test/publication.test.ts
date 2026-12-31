@@ -153,6 +153,9 @@ function pubRig(t: TestContext, options: PubRigOptions = {}) {
     externalDelivery: options.externalDelivery ?? "closed",
     budget: { timeZone: "Asia/Shanghai" },
     owner: { senderId: "owner-dm", channel: "openclaw-weixin", accountId: "bot" },
+    // These tests pin the explicit c11@1.0 compatibility table. New c11@2.0
+    // semantics are covered in publication-c.test.ts.
+    ruleVersion: "c11@1.0",
   });
   const publisher = buildPublisher(env.store, book, controls, host, recheck);
   const budget = () => env.store.transaction((tx) => usage(tx, {}, { timeZone: "Asia/Shanghai" }));

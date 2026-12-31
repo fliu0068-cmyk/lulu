@@ -113,3 +113,37 @@ backups so an ordinary backup cannot roll it back).
   session, external delivery closed) and W04 budget wiring are formal.
 - The `w12_cleanup_run` expiry marker accumulates one small run row per
   startup; it contains no content.
+
+## C12@2.0 additions (L10-1231-C)
+
+- **Terms** (`terms.ts`, table `grant_term_v2`): `defineGrantTerm/grantTerm`
+  model `fixed` explicit, `fixed` `default_short` (7 days from the first
+  trusted receipt, never extended by replay), `until_cancelled` +
+  `next_review_at`. Legacy finite grants stay finite; a missing/null old term
+  is `unprovable` (capability closed), never ongoing. `inspectSemantics`
+  exposes current/old reader hooks: an unknown publication rule/term/version is
+  rejected; the old reader rejects c11@2.0 and ongoing terms. Rollback is
+  denied with `ongoing_term_unrepresentable`/`unknown_term_semantics` when the
+  old source cannot represent the target. The final W01/W03 schema bump and
+  authoritative term columns remain an integration step owned by W01/W03 (see
+  the C delivery report for the exact requested change).
+- **Cleanup order**: `CLEANUP_FORGET_STEPS[0] = block_invalid`, which blocks
+  invalid content/revoked roots first, then runs W09 `runReflectionRecompute`
+  and `ReflectionBook.reconcile`, and only then W12 physical cleanup steps.
+  Both the forget worker and startup `runExpiryCleanup` use this order;
+  interrupted runs resume from the cursor. Forged/cancelled invitations are
+  withdrawn (`response_state='withdrawn'`), invitation evidence and send
+  linkage of forgotten attempts are removed, invitation/derived rows are not
+  revived, independent evidence and content-free `replay_mark`/attempt keys
+  stay.
+- **Restore increments**: `attempt` now also carries publication context,
+  provenance, segments, invitation and invitation evidence;
+  `journalInvitation` and `journalGrantTerm` add `invitation` and `term`
+  increments. A restored old snapshot with a complete deletion increment
+  cannot revive forgotten content, a stop rule, a withdrawn invitation or a
+  known-deleted derived object; an unknown attempt stays unknown.
+- **Failure state** lives in `src/status/failure.ts` (`w12_failure_notice`):
+  `reason/next_condition/deadline_risk/notice_state`, bounded retry inside the
+  original schedule/deadline/budget, recovery with no added notice, urgent
+  notice deduplicated per failure version across endpoints, unknown external
+  handoff reconcile-only.

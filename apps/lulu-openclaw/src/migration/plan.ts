@@ -6,6 +6,7 @@ import { openLayerDatabase, openPreviewReadOnly } from "../../core/store/open.ts
 import { LAYER_FORMAT, LAYER_SCHEMA_VERSION } from "../../core/store/schema.ts";
 import { defaultPlanFile, defaultPointerFile, readPlan, readPointer, writePlan } from "./pointer.ts";
 import { allOwnedTables, OWNER_ORDER, OWNER_TABLES } from "./tables.ts";
+import { inspectSemantics } from "./terms.ts";
 import type { MigrationOptions, MigrationPlan, QuarantinedItem, RecordCounts } from "./types.ts";
 
 export const W12_CONVERTER_VERSION = 1;
@@ -148,6 +149,10 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
       throw new StorageError("identity", "Layer source belongs to a different scope or binding");
     }
     const names = tableNames(db);
+    const semantics = inspectSemantics(db, options.now ? options.now() : Date.now());
+    if (!semantics.currentReader.allowed) {
+      throw new StorageError("invalid", `Unsupported layer semantics: ${semantics.currentReader.reason ?? "unknown_semantics"}`);
+    }
     const state = db.prepare("SELECT * FROM scope_state WHERE id = 1").get() as Row | undefined;
     if (!state) throw new StorageError("invalid", "Layer source scope state is missing");
     const inbound = names.has("inbound_event")
@@ -190,6 +195,16 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
       }
       if (Object.keys(counts).length > 0) recordCounts[owner] = counts;
     }
+    // Newer 2.1 records owned by another package (registration, clarification,
+    // terms, send linkage, ...) are covered by a generic extract so a new
+    // table is never silently dropped by migration. W12 metadata is excluded.
+    const owned = new Set(allOwnedTables());
+    const extra: Record<string, number> = {};
+    for (const table of names) {
+      if (table.startsWith("sqlite_") || table.startsWith("w12_") || table === "store_meta" || owned.has(table)) continue;
+      extra[table] = Number((db.prepare(`SELECT count(*) AS n FROM "${table.replaceAll('"', '""')}"`).get() as Row).n);
+    }
+    if (Object.keys(extra).length > 0) recordCounts.other = extra;
     return {
       kind: "layer", file: options.sourceFile, version: LAYER_SCHEMA_VERSION, format: LAYER_FORMAT, fingerprint,
       scopeRef: String(meta.scope_ref), bindingEpoch: String(meta.binding_epoch),

@@ -13,6 +13,10 @@ export const OWNER_TABLES: Readonly<Record<string, readonly string[]>> = Object.
     "control_meta", "control_grant", "control_restriction", "control_subscription", "control_skip", "control_content",
     "control_target_map", "control_evidence_link", "control_applied_event", "control_log", "control_question",
     "control_replay", "control_pending_result",
+    // c-core C03/C04 (commit e81e90a): stable decisions, event-local slots,
+    // research registration todo and authoritative per-grant term metadata.
+    "control_decision", "control_event_slot", "control_registration", "control_grant_term",
+    "grant_term_v2",
   ],
   w04: ["budget_meta", "budget_day", "budget_entry", "budget_carry"],
   w06: [
@@ -36,7 +40,11 @@ export const OWNER_TABLES: Readonly<Record<string, readonly string[]>> = Object.
     "opening_invitation", "opening_invitation_evidence", "opening_feedback", "opening_activity",
     "opening_cooldown",
   ],
-  w11: ["publication_meta", "publication_attempt_meta", "publication_receipt", "publication_reference", "publication_correction"],
+  w11: [
+    "publication_meta", "publication_attempt_meta", "publication_attempt_context",
+    "publication_provenance", "publication_provenance_quarantine", "publication_segment",
+    "publication_receipt", "publication_reference", "publication_correction",
+  ],
 });
 
 export const OWNER_ORDER: readonly string[] = Object.freeze(Object.keys(OWNER_TABLES));
