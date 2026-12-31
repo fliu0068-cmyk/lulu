@@ -573,3 +573,219 @@ test("E step2 interruption: a crashed started round is marked interrupted withou
   assert.equal(abortRig.book.rounds(idB).filter((round) => round.status === "interrupted").length, 1);
   assert.equal(abortRig.book.rounds(idB).filter((round) => round.status === "completed").length, 1);
 });
+
+test("E step3 revoke: stop after a closed all-resolved question invalidates its current evidence/claims/findings without resurrecting it; a still-valid closed control stays unchanged and replay is idempotent", async (t) => {
+  const adapter = new LocalSourceAdapter({
+    candidates: [
+      candidate(URL_A1, { sourceId: "source-alpha-archive", family: "fam-alpha-archive", terms: [TERM_RELEASE] }),
+      candidate(URL_B1, { sourceId: "source-beta-advisory", family: "fam-beta-advisory", terms: [TERM_SECURITY] }),
+    ],
+    pages: [
+      page(URL_A1, {
+        sourceId: "source-alpha-archive", family: "fam-alpha-archive", claimText: CLAIM_RELEASE,
+        tail: "The closed release question learned this from a verified full-text read.",
+      }),
+      page(URL_B1, {
+        sourceId: "source-beta-advisory", family: "fam-beta-advisory", claimText: CLAIM_SECURITY,
+        tail: "The closed security question learned this from a verified full-text read.",
+      }),
+    ],
+  });
+  const rig = makeRig(t, { catalog: makeCatalog({ singleSourceOk: true }), adapter });
+  const t0 = rig.clock.at;
+  assert.equal(delegate(rig.controls, t0, "project-alpha-release", OWNER_RELEASE).results[0]?.result, "applied");
+  assert.equal(delegate(rig.controls, t0, "project-alpha-security", OWNER_SECURITY, "msg:security").results[0]?.result, "applied");
+  const first = await rig.book.cycle();
+  assert.deepEqual(first.registrations?.map((entry) => entry.outcome), ["registered", "registered"]);
+  const idA = rig.book.delegationQuestionId("project-alpha-release");
+  const idB = rig.book.delegationQuestionId("project-alpha-security");
+  for (const id of [idA, idB]) {
+    assert.equal(rig.book.question(id)!.status, "closed");
+    assert.equal(rig.book.question(id)!.grantState, "valid");
+    assert.equal(rig.book.claims(id)[0]!.status, "support");
+    assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 1);
+    assert.equal(rig.book.findings(id, { currentOnly: true }).length, 1);
+  }
+  const searches = adapter.searchLog.length;
+  const reads = adapter.readLog.length;
+  const findingA = rig.book.findings(idA, { currentOnly: true })[0]!;
+  const findingB = rig.book.findings(idB, { currentOnly: true })[0]!;
+  const evidenceVersionA = rig.book.evidence(idA, { currentOnly: true })[0]!;
+  const evidenceVersionB = rig.book.evidence(idB, { currentOnly: true })[0]!;
+
+  // Control wake while both grants are still valid: neither closed question is
+  // re-opened, re-read or stripped of its legitimate finished evidence.
+  rig.clock.at = t0 + 2 * HOUR;
+  const control = await rig.book.cycle();
+  assert.equal(control.steps.length, 0);
+  assert.equal(adapter.searchLog.length, searches);
+  assert.equal(adapter.readLog.length, reads);
+  for (const [id, finding, evidence] of [
+    [idA, findingA, evidenceVersionA], [idB, findingB, evidenceVersionB],
+  ] as const) {
+    assert.equal(rig.book.question(id)!.status, "closed");
+    assert.equal(rig.book.question(id)!.grantState, "valid");
+    assert.equal(rig.book.claims(id)[0]!.status, "support");
+    assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 1);
+    assert.equal(rig.book.findings(id, { currentOnly: true })[0]!.version, finding.version);
+    assert.equal(rig.book.evidence(id, { currentOnly: true })[0]!.version, evidence.version);
+    assert.equal(rig.book.evidence(id, { currentOnly: true })[0]!.verdict, "supports");
+  }
+  assert.equal(rig.book.gaps(idA, { openOnly: true }).length, 0);
+  assert.equal(tableCount(rig.store, "SELECT count(*) AS n FROM research_invalidation"), 0);
+
+  // Owner stops research on the security question only. The next wake must
+  // invalidate that closed question's current evidence/claims/findings (not
+  // just prevent future reads), keep it closed, and leave the still-valid
+  // closed release question untouched.
+  assert.equal(stopResearch(rig.controls, t0 + 2 * HOUR + 100, "project-alpha-security", "停止安全公告研究").results[0]?.result, "applied");
+  rig.clock.at = t0 + 2 * HOUR + 1_000;
+  const afterStop = await rig.book.cycle();
+  assert.equal(afterStop.steps.length, 0);
+  assert.equal(adapter.searchLog.length, searches, "no new search after the stop");
+  assert.equal(adapter.readLog.length, reads, "no new read after the stop");
+  const revoked = rig.book.question(idB)!;
+  assert.equal(revoked.status, "closed", "a revoked closed question is not resurrected as waiting");
+  assert.equal(revoked.grantState, "revoked");
+  assert.equal(revoked.lastReason, "restricted:stop");
+  assert.equal(rig.book.claims(idB)[0]!.status, "unknown", "the revoked claim view is no longer assertive");
+  assert.equal(rig.book.evidence(idB, { currentOnly: true }).length, 0);
+  assert.equal(rig.book.evidence(idB).length, 1);
+  assert.equal(rig.book.evidence(idB)[0]!.state, "invalid");
+  assert.equal(rig.book.findings(idB, { currentOnly: true }).length, 0);
+  assert.equal(rig.book.findings(idB).length, 1);
+  assert.equal(rig.book.findings(idB)[0]!.state, "invalid");
+  assert.equal(tableCount(rig.store,
+    "SELECT count(*) AS n FROM research_document WHERE question_id = '" + idB + "' AND state = 'invalid' AND record_json = '{}'"), 1);
+  assert.equal(tableCount(rig.store,
+    "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + idB + "'"), 1);
+  assert.equal(tableCount(rig.store,
+    "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + idB + "' AND reason = 'restricted:stop'"), 1);
+  // The control (release) remains supported with current evidence/finding.
+  const controlAfter = rig.book.question(idA)!;
+  assert.equal(controlAfter.status, "closed");
+  assert.equal(controlAfter.grantState, "valid");
+  assert.equal(rig.book.claims(idA)[0]!.status, "support");
+  assert.equal(rig.book.evidence(idA, { currentOnly: true }).length, 1);
+  assert.equal(rig.book.evidence(idA, { currentOnly: true })[0]!.version, evidenceVersionA.version);
+  assert.equal(rig.book.findings(idA, { currentOnly: true }).length, 1);
+  assert.equal(rig.book.findings(idA, { currentOnly: true })[0]!.version, findingA.version);
+  assert.equal(tableCount(rig.store,
+    "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + idA + "'"), 0);
+
+  // Replays at the same and later times do not run a second invalidation, do
+  // not perform source I/O and do not resurrect old content.
+  for (const at of [t0 + 2 * HOUR + 2_000, t0 + DAY + 2 * HOUR]) {
+    rig.clock.at = at;
+    const replay = await rig.book.cycle();
+    assert.equal(replay.steps.length, 0);
+    assert.equal(adapter.searchLog.length, searches);
+    assert.equal(adapter.readLog.length, reads);
+    assert.equal(rig.book.question(idB)!.status, "closed");
+    assert.equal(rig.book.question(idB)!.grantState, "revoked");
+    assert.equal(rig.book.claims(idB)[0]!.status, "unknown");
+    assert.equal(rig.book.evidence(idB, { currentOnly: true }).length, 0);
+    assert.equal(rig.book.findings(idB, { currentOnly: true }).length, 0);
+    assert.equal(tableCount(rig.store,
+      "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + idB + "'"), 1,
+    "grant_state revoked makes repeated sweeps/replays idempotent");
+    assert.equal(rig.book.claims(idA)[0]!.status, "support");
+    assert.equal(rig.book.evidence(idA, { currentOnly: true }).length, 1);
+    assert.equal(rig.book.findings(idA, { currentOnly: true }).length, 1);
+  }
+});
+
+test("E step3 expiry: a closed question with current evidence is invalidated when its fixed-term grant expires; the still-valid control is unchanged and later sweeps are idempotent with no new reads", async (t) => {
+  const adapter = new LocalSourceAdapter({
+    candidates: [
+      candidate(URL_A1, { sourceId: "source-alpha-archive", family: "fam-alpha-archive", terms: [TERM_RELEASE] }),
+      candidate(URL_B1, { sourceId: "source-beta-advisory", family: "fam-beta-advisory", terms: [TERM_SECURITY] }),
+    ],
+    pages: [
+      page(URL_A1, {
+        sourceId: "source-alpha-archive", family: "fam-alpha-archive", claimText: CLAIM_RELEASE,
+        tail: "The closed release question learned this from a verified full-text read.",
+      }),
+      page(URL_B1, {
+        sourceId: "source-beta-advisory", family: "fam-beta-advisory", claimText: CLAIM_SECURITY,
+        tail: "The closed security question learned this from a verified full-text read.",
+      }),
+    ],
+  });
+  const rig = makeRig(t, { catalog: makeCatalog({ singleSourceOk: true }), adapter });
+  const t0 = rig.clock.at;
+  // Both short delegations expire at t0 + 7 days.
+  assert.equal(delegate(rig.controls, t0, "project-alpha-release", OWNER_RELEASE).results[0]?.result, "applied");
+  assert.equal(delegate(rig.controls, t0, "project-alpha-security", OWNER_SECURITY, "msg:security").results[0]?.result, "applied");
+  const first = await rig.book.cycle();
+  assert.deepEqual(first.registrations?.map((entry) => entry.outcome), ["registered", "registered"]);
+  const idA = rig.book.delegationQuestionId("project-alpha-release");
+  const idB = rig.book.delegationQuestionId("project-alpha-security");
+  for (const id of [idA, idB]) {
+    assert.equal(rig.book.question(id)!.status, "closed");
+    assert.equal(rig.book.claims(id)[0]!.status, "support");
+    assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 1);
+    assert.equal(rig.book.findings(id, { currentOnly: true }).length, 1);
+  }
+  const searches = adapter.searchLog.length;
+  const reads = adapter.readLog.length;
+  // Before the short-term expiry (6 days, boundary excluded): the closed
+  // question keeps its evidence, claims and finding untouched.
+  rig.clock.at = t0 + 6 * DAY;
+  const beforeExpiry = await rig.book.cycle();
+  assert.equal(beforeExpiry.steps.length, 0);
+  assert.equal(adapter.searchLog.length, searches);
+  assert.equal(adapter.readLog.length, reads);
+  for (const id of [idA, idB]) {
+    assert.equal(rig.book.question(id)!.status, "closed");
+    assert.equal(rig.book.question(id)!.grantState, "valid");
+    assert.equal(rig.book.claims(id)[0]!.status, "support");
+    assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 1);
+    assert.equal(rig.book.findings(id, { currentOnly: true }).length, 1);
+  }
+  assert.equal(tableCount(rig.store, "SELECT count(*) AS n FROM research_invalidation"), 0);
+
+  // After expiry: W03 evaluate reports grant_expired; the sweep invalidates
+  // both closed questions' current evidence/claims/findings with no new
+  // queries/reads and no extension or renewal of the expired grants.
+  rig.clock.at = t0 + 7 * DAY + HOUR;
+  const afterExpiry = await rig.book.cycle();
+  assert.equal(afterExpiry.steps.length, 0);
+  assert.equal(adapter.searchLog.length, searches);
+  assert.equal(adapter.readLog.length, reads);
+  for (const id of [idA, idB]) {
+    const expired = rig.book.question(id)!;
+    assert.equal(expired.status, "closed");
+    assert.equal(expired.grantState, "revoked");
+    assert.equal(expired.lastReason, "grant_expired");
+    assert.equal(rig.book.claims(id)[0]!.status, "unknown");
+    assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 0);
+    assert.equal(rig.book.evidence(id)[0]!.state, "invalid");
+    assert.equal(rig.book.findings(id, { currentOnly: true }).length, 0);
+    assert.equal(tableCount(rig.store,
+      "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + id + "' AND reason = 'grant_expired'"), 1);
+  }
+  assert.equal(rig.controls.evaluate({
+    target: "project-alpha-release", purpose: "research", now: rig.clock.at,
+  }).allowed, false);
+  assert.equal(rig.controls.registrationForTarget("project-alpha-release")!.state, "registered",
+    "the closed/expired research does not renew or extend the W03 grant");
+  // Later replays/sweeps are idempotent: no second invalidation row, no I/O,
+  // and the revoked closed questions stay closed/unreadable.
+  for (const at of [rig.clock.at + 2 * HOUR, rig.clock.at + DAY]) {
+    rig.clock.at = at;
+    const replay = await rig.book.cycle();
+    assert.equal(replay.steps.length, 0);
+    assert.equal(adapter.searchLog.length, searches);
+    assert.equal(adapter.readLog.length, reads);
+    for (const id of [idA, idB]) {
+      assert.equal(rig.book.question(id)!.status, "closed");
+      assert.equal(rig.book.question(id)!.grantState, "revoked");
+      assert.equal(rig.book.claims(id)[0]!.status, "unknown");
+      assert.equal(rig.book.evidence(id, { currentOnly: true }).length, 0);
+      assert.equal(rig.book.findings(id, { currentOnly: true }).length, 0);
+      assert.equal(tableCount(rig.store,
+        "SELECT count(*) AS n FROM research_invalidation WHERE question_id = '" + id + "'"), 1);
+    }
+  }
+});
