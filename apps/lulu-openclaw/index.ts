@@ -1,12 +1,16 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
   ControlBook, InterestBook, OpeningBook, ReflectionBook, ResearchBook, ResearchReflectionAdapter,
   type OpeningComparisonView, type OpeningModelReply, type ResearchSourceContext,
   type ResearchSourceGroup, type ResearchSourceProvider, type ResearchRegistrationPlan,
-  type ResearchBookOptions,
+  type ResearchBookOptions, type OpeningExternalPolicySnapshot, type OpeningWechatPermission,
+  type OpeningWechatCapability, type OpeningWechatEligibility, type OpeningListenerState,
+  type OpeningChannelHealth, type OpeningWechatAvailability, type OpeningPetState,
+  type OpeningExternalPolicyPort,
 } from "./core/index.ts";
 import { config, configSchema, layer10Policy, main, sessionKey, version, type Config } from "./src/config.ts";
 import { pdfTool } from "./src/desktop.ts";
@@ -18,7 +22,7 @@ import {
   answerClarificationTool, ownerStatusTool, requestDelegationTool,
 } from "./src/observation/tools.ts";
 import { guardedFullRead, guardedRead, research } from "./src/research.ts";
-import { PublicationBook } from "./src/publication/index.ts";
+import { PublicationBook, publicationChannelBindingRef } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
 import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
 import { createComputeRuntime, type ComputeRuntime } from "./src/compute/index.ts";
@@ -63,18 +67,211 @@ function testControlPort(): number | undefined {
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
 }
 
+// ---- W13 test-only channel policy seam -------------------------------------
+//
+// Decisions 08/09 need host facts (independent WeChat permission, channel
+// capability/eligibility, listener, inbound/outbound health, availability,
+// binding/route revision/channel binding, pet online/offline/unknown with a
+// trusted observation time, mute). No product provider supplies those facts
+// today, so production keeps external delivery closed and no policy port is
+// installed. An isolated E2 harness may supply a synthetic snapshot through a
+// loopback-only file/HTTP seam:
+//   LULU_TEST_CONTROL_PORT        loopback control server (already required)
+//   LULU_TEST_CHANNEL_POLICY_FILE absolute path to a private JSON file read at
+//                                 service start; absent/invalid => seam off
+//   POST /channel-policy          update synthetic facts at run time
+//   LULU_TEST_EXTERNAL_DELIVERY   "1" permits the synthetic seam to request
+//                                 external delivery; default/absent => closed
+// The seam never reads product settings, never infers permission from a
+// main-session opening grant and is unreachable from plugin JSON or chat.
+export interface TestChannelPolicy {
+  readonly enabled: boolean;
+  readonly permission: OpeningWechatPermission;
+  readonly capability: OpeningWechatCapability;
+  readonly eligibility: OpeningWechatEligibility;
+  readonly listener: OpeningListenerState;
+  readonly inbound: OpeningChannelHealth;
+  readonly outbound: OpeningChannelHealth;
+  readonly availability: OpeningWechatAvailability;
+  readonly muted: boolean | "unknown";
+  readonly bindingEpoch: string | null;
+  readonly routeRef: string | null;
+  readonly routeRevision: string | null;
+  readonly channelBindingRef: string | null;
+  readonly channel: string | null;
+  readonly accountId: string | null;
+  readonly petState: OpeningPetState;
+  readonly petObservedAt: number | null;
+  readonly observedAt: number | null;
+  /** Synthetic statement that the fixed host's approved route is available. */
+  readonly hostDeliveryApproved: boolean;
+  /** Only effective together with LULU_TEST_EXTERNAL_DELIVERY=1. */
+  readonly externalDelivery: "closed" | "enabled";
+}
+
+const TEST_CHANNEL_DEFAULT: TestChannelPolicy = {
+  enabled: false,
+  permission: "unverified",
+  capability: "unknown",
+  eligibility: "unknown",
+  listener: "unknown",
+  inbound: "unknown",
+  outbound: "unknown",
+  availability: "unknown",
+  muted: "unknown",
+  bindingEpoch: null,
+  routeRef: null,
+  routeRevision: null,
+  channelBindingRef: null,
+  channel: null,
+  accountId: null,
+  petState: "unknown",
+  petObservedAt: null,
+  observedAt: null,
+  hostDeliveryApproved: false,
+  externalDelivery: "closed",
+};
+
+const TEST_CHANNEL_POLICY_ENV = "LULU_TEST_CHANNEL_POLICY_FILE";
+const TEST_EXTERNAL_DELIVERY_ENV = "LULU_TEST_EXTERNAL_DELIVERY";
+
+function textOrNull(value: unknown, max = 512): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > max || value.trim() !== value) {
+    throw Error("bad_channel_policy_text");
+  }
+  return value;
+}
+
+/** Validate a synthetic channel policy patch. Unknown fields/invalid values
+ *  fail the whole update (the previous policy stays in force). */
+export function testChannelPolicy(input: unknown, base: TestChannelPolicy = TEST_CHANNEL_DEFAULT): TestChannelPolicy {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("bad_channel_policy");
+  const data = input as Record<string, unknown>;
+  const allowed = new Set([
+    "enabled", "permission", "capability", "eligibility", "listener", "inbound", "outbound",
+    "availability", "muted", "bindingEpoch", "routeRef", "routeRevision", "channelBindingRef",
+    "channel", "accountId", "petState", "petObservedAt", "observedAt", "hostDeliveryApproved",
+    "externalDelivery", "reset",
+  ]);
+  if (Object.keys(data).some((key) => !allowed.has(key))) throw Error("unknown_channel_policy_field");
+  if (data.reset === true) return { ...TEST_CHANNEL_DEFAULT };
+  const oneOf = <T extends string>(value: unknown, list: readonly T[], fallback: T): T => {
+    if (value === undefined) return fallback;
+    if (typeof value !== "string" || !list.includes(value as T)) throw Error("bad_channel_policy_enum");
+    return value as T;
+  };
+  const whole = (value: unknown, fallback: number | null): number | null => {
+    if (value === undefined) return fallback;
+    if (value === null) return null;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("bad_channel_policy_time");
+    return value;
+  };
+  const boolean = (value: unknown, fallback: boolean): boolean => {
+    if (value === undefined) return fallback;
+    if (typeof value !== "boolean") throw Error("bad_channel_policy_boolean");
+    return value;
+  };
+  let muted: boolean | "unknown" = base.muted;
+  if (data.muted !== undefined) {
+    if (data.muted !== "unknown" && typeof data.muted !== "boolean") throw Error("bad_channel_policy_muted");
+    muted = data.muted;
+  }
+  return {
+    enabled: boolean(data.enabled, base.enabled),
+    permission: oneOf(data.permission, ["granted", "not_requested", "revoked", "unverified"] as const, base.permission),
+    capability: oneOf(data.capability, ["ready", "not_ready", "unknown"] as const, base.capability),
+    eligibility: oneOf(data.eligibility, ["eligible", "ineligible", "unknown"] as const, base.eligibility),
+    listener: oneOf(data.listener, ["unique", "duplicate", "none", "unknown"] as const, base.listener),
+    inbound: oneOf(data.inbound, ["healthy", "degraded", "unknown"] as const, base.inbound),
+    outbound: oneOf(data.outbound, ["healthy", "degraded", "unknown"] as const, base.outbound),
+    availability: oneOf(data.availability, ["available", "unavailable", "unknown"] as const, base.availability),
+    muted,
+    bindingEpoch: data.bindingEpoch === undefined ? base.bindingEpoch : textOrNull(data.bindingEpoch),
+    routeRef: data.routeRef === undefined ? base.routeRef : textOrNull(data.routeRef),
+    routeRevision: data.routeRevision === undefined ? base.routeRevision : textOrNull(data.routeRevision),
+    channelBindingRef: data.channelBindingRef === undefined ? base.channelBindingRef : textOrNull(data.channelBindingRef),
+    channel: data.channel === undefined ? base.channel : textOrNull(data.channel, 128),
+    accountId: data.accountId === undefined ? base.accountId : textOrNull(data.accountId, 128),
+    petState: oneOf(data.petState, ["online", "offline", "unknown"] as const, base.petState),
+    petObservedAt: whole(data.petObservedAt, base.petObservedAt),
+    observedAt: whole(data.observedAt, base.observedAt),
+    hostDeliveryApproved: boolean(data.hostDeliveryApproved, base.hostDeliveryApproved),
+    externalDelivery: oneOf(data.externalDelivery, ["closed", "enabled"] as const, base.externalDelivery),
+  };
+}
+
+export function testChannelPolicySnapshot(
+  policy: TestChannelPolicy, now: number,
+): OpeningExternalPolicySnapshot {
+  const binding = policy.bindingEpoch !== null && policy.routeRef !== null && policy.routeRevision !== null
+    ? {
+      bindingEpoch: policy.bindingEpoch, routeRef: policy.routeRef, routeRevision: policy.routeRevision,
+      ...(policy.channelBindingRef !== null ? { channelBindingRef: policy.channelBindingRef } : {}),
+    } : null;
+  return {
+    observedAt: policy.observedAt ?? now,
+    permission: policy.permission,
+    capability: policy.capability,
+    eligibility: policy.eligibility,
+    listener: policy.listener,
+    inbound: policy.inbound,
+    outbound: policy.outbound,
+    availability: policy.availability,
+    binding,
+    pet: { state: policy.petState, observedAt: policy.petObservedAt },
+    muted: policy.muted,
+  };
+}
+
+/** Read the boot-time synthetic policy file. Requires the loopback control
+ *  port; the file path must be absolute. Absent/invalid => seam disabled. */
+function testChannelPolicyFile(): TestChannelPolicy {
+  if (testControlPort() === undefined) return { ...TEST_CHANNEL_DEFAULT };
+  const path = process.env[TEST_CHANNEL_POLICY_ENV];
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\u0000")) {
+    return { ...TEST_CHANNEL_DEFAULT };
+  }
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return testChannelPolicy(raw, TEST_CHANNEL_DEFAULT);
+  } catch {
+    return { ...TEST_CHANNEL_DEFAULT };
+  }
+}
+
+function testExternalDeliveryAllowed(): boolean {
+  return testControlPort() !== undefined && process.env[TEST_EXTERNAL_DELIVERY_ENV] === "1";
+}
+
 interface TestControl {
   readonly now: () => number;
   readonly schedule: (job: ScheduledJob) => void;
+  readonly channelPolicy: () => TestChannelPolicy;
+  readonly setChannelPolicy: (patch: unknown) => TestChannelPolicy;
+  readonly channelSeam: boolean;
+  readonly route: () => { readonly routeRef: string } | undefined;
+  readonly deliveryApproved: () => boolean;
+  readonly channelIdentity: () => { readonly channel: string; readonly accountId: string } | undefined;
+  readonly externalDelivery: () => "closed" | "enabled";
 }
 
-function startTestControl(port: number, log: (event: string) => void): TestControl {
+function startTestControl(
+  port: number, log: (event: string) => void, initialChannel: TestChannelPolicy,
+): TestControl {
   // Optional initial test time (ms). Set before the plugin service starts so
   // jobs are scheduled relative to the controlled clock from the first wake.
   const initial = process.env.LULU_TEST_CONTROL_NOW;
   let now = initial !== undefined && /^\d{13,15}$/u.test(initial) && Number.isSafeInteger(Number(initial))
     ? Number(initial) : Date.now();
   let busy = false;
+  let channel = { ...initialChannel };
+  // The seam is fixed at service start: a file supplied by the isolated
+  // harness enables it. Without that file the loopback server can never turn
+  // external policy on.
+  const channelSeam = initialChannel.enabled === true;
+  const externalAllowed = testExternalDeliveryAllowed();
+  const policyView = () => channel;
   const jobs = new Map<string, { job: ScheduledJob; dueAt: number }>();
   const history: string[] = [];
   const schedule = (job: ScheduledJob) => {
@@ -141,9 +338,25 @@ function startTestControl(port: number, log: (event: string) => void): TestContr
           });
           return;
         }
-        if (request.method === "POST" && (url === "/set" || url === "/advance" || url === "/run" || url === "/run-due")) {
+        if (request.method === "GET" && url === "/channel-policy") {
+          reply(response, 200, {
+            ...channel, now, seam: channelSeam,
+            externalDelivery: externalAllowed && channel.externalDelivery === "enabled" ? "enabled" : "closed",
+          });
+          return;
+        }
+        if (request.method === "POST" && (url === "/set" || url === "/advance" || url === "/run" || url === "/run-due"
+          || url === "/channel-policy")) {
           const data = await body(request);
-          if (url === "/set") {
+          if (url === "/channel-policy") {
+            if (!channelSeam) throw Error("channel_seam_disabled");
+            channel = testChannelPolicy(data, channel);
+            reply(response, 200, {
+              ...channel, now, seam: channelSeam,
+              externalDelivery: externalAllowed && channel.externalDelivery === "enabled" ? "enabled" : "closed",
+            });
+            return;
+          } else if (url === "/set") {
             if (typeof data.now !== "number" || !Number.isSafeInteger(data.now) || data.now < 0) throw Error("bad_now");
             now = data.now;
           } else if (url === "/advance") {
@@ -177,7 +390,22 @@ function startTestControl(port: number, log: (event: string) => void): TestContr
   server.listen(port, "127.0.0.1");
   server.unref();
   log("test-clock-control:" + port);
-  return { now: () => now, schedule };
+  return {
+    now: () => now, schedule,
+    channelPolicy: policyView,
+    setChannelPolicy: (patch) => {
+      if (!channelSeam) throw Error("channel_seam_disabled");
+      channel = testChannelPolicy(patch, channel);
+      return channel;
+    },
+    channelSeam,
+    route: () => channelSeam && channel.routeRef !== null ? { routeRef: channel.routeRef } : undefined,
+    deliveryApproved: () => channelSeam && channel.hostDeliveryApproved,
+    channelIdentity: () => channelSeam && channel.channel !== null && channel.accountId !== null
+      ? { channel: channel.channel, accountId: channel.accountId } : undefined,
+    externalDelivery: () => channelSeam && externalAllowed && channel.externalDelivery === "enabled"
+      ? "enabled" : "closed",
+  };
 }
 
 // W07 C08 full-text wiring. `guardedFullRead` binds the host's locked
@@ -477,8 +705,16 @@ export function register(api: OpenClawPluginApi) {
       // LULU_TEST_CONTROL_PORT this is undefined and every call below uses the
       // real host scheduler and wall clock.
       if (controlPort !== undefined && !control) {
-        control = startTestControl(controlPort, (event) => logger.info("lulu:" + event));
+        control = startTestControl(
+          controlPort, (event) => logger.info("lulu:" + event), testChannelPolicyFile(),
+        );
       }
+      // Decisions 08/09 policy port. Only an isolated harness that supplied a
+      // private synthetic policy file at boot gets a provider; production has
+      // no such provider, installs no port and keeps external delivery closed.
+      const externalPolicy: OpeningExternalPolicyPort | undefined = control?.channelSeam
+        ? async () => testChannelPolicySnapshot(control!.channelPolicy(), control!.now())
+        : undefined;
       const system = runtime.system;
       const sources = c.publicSources ?? [];
       // Formal layer-10 configuration (W12). Every new capability defaults off;
@@ -584,6 +820,25 @@ export function register(api: OpenClawPluginApi) {
                 post: (params) => system.postSessionNotice(params),
                 approvedRoute,
               });
+              // Test-only route/approval seam: when the isolated harness
+              // supplied a synthetic channel policy, its route/binding facts
+              // are the controlled host facts used by W10/W11 evaluation.
+              // Production (`control` absent or seam off) keeps the real host.
+              const host = control?.channelSeam ? {
+                ...bindings.host,
+                current: async (signal: AbortSignal) => {
+                  const base = await bindings.host.current(signal);
+                  if (!base || !control?.channelSeam) return base;
+                  const route = control.route();
+                  const identity = control.channelIdentity();
+                  return {
+                    ...base,
+                    ...(route ? { routeRef: route.routeRef } : {}),
+                    ...(control.deliveryApproved() ? { deliveryApproved: true } : {}),
+                    ...(identity ?? {}),
+                  };
+                },
+              } : bindings.host;
               // W12 fixes the W11 wiring gap: the W10 comparison prompt and
               // authenticated host timing/route ports are injected here.
               // Without them `cycle` blocked with `attention_unknown` before
@@ -607,26 +862,31 @@ export function register(api: OpenClawPluginApi) {
                 rules: { timeZone: effective.timeZone },
                 host: {
                   timing: bindings.timing,
-                  route: bindings.route,
+                  route: async () => control?.route() ?? bindings.route(),
                   model: async (view, signal) => {
                     const raw = await env.model(openingComparisonPrompt(view), signal ?? env.signal);
                     return raw as OpeningModelReply;
                   },
                 },
+                ...(externalPolicy ? { externalPolicy } : {}),
               });
               const publisher = new PublicationBook({
                 store: env.store,
                 now: env.now,
                 openings,
                 controls: env.controls,
-                host: bindings.host,
+                host,
                 model: env.model,
                 recheck: publicationRecheck({
                   store: env.store, controls: env.controls, now: env.now, sources,
                 }),
                 resolveSource: researchSourceResolver(env.store),
                 timing: bindings.timing,
-                externalDelivery: "closed",
+                // Closed by default and in production. Only the loopback
+                // synthetic harness with LULU_TEST_EXTERNAL_DELIVERY=1 may
+                // request an external delivery for its fake channel.
+                externalDelivery: control?.externalDelivery() ?? "closed",
+                ...(externalPolicy ? { externalPolicy } : {}),
                 ...(c.weixin ? {
                   owner: { senderId: c.weixin.senderId, channel: c.weixin.channel, accountId: c.weixin.accountId },
                 } : {}),
@@ -642,6 +902,18 @@ export function register(api: OpenClawPluginApi) {
                   // cancelled or re-sent by W11 (reconciliation evidence kept).
                   withdraw: (input) => publisher.withdraw(input),
                   attempts: () => publisher.attempts(),
+                  // W11 pre-delivery gates for a host queue that has a real
+                  // pre-channel hook. The locked OpenClaw postSessionNotice
+                  // has no such hook; these stay exposed for host/fake-queue
+                  // wiring and never call the channel themselves.
+                  reviewBeforeDelivery: (attemptId, input) => publisher.reviewBeforeDelivery(attemptId, input),
+                  claimPreDelivery: (attemptId, input) => publisher.claimPreDelivery(attemptId, input),
+                  releaseDeliveryClaim: (attemptId, claimId, reason) =>
+                    publisher.releaseDeliveryClaim(attemptId, claimId, reason),
+                  finishDeliveryClaim: (attemptId, claimId) =>
+                    publisher.finishDeliveryClaim(attemptId, claimId),
+                  deliveryRecord: (attemptId) => publisher.deliveryRecord(attemptId),
+                  deliveryRecords: () => publisher.deliveryRecords(),
                 },
               };
             },
