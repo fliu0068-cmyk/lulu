@@ -8,7 +8,7 @@ import { controlsSchema } from "../../core/controls/schema.ts";
 import { OPENINGS_SCHEMA } from "../../core/openings/schema.ts";
 import { ensurePublicationSchema } from "../publication/schema.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
-import { applyForgetTx, type ForgetSelectors } from "./cleanup.ts";
+import { applyForgetTx, runExpiryCleanup, type ForgetSelectors } from "./cleanup.ts";
 import { appendIncrement, latestIncrementSeq, readIncrements, type Increment } from "./journal.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
 
@@ -205,26 +205,24 @@ export function restoreBackup(options: BackupRestoreOptions): RestoreResult {
       const checkpoint = tx.db.prepare("SELECT journal_baseline FROM w12_backup WHERE id = 1").get() as Row | undefined;
       baselineSeq = checkpoint ? Number(checkpoint.journal_baseline) : 0;
     });
-    let increments: Increment[];
+    let increments: Increment[] = [];
     let latest = baselineSeq;
+    let incrementsUnavailable = false;
     try {
       increments = readIncrements(options.journalFile, baselineSeq);
       latest = increments.length > 0 ? increments[increments.length - 1]!.seq : baselineSeq;
     } catch {
-      return {
-        state: "quarantined", reason: "increments_unavailable", usable: false, isolated: true,
-        targetFile: options.targetFile, baselineSeq, appliedSeq: baselineSeq, increments: 0,
-        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
-      };
+      incrementsUnavailable = true;
     }
-    const incomplete = options.requiredSeq !== undefined && latest < options.requiredSeq;
-    store.transaction((tx) => {
-      for (const increment of increments) applyJournalIncrement(tx, increment, increment.at);
-      tx.db.prepare("INSERT INTO w12_recovery(migration_id, at, kind, detail_json, log_position) VALUES (?, ?, 'restore', ?, ?)")
-        .run(`restore:${baselineSeq}`, now(), JSON.stringify({
-          baselineSeq, appliedSeq: latest, increments: increments.length, reason: "backup_restore",
-        }), latest);
-    });
+    if (!incrementsUnavailable) {
+      store.transaction((tx) => {
+        for (const increment of increments) applyJournalIncrement(tx, increment, increment.at);
+        tx.db.prepare("INSERT INTO w12_recovery(migration_id, at, kind, detail_json, log_position) VALUES (?, ?, 'restore', ?, ?)")
+          .run(`restore:${baselineSeq}`, now(), JSON.stringify({
+            baselineSeq, appliedSeq: latest, increments: increments.length, reason: "backup_restore",
+          }), latest);
+      });
+    }
     const check = store.db.prepare("PRAGMA quick_check").get() as Row | undefined;
     if (String(check?.quick_check) !== "ok") {
       return {
@@ -233,6 +231,31 @@ export function restoreBackup(options: BackupRestoreOptions): RestoreResult {
         conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
       };
     }
+    // A backup may itself contain late data (for example a racing writer's
+    // evidence re-introduced under an existing replay mark). Run the same
+    // self-ordered cleanup as startup before this isolated copy can be
+    // enabled: block revoked/withdrawn content, let W09 reconcile, only then
+    // physically remove invalid basis. This never repairs a missing journal;
+    // the state below stays quarantined/partial in that case.
+    try {
+      runExpiryCleanup(store, { now });
+    } catch {
+      return {
+        state: "quarantined", reason: "cleanup_unavailable", usable: false, isolated: true,
+        targetFile: options.targetFile, baselineSeq,
+        appliedSeq: incrementsUnavailable ? baselineSeq : latest,
+        increments: incrementsUnavailable ? 0 : increments.length,
+        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
+      };
+    }
+    if (incrementsUnavailable) {
+      return {
+        state: "quarantined", reason: "increments_unavailable", usable: false, isolated: true,
+        targetFile: options.targetFile, baselineSeq, appliedSeq: baselineSeq, increments: 0,
+        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
+      };
+    }
+    const incomplete = options.requiredSeq !== undefined && latest < options.requiredSeq;
     if (incomplete) {
       return {
         state: "partial", reason: "increments_missing", usable: false, isolated: true,
