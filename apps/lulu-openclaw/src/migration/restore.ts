@@ -1,0 +1,246 @@
+import { chmodSync, copyFileSync, existsSync, lstatSync, openSync, closeSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { StorageError } from "../../core/store/errors.ts";
+import { openLayerDatabase } from "../../core/store/open.ts";
+import { LayerStore } from "../../core/store/store.ts";
+import { BUDGET_SCHEMA } from "../../core/budget/schema.ts";
+import { controlsSchema } from "../../core/controls/schema.ts";
+import { ensurePublicationSchema } from "../publication/schema.ts";
+import type { LayerTx } from "../../core/store/tx.ts";
+import { applyForgetTx, type ForgetSelectors } from "./cleanup.ts";
+import { appendIncrement, latestIncrementSeq, readIncrements, type Increment } from "./journal.ts";
+import { MIGRATION_SCHEMA } from "./schema.ts";
+
+type Row = Record<string, unknown>;
+
+export interface BackupRestoreOptions {
+  readonly backupFile: string;
+  readonly targetFile: string;
+  readonly scopeRef: string;
+  readonly bindingEpoch: string;
+  readonly journalFile: string;
+  /** If known, the newest increment that must be present for a complete restore. */
+  readonly requiredSeq?: number;
+  readonly now?: () => number;
+}
+
+export type RestoreState = "complete" | "partial" | "quarantined";
+
+export interface RestoreResult {
+  readonly state: RestoreState;
+  readonly reason: string | null;
+  readonly usable: boolean;
+  readonly isolated: boolean;
+  readonly targetFile: string;
+  readonly baselineSeq: number;
+  readonly appliedSeq: number;
+  readonly increments: number;
+  readonly conversation: "available";
+  readonly reminders: "available";
+  readonly isolatedCapabilities: readonly string[];
+}
+
+function has(db: DatabaseSync, table: string): boolean {
+  return !!db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table);
+}
+
+function upsertRow(db: DatabaseSync, table: string, row: Row): void {
+  const columns = (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as Row[]).map((item) => String(item.name));
+  const usable = columns.filter((column) => Object.hasOwn(row, column));
+  if (usable.length === 0) return;
+  db.prepare(`INSERT OR REPLACE INTO ${table} (${usable.join(", ")}) VALUES (${usable.map(() => "?").join(", ")})`)
+    .run(...usable.map((column) => (row[column] ?? null) as string | number | bigint | null | Uint8Array));
+}
+
+function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): void {
+  const db = tx.db;
+  const payload = (increment.payload ?? {}) as Row;
+  if (increment.kind === "deletion") {
+    const selectors: ForgetSelectors = {
+      ...(typeof payload.targetId === "string" ? { targetId: payload.targetId } : {}),
+      ...(Array.isArray(payload.evidenceRoots) ? { evidenceRoots: payload.evidenceRoots.map(String) } : {}),
+      ...(Array.isArray(payload.experienceIds) ? { experienceIds: payload.experienceIds.map(String) } : {}),
+      ...(Array.isArray(payload.attemptIds) ? { attemptIds: payload.attemptIds.map(String) } : {}),
+      ...(Array.isArray(payload.contentKeys) ? { contentKeys: payload.contentKeys.map(String) } : {}),
+    };
+    applyForgetTx(tx, selectors, now);
+    return;
+  }
+  if (increment.kind === "restriction") {
+    db.exec(controlsSchema);
+    const row = payload.row as Row | undefined;
+    if (row) upsertRow(db, "control_restriction", row);
+    return;
+  }
+  if (increment.kind === "attempt") {
+    const attempt = payload.attempt as Row | undefined;
+    if (attempt) upsertRow(db, "opening_attempt", attempt);
+    if (payload.meta || Array.isArray(payload.receipts)) ensurePublicationSchema(db);
+    if (payload.meta) upsertRow(db, "publication_attempt_meta", payload.meta as Row);
+    if (Array.isArray(payload.receipts)) {
+      for (const receipt of payload.receipts as Row[]) upsertRow(db, "publication_receipt", receipt);
+    }
+    return;
+  }
+  if (increment.kind === "usage") {
+    db.exec(BUDGET_SCHEMA);
+    if (Array.isArray(payload.days)) for (const day of payload.days as Row[]) upsertRow(db, "budget_day", day);
+    if (Array.isArray(payload.entries)) for (const entry of payload.entries as Row[]) upsertRow(db, "budget_entry", entry);
+    return;
+  }
+  if (increment.kind === "input") {
+    const row = payload.row as Row | undefined;
+    if (row) upsertRow(db, "inbound_event", row);
+    return;
+  }
+  if (increment.kind === "hold") {
+    const row = payload.row as Row | undefined;
+    if (row) upsertRow(db, "hold", row);
+    return;
+  }
+  throw new StorageError("invalid", `Unknown recovery increment kind: ${increment.kind}`);
+}
+
+/** Record the journal high-water in the store before its backup copy is
+ * taken. Restoring that copy applies only increments newer than this. */
+export function markBackupCheckpoint(store: LayerStore, journalFile: string, now = Date.now()): number {
+  const baseline = latestIncrementSeq(journalFile);
+  store.transaction((tx) => {
+    tx.db.exec(MIGRATION_SCHEMA);
+    tx.db.prepare(`INSERT INTO w12_backup(id, journal_baseline, at) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET journal_baseline = excluded.journal_baseline, at = excluded.at`).run(baseline, now);
+  });
+  return baseline;
+}
+
+function missingCapabilities(state: RestoreState): string[] {
+  return state === "complete" ? [] : ["observation", "learning", "research", "reflection", "opening"];
+}
+
+/**
+ * Restore a backup into a fresh, isolated file. It is never copied over a
+ * live store. Safety increments newer than the backup checkpoint are applied
+ * before the result may be enabled; when increments are missing the restored
+ * file stays quarantined and every content capability is isolated while chat
+ * and explicit reminders remain independently available.
+ */
+export function restoreBackup(options: BackupRestoreOptions): RestoreResult {
+  const now = options.now ?? Date.now;
+  if (!options.backupFile || options.backupFile.startsWith("file:")) {
+    throw new StorageError("invalid", "Expected a local backup file");
+  }
+  if (options.backupFile === options.targetFile) {
+    throw new StorageError("invalid", "A restore must write a separate isolated target");
+  }
+  let backupInfo;
+  try {
+    backupInfo = lstatSync(options.backupFile);
+  } catch {
+    throw new StorageError("missing", "Backup file is missing");
+  }
+  if (backupInfo.isSymbolicLink() || !backupInfo.isFile() || backupInfo.nlink !== 1 || (backupInfo.mode & 0o077) !== 0) {
+    throw new StorageError("invalid", "Use a private, unshared backup file");
+  }
+  if (existsSync(options.backupFile + "-wal") || existsSync(options.backupFile + "-journal")) {
+    throw new StorageError("unavailable", "Backup has a pending journal; use a quiet snapshot");
+  }
+  const source = openLayerDatabase({
+    file: options.backupFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch, readOnly: true,
+  });
+  try {
+    const row = source.db.prepare("SELECT format FROM store_meta WHERE id = 1").get() as Row | undefined;
+    if (!row) throw new StorageError("invalid", "Backup metadata is missing");
+  } finally {
+    source.db.close();
+  }
+  if (existsSync(options.targetFile)) {
+    throw new StorageError("conflict", "A restore target must be fresh; an existing file is never overwritten");
+  }
+  const fd = openSync(options.targetFile, "wx", 0o600);
+  closeSync(fd);
+  copyFileSync(options.backupFile, options.targetFile);
+  chmodSync(options.targetFile, 0o600);
+  const store = LayerStore.open({
+    file: options.targetFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch, now,
+  });
+  let baselineSeq = 0;
+  try {
+    store.transaction((tx) => {
+      tx.db.exec(MIGRATION_SCHEMA);
+      const checkpoint = tx.db.prepare("SELECT journal_baseline FROM w12_backup WHERE id = 1").get() as Row | undefined;
+      baselineSeq = checkpoint ? Number(checkpoint.journal_baseline) : 0;
+    });
+    let increments: Increment[];
+    let latest = baselineSeq;
+    try {
+      increments = readIncrements(options.journalFile, baselineSeq);
+      latest = increments.length > 0 ? increments[increments.length - 1]!.seq : baselineSeq;
+    } catch {
+      return {
+        state: "quarantined", reason: "increments_unavailable", usable: false, isolated: true,
+        targetFile: options.targetFile, baselineSeq, appliedSeq: baselineSeq, increments: 0,
+        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
+      };
+    }
+    const incomplete = options.requiredSeq !== undefined && latest < options.requiredSeq;
+    store.transaction((tx) => {
+      for (const increment of increments) applyJournalIncrement(tx, increment, increment.at);
+      tx.db.prepare("INSERT INTO w12_recovery(migration_id, at, kind, detail_json, log_position) VALUES (?, ?, 'restore', ?, ?)")
+        .run(`restore:${baselineSeq}`, now(), JSON.stringify({
+          baselineSeq, appliedSeq: latest, increments: increments.length, reason: "backup_restore",
+        }), latest);
+    });
+    const check = store.db.prepare("PRAGMA quick_check").get() as Row | undefined;
+    if (String(check?.quick_check) !== "ok") {
+      return {
+        state: "quarantined", reason: "restored_store_corrupt", usable: false, isolated: true,
+        targetFile: options.targetFile, baselineSeq, appliedSeq: latest, increments: increments.length,
+        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("quarantined"),
+      };
+    }
+    if (incomplete) {
+      return {
+        state: "partial", reason: "increments_missing", usable: false, isolated: true,
+        targetFile: options.targetFile, baselineSeq, appliedSeq: latest, increments: increments.length,
+        conversation: "available", reminders: "available", isolatedCapabilities: missingCapabilities("partial"),
+      };
+    }
+    return {
+      state: "complete", reason: null, usable: true, isolated: true, targetFile: options.targetFile,
+      baselineSeq, appliedSeq: latest, increments: increments.length,
+      conversation: "available", reminders: "available", isolatedCapabilities: [],
+    };
+  } finally {
+    store.close();
+  }
+}
+
+function rowOrUndefined(db: DatabaseSync, sql: string, id: string): Row | undefined {
+  return db.prepare(sql).get(id) as Row | undefined;
+}
+
+/** Append safety increments for facts that happened after a backup. These
+ * helpers are explicit integration hooks for W03/W04/W11; the safety journal
+ * is a separate file so an ordinary backup cannot roll it back. */
+export function journalRestriction(store: LayerStore, restrictionId: string, journalFile: string, now = Date.now()): number | null {
+  const row = rowOrUndefined(store.db, "SELECT * FROM control_restriction WHERE id = ?", restrictionId);
+  return row ? appendIncrement(journalFile, "restriction", { row }, now) : null;
+}
+
+export function journalAttempt(store: LayerStore, attemptId: string, journalFile: string, now = Date.now()): number | null {
+  const attempt = rowOrUndefined(store.db, "SELECT * FROM opening_attempt WHERE attempt_id = ?", attemptId);
+  if (!attempt) return null;
+  const meta = has(store.db, "publication_attempt_meta")
+    ? rowOrUndefined(store.db, "SELECT * FROM publication_attempt_meta WHERE attempt_id = ?", attemptId) : undefined;
+  const receipts = has(store.db, "publication_receipt")
+    ? store.db.prepare("SELECT * FROM publication_receipt WHERE attempt_id = ? ORDER BY id").all(attemptId) as Row[] : [];
+  return appendIncrement(journalFile, "attempt", { attempt, ...(meta ? { meta } : {}), receipts }, now);
+}
+
+export function journalBudgetUsage(store: LayerStore, dayId: string, journalFile: string, now = Date.now()): number | null {
+  if (!has(store.db, "budget_entry") || !has(store.db, "budget_day")) return null;
+  const day = store.db.prepare("SELECT * FROM budget_day WHERE day_id = ?").get(dayId) as Row | undefined;
+  const entries = store.db.prepare("SELECT * FROM budget_entry WHERE day_id = ? ORDER BY job_id, step_id, meter").all(dayId) as Row[];
+  if (!day && entries.length === 0) return null;
+  return appendIncrement(journalFile, "usage", { days: day ? [day] : [], entries }, now);
+}
