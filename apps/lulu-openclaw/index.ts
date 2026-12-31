@@ -4,13 +4,17 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
-  ControlBook, InterestBook, OpeningBook, ReflectionBook, ResearchBook, ResearchReflectionAdapter,
+  ControlBook, InterestBook, OpeningBook, OwnResearchCycleBook, ReflectionBook, ResearchBook,
+  ResearchReflectionAdapter, SOURCE_ORDERING_GOAL, SOURCE_ORDERING_ORIGIN,
+  buildPublicResearchCatalog, createCatalogRegistrationPlan,
   type OpeningComparisonView, type OpeningModelReply, type ResearchSourceContext,
   type ResearchSourceGroup, type ResearchSourceProvider, type ResearchRegistrationPlan,
   type ResearchBookOptions, type OpeningExternalPolicySnapshot, type OpeningWechatPermission,
   type OpeningWechatCapability, type OpeningWechatEligibility, type OpeningListenerState,
   type OpeningChannelHealth, type OpeningWechatAvailability, type OpeningPetState,
-  type OpeningExternalPolicyPort,
+  type OpeningExternalPolicyPort, type PublicResearchCatalog, type PublicResearchTargetConfig,
+  type ResearchReflectionPort, type ResearchReflectionSuggestion, type Conditions,
+  type ApprovedOwnCatalogInput,
 } from "./core/index.ts";
 import { config, configSchema, layer10Policy, main, sessionKey, version, type Config } from "./src/config.ts";
 import { pdfTool } from "./src/desktop.ts";
@@ -26,12 +30,15 @@ import {
   PublicationBook, publicationChannelBindingRef, type PublicationRecheck,
 } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
-import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
+import {
+  approvedRoute, Service, type Port, type ServiceOptions, type SourceOrderingExperienceHost,
+} from "./src/service.ts";
 import { createComputeRuntime, type ComputeRuntime } from "./src/compute/index.ts";
 import {
   SOURCE_PARSER_VERSION, SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
   createGuardedFullTextRead, createHostSourceAdapter, type HostRead, type HostSourceMetadata,
   type HostWebSearch, type SourceCheckPlan, type SourceAdapter,
+  type FullTextClaimExtractor, type RawSourceClaim,
 } from "./src/sources/index.ts";
 
 type ScheduledJob = Parameters<Port["schedule"]>[0];
@@ -460,6 +467,14 @@ function startTestControl(
 // "fetch" is an in-memory Response). It is not reachable from plugin JSON or
 // chat and defaults off, so production always uses the guarded host ports.
 const TEST_SOURCE_FIXTURE_ENV = "LULU_TEST_SOURCE_FIXTURE";
+// Additional test-only seams. Every one of them is ignored unless the
+// synthetic source fixture is explicitly enabled, so production cannot reach
+// them from plugin JSON, the owner chat or the normal host ports.
+const TEST_RESEARCH_CATALOG_ENV = "LULU_TEST_RESEARCH_CATALOG";
+const TEST_CLAIM_EXTRACTOR_ENV = "LULU_TEST_CLAIM_EXTRACTOR";
+const TEST_AUTONOMOUS_CATALOG_ENV = "LULU_TEST_AUTONOMOUS_CATALOG";
+const TEST_AUTONOMOUS_CATALOG_DISABLED_ENV = "LULU_TEST_AUTONOMOUS_CATALOG_DISABLED";
+const TEST_SOURCE_ORDERING_ENV = "LULU_TEST_SOURCE_ORDERING_EXPERIENCE";
 
 function testSourceFixture(): boolean {
   return process.env[TEST_SOURCE_FIXTURE_ENV] === "1";
@@ -471,14 +486,51 @@ function testSourceFixture(): boolean {
 // this while the source fixture is explicitly enabled.
 let syntheticSourceVariant = 0;
 
+/** Public sentence carried by the synthetic full-text pages. It is only a
+ *  fixture; a test-only scripted extractor may return it as a claim quote. */
+export const SYNTHETIC_PUBLIC_UPDATE_CLAIM =
+  "The public project update is confirmed by the official notice.";
+export const SYNTHETIC_EXTRA_UPDATE_CLAIM =
+  "The follow-up public notice confirms the release timeline.";
+
 function syntheticSourceHtml(url: URL, variant = syntheticSourceVariant): string {
   const first = "Public update notification for " + url.hostname + "."
     + " This complete synthetic article body has several sentences so the full-text reader can normalize and fingerprint it.";
+  const claimParagraph = url.hostname === "refute.example"
+    ? "refutes: " + SYNTHETIC_PUBLIC_UPDATE_CLAIM
+    : url.hostname === "support.example"
+      ? SYNTHETIC_EXTRA_UPDATE_CLAIM
+      : SYNTHETIC_PUBLIC_UPDATE_CLAIM + " " + SYNTHETIC_EXTRA_UPDATE_CLAIM;
   const second = "The second paragraph records the current version of the public notice."
     + " Synthetic variant " + variant + ".";
   return "<!doctype html><html><head><title>Public update for " + url.hostname + "</title>"
     + "<meta property=\"article:published_time\" content=\"2026-01-01T00:00:00Z\"></head>"
-    + "<body><article><p>" + first + "</p><p>" + second + "</p></article></body></html>";
+    + "<body><article><p>" + first + "</p><p>" + claimParagraph + "</p><p>" + second + "</p></article></body></html>";
+}
+
+/** Test-only audit of the synthetic search port. Empty in production because
+ *  the production search port is `runtime.webSearch`, never this function. */
+export const syntheticSearchAudit: { query: string; count: number; hits: string[] }[] = [];
+
+export function syntheticClaimExtractor(
+  input: Parameters<FullTextClaimExtractor>[0],
+): readonly RawSourceClaim[] {
+  const claims: RawSourceClaim[] = [];
+  const refuting = "refutes: " + SYNTHETIC_PUBLIC_UPDATE_CLAIM;
+  if (input.text.includes(refuting)) {
+    claims.push({ id: "syn-refute-public-update", text: refuting, quote: refuting });
+  } else if (input.text.includes(SYNTHETIC_PUBLIC_UPDATE_CLAIM)) {
+    claims.push({ id: "syn-public-update", text: SYNTHETIC_PUBLIC_UPDATE_CLAIM, quote: SYNTHETIC_PUBLIC_UPDATE_CLAIM });
+  }
+  if (input.text.includes(SYNTHETIC_EXTRA_UPDATE_CLAIM)) {
+    claims.push({ id: "syn-extra-update", text: SYNTHETIC_EXTRA_UPDATE_CLAIM, quote: SYNTHETIC_EXTRA_UPDATE_CLAIM });
+  }
+  return claims;
+}
+
+function hostClaimExtractor(): FullTextClaimExtractor | undefined {
+  if (!testSourceFixture()) return undefined;
+  return process.env[TEST_CLAIM_EXTRACTOR_ENV] === "1" ? syntheticClaimExtractor : undefined;
 }
 
 interface HostSourceRegistry {
@@ -534,13 +586,17 @@ export function syntheticHostSearch(): HostWebSearch {
   return (async (params: { args?: { query?: unknown } }) => {
     const query = typeof params?.args?.query === "string" ? params.args.query : "";
     const sites = [...query.matchAll(/site:([a-z0-9.-]+)/giu)].map((match) => match[1]!.toLowerCase());
+    const hits = [...new Set(sites)].map((host) => ({
+      url: "https://" + host + "/updates/alpha", title: "Public update feed",
+    }));
+    syntheticSearchAudit.push({
+      query,
+      count: typeof (params?.args as { count?: unknown } | undefined)?.count === "number"
+        ? (params.args as { count: number }).count : 0,
+      hits: hits.map((hit) => hit.url),
+    });
     return {
-      result: {
-        results: [...new Set(sites)].map((host) => ({
-          url: "https://" + host + "/updates/alpha", title: "Public update feed",
-        })),
-        truncated: false,
-      },
+      result: { results: hits, truncated: false },
     };
   }) as unknown as HostWebSearch;
 }
@@ -548,10 +604,14 @@ export function syntheticHostSearch(): HostWebSearch {
 // Test-only synthetic full-body fetch. It goes through the real bounded
 // `createGuardedFullTextRead` port so completeness/parser/version semantics
 // are exercised, but the "HTTP response" is constructed in memory.
-export function syntheticFullTextRead(metadata: (url: string) => HostSourceMetadata | null): HostRead {
+export function syntheticFullTextRead(
+  metadata: (url: string) => HostSourceMetadata | null,
+  extractClaims?: FullTextClaimExtractor,
+): HostRead {
   return createGuardedFullTextRead({
     parserVersion: SOURCE_PARSER_VERSION,
     metadata,
+    ...(extractClaims ? { extractClaims } : {}),
     now: () => Date.now(),
     fetch: async (request) => {
       const url = new URL(request.url);
@@ -566,8 +626,12 @@ export function syntheticFullTextRead(metadata: (url: string) => HostSourceMetad
 }
 
 function hostFullRead(registry: HostSourceRegistry): HostRead {
-  if (testSourceFixture()) return syntheticFullTextRead(registry.metadata);
-  return guardedFullRead({ parserVersion: SOURCE_PARSER_VERSION, metadata: registry.metadata });
+  const extractClaims = hostClaimExtractor();
+  if (testSourceFixture()) return syntheticFullTextRead(registry.metadata, extractClaims);
+  return guardedFullRead({
+    parserVersion: SOURCE_PARSER_VERSION, metadata: registry.metadata,
+    ...(extractClaims ? { extractClaims } : {}),
+  });
 }
 
 /**
@@ -674,6 +738,124 @@ export function hostRegistrationPlan(
   };
 }
 
+/**
+ * Test-only explicit public catalog seam. It is read only when the synthetic
+ * source fixture is enabled and LULU_TEST_RESEARCH_CATALOG is set. Production
+ * has no catalog field in plugin JSON, so the derived catalog below is used
+ * and an unrecognised/ambiguous target fails closed (no plan, no question,
+ * no I/O). Adding a real explicit catalog requires a manifest/config change.
+ */
+export interface TestResearchCatalogSeam {
+  readonly configured: boolean;
+  readonly targets: readonly PublicResearchTargetConfig[] | null;
+}
+
+export function testResearchCatalogSeam(): TestResearchCatalogSeam {
+  if (!testSourceFixture()) return { configured: false, targets: null };
+  const raw = process.env[TEST_RESEARCH_CATALOG_ENV];
+  if (raw === undefined) return { configured: false, targets: null };
+  try {
+    const parsed = JSON.parse(raw) as { targets?: unknown };
+    if (!parsed || !Array.isArray(parsed.targets)) return { configured: true, targets: null };
+    const targets: PublicResearchTargetConfig[] = [];
+    for (const entry of parsed.targets) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return { configured: true, targets: null };
+      const target = entry as Record<string, unknown>;
+      if (typeof target.targetId !== "string" || target.targetId.trim() === "") {
+        return { configured: true, targets: null };
+      }
+      targets.push(entry as PublicResearchTargetConfig);
+    }
+    return { configured: true, targets };
+  } catch {
+    return { configured: true, targets: null };
+  }
+}
+
+/** W03 target ids are the only owner-side input used by the derived default.
+ *  Owner-provided W03 labels are deliberately not copied: they are usually
+ *  literal spans of the owner request and would either echo private text or
+ *  fail closed. An explicit approved public catalog may supply public labels;
+ *  the resolver still rejects any label that repeats a verified owner snippet. */
+function derivedResearchTargets(
+  controls: ControlBook, currentTarget?: string,
+): PublicResearchTargetConfig[] {
+  const ids = new Set<string>();
+  const add = (id: string): void => {
+    if (typeof id !== "string" || id.trim() === "" || id === "*") return;
+    ids.add(id.trim());
+  };
+  // The registration being planned is always included first, so a large
+  // control history can never truncate it out of the public catalog.
+  if (currentTarget) add(currentTarget);
+  try {
+    for (const grant of controls.grants()) {
+      if (grant.purpose === "research" && grant.state === "active") add(grant.targetId);
+    }
+  } catch { /* fail closed below */ }
+  try {
+    for (const decision of controls.delegationDecisions({ purpose: "research" })) add(decision.targetId);
+  } catch { /* fail closed below */ }
+  return [...ids].slice(0, 64).map((targetId) => ({ targetId }));
+}
+
+/** Public catalog bounded by the operator publicScope/publicSources and the
+ *  W03 target ids. An explicit target whose public token does not match a
+ *  configured term/source gets empty terms/origins and is rejected by the
+ *  catalog resolver; it is never widened to another target's scope. */
+export function hostPublicResearchCatalog(
+  c: Config, registry: HostSourceRegistry, controls: ControlBook,
+  registrationTarget?: string,
+): PublicResearchCatalog | null {
+  const effective = layer10Policy(c);
+  const publicScope = effective.query.publicScope;
+  const sources = c.publicSources ?? [];
+  if (publicScope.length === 0 || registry.origins.length === 0) return null;
+  const seam = testResearchCatalogSeam();
+  let targets = seam.configured
+    ? seam.targets
+    : derivedResearchTargets(controls, registrationTarget);
+  if (!targets || targets.length === 0) return null;
+  // Default derived mode keeps D's conservative fallback for a W03 target
+  // whose opaque id/slot cannot be matched to publicScope/publicSources
+  // tokens: it receives the full configured public scope and curated origins.
+  // This never widens beyond operator configuration and never invents a
+  // target; an explicit catalog/profile has no such fallback and fails closed.
+  if (!seam.configured) {
+    targets = targets.map((target) => {
+      if (target.dimensions && target.dimensions.length > 0) return target;
+      const probe = buildPublicResearchCatalog({
+        targets: [target], publicScope, sources, allowedSourceTypes: ["page"],
+      }).targets[0]?.dimensions[0];
+      if (probe && probe.terms.length > 0 && probe.origins.length > 0) return target;
+      return { ...target, terms: publicScope, origins: registry.origins };
+    });
+  }
+  return buildPublicResearchCatalog({
+    targets,
+    publicScope,
+    sources,
+    allowedSourceTypes: ["page"],
+  });
+}
+
+/** E step-2 catalog plan for one W03 registration. Two different targets
+ *  produce different question ids and (when their public tokens map to
+ *  different configured terms/sources) different public plans/queries. */
+export function hostCatalogRegistrationPlan(
+  c: Config, registry: HostSourceRegistry, controls: ControlBook,
+): NonNullable<ResearchBookOptions["registrationPlan"]> {
+  return (registration, decision): ResearchRegistrationPlan | null => {
+    try {
+      const catalog = hostPublicResearchCatalog(c, registry, controls, registration.targetId);
+      if (!catalog) return null;
+      return createCatalogRegistrationPlan(catalog)(registration, decision);
+    } catch {
+      return null;
+    }
+  };
+}
+
 // W08 -> W07 bridge. Every question gets its own SourcePolicy from the
 // registered plan and the live W03 grant; W04 `external_read` is metered per
 // step through `budgetSourceMeter`, never bypassed.
@@ -714,6 +896,379 @@ export function hostResearchProvider(
       },
     };
   };
+}
+
+// ---- E step 3: first low-risk source-ordering experience host path ---------
+//
+// This is an explicit, revocable test/host profile seam, not a product
+// default. It is ignored unless LULU_TEST_SOURCE_FIXTURE=1 and
+// LULU_TEST_SOURCE_ORDERING_EXPERIENCE provides an approved profile. In that
+// mode the host declares one low-risk order experience (baseline wait,
+// suggestion change_source, requiresControl), lets W08's real strategy review
+// receive it through W09's constrained trial entry point, reads W08's actual
+// persisted decision/round evidence, validates an independent control task
+// from real W08 records and records the trial. Without the seam, production
+// declares nothing and W08 only sees W09's normal accepted advice.
+
+export interface SourceOrderingProfile {
+  readonly experienceId: string;
+  readonly domain: string;
+  readonly controlDomain: string;
+  readonly conditions: Conditions;
+  readonly baselineAction: string;
+  readonly chosenAction: string;
+}
+
+export function testSourceOrderingProfile(): SourceOrderingProfile | null {
+  if (!testSourceFixture()) return null;
+  const raw = process.env[TEST_SOURCE_ORDERING_ENV];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.enabled !== true) return null;
+    const text = (value: unknown, fallback: string): string =>
+      typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
+    const experienceId = text(parsed.experienceId, "exp-source-ordering-v1").slice(0, 120);
+    const domain = text(parsed.domain, "source-ordering").slice(0, 120);
+    const controlDomain = text(parsed.controlDomain, domain).slice(0, 120);
+    const baselineAction = text(parsed.baselineAction, "wait").slice(0, 80);
+    const chosenAction = text(parsed.chosenAction, "change_source").slice(0, 80);
+    if (!experienceId || chosenAction === baselineAction) return null;
+    const conditions = parsed.conditions && typeof parsed.conditions === "object"
+      && !Array.isArray(parsed.conditions)
+      ? parsed.conditions as Conditions : { domain };
+    return { experienceId, domain, controlDomain, conditions, baselineAction, chosenAction };
+  } catch {
+    return null;
+  }
+}
+
+interface PendingSourceOrderingOffer {
+  readonly key: string;
+  readonly questionId: string;
+  readonly experienceId: string;
+  readonly revision: number;
+  readonly chosenAction: string;
+  readonly baselineAction: string;
+  readonly beforeEvidenceIds: ReadonlySet<string>;
+  readonly priorReviewRowId: number;
+  done: boolean;
+}
+
+interface EvidenceRootRow {
+  readonly evidenceId: string;
+  readonly evidenceRevision: number;
+  readonly verdict: string;
+}
+
+interface StrategyReviewRow {
+  readonly rowId: number;
+  readonly reviewId: string;
+  readonly questionId: string;
+  readonly decision: string;
+  readonly createdAt: number;
+}
+
+const RESEARCH_DECISIONS = new Set(["change_tool", "change_source", "change_hypothesis", "wait", "finish", "pause"]);
+
+class SourceOrderingExperience implements SourceOrderingExperienceHost {
+  readonly #book: ReflectionBook;
+  readonly #now: () => number;
+  readonly #profile: SourceOrderingProfile;
+  readonly #pending = new Map<string, PendingSourceOrderingOffer>();
+  #declared = false;
+
+  constructor(book: ReflectionBook, now: () => number, profile: SourceOrderingProfile) {
+    this.#book = book;
+    this.#now = now;
+    this.#profile = profile;
+  }
+
+  declare(): void {
+    if (this.#declared) return;
+    this.#declared = true;
+    this.#book.declareExperience({
+      experienceId: this.#profile.experienceId,
+      goal: SOURCE_ORDERING_GOAL,
+      origin: SOURCE_ORDERING_ORIGIN,
+      conditions: this.#profile.conditions,
+      baselineAction: this.#profile.baselineAction,
+      chosenAction: this.#profile.chosenAction,
+      actualAction: this.#profile.chosenAction,
+      result: { outcome: "improved", verified: true },
+      influence: ["order"],
+      requiresControl: true,
+      applicability: {
+        goal: SOURCE_ORDERING_GOAL, domain: this.#profile.domain, conditions: this.#profile.conditions,
+      },
+      occurredAt: this.#now(),
+    });
+  }
+
+  wrap(adapter: ResearchReflectionAdapter): ResearchReflectionPort {
+    return {
+      afterRound: (input) => adapter.afterRound(input),
+      suggestion: (questionId): ResearchReflectionSuggestion | null => {
+        const base = adapter.suggestion(questionId);
+        if (base) return base;
+        if (this.#book.experienceMode === "disabled") return null;
+        if (this.#questionDomain(questionId) !== this.#profile.domain) return null;
+        let candidates;
+        try {
+          candidates = this.#book.trialCandidates({
+            goal: SOURCE_ORDERING_GOAL, domain: this.#profile.domain, conditions: this.#profile.conditions,
+          });
+        } catch {
+          return null;
+        }
+        const candidate = candidates.find((entry) =>
+          entry.experienceId === this.#profile.experienceId
+          && RESEARCH_DECISIONS.has(entry.chosenAction)
+          && (entry.stage === "proposed" || entry.stage === "trial"));
+        if (!candidate) return null;
+        let applied;
+        try {
+          applied = this.#book.applyTrialCandidate({
+            experienceId: candidate.experienceId, goal: SOURCE_ORDERING_GOAL,
+            domain: this.#profile.domain, conditions: this.#profile.conditions,
+            requestedInfluence: "order", now: this.#now(),
+          });
+        } catch {
+          return null;
+        }
+        if (!applied.applied) return null;
+        const priorReviewRowId = this.#latestReviewRowId(questionId);
+        const key = questionId + ":" + priorReviewRowId;
+        if (!this.#pending.has(key)) {
+          this.#pending.set(key, {
+            key, questionId, experienceId: candidate.experienceId,
+            revision: candidate.suggestionVersion, chosenAction: candidate.chosenAction,
+            baselineAction: candidate.baselineAction,
+            beforeEvidenceIds: new Set(this.#currentEvidence(questionId).map((link) => link.evidenceId)),
+            priorReviewRowId, done: false,
+          });
+        }
+        return {
+          decision: candidate.chosenAction as ResearchReflectionSuggestion["decision"],
+          reason: `trial:${candidate.experienceId}@${candidate.suggestionVersion}`,
+          nextQuestion: null,
+        };
+      },
+    };
+  }
+
+  afterCycle(): void {
+    if (!this.#declared) return;
+    for (const offer of this.#pending.values()) {
+      if (offer.done) continue;
+      try {
+        this.#settle(offer);
+      } catch {
+        // Host lineage never breaks a research cycle; the next wake retries.
+      }
+    }
+  }
+
+  #settle(offer: PendingSourceOrderingOffer): void {
+    const review = this.#nextReview(offer.questionId, offer.priorReviewRowId);
+    if (!review) return;
+    const evidence = this.#currentEvidence(offer.questionId);
+    const before = offer.beforeEvidenceIds;
+    const fresh = evidence.filter((link) => !before.has(link.evidenceId));
+    const result = fresh.length > 0
+      ? { outcome: "improved" as const, verified: true }
+      : { outcome: "same" as const, verified: evidence.length > 0 };
+    const taskId = `${offer.questionId}:${review.reviewId}`;
+    if (review.decision !== offer.chosenAction) {
+      // B suggested, C executed: record the real W08 action/result and let
+      // W09 deny credit (suggestion_not_executed). No control is claimed.
+      this.#book.recordTrial({
+        experienceId: offer.experienceId, taskId, goal: SOURCE_ORDERING_GOAL,
+        conditions: this.#profile.conditions,
+        baselineAction: offer.baselineAction, chosenAction: offer.chosenAction,
+        actualAction: review.decision, result,
+        suggestionRevision: offer.revision,
+        sampleKey: `research:${offer.questionId}`,
+        ...(evidence[0] ? { supportRoots: [{ id: evidence[0].evidenceId, revision: evidence[0].evidenceRevision }] } : {}),
+        occurredAt: this.#now(),
+      });
+      offer.done = true;
+      return;
+    }
+    if (fresh.length === 0) return;
+    const control = this.#controlCandidate(offer.questionId);
+    let controlId: string | undefined;
+    if (control) {
+      const validation = this.#book.recordControlValidation({
+        experienceId: offer.experienceId, taskId,
+        controlTaskId: `control:${control.questionId}:${control.review.reviewId}`,
+        suggestionRevision: offer.revision,
+        baselineAction: offer.baselineAction, suggestionAction: offer.chosenAction,
+        actualAction: review.decision, controlAction: this.#profile.baselineAction,
+        treatmentResult: { outcome: "improved", verified: true },
+        controlResult: { outcome: "same", verified: true },
+        evidenceRoot: { id: control.root.evidenceId, revision: control.root.evidenceRevision },
+        verifier: "host", independence: "separate_task", occurredAt: this.#now(),
+      });
+      if ((validation.outcome === "applied" || validation.outcome === "duplicate") && validation.control) {
+        controlId = validation.control.controlId;
+      }
+    }
+    this.#book.recordTrial({
+      experienceId: offer.experienceId, taskId, goal: SOURCE_ORDERING_GOAL,
+      conditions: this.#profile.conditions,
+      baselineAction: offer.baselineAction, chosenAction: offer.chosenAction,
+      actualAction: review.decision, result: { outcome: "improved", verified: true },
+      suggestionRevision: offer.revision,
+      ...(controlId ? { controlId } : {}),
+      supportRoots: fresh.map((link) => ({ id: link.evidenceId, revision: link.evidenceRevision })),
+      sampleKey: `research:${offer.questionId}`,
+      occurredAt: this.#now(),
+    });
+    offer.done = true;
+  }
+
+  rollback(reason: string): { outcome: "applied" | "invalid"; reason: string | null; revision: number } {
+    const result = this.#book.rollbackExperience(this.#profile.experienceId, reason || "owner_request");
+    if (result.outcome === "applied") {
+      for (const offer of this.#pending.values()) offer.done = true;
+    }
+    return result;
+  }
+
+  #questionDomain(questionId: string): string | null {
+    try {
+      const row = this.#book.store.db.prepare(
+        "SELECT domain FROM research_question WHERE question_id = ?",
+      ).get(questionId) as { domain?: unknown } | undefined;
+      return typeof row?.domain === "string" && row.domain.trim() !== "" ? row.domain.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #latestReviewRowId(questionId: string): number {
+    try {
+      const row = this.#book.store.db.prepare(
+        "SELECT COALESCE(MAX(rowid), 0) AS n FROM research_strategy_review WHERE question_id = ?",
+      ).get(questionId) as { n?: number } | undefined;
+      return Number(row?.n ?? 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  #nextReview(questionId: string, priorRowId: number): StrategyReviewRow | null {
+    try {
+      const row = this.#book.store.db.prepare(
+        "SELECT rowid AS row_id, review_id, question_id, decision, created_at FROM research_strategy_review "
+        + "WHERE question_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT 1",
+      ).get(questionId, priorRowId) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      return {
+        rowId: Number(row.row_id), reviewId: String(row.review_id), questionId: String(row.question_id),
+        decision: String(row.decision), createdAt: Number(row.created_at),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  #currentEvidence(questionId: string): EvidenceRootRow[] {
+    try {
+      const rows = this.#book.store.db.prepare(
+        "SELECT evidence_id, evidence_revision, verdict FROM research_evidence_link "
+        + "WHERE question_id = ? AND state = 'current' AND evidence_id IS NOT NULL "
+        + "ORDER BY created_at, claim_ref, canonical_url",
+      ).all(questionId) as Record<string, unknown>[];
+      return rows.flatMap((row) => {
+        const verdict = String(row.verdict ?? "");
+        const evidenceId = String(row.evidence_id ?? "");
+        const evidenceRevision = Number(row.evidence_revision);
+        if ((verdict !== "supports" && verdict !== "refutes") || !evidenceId || !Number.isFinite(evidenceRevision)) {
+          return [];
+        }
+        return [{ evidenceId, evidenceRevision, verdict }];
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  #latestReview(questionId: string): StrategyReviewRow | null {
+    try {
+      const row = this.#book.store.db.prepare(
+        "SELECT rowid AS row_id, review_id, question_id, decision, created_at FROM research_strategy_review "
+        + "WHERE question_id = ? ORDER BY rowid DESC LIMIT 1",
+      ).get(questionId) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      return {
+        rowId: Number(row.row_id), reviewId: String(row.review_id), questionId: String(row.question_id),
+        decision: String(row.decision), createdAt: Number(row.created_at),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Independent control arm: one other real W08 question in the configured
+   *  control domain whose latest actual strategy decision executed the
+   *  baseline action and which has a current real research evidence root. */
+  #controlCandidate(treatmentQuestionId: string): { questionId: string; review: StrategyReviewRow; root: EvidenceRootRow } | null {
+    try {
+      const questions = this.#book.store.db.prepare(
+        "SELECT question_id FROM research_question WHERE domain = ? AND question_id <> ? ORDER BY question_id",
+      ).all(this.#profile.controlDomain, treatmentQuestionId) as { question_id?: unknown }[];
+      const out: { questionId: string; review: StrategyReviewRow; root: EvidenceRootRow }[] = [];
+      for (const question of questions) {
+        const questionId = String(question.question_id ?? "");
+        if (!questionId) continue;
+        const review = this.#latestReview(questionId);
+        if (!review || review.decision !== this.#profile.baselineAction) continue;
+        const root = this.#currentEvidence(questionId)[0];
+        if (!root) continue;
+        out.push({ questionId, review, root });
+      }
+      return out.length === 1 ? out[0]! : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+const sourceOrderingHosts = new WeakMap<object, SourceOrderingExperience>();
+
+function sourceOrderingHost(
+  store: object, reflection: ReflectionBook, now: () => number,
+): SourceOrderingExperience | undefined {
+  const profile = testSourceOrderingProfile();
+  if (!profile) return undefined;
+  const existing = sourceOrderingHosts.get(store);
+  if (existing) return existing;
+  const host = new SourceOrderingExperience(reflection, now, profile);
+  sourceOrderingHosts.set(store, host);
+  return host;
+}
+
+/** Test-only approved autonomous catalog seam. Production has no approved
+ *  autonomous catalog config, so this returns null and the own-research cycle
+ *  never queries or creates an idea. */
+export function testApprovedOwnCatalog(): ApprovedOwnCatalogInput | null {
+  if (!testSourceFixture()) return null;
+  const raw = process.env[TEST_AUTONOMOUS_CATALOG_ENV];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (parsed.approved !== true || !Array.isArray(parsed.entries)) return null;
+    return parsed as unknown as ApprovedOwnCatalogInput;
+  } catch {
+    return null;
+  }
+}
+
+export function testAutonomousCatalogDisabled(): boolean {
+  return testSourceFixture() && process.env[TEST_AUTONOMOUS_CATALOG_DISABLED_ENV] === "1";
 }
 
 // W10 owns candidate ranking; the host only asks the same bounded model to
@@ -892,25 +1447,29 @@ export function register(api: OpenClawPluginApi) {
           experienceMode: effective.capabilities.reflection ? "enabled" : "disabled",
           ...(compute ? { compute: compute.port } : {}),
         });
-        // W08: the host builds the public plan for each W03 registration from
-        // the configured public scope/sources; W08 consumes it inside the W03
-        // claim transaction on startup recovery and every cycle wake.
-        const registrationPlan = hostRegistrationPlan(
-          effective.query.publicScope, hostRegistry, env.controls,
-        );
+        // W08: the host builds the per-question public plan from the configured
+        // public scope/sources bounded by the curated W03 target ids/labels.
+        // W08 consumes it inside the W03 claim transaction on startup recovery
+        // and every cycle wake; no matching public scope means no plan.
+        const registrationPlan = hostCatalogRegistrationPlan(c, hostRegistry, env.controls);
+        const adapter = new ResearchReflectionAdapter(reflection);
+        const experienceHost = sourceOrderingHost(env.store, reflection, env.now);
         const book = new ResearchBook(env.store, {
           now: env.now, controls: env.controls, interests,
           sources: hostResearchProvider(
             env.store, env.controls, hostSources!.search, hostSources!.read, hostSources!.registry, env.now,
           ),
-          reflection: new ResearchReflectionAdapter(reflection),
+          reflection: experienceHost ? experienceHost.wrap(adapter) : adapter,
           registrationPlan,
           registrationHolder: "lulu-host",
           ...(compute ? { compute: compute.port } : {}),
         });
         // Expose the same plan to the Service so it can consume registrations
         // once on startup (before the first scheduled research wake).
-        return Object.assign(book, { registrationPlan });
+        return Object.assign(book, {
+          registrationPlan,
+          ...(experienceHost ? { experienceHost } : {}),
+        });
       };
       const serviceOptions: ServiceOptions = {
         ...(layer10 ? { layer10 } : {}),
@@ -921,6 +1480,21 @@ export function register(api: OpenClawPluginApi) {
           research: {
             intervalMinutes: 30,
             create: (env) => researchBook(env),
+          },
+          // E step 3: own-question lifecycle in the same research background
+          // wake. The catalog is only the explicit approved test/profile seam;
+          // production has no approved catalog, so `available` is false and
+          // the ordinary owner-authorized research cycle runs unchanged.
+          ownResearch: {
+            available: () => testApprovedOwnCatalog() !== null,
+            create: (env) => {
+              const interests = new InterestBook(env.store, { now: env.now, timeZone: effective.timeZone });
+              return new OwnResearchCycleBook({
+                now: env.now, interests, research: env.research,
+                catalog: () => testApprovedOwnCatalog(),
+                enabled: () => effective.capabilities.research && !testAutonomousCatalogDisabled(),
+              });
+            },
           },
         } : {}),
         ...(publicationOn && layer10 ? {
