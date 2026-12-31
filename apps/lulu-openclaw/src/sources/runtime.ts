@@ -409,12 +409,15 @@ export class SourceRuntime {
       };
     }
     if (outcome.truncated === true) {
-      this.#settle(handle, "failed", "truncated");
+      const reason = typeof outcome.reason === "string" && outcome.reason.length > 0
+        ? outcome.reason
+        : "truncated";
+      this.#settle(handle, "failed", reason);
       return {
         item: makeItem({
           state: "incomplete", canonicalUrl, sourceId: expectedSourceId,
           originFamily: known?.originFamily ?? null, sourceType: effectiveType,
-          reason: "truncated", cursor: outcome.cursor ?? null,
+          reason, cursor: outcome.cursor ?? null,
         }),
         budgetRefs, invoked: true,
       };
@@ -564,7 +567,8 @@ export class SourceRuntime {
     const budgetRefs: string[] = [];
     const sourcePlan = plan.targets && plan.targets.length > 0
       ? plan.targets.map((target) => target.canonicalUrl)
-      : (plan.query?.terms ?? []).map((term) => `term:${term}`);
+      : (plan.query?.terms ?? []).map((term, index) =>
+        this.policy.containsPrivateText(term) ? `term:#${index}` : `term:${term}`);
     let searchSummary: SourceSearchSummary | null = null;
     let groupCursor: string | null = null;
     const parts = (overrides: Partial<GroupParts> = {}): GroupParts => ({
