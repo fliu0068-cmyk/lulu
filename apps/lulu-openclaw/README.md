@@ -116,6 +116,10 @@ node "$PROFILE_CLI" run "$PROFILE" "$OC" --previous-receiver-stopped
 
 默认预览研究路径 `src/research.ts` 的 `research` 不变。W08/W11 显式使用 [src/sources/README.md](src/sources/README.md) 中的 `SourceRuntime`：受控查询/读取经 `SourcePolicy`（可用 W03 `controlBookGrant`）在适配器 I/O 前校验允许的公共词、来源类型、范围、时段与授权；每个搜索、初读和发前复读分别通过 `budgetSourceMeter` 占用 W04 `external_read`。结果区分 `found / unchanged / no_match / incomplete / source_error / revoked`，保存规范地址、出处族、适用时间、正文版本、解析器版本与可定位引用。发前 `recheck` 总是重新读取，不能由缓存代替；末段实质变化、引句丢失或解析器版本不可比使旧稿失效。当前只有本地合成适配器（E1），没有真实联网来源适配器；研究调度与信誉计算归 W08/W09，唯一发表与回执归 W11。
 
+## 第 10 层唯一发表、回执与接话（W11，显式选用）
+
+默认预览发表路径和配置不变。W11 在 [src/publication/README.md](src/publication/README.md) 中提供 `PublicationBook`：先做 W10 提案/过期/授权/时机复核，逐份通过 W07 `recheck` 重读原文（W04 `external_read`），再经现有宿主模型路径做一次独立措辞与证据复核（W04 `opening_model`），然后在一个短 W01 事务内用 `claimBudgetedAttempt` 建立唯一尝试/幂等键并扣一次 `opening_attempt`，最后最多调用一次宿主发表。`host_call / transcript / channel / phone / attribution` 分层记录，未知只对账不重投；可信消息编号映射或独立明确指向才写原开场归因。临时可用 `LULU_LAYER10_PUBLICATION=1`（同时需要已开启第 10 层账本并配置 `publicSources`）接入 Service；微信可选外发仍关闭，只走主会话原生开场。固定宿主没有微信消息编号，W10 比较提示词、真实宿主队列/重启与手机回执仍归 W12/W13/W15；桥接不提供可核验的引用编号时，跨端归因保持未知而普通接话照常。E1 合成用例见 `test/publication.test.ts`，不得据此声称真实队列或手机已通过。
+
 ## 可复现检查
 
 安装上述固定依赖后，在仓库根目录运行。集成测试只使用合成身份和本机模型，受控微信重放会禁止网络连接。它调用固定版本实际发布的腾讯处理函数、OpenClaw 路由与钩子，部分宿主调度上下文按该版本投影。升级前必须重新核对这些映射。
