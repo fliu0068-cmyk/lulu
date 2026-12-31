@@ -5,8 +5,8 @@
 
 import type { DatabaseSync } from "node:sqlite";
 
-export const REFLECTION_SCHEMA_VERSION = 1;
-export const REFLECTION_RULE_VERSION = "c09@1.0";
+export const REFLECTION_SCHEMA_VERSION = 2;
+export const REFLECTION_RULE_VERSION = "c09@1.1";
 
 export const REFLECTION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reflection_meta (
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS reflection_experience (
   status_reason TEXT,
   expires_at INTEGER,
   owner_instruction_json TEXT,
+  requires_control INTEGER NOT NULL DEFAULT 0,
+  origin TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (experience_id, revision)
@@ -170,6 +172,67 @@ CREATE TABLE IF NOT EXISTS reflection_recompute_log (
   dropped_roots_json TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reflection_control (
+  control_id TEXT PRIMARY KEY,
+  experience_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  control_task_id TEXT NOT NULL,
+  suggestion_revision INTEGER NOT NULL,
+  baseline_action TEXT NOT NULL,
+  suggestion_action TEXT NOT NULL,
+  actual_action TEXT NOT NULL,
+  control_action TEXT NOT NULL,
+  treatment_outcome TEXT NOT NULL,
+  treatment_verified INTEGER NOT NULL,
+  control_outcome TEXT NOT NULL,
+  control_verified INTEGER NOT NULL,
+  independence TEXT NOT NULL,
+  evidence_id TEXT NOT NULL,
+  evidence_revision INTEGER NOT NULL,
+  verifier TEXT NOT NULL,
+  occurred_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (experience_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS reflection_control_experience ON reflection_control (experience_id, task_id);
+CREATE TABLE IF NOT EXISTS reflection_trial_meta (
+  trial_id TEXT PRIMARY KEY,
+  experience_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  input_fingerprint TEXT NOT NULL,
+  suggestion_revision INTEGER NOT NULL,
+  executed_suggestion INTEGER NOT NULL DEFAULT 0,
+  control_id TEXT,
+  control_validated INTEGER NOT NULL DEFAULT 0,
+  sample_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reflection_trial_meta_sample ON reflection_trial_meta (experience_id, sample_key);
+CREATE TABLE IF NOT EXISTS reflection_trial_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  experience_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  prior_json TEXT NOT NULL,
+  prior_meta_json TEXT,
+  replaced_by_fingerprint TEXT NOT NULL,
+  replaced_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reflection_sample (
+  sample_key TEXT PRIMARY KEY,
+  sample_type TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reflection_attribution_root (
+  task_id TEXT NOT NULL,
+  action_id TEXT NOT NULL,
+  gap_id TEXT NOT NULL,
+  evidence_id TEXT NOT NULL,
+  evidence_revision INTEGER,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, action_id)
+);
 `;
 
 export function reflectionTableNames(): string[] {
@@ -177,7 +240,8 @@ export function reflectionTableNames(): string[] {
     "reflection_meta", "reflection_experience", "reflection_trial", "reflection_attribution",
     "reflection_tool_attribution", "reflection_root", "reflection_negative_result",
     "reflection_strategy_suggestion", "reflection_review_log", "reflection_owner_instruction",
-    "reflection_recompute_log",
+    "reflection_recompute_log", "reflection_control", "reflection_trial_meta",
+    "reflection_trial_history", "reflection_sample", "reflection_attribution_root",
   ];
 }
 
@@ -189,9 +253,25 @@ export function hasReflectionSchema(db: DatabaseSync): boolean {
 /** Idempotent lazy DDL. The caller must be inside a W01 transaction. */
 export function ensureReflectionSchema(db: DatabaseSync, now: number): void {
   db.exec(REFLECTION_SCHEMA);
+  // Older E1 stores predate the control/suggestion columns. Add them in place;
+  // no table is dropped and existing rows keep the safe legacy defaults
+  // (requires_control = 0, origin = NULL).
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(reflection_experience)").all() as { name?: unknown }[])
+      .map((row) => String(row.name ?? "")),
+  );
+  if (!columns.has("requires_control")) {
+    db.exec("ALTER TABLE reflection_experience ADD COLUMN requires_control INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.has("origin")) {
+    db.exec("ALTER TABLE reflection_experience ADD COLUMN origin TEXT");
+  }
   const meta = db.prepare("SELECT id FROM reflection_meta WHERE id = 1").get();
   if (!meta) {
     db.prepare("INSERT INTO reflection_meta(id, rule_version, revision, updated_at) VALUES (1, ?, 1, ?)")
       .run(REFLECTION_RULE_VERSION, now);
+  } else {
+    db.prepare("UPDATE reflection_meta SET rule_version = ?, updated_at = ? WHERE id = 1 AND rule_version <> ?")
+      .run(REFLECTION_RULE_VERSION, now, REFLECTION_RULE_VERSION);
   }
 }

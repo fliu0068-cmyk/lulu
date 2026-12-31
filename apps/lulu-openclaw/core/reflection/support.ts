@@ -6,6 +6,14 @@ import {
   type ReflectionTrigger, type StrategyKind,
 } from "./types.ts";
 
+/** Low-risk first experience: ordering among already allowed research
+ *  sources. The action tokens are research decision names so W08 can consume
+ *  the suggestion without a second vocabulary. */
+export const SOURCE_ORDERING_GOAL = "research.allowed_source_order";
+export const SOURCE_ORDERING_ORIGIN = "research_source_order";
+export const SOURCE_ORDERING_INFLUENCES: readonly ExperienceInfluence[] = Object.freeze(["order"]);
+export const LOW_RISK_TRIAL_INFLUENCES: readonly ExperienceInfluence[] = Object.freeze(["order", "tool_preference"]);
+
 export function sha(prefix: string, ...parts: readonly (string | number)[]): string {
   const hash = createHash("sha256");
   hash.update(prefix);

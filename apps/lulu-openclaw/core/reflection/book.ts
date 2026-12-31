@@ -11,12 +11,13 @@ import {
 } from "../budget/index.ts";
 import type { LayerStore, LayerTx } from "../store/index.ts";
 import { ensureReflectionSchema, hasReflectionSchema, REFLECTION_RULE_VERSION } from "./schema.ts";
-import { canonicalJson, conditionsEqual, deriveGapShapes, isImmediateTrigger, isStrategyKind, mapStrategyToComputeStage, mapTrialOutcome, sanitizeInfluence, sha, stageAfterRebuild, stageForIndependentCount, triggerPriority } from "./support.ts";
+import { canonicalJson, conditionsEqual, deriveGapShapes, isImmediateTrigger, isStrategyKind, LOW_RISK_TRIAL_INFLUENCES, mapStrategyToComputeStage, mapTrialOutcome, sanitizeInfluence, sha, stageAfterRebuild, stageForIndependentCount, triggerPriority } from "./support.ts";
 import {
   DEFAULT_REFLECTION_RULES,
   EXPERIENCE_INFLUENCES,
   type ApplyExperienceInput, type ApplyExperienceResult, type Conditions, type ExperienceApplicability,
   type ExperienceInput, type ExperienceRecordResult, type ExperienceResult, type ExperienceSupportMember,
+  type ApplyTrialInput, type ControlValidationInput, type ControlValidationRecord, type ControlValidationResult,
   type GapAttribution, type NegativeResultInput, type OwnerInstructionInput, type OwnerInstructionRecord,
   type ExperienceReconciliation, type ReadExperienceFilter, type ReconciliationResult, type ReflectionActionStep, type ReflectionBookOptions,
   type ReflectionComputeAdvice, type ReflectionComputeInput, type ReflectionComputeOutcome,
@@ -24,7 +25,8 @@ import {
   type ReflectionStage, type ReflectionStatus, type ReflectionTrialRecord, type ReviewCheckInput,
   type ReviewCheckResult, type StrategyKind, type StrategyProposal, type StrategyProposalInput,
   type StrategyReviewResult, type StrategySuggestionRecord, type SupportRoot, type ToolAttribution,
-  type TrajectoryInput, type TrajectoryResult, type TrialInput, type TrialRecordResult, type TrialOutcome,
+  type TrajectoryInput, type TrajectoryResult, type TrialCandidate, type TrialCandidateFilter, type TrialInput,
+  type TrialRecordResult, type TrialOutcome,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -74,6 +76,8 @@ interface StoredExperience {
   statusReason: string | null;
   expiresAt: number | null;
   ownerInstruction: OwnerInstructionInput | null;
+  requiresControl: boolean;
+  origin: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -145,6 +149,8 @@ export class ReflectionBook {
       statusReason: nullableStr(row.status_reason),
       expiresAt: nullableNum(row.expires_at),
       ownerInstruction: parseJson<OwnerInstructionInput | null>(row.owner_instruction_json, null),
+      requiresControl: bool(row.requires_control),
+      origin: nullableStr(row.origin),
       createdAt: num(row.created_at),
       updatedAt: num(row.updated_at),
     };
@@ -157,6 +163,7 @@ export class ReflectionBook {
       result: data.result, supportGroups: data.supportGroups, applicability: data.applicability,
       influence: data.influence, toolVersion: data.toolVersion, stage: data.stage, status: data.status,
       statusReason: data.statusReason, expiresAt: data.expiresAt, ownerInstruction: data.ownerInstruction,
+      requiresControl: data.requiresControl, origin: data.origin,
       createdAt: data.createdAt, updatedAt: data.updatedAt,
     };
   }
@@ -165,13 +172,13 @@ export class ReflectionBook {
     tx.db.prepare(`INSERT INTO reflection_experience
       (experience_id, revision, goal, conditions_json, baseline_action, chosen_action, actual_action,
        result_json, support_groups_json, applicability_json, influence_json, tool_version, stage, status,
-       status_reason, expires_at, owner_instruction_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+       status_reason, expires_at, owner_instruction_json, requires_control, origin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       data.experienceId, data.revision, data.goal, json(data.conditions), data.baselineAction,
       data.chosenAction, data.actualAction, json(data.result), json(data.supportGroups),
       json(data.applicability), json(data.influence), data.toolVersion, data.stage, data.status,
       data.statusReason, data.expiresAt, data.ownerInstruction ? json(data.ownerInstruction) : null,
-      data.createdAt, data.updatedAt,
+      data.requiresControl ? 1 : 0, data.origin, data.createdAt, data.updatedAt,
     );
   }
 
@@ -360,6 +367,11 @@ export class ReflectionBook {
     const existingRows = tx.db.prepare("SELECT * FROM reflection_attribution WHERE task_id = ? ORDER BY gap_id")
       .all(input.taskId) as Row[];
     const duplicate = existingRows.length > 0;
+    const sampleKey = input.sampleKey?.trim() ?? "";
+    const sampleIdentity = sampleKey
+      ? sha("lulu-reflection-sample-v1", tx.scopeRef, tx.bindingEpoch, "trajectory", sampleKey) : null;
+    const sampleRepeat = sampleIdentity
+      ? !!tx.db.prepare("SELECT 1 AS ok FROM reflection_sample WHERE sample_key = ?").get(sampleIdentity) : false;
     const gapResults: GapAttribution[] = [];
     const toolAttributions: ToolAttribution[] = [];
     for (const shape of shapes) {
@@ -371,7 +383,7 @@ export class ReflectionBook {
            conditions_json, member_actions_json, summary_actions_json, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           resultId, input.taskId, input.experienceId ?? null, shape.gapId, shape.status,
-          shape.progress ? 1 : 0, shape.independentSample ? 1 : 0, json(versions),
+          shape.progress ? 1 : 0, shape.independentSample && !sampleRepeat ? 1 : 0, json(versions),
           json(input.conditions ?? {}),
           json(shape.members.map((step) => ({
             actionId: step.actionId, tool: step.tool, toolVersion: step.toolVersion ?? null,
@@ -383,7 +395,7 @@ export class ReflectionBook {
       }
       gapResults.push({
         gapId: shape.gapId, resultId, status: shape.status, progress: shape.progress,
-        independentSample: shape.independentSample,
+        independentSample: shape.independentSample && !sampleRepeat,
         members: shape.members.map((step) => ({
           actionId: step.actionId, tool: step.tool, toolVersion: step.toolVersion ?? null,
           role: step.role ?? null, status: step.status, changed: step.changed !== false, derived: false,
@@ -414,9 +426,20 @@ export class ReflectionBook {
           step.derivedFrom ?? null, credit, at,
         );
       }
+      if (!duplicate && step.evidenceRoot) {
+        const rootRow = tx.db.prepare("SELECT revision FROM evidence_use WHERE id = ?").get(step.evidenceRoot) as Row | undefined;
+        tx.db.prepare(`INSERT OR IGNORE INTO reflection_attribution_root
+          (task_id, action_id, gap_id, evidence_id, evidence_revision, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
+          input.taskId, step.actionId, gapId, step.evidenceRoot, rootRow ? num(rootRow.revision) : null, at,
+        );
+      }
     }
     const progress = shapes.some((shape) => shape.progress);
-    const samplesAdded = duplicate ? 0 : (progress ? 1 : 0);
+    if (!duplicate && progress && sampleIdentity && !sampleRepeat) {
+      tx.db.prepare("INSERT OR IGNORE INTO reflection_sample(sample_key, sample_type, owner_id, task_id, created_at) VALUES (?, 'trajectory', ?, ?, ?)")
+        .run(sampleIdentity, input.experienceId ?? input.gapId ?? "-", input.taskId, at);
+    }
+    const samplesAdded = duplicate ? 0 : (progress && !sampleRepeat ? 1 : 0);
     const summaryOnly = input.steps.length > 0 && shapes.length > 0 && shapes.every((shape) => shape.status === "summary");
     return {
       outcome: duplicate ? "duplicate" : "applied", taskId: input.taskId, gapResults, toolAttributions,
@@ -436,12 +459,19 @@ export class ReflectionBook {
     return this.store.transaction((tx) => {
       const rows = tx.db.prepare("SELECT * FROM reflection_attribution WHERE task_id = ? ORDER BY gap_id").all(taskId) as Row[];
       const tools = tx.db.prepare("SELECT * FROM reflection_tool_attribution WHERE task_id = ? ORDER BY action_id").all(taskId) as Row[];
+      const roots = hasReflectionSchema(tx.db)
+        ? tx.db.prepare("SELECT * FROM reflection_attribution_root WHERE task_id = ? ORDER BY action_id").all(taskId) as Row[]
+        : [];
       return {
         attribution: rows.map((row) => ({
           resultId: str(row.result_id), taskId: str(row.task_id), experienceId: nullableStr(row.experience_id),
           gapId: str(row.gap_id), status: str(row.status), progress: bool(row.progress),
           independentSample: bool(row.independent_sample), toolVersions: parseJson<string[]>(row.tool_versions_json, []),
           memberActions: parseJson<unknown[]>(row.member_actions_json, []), createdAt: num(row.created_at),
+          evidenceRoots: roots.filter((root) => str(root.gap_id) === str(row.gap_id)).map((root) => ({
+            actionId: str(root.action_id), evidenceId: str(root.evidence_id),
+            evidenceRevision: nullableNum(root.evidence_revision),
+          })),
         })),
         tools: tools.map((row) => ({
           taskId: str(row.task_id), actionId: str(row.action_id), gapId: str(row.gap_id),
@@ -467,7 +497,8 @@ export class ReflectionBook {
       actualAction: input.actualAction, result: input.result, supportGroups: [], applicability,
       influence: ["tone", "detail", "order", "verification_effort", "tool_preference", "candidate_ranking"],
       toolVersion: input.toolVersion ?? null, stage: "proposed", status: "active", statusReason: null,
-      expiresAt: null, ownerInstruction: null, createdAt: at, updatedAt: at,
+      expiresAt: null, ownerInstruction: null, requiresControl: input.controlId !== undefined,
+      origin: null, createdAt: at, updatedAt: at,
     };
     this.#insertExperience(tx, data);
     return data;
@@ -503,6 +534,7 @@ export class ReflectionBook {
         result: input.result, supportGroups: [], applicability, influence,
         toolVersion: input.toolVersion ?? null, stage: "proposed", status: "active", statusReason: null,
         expiresAt: input.expiry ?? null, ownerInstruction: input.ownerInstruction ?? null,
+        requiresControl: input.requiresControl === true, origin: input.origin?.trim() || null,
         createdAt: input.occurredAt ?? at, updatedAt: at,
       };
       const usableGroups: ExperienceSupportMember[][] = [];
@@ -562,14 +594,6 @@ export class ReflectionBook {
       const at = tx.now();
       let exp = this.#ensureProposed(tx, input, at);
       if (!exp) return { outcome: "invalid", reason: "goal_required", revision: 0, trial: null, experience: null };
-      const existing = tx.db.prepare("SELECT * FROM reflection_trial WHERE experience_id = ? AND task_id = ?")
-        .get(input.experienceId, input.taskId) as Row | undefined;
-      if (existing) {
-        return {
-          outcome: "duplicate", reason: "trial_exists", revision: exp.revision,
-          trial: this.#trialFromRow(existing), experience: this.#viewOf(exp),
-        };
-      }
       if (exp.revision > 0) {
         const current = tx.currentDerived(input.experienceId);
         if (!current || current.revision !== exp.revision) {
@@ -585,9 +609,12 @@ export class ReflectionBook {
       const expToolVersion = exp.toolVersion;
       const baseline = input.baselineAction === undefined ? exp.baselineAction : input.baselineAction;
       const baselinePresent = typeof baseline === "string" && baseline.trim() !== "";
-      const chosen = input.chosenAction ?? exp.chosenAction;
-      const actual = input.actualAction;
-      const actionChanged = baselinePresent && typeof actual === "string" && actual.trim() !== "" && actual !== baseline;
+      const chosen = (input.chosenAction ?? exp.chosenAction).trim();
+      const actual = typeof input.actualAction === "string" ? input.actualAction.trim() : "";
+      const actionChanged = baselinePresent && actual !== "" && actual !== baseline.trim();
+      // B suggested and C executed: the suggestion was not followed, so no
+      // credit can be assigned to it even when the outcome looks better.
+      const executedSuggestion = baselinePresent && chosen !== "" && actual !== "" && actual === chosen;
       const trialConditions = input.conditions ?? expConditions;
       const conditionsComparable = conditionsEqual(trialConditions, expConditions);
       const trialToolVersion = input.toolVersion ?? expToolVersion ?? undefined;
@@ -595,12 +622,51 @@ export class ReflectionBook {
       const comparable = conditionsComparable && toolComparable;
       const verified = input.result.verified === true;
       const outcome = input.result.outcome;
+      const suggestionRevision = input.suggestionRevision ?? exp.revision;
+      const sampleKey = input.sampleKey && input.sampleKey.trim() ? input.sampleKey.trim() : input.taskId;
+      const inputFingerprint = sha("lulu-reflection-trial-input-v1", canonicalJson({
+        baseline, chosen, actual, conditions: trialConditions, toolVersion: trialToolVersion ?? null,
+        result: input.result, trajectory: input.trajectory ?? null, suggestionRevision, sampleKey,
+        controlId: input.controlId ?? null,
+      }));
+      // A repeated delivery of the same version is a duplicate. A later valid
+      // revision may replace a non-qualifying/incomplete state, but never a
+      // qualifying sample (that would let retries inflate the count).
+      const existing = tx.db.prepare("SELECT * FROM reflection_trial WHERE experience_id = ? AND task_id = ?")
+        .get(input.experienceId, input.taskId) as Row | undefined;
+      let replacedIncomplete = false;
+      if (existing) {
+        const existingMeta = this.#trialMetaRow(tx, str(existing.trial_id));
+        const sameVersion = existingMeta ? str(existingMeta.input_fingerprint) === inputFingerprint : false;
+        if (sameVersion || bool(existing.qualifies)) {
+          return {
+            outcome: "duplicate", reason: "trial_exists", revision: exp.revision,
+            trial: this.#trialFromRow(existing), experience: this.#viewOf(exp),
+          };
+        }
+        tx.db.prepare(`INSERT INTO reflection_trial_history
+          (experience_id, task_id, prior_json, prior_meta_json, replaced_by_fingerprint, replaced_at)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(
+          input.experienceId, input.taskId, json(existing),
+          existingMeta ? json({ ...existingMeta }) : null, inputFingerprint, at,
+        );
+        tx.db.prepare("DELETE FROM reflection_trial WHERE trial_id = ?").run(str(existing.trial_id));
+        tx.db.prepare("DELETE FROM reflection_trial_meta WHERE trial_id = ?").run(str(existing.trial_id));
+        replacedIncomplete = true;
+      }
       let trajectoryResult: TrajectoryResult | null = null;
       if (input.trajectory && input.trajectory.length > 0) {
+        if (replacedIncomplete) {
+          // The later valid revision replaces the whole incomplete attempt,
+          // including its attribution rows for this logical task.
+          tx.db.prepare("DELETE FROM reflection_attribution WHERE task_id = ?").run(input.taskId);
+          tx.db.prepare("DELETE FROM reflection_tool_attribution WHERE task_id = ?").run(input.taskId);
+          tx.db.prepare("DELETE FROM reflection_attribution_root WHERE task_id = ?").run(input.taskId);
+        }
         trajectoryResult = this.#recordTrajectoryTx(tx, {
           taskId: input.taskId, gapId: undefined, experienceId: input.experienceId,
           steps: input.trajectory, conditions: trialConditions, toolVersion: trialToolVersion,
-          occurredAt: input.occurredAt ?? at,
+          occurredAt: input.occurredAt ?? at, sampleKey: input.sampleKey,
         });
       }
       const trajectoryOk = trajectoryResult === null ? true : trajectoryResult.progress;
@@ -609,43 +675,104 @@ export class ReflectionBook {
       let qualifies = false;
       let supportEvidence: { id: string; revision: number; rootId: string; rootVersion: string } | null = null;
       let explicitGroup: ExperienceSupportMember[] | null = null;
-      let supportRoot: string | null = null;
+      let control: ControlValidationRecord | null = null;
+      let controlMembers: ExperienceSupportMember[] = [];
+      const checkControl = (): string | null => {
+        const controlId = input.controlId?.trim()
+          || (tx.db.prepare("SELECT control_id FROM reflection_control WHERE experience_id = ? AND task_id = ?")
+            .get(input.experienceId, input.taskId) as Row | undefined)?.control_id;
+        if (!controlId) return "control_missing";
+        const row = tx.db.prepare("SELECT * FROM reflection_control WHERE control_id = ?").get(str(controlId)) as Row | undefined;
+        if (!row) return "control_missing";
+        control = this.#controlFromRow(row);
+        if (control.experienceId !== input.experienceId || control.taskId !== input.taskId) return "control_task_mismatch";
+        if (control.suggestionRevision !== suggestionRevision) return "suggestion_version_mismatch";
+        if (control.baselineAction !== (baseline ?? "").trim()) return "control_baseline_mismatch";
+        if (control.suggestionAction !== chosen) return "suggestion_mismatch";
+        if (control.actualAction !== actual) return "control_actual_mismatch";
+        if (control.controlAction !== control.baselineAction) return "control_action_mismatch";
+        if (control.controlTaskId === input.taskId) return "control_not_independent";
+        if (control.treatmentResult.outcome !== "improved" || control.treatmentResult.verified !== true) return "control_treatment_not_improved";
+        if (control.controlResult.verified !== true) return "control_result_not_verified";
+        if (control.controlResult.outcome === "improved") return "control_improved_no_gain";
+        const verifier = control.verifier.trim();
+        if (!verifier || ["model", "self", "lulu", "assistant"].includes(verifier)) return "control_verifier_invalid";
+        if (!this.#evidenceCurrent(tx, control.evidenceId, control.evidenceRevision, at)) return "control_root_invalid";
+        const meta = this.#rootMeta(tx, control.evidenceId);
+        if (meta && (!bool(meta.independent) || nullableStr(meta.derived_from))) return "control_root_not_independent";
+        // The control run cannot be one of this trial's own observation roots
+        // nor a root already consumed by another qualifying control.
+        const priorControl = tx.db.prepare(`SELECT c.* FROM reflection_control c JOIN reflection_trial t
+          ON t.trial_id = (SELECT trial_id FROM reflection_trial_meta WHERE control_id = c.control_id)
+          WHERE c.experience_id = ? AND c.task_id <> ? AND t.qualifies = 1
+          AND (c.control_task_id = ? OR c.evidence_id = ?)`).get(
+          input.experienceId, input.taskId, control.controlTaskId, control.evidenceId) as Row | undefined;
+        if (priorControl) return "control_reused";
+        controlMembers = [{ id: control.evidenceId, revision: control.evidenceRevision }];
+        return null;
+      };
+      const explicitRequired = exp.requiresControl === true;
       if (!notExpired) reason = "expired";
       else if (!baselinePresent) reason = "no_baseline";
       else if (!actionChanged) reason = "action_unchanged";
+      else if (!executedSuggestion) reason = "suggestion_not_executed";
+      else if (explicitRequired && suggestionRevision !== exp.revision) reason = "suggestion_version_mismatch";
       else if (!conditionsComparable) reason = "conditions_different";
       else if (!toolComparable) reason = "tool_version_incomparable";
       else if (!verified) reason = "result_not_verified";
       else if (outcome !== "improved") reason = outcome === "worse" ? "result_worse" : outcome === "same" ? "result_not_improved" : "result_unknown";
       else if (!trajectoryOk) reason = trajectoryResult?.summaryOnly ? "summary_only" : "trajectory_no_progress";
-      else {
-        if (input.supportRoots && input.supportRoots.length > 0) {
+      else if (explicitRequired) {
+        const controlProblem = checkControl();
+        if (controlProblem) reason = controlProblem;
+        else if (!input.supportRoots || input.supportRoots.length === 0) reason = "support_root_required";
+        else {
           const resolved = this.#resolveGroup(tx, { toolVersion: expToolVersion, conditions: expConditions }, input.supportRoots, at);
-          if (!resolved.usable) {
-            reason = resolved.reason ?? "support_root_invalid";
-          } else {
-            const usedRows = tx.db.prepare("SELECT support_root FROM reflection_trial WHERE experience_id = ? AND qualifies = 1")
-              .all(input.experienceId) as Row[];
-            const used = new Set<string>();
-            for (const row of usedRows) {
-              for (const id of str(row.support_root).split(",")) if (id) used.add(id);
-            }
-            const overlap = resolved.members.some((member) => used.has(member.id));
-            if (overlap) reason = "duplicate_root";
-            else {
-              explicitGroup = resolved.members;
-              qualifies = true;
-            }
-          }
-        } else {
-          supportEvidence = this.#deriveEvidenceRoot(tx, exp, input, at);
-          if (!supportEvidence) reason = "support_root_rejected";
-          else qualifies = true;
+          if (!resolved.usable) reason = resolved.reason ?? "support_root_invalid";
+          else explicitGroup = resolved.members;
         }
+      } else if (input.supportRoots && input.supportRoots.length > 0) {
+        const resolved = this.#resolveGroup(tx, { toolVersion: expToolVersion, conditions: expConditions }, input.supportRoots, at);
+        if (!resolved.usable) reason = resolved.reason ?? "support_root_invalid";
+        else explicitGroup = resolved.members;
+      } else {
+        supportEvidence = this.#deriveEvidenceRoot(tx, exp, input, at);
+        if (!supportEvidence) reason = "support_root_rejected";
       }
-      const group: ExperienceSupportMember[] | null = qualifies
-        ? (explicitGroup ?? (supportEvidence ? [{ id: supportEvidence.id, revision: supportEvidence.revision }] : null))
+      if (reason === "qualified") {
+        if (this.#sampleAlreadyCounted(tx, input.experienceId, sampleKey, at)) reason = "duplicate_sample";
+      }
+      const combined: ExperienceSupportMember[] | null = reason === "qualified"
+        ? (() => {
+          const members: ExperienceSupportMember[] = [];
+          for (const member of [...(explicitGroup ?? []), ...(supportEvidence ? [{ id: supportEvidence.id, revision: supportEvidence.revision }] : []), ...controlMembers]) {
+            if (!members.some((entry) => entry.id === member.id)) members.push(member);
+          }
+          return members;
+        })()
         : null;
+      if (reason === "qualified" && combined && combined.length > 0) {
+        // Guard against using the same evidence root across independent tasks.
+        const priorRoots = new Set<string>();
+        const prior = tx.db.prepare("SELECT support_root FROM reflection_trial WHERE experience_id = ? AND qualifies = 1")
+          .all(input.experienceId) as Row[];
+        for (const row of prior) {
+          for (const id of str(row.support_root).split(",")) if (id) priorRoots.add(id);
+        }
+        if (combined.some((member) => priorRoots.has(member.id))) reason = "duplicate_root";
+      }
+      if (reason === "qualified" && combined && combined.length > 0) {
+        for (const member of combined) {
+          const evidenceRow = tx.db.prepare("SELECT * FROM evidence_use WHERE id = ?").get(member.id) as Row | undefined;
+          if (evidenceRow && !this.#rootMeta(tx, member.id)) {
+            this.#storeRootMeta(tx, evidenceRow, {
+              independent: true, derivedFrom: null, toolVersion: expToolVersion ?? undefined, conditions: expConditions,
+            }, at);
+          }
+        }
+        qualifies = true;
+      }
+      const group: ExperienceSupportMember[] | null = qualifies ? combined : null;
       const rootKey = group ? group.map((member) => member.id).sort().join(",") : null;
       const trialId = sha("lulu-reflection-trial-v1", tx.scopeRef, tx.bindingEpoch, input.experienceId, input.taskId);
       const nowCols = {
@@ -653,8 +780,8 @@ export class ReflectionBook {
         conditions: trialConditions, baselineAction: baseline ?? null, chosenAction: chosen,
         actualAction: actual, outcome, verified, result: input.result, applicability: exp.applicability,
         toolVersion: trialToolVersion ?? null, comparable, baselinePresent, actionChanged,
-        trajectoryProgress: trajectoryOk, qualifies, reason, supportEvidenceId: supportEvidence?.id ?? (group ? group[0]!.id : null),
-        supportEvidenceRevision: supportEvidence?.revision ?? (group ? group[0]!.revision : null),
+        trajectoryProgress: trajectoryOk, qualifies, reason, supportEvidenceId: group ? group[0]!.id : null,
+        supportEvidenceRevision: group ? group[0]!.revision : null,
         supportRoot: rootKey, occurredAt: input.occurredAt ?? at, createdAt: at,
       };
       const insertTrial = (rowQualifies: boolean, rowReason: string, sample: boolean) => {
@@ -672,6 +799,14 @@ export class ReflectionBook {
           nowCols.supportEvidenceId, nowCols.supportEvidenceRevision, nowCols.supportRoot,
           nowCols.occurredAt, nowCols.createdAt,
         );
+        tx.db.prepare(`INSERT OR REPLACE INTO reflection_trial_meta
+          (trial_id, experience_id, task_id, input_fingerprint, suggestion_revision, executed_suggestion,
+           control_id, control_validated, sample_key, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          nowCols.trialId, nowCols.experienceId, nowCols.taskId, inputFingerprint, suggestionRevision,
+          executedSuggestion ? 1 : 0, control ? control.controlId : null, rowQualifies && control !== null ? 1 : 0,
+          sampleKey, at,
+        );
       };
       if (!qualifies || !group) {
         insertTrial(false, reason, false);
@@ -688,7 +823,7 @@ export class ReflectionBook {
         this.#bump(tx, at);
         const trialRow = tx.db.prepare("SELECT * FROM reflection_trial WHERE trial_id = ?").get(trialId) as Row;
         return {
-          outcome: qualifies ? "held" : "applied", reason, revision: exp.revision,
+          outcome: "applied", reason, revision: exp.revision,
           trial: this.#trialFromRow(trialRow), experience: this.#viewOf(exp),
         };
       }
@@ -714,11 +849,16 @@ export class ReflectionBook {
           revision: exp.revision, trial: this.#trialFromRow(trialRow), experience: this.#viewOf(exp),
         };
       }
-      const validRootIds = new Set(groups.flat().map((member) => member.id));
-      const priorQualifying = (tx.db.prepare(
-        "SELECT support_evidence_id FROM reflection_trial WHERE experience_id = ? AND qualifies = 1",
-      ).all(input.experienceId) as Row[]).filter((row) => validRootIds.has(str(row.support_evidence_id))).length;
-      const independentTasks = priorQualifying + 1;
+      // Count distinct logical samples whose support is still current.
+      const priorRows = tx.db.prepare(`SELECT t.*, m.sample_key AS meta_sample_key FROM reflection_trial t
+        LEFT JOIN reflection_trial_meta m ON m.trial_id = t.trial_id
+        WHERE t.experience_id = ? AND t.qualifies = 1 AND t.trial_id <> ?`).all(input.experienceId, trialId) as Row[];
+      const priorKeys = new Set<string>();
+      for (const row of priorRows) {
+        if (!this.#trialSupportCurrent(tx, row, at)) continue;
+        priorKeys.add(str(row.meta_sample_key) || str(row.task_id));
+      }
+      const independentTasks = priorKeys.size + 1;
       const stage = stageForIndependentCount(independentTasks, this.#rules.stableThreshold);
       const data: StoredExperience = {
         ...exp, revision: add.object.revision, baselineAction: baseline ?? exp.baselineAction,
@@ -728,6 +868,10 @@ export class ReflectionBook {
       };
       this.#insertExperience(tx, data);
       insertTrial(true, "qualified", true);
+      if (trajectoryResult) {
+        tx.db.prepare("UPDATE reflection_attribution SET experience_id = ? WHERE task_id = ?")
+          .run(input.experienceId, input.taskId);
+      }
       this.#bump(tx, at);
       const trialRow = tx.db.prepare("SELECT * FROM reflection_trial WHERE trial_id = ?").get(trialId) as Row;
       return {
@@ -737,7 +881,282 @@ export class ReflectionBook {
     });
   }
 
+  #trialMetaRow(tx: LayerTx, trialId: string): Row | undefined {
+    return tx.db.prepare("SELECT * FROM reflection_trial_meta WHERE trial_id = ?").get(trialId) as Row | undefined;
+  }
+
+  #sampleAlreadyCounted(tx: LayerTx, experienceId: string, sampleKey: string, at: number): boolean {
+    const rows = tx.db.prepare(`SELECT t.*, m.sample_key AS meta_sample_key FROM reflection_trial t
+      LEFT JOIN reflection_trial_meta m ON m.trial_id = t.trial_id
+      WHERE t.experience_id = ? AND t.qualifies = 1`).all(experienceId) as Row[];
+    for (const row of rows) {
+      const key = str(row.meta_sample_key) || str(row.task_id);
+      if (key !== sampleKey) continue;
+      if (this.#trialSupportCurrent(tx, row, at)) return true;
+    }
+    return false;
+  }
+
+  #controlFromRow(row: Row): ControlValidationRecord {
+    return {
+      controlId: str(row.control_id), experienceId: str(row.experience_id), taskId: str(row.task_id),
+      controlTaskId: str(row.control_task_id), suggestionRevision: num(row.suggestion_revision),
+      baselineAction: str(row.baseline_action), suggestionAction: str(row.suggestion_action),
+      actualAction: str(row.actual_action), controlAction: str(row.control_action),
+      treatmentResult: { outcome: str(row.treatment_outcome) as TrialOutcome, verified: bool(row.treatment_verified) },
+      controlResult: { outcome: str(row.control_outcome) as TrialOutcome, verified: bool(row.control_verified) },
+      evidenceId: str(row.evidence_id), evidenceRevision: num(row.evidence_revision),
+      verifier: str(row.verifier), independence: str(row.independence) as ControlValidationRecord["independence"],
+      occurredAt: num(row.occurred_at), createdAt: num(row.created_at),
+    };
+  }
+
+  controlValidations(experienceId?: string): ControlValidationRecord[] {
+    if (!hasReflectionSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = experienceId
+        ? tx.db.prepare("SELECT * FROM reflection_control WHERE experience_id = ? ORDER BY created_at, control_id").all(experienceId) as Row[]
+        : tx.db.prepare("SELECT * FROM reflection_control ORDER BY created_at, control_id").all() as Row[];
+      return rows.map((row) => this.#controlFromRow(row));
+    });
+  }
+
+  /** Record the independent control arm that justifies charging a later trial
+   *  to the experience: same baseline/suggestion pair executed on a different
+   *  task, both verified, with its own current non-derived W01 evidence root.
+   *  The model/self is never an accepted verifier. */
+  recordControlValidation(input: ControlValidationInput): ControlValidationResult {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const at = tx.now();
+      const exp = this.#latestData(tx, input.experienceId);
+      if (!exp) return { outcome: "invalid", reason: "experience_missing", control: null };
+      if (exp.status === "retired" || exp.stage === "retired") {
+        return { outcome: "invalid", reason: "experience_retired", control: null };
+      }
+      if (!Number.isSafeInteger(input.suggestionRevision) || input.suggestionRevision !== exp.revision) {
+        return { outcome: "invalid", reason: "suggestion_version_mismatch", control: null };
+      }
+      const baseline = String(input.baselineAction ?? "").trim();
+      const suggestionAction = String(input.suggestionAction ?? "").trim();
+      const actualAction = String(input.actualAction ?? "").trim();
+      const controlAction = String(input.controlAction ?? "").trim();
+      const taskId = String(input.taskId ?? "").trim();
+      const controlTaskId = String(input.controlTaskId ?? "").trim();
+      const verifier = String(input.verifier ?? "").trim();
+      if (!taskId || !controlTaskId) return { outcome: "invalid", reason: "invalid_control_task", control: null };
+      if (taskId === controlTaskId) return { outcome: "invalid", reason: "control_not_independent", control: null };
+      if (baseline !== exp.baselineAction.trim()) return { outcome: "invalid", reason: "baseline_mismatch", control: null };
+      if (!suggestionAction || suggestionAction !== exp.chosenAction.trim()) {
+        return { outcome: "invalid", reason: "suggestion_mismatch", control: null };
+      }
+      if (actualAction !== suggestionAction) return { outcome: "invalid", reason: "suggestion_not_executed", control: null };
+      if (controlAction !== baseline) return { outcome: "invalid", reason: "control_action_mismatch", control: null };
+      if (input.treatmentResult?.outcome !== "improved" || input.treatmentResult.verified !== true) {
+        return { outcome: "invalid", reason: "control_treatment_not_improved", control: null };
+      }
+      if (input.controlResult?.verified !== true) {
+        return { outcome: "invalid", reason: "control_result_not_verified", control: null };
+      }
+      if (input.controlResult.outcome === "improved") {
+        return { outcome: "invalid", reason: "control_improved_no_gain", control: null };
+      }
+      if (!verifier || ["model", "self", "lulu", "assistant"].includes(verifier)) {
+        return { outcome: "invalid", reason: "control_verifier_invalid", control: null };
+      }
+      const independence = input.independence ?? "separate_task";
+      if (independence !== "separate_task" && independence !== "historical_comparable") {
+        return { outcome: "invalid", reason: "control_independence_invalid", control: null };
+      }
+      const ref = typeof input.evidenceRoot === "string" ? { id: input.evidenceRoot } : input.evidenceRoot;
+      const evidenceId = String(ref?.id ?? "").trim();
+      if (!evidenceId) return { outcome: "invalid", reason: "control_evidence_required", control: null };
+      const evidenceRow = tx.db.prepare("SELECT * FROM evidence_use WHERE id = ?").get(evidenceId) as Row | undefined;
+      if (!evidenceRow) return { outcome: "invalid", reason: "control_root_missing", control: null };
+      if (str(evidenceRow.state) !== "current") return { outcome: "invalid", reason: "control_root_invalid", control: null };
+      if (ref && "revision" in ref && ref.revision !== undefined && num(evidenceRow.revision) !== ref.revision) {
+        return { outcome: "invalid", reason: "control_root_revision_mismatch", control: null };
+      }
+      const expiresAt = nullableNum(evidenceRow.expires_at);
+      if (expiresAt !== null && at >= expiresAt) return { outcome: "invalid", reason: "control_root_expired", control: null };
+      if (str(evidenceRow.root_type).startsWith("reflection_")) {
+        return { outcome: "invalid", reason: "control_root_not_independent", control: null };
+      }
+      const meta = this.#rootMeta(tx, evidenceId);
+      if (meta && (!bool(meta.independent) || nullableStr(meta.derived_from))) {
+        return { outcome: "invalid", reason: "control_root_not_independent", control: null };
+      }
+      const reused = tx.db.prepare(`SELECT c.* FROM reflection_control c WHERE c.experience_id = ? AND c.task_id <> ?
+        AND (c.control_task_id = ? OR c.evidence_id = ?)`).get(input.experienceId, taskId, controlTaskId, evidenceId) as Row | undefined;
+      if (reused) return { outcome: "invalid", reason: "control_reused", control: null };
+      const existing = tx.db.prepare("SELECT * FROM reflection_control WHERE experience_id = ? AND task_id = ?")
+        .get(input.experienceId, taskId) as Row | undefined;
+      const treatmentResult = { ...input.treatmentResult, ...(input.treatmentResult.detail !== undefined ? { detail: input.treatmentResult.detail } : {}) };
+      const controlResult = { ...input.controlResult, ...(input.controlResult.detail !== undefined ? { detail: input.controlResult.detail } : {}) };
+      const same = existing
+        && str(existing.control_task_id) === controlTaskId
+        && num(existing.suggestion_revision) === input.suggestionRevision
+        && str(existing.baseline_action) === baseline
+        && str(existing.suggestion_action) === suggestionAction
+        && str(existing.actual_action) === actualAction
+        && str(existing.control_action) === controlAction
+        && str(existing.treatment_outcome) === treatmentResult.outcome
+        && bool(existing.treatment_verified) === (treatmentResult.verified === true)
+        && str(existing.control_outcome) === controlResult.outcome
+        && bool(existing.control_verified) === (controlResult.verified === true)
+        && str(existing.independence) === independence
+        && str(existing.evidence_id) === evidenceId
+        && num(existing.evidence_revision) === num(evidenceRow.revision)
+        && str(existing.verifier) === verifier;
+      if (existing && !same) return { outcome: "invalid", reason: "control_exists", control: this.#controlFromRow(existing) };
+      if (existing) return { outcome: "duplicate", reason: "control_exists", control: this.#controlFromRow(existing) };
+      this.#storeRootMeta(tx, evidenceRow, {
+        independent: true, derivedFrom: null, toolVersion: exp.toolVersion ?? undefined, conditions: exp.conditions,
+      }, at);
+      const controlId = input.controlId?.trim()
+        || sha("lulu-reflection-control-v1", tx.scopeRef, tx.bindingEpoch, input.experienceId, taskId);
+      tx.db.prepare(`INSERT INTO reflection_control
+        (control_id, experience_id, task_id, control_task_id, suggestion_revision, baseline_action,
+         suggestion_action, actual_action, control_action, treatment_outcome, treatment_verified,
+         control_outcome, control_verified, independence, evidence_id, evidence_revision, verifier,
+         occurred_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        controlId, input.experienceId, taskId, controlTaskId, input.suggestionRevision, baseline,
+        suggestionAction, actualAction, controlAction, treatmentResult.outcome, treatmentResult.verified === true ? 1 : 0,
+        controlResult.outcome, controlResult.verified === true ? 1 : 0, independence, evidenceId,
+        num(evidenceRow.revision), verifier, input.occurredAt ?? at, at,
+      );
+      this.#bump(tx, at);
+      const row = tx.db.prepare("SELECT * FROM reflection_control WHERE control_id = ?").get(controlId) as Row;
+      return { outcome: "applied", reason: null, control: this.#controlFromRow(row) };
+    });
+  }
+
+  /** Low-risk trial candidates: proposed/trial order or tool preferences that
+   *  already carry a verified improvement clue. This is the constrained entry
+   *  point for the first source-order trial; normal reads still hide
+   *  proposed experiences. */
+  trialCandidates(filter: TrialCandidateFilter = {}): TrialCandidate[] {
+    const mode = filter.mode ?? this.#experienceMode;
+    if (mode === "disabled") return [];
+    if (!hasReflectionSchema(this.store.db)) return [];
+    const allowedInfluences = filter.influences ?? LOW_RISK_TRIAL_INFLUENCES;
+    return this.store.transaction((tx) => {
+      const at = filter.now ?? tx.now();
+      const ids = (tx.db.prepare("SELECT DISTINCT experience_id FROM reflection_experience ORDER BY experience_id").all() as Row[])
+        .map((row) => str(row.experience_id));
+      const out: TrialCandidate[] = [];
+      for (const id of ids) {
+        const row = this.#currentExperienceRow(tx, id, at, true);
+        if (!row) continue;
+        const data = this.#rowData(row);
+        if (data.stage !== "proposed" && data.stage !== "trial") continue;
+        if (data.result.outcome !== "improved" || data.result.verified !== true) continue;
+        if (!data.influence.some((entry) => allowedInfluences.includes(entry))) continue;
+        if (filter.goal !== undefined && data.goal !== filter.goal) continue;
+        if (filter.conditions !== undefined && !conditionsEqual(data.conditions, filter.conditions)) continue;
+        if (filter.domain !== undefined && (data.applicability.domain ?? null) !== filter.domain) continue;
+        if (filter.toolVersion !== undefined && data.toolVersion !== null && data.toolVersion !== filter.toolVersion) continue;
+        out.push({
+          experienceId: data.experienceId, revision: data.revision, suggestionVersion: data.revision,
+          goal: data.goal, conditions: data.conditions, domain: data.applicability.domain ?? null,
+          baselineAction: data.baselineAction, chosenAction: data.chosenAction,
+          influence: data.influence.filter((entry) => allowedInfluences.includes(entry)),
+          stage: data.stage, result: data.result,
+        });
+      }
+      return out;
+    });
+  }
+
+  /** Apply one low-risk trial candidate for the first trial, including a
+   *  proposed experience that normal reads deliberately hide. It never bypasses
+   *  goal/condition/domain/tool/owner-instruction/disabled checks. */
+  applyTrialCandidate(input: ApplyTrialInput): ApplyExperienceResult {
+    const mode = input.mode ?? this.#experienceMode;
+    if (mode === "disabled") {
+      return { applied: false, reason: "experience_disabled", influence: [], experience: null, ownerInstruction: null };
+    }
+    if (!hasReflectionSchema(this.store.db)) {
+      return { applied: false, reason: "not_applicable", influence: [], experience: null, ownerInstruction: null };
+    }
+    return this.store.transaction((tx) => {
+      const at = input.now ?? tx.now();
+      const row = this.#currentExperienceRow(tx, input.experienceId, at, true);
+      if (!row) return { applied: false, reason: "not_applicable", influence: [], experience: null, ownerInstruction: null };
+      const data = this.#rowData(row);
+      const view = this.#viewOf(data);
+      if (data.stage !== "proposed" && data.stage !== "trial") {
+        return { applied: false, reason: "not_trial_candidate", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (data.result.outcome !== "improved" || data.result.verified !== true) {
+        return { applied: false, reason: "no_verified_benefit_clue", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (!data.influence.some((entry) => LOW_RISK_TRIAL_INFLUENCES.includes(entry))) {
+        return { applied: false, reason: "influence_not_low_risk", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (input.goal !== undefined && data.goal !== input.goal) {
+        return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (input.conditions !== undefined && !conditionsEqual(data.conditions, input.conditions)) {
+        return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (input.domain !== undefined && (data.applicability.domain ?? null) !== input.domain) {
+        return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
+      }
+      if (input.toolVersion !== undefined && data.toolVersion !== null && data.toolVersion !== input.toolVersion) {
+        return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
+      }
+      const ownerInstruction = data.ownerInstruction ?? this.#activeOwnerInstruction(tx, input.experienceId);
+      if (ownerInstruction) {
+        return { applied: false, reason: "owner_instruction", influence: [], experience: view, ownerInstruction };
+      }
+      const allowed = data.influence.filter((entry) => LOW_RISK_TRIAL_INFLUENCES.includes(entry));
+      if (input.requestedInfluence !== undefined) {
+        if (!allowed.includes(input.requestedInfluence)) {
+          return { applied: false, reason: "influence_not_allowed", influence: [], experience: view, ownerInstruction: null };
+        }
+        return { applied: true, reason: null, influence: [input.requestedInfluence], experience: view, ownerInstruction: null };
+      }
+      return { applied: true, reason: null, influence: allowed, experience: view, ownerInstruction: null };
+    });
+  }
+
+  /** Roll a recommendation back to the baseline. Distinct from reconcile: the
+   *  derived object is revoked (W01 replay mark) so old evidence can never
+   *  resurrect it; a new suggestion needs a new experience identity. */
+  rollbackExperience(experienceId: string, reason: string): { outcome: "applied" | "invalid"; reason: string | null; revision: number } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const at = tx.now();
+      const latest = this.#latestData(tx, experienceId);
+      if (!latest) return { outcome: "invalid" as const, reason: "experience_missing", revision: 0 };
+      if (latest.status === "retired" || latest.stage === "retired") {
+        return { outcome: "invalid" as const, reason: "experience_retired", revision: latest.revision };
+      }
+      const current = tx.currentDerived(experienceId);
+      if (current) {
+        const revoked = tx.revoke({ targetType: "derived", targetId: experienceId, reason: `rollback:${reason}` });
+        if (revoked.outcome !== "applied") {
+          return { outcome: "invalid" as const, reason: revoked.reason ?? "revoke_failed", revision: latest.revision };
+        }
+      } else {
+        // Ensure a later addDerived cannot recreate the retired revision.
+        tx.db.prepare("INSERT OR IGNORE INTO replay_mark(key, first_at, seq, reason) VALUES (?, ?, ?, ?)")
+          .run(`derived:${experienceId}`, at, this.store.state().revocationSeq, `rollback:${reason}`);
+        tx.db.prepare("UPDATE derived_object SET state = 'invalid' WHERE type = 'reflection_experience' AND id = ? AND state = 'current'")
+          .run(experienceId);
+      }
+      this.#updateStage(tx, experienceId, latest.revision, "retired", "retired", `rollback:${reason}`, at);
+      this.#logRecompute(tx, experienceId, latest.revision, null, "retired", `rollback:${reason}`, 0, [], at);
+      this.#bump(tx, at);
+      return { outcome: "applied" as const, reason: null, revision: latest.revision };
+    });
+  }
+
   #trialFromRow(row: Row): ReflectionTrialRecord {
+    const meta = this.store.db.prepare("SELECT * FROM reflection_trial_meta WHERE trial_id = ?")
+      .get(str(row.trial_id)) as Row | undefined;
     return {
       trialId: str(row.trial_id), experienceId: str(row.experience_id), taskId: str(row.task_id),
       baselineAction: nullableStr(row.baseline_action), chosenAction: str(row.chosen_action),
@@ -748,6 +1167,11 @@ export class ReflectionBook {
       reason: str(row.reason), independentSample: bool(row.independent_sample),
       supportEvidenceId: nullableStr(row.support_evidence_id),
       supportEvidenceRevision: nullableNum(row.support_evidence_revision),
+      suggestionRevision: meta ? num(meta.suggestion_revision) : 0,
+      executedSuggestion: meta ? bool(meta.executed_suggestion) : false,
+      controlId: meta ? nullableStr(meta.control_id) : null,
+      controlValidated: meta ? bool(meta.control_validated) : false,
+      sampleKey: meta ? str(meta.sample_key) || str(row.task_id) : str(row.task_id),
       occurredAt: num(row.occurred_at), createdAt: num(row.created_at),
     };
   }
@@ -1458,4 +1882,9 @@ export interface ReflectionAttributionRow {
   readonly toolVersions: readonly string[];
   readonly memberActions: readonly unknown[];
   readonly createdAt: number;
+  readonly evidenceRoots?: readonly {
+    readonly actionId: string;
+    readonly evidenceId: string;
+    readonly evidenceRevision: number | null;
+  }[];
 }
