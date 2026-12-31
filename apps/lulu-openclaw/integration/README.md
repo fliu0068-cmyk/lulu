@@ -88,3 +88,41 @@ reminder gate's own `now()` is the test clock, so its `now >= due` check and the
 
 This switch is only for the E2 harness. It is not a product feature and is not
 documented for owners.
+
+## Second-phase wiring (lead-merged W05/W07/W01/W09/W10 follow-ups)
+
+- **W05 managed compute**: `index.ts` calls `createComputeRuntime({ directory:
+  join(stateDir, "lulu", "compute"), fallback: "unavailable", ... })` once per
+  service start, shares `compute.port` with `ResearchBook` and both
+  `ReflectionBook` instances, and closes it on stop/restart. The runtime logs
+  only `lulu:compute-state:<state>[:<reason>]`; the E2 run observed
+  `lulu:compute-state:ready` with `/opt/homebrew/bin/python3.12`. Missing
+  Python degrades only availability reasons to the pure TS fallback; invalid,
+  stale, timed_out, cancelled, closed and queue_full are never masked.
+- **W07 host source adapter**: `index.ts` uses `createHostSourceAdapter` from
+  `src/sources/host.ts` with the host web search port and the existing
+  `guardedRead`. Because `guardedRead` returns only title/excerpt metadata,
+  the reader result is explicit `truncated: true`: reads are
+  incomplete/truncated and never claimed as `found`/`unchanged`. A full-body
+  guarded reader remains a residual for W07/W14/W15.
+- **W01 pending tasks / W09 reflection recompute**: `Service.#startLayer10`
+  runs `runReflectionRecompute` once BEFORE the W12 startup cleanup (W12
+  deletes non-current derived rows/expired evidence, which would remove the
+  revoked state W09 rebuilds from), then every
+  `recomputeIntervalMinutes` (default 30) via the `lulu-recompute` scheduler
+  job. Cleanup and foreign `recompute` tasks are never claimed; a blocked task
+  is never retried automatically. `Service.recompute()` is the idempotent
+  manual/wake entry; W12's future cleanup worker can call the same
+  `runReflectionRecompute(book)` API on its own schedule.
+- **W10 reliable visibility evidence**: an exact trusted W11 reference now
+  records a reliable `attributed_reply` evidence row
+  (`opening_invitation_evidence`, evidenceRef/rootId from the W01 root) and
+  then keeps the legacy `recordInvitationResponse` write (a duplicate of the
+  same root/status). No `host_confirmed_visible` /
+  `host_confirmed_window_ended` evidence is synthesized; unknown remains
+  pending/unknown. `withdrawInvitation` is not reachable from the allowed W13
+  files (residual for the W11/W12 cancellation path).
+- **W12 migration**: `src/migration/tables.ts` now lists
+  `opening_invitation_evidence` in the W10 owner tables, so full migration,
+  rollback and increment copies handle it. `test/w12-migration.test.ts` (9/9)
+  passes and its fixture covers every owned table via `OPENING_TABLES`.

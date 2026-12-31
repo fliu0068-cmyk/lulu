@@ -2,7 +2,8 @@
 // observation, and the observation catalog is derived from verified W03
 // subscriptions. E1 only: temporary SQLite, fixed clock, scripted model.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +14,8 @@ import type { Config, TurnContext } from "../src/config.ts";
 import { main, sessionKey } from "../src/config.ts";
 import type { Model } from "../src/model.ts";
 import { Service, type Port } from "../src/service.ts";
+import { OWNER_TABLES } from "../src/migration/tables.ts";
+import { LayerStore, ReflectionBook } from "../core/index.ts";
 
 const OWNER = "owner-1";
 const DEVICE = "device-1";
@@ -325,3 +328,146 @@ test("S7 F6: layer-10-mode inputs leave no orphan pending, so a later preview tu
   assert.deepEqual(r.previewRows(), { turns: 1, pending: 0, stopped: 0, marks: 0, attempts: 0 },
     "the preview observation consumes its own turn; no orphan pending remains");
 });
+
+
+test("W13 migration ownership: W10 opening_invitation_evidence is an owned copied table", () => {
+  assert.ok(OWNER_TABLES.w10.includes("opening_invitation_evidence"),
+    "W12 full migration and rollback must copy the W10 visibility evidence table");
+});
+
+test("W13 W01/W09: formal start drains reflection recompute tasks once; periodic wake drains new ones; foreign/cleanup tasks stay",
+  async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "lulu-w13-recompute-"));
+    const root = join(directory, "layer10");
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const nowRef = { at: 1_700_000_000_000 };
+    const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+    const bindingEpoch = "b." + sha([OWNER, DEVICE, null, null, null]);
+    const scopeRef = "lulu.scope." + sha([OWNER]);
+    const file = join(root, bindingEpoch + ".db");
+    const open = (create: boolean) => LayerStore.open({
+      file, scopeRef, bindingEpoch, create, now: () => nowRef.at, busyTimeoutMs: 100, timeZone: "Asia/Shanghai",
+    });
+    const addRoot = (store: LayerStore, rootId: string) => store.transaction((tx) => {
+      const recorded = tx.recordContribution({
+        rootType: "research_source", rootId, rootVersion: "v1", purpose: "research", subjectId: "Q",
+        factId: "fact-" + rootId, occurredAt: nowRef.at, expiresAt: nowRef.at + 60 * 86_400_000,
+      });
+      assert.equal(recorded.outcome, "applied", JSON.stringify(recorded));
+      return recorded.evidence!;
+    });
+    const experience = {
+      goal: "verify the total", baselineAction: "read_once", chosenAction: "read_three",
+      actualAction: "read_three", result: { outcome: "improved", verified: true } as const,
+      influence: ["tool_preference"] as const,
+    };
+
+    // Seed the store BEFORE the service starts: one experience loses support root a.
+    const seed = open(true);
+    try {
+      const a = addRoot(seed, "recompute-a");
+      const b = addRoot(seed, "recompute-b");
+      const z = addRoot(seed, "recompute-z");
+      const seedBook = new ReflectionBook(seed, { now: () => nowRef.at });
+      assert.equal(seedBook.declareExperience({
+        ...experience, experienceId: "exp-wire", conditions: { domain: "r" },
+        supportGroups: [[a.id], [b.id]], stage: "trial",
+      }).outcome, "applied");
+      assert.equal(seedBook.declareExperience({
+        ...experience, experienceId: "exp-wire-keep", conditions: { domain: "r" },
+        supportGroups: [[z.id]], stage: "trial",
+      }).outcome, "applied");
+      // A foreign consumer's recompute task must never be claimed by W09.
+      assert.equal(seed.enqueueTask("recompute", "control_target", "topic-x", 0, "control:stop"), 1);
+      assert.equal(seed.revoke({ targetType: "evidence_root", targetId: "recompute-a", reason: "owner_withdraw" }).outcome, "applied");
+      assert.equal(seed.tasks({
+        kind: "recompute", targetType: "derived", targetId: "exp-wire", state: "pending",
+      }).length, 1, "revocation enqueued a reflection recompute task");
+      assert.equal(new ReflectionBook(seed, { now: () => nowRef.at }).experience("exp-wire"), undefined,
+        "the old experience version is unusable before the driver runs");
+    } finally { seed.close(); }
+
+    const jobs = new Map<string, { job: Parameters<PluginServiceSchedulerV1["schedule"]>[0]; dueAt: number }>();
+    const port: Port = {
+      directory, signal: new AbortController().signal, now: () => nowRef.at,
+      log: () => {},
+      schedule: (job) => {
+        const delay = "delayMs" in job ? job.delayMs : Math.max(0, job.atMs - nowRef.at);
+        jobs.set(job.id, { job, dueAt: nowRef.at + delay });
+      },
+      capture: async () => ({ ...main, storePath: "fixture", sessionId: "session", lifecycleRevision: null }),
+      session: async () => ({ sessionId: "session", updatedAt: nowRef.at }),
+      post: async () => ({ status: "posted", delivered: false }),
+      model: async () => ({ changes: [] }),
+    };
+    const service = new Service({
+      ...base, layer10: { observation: true, reflection: true, store: { root, provision: true } },
+    }, port, { layer10: { root, create: true } });
+    t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
+
+    async function runDue() {
+      for (let guard = 0; guard < 40; guard++) {
+        let next: [string, { job: Parameters<PluginServiceSchedulerV1["schedule"]>[0]; dueAt: number }] | undefined;
+        for (const entry of jobs) {
+          if (entry[1].dueAt <= nowRef.at && (!next || entry[1].dueAt < next[1].dueAt)) next = entry;
+        }
+        if (!next) return;
+        jobs.delete(next[0]);
+        await next[1].job.run();
+      }
+      throw Error("runDue did not settle");
+    }
+
+    const inspect = open(false);
+    try {
+      const doneTasks = inspect.tasks({
+        kind: "recompute", targetType: "derived", targetId: "exp-wire", state: "done",
+      });
+      assert.equal(doneTasks.length, 1, "the start driver settled the revoked experience task done");
+      const rebuilt = new ReflectionBook(inspect, { now: () => nowRef.at }).experience("exp-wire");
+      assert.ok(rebuilt, "the driver rebuilt the experience from the surviving independent group; note="
+        + doneTasks[0]!.note + " stage=" + rebuilt?.stage);
+      assert.equal(inspect.tasks({ kind: "recompute", targetType: "control_target", state: "pending" }).length, 1,
+        "a foreign recompute task is left pending");
+      // A cleanup task created after the W12 startup cleanup must be left for
+      // W12 by the W09 driver (it never claims cleanup/foreign work).
+      assert.equal(inspect.enqueueTask("cleanup", "evidence_root", "cleanup-wire", 0, "owner_forget"), 1);
+      assert.ok(inspect.tasks({ kind: "cleanup", state: "pending" }).length >= 1);
+
+      const repeat = service.recompute();
+      assert.ok(repeat);
+      assert.equal(repeat.claimed, 0, "a second run is a no-op");
+      assert.equal(repeat.noop, true);
+      assert.ok(inspect.tasks({ kind: "cleanup", state: "pending" }).length >= 1,
+        "the W09 driver left the cleanup task for W12");
+
+      // A revocation after start: the periodic wake must drain it.
+      const c = addRoot(inspect, "recompute-c");
+      const d = addRoot(inspect, "recompute-d");
+      assert.equal(new ReflectionBook(inspect, { now: () => nowRef.at }).declareExperience({
+        ...experience, experienceId: "exp-wire-2", conditions: { domain: "r" },
+        supportGroups: [[c.id], [d.id]], stage: "trial",
+      }).outcome, "applied");
+      assert.equal(inspect.revoke({ targetType: "evidence_root", targetId: "recompute-c", reason: "owner_withdraw" }).outcome, "applied");
+      assert.equal(inspect.tasks({
+        kind: "recompute", targetType: "derived", targetId: "exp-wire-2", state: "pending",
+      }).length, 1, "the new revocation created a pending task");
+    } finally { inspect.close(); }
+
+    nowRef.at += 31 * 60_000;
+    await runDue();
+
+    const after = open(false);
+    try {
+      assert.equal(after.tasks({
+        kind: "recompute", targetType: "derived", targetId: "exp-wire-2", state: "done",
+      }).length, 1, "the periodic lulu-recompute wake drained the new task");
+      assert.equal(after.tasks({ kind: "recompute", targetType: "control_target", state: "pending" }).length, 1,
+        "the periodic wake still left the foreign task untouched");
+      assert.ok(after.tasks({ kind: "cleanup", state: "pending" }).length >= 1,
+        "the periodic wake still left cleanup tasks untouched");
+      const again = service.recompute();
+      assert.ok(again);
+      assert.equal(again.claimed, 0);
+    } finally { after.close(); }
+  });

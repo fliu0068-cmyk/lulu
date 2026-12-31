@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   ControlBook, Initiative, type LayerStore, type Opening, type OpeningBook, type OpeningCompareResult,
-  type OpeningProposal, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
+  type OpeningProposal, type Receipt, type ReflectionRecomputeReport, type ResearchBook,
+  type ResearchCycleResult, type Turn, ReflectionBook, runReflectionRecompute,
 } from "../core/index.ts";
 import {
   layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
@@ -147,7 +148,7 @@ export interface ServicePublicationOptions {
     readonly log: (event: string) => void;
   }) => {
     readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
-      & Partial<Pick<OpeningBook, "recordInvitationResponse">>;
+      & Partial<Pick<OpeningBook, "recordInvitationResponse" | "recordInvitationEvidence" | "attempts">>;
     readonly publisher: PublicationScheduler;
   };
   /** Optional scheduled unknown-attempt reconciliation period; defaults to 30 minutes. */
@@ -179,6 +180,14 @@ export interface ServiceOptions {
    * scheduler and the W11 publisher over the shared layer-10 store.
    */
   publication?: ServicePublicationOptions;
+  /**
+   * W13: period of the W01 pending_task consumer for W09 reflection recompute.
+   * Defaults to 30 minutes. It only drains W09-owned `recompute` tasks and
+   * never claims cleanup/foreign tasks.
+   */
+  recomputeIntervalMinutes?: number;
+  /** Optional W05 compute runtime health (stable enums/numbers only). */
+  computeHealth?: () => unknown;
 }
 
 function fingerprint(values: unknown[]) {
@@ -243,6 +252,9 @@ export class Service {
   readonly #readinessBoard = new CapabilityBoard();
   #cleanup?: CleanupStatus;
   #cleanupFailed = false;
+  #recomputing = false;
+  readonly #recomputeInterval: number;
+  readonly #computeHealth?: () => unknown;
   #latest?: string;
   #hold = false;
   #closed = false;
@@ -253,6 +265,8 @@ export class Service {
     this.#effective = layer10Policy(c);
     this.#formal = this.#effective.enabled;
     this.#capabilities = this.#effective.capabilities;
+    this.#recomputeInterval = options.recomputeIntervalMinutes ?? 30;
+    this.#computeHealth = options.computeHealth;
     if (options.layer10) {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
@@ -393,6 +407,13 @@ export class Service {
     } catch {
       port.log("layer10-budget-unavailable");
     }
+    // W09 recompute runs BEFORE the W12 startup cleanup. W12's w01Invalidated
+    // deletes non-current derived rows (including an invalidated reflection
+    // experience version) and expired evidence; W09 can only rebuild from the
+    // remaining roots while those rows still describe the revoked state.
+    // Drain W09-owned tasks once here, then on a bounded periodic wake.
+    // Cleanup and foreign tasks are left for their own consumer.
+    this.#runReflectionRecompute(port);
     try {
       const retention = {
         researchDays: effective.retention.researchExcerptDays,
@@ -407,6 +428,52 @@ export class Service {
       this.#cleanupFailed = true;
       port.log("layer10-cleanup-unavailable");
     }
+    const period = Math.max(1, this.#recomputeInterval) * 60_000;
+    port.schedule({
+      id: "lulu-recompute", delayMs: period, everyMs: period,
+      run: () => { this.recompute(); },
+    });
+  }
+
+  /**
+   * W01 pending_task consumer for W09 reflection recompute. Idempotent: a
+   * second run with no new tasks is a no-op, a blocked task is never retried
+   * automatically, and non-reflection/cleanup tasks stay untouched.
+   */
+  recompute(): ReflectionRecomputeReport | undefined {
+    const port = this.#port;
+    if (!this.#formal || this.#closed || this.#recomputing) return undefined;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return undefined;
+    this.#recomputing = true;
+    try {
+      const report = runReflectionRecompute(new ReflectionBook(handle.store, { now: port.now }));
+      if (!report.noop) {
+        port.log("reflection-recompute:" + report.done + "/" + report.blocked);
+      }
+      return report;
+    } catch {
+      port.log("reflection-recompute-unavailable");
+      return undefined;
+    } finally {
+      this.#recomputing = false;
+    }
+  }
+
+  #runReflectionRecompute(port: Port) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    try {
+      const report = runReflectionRecompute(new ReflectionBook(handle.store, { now: port.now }));
+      if (!report.noop) port.log("reflection-recompute:" + report.done + "/" + report.blocked);
+    } catch {
+      port.log("reflection-recompute-unavailable");
+    }
+  }
+
+  /** W05 managed compute health (or undefined when no runtime is attached). */
+  computeHealth(): unknown {
+    return this.#computeHealth?.();
   }
 
   // W13: program-issued observation catalog derived from the W03 watch /
@@ -441,10 +508,10 @@ export class Service {
   // revocable together with that owner input.
   #invitationReply(
     openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
-      & Partial<Pick<OpeningBook, "recordInvitationResponse">>,
+      & Partial<Pick<OpeningBook, "recordInvitationResponse" | "recordInvitationEvidence" | "attempts">>,
     attemptId: string, eventId: string,
   ) {
-    if (!openings.recordInvitationResponse) return;
+    if (!openings.recordInvitationResponse && !openings.recordInvitationEvidence) return;
     const handle = this.#layer10?.storeHandle();
     if (!handle) return;
     try {
@@ -460,10 +527,38 @@ export class Service {
         return recorded.evidence?.id;
       });
       if (!rootId) return;
-      const outcome = openings.recordInvitationResponse({
-        attemptId, status: "replied", rootId, attributed: true, at,
-      });
-      if (outcome.outcome === "applied") this.#port.log("invitation-replied");
+      // W10 reliable evidence: an exact, host-verified W11 reference is a
+      // reliable `attributed_reply` observation (rootId = the W01 evidence
+      // root). Visibility/window evidence is never synthesized here.
+      let evidenceApplied = false;
+      if (openings.recordInvitationEvidence && openings.attempts) {
+        try {
+          const attempt = openings.attempts().find((item) => item.attemptId === attemptId);
+          if (attempt) {
+            const evidence = openings.recordInvitationEvidence({
+              evidenceId: "w11-exact-reference:" + attemptId + ":" + eventId,
+              attemptId, proposalId: attempt.proposalId, source: "attributed_reply", trust: "reliable",
+              observedAt: at, evidenceRef: "w01:" + rootId, rootId, attributed: true, at,
+            });
+            if (evidence.outcome === "applied") {
+              evidenceApplied = true;
+              this.#port.log("invitation-evidence-applied");
+            }
+          }
+        } catch {
+          this.#port.log("invitation-evidence-unavailable");
+        }
+      }
+      // Keep the legacy response write for compatibility/idempotence; after
+      // applied evidence it is a no-op duplicate of the same root/status.
+      if (openings.recordInvitationResponse) {
+        const outcome = openings.recordInvitationResponse({
+          attemptId, status: "replied", rootId, attributed: true, at,
+        });
+        if (outcome.outcome === "applied") this.#port.log("invitation-replied");
+      } else if (evidenceApplied) {
+        this.#port.log("invitation-replied");
+      }
     } catch {
       this.#port.log("invitation-reply-unavailable");
     }

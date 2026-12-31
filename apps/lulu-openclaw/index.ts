@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import {
   ControlBook, InterestBook, OpeningBook, ReflectionBook, ResearchBook, ResearchReflectionAdapter,
-  type OpeningComparisonView, type OpeningModelReply, type ResearchComputePort, type ResearchSourceContext,
+  type OpeningComparisonView, type OpeningModelReply, type ResearchSourceContext,
   type ResearchSourceGroup, type ResearchSourceProvider,
 } from "./core/index.ts";
 import { config, configSchema, layer10Policy, main, sessionKey, version } from "./src/config.ts";
@@ -12,19 +12,16 @@ import { installReminders } from "./src/reminder.ts";
 import { noteTool } from "./src/notes.ts";
 import { serviceReadiness } from "./src/readiness.ts";
 import { model } from "./src/model.ts";
-import { candidateUrl, guardedRead, research } from "./src/research.ts";
+import { guardedRead, research } from "./src/research.ts";
 import { PublicationBook } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
 import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
-import { fallbackCompute } from "./src/compute/index.ts";
+import { createComputeRuntime, type ComputeRuntime } from "./src/compute/index.ts";
 import {
-  SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
-  type AdapterResult, type AllowedSourceQuery, type RawSourceArticle, type SourceAdapter,
-  type SourceAdapterReadRequest, type SourceCheckPlan, type SourceSearchPayload, type SourceType,
+  SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant, createHostSourceAdapter,
+  type SourceAdapter, type SourceCheckPlan,
 } from "./src/sources/index.ts";
 
-type Search = NonNullable<Parameters<typeof research>[1]>;
-type HostRead = (url: string, signal: AbortSignal) => Promise<{ url: string; title: string; excerpt: string } | null>;
 type ScheduledJob = Parameters<Port["schedule"]>[0];
 type PluginServiceDefinition = Parameters<OpenClawPluginApi["registerService"]>[0];
 type SchedulerLike = { now: () => number };
@@ -177,79 +174,16 @@ function startTestControl(port: number, log: (event: string) => void): TestContr
   return { now: () => now, schedule };
 }
 
-/**
- * W13: the production W07 `SourceAdapter` over the fixed host's search port
- * and the existing SSRF-guarded reader. The W07 policy/runtime still authorize
- * every query, term and URL before this adapter is called; the adapter never
- * sees owner conversation text, only an already-authorized public query.
- * This is wired for the locked host; real third-party search behaviour remains
- * an E2/E3 follow-up and is not claimed by unit fixtures.
- */
-class HostSourceAdapter implements SourceAdapter {
-  readonly id = "lulu-host-search";
-  readonly #search: Search;
-  readonly #read: HostRead;
-
-  constructor(search: Search, read: HostRead) {
-    this.#search = search;
-    this.#read = read;
-  }
-
-  async search(query: AllowedSourceQuery, signal: AbortSignal): Promise<AdapterResult<SourceSearchPayload>> {
-    try {
-      const terms = query.terms.join(" ").trim();
-      if (!terms) return { ok: false, reason: "no_terms", retryable: false };
-      const hosts = [...new Set(query.origins.map((origin) => {
-        try { return new URL(origin).hostname; } catch { return ""; }
-      }).filter(Boolean))];
-      const site = hosts.length === 1 ? " site:" + hosts[0] : "";
-      const { result } = await this.#search({
-        args: { query: terms + site, count: 5 }, signal,
-        assertCurrent: () => signal.throwIfAborted(),
-      });
-      if (!Array.isArray(result.results)) return { ok: false, reason: "malformed_results", retryable: false };
-      const candidates = [];
-      for (const row of result.results.slice(0, 5)) {
-        const raw = row && typeof row === "object" ? (row as { url?: unknown; title?: unknown }).url : undefined;
-        let url: string | undefined;
-        for (const origin of query.origins) {
-          url = candidateUrl(origin, raw);
-          if (url) break;
-        }
-        if (!url) continue;
-        const title = row && typeof row === "object" && typeof (row as { title?: unknown }).title === "string"
-          ? (row as { title: string }).title.slice(0, 300) : undefined;
-        candidates.push({
-          canonicalUrl: url, sourceType: query.sourceTypes[0] ?? ("page" as SourceType),
-          identityVerified: true, ...(title ? { title } : {}),
-        });
-      }
-      return { ok: true, value: { candidates } };
-    } catch {
-      return { ok: false, reason: signal.aborted ? "aborted" : "search_failed", retryable: true };
-    }
-  }
-
-  async read(request: SourceAdapterReadRequest, signal: AbortSignal): Promise<AdapterResult<RawSourceArticle>> {
-    try {
-      const original = await this.#read(request.canonicalUrl, signal);
-      if (!original || original.url !== request.canonicalUrl) {
-        return { ok: false, reason: "read_failed", retryable: true };
-      }
-      const paragraphs = [original.excerpt].filter((part) => part.length > 0);
-      return {
-        ok: true,
-        value: {
-          canonicalUrl: original.url, title: original.title, sourceType: request.sourceType,
-          text: original.title + "\n" + original.excerpt, paragraphs,
-          publishedAt: null, parserVersion: "lulu-host-search-1",
-          ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-        } as RawSourceArticle & { title: string },
-      };
-    } catch {
-      return { ok: false, reason: signal.aborted ? "aborted" : "read_failed", retryable: true };
-    }
-  }
+// W13/W07: the host reader available today (`guardedRead`) returns only
+// title/excerpt metadata, not a full body. The reusable `createHostSourceAdapter`
+// treats such a result as truncated/incomplete: it never claims `found` or
+// `unchanged` from an excerpt. A full-body guarded reader remains a recorded
+// residual for W07/W14/W15.
+async function hostRead(url: string, signal: AbortSignal) {
+  const original = await guardedRead(url, signal);
+  return original
+    ? { url: original.url, title: original.title, excerpt: original.excerpt, truncated: true }
+    : null;
 }
 
 // W08 -> W07 bridge. Every question gets its own SourcePolicy from the
@@ -276,17 +210,6 @@ function hostResearchProvider(
     },
   });
 }
-
-// W05: pure deterministic fallback port. The managed Python runtime stays an
-// explicit, separately verified capability; research never blocks on it.
-const fallbackResearchCompute: ResearchComputePort = {
-  available: (operation) => operation === "research.plan" || operation === "evidence.review",
-  async submit(input) {
-    const result = fallbackCompute(input.operation, input.payload);
-    if (!result.ok) return { status: "invalid", reason: result.reason };
-    return { status: "ok", payload: result.payload };
-  },
-};
 
 // W10 owns candidate ranking; the host only asks the same bounded model to
 // choose among the already eligible, already ordered candidates. W10 validates
@@ -321,6 +244,7 @@ export function register(api: OpenClawPluginApi) {
   const mark = serviceReadiness(c);
   const controlPort = testControlPort();
   let control: TestControl | undefined;
+  let compute: ComputeRuntime | undefined;
   // W13 test-only: when explicitly enabled, the reminder service's clock is
   // the same controllable clock as the main service (its own scheduler.now is
   // the host wall clock otherwise). No other api method is altered.
@@ -365,7 +289,7 @@ export function register(api: OpenClawPluginApi) {
   });
   api.registerService({
     id: "lulu", apiVersion: 2,
-    start({ scheduler, stateDir, logger }) {
+    async start({ scheduler, stateDir, logger }) {
       mark("conversation", false);
       service?.close();
       // W13 test-only switch: see the comment above startTestControl. Without
@@ -384,6 +308,30 @@ export function register(api: OpenClawPluginApi) {
         root: effective.store.root ?? join(stateDir, "lulu", "layer10"),
         create: effective.store.provision === true,
       } : undefined;
+      // W05 managed compute runtime: private per-child workdirs under the
+      // state dir, pinned Python 3.12 resolution from the compute bundle, and
+      // the documented availability-only TS fallback. `invalid`, `stale`,
+      // `timed_out`, `cancelled`, `closed`, `shutting_down` and `queue_full`
+      // are never masked by the fallback.
+      await compute?.close().catch(() => {});
+      compute = undefined;
+      if (layer10) {
+        try {
+          compute = await createComputeRuntime({
+            directory: join(stateDir, "lulu", "compute"),
+            now: () => (control ? control.now() : scheduler.now()),
+            fallback: "unavailable",
+            log: (event, fields) => logger.info("lulu:compute-" + event
+              + (fields ? ":" + JSON.stringify(fields) : "")),
+          });
+          const health = compute.health();
+          logger.info("lulu:compute-state:" + health.state
+            + (health.lastReason ? ":" + health.lastReason : ""));
+        } catch {
+          compute = undefined;
+          logger.warn("lulu:compute-unavailable");
+        }
+      }
       // W11 publication belongs to the opening capability. External WeChat
       // delivery stays closed by default; only the main-session native opening
       // is wired here.
@@ -393,9 +341,10 @@ export function register(api: OpenClawPluginApi) {
       // the preview path keeps its own `research` wiring below.
       const hostAdapter: SourceAdapter | undefined = layer10
         && (effective.capabilities.research || effective.capabilities.opening)
-        ? new HostSourceAdapter(
-          (params) => runtime.webSearch.search({ ...params, config: api.config }),
-          guardedRead)
+        ? createHostSourceAdapter({
+          search: (params) => runtime.webSearch.search({ ...params, config: api.config }),
+          read: hostRead,
+        })
         : undefined;
       const researchBook = (env: {
         readonly store: ConstructorParameters<typeof ResearchBook>[0];
@@ -405,16 +354,18 @@ export function register(api: OpenClawPluginApi) {
         const reflection = new ReflectionBook(env.store, {
           now: env.now,
           experienceMode: effective.capabilities.reflection ? "enabled" : "disabled",
+          ...(compute ? { compute: compute.port } : {}),
         });
         return new ResearchBook(env.store, {
           now: env.now, controls: env.controls, interests,
           sources: hostResearchProvider(env.store, env.controls, hostAdapter!, env.now),
           reflection: new ResearchReflectionAdapter(reflection),
-          compute: fallbackResearchCompute,
+          ...(compute ? { compute: compute.port } : {}),
         });
       };
       const serviceOptions: ServiceOptions = {
         ...(layer10 ? { layer10 } : {}),
+        ...(layer10 ? { computeHealth: () => compute?.health() } : {}),
         // W13: production W08 research assembly. Only the explicit
         // `research` switch schedules it; the observer owns the shared store.
         ...(layer10 && hostAdapter && effective.capabilities.research ? {
@@ -452,6 +403,7 @@ export function register(api: OpenClawPluginApi) {
                   reflection: new ReflectionBook(env.store, {
                     now: env.now,
                     experienceMode: effective.capabilities.reflection ? "enabled" : "disabled",
+                    ...(compute ? { compute: compute.port } : {}),
                   }),
                 } : {}),
                 rules: { timeZone: effective.timeZone },
@@ -515,6 +467,9 @@ export function register(api: OpenClawPluginApi) {
       mark("conversation", false);
       service?.close();
       service = undefined;
+      const closing = compute;
+      compute = undefined;
+      void closing?.close().catch(() => {});
     },
   });
   api.on("before_model_resolve", (_event, ctx) => {

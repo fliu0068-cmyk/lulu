@@ -688,6 +688,9 @@ test("J1 step 3 (partial, controllable test clock): R at 10:05 and the 10:30 W10
       host = await boot(dir, model, { layer10, testControlPort: controlPort, testNow: T0 });
       await host.waitFor("[gateway] ready", 50_000);
       await host.waitFor("lulu:ready:initiative", 30_000);
+      const computeLine = host.getLog().match(/lulu:compute-(?:state:[a-z_]+(?::[a-z_]+)?|unavailable)/u);
+      t.diagnostic("W05 compute runtime: " + (computeLine ? computeLine[0] : "no compute log line"));
+      assert.ok(computeLine, "the W05 compute runtime assembly was attempted in the host");
       const deviceId = host.profile.operator.deviceId;
       const ownerId = "fixture";
       await controlTest(controlPort, "POST", "/set", { now: T0 });
