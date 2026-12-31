@@ -23,6 +23,7 @@ import { ControlBook, LayerStore } from "../core/index.ts";
 const cli = process.env.LULU_OPENCLAW_CLI
   ? resolve(process.env.LULU_OPENCLAW_CLI)
   : resolve(dirname(fileURLToPath(import.meta.resolve("openclaw"))), "../openclaw.mjs");
+const SEARCH_PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@openclaw/duckduckgo-plugin");
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -128,12 +129,17 @@ async function boot(dir, model) {
   await once(socket, "close");
   const root = join(dir, "private");
   const storeRoot = join(dir, "layer10-store");
+  const controlPort = await freePort();
   await mkdir(storeRoot, { recursive: true, mode: 0o700 });
   const profile = openProfile({ LULU_PET_HOME: join(dir, "pet"), LULU_GATEWAY_URL: "ws://127.0.0.1:" + port }, true);
   createProfile(root, {
     model: { id: "fixture", baseUrl: model.url }, port,
     proactive: false, intervalMinutes: 1, ownerId: "fixture",
     deviceId: profile.operator.deviceId,
+    // W07 local synthetic full-text wiring: only the test process sets the
+    // fixture switch; the real `postSessionNotice`/tool/scheduler paths run.
+    searchPlugin: SEARCH_PLUGIN,
+    publicSources: [{ topic: "acoustics", query: "acoustics", origin: "https://alpha.example" }],
     layer10: {
       observation: true, learning: false, research: true, opening: true,
       query: { publicScope: ["acoustics"], timeWindows: [{ startHour: 0, endHour: 0 }] },
@@ -144,7 +150,10 @@ async function boot(dir, model) {
   const token = cmd.env.OPENCLAW_GATEWAY_TOKEN;
   const child = spawn(process.execPath, [cmd.cli, ...cmd.args], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1", OPENCLAW_NO_RESPAWN: "1" },
+    env: {
+      ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1", OPENCLAW_NO_RESPAWN: "1",
+      LULU_TEST_CONTROL_PORT: String(controlPort), LULU_TEST_SOURCE_FIXTURE: "1",
+    },
   });
   let log = "";
   for (const output of [child.stdout, child.stderr]) {
@@ -153,7 +162,7 @@ async function boot(dir, model) {
   const stopped = once(child, "exit");
   const closed = () => child.exitCode !== null || child.signalCode !== null;
   return {
-    profile, storeRoot, token,
+    profile, storeRoot, token, controlPort,
     async waitFor(line, timeout) {
       await until(() => {
         if (closed()) throw Error("Isolated Gateway exited before " + line + " | " + log.slice(-2000));
@@ -168,6 +177,26 @@ async function boot(dir, model) {
       try { await stopped; } finally { clearTimeout(timer); }
     },
   };
+}
+
+async function freePort() {
+  const socket = createServer();
+  const port = await new Promise((done) => {
+    socket.listen(0, "127.0.0.1");
+    socket.once("listening", () => done(socket.address().port));
+  });
+  socket.close();
+  await once(socket, "close");
+  return port;
+}
+
+async function controlTest(port, method, path, body) {
+  const response = await fetch("http://127.0.0.1:" + port + path, {
+    method,
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  assert.equal(response.ok, true, "test control " + method + " " + path + " -> " + response.status);
+  return response.json();
 }
 
 async function connect(host, role, bootstrap, onEvent) {
@@ -245,6 +274,11 @@ test("E2 C-host: registered tools, dual/missed delegation dedupe, status trace a
       const run = accepted.runId ?? id;
       await until(() => completed.has(run), "chat completion", 45_000);
       assert.equal(completed.get(run), "final");
+      // The service clock is the opt-in test clock: advance past the 1.5 s
+      // observation silence window and run the due batch job explicitly.
+      await delay(150);
+      await controlTest(host.controlPort, "POST", "/advance", { ms: 2_000 });
+      await controlTest(host.controlPort, "POST", "/run-due", {});
       await until(() => model.calls.slice(start).some((call) => call.kind === "LAYER10_OBSERVE"),
         "layer-10 observation", 30_000);
       await delay(400);
@@ -296,20 +330,33 @@ test("E2 C-host: registered tools, dual/missed delegation dedupe, status trace a
     assert.equal(Number(grants1.n), 2);
     const targetA = String(row("SELECT target_id FROM control_grant WHERE purpose = 'research'").target_id);
     assert.ok(targetA.startsWith("evt."));
-    // Consume the registration with the real W03 API (synthetic W08 callback).
-    {
-      const { store, book } = await openBook();
-      try {
-        const registration = book.registrationForTarget(targetA);
-        assert.ok(registration);
-        const consumed = book.processRegistration({
-          registrationId: registration.registrationId, holder: "e2-w08",
-          register: () => ({ ok: true, questionId: "q.e2." + targetA, planRevision: "plan-e2" }),
-        });
-        assert.equal(consumed.outcome, "registered");
-        assert.equal(consumed.registration.questionId, "q.e2." + targetA);
-      } finally { store.close(); }
-    }
+    // Consume the registration through the real host W08 wiring (the
+    // `lulu-research` job runs the W08 cycle, which consumes the W03 todo,
+    // creates the stable question and performs a local synthetic full-text
+    // research step). No manual/synthetic W08 callback is involved.
+    await controlTest(host.controlPort, "POST", "/run", { id: "lulu-research" });
+    await until(() => scalar("control_registration", "WHERE state = 'registered'") === 1,
+      "W08 registration consumed by the real host", 15_000);
+    const registrationRow = row("SELECT question_id, plan_revision FROM control_registration WHERE target_id = ?", targetA);
+    assert.ok(registrationRow?.question_id, "the registration has the W08 question id");
+    assert.equal(scalar("research_question", "WHERE question_id = '" + String(registrationRow.question_id).replaceAll("'", "''") + "'"), 1,
+      "W08 created exactly one stable question for the delegation");
+    const questionRow = row(
+      "SELECT s.kind AS subject_kind, q.grant_target FROM research_question q "
+      + "JOIN research_subject s ON s.subject_id = q.subject_id WHERE q.question_id = ?",
+      registrationRow.question_id,
+    );
+    assert.equal(questionRow.subject_kind, "owner_watch");
+    assert.equal(questionRow.grant_target, targetA);
+    // The local synthetic full-text path produced a complete verified source
+    // record (no real internet; LULU_TEST_SOURCE_FIXTURE=1).
+    await until(() => scalar("research_document", "WHERE state = 'current'") >= 1,
+      "W08 research step stored a complete source record", 15_000);
+    const document = row("SELECT record_json FROM research_document WHERE state = 'current' LIMIT 1");
+    const sourceRecord = JSON.parse(document.record_json);
+    assert.equal(sourceRecord.completeness, "complete");
+    assert.equal(sourceRecord.integrity, "verified");
+    assert.ok(sourceRecord.normalizedText.length > sourceRecord.excerpt.length);
     assert.equal(scalar("control_registration", "WHERE state = 'registered'"), 1);
     assert.equal(scalar("control_registration"), 1);
 
@@ -341,7 +388,7 @@ test("E2 C-host: registered tools, dual/missed delegation dedupe, status trace a
     assert.equal(status.outcome, "applied");
     assert.equal(status.known, true);
     assert.equal(status.trace.registrations[0].state, "registered");
-    assert.equal(status.trace.registrations[0].questionId, "q.e2." + targetA);
+    assert.equal(status.trace.registrations[0].questionId, registrationRow.question_id);
     assert.equal(Number(row("SELECT control_revision AS n FROM scope_state WHERE id = 1").n), revisionBefore,
       "the status query did not mutate control state");
 

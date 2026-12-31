@@ -58,6 +58,8 @@ export interface Layer10Options {
   /** W03: context for ambiguities so a scoped hold/question can be created. */
   ambiguity?: (context: {
     incidentId: string; eventId: string; target: string; purpose: string; reason: string;
+    /** Current verified owner input text, for a conservative closing check. */
+    text?: string;
   }) => {
     question?: {
       action: "close" | "skip" | "clarify";
@@ -71,6 +73,12 @@ export interface Layer10Options {
     materialImpact?: boolean;
     naturalReminder?: boolean;
   } | undefined;
+  /**
+   * W03/W10/W11: called after an observation batch has committed controls so
+   * the host can withdraw proposals/invitations whose authority was stopped.
+   * Runs outside the store transaction.
+   */
+  onApplied?: () => void;
   /**
    * W02 C01/C02: whether the current formal configuration authorizes a new
    * explicit owner delegation for this purpose. W03 still computes the final
@@ -1019,6 +1027,7 @@ export class Layer10Observer {
               appliedPrefix = prefix.length;
               this.#counts.applied += prefix.length;
               for (const event of prefix) this.#texts.delete(event.id);
+              try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
             } else {
               this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
             }
@@ -1040,6 +1049,7 @@ export class Layer10Observer {
           record.outcome = "applied";
           this.#counts.applied += current.length;
           for (const event of current) this.#texts.delete(event.id);
+          try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
           this.#settle(store, claim.job.jobId, claimEpoch, "applied");
           this.#host.log("layer10-observation-applied");
         } else {
@@ -1184,6 +1194,7 @@ export class Layer10Observer {
               ? this.#options.ambiguity({
                 incidentId, eventId: event.id, target: firstUnresolved.targets[0] ?? UNBOUNDED_TARGET,
                 purpose: firstUnresolved.purpose, reason: firstUnresolved.reason,
+                text: this.#texts.get(event.id),
               })
               : undefined;
             const delegations: DelegationInput[] = [];

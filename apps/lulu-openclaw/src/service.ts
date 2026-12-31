@@ -6,6 +6,8 @@ import {
   ControlBook, Initiative, type LayerStore, type Opening, type OpeningBook, type OpeningCompareResult,
   type OpeningProposal, type Receipt, type ReflectionRecomputeReport, type ResearchBook,
   type ResearchCycleResult, type Turn, ReflectionBook, runReflectionRecompute,
+  type ResearchBookOptions, type RegistrationRecord, type DelegationDecisionRecord,
+  type ResearchRegistrationPlan,
 } from "../core/index.ts";
 import {
   layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
@@ -23,7 +25,8 @@ import {
   CapabilityBoard, type CapabilityReadiness, type ReadinessCheck, type ReadinessFacts,
 } from "./readiness.ts";
 import {
-  cleanupStatus, runCleanup, runExpiryCleanup, type CleanupStatus,
+  cleanupStatus, requestForget, runCleanup, runExpiryCleanup,
+  type CleanupRunOutcome, type CleanupStatus, type ForgetResult,
 } from "./migration/index.ts";
 import {
   ownerQuery, redactedDiagnostics, type OwnerQueryResult, type RedactedDiagnostics,
@@ -81,12 +84,23 @@ export interface Port {
   recheck?: typeof guardedRead;
 }
 
+/** W08 scheduler shape the host service needs. The production ResearchBook
+ * also exposes the registration plan it was built with so the service can
+ * consume W03 registration todos once on startup. */
+export type ResearchSchedulerLike = Pick<ResearchBook, "cycle" | "abort" | "sessionReset"> & {
+  processRegistrations?: ResearchBook["processRegistrations"];
+  registrationPlan?: NonNullable<ResearchBookOptions["registrationPlan"]>;
+};
+
+export type OpeningSchedulerLike = Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
+  & Partial<Pick<OpeningBook, "proposals" | "attempts">>;
+
 export interface ServiceResearchOptions {
   /**
    * Explicitly constructed layer-10 research scheduler (W08). The host owns
    * its W01 store, W03 grants, W04 budget, W05 compute and W07 source ports.
    */
-  scheduler?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  scheduler?: ResearchSchedulerLike;
   /**
    * W13: production assembly factory. The service owns the shared W01 store;
    * the host builds W08 with W03/W06/W09 ports and the W07 source adapter.
@@ -99,7 +113,7 @@ export interface ServiceResearchOptions {
     readonly controls: ControlBook;
     readonly signal: AbortSignal;
     readonly log: (event: string) => void;
-  }) => Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  }) => ResearchSchedulerLike;
   /** Optional research wake period; defaults to 30 minutes. */
   intervalMinutes?: number;
 }
@@ -110,7 +124,7 @@ export interface ServiceOpeningsOptions {
    * publishes: each wake returns at most one disposable proposal for W11 and
    * must be wired to a publisher separately.
    */
-  scheduler: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+  scheduler: OpeningSchedulerLike;
   /** Optional opening wake period; defaults to 30 minutes. */
   intervalMinutes?: number;
 }
@@ -130,6 +144,18 @@ export interface PublicationScheduler {
     readonly source?: "pet" | "weixin";
     readonly senderId?: string; readonly channel?: string; readonly accountId?: string;
   }): { readonly tier: string; readonly attributable: boolean; readonly attemptId: string | null };
+  /** W11 cancellation/withdrawal for one exact attempt or content event. */
+  withdraw?(input: {
+    readonly attemptId?: string;
+    readonly contentEventId?: string;
+    readonly reason?: "withdrawn" | "expired" | "skip_once";
+    readonly at?: number;
+  }): {
+    readonly outcome: string; readonly reason?: string | null;
+    readonly cancelled?: number; readonly invitationsWithdrawn?: number;
+    readonly referencesRevoked?: number; readonly attempts?: readonly string[];
+  };
+  attempts?(): unknown[];
   abort?(): void;
 }
 
@@ -149,7 +175,8 @@ export interface ServicePublicationOptions {
     readonly log: (event: string) => void;
   }) => {
     readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
-      & Partial<Pick<OpeningBook, "recordInvitationResponse" | "recordInvitationEvidence" | "attempts">>;
+      & Partial<Pick<OpeningBook,
+        "recordInvitationResponse" | "recordInvitationEvidence" | "attempts" | "proposals" | "withdrawInvitation">>;
     readonly publisher: PublicationScheduler;
   };
   /** Optional scheduled unknown-attempt reconciliation period; defaults to 30 minutes. */
@@ -241,8 +268,8 @@ export class Service {
   #researchRun?: AbortController;
   #openingsRun?: AbortController;
   #publicationRun?: AbortController;
-  readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
-  readonly #openings?: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+  readonly #research?: ResearchSchedulerLike;
+  readonly #openings?: OpeningSchedulerLike;
   readonly #publication?: PublicationScheduler;
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
@@ -254,6 +281,8 @@ export class Service {
   #cleanup?: CleanupStatus;
   #cleanupFailed = false;
   #recomputing = false;
+  #maintaining = false;
+  #withdrawing = false;
   readonly #recomputeInterval: number;
   readonly #computeHealth?: () => unknown;
   #latest?: string;
@@ -288,6 +317,18 @@ export class Service {
         } : {}),
         ...(this.#formal && options.layer10.catalog === undefined
           ? { catalog: () => this.#controlCatalog() } : {}),
+        // W03 C02/C06: formal ambiguity handling. Only material ambiguity (an
+        // actual managed grant/subscription/registration would change) or a
+        // natural re-mention of an existing pending question may be asked;
+        // closing turns suppress it. W03 still enforces at-most-once.
+        ...(this.#formal && options.layer10.ambiguity === undefined
+          ? { ambiguity: (context) => this.#ambiguity(context) } : {}),
+        // W03 → W10/W11 cancellation: after an observation batch has applied
+        // controls, withdraw proposals/invitations whose target/purpose is no
+        // longer authorized (stop/forget/revoke/expiry). Handed-off attempts
+        // are reconciled, never re-sent; this is a no-op when opening/
+        // publication is not wired.
+        onApplied: () => { this.#enforceWithdrawals(); },
       });
       if (this.#formal) this.#startLayer10(port);
     }
@@ -310,6 +351,10 @@ export class Service {
       }
       if (scheduler) {
         this.#research = scheduler;
+        // W08: consume any registration todo that survived a restart before
+        // the first scheduled research wake. cycle() consumes later ones after
+        // its own startup recovery.
+        this.#consumeRegistrations(port);
         const period = (options.research.intervalMinutes ?? 30) * 60_000;
         // Research is scheduled even when preview openings are disabled.
         port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
@@ -416,32 +461,87 @@ export class Service {
     } catch {
       port.log("layer10-budget-unavailable");
     }
-    // W09 recompute runs BEFORE the W12 startup cleanup. W12's w01Invalidated
-    // deletes non-current derived rows (including an invalidated reflection
-    // experience version) and expired evidence; W09 can only rebuild from the
-    // remaining roots while those rows still describe the revoked state.
-    // Drain W09-owned tasks once here, then on a bounded periodic wake.
-    // Cleanup and foreign tasks are left for their own consumer.
-    this.#runReflectionRecompute(port);
-    try {
-      const retention = {
-        researchDays: effective.retention.researchExcerptDays,
-        draftDays: effective.retention.draftDays,
-        suggestionDays: effective.retention.suggestionDays,
-        feedbackDays: effective.retention.feedbackDays,
-      };
-      runExpiryCleanup(handle.store, { now: port.now, retention });
-      runCleanup(handle.store, { now: port.now, retention });
-      this.#cleanup = cleanupStatus(handle.store);
-    } catch {
-      this.#cleanupFailed = true;
-      port.log("layer10-cleanup-unavailable");
-    }
+    // Contract 2.1 cleanup order: block invalid content → W09 reconcile →
+    // W12 cleanup/expiry. W12's forget worker (`runCleanup`) now performs the
+    // first two phases itself; the W09 driver runs after the block and before
+    // the expiry pass so old derived rows still exist while reconciling.
+    this.#maintain(port);
     const period = Math.max(1, this.#recomputeInterval) * 60_000;
     port.schedule({
       id: "lulu-recompute", delayMs: period, everyMs: period,
       run: () => { this.recompute(); },
     });
+    port.schedule({
+      id: "lulu-cleanup", delayMs: period, everyMs: period,
+      run: () => { this.#maintain(port); },
+    });
+  }
+
+  #retention() {
+    const effective = this.#effective;
+    return {
+      researchDays: effective.retention.researchExcerptDays,
+      draftDays: effective.retention.draftDays,
+      suggestionDays: effective.retention.suggestionDays,
+      feedbackDays: effective.retention.feedbackDays,
+    };
+  }
+
+  /**
+   * Startup and periodic maintenance in the contract order:
+   *   1. W12 forget/cleanup runs (block_invalid → W09 reconcile → cleanup)
+   *   2. W09 reflection recompute after invalid content is blocked
+   *   3. W12 expiry cleanup
+   *   4. W09 drain of any tasks the expiry pass left behind
+   * All steps are idempotent and never auto-retry blocked work. Note: W12's
+   * `runExpiryCleanup` currently performs only phase 3 internally (reported
+   * as an out-of-lock W12 gap); the explicit W09 pass here keeps the previous
+   * recompute-before-expiry guarantee until W12 adds its own prelude.
+   */
+  #maintain(port: Port) {
+    if (this.#maintaining) return;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    this.#maintaining = true;
+    try {
+      const retention = this.#retention();
+      try {
+        runCleanup(handle.store, { now: port.now, retention });
+      } catch {
+        this.#cleanupFailed = true;
+        port.log("layer10-cleanup-unavailable");
+      }
+      this.#runReflectionRecompute(port);
+      try {
+        runExpiryCleanup(handle.store, { now: port.now, retention });
+        this.#cleanup = cleanupStatus(handle.store);
+      } catch {
+        this.#cleanupFailed = true;
+        port.log("layer10-cleanup-unavailable");
+      }
+      this.#runReflectionRecompute(port);
+    } finally {
+      this.#maintaining = false;
+    }
+  }
+
+  /** W08 registration consumption for a scheduler that exposes its plan. */
+  #consumeRegistrations(port: Port): void {
+    const scheduler = this.#research;
+    if (!scheduler?.processRegistrations || !scheduler.registrationPlan) return;
+    try {
+      const results = scheduler.processRegistrations({
+        holder: "lulu-host", plan: scheduler.registrationPlan,
+      });
+      for (const entry of results) {
+        if (entry.outcome === "denied" && (entry.reason === "already_registered" || entry.reason === "not_due")) {
+          continue;
+        }
+        port.log("registration-" + entry.outcome);
+      }
+    } catch {
+      port.log("registration-unavailable");
+    }
   }
 
   /**
@@ -518,6 +618,48 @@ export class Service {
         id: question.id, version: question.questionVersion, options: ["yes", "no"] as const,
       })),
     };
+  }
+
+  // W03 ambiguity policy for the formal host. W03 owns the question, its
+  // unique version and the scoped hold; this only decides whether asking is
+  // useful now (material impact / natural re-mention / closing).
+  #ambiguity(context: {
+    incidentId: string; eventId: string; target: string; purpose: string; reason: string; text?: string;
+  }) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return undefined;
+    try {
+      const book = new ControlBook(handle.store, { now: this.#port.now });
+      const open = book.questions().filter((question) => question.targetId === context.target
+        && question.purpose === context.purpose && (question.state === "asked" || question.state === "pending"));
+      const pendingReminder = open.some((question) => question.state === "pending");
+      const alreadyAsked = open.some((question) => question.state === "asked");
+      let material = false;
+      if (context.target === "*") {
+        material = book.grants().some((grant) => grant.state === "active")
+          || book.subscriptions().some((subscription) => subscription.state === "active");
+      } else {
+        const trace = book.traceTarget(context.target);
+        const matches = (purpose: string) => purpose === context.purpose || purpose === "all";
+        material = trace.grants.some((grant) => grant.state === "active" && matches(grant.purpose))
+          || trace.subscriptions.some((entry) => entry.state === "active" && matches(entry.purpose))
+          || trace.registrations.some((entry) => entry.purpose === context.purpose)
+          || trace.decisions.some((entry) => entry.purpose === context.purpose);
+      }
+      const text = context.text ?? "";
+      const closing = text.length > 0 && text.length <= 80
+        && /(?:算了|不用了|先这样|回头再说|没事了|不弄了|结束吧|晚安|再见|拜拜|就这样吧|先不(?:用|必|要)?了?)/u.test(text);
+      return {
+        question: {
+          action: "close" as const, yesMeaning: "apply" as const, noMeaning: "keep" as const, questionVersion: 1,
+        },
+        closing,
+        materialImpact: material,
+        naturalReminder: pendingReminder && !alreadyAsked,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   // W13: W10 invitation response. The W11 resolver proved the owner's reply
@@ -721,6 +863,9 @@ export class Service {
     if (this.#formal && !this.#capabilities.opening) return;
     const scheduler = this.#openings;
     if (!scheduler || this.#closed || this.#openingsRun || port.signal.aborted) return;
+    // W03 → W10/W11: withdraw stale proposals/invitations after a stop/revoke
+    // before competing or reconciling.
+    this.#enforceWithdrawals();
     const controller = new AbortController();
     this.#openingsRun = controller;
     try {
@@ -756,6 +901,7 @@ export class Service {
     if (this.#formal && !this.#capabilities.opening) return;
     const publisher = this.#publication;
     if (!publisher?.reconcile || this.#closed || this.#publicationRun || port.signal.aborted) return;
+    this.#enforceWithdrawals();
     const controller = new AbortController();
     this.#publicationRun = controller;
     try {
@@ -764,6 +910,106 @@ export class Service {
       port.log("publication-reconcile-unavailable");
     } finally {
       if (this.#publicationRun === controller) this.#publicationRun = undefined;
+    }
+  }
+
+  /**
+   * W03 → W10/W11 cancellation. For every still-live proposal/attempt whose
+   * target and purpose are no longer authorized (stop/forget/revoke/expiry),
+   * ask W11 to withdraw it. W11 cancels only pre-handoff attempts and never
+   * re-sends; handed-off attempts keep their reconciliation evidence. Holds
+   * (temporary ambiguity/pending verification) are not withdrawals.
+   */
+  #enforceWithdrawals(): number {
+    if (this.#withdrawing || this.#closed) return 0;
+    const publisher = this.#publication;
+    const openings = this.#openings;
+    if (!publisher?.withdraw || !openings?.proposals || !openings?.attempts) return 0;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return 0;
+    this.#withdrawing = true;
+    try {
+      const controls = new ControlBook(handle.store, { now: this.#port.now });
+      const proposals = openings.proposals();
+      const byId = new Map(proposals.map((proposal) => [proposal.proposalId, proposal]));
+      const unauthorized = (target: string, purpose: string): boolean => {
+        if (!target || target === "*") return false;
+        try {
+          const decision = controls.evaluate({ target, purpose });
+          if (decision.allowed) return false;
+          const reason = decision.reason ?? "";
+          return reason.startsWith("restricted:") || reason === "grant_expired"
+            || reason === "grant_revoked" || reason === "grant_missing" || reason === "identity_mismatch";
+        } catch {
+          return false;
+        }
+      };
+      const affected = new Set<string>();
+      for (const proposal of proposals) {
+        if (proposal.state !== "proposed") continue;
+        if (unauthorized(proposal.target, proposal.purpose)) affected.add(proposal.contentEventId);
+      }
+      for (const attempt of openings.attempts()) {
+        const proposal = byId.get(attempt.proposalId);
+        if (!proposal) continue;
+        if (unauthorized(proposal.target, proposal.purpose)) affected.add(attempt.contentEventId);
+      }
+      let withdrawn = 0;
+      for (const contentEventId of affected) {
+        try {
+          const result = publisher.withdraw({ contentEventId, reason: "withdrawn" });
+          if (result.outcome === "applied") withdrawn += 1;
+        } catch {
+          // The next wake retries the idempotent withdrawal.
+        }
+      }
+      if (withdrawn > 0) this.#port.log("publication-withdrawn:" + withdrawn);
+      return withdrawn;
+    } catch {
+      return 0;
+    } finally {
+      this.#withdrawing = false;
+    }
+  }
+
+  /**
+   * W11 C11 cancellation/withdrawal entry. A host or an E2 harness may cancel
+   * one exact attempt or content event; handed-off attempts are never
+   * re-sent, and no automatic retry is created.
+   */
+  withdrawInvitation(input: {
+    attemptId?: string; contentEventId?: string; reason?: "withdrawn" | "expired" | "skip_once";
+  }) {
+    const publisher = this.#publication;
+    if (!publisher?.withdraw) {
+      return { outcome: "unavailable", reason: "withdraw_unavailable", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0 };
+    }
+    try {
+      const result = publisher.withdraw({ ...input, at: this.#port.now() });
+      if (result.outcome === "applied") this.#port.log("publication-withdrawn-by-host");
+      return result;
+    } catch {
+      return { outcome: "unavailable", reason: "withdraw_failed", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0 };
+    }
+  }
+
+  /**
+   * W12 C12 forget entry. Selectors are the same bounded ids W12 owns; the
+   * block→reconcile→cleanup maintenance runs immediately afterwards.
+   */
+  forget(input: {
+    targetId?: string; evidenceRoots?: readonly string[]; experienceIds?: readonly string[];
+    attemptIds?: readonly string[]; contentKeys?: readonly string[]; reason?: string;
+  } = {}): ForgetResult | undefined {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || !this.#formal || this.#closed) return undefined;
+    try {
+      const result = requestForget({ store: handle.store, now: this.#port.now(), ...input });
+      this.#maintain(this.#port);
+      return result;
+    } catch {
+      this.#port.log("layer10-forget-unavailable");
+      return undefined;
     }
   }
 
