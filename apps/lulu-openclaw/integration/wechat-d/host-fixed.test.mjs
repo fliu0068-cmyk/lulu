@@ -426,3 +426,42 @@ test("X12 valid unhanded attempt has a provable normal path: fresh key, one chan
     assert.equal(transport.calls.length, 1);
   } finally { await stopAndCleanup(fixture); }
 });
+
+test("X13/J3 two identical openings with different keys are two queue items and two channel calls; host returns no ids", { timeout: 120_000 }, async () => {
+  const fixture = await startWithSession();
+  const { transport, host } = fixture;
+  try {
+    const serverIds = [];
+    transport.setHandler(async (_call, count) => {
+      const serverId = "server-same-text-" + count;
+      serverIds.push(serverId);
+      return { result: {
+        channel: channelId, messageId: "client-same-text-" + count, serverMessageId: serverId,
+        receipt: { primaryPlatformMessageId: serverId, platformMessageIds: [serverId],
+          parts: [{ index: 0, platformMessageId: serverId, kind: "text" }] },
+      } };
+    });
+    const first = await host.notice({
+      idempotencyKey: noticeKey("same-text-1"), notice: { type: "lulu-opening", text: "identical opening" }, deliver: true,
+    });
+    const second = await host.notice({
+      idempotencyKey: noticeKey("same-text-2"), notice: { type: "lulu-opening", text: "identical opening" }, deliver: true,
+    });
+    assert.deepEqual(first, { status: "posted", delivered: true },
+      "postSessionNotice does not return queue/client/server ids or receipt parts");
+    assert.deepEqual(second, { status: "posted", delivered: true });
+    assert.equal(transport.calls.length, 2, "same text under another key is not deduplicated by the host");
+    assert.equal(transport.calls[0].text, "identical opening");
+    assert.equal(transport.calls[1].text, "identical opening");
+    assert.equal(transport.calls[0].deliveryQueueId, null);
+    assert.equal(transport.calls[1].deliveryQueueId, null);
+    assert.equal(JSON.stringify(first).includes("server-same-text-"), false);
+    assert.equal(JSON.stringify(second).includes("server-same-text-"), false);
+    const state = await host.readState();
+    assert.equal(state.notices.length, 2);
+    assert.equal(queueRow(state, noticeKey("same-text-1")).status, "completed");
+    assert.equal(queueRow(state, noticeKey("same-text-2")).status, "completed");
+    assert.notEqual(queueRow(state, noticeKey("same-text-1")).id, queueRow(state, noticeKey("same-text-2")).id);
+    assert.equal(serverIds.length, 2);
+  } finally { await stopAndCleanup(fixture); }
+});
