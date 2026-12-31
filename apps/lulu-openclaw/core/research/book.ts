@@ -1,0 +1,2245 @@
+// W08 research book: durable questions, fair cross-day scheduling, bounded
+// source rounds and strategy review on top of the W01 single-writer store.
+//
+// Every write runs inside `LayerStore.transaction`, so W01's single writer,
+// savepoint and revocation semantics apply. External reads and model calls
+// are injected ports executed outside the transaction; the host's W07/W05
+// adapters own the actual I/O, W03 grants and W04 metering.
+
+import { randomUUID } from "node:crypto";
+import {
+  ensureBudget, release, reserve, settle, start, usage,
+  type BudgetConfig, type ReserveMeter,
+} from "../budget/index.ts";
+import { nextLocalMidnight } from "../budget/calendar.ts";
+import type { ControlBook, GrantRecord } from "../controls/index.ts";
+import type { InterestBook } from "../interests/index.ts";
+import type { LayerStore, LayerTx } from "../store/index.ts";
+import { ensureResearchSchema, hasResearchSchema, RESEARCH_RULE_VERSION } from "./schema.ts";
+import {
+  compareDue, isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict, normalizeKey,
+  priorityValue as computePriority, researchDigest, reputationScore, reputationWeight, roleApplies,
+} from "./support.ts";
+import {
+  DEFAULT_RESEARCH_RULES,
+  type ResearchAuthorization, type ResearchBookOptions, type ResearchClaimInput, type ResearchClaimRecord,
+  type ResearchClaimStatus, type ResearchClaimVerdict, type ResearchComputeAdvice, type ResearchCursor,
+  type ResearchCycleResult, type ResearchDecision, type ResearchEvidenceLink, type ResearchFinding,
+  type ResearchGapRecord, type ResearchGrantSnapshot, type ResearchModelAdvice,
+  type ResearchPlanAdvice, type ResearchQuestionRecord, type ResearchRegisterInput, type ResearchRoundOutcome,
+  type ResearchRoundRecord, type ResearchRules, type ResearchSourceContext, type ResearchSourceGroup,
+  type ResearchSourceItem, type ResearchSourcePlanInput, type ResearchSourcePlanRecord, type ResearchSourceRecord,
+  type ResearchSourceReputation, type ResearchStepResult, type ResearchStrategyReviewRecord,
+  type ResearchSubjectKind, type ResearchSubjectView, type ResearchTrigger, type ResearchWindow,
+} from "./types.ts";
+import type { DerivedMemberInput, EvidenceRecord, TaskRecord } from "../store/types.ts";
+
+type Row = Record<string, unknown>;
+type FieldValue = string | number | null;
+
+const REPUTATION_NEGATIVE = new Set(["retraction", "retracted", "withdrawal", "撤稿", "errata", "erratum", "correction", "corrected", "勘误"]);
+
+function str(value: unknown): string {
+  return value === null || value === undefined ? "" : String(value);
+}
+function num(value: unknown): number {
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+function nullableNum(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+function nullableStr(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+function bool(value: unknown): boolean {
+  return Number(value ?? 0) !== 0;
+}
+function parseJson<T>(value: unknown, fallback: T): T {
+  try {
+    if (typeof value !== "string" || !value) return fallback;
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+function json(value: unknown): string {
+  return JSON.stringify(value);
+}
+function withinWindow(window: ResearchWindow | null, at: number): boolean {
+  return window === null || (at >= window.from && at < window.to);
+}
+
+function emptyRoundOutcome(items: readonly ResearchSourceItem[]): ResearchRoundOutcome {
+  const states = items.map((item) => item.state);
+  if (states.includes("found")) return "found";
+  if (states.includes("unchanged")) return "unchanged";
+  if (states.includes("source_error")) return "source_error";
+  if (states.includes("incomplete")) return "incomplete";
+  if (states.includes("revoked")) return "revoked";
+  return "no_match";
+}
+
+export class ResearchBook {
+  readonly store: LayerStore;
+  readonly #now: () => number;
+  readonly #controls: ControlBook | undefined;
+  readonly #interests: InterestBook | undefined;
+  readonly #sources: ResearchBookOptions["sources"];
+  readonly #model: ResearchBookOptions["model"];
+  readonly #compute: ResearchBookOptions["compute"];
+  readonly #budget: BudgetConfig;
+  readonly #rules: ResearchRules;
+  #current?: AbortController;
+
+  constructor(store: LayerStore, options: ResearchBookOptions) {
+    this.store = store;
+    this.#now = options.now ?? (() => Date.now());
+    this.#controls = options.controls;
+    this.#interests = options.interests;
+    this.#sources = options.sources;
+    this.#model = options.model;
+    this.#compute = options.compute;
+    this.#budget = options.budget ?? {};
+    this.#rules = { ...DEFAULT_RESEARCH_RULES, ...(options.rules ?? {}) };
+  }
+
+  get rules(): ResearchRules {
+    return this.#rules;
+  }
+
+  // ---- schema and row mapping -------------------------------------------------
+
+  #ensure(tx: LayerTx): void {
+    ensureResearchSchema(tx.db, tx.now());
+  }
+
+  #planFromInput(input: ResearchSourcePlanInput): ResearchSourcePlanRecord {
+    const terms = (input.terms ?? []).map((term) => String(term).normalize("NFKC").replace(/\s+/gu, " ").trim())
+      .filter((term) => term.length > 0 && term.length <= 200);
+    const privateText = (input.privateOwnerText ?? []).map(normalizeKey).filter((text) => text.length >= 2);
+    for (const term of terms) {
+      const key = normalizeKey(term);
+      if (privateText.some((text) => text.includes(key) || key.includes(text))) {
+        throw new Error("private_owner_text");
+      }
+    }
+    const allowedTypes = ["subscription", "release", "paper", "page"] as const;
+    const sourceTypes = [...new Set(input.sourceTypes ?? ["page"])].filter(
+      (type): type is "subscription" | "release" | "paper" | "page" => (allowedTypes as readonly string[]).includes(type),
+    );
+    if (sourceTypes.length === 0) sourceTypes.push("page");
+    const origins: string[] = [];
+    for (const raw of input.origins ?? []) {
+      const value = String(raw).trim();
+      if (!value) continue;
+      if (!origins.includes(value)) origins.push(value);
+    }
+    const sourceIds = [...new Set((input.sourceIds ?? []).map((id) => String(id).trim()).filter(Boolean))];
+    const targets = (input.targets ?? []).map((target) => ({
+      canonicalUrl: String(target.canonicalUrl).trim(), sourceType: target.sourceType, sourceId: target.sourceId ?? null,
+    })).filter((target) => target.canonicalUrl.length > 0);
+    return {
+      terms, sourceTypes, origins, sourceIds, targets,
+      readWindow: input.readWindow === undefined ? null : input.readWindow,
+      applicableWindow: input.applicableWindow === undefined ? null : input.applicableWindow,
+      domain: input.domain ?? null,
+    };
+  }
+
+  #planRecord(tx: LayerTx, questionId: string): ResearchSourcePlanRecord {
+    const row = tx.db.prepare("SELECT * FROM research_source_plan WHERE question_id = ?").get(questionId) as Row | undefined;
+    if (!row) {
+      return { terms: [], sourceTypes: ["page"], origins: [], sourceIds: [], targets: [], readWindow: null, applicableWindow: null, domain: null };
+    }
+    return {
+      terms: parseJson<readonly string[]>(row.terms_json, []),
+      sourceTypes: parseJson<readonly ("subscription" | "release" | "paper" | "page")[]>(row.source_types_json, ["page"]),
+      origins: parseJson<readonly string[]>(row.origins_json, []),
+      sourceIds: parseJson<readonly string[]>(row.source_ids_json, []),
+      targets: parseJson<readonly { canonicalUrl: string; sourceType?: "subscription" | "release" | "paper" | "page"; sourceId?: string | null }[]>(row.targets_json, []),
+      readWindow: parseJson<ResearchWindow | null>(row.read_window_json, null),
+      applicableWindow: parseJson<ResearchWindow | null>(row.applicable_window_json, null),
+      domain: nullableStr(row.domain),
+    };
+  }
+
+  #questionFromRow(tx: LayerTx, row: Row): ResearchQuestionRecord {
+    const questionId = str(row.question_id);
+    const plan = this.#planRecord(tx, questionId);
+    return {
+      questionId,
+      subjectId: str(row.subject_id),
+      subjectKind: str(row.subject_kind) as ResearchSubjectKind,
+      subjectRef: str(row.subject_ref),
+      label: str(row.label),
+      grantTarget: str(row.grant_target),
+      domain: nullableStr(row.domain),
+      hypothesis: str(row.hypothesis),
+      importance: num(row.importance),
+      status: str(row.status) as ResearchQuestionRecord["status"],
+      claims: parseJson<ResearchClaimInput[]>(row.claims_json, []),
+      singleSourceOk: bool(row.single_source_ok),
+      roundCounter: num(row.round_counter),
+      openRoundId: nullableStr(row.open_round_id),
+      cursor: nullableStr(row.cursor),
+      cursorRoundId: nullableStr(row.cursor_round_id),
+      excludedHypotheses: parseJson<string[]>(row.excluded_json, []),
+      gapCount: num(row.gap_count),
+      gapSummary: str(row.gap_summary),
+      lastProgressAt: nullableNum(row.last_progress_at),
+      lastReason: nullableStr(row.last_reason),
+      nextReason: nullableStr(row.next_reason),
+      nextTrigger: nullableStr(row.next_trigger),
+      nextDue: num(row.next_due),
+      stallCount: num(row.stall_count),
+      substantiveRounds: num(row.substantive_rounds),
+      opportunities: num(row.opportunities),
+      lastOpportunityAt: nullableNum(row.last_opportunity_at),
+      searchAttempts: num(row.search_attempts),
+      lastSearchAt: nullableNum(row.last_search_at),
+      priorityValue: num(row.priority_value),
+      priorityReason: nullableStr(row.priority_reason),
+      savedPriority: nullableNum(row.saved_priority),
+      savedReason: nullableStr(row.saved_reason),
+      priorityPosition: nullableNum(row.priority_position),
+      closedAt: nullableNum(row.closed_at),
+      reopenReason: nullableStr(row.reopen_reason),
+      grantRevision: str(row.grant_revision),
+      grantState: str(row.grant_state),
+      version: num(row.version),
+      createdAt: num(row.created_at),
+      updatedAt: num(row.updated_at),
+      sourcePlan: plan,
+    };
+  }
+
+  #questionRow(tx: LayerTx, questionId: string): Row | undefined {
+    return tx.db.prepare(`SELECT q.*, s.kind AS subject_kind, s.ref AS subject_ref, s.label AS subject_label
+      FROM research_question AS q JOIN research_subject AS s ON s.subject_id = q.subject_id
+      WHERE q.question_id = ?`).get(questionId) as Row | undefined;
+  }
+
+  #question(tx: LayerTx, questionId: string): ResearchQuestionRecord | undefined {
+    const row = this.#questionRow(tx, questionId);
+    if (!row) return undefined;
+    return { ...this.#questionFromRow(tx, row), label: str(row.subject_label) };
+  }
+
+  #setQuestion(tx: LayerTx, questionId: string, fields: Record<string, FieldValue>): void {
+    const keys = Object.keys(fields);
+    if (keys.length === 0) return;
+    const sql = `UPDATE research_question SET ${keys.map((key) => `${key} = ?`).join(", ")}, version = version + 1 WHERE question_id = ?`;
+    tx.db.prepare(sql).run(...keys.map((key) => fields[key] ?? null), questionId);
+  }
+
+  #setRound(tx: LayerTx, roundId: string, fields: Record<string, FieldValue>): void {
+    const keys = Object.keys(fields);
+    if (keys.length === 0) return;
+    const sql = `UPDATE research_round SET ${keys.map((key) => `${key} = ?`).join(", ")}, version = version + 1 WHERE round_id = ?`;
+    tx.db.prepare(sql).run(...keys.map((key) => fields[key] ?? null), roundId);
+  }
+
+  #roundRow(tx: LayerTx, roundId: string): Row | undefined {
+    return tx.db.prepare("SELECT * FROM research_round WHERE round_id = ?").get(roundId) as Row | undefined;
+  }
+
+  #roundFromRow(row: Row): ResearchRoundRecord {
+    return {
+      roundId: str(row.round_id), questionId: str(row.question_id), roundNumber: num(row.round_number),
+      status: str(row.status) as ResearchRoundRecord["status"],
+      outcome: str(row.outcome) as ResearchRoundOutcome,
+      subject: str(row.subject), grantRevision: str(row.grant_revision),
+      claimIds: parseJson<string[]>(row.claim_ids_json, []),
+      sourcePlan: parseJson<string[]>(row.source_plan_json, []),
+      cursorBefore: nullableStr(row.cursor_before), cursorAfter: nullableStr(row.cursor_after),
+      excludedHypotheses: parseJson<string[]>(row.excluded_json, []),
+      gap: parseJson<string[]>(row.gap_json, []),
+      nextReason: nullableStr(row.next_reason), nextDue: nullableNum(row.next_due),
+      budgetRefs: parseJson<string[]>(row.budget_refs_json, []),
+      progress: bool(row.progress), substantiveProgress: bool(row.substantive_progress),
+      items: parseJson<ResearchRoundRecord["items"]>(row.items_json, []),
+      candidates: parseJson<ResearchRoundRecord["candidates"]>(row.candidates_json, []),
+      startedAt: num(row.started_at), finishedAt: nullableNum(row.finished_at), version: num(row.version),
+    };
+  }
+
+  // ---- read API ---------------------------------------------------------------
+
+  questions(filter: { status?: ResearchQuestionRecord["status"] } = {}): ResearchQuestionRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = (filter.status
+        ? tx.db.prepare(`SELECT q.*, s.kind AS subject_kind, s.ref AS subject_ref, s.label AS subject_label
+            FROM research_question AS q JOIN research_subject AS s ON s.subject_id = q.subject_id
+            WHERE q.status = ? ORDER BY q.question_id`).all(filter.status)
+        : tx.db.prepare(`SELECT q.*, s.kind AS subject_kind, s.ref AS subject_ref, s.label AS subject_label
+            FROM research_question AS q JOIN research_subject AS s ON s.subject_id = q.subject_id
+            ORDER BY q.question_id`).all()) as Row[];
+      return rows.map((row) => ({ ...this.#questionFromRow(tx, row), label: str(row.subject_label) }));
+    });
+  }
+
+  question(questionId: string): ResearchQuestionRecord | undefined {
+    if (!hasResearchSchema(this.store.db)) return undefined;
+    return this.store.transaction((tx) => this.#question(tx, questionId));
+  }
+
+  subjects(): ResearchSubjectView[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = tx.db.prepare("SELECT * FROM research_subject ORDER BY subject_id").all() as Row[];
+      return rows.map((row) => ({
+        subjectId: str(row.subject_id), kind: str(row.kind) as ResearchSubjectKind, ref: str(row.ref),
+        label: str(row.label), version: num(row.version),
+      }));
+    });
+  }
+
+  dueQuestions(at = this.#now()): ResearchQuestionRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.questions().filter((question) =>
+      (question.status === "open" || question.status === "waiting") && question.nextDue <= at);
+  }
+
+  rounds(questionId?: string): ResearchRoundRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = (questionId
+        ? tx.db.prepare("SELECT * FROM research_round WHERE question_id = ? ORDER BY round_number, round_id").all(questionId)
+        : tx.db.prepare("SELECT * FROM research_round ORDER BY question_id, round_number").all()) as Row[];
+      return rows.map((row) => this.#roundFromRow(row));
+    });
+  }
+
+  round(roundId: string): ResearchRoundRecord | undefined {
+    if (!hasResearchSchema(this.store.db)) return undefined;
+    return this.store.transaction((tx) => {
+      const row = this.#roundRow(tx, roundId);
+      return row ? this.#roundFromRow(row) : undefined;
+    });
+  }
+
+  gaps(questionId: string, filter: { openOnly?: boolean } = {}): ResearchGapRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = (filter.openOnly
+        ? tx.db.prepare("SELECT * FROM research_gap WHERE question_id = ? AND state = 'open' ORDER BY gap_id").all(questionId)
+        : tx.db.prepare("SELECT * FROM research_gap WHERE question_id = ? ORDER BY gap_id").all(questionId)) as Row[];
+      return rows.map((row) => this.#gapFromRow(row));
+    });
+  }
+
+  #gapFromRow(row: Row): ResearchGapRecord & { gapKey: string } {
+    return {
+      gapId: str(row.gap_id), questionId: str(row.question_id), roundId: nullableStr(row.round_id),
+      claimRef: nullableStr(row.claim_ref), scope: str(row.scope), target: nullableStr(row.target),
+      kind: str(row.kind), state: str(row.state) as "open" | "closed", reason: nullableStr(row.reason),
+      createdAt: num(row.created_at), updatedAt: num(row.updated_at), closedAt: nullableNum(row.closed_at),
+      version: num(row.version), gapKey: str(row.gap_key),
+    };
+  }
+
+  cursor(questionId: string): ResearchCursor | undefined {
+    if (!hasResearchSchema(this.store.db)) return undefined;
+    return this.store.transaction((tx) => {
+      const row = tx.db.prepare("SELECT * FROM research_cursor WHERE question_id = ?").get(questionId) as Row | undefined;
+      if (!row) return undefined;
+      return {
+        questionId: str(row.question_id), roundId: nullableStr(row.round_id), cursor: nullableStr(row.cursor),
+        savedAt: num(row.saved_at), version: num(row.version),
+      };
+    });
+  }
+
+  grantSnapshot(questionId: string): ResearchGrantSnapshot | undefined {
+    if (!hasResearchSchema(this.store.db)) return undefined;
+    return this.store.transaction((tx) => {
+      const row = tx.db.prepare("SELECT * FROM research_grant WHERE question_id = ?").get(questionId) as Row | undefined;
+      if (!row) return undefined;
+      return {
+        questionId: str(row.question_id), target: str(row.target), grantRevision: str(row.grant_revision),
+        state: str(row.state) as ResearchGrantSnapshot["state"], reason: nullableStr(row.reason),
+        expiresAt: nullableNum(row.expires_at), checkedAt: num(row.checked_at), version: num(row.version),
+      };
+    });
+  }
+
+  claims(questionId: string): ResearchClaimRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const question = this.#question(tx, questionId);
+      if (!question) return [];
+      return question.claims.map((claim) => this.#claimView(tx, question, claim));
+    });
+  }
+
+  claim(questionId: string, claimRef: string): ResearchClaimRecord | undefined {
+    return this.claims(questionId).find((claim) => claim.claimRef === claimRef);
+  }
+
+  evidence(questionId: string, filter: { currentOnly?: boolean } = {}): ResearchEvidenceLink[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = tx.db.prepare("SELECT * FROM research_evidence_link WHERE question_id = ? ORDER BY claim_ref, canonical_url")
+        .all(questionId) as Row[];
+      const links = rows.map((row) => this.#linkFromRow(row)).filter((link) => {
+        if (!filter.currentOnly) return true;
+        return link.state === "current" && this.#linkEvidenceCurrent(tx, link);
+      });
+      return links;
+    });
+  }
+
+  #linkFromRow(row: Row): ResearchEvidenceLink & { evidenceId: string | null; evidenceRevision: number | null } {
+    return {
+      questionId: str(row.question_id), claimRef: str(row.claim_ref), sourceId: nullableStr(row.source_id),
+      canonicalUrl: str(row.canonical_url), originFamily: nullableStr(row.origin_family),
+      lineage: str(row.lineage), role: str(row.role), roleApplicable: bool(row.role_applicable),
+      independent: bool(row.independent), version: str(row.version), quote: nullableStr(row.quote),
+      verdict: str(row.verdict) as ResearchClaimVerdict, evidenceId: nullableStr(row.evidence_id),
+      evidenceRevision: nullableNum(row.evidence_revision), state: str(row.state) as "current" | "invalid",
+      updatedAt: num(row.updated_at),
+    };
+  }
+
+  findings(questionId?: string, filter: { currentOnly?: boolean } = {}): ResearchFinding[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = (questionId
+        ? tx.db.prepare("SELECT * FROM research_finding WHERE question_id = ? ORDER BY created_at, finding_id").all(questionId)
+        : tx.db.prepare("SELECT * FROM research_finding ORDER BY question_id, created_at").all()) as Row[];
+      return rows.map((row) => ({
+        findingId: str(row.finding_id), questionId: str(row.question_id), roundId: nullableStr(row.round_id),
+        summary: str(row.summary),
+        claimStatuses: parseJson<ResearchFinding["claimStatuses"]>(row.claim_statuses_json, []),
+        version: num(row.version), state: str(row.state) as "current" | "invalid",
+        createdAt: num(row.created_at), updatedAt: num(row.updated_at),
+      })).filter((finding) => !filter.currentOnly || finding.state === "current");
+    });
+  }
+
+  strategyReviews(questionId?: string): ResearchStrategyReviewRecord[] {
+    if (!hasResearchSchema(this.store.db)) return [];
+    return this.store.transaction((tx) => {
+      const rows = (questionId
+        ? tx.db.prepare("SELECT * FROM research_strategy_review WHERE question_id = ? ORDER BY created_at, review_id").all(questionId)
+        : tx.db.prepare("SELECT * FROM research_strategy_review ORDER BY question_id, created_at").all()) as Row[];
+      return rows.map((row) => ({
+        reviewId: str(row.review_id), questionId: str(row.question_id), roundId: nullableStr(row.round_id),
+        trigger: str(row.trigger) as ResearchStrategyReviewRecord["trigger"], stallCount: num(row.stall_count),
+        decision: str(row.decision) as ResearchDecision, reason: str(row.reason),
+        finding: nullableStr(row.finding), remainingGap: nullableStr(row.remaining_gap),
+        nextReason: nullableStr(row.next_reason), nextDue: nullableNum(row.next_due),
+        createdAt: num(row.created_at), version: num(row.version),
+      }));
+    });
+  }
+
+  reputation(sourceId: string): ResearchSourceReputation | undefined {
+    if (!hasResearchSchema(this.store.db)) return undefined;
+    return this.store.transaction((tx) => {
+      const row = tx.db.prepare("SELECT * FROM research_source_reputation WHERE source_id = ?").get(sourceId) as Row | undefined;
+      if (!row) return undefined;
+      const milli = nullableNum(row.score_milli);
+      return {
+        sourceId: str(row.source_id), originFamily: nullableStr(row.origin_family),
+        score: milli === null ? null : milli / 1000, events: num(row.events), positive: num(row.positive),
+        negative: num(row.negative), updatedAt: num(row.updated_at), version: num(row.version),
+      };
+    });
+  }
+
+  // ---- registration -----------------------------------------------------------
+
+  registerQuestion(input: ResearchRegisterInput): {
+    outcome: "applied" | "duplicate" | "invalid"; reason: string | null; question: ResearchQuestionRecord | null;
+  } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const now = tx.now();
+      const label = (input.label ?? input.hypothesis).trim().slice(0, 200);
+      const hypothesis = String(input.hypothesis ?? "").trim().slice(0, 2_000);
+      const subjectRef = String(input.subjectRef ?? "").trim().slice(0, 200);
+      const kind = input.subjectKind;
+      if (!subjectRef || !hypothesis || !label) return { outcome: "invalid", reason: "invalid_question", question: null };
+      if (kind !== "owner_watch" && kind !== "owner_interest" && kind !== "lulu_own") {
+        return { outcome: "invalid", reason: "invalid_subject_kind", question: null };
+      }
+      const claims = (input.claims ?? []).map((claim) => ({
+        claimRef: String(claim.claimRef).trim().slice(0, 80), text: String(claim.text).trim().slice(0, 2_000),
+      })).filter((claim) => claim.claimRef && claim.text);
+      if (claims.length === 0) return { outcome: "invalid", reason: "claims_required", question: null };
+      if (new Set(claims.map((claim) => claim.claimRef)).size !== claims.length) {
+        return { outcome: "invalid", reason: "duplicate_claim_ref", question: null };
+      }
+      let plan: ResearchSourcePlanRecord;
+      try {
+        plan = this.#planFromInput(input.sourcePlan);
+      } catch {
+        return { outcome: "invalid", reason: "private_owner_text", question: null };
+      }
+      if (plan.origins.length === 0 || (plan.terms.length === 0 && plan.targets.length === 0)) {
+        return { outcome: "invalid", reason: "invalid_source_plan", question: null };
+      }
+      const grantTarget = (input.grantTarget ?? subjectRef).trim().slice(0, 200);
+      const questionId = input.questionId?.trim() || "q-" + researchDigest(
+        tx.scopeRef, tx.bindingEpoch, kind, subjectRef, hypothesis, JSON.stringify(plan),
+      ).slice(0, 40);
+      const existing = this.#questionRow(tx, questionId);
+      if (existing) return { outcome: "duplicate", reason: null, question: this.#question(tx, questionId) ?? null };
+      const subjectId = "subj-" + researchDigest(tx.scopeRef, tx.bindingEpoch, kind, subjectRef).slice(0, 32);
+      const subjectRow = tx.db.prepare("SELECT * FROM research_subject WHERE subject_id = ?").get(subjectId) as Row | undefined;
+      if (subjectRow) {
+        tx.db.prepare("UPDATE research_subject SET label = ?, updated_at = ?, version = version + 1 WHERE subject_id = ?")
+          .run(label, now, subjectId);
+      } else {
+        tx.db.prepare(`INSERT INTO research_subject(subject_id, kind, ref, label, created_at, updated_at, version)
+          VALUES (?, ?, ?, ?, ?, ?, 1)`).run(subjectId, kind, subjectRef, label, now, now);
+      }
+      const importance = typeof input.importance === "number" && Number.isFinite(input.importance)
+        ? Math.max(0, Math.min(1, input.importance)) : 0.5;
+      const excluded = [...new Set((input.excludedHypotheses ?? []).map((item) => String(item).trim()).filter(Boolean))];
+      const nextDue = Number.isSafeInteger(input.nextDue) ? input.nextDue! : now;
+      const priority = computePriority({
+        importance, gapCount: claims.length, progress: false,
+        estimatedCost: Math.min(1, plan.terms.length > 0 ? 1 : 0) + Math.min(1, plan.targets.length > 0 ? 1 : 0),
+      });
+      tx.db.prepare(`INSERT INTO research_question(
+        question_id, subject_id, hypothesis, domain, importance, single_source_ok, status, claims_json,
+        round_counter, excluded_json, gap_count, gap_summary, next_due, priority_value, priority_reason,
+        grant_target, grant_revision, grant_state, created_at, updated_at, version)
+        VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, ?, ?, ?, ?, ?, ?, 'none', 'unchecked', ?, ?, 1)`).run(
+        questionId, subjectId, hypothesis, plan.domain, importance, input.singleSourceOk === true ? 1 : 0,
+        json(claims), json(excluded), claims.length, claims.map((claim) => claim.claimRef).join(","),
+        nextDue, priority, "important/gaps/cost", grantTarget, now, now,
+      );
+      tx.db.prepare(`INSERT INTO research_source_plan(question_id, terms_json, source_types_json, origins_json,
+        source_ids_json, targets_json, read_window_json, applicable_window_json, domain, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        questionId, json(plan.terms), json(plan.sourceTypes), json(plan.origins), json(plan.sourceIds),
+        json(plan.targets), plan.readWindow === null ? null : json(plan.readWindow),
+        plan.applicableWindow === null ? null : json(plan.applicableWindow), plan.domain, now,
+      );
+      for (const claim of claims) {
+        tx.db.prepare(`INSERT INTO research_claim(question_id, claim_ref, text, status, updated_at, version)
+          VALUES (?, ?, ?, 'unknown', ?, 1)`).run(questionId, claim.claimRef, claim.text, now);
+        this.#upsertGap(tx, questionId, `claim:${claim.claimRef}`, {
+          scope: "claim", target: claim.claimRef, kind: "support", claimRef: claim.claimRef,
+          reason: "support_missing", state: "open",
+        }, null, now);
+      }
+      this.#refreshGapSummary(tx, questionId, now);
+      return { outcome: "applied", reason: null, question: this.#question(tx, questionId) ?? null };
+    });
+  }
+
+  // ---- claim views ------------------------------------------------------------
+
+  #claimView(tx: LayerTx, question: ResearchQuestionRecord, claim: ResearchClaimInput): ResearchClaimRecord {
+    const row = tx.db.prepare("SELECT * FROM research_claim WHERE question_id = ? AND claim_ref = ?")
+      .get(question.questionId, claim.claimRef) as Row | undefined;
+    const links = this.#currentSupportLinks(tx, question.questionId, claim.claimRef);
+    const families: string[] = [];
+    let hasRefute = false;
+    let verdict: ResearchClaimVerdict = "unknown";
+    for (const link of links) {
+      if (link.verdict === "refutes") hasRefute = true;
+      if (link.verdict === "supports" && link.originFamily && !families.includes(link.originFamily)) families.push(link.originFamily);
+    }
+    let status: ResearchClaimStatus = "unknown";
+    if (hasRefute) {
+      status = "refute"; verdict = "refutes";
+    } else if (families.length >= (question.singleSourceOk ? 1 : this.#rules.supportThreshold)) {
+      status = "support"; verdict = "supports";
+    } else if (families.length >= 1) {
+      status = "partial"; verdict = "partial";
+    }
+    const derivedId = row ? nullableStr(row.derived_id) : null;
+    const derivedRevision = row ? nullableNum(row.derived_revision) : null;
+    const groupIds: string[] = [];
+    if (derivedId && derivedRevision !== null) {
+      const current = tx.currentDerived(derivedId);
+      if (current && current.revision === derivedRevision) groupIds.push(`${derivedId}@${derivedRevision}`);
+    }
+    return {
+      claimRef: claim.claimRef, text: claim.text, status, verdict,
+      independentFamilies: families, evidenceGroupIds: groupIds,
+      derivedId, derivedRevision, updatedAt: row ? num(row.updated_at) : num(question.updatedAt),
+    };
+  }
+
+  #currentSupportLinks(tx: LayerTx, questionId: string, claimRef: string): (ResearchEvidenceLink & { evidenceId: string | null; evidenceRevision: number | null })[] {
+    const rows = tx.db.prepare(`SELECT * FROM research_evidence_link
+      WHERE question_id = ? AND claim_ref = ? AND state = 'current' AND independent = 1`).all(questionId, claimRef) as Row[];
+    return rows.map((row) => this.#linkFromRow(row)).filter((link) => this.#linkEvidenceCurrent(tx, link));
+  }
+
+  #rootId(questionId: string, canonicalUrl: string): string {
+    return "research:" + researchDigest(questionId, canonicalUrl).slice(0, 40);
+  }
+
+  #linkEvidenceCurrent(tx: LayerTx, link: { questionId: string; claimRef: string; canonicalUrl: string; evidenceId: string | null; evidenceRevision: number | null; independent: boolean }): boolean {
+    if (!link.independent || !link.evidenceId) return false;
+    const current = tx.currentEvidenceByKey("research_source", this.#rootId(link.questionId, link.canonicalUrl),
+      "research", link.questionId, link.claimRef);
+    return !!current && current.id === link.evidenceId && current.revision === link.evidenceRevision
+      && current.state === "current" && (current.expiresAt === null || current.expiresAt > tx.now());
+  }
+
+  // ---- gaps -------------------------------------------------------------------
+
+  #upsertGap(
+    tx: LayerTx, questionId: string, gapKey: string, input: {
+      scope: string; target: string | null; kind: string; claimRef: string | null; reason: string | null;
+      state: "open" | "closed";
+    }, roundId: string | null, now: number,
+  ): void {
+    const existing = tx.db.prepare("SELECT * FROM research_gap WHERE question_id = ? AND gap_key = ?")
+      .get(questionId, gapKey) as Row | undefined;
+    if (existing) {
+      if (input.state === "open") {
+        tx.db.prepare(`UPDATE research_gap SET round_id = ?, state = 'open', reason = ?, target = ?, scope = ?,
+          kind = ?, claim_ref = ?, updated_at = ?, closed_at = NULL, version = version + 1
+          WHERE gap_id = ?`).run(roundId, input.reason, input.target, input.scope, input.kind, input.claimRef, now, str(existing.gap_id));
+      } else {
+        tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = ?, round_id = COALESCE(?, round_id),
+          updated_at = ?, closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE gap_id = ?`)
+          .run(input.reason, roundId, now, now, str(existing.gap_id));
+      }
+      return;
+    }
+    const gapId = "gap-" + researchDigest(tx.scopeRef, tx.bindingEpoch, questionId, gapKey).slice(0, 32);
+    tx.db.prepare(`INSERT INTO research_gap(gap_id, question_id, gap_key, round_id, claim_ref, scope, target, kind,
+      state, reason, created_at, updated_at, closed_at, version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`).run(
+      gapId, questionId, gapKey, roundId, input.claimRef, input.scope, input.target, input.kind,
+      input.state, input.reason, now, now, input.state === "closed" ? now : null,
+    );
+  }
+
+  #refreshGapSummary(tx: LayerTx, questionId: string, now: number): { count: number; summary: string; text: string } {
+    const rows = tx.db.prepare("SELECT * FROM research_gap WHERE question_id = ? AND state = 'open' ORDER BY gap_id")
+      .all(questionId) as Row[];
+    const summary = rows.map((row) => {
+      const target = nullableStr(row.target);
+      return `${str(row.scope)}${target ? ":" + target : ""}${row.reason ? "(" + str(row.reason) + ")" : ""}`;
+    }).join("; ");
+    this.#setQuestion(tx, questionId, { gap_count: rows.length, gap_summary: summary, updated_at: now });
+    const question = this.#question(tx, questionId);
+    if (question) {
+      const priority = computePriority({
+        importance: question.importance, gapCount: rows.length, progress: question.substantiveRounds > 0,
+        estimatedCost: (question.sourcePlan.terms.length > 0 ? 1 : 0) + (question.sourcePlan.targets.length > 0 ? 1 : 0),
+      });
+      this.#setQuestion(tx, questionId, { priority_value: priority });
+    }
+    return { count: rows.length, summary, text: summary };
+  }
+
+  // ---- authorization (W03 + W06 + own time/source checks) ---------------------
+
+  #grantRevision(decisionGrant: GrantRecord | null, controlRevision: number): string {
+    if (!decisionGrant) return "grant:none:c" + controlRevision;
+    return `grant:${decisionGrant.version}:${decisionGrant.targetId}:c${controlRevision}`;
+  }
+
+  #authorize(question: ResearchQuestionRecord, at: number): ResearchAuthorization {
+    const target = question.grantTarget;
+    const deny = (reason: string, kind: ResearchAuthorization["kind"], grantRevision = "grant:none", expiresAt: number | null = null): ResearchAuthorization =>
+      ({ allowed: false, reason, kind, target, grantRevision, expiresAt });
+    if (!this.#controls) return deny("controls_unavailable", "grant");
+    if (!this.#interests && question.subjectKind !== "owner_watch") return deny("interest_book_unavailable", "subject");
+    const decision = this.#controls.evaluate({
+      target, purpose: "research", now: at, scopeRef: this.store.scopeRef, bindingEpoch: this.store.bindingEpoch,
+    });
+    const grantRevision = this.#grantRevision(decision.grant, this.store.state().controlRevision);
+    if (!decision.allowed) {
+      return deny(decision.reason ?? "grant_denied", "grant", grantRevision, decision.grant?.expiresAt ?? null);
+    }
+    if (question.subjectKind === "owner_watch") {
+      const active = this.#controls.subscriptions().some((sub) =>
+        sub.targetId === question.subjectRef && sub.state === "active"
+        && (sub.purpose === "research" || sub.purpose === "all")
+        && (sub.expiresAt === null || sub.expiresAt > at));
+      if (!active) return deny("watch_missing", "subject", grantRevision, decision.grant?.expiresAt ?? null);
+    } else if (question.subjectKind === "owner_interest") {
+      const current = this.#interests!.currentInterests({ subject: "owner", now: at, includeTentative: true });
+      if (!current.some((interest) => interest.topicId === question.subjectRef)) {
+        return deny("interest_stale", "subject", grantRevision, decision.grant?.expiresAt ?? null);
+      }
+    } else {
+      const ideas = this.#interests!.currentOwnIdeas({ now: at });
+      if (!ideas.some((idea) => idea.ideaId === question.subjectRef || idea.topicId === question.subjectRef)) {
+        return deny("idea_stale", "subject", grantRevision, decision.grant?.expiresAt ?? null);
+      }
+    }
+    if (!withinWindow(question.sourcePlan.readWindow, at)) {
+      return deny("outside_read_window", "window", grantRevision, decision.grant?.expiresAt ?? null);
+    }
+    if (question.sourcePlan.terms.length === 0 && question.sourcePlan.targets.length === 0) {
+      return deny("empty_source_plan", "plan", grantRevision, decision.grant?.expiresAt ?? null);
+    }
+    return { allowed: true, reason: null, kind: null, target, grantRevision, expiresAt: decision.grant?.expiresAt ?? null };
+  }
+
+  #recordGrant(tx: LayerTx, question: ResearchQuestionRecord, auth: ResearchAuthorization, at: number): void {
+    const state = auth.allowed ? "valid" : auth.kind === "grant" && auth.reason === "grant_expired" ? "expired"
+      : auth.kind === "grant" && (auth.reason === "grant_revoked" || auth.reason === "restricted:stop") ? "revoked" : "denied";
+    const existing = tx.db.prepare("SELECT * FROM research_grant WHERE question_id = ?").get(question.questionId) as Row | undefined;
+    if (!existing) {
+      tx.db.prepare(`INSERT INTO research_grant(question_id, target, grant_revision, state, reason, expires_at,
+        checked_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`).run(
+        question.questionId, auth.target, auth.grantRevision, state, auth.reason, auth.expiresAt, at,
+      );
+    } else if (str(existing.grant_revision) !== auth.grantRevision || str(existing.state) !== state
+      || nullableStr(existing.reason) !== auth.reason || nullableNum(existing.expires_at) !== auth.expiresAt) {
+      tx.db.prepare(`UPDATE research_grant SET target = ?, grant_revision = ?, state = ?, reason = ?,
+        expires_at = ?, checked_at = ?, version = version + 1 WHERE question_id = ?`).run(
+        auth.target, auth.grantRevision, state, auth.reason, auth.expiresAt, at, question.questionId,
+      );
+    } else {
+      tx.db.prepare("UPDATE research_grant SET checked_at = ? WHERE question_id = ?").run(at, question.questionId);
+    }
+    if (auth.allowed) {
+      if (question.grantRevision !== auth.grantRevision || question.grantState !== "valid") {
+        this.#setQuestion(tx, question.questionId, {
+          grant_revision: auth.grantRevision, grant_state: "valid", updated_at: at,
+        });
+      }
+    } else if (auth.kind === "grant" || auth.kind === "subject") {
+      if (question.grantRevision !== "grant:none" || question.grantState !== "denied") {
+        this.#setQuestion(tx, question.questionId, {
+          grant_revision: "grant:none", grant_state: "denied", updated_at: at,
+        });
+      }
+    } else if (auth.grantRevision !== "grant:none") {
+      // A closed time window or an empty source plan is not a grant refusal:
+      // the grant itself was valid, so keep that snapshot for the next window.
+      if (question.grantRevision !== auth.grantRevision || question.grantState !== "valid") {
+        this.#setQuestion(tx, question.questionId, {
+          grant_revision: auth.grantRevision, grant_state: "valid", updated_at: at,
+        });
+      }
+    } else {
+      this.#setQuestion(tx, question.questionId, { updated_at: at });
+    }
+  }
+
+  // ---- invalidation and forgetting --------------------------------------------
+
+  #invalidateTx(tx: LayerTx, questionId: string, reason: string, at: number): { evidenceInvalidated: number; claimsInvalidated: number } {
+    const question = this.#question(tx, questionId);
+    if (!question) return { evidenceInvalidated: 0, claimsInvalidated: 0 };
+    const links = tx.db.prepare("SELECT * FROM research_evidence_link WHERE question_id = ? AND state = 'current'")
+      .all(questionId) as Row[];
+    let evidenceInvalidated = 0;
+    for (const row of links) {
+      const link = this.#linkFromRow(row);
+      if (link.evidenceId) {
+        const current = tx.currentEvidenceByKey("research_source", this.#rootId(questionId, link.canonicalUrl),
+          "research", questionId, link.claimRef);
+        if (current && current.id === link.evidenceId) {
+          const revoked = tx.revoke({ targetType: "evidence", targetId: link.evidenceId, reason });
+          if (revoked.outcome === "applied") evidenceInvalidated += 1;
+        }
+      }
+      tx.db.prepare("UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1 WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?")
+        .run(at, questionId, link.claimRef, link.canonicalUrl);
+    }
+    let claimsInvalidated = 0;
+    for (const claim of question.claims) {
+      const result = tx.db.prepare("UPDATE research_claim SET status = 'unavailable', updated_at = ?, version = version + 1 WHERE question_id = ? AND claim_ref = ?")
+        .run(at, questionId, claim.claimRef);
+      if (Number(result.changes) > 0) claimsInvalidated += 1;
+    }
+    tx.db.prepare("UPDATE research_document SET state = 'invalid', record_json = '{}', updated_at = ?, row_version = row_version + 1 WHERE question_id = ?")
+      .run(at, questionId);
+    tx.db.prepare("UPDATE research_finding SET state = 'invalid', summary = '', claim_statuses_json = '[]', updated_at = ?, version = version + 1 WHERE question_id = ?")
+      .run(at, questionId);
+    tx.db.prepare("UPDATE research_gap SET state = 'closed', reason = ?, updated_at = ?, closed_at = COALESCE(closed_at, ?), version = version + 1 WHERE question_id = ? AND state = 'open'")
+      .run(reason, at, at, questionId);
+    if (question.openRoundId) {
+      this.#setRound(tx, question.openRoundId, {
+        status: "revoked", outcome: "revoked", finished_at: at, next_reason: reason,
+      });
+      tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+      this.#setQuestion(tx, questionId, {
+        open_round_id: null, cursor: null, cursor_round_id: null,
+      });
+    }
+    const events = tx.db.prepare("SELECT * FROM research_reputation_event WHERE question_id = ? AND state = 'current'")
+      .all(questionId) as Row[];
+    const affected = new Set<string>();
+    for (const event of events) {
+      affected.add(str(event.source_id));
+      tx.db.prepare("UPDATE research_reputation_event SET state = 'invalid', updated_at = ?, version = version + 1 WHERE event_id = ?")
+        .run(at, str(event.event_id));
+    }
+    for (const sourceId of affected) this.#recomputeReputationTx(tx, sourceId, at);
+    this.#setQuestion(tx, questionId, {
+      status: "waiting", next_reason: reason, next_trigger: "grant", next_due: at + this.#rules.grantRetryMs,
+      grant_state: "revoked", grant_revision: "grant:none", last_reason: reason, updated_at: at,
+    });
+    this.#refreshGapSummary(tx, questionId, at);
+    tx.db.prepare(`INSERT INTO research_invalidation(question_id, reason, at, seq, evidence_invalidated, claims_invalidated)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(questionId, reason, at, this.store.state().revocationSeq, evidenceInvalidated, claimsInvalidated);
+    return { evidenceInvalidated, claimsInvalidated };
+  }
+
+  invalidateQuestion(questionId: string, reason: string): { outcome: "applied" | "invalid"; reason: string; evidenceInvalidated: number; claimsInvalidated: number } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      if (!this.#question(tx, questionId)) return { outcome: "invalid", reason: "unknown_question", evidenceInvalidated: 0, claimsInvalidated: 0 };
+      const result = this.#invalidateTx(tx, questionId, reason, tx.now());
+      return { outcome: "applied", reason, ...result };
+    });
+  }
+
+  /** Mark a question explicitly paused (e.g. owner removed research permission). */
+  pauseQuestion(questionId: string, reason: string, at = this.#now()): boolean {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const question = this.#question(tx, questionId);
+      if (!question) return false;
+      this.#setQuestion(tx, questionId, {
+        status: "paused", next_reason: reason, next_trigger: "manual", next_due: at + this.#rules.strategyWaitMs,
+        last_reason: reason, updated_at: at,
+      });
+      return true;
+    });
+  }
+
+  // ---- reputation -------------------------------------------------------------
+
+  #recordLaterResultsTx(tx: LayerTx, records: readonly ResearchSourceRecord[], questionId: string | null, at: number): string[] {
+    const reopened: string[] = [];
+    for (const record of records) {
+      for (const result of record.laterResults) {
+        if (!isReputationEligibleLaterResult(result)) continue;
+        const sourceId = record.sourceId.trim();
+        if (!sourceId) continue;
+        const weight = reputationWeight(result.kind);
+        const eventId = "rep-" + researchDigest(tx.scopeRef, tx.bindingEpoch, sourceId, result.id).slice(0, 32);
+        const existing = tx.db.prepare("SELECT * FROM research_reputation_event WHERE event_id = ?").get(eventId) as Row | undefined;
+        if (!existing) {
+          tx.db.prepare(`INSERT INTO research_reputation_event(event_id, source_id, origin_family, result_id, kind,
+            observed_at, weight, state, question_id, created_at, updated_at, version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'current', ?, ?, ?, 1)`).run(
+            eventId, sourceId, record.originFamily, result.id, result.kind, result.observedAt, weight,
+            questionId, at, at,
+          );
+        } else if (str(existing.state) !== "current" || num(existing.weight) !== weight) {
+          tx.db.prepare(`UPDATE research_reputation_event SET state = 'current', weight = ?, kind = ?, origin_family = ?,
+            observed_at = ?, question_id = COALESCE(?, question_id), updated_at = ?, version = version + 1 WHERE event_id = ?`).run(
+            weight, result.kind, record.originFamily, result.observedAt, questionId, at, eventId,
+          );
+        }
+        this.#recomputeReputationTx(tx, sourceId, at);
+        if (REPUTATION_NEGATIVE.has(normalizeKey(result.kind))) {
+          const rows = tx.db.prepare(`SELECT DISTINCT q.* FROM research_question AS q
+            JOIN research_evidence_link AS l ON l.question_id = q.question_id
+            WHERE q.status = 'closed' AND (l.source_id = ? OR l.origin_family = ?)`).all(sourceId, record.originFamily) as Row[];
+          for (const row of rows) {
+            const question = this.#question(tx, str(row.question_id));
+            if (!question) continue;
+            const trigger = normalizeKey(result.kind) === "retraction" || normalizeKey(result.kind) === "withdrawn"
+              || normalizeKey(result.kind) === "withdrawal" || normalizeKey(result.kind) === "撤稿"
+              ? "retraction" : "errata";
+            if (this.#reopenTx(tx, question, trigger, at)) reopened.push(question.questionId);
+          }
+        }
+      }
+    }
+    return reopened;
+  }
+
+  #recomputeReputationTx(tx: LayerTx, sourceId: string, at: number): void {
+    const rows = tx.db.prepare("SELECT weight, origin_family FROM research_reputation_event WHERE source_id = ? AND state = 'current'")
+      .all(sourceId) as Row[];
+    const weights = rows.map((row) => num(row.weight));
+    const score = reputationScore(weights);
+    const positive = weights.filter((weight) => weight > 0).length;
+    const negative = weights.filter((weight) => weight < 0).length;
+    const originFamily = rows.length > 0 ? nullableStr(rows[0]!.origin_family) : null;
+    const milli = score === null ? null : Math.round(score * 1000);
+    const existing = tx.db.prepare("SELECT * FROM research_source_reputation WHERE source_id = ?").get(sourceId) as Row | undefined;
+    if (!existing) {
+      tx.db.prepare(`INSERT INTO research_source_reputation(source_id, origin_family, score_milli, events, positive,
+        negative, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`).run(
+        sourceId, originFamily, milli, weights.length, positive, negative, at,
+      );
+    } else {
+      tx.db.prepare(`UPDATE research_source_reputation SET origin_family = ?, score_milli = ?, events = ?, positive = ?,
+        negative = ?, updated_at = ?, version = version + 1 WHERE source_id = ?`).run(
+        originFamily, milli, weights.length, positive, negative, at, sourceId,
+      );
+    }
+  }
+
+  /**
+   * Feed already-verified later results from W07 records into the reputation
+   * ledger. Preferences, no-reply, silence and reposts never count even when a
+   * producer wrongly marks them verified.
+   */
+  recordLaterResults(records: readonly ResearchSourceRecord[], options: { questionId?: string | null } = {}): {
+    outcome: "applied"; events: number; reopened: string[];
+  } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const before = (tx.db.prepare("SELECT count(*) AS n FROM research_reputation_event").get() as Row | undefined);
+      const reopened = this.#recordLaterResultsTx(tx, records, options.questionId ?? null, tx.now());
+      const after = (tx.db.prepare("SELECT count(*) AS n FROM research_reputation_event").get() as Row | undefined);
+      return { outcome: "applied", events: num(after?.n) - num(before?.n), reopened };
+    });
+  }
+
+  // ---- close / reopen ---------------------------------------------------------
+
+  #reopenCheck(tx: LayerTx, question: ResearchQuestionRecord, trigger: string, at: number): string | null {
+    if (question.status !== "closed") return "not_closed";
+    if (question.subjectKind !== "owner_watch") return "only_owner_watch_reopens";
+    if (trigger !== "errata" && trigger !== "retraction" && trigger !== "counter_evidence") return "invalid_reopen_trigger";
+    if (!this.#controls) return "controls_unavailable";
+    const active = this.#controls.subscriptions().some((sub) =>
+      sub.targetId === question.subjectRef && sub.state === "active"
+      && (sub.purpose === "research" || sub.purpose === "all")
+      && (sub.expiresAt === null || sub.expiresAt > at));
+    if (!active) return "watch_missing";
+    const decision = this.#controls.evaluate({
+      target: question.grantTarget, purpose: "research", now: at,
+      scopeRef: this.store.scopeRef, bindingEpoch: this.store.bindingEpoch,
+    });
+    if (!decision.allowed) return decision.reason ?? "grant_denied";
+    return null;
+  }
+
+  #reopenTx(tx: LayerTx, question: ResearchQuestionRecord, trigger: string, at: number): boolean {
+    const refusal = this.#reopenCheck(tx, question, trigger, at);
+    if (refusal !== null) return false;
+    this.#setQuestion(tx, question.questionId, {
+      status: "open", reopen_reason: trigger, closed_at: null, next_due: at, next_reason: "reopen_" + trigger,
+      next_trigger: "reopen", stall_count: 0, updated_at: at,
+    });
+    tx.db.prepare(`INSERT INTO research_strategy_review(review_id, question_id, round_id, trigger, stall_count,
+      decision, reason, finding, remaining_gap, next_reason, next_due, created_at, version)
+      VALUES (?, ?, NULL, 'reopen', 0, 'change_source', ?, NULL, ?, ?, ?, ?, 1)`).run(
+      "review-" + researchDigest(tx.scopeRef, tx.bindingEpoch, question.questionId, "reopen", trigger, at).slice(0, 32),
+      question.questionId, `owner_watch_and_grant_valid:${trigger}`, question.gapSummary, "reopen_" + trigger, at, at,
+    );
+    return true;
+  }
+
+  reopenQuestion(questionId: string, input: { trigger: string }): { outcome: "applied" | "denied" | "invalid"; reason: string | null } {
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const question = this.#question(tx, questionId);
+      if (!question) return { outcome: "invalid", reason: "unknown_question" };
+      const refusal = this.#reopenCheck(tx, question, input.trigger, tx.now());
+      if (refusal !== null) return { outcome: "denied", reason: refusal };
+      this.#reopenTx(tx, question, input.trigger, tx.now());
+      return { outcome: "applied", reason: null };
+    });
+  }
+
+  #closeTx(tx: LayerTx, questionId: string, at: number, finding: string | null, reason: string): void {
+    this.#setQuestion(tx, questionId, {
+      status: "closed", closed_at: at, next_reason: reason, next_trigger: "closed",
+      next_due: at + this.#rules.strategyWaitMs, last_reason: reason, updated_at: at,
+    });
+  }
+
+  // ---- cycle ------------------------------------------------------------------
+
+  abort(): void {
+    this.#current?.abort();
+  }
+
+  /** Session reset: abort in-flight work; W03/W06 revoke old grants so the next sweep invalidates. */
+  sessionReset(): void {
+    this.#current?.abort();
+  }
+
+  async cycle(signal?: AbortSignal): Promise<ResearchCycleResult> {
+    if (signal?.aborted) return { wake: "cancelled", steps: [], reasons: ["aborted"] };
+    const controller = new AbortController();
+    this.#current = controller;
+    const combined = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    const steps: ResearchStepResult[] = [];
+    const reasons: string[] = [];
+    try {
+      this.#begin();
+      const now = this.#now();
+      this.#recoverInterrupted(now);
+      this.#sweepUnauthorized(now);
+      const due = this.#due(now, steps);
+      if (due.length === 0) return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons: steps.map((step) => step.reason ?? step.action) };
+      let processed = 0;
+      for (let index = 0; index < due.length; index += 1) {
+        if (combined.aborted) { reasons.push("aborted"); break; }
+        if (processed >= this.#rules.maxQuestionsPerWake) { reasons.push("wake_cap"); break; }
+        const remaining = this.#remaining();
+        if (remaining.externalRead !== null && remaining.externalRead <= 0) {
+          for (const rest of due.slice(index)) {
+            this.#blockForBudget(rest.question.questionId, "budget_wait", "external_read_exhausted", now, remaining.dayEndsAt);
+            steps.push({
+              questionId: rest.question.questionId, roundId: null, action: "budget", outcome: null,
+              reason: "external_read_exhausted", externalBudgetRefs: [], modelCalls: 0, progress: false,
+            });
+          }
+          reasons.push("budget_external_read");
+          break;
+        }
+        const step = await this.#runQuestion(due[index]!, combined, remaining);
+        if (step) steps.push(step);
+        processed += 1;
+      }
+      return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons };
+    } catch (error) {
+      if (combined.aborted) return { wake: "cancelled", steps, reasons: ["aborted"] };
+      return { wake: steps.length > 0 ? "processed" : "idle", steps, reasons: ["cycle_failed"] };
+    } finally {
+      if (this.#current === controller) this.#current = undefined;
+    }
+  }
+
+  #begin(): void {
+    this.store.transaction((tx) => {
+      this.#ensure(tx);
+      ensureBudget(tx, this.#budget);
+      tx.db.prepare("UPDATE research_meta SET revision = revision + 1, updated_at = ? WHERE id = 1").run(tx.now());
+    });
+  }
+
+  #remaining(): { externalRead: number | null; researchModel: number | null; dayEndsAt: number | null; dayId: string | null } {
+    return this.store.transaction((tx) => {
+      const u = usage(tx, {}, this.#budget);
+      return {
+        externalRead: u.byMeter.external_read.remaining,
+        researchModel: u.byMeter.research_model.remaining,
+        dayEndsAt: u.day?.endsAt ?? null,
+        dayId: u.dayId ?? null,
+      };
+    });
+  }
+
+  #recoverInterrupted(now: number): void {
+    this.store.transaction((tx) => {
+      const rows = tx.db.prepare("SELECT * FROM research_round WHERE status = 'started'").all() as Row[];
+      for (const row of rows) {
+        const roundId = str(row.round_id);
+        const questionId = str(row.question_id);
+        this.#setRound(tx, roundId, {
+          status: "interrupted", outcome: "interrupted", finished_at: now, next_reason: "interrupted",
+          cursor_after: null,
+        });
+        tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+        this.#setQuestion(tx, questionId, {
+          open_round_id: null, cursor: null, cursor_round_id: null, last_reason: "interrupted",
+          next_reason: "interrupted", next_trigger: "source", next_due: now + this.#rules.incompleteRetryMs,
+          updated_at: now,
+        });
+      }
+    });
+  }
+
+  #sweepUnauthorized(now: number): void {
+    this.store.transaction((tx) => {
+      const rows = tx.db.prepare("SELECT * FROM research_question WHERE grant_state = 'valid' AND status IN ('open','waiting')").all() as Row[];
+      for (const row of rows) {
+        const question = this.#question(tx, str(row.question_id));
+        if (!question) continue;
+        const auth = this.#authorize(question, now);
+        if (auth.allowed) {
+          if (auth.grantRevision !== question.grantRevision) {
+            // A renewed grant changes the authorization version. A saved
+            // cursor from the old version must not be resumed.
+            if (question.openRoundId) {
+              this.#setRound(tx, question.openRoundId, {
+                status: "failed", outcome: "not_authorized", finished_at: now,
+                next_reason: "grant_revision_changed", cursor_after: null,
+              });
+              tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(question.questionId);
+              this.#setQuestion(tx, question.questionId, {
+                open_round_id: null, cursor: null, cursor_round_id: null, updated_at: now,
+              });
+            }
+            this.#recordGrant(tx, { ...question, grantRevision: auth.grantRevision }, auth, now);
+          }
+          continue;
+        }
+        if (auth.kind === "grant" || auth.kind === "subject") {
+          this.#recordGrant(tx, question, auth, now);
+          this.#invalidateTx(tx, question.questionId, auth.reason ?? "not_authorized", now);
+        }
+      }
+    });
+  }
+
+  #due(now: number, steps: ResearchStepResult[]): { question: ResearchQuestionRecord; auth: ResearchAuthorization }[] {
+    const rows = this.questions().filter((question) =>
+      (question.status === "open" || question.status === "waiting") && question.nextDue <= now);
+    rows.sort(compareDue);
+    const due: { question: ResearchQuestionRecord; auth: ResearchAuthorization }[] = [];
+    for (const question of rows) {
+      const outcome = this.store.transaction((tx) => {
+        const current = this.#question(tx, question.questionId);
+        if (!current || (current.status !== "open" && current.status !== "waiting") || current.nextDue > now) {
+          return { skipped: true as const };
+        }
+        const auth = this.#authorize(current, now);
+        this.#recordGrant(tx, current, auth, now);
+        if (!auth.allowed) {
+          if (auth.kind === "grant" || auth.kind === "subject") {
+            const hasCurrent = !!tx.db.prepare("SELECT 1 AS ok FROM research_evidence_link WHERE question_id = ? AND state = 'current' LIMIT 1")
+              .get(current.questionId);
+            if (current.grantState === "valid" || hasCurrent) {
+              // A live permission was lost: invalidate old evidence and claims.
+              this.#invalidateTx(tx, current.questionId, auth.reason ?? "not_authorized", now);
+            } else {
+              // Never authorized (or already denied): record the refusal, no content to revoke.
+              this.#setQuestion(tx, current.questionId, {
+                status: "waiting", next_reason: auth.reason, last_reason: auth.reason, next_trigger: "grant",
+                next_due: now + this.#rules.grantRetryMs, grant_state: "denied", grant_revision: "grant:none",
+                updated_at: now,
+              });
+            }
+          } else {
+            this.#setQuestion(tx, current.questionId, {
+              next_reason: auth.reason, last_reason: auth.reason,
+              next_trigger: auth.kind === "window" ? "window" : auth.kind === "plan" ? "plan" : "grant",
+              next_due: auth.kind === "window" ? this.#windowNextDue(current, now) : now + this.#rules.grantRetryMs,
+              updated_at: now,
+            });
+          }
+        }
+        return { skipped: false as const, question: current, auth };
+      });
+      if (outcome.skipped) continue;
+      if (!outcome.auth.allowed) {
+        steps.push({
+          questionId: question.questionId, roundId: null, action: outcome.auth.kind === "window" ? "wait" : "denied",
+          outcome: "not_authorized", reason: outcome.auth.reason, externalBudgetRefs: [], modelCalls: 0, progress: false,
+        });
+        continue;
+      }
+      due.push({ question: outcome.question, auth: outcome.auth });
+    }
+    return due;
+  }
+
+  #windowNextDue(question: ResearchQuestionRecord, now: number): number {
+    const window = question.sourcePlan.readWindow;
+    if (!window) return now + this.#rules.grantRetryMs;
+    if (now < window.from) return window.from;
+    return now + this.#rules.incompleteRetryMs;
+  }
+
+  #blockForBudget(questionId: string, trigger: string, reason: string, now: number, dayEndsAt: number | null): void {
+    this.store.transaction((tx) => {
+      const question = this.#question(tx, questionId);
+      if (!question) return;
+      this.#setQuestion(tx, questionId, {
+        saved_priority: question.priorityValue, saved_reason: reason, priority_position: question.priorityPosition,
+        next_reason: reason, last_reason: reason, next_trigger: trigger,
+        next_due: dayEndsAt !== null ? dayEndsAt : nextLocalMidnight(this.store.state().timeZone, now),
+        updated_at: now,
+      });
+    });
+  }
+
+  // ---- one question step ------------------------------------------------------
+
+  #pendingTargets(tx: LayerTx, question: ResearchQuestionRecord): ResearchPendingTarget[] {
+    const pending: ResearchPendingTarget[] = [];
+    for (const target of question.sourcePlan.targets) {
+      const doc = tx.db.prepare("SELECT * FROM research_document WHERE question_id = ? AND canonical_url = ? AND state = 'current'")
+        .get(question.questionId, target.canonicalUrl) as Row | undefined;
+      const openGap = tx.db.prepare(`SELECT 1 AS ok FROM research_gap WHERE question_id = ? AND state = 'open'
+        AND scope = 'article' AND target = ? LIMIT 1`).get(question.questionId, target.canonicalUrl);
+      if (!doc || openGap) {
+        pending.push({
+          canonicalUrl: target.canonicalUrl, sourceType: target.sourceType, sourceId: target.sourceId ?? null,
+          known: doc ? parseJson<ResearchSourceRecord | null>(doc.record_json, null) : null,
+        });
+      }
+    }
+    return pending;
+  }
+
+  #searchFeasible(question: ResearchQuestionRecord, at: number): boolean {
+    if (question.sourcePlan.terms.length === 0) return false;
+    if (question.searchAttempts === 0 || question.lastSearchAt === null) return true;
+    return question.lastSearchAt + this.#rules.searchRefreshMs <= at;
+  }
+
+  #localAction(tx: LayerTx, question: ResearchQuestionRecord, at: number): { action: "search" | "read" | "none"; pending: ResearchPendingTarget[] } {
+    const pending = this.#pendingTargets(tx, question);
+    const feasibleSearch = this.#searchFeasible(question, at);
+    if (feasibleSearch) return { action: "search", pending };
+    if (pending.length > 0) return { action: "read", pending };
+    return { action: "none", pending };
+  }
+
+  async #runQuestion(
+    item: { question: ResearchQuestionRecord; auth: ResearchAuthorization },
+    signal: AbortSignal,
+    remaining: { externalRead: number | null; researchModel: number | null; dayEndsAt: number | null; dayId: string | null },
+  ): Promise<ResearchStepResult | null> {
+    const now = this.#now();
+    // Decide the action and create (or resume) the bounded round.
+    const setup: QuestionSetup = this.store.transaction((tx): QuestionSetup => {
+      const question = this.#question(tx, item.question.questionId);
+      if (!question) return { kind: "skip" as const };
+      const auth = this.#authorize(question, now);
+      if (!auth.allowed) return { kind: "denied" as const, auth };
+      let roundId = question.openRoundId;
+      let resume = false;
+      let roundRow: Row | undefined;
+      let plan: ResearchSourceCheckPlanDraft | null = null;
+      if (roundId && question.cursor && question.cursorRoundId === roundId) {
+        roundRow = this.#roundRow(tx, roundId);
+        const storedPlan = roundRow ? parseJson<ResearchSourceCheckPlanDraft | null>(roundRow.plan_json, null) : null;
+        if (roundRow && storedPlan && str(roundRow.grant_revision) === auth.grantRevision) {
+          resume = true;
+          plan = storedPlan;
+        } else if (roundRow) {
+          // The authorization version changed (or the plan is unusable): the old
+          // cursor must not be resumed under a different grant.
+          this.#setRound(tx, roundId, {
+            status: "failed", outcome: "not_authorized", finished_at: now,
+            next_reason: "grant_revision_changed", cursor_after: null,
+          });
+          tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(question.questionId);
+          this.#setQuestion(tx, question.questionId, {
+            open_round_id: null, cursor: null, cursor_round_id: null, updated_at: now,
+          });
+          roundId = null;
+        }
+      } else if (roundId) {
+        roundRow = this.#roundRow(tx, roundId);
+        const storedPlan = roundRow ? parseJson<ResearchSourceCheckPlanDraft | null>(roundRow.plan_json, null) : null;
+        if (roundRow && storedPlan && !question.cursor) {
+          resume = true;
+          plan = storedPlan;
+        } else {
+          roundId = null;
+        }
+      }
+      if (!resume || !roundId || !plan) {
+        const local = this.#localAction(tx, question, now);
+        if (local.action === "none") {
+          // No feasible authorized next step. Never start an automatic round.
+          this.#setQuestion(tx, question.questionId, { updated_at: now });
+          return {
+            kind: "no_step", auth, question,
+            unresolved: question.claims.some((claim) => {
+              const view = this.#claimView(tx, question, claim);
+              return view.status !== "support" && view.status !== "refute";
+            }),
+            allResolved: question.claims.every((claim) => {
+              const view = this.#claimView(tx, question, claim);
+              return view.status === "support" || view.status === "refute";
+            }),
+          };
+        }
+        const nextNumber = question.roundCounter + 1;
+        roundId = "r-" + researchDigest(tx.scopeRef, tx.bindingEpoch, question.questionId, nextNumber).slice(0, 32);
+        const draft: ResearchSourceCheckPlanDraft = {
+          action: local.action,
+          query: local.action === "search" && question.sourcePlan.terms.length > 0
+            ? { terms: [...question.sourcePlan.terms], sourceTypes: [...question.sourcePlan.sourceTypes],
+                origins: [...question.sourcePlan.origins],
+                applicableWindow: question.sourcePlan.applicableWindow }
+            : undefined,
+          targets: local.action === "read" ? local.pending.map((target) => ({
+            canonicalUrl: target.canonicalUrl, sourceType: target.sourceType, sourceId: target.sourceId ?? null,
+            known: target.known ?? null,
+          })) : undefined,
+          known: local.action === "read" ? Object.fromEntries(local.pending.filter((target) => target.known)
+            .map((target) => [target.canonicalUrl, target.known!])) : undefined,
+          maxReads: this.#rules.maxReadsPerRound,
+        };
+        plan = draft;
+        tx.db.prepare(`INSERT INTO research_round(round_id, question_id, round_number, status, outcome, subject,
+          grant_revision, claim_ids_json, source_plan_json, plan_json, cursor_before, excluded_json, gap_json,
+          budget_refs_json, started_at, items_json, version)
+          VALUES (?, ?, ?, 'started', 'not_authorized', ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '[]', 1)`).run(
+          roundId, question.questionId, nextNumber, question.subjectRef, auth.grantRevision,
+          json(question.claims.map((claim) => claim.claimRef)),
+          json(local.action === "search" ? question.sourcePlan.terms.map((term) => "term:" + term)
+            : local.pending.map((target) => target.canonicalUrl)),
+          json(plan), question.cursor ?? null, json(question.excludedHypotheses), now,
+        );
+        this.#setQuestion(tx, question.questionId, {
+          round_counter: nextNumber, open_round_id: roundId, cursor: null, cursor_round_id: null,
+          search_attempts: question.searchAttempts + (local.action === "search" ? 1 : 0),
+          last_search_at: local.action === "search" ? now : question.lastSearchAt,
+          opportunities: question.opportunities + 1, last_opportunity_at: now, updated_at: now,
+        });
+      } else if (roundId) {
+        this.#setRound(tx, roundId, { status: "started", outcome: "not_authorized", finished_at: null });
+        this.#setQuestion(tx, question.questionId, {
+          opportunities: question.opportunities + 1, last_opportunity_at: now, updated_at: now,
+        });
+      }
+      return { kind: "ready" as const, auth, roundId, plan: plan!, question };
+    });
+    if (setup.kind === "skip") return null;
+    if (setup.kind === "denied") {
+      return {
+        questionId: item.question.questionId, roundId: null,
+        action: setup.auth.kind === "window" ? "wait" : "denied", outcome: "not_authorized",
+        reason: setup.auth.reason, externalBudgetRefs: [], modelCalls: 0, progress: false,
+      };
+    }
+    if (setup.kind === "no_step") {
+      const pendingQuestion = setup.question;
+      if (!pendingQuestion) return null;
+      if (setup.allResolved || setup.unresolved) {
+        return this.#strategyReview(pendingQuestion.questionId, null, "no_feasible_plan", signal);
+      }
+      return null;
+    }
+    const { auth, roundId } = setup;
+    const question = setup.question;
+    if (!question) return null;
+    // W05 compute advice chooses among feasible actions; it cannot authorize,
+    // bypass a grant, or force a stop when the host has an authorized plan.
+    let plan = setup.plan;
+    if (this.#compute) {
+      const advised = await this.#computePlan(question, roundId, auth, remaining, now, signal);
+      if (advised === "search" && plan.action !== "search") {
+        const feasible = this.#searchFeasible(question, now);
+        if (feasible) {
+          plan = {
+            ...plan, action: "search",
+            query: {
+              terms: [...question.sourcePlan.terms], sourceTypes: [...question.sourcePlan.sourceTypes],
+              origins: [...question.sourcePlan.origins], applicableWindow: question.sourcePlan.applicableWindow,
+            },
+            targets: undefined, known: undefined,
+          };
+        }
+      } else if (advised === "read" && plan.action !== "read") {
+        const targets = this.store.transaction((tx) => {
+          this.#ensure(tx);
+          return this.#pendingTargets(tx, question);
+        });
+        if (targets.length > 0) {
+          plan = {
+            ...plan, action: "read",
+            query: undefined,
+            targets: targets.map((target) => ({ canonicalUrl: target.canonicalUrl, sourceType: target.sourceType, sourceId: target.sourceId ?? null, known: target.known ?? null })),
+            known: Object.fromEntries(targets.filter((target) => target.known).map((target) => [target.canonicalUrl, target.known!])),
+          };
+        }
+      }
+    }
+    this.store.transaction((tx) => {
+      this.#setRound(tx, roundId, {
+        plan_json: json(plan), source_plan_json: json(plan.action === "search"
+          ? (plan.query?.terms ?? []).map((term) => "term:" + term)
+          : (plan.targets ?? []).map((target) => target.canonicalUrl)),
+      });
+    });
+    // Re-check authorization immediately before the external call.
+    const checkAuth = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      if (!current) return { allowed: false, reason: "unknown_question", kind: "grant" as const };
+      const latest = this.#authorize(current, this.#now());
+      this.#recordGrant(tx, current, latest, this.#now());
+      if (!latest.allowed) this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", this.#now());
+      return latest;
+    });
+    if (!checkAuth.allowed) {
+      this.#finishRound(tx => this.#setRound(tx, roundId, {
+        status: "revoked", outcome: "revoked", finished_at: this.#now(), next_reason: checkAuth.reason,
+        cursor_after: null,
+      }));
+      this.store.transaction((tx) => this.#setQuestion(tx, question.questionId, {
+        open_round_id: null, cursor: null, cursor_round_id: null, next_reason: checkAuth.reason,
+        next_trigger: "grant", next_due: this.#now() + this.#rules.grantRetryMs, last_reason: checkAuth.reason,
+        updated_at: this.#now(),
+      }));
+      return {
+        questionId: question.questionId, roundId, action: "source", outcome: "revoked",
+        reason: checkAuth.reason, externalBudgetRefs: [], modelCalls: 0, progress: false,
+      };
+    }
+    const context: ResearchSourceContext = {
+      questionId: question.questionId, subject: question.subjectRef, subjectKind: question.subjectKind,
+      subjectRef: question.subjectRef, label: question.label, grantTarget: question.grantTarget,
+      grantRevision: auth.grantRevision, domain: question.domain, plan: question.sourcePlan,
+      invocationId: randomUUID(),
+    };
+    const checkPlan: ResearchSourceCheckPlanForPort = {
+      ...plan,
+      questionId: question.questionId, roundId, subject: question.subjectRef,
+      grantRevision: auth.grantRevision, claimIds: question.claims.map((claim) => claim.claimRef),
+      excludedHypotheses: [...question.excludedHypotheses],
+      cursor: question.cursor ?? null,
+    };
+    let group: ResearchSourceGroup;
+    try {
+      const port = this.#sources(context);
+      group = await port.check(checkPlan, signal);
+    } catch {
+      // Abort/interrupt: do not write any late content and do not replay.
+      const aborted = signal.aborted;
+      this.store.transaction((tx) => {
+        this.#setRound(tx, roundId, {
+          status: aborted ? "interrupted" : "failed", outcome: aborted ? "interrupted" : "source_error",
+          finished_at: this.#now(), next_reason: aborted ? "aborted" : "reader_failed", cursor_after: null,
+        });
+        tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(question.questionId);
+        this.#setQuestion(tx, question.questionId, {
+          open_round_id: null, cursor: null, cursor_round_id: null, last_reason: aborted ? "aborted" : "reader_failed",
+          next_reason: aborted ? "aborted" : "reader_failed", next_trigger: "source",
+          next_due: this.#now() + this.#rules.incompleteRetryMs, updated_at: this.#now(),
+        });
+      });
+      return {
+        questionId: question.questionId, roundId, action: "source", outcome: aborted ? "interrupted" : "source_error",
+        reason: aborted ? "aborted" : "reader_failed", externalBudgetRefs: [], modelCalls: 0, progress: false,
+      };
+    }
+    return this.#applyGroup(question, roundId, auth, group, now, signal);
+  }
+
+  #finishRound(fn: (tx: LayerTx) => void): void {
+    this.store.transaction(fn);
+  }
+
+  async #computePlan(
+    question: ResearchQuestionRecord, roundId: string, auth: ResearchAuthorization,
+    remaining: { externalRead: number | null; researchModel: number | null }, now: number, signal: AbortSignal,
+  ): Promise<ResearchPlanAdvice["action"] | null> {
+    const compute = this.#compute;
+    if (!compute || !compute.available("research.plan")) return null;
+    const safe = (prefix: string, value: string): string => prefix + researchDigest(value).slice(0, 16);
+    const statusFor = (status: ResearchClaimStatus): "supported" | "refuted" | "unknown" => {
+      if (status === "support") return "supported";
+      if (status === "refute") return "refuted";
+      return "unknown";
+    };
+    const claims = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      if (!current) return [];
+      return current.claims.map((claim) => ({
+        claim_ref: safe("c_", claim.claimRef), status: statusFor(this.#claimView(tx, current, claim).status),
+      }));
+    });
+    const gaps = this.gaps(question.questionId, { openOnly: true }).slice(0, 8).map((gap, index) => ({
+      gap_ref: safe("g_", gap.gapId + index), claim_ref: safe("c_", gap.claimRef ?? question.claims[0]?.claimRef ?? "none"),
+      kind: gap.scope === "claim" ? "independent" : "primary",
+    }));
+    const attempts = this.rounds(question.questionId).slice(-16).flatMap((round) =>
+      round.items.slice(0, 4).map((entry) => ({
+        tool_ref: "tool_" + researchDigest(entry.sourceId ?? "source").slice(0, 12),
+        target_ref: "target_" + researchDigest(entry.canonicalUrl ?? "none").slice(0, 12),
+        outcome: entry.state === "found" ? "ok" : entry.state === "unchanged" ? "ok" : entry.state === "no_match" ? "empty"
+          : entry.state === "incomplete" ? "unknown" : "failed",
+      })));
+    const payload = {
+      as_of: now, question_ref: safe("q_", question.questionId), claims, gaps,
+      excluded: question.excludedHypotheses.slice(0, 8), attempts: attempts.slice(0, 16),
+      remaining_budget: {
+        external_read: remaining.externalRead === null ? 1_000_000 : Math.max(0, remaining.externalRead),
+        research_model: remaining.researchModel === null ? 1_000_000 : Math.max(0, remaining.researchModel),
+      },
+    };
+    try {
+      const result: ResearchComputeAdvice = await compute.submit({
+        operation: "research.plan", jobId: "compute_" + researchDigest(roundId).slice(0, 16),
+        generation: Math.max(1, question.roundCounter), expectedVersions: { question: question.version },
+        deadline: now + this.#rules.computeTimeoutMs, payload, signal,
+      });
+      if (result.status !== "ok") return null;
+      const advice = result.payload as Partial<ResearchPlanAdvice> | null;
+      if (!advice || typeof advice !== "object") return null;
+      return advice.action === "search" || advice.action === "read" || advice.action === "pause" || advice.action === "stop"
+        ? advice.action : null;
+    } catch {
+      // Python unavailable/invalid: the deterministic TS path above remains authoritative.
+      return null;
+    }
+  }
+
+  async #applyGroup(
+    question: ResearchQuestionRecord, roundId: string, auth: ResearchAuthorization, group: ResearchSourceGroup,
+    now: number, signal: AbortSignal,
+  ): Promise<ResearchStepResult> {
+    const anyRevoked = group.items.some((entry) => entry.state === "revoked")
+      || group.gap.some((entry) => entry.state === "revoked") || group.search?.state === "revoked";
+    const denial = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      if (!current) return { allowed: false, reason: "unknown_question", kind: "grant" as const };
+      const latest = this.#authorize(current, this.#now());
+      this.#recordGrant(tx, current, latest, this.#now());
+      if (!latest.allowed) this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", this.#now());
+      return latest;
+    });
+    if (anyRevoked || !denial.allowed) {
+      const reason = denial.allowed ? (group.items.find((entry) => entry.state === "revoked")?.reason ?? "revoked") : (denial.reason ?? "not_authorized");
+      this.store.transaction((tx) => {
+        this.#setRound(tx, roundId, {
+          status: "revoked", outcome: "revoked", finished_at: this.#now(), next_reason: reason, cursor_after: null,
+          budget_refs_json: json(group.budgetRefs), items_json: json(this.#mergeItems([], group.items)),
+          candidates_json: json(this.#candidatesOf(group)),
+        });
+        tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(question.questionId);
+        this.#setQuestion(tx, question.questionId, {
+          open_round_id: null, cursor: null, cursor_round_id: null, last_reason: reason,
+          next_reason: reason, next_trigger: "grant", next_due: this.#now() + this.#rules.grantRetryMs,
+          updated_at: this.#now(),
+        });
+      });
+      return {
+        questionId: question.questionId, roundId, action: "source", outcome: "revoked", reason,
+        externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: false,
+      };
+    }
+    return this.#finalizeGroup(question, roundId, group, now, signal);
+  }
+
+  #candidatesOf(group: ResearchSourceGroup): ResearchRoundRecord["candidates"] {
+    return group.candidates.map((entry) => ({
+      canonicalUrl: entry.candidate.canonicalUrl, sourceId: entry.candidate.sourceId ?? null,
+      verified: entry.verified, read: entry.read, reason: entry.reason,
+    }));
+  }
+
+  #mergeItems(
+    oldItems: readonly ResearchRoundRecord["items"][number][],
+    items: readonly ResearchSourceItem[],
+  ): ResearchRoundRecord["items"][number][] {
+    const map = new Map<string, ResearchRoundRecord["items"][number]>();
+    for (const item of oldItems) map.set(`${item.canonicalUrl ?? ""}\u0000${item.state}`, item);
+    for (const item of items) map.set(`${item.canonicalUrl ?? ""}\u0000${item.state}`, {
+      state: item.state, canonicalUrl: item.canonicalUrl, sourceId: item.sourceId,
+      originFamily: item.originFamily, version: item.verifiedVersion, reason: item.reason,
+    });
+    return [...map.values()];
+  }
+
+  async #finalizeGroup(
+    question: ResearchQuestionRecord, roundId: string, group: ResearchSourceGroup, now: number, signal: AbortSignal,
+  ): Promise<ResearchStepResult> {
+    const outcome: ResearchRoundOutcome = group.complete ? emptyRoundOutcome(group.items) : "incomplete";
+    if (!group.complete) {
+      const stored = this.store.transaction((tx) => {
+        const current = this.#question(tx, question.questionId);
+        const roundRow = this.#roundRow(tx, roundId);
+        if (!current || !roundRow) return null;
+        const at = tx.now();
+        const latest = this.#authorize(current, at);
+        this.#recordGrant(tx, current, latest, at);
+        if (!latest.allowed) {
+          this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", at);
+          this.#setRound(tx, roundId, {
+            status: "revoked", outcome: "revoked", finished_at: at, next_reason: latest.reason, cursor_after: null,
+            budget_refs_json: json(group.budgetRefs), items_json: json(this.#mergeItems([], group.items)),
+            candidates_json: json(this.#candidatesOf(group)),
+          });
+          return { revoked: true as const, reason: latest.reason ?? "not_authorized", progress: false };
+        }
+        const oldItems = parseJson<ResearchRoundRecord["items"]>(roundRow.items_json, []);
+        const merged = this.#mergeItems(oldItems, group.items);
+        const reason = group.items.find((entry) => entry.state === "source_error")?.reason
+          ?? group.items.find((entry) => entry.state === "incomplete")?.reason
+          ?? group.nextReason ?? "incomplete";
+        const cursor = group.cursor;
+        const foundRecords = group.items.filter((entry) => entry.state === "found" && entry.usable && entry.record)
+          .map((entry) => entry.record as ResearchSourceRecord);
+        const changes = this.#acceptRecordsTx(tx, current, roundId, foundRecords, group.items, at);
+        const accepted = group.items.filter((entry) => (entry.state === "found" || entry.state === "unchanged") && entry.usable && entry.record)
+          .map((entry) => entry.record as ResearchSourceRecord);
+        this.#recordLaterResultsTx(tx, accepted, current.questionId, at);
+        if (changes.progress) {
+          this.#setQuestion(tx, current.questionId, {
+            last_progress_at: at, substantive_rounds: current.substantiveRounds + 1,
+          });
+        }
+        const claimViews = current.claims.map((claim) => this.#claimView(tx, current, claim));
+        if (claimViews.some((claim) => claim.status !== "unknown")) {
+          this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, at);
+        }
+        for (const item of group.items) {
+          if (item.state === "source_error") {
+            this.#upsertGap(tx, current.questionId, `source:article:${item.canonicalUrl ?? item.sourceId ?? "none"}`, {
+              scope: "article", target: item.canonicalUrl, kind: "source", claimRef: null, reason: item.reason, state: "open",
+            }, roundId, now);
+          }
+          if (item.state === "found" || item.state === "unchanged") {
+            const gapKey = `source:article:${item.canonicalUrl ?? "none"}`;
+            this.#upsertGap(tx, current.questionId, gapKey, {
+              scope: "article", target: item.canonicalUrl, kind: "source", claimRef: null, reason: null, state: "closed",
+            }, roundId, now);
+          }
+        }
+        for (const gap of group.gap) {
+          this.#upsertGap(tx, current.questionId, `source:${gap.scope}:${gap.target ?? "none"}`, {
+            scope: gap.scope, target: gap.target, kind: "source", claimRef: null, reason: gap.reason, state: "open",
+          }, roundId, now);
+        }
+        const trigger = reason.startsWith("budget:") || reason === "external_read_exhausted" ? "budget"
+          : reason === "outside_read_window" ? "window" : "source";
+        this.#setRound(tx, roundId, {
+          status: "incomplete", outcome: outcome === "incomplete" ? (group.items.some((entry) => entry.state === "source_error") ? "source_error" : "incomplete") : outcome,
+          cursor_after: cursor, next_reason: reason, next_due: at + this.#rules.incompleteRetryMs,
+          budget_refs_json: json(group.budgetRefs), items_json: json(merged),
+          gap_json: json(group.gap.map((entry) => `${entry.scope}:${entry.target ?? "none"}:${entry.state}:${entry.reason ?? ""}`)),
+          candidates_json: json(this.#candidatesOf(group)),
+          progress: changes.progress ? 1 : 0, substantive_progress: changes.progress ? 1 : 0,
+        });
+        this.#setQuestion(tx, current.questionId, {
+          status: "waiting", open_round_id: roundId, cursor, cursor_round_id: roundId, last_reason: reason,
+          next_reason: reason, next_trigger: trigger, next_due: at + this.#rules.incompleteRetryMs,
+          updated_at: at,
+        });
+        tx.db.prepare(`INSERT INTO research_cursor(question_id, round_id, cursor, saved_at, version)
+          VALUES (?, ?, ?, ?, 1) ON CONFLICT(question_id) DO UPDATE SET round_id = excluded.round_id,
+          cursor = excluded.cursor, saved_at = excluded.saved_at, version = research_cursor.version + 1`).run(
+          current.questionId, roundId, cursor, at,
+        );
+        this.#refreshGapSummary(tx, current.questionId, at);
+        return { reason, trigger, revoked: false as const, progress: changes.progress };
+      });
+      if (!stored) return { questionId: question.questionId, roundId, action: "source", outcome, reason: "unknown_question", externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: false };
+      if (stored.revoked) {
+        return {
+          questionId: question.questionId, roundId, action: "source", outcome: "revoked", reason: stored.reason,
+          externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: false,
+        };
+      }
+      return {
+        questionId: question.questionId, roundId, action: "source", outcome, reason: stored.reason,
+        externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: stored.progress,
+      };
+    }
+    const accepted = group.items.filter((entry) => (entry.state === "found" || entry.state === "unchanged") && entry.usable && entry.record !== null && entry.record !== undefined)
+      .map((entry) => entry.record as ResearchSourceRecord);
+    const finalized = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      const roundRow = this.#roundRow(tx, roundId);
+      if (!current || !roundRow) return null;
+      const at = tx.now();
+      const latest = this.#authorize(current, at);
+      if (!latest.allowed) {
+        this.#invalidateTx(tx, current.questionId, latest.reason ?? "not_authorized", at);
+        this.#setRound(tx, roundId, {
+          status: "revoked", outcome: "revoked", finished_at: now, next_reason: latest.reason, cursor_after: null,
+          budget_refs_json: json(group.budgetRefs), items_json: json(this.#mergeItems([], group.items)),
+        });
+        return { revoked: true as const, reason: latest.reason ?? "not_authorized" };
+      }
+      const oldItems = parseJson<ResearchRoundRecord["items"]>(roundRow.items_json, []);
+      const merged = this.#mergeItems(oldItems, group.items);
+      const foundRecords = group.items.filter((entry) => entry.state === "found" && entry.usable && entry.record)
+        .map((entry) => entry.record as ResearchSourceRecord);
+      const changes = this.#acceptRecordsTx(tx, current, roundId, foundRecords, group.items, now);
+      for (const gap of group.gap) {
+        this.#upsertGap(tx, current.questionId, `source:${gap.scope}:${gap.target ?? "none"}`, {
+          scope: gap.scope, target: gap.target, kind: "source", claimRef: null, reason: gap.reason, state: "open",
+        }, roundId, now);
+      }
+      for (const item of group.items) {
+        const canonical = item.canonicalUrl;
+        if (!canonical) continue;
+        const gapKey = `source:article:${canonical}`;
+        if (item.state === "found" || item.state === "unchanged") {
+          this.#upsertGap(tx, current.questionId, gapKey, {
+            scope: "article", target: canonical, kind: "source", claimRef: null, reason: null, state: "closed",
+          }, roundId, now);
+        } else if (item.state === "source_error" || item.state === "incomplete") {
+          this.#upsertGap(tx, current.questionId, gapKey, {
+            scope: "article", target: canonical, kind: "source", claimRef: null, reason: item.reason, state: "open",
+          }, roundId, now);
+        }
+      }
+      // Later verifiable results feed reputation only; the round itself never
+      // lets preferences or silence change a source's trust.
+      const reopened = this.#recordLaterResultsTx(tx, accepted, current.questionId, now);
+      const claimViews = current.claims.map((claim) => this.#claimView(tx, current, claim));
+      const allResolved = claimViews.every((claim) => claim.status === "support" || claim.status === "refute");
+      const progress = changes.progress;
+      const stall = progress ? 0 : current.stallCount + 1;
+      const substantiveRounds = progress ? current.substantiveRounds + 1 : current.substantiveRounds;
+      const reason = group.items.find((entry) => entry.state === "source_error")?.reason
+        ?? group.items.find((entry) => entry.state === "incomplete")?.reason
+        ?? group.nextReason ?? outcome;
+      const trigger = reason.startsWith("budget:") ? "budget"
+        : reason === "outside_read_window" ? "window" : "source";
+      const reviewTrigger: ResearchTrigger | null = !allResolved
+        ? (changes.counterEvidence ? "counter_evidence" : (!progress && stall >= 2 ? "two_stalled" : null))
+        : null;
+      this.#setRound(tx, roundId, {
+        status: "completed", outcome, finished_at: now, next_reason: reason, next_due: now + this.#rules.reviewIntervalMs,
+        cursor_after: null, budget_refs_json: json(group.budgetRefs), items_json: json(merged),
+        gap_json: json(group.gap.map((entry) => `${entry.scope}:${entry.target ?? "none"}:${entry.state}:${entry.reason ?? ""}`)),
+        candidates_json: json(this.#candidatesOf(group)),
+        progress: progress ? 1 : 0, substantive_progress: progress ? 1 : 0,
+      });
+      this.#setQuestion(tx, current.questionId, {
+        status: "waiting",
+        open_round_id: null, cursor: null, cursor_round_id: null, last_reason: reason,
+        last_progress_at: progress ? now : current.lastProgressAt,
+        stall_count: stall, substantive_rounds: substantiveRounds,
+        next_reason: reason, next_trigger: trigger, next_due: now + this.#rules.reviewIntervalMs,
+        updated_at: now,
+      });
+      tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(current.questionId);
+      this.#refreshGapSummary(tx, current.questionId, now);
+      if (claimViews.some((claim) => claim.status !== "unknown")) {
+        this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, now);
+      }
+      if (allResolved) {
+        const finalReason = changes.counterEvidence ? "refuted" : "supported";
+        const finding = claimViews.map((claim) => `${claim.claimRef}:${claim.status}`).join("; ");
+        tx.db.prepare(`INSERT INTO research_strategy_review(review_id, question_id, round_id, trigger, stall_count,
+          decision, reason, finding, remaining_gap, next_reason, next_due, created_at, version)
+          VALUES (?, ?, ?, ?, ?, 'finish', ?, ?, '', ?, ?, ?, 1)`).run(
+          "review-" + researchDigest(tx.scopeRef, tx.bindingEpoch, current.questionId, roundId, "finish").slice(0, 32),
+          current.questionId, roundId, changes.counterEvidence ? "counter_evidence" : "no_feasible_plan",
+          stall, finalReason, finding, finalReason, now + this.#rules.strategyWaitMs, now,
+        );
+        this.#closeTx(tx, current.questionId, now, finding, finalReason);
+      }
+      return {
+        revoked: false as const, outcome, reason, progress, counterEvidence: changes.counterEvidence,
+        allResolved, reviewTrigger, reopened, stall,
+      };
+    });
+    if (!finalized) {
+      return { questionId: question.questionId, roundId, action: "source", outcome, reason: "unknown_question", externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: false };
+    }
+    if (finalized.revoked) {
+      return { questionId: question.questionId, roundId, action: "source", outcome: "revoked", reason: finalized.reason, externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: false };
+    }
+    if (finalized.reviewTrigger) {
+      const review = await this.#strategyReview(question.questionId, roundId, finalized.reviewTrigger, signal);
+      return {
+        questionId: question.questionId, roundId, action: "source", outcome: finalized.outcome, reason: finalized.reason,
+        externalBudgetRefs: [...group.budgetRefs], modelCalls: review.modelCalls, progress: finalized.progress,
+      };
+    }
+    return {
+      questionId: question.questionId, roundId, action: "source", outcome: finalized.outcome, reason: finalized.reason,
+      externalBudgetRefs: [...group.budgetRefs], modelCalls: 0, progress: finalized.progress,
+    };
+  }
+
+  #upsertFindingTx(tx: LayerTx, questionId: string, roundId: string | null, claims: readonly ResearchClaimRecord[], now: number): void {
+    const statuses = claims.map((claim) => ({ claimRef: claim.claimRef, status: claim.status }));
+    const summary = claims.map((claim) => `${claim.claimRef} ${claim.status}: ${claim.text}`).join(" | ");
+    const findingId = "finding-" + researchDigest(tx.scopeRef, tx.bindingEpoch, questionId).slice(0, 32);
+    const existing = tx.db.prepare("SELECT * FROM research_finding WHERE finding_id = ?").get(findingId) as Row | undefined;
+    if (!existing) {
+      tx.db.prepare(`INSERT INTO research_finding(finding_id, question_id, round_id, summary, claim_statuses_json,
+        state, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'current', 1, ?, ?)`).run(
+        findingId, questionId, roundId, summary, json(statuses), now, now,
+      );
+      return;
+    }
+    const same = str(existing.summary) === summary && str(existing.claim_statuses_json) === json(statuses)
+      && str(existing.state) === "current";
+    if (same) {
+      tx.db.prepare("UPDATE research_finding SET round_id = ?, updated_at = ? WHERE finding_id = ?").run(roundId, now, findingId);
+      return;
+    }
+    tx.db.prepare(`UPDATE research_finding SET round_id = ?, summary = ?, claim_statuses_json = ?, state = 'current',
+      version = version + 1, updated_at = ? WHERE finding_id = ?`).run(roundId, summary, json(statuses), now, findingId);
+  }
+
+  // ---- per-claim verification and evidence groups -----------------------------
+
+  #recordMatch(record: ResearchSourceRecord, claimText: string): { verdict: ResearchClaimVerdict; quote: string | null } | null {
+    let best: { verdict: ResearchClaimVerdict; quote: string | null } | null = null;
+    const rank: Record<ResearchClaimVerdict, number> = { unknown: 0, partial: 1, supports: 2, refutes: 3 };
+    for (const sourceClaim of record.claims) {
+      const verdict = matchClaimVerdict(claimText, sourceClaim.text);
+      if (verdict === "unknown") continue;
+      const quote = record.quotes[sourceClaim.quoteIndex]?.text ?? null;
+      if (!best || rank[verdict] > rank[best.verdict]) best = { verdict, quote };
+    }
+    return best;
+  }
+
+  #acceptRecordsTx(
+    tx: LayerTx, question: ResearchQuestionRecord, roundId: string, records: readonly ResearchSourceRecord[],
+    items: readonly ResearchSourceItem[], now: number,
+  ): { progress: boolean; counterEvidence: boolean } {
+    const before = new Map<string, number>();
+    for (const claim of question.claims) {
+      const families = new Set<string>();
+      for (const link of this.#currentSupportLinks(tx, question.questionId, claim.claimRef)) {
+        if (link.verdict === "supports" && link.originFamily) families.add(link.originFamily);
+      }
+      before.set(claim.claimRef, families.size);
+    }
+    // Upsert documents for accepted/known items (found and unchanged).
+    for (const item of items) {
+      if ((item.state === "found" || item.state === "unchanged") && item.usable && item.record && item.canonicalUrl) {
+        this.#upsertDocumentTx(tx, question.questionId, item.record, now);
+      }
+    }
+    for (const record of records) {
+      const independent = isIndependentSource(record) && roleApplies(record, question.domain);
+      const rootId = this.#rootId(question.questionId, record.canonicalUrl);
+      for (const claim of question.claims) {
+        const match = this.#recordMatch(record, claim.text);
+        const existing = tx.db.prepare("SELECT * FROM research_evidence_link WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?")
+          .get(question.questionId, claim.claimRef, record.canonicalUrl) as Row | undefined;
+        const oldLink = existing ? this.#linkFromRow(existing) : null;
+        if (match) {
+          if (independent) {
+            const currentEvidence: EvidenceRecord | undefined = tx.currentEvidenceByKey(
+              "research_source", rootId, "research", question.questionId, claim.claimRef,
+            );
+            const evidenceInput = {
+              rootType: "research_source", rootId, rootVersion: record.version, purpose: "research",
+              subjectId: question.questionId, factId: claim.claimRef, signal: match.verdict,
+              quoteSpan: match.quote ?? undefined, excerpt: record.excerpt,
+              occurredAt: record.publishedAt ?? record.applicableAt ?? now,
+              expiresAt: now + this.#rules.evidenceRetentionMs,
+              ...(currentEvidence ? { expectedRevision: currentEvidence.revision } : {}),
+            };
+            const recorded = tx.recordContribution(evidenceInput);
+            if (recorded.outcome === "applied" || recorded.outcome === "duplicate") {
+              const evidence = recorded.evidence;
+              this.#upsertLinkTx(tx, {
+                questionId: question.questionId, claimRef: claim.claimRef, canonicalUrl: record.canonicalUrl,
+                sourceId: record.sourceId, originFamily: record.originFamily, lineage: record.lineage,
+                role: record.role, roleApplicable: roleApplies(record, question.domain), independent: true,
+                version: record.version, quote: match.quote, verdict: match.verdict,
+                evidenceId: evidence?.id ?? null, evidenceRevision: evidence?.revision ?? null,
+                state: "current",
+              }, now);
+            } else {
+              // The W01 root was revoked, the item expired or the revision is
+              // stale: never resurrect old content.
+              this.#upsertLinkTx(tx, {
+                questionId: question.questionId, claimRef: claim.claimRef, canonicalUrl: record.canonicalUrl,
+                sourceId: record.sourceId, originFamily: record.originFamily, lineage: record.lineage,
+                role: record.role, roleApplicable: roleApplies(record, question.domain), independent: true,
+                version: record.version, quote: match.quote, verdict: match.verdict,
+                evidenceId: null, evidenceRevision: null, state: "invalid",
+              }, now);
+            }
+          } else {
+            // Unknown origin or an official role outside its scope adds no vote.
+            if (oldLink?.evidenceId) this.#revokeLinkEvidenceTx(tx, oldLink, now);
+            this.#upsertLinkTx(tx, {
+              questionId: question.questionId, claimRef: claim.claimRef, canonicalUrl: record.canonicalUrl,
+              sourceId: record.sourceId, originFamily: record.originFamily, lineage: record.lineage,
+              role: record.role, roleApplicable: roleApplies(record, question.domain), independent: false,
+              version: record.version, quote: match.quote, verdict: match.verdict,
+              evidenceId: null, evidenceRevision: null, state: "current",
+            }, now);
+          }
+        } else if (oldLink && oldLink.state === "current") {
+          if (oldLink.evidenceId) this.#revokeLinkEvidenceTx(tx, oldLink, now);
+          tx.db.prepare("UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1 WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?")
+            .run(now, question.questionId, claim.claimRef, record.canonicalUrl);
+        }
+      }
+    }
+    let progress = false;
+    let counterEvidence = false;
+    for (const claim of question.claims) {
+      const result = this.#rebuildClaimTx(tx, question, claim, now);
+      if (result.status === "refute") counterEvidence = true;
+      const beforeCount = before.get(claim.claimRef) ?? 0;
+      if (result.independentFamilies.length > beforeCount) progress = true;
+      if (result.status === "refute" && !result.previouslyRefuted) counterEvidence = true;
+      const gapKey = `claim:${claim.claimRef}`;
+      if (result.status === "support" || result.status === "refute") {
+        this.#upsertGap(tx, question.questionId, gapKey, {
+          scope: "claim", target: claim.claimRef, kind: "support", claimRef: claim.claimRef, reason: result.status, state: "closed",
+        }, roundId, now);
+      } else {
+        this.#upsertGap(tx, question.questionId, gapKey, {
+          scope: "claim", target: claim.claimRef, kind: "support", claimRef: claim.claimRef,
+          reason: result.status === "partial" ? "independent_confirmation_needed" : "support_missing", state: "open",
+        }, roundId, now);
+      }
+    }
+    return { progress, counterEvidence };
+  }
+
+  #upsertDocumentTx(tx: LayerTx, questionId: string, record: ResearchSourceRecord, now: number): void {
+    const existing = tx.db.prepare("SELECT * FROM research_document WHERE question_id = ? AND canonical_url = ?")
+      .get(questionId, record.canonicalUrl) as Row | undefined;
+    if (!existing) {
+      tx.db.prepare(`INSERT INTO research_document(question_id, canonical_url, source_id, version, origin_family, lineage,
+        role, role_scope_json, record_json, state, created_at, updated_at, row_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', ?, ?, 1)`).run(
+        questionId, record.canonicalUrl, record.sourceId, record.version, record.originFamily, record.lineage,
+        record.role, json(record.roleScope), json(record), now, now,
+      );
+    } else {
+      tx.db.prepare(`UPDATE research_document SET source_id = ?, version = ?, origin_family = ?, lineage = ?, role = ?,
+        role_scope_json = ?, record_json = ?, state = 'current', updated_at = ?, row_version = row_version + 1
+        WHERE question_id = ? AND canonical_url = ?`).run(
+        record.sourceId, record.version, record.originFamily, record.lineage, record.role,
+        json(record.roleScope), json(record), now, questionId, record.canonicalUrl,
+      );
+    }
+  }
+
+  #revokeLinkEvidenceTx(tx: LayerTx, link: { questionId: string; claimRef: string; canonicalUrl: string; evidenceId: string | null }, now: number): void {
+    if (!link.evidenceId) return;
+    const current = tx.currentEvidenceByKey("research_source", this.#rootId(link.questionId, link.canonicalUrl),
+      "research", link.questionId, link.claimRef);
+    if (current && current.id === link.evidenceId) {
+      tx.revoke({ targetType: "evidence", targetId: link.evidenceId, reason: "research_claim_changed" });
+    }
+    void now;
+  }
+
+  #upsertLinkTx(tx: LayerTx, link: {
+    questionId: string; claimRef: string; canonicalUrl: string; sourceId: string; originFamily: string | null;
+    lineage: string; role: string; roleApplicable: boolean; independent: boolean; version: string;
+    quote: string | null; verdict: ResearchClaimVerdict; evidenceId: string | null;
+    evidenceRevision: number | null; state: "current" | "invalid";
+  }, now: number): void {
+    const existing = tx.db.prepare("SELECT * FROM research_evidence_link WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?")
+      .get(link.questionId, link.claimRef, link.canonicalUrl) as Row | undefined;
+    if (!existing) {
+      tx.db.prepare(`INSERT INTO research_evidence_link(question_id, claim_ref, canonical_url, source_id, origin_family,
+        lineage, role, role_applicable, independent, version, quote, verdict, evidence_id, evidence_revision,
+        state, created_at, updated_at, row_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`).run(
+        link.questionId, link.claimRef, link.canonicalUrl, link.sourceId, link.originFamily, link.lineage,
+        link.role, link.roleApplicable ? 1 : 0, link.independent ? 1 : 0, link.version, link.quote, link.verdict,
+        link.evidenceId, link.evidenceRevision, link.state, now, now,
+      );
+    } else {
+      tx.db.prepare(`UPDATE research_evidence_link SET source_id = ?, origin_family = ?, lineage = ?, role = ?,
+        role_applicable = ?, independent = ?, version = ?, quote = ?, verdict = ?, evidence_id = ?, evidence_revision = ?,
+        state = ?, updated_at = ?, row_version = row_version + 1 WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?`).run(
+        link.sourceId, link.originFamily, link.lineage, link.role, link.roleApplicable ? 1 : 0, link.independent ? 1 : 0,
+        link.version, link.quote, link.verdict, link.evidenceId, link.evidenceRevision, link.state, now,
+        link.questionId, link.claimRef, link.canonicalUrl,
+      );
+    }
+  }
+
+  #rebuildClaimTx(tx: LayerTx, question: ResearchQuestionRecord, claim: ResearchClaimInput, now: number): {
+    status: ResearchClaimStatus; independentFamilies: string[]; previouslyRefuted: boolean;
+  } {
+    const links = this.#currentSupportLinks(tx, question.questionId, claim.claimRef);
+    const supportByFamily = new Map<string, (ResearchEvidenceLink & { evidenceId: string; evidenceRevision: number | null })>();
+    const refuteByFamily = new Map<string, (ResearchEvidenceLink & { evidenceId: string; evidenceRevision: number | null })>();
+    for (const link of links) {
+      if (!link.originFamily || link.evidenceId === null) continue;
+      const entry = link as ResearchEvidenceLink & { evidenceId: string; evidenceRevision: number | null };
+      if (link.verdict === "supports" && !supportByFamily.has(link.originFamily)) supportByFamily.set(link.originFamily, entry);
+      if (link.verdict === "refutes" && !refuteByFamily.has(link.originFamily)) refuteByFamily.set(link.originFamily, entry);
+    }
+    const families = [...supportByFamily.keys()];
+    const refutingFamilies = [...refuteByFamily.keys()];
+    const threshold = question.singleSourceOk ? 1 : this.#rules.supportThreshold;
+    let status: ResearchClaimStatus = "unknown";
+    if (refutingFamilies.length > 0) status = "refute";
+    else if (families.length >= threshold) status = "support";
+    else if (families.length >= 1) status = "partial";
+    const member = (entry: ResearchEvidenceLink & { evidenceId: string; evidenceRevision: number | null }): DerivedMemberInput =>
+      ({ kind: "evidence", id: entry.evidenceId, revision: entry.evidenceRevision ?? 1 });
+    let groups: DerivedMemberInput[][] = [];
+    if (status === "refute") {
+      groups = [...refuteByFamily.values()].slice(0, 6).map((entry) => [member(entry)]);
+    } else if (status === "support") {
+      const entries = [...supportByFamily.values()];
+      if (question.singleSourceOk) groups = entries.slice(0, 6).map((entry) => [member(entry)]);
+      else {
+        for (let left = 0; left < entries.length && left < 6; left += 1) {
+          for (let right = left + 1; right < entries.length && groups.length < 6; right += 1) {
+            groups.push([member(entries[left]!), member(entries[right]!)]);
+          }
+        }
+        for (const entry of entries) {
+          if (entry.role === "official" && entry.roleApplicable && groups.length < 6) groups.push([member(entry)]);
+        }
+        if (groups.length === 0) groups = entries.slice(0, 6).map((entry) => [member(entry)]);
+      }
+    } else if (status === "partial") {
+      groups = [...supportByFamily.values()].slice(0, 6).map((entry) => [member(entry)]);
+    }
+    const existing = tx.db.prepare("SELECT * FROM research_claim WHERE question_id = ? AND claim_ref = ?")
+      .get(question.questionId, claim.claimRef) as Row | undefined;
+    const derivedId = existing ? nullableStr(existing.derived_id) ?? "research-claim-" + researchDigest(tx.scopeRef, tx.bindingEpoch, question.questionId, claim.claimRef).slice(0, 32) : "research-claim-" + researchDigest(tx.scopeRef, tx.bindingEpoch, question.questionId, claim.claimRef).slice(0, 32);
+    const previousRevision = existing ? nullableNum(existing.derived_revision) : null;
+    let derivedRevision = previousRevision;
+    const verdict: ResearchClaimVerdict = status === "refute" ? "refutes" : status === "support" ? "supports" : status === "partial" ? "partial" : "unknown";
+    if (groups.length > 0) {
+      const added = tx.addDerived({
+        type: "research_claim", id: derivedId,
+        ...(previousRevision !== null && previousRevision > 0 ? { expectedRevision: previousRevision } : {}),
+        fingerprint: researchDigest(status, ...families, ...refutingFamilies),
+        payload: { claimRef: claim.claimRef, status, verdict, families, refutingFamilies },
+        groups,
+      });
+      if (added.outcome === "applied" && added.object) derivedRevision = added.object.revision;
+    }
+    const previouslyRefuted = existing ? str(existing.status) === "refute" : false;
+    if (existing) {
+      tx.db.prepare(`UPDATE research_claim SET status = ?, derived_id = ?, derived_revision = ?, updated_at = ?,
+        version = version + 1 WHERE question_id = ? AND claim_ref = ?`).run(
+        status, derivedId, derivedRevision, now, question.questionId, claim.claimRef,
+      );
+    } else {
+      tx.db.prepare(`INSERT INTO research_claim(question_id, claim_ref, text, status, derived_id, derived_revision,
+        updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`).run(
+        question.questionId, claim.claimRef, claim.text, status, derivedId, derivedRevision, now,
+      );
+    }
+    return { status, independentFamilies: families, previouslyRefuted };
+  }
+
+  // ---- strategy review --------------------------------------------------------
+
+  #feasibleNextStep(question: ResearchQuestionRecord, claims: readonly ResearchClaimRecord[]): { feasible: boolean; pending: number; search: boolean; allResolved: boolean; refreshAt: number | null } {
+    const unresolved = claims.some((claim) => claim.status !== "support" && claim.status !== "refute");
+    const allResolved = !unresolved;
+    const pending = question.sourcePlan.targets.filter((target) => {
+      const doc = this.store.db.prepare("SELECT 1 AS ok FROM research_document WHERE question_id = ? AND canonical_url = ? AND state = 'current'")
+        .get(question.questionId, target.canonicalUrl);
+      const gap = this.store.db.prepare("SELECT 1 AS ok FROM research_gap WHERE question_id = ? AND state = 'open' AND scope = 'article' AND target = ?")
+        .get(question.questionId, target.canonicalUrl);
+      return !doc || !!gap;
+    }).length;
+    const search = this.#searchFeasible(question, this.#now());
+    const refreshAt = question.sourcePlan.terms.length > 0 && question.lastSearchAt !== null
+      ? question.lastSearchAt + this.#rules.searchRefreshMs : null;
+    return { feasible: !allResolved && (pending > 0 || search), pending, search, allResolved, refreshAt };
+  }
+
+  async #strategyReview(questionId: string, roundId: string | null, trigger: "two_stalled" | "counter_evidence" | "no_feasible_plan", signal: AbortSignal): Promise<ResearchStepResult> {
+    const now = this.#now();
+    const snapshot = this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const question = this.#question(tx, questionId);
+      if (!question) return null;
+      const claims = question.claims.map((claim) => this.#claimView(tx, question, claim));
+      const gaps = this.gaps(questionId, { openOnly: true }).map((gap) => `${gap.scope}:${gap.target ?? ""}:${gap.reason ?? ""}`);
+      const links = this.claimsEvidenceForModel(tx, question);
+      return { question, claims, gaps, feasible: this.#feasibleNextStep(question, claims), links };
+    });
+    if (!snapshot) return { questionId, roundId, action: "paused", outcome: "not_authorized", reason: "unknown_question", externalBudgetRefs: [], modelCalls: 0, progress: false };
+    let modelCalls = 0;
+    let advice: ResearchModelAdvice | null = null;
+    if (this.#model && !signal.aborted) {
+      const called = await this.#callStrategyModel(snapshot.question, roundId, trigger, snapshot.claims, snapshot.gaps, snapshot.links, signal);
+      modelCalls = called.calls;
+      if (called.revoked) {
+        return { questionId, roundId, action: "denied", outcome: "revoked", reason: called.reason, externalBudgetRefs: [], modelCalls, progress: false };
+      }
+      advice = called.advice;
+    }
+    const decision: { decision: ResearchDecision; reason: string; nextStatus: ResearchQuestionRecord["status"]; nextDue: number; nextReason: string; finding: string | null; excludedAdd?: string } = (() => {
+      const { question, claims, feasible } = snapshot;
+      const resolved = claims.filter((claim) => claim.status === "support" || claim.status === "refute").map((claim) => `${claim.claimRef}:${claim.status}`).join(", ");
+      if (trigger === "no_feasible_plan") {
+        if (feasible.allResolved) return { decision: "finish", reason: "claims_resolved", nextStatus: "closed", nextDue: now + this.#rules.strategyWaitMs, nextReason: "finish", finding: resolved, };
+        if (feasible.refreshAt !== null && feasible.refreshAt > now) {
+          return { decision: "wait", reason: "wait_for_source_refresh", nextStatus: "waiting", nextDue: feasible.refreshAt, nextReason: "strategy_wait", finding: resolved || null };
+        }
+        return { decision: "pause", reason: "no_feasible_plan", nextStatus: "paused", nextDue: now + this.#rules.strategyWaitMs, nextReason: "no_feasible_plan", finding: resolved || null };
+      }
+      if (trigger === "counter_evidence") {
+        if (feasible.allResolved) return { decision: "finish", reason: "claims_resolved_after_counter_evidence", nextStatus: "closed", nextDue: now + this.#rules.strategyWaitMs, nextReason: "finish", finding: resolved };
+        if (feasible.feasible) return { decision: "change_source", reason: "counter_evidence_try_other_source", nextStatus: "waiting", nextDue: now + this.#rules.reviewIntervalMs, nextReason: "strategy_change_source", finding: resolved || null };
+        const refuted = claims.find((claim) => claim.status === "refute");
+        return { decision: "change_hypothesis", reason: "hypothesis_refuted", nextStatus: "paused", nextDue: now + this.#rules.strategyWaitMs, nextReason: "no_feasible_plan", finding: resolved || null, excludedAdd: refuted?.text };
+      }
+      if (feasible.allResolved) return { decision: "finish", reason: "claims_resolved", nextStatus: "closed", nextDue: now + this.#rules.strategyWaitMs, nextReason: "finish", finding: resolved };
+      if (feasible.feasible) return { decision: "change_source", reason: "two_stalled_try_other_source", nextStatus: "waiting", nextDue: now + this.#rules.reviewIntervalMs, nextReason: "strategy_change_source", finding: resolved || null };
+      if (feasible.refreshAt !== null && feasible.refreshAt > now) {
+        return { decision: "wait", reason: "wait_for_source_refresh", nextStatus: "waiting", nextDue: feasible.refreshAt, nextReason: "strategy_wait", finding: resolved || null };
+      }
+      return { decision: "pause", reason: "no_feasible_plan", nextStatus: "paused", nextDue: now + this.#rules.strategyWaitMs, nextReason: "no_feasible_plan", finding: resolved || null };
+    })();
+    let chosen = decision;
+    if (advice && advice.decision) {
+      const requested = advice.decision;
+      const allowed: ResearchDecision[] = ["change_tool", "change_source", "change_hypothesis", "wait", "finish", "pause"];
+      const needsPlan = requested === "change_tool" || requested === "change_source" || requested === "change_hypothesis";
+      const ok = allowed.includes(requested) && (!needsPlan || snapshot.feasible.feasible);
+      if (ok) {
+        chosen = {
+          decision: requested,
+          reason: advice.reason?.trim() || decision.reason,
+          nextStatus: requested === "finish" ? "closed" : requested === "wait" ? "waiting"
+            : requested === "pause" ? "paused" : snapshot.feasible.feasible ? "waiting" : "paused",
+          nextDue: requested === "wait" ? now + this.#rules.strategyWaitMs
+            : requested === "pause" || requested === "finish" ? now + this.#rules.strategyWaitMs
+            : needsPlan && snapshot.feasible.feasible ? now + this.#rules.reviewIntervalMs : now + this.#rules.strategyWaitMs,
+          nextReason: requested,
+          finding: advice.finding ?? decision.finding,
+        };
+      }
+    }
+    this.store.transaction((tx) => {
+      const current = this.#question(tx, questionId);
+      if (!current) return;
+      const reviewId = "review-" + researchDigest(tx.scopeRef, tx.bindingEpoch, questionId, roundId ?? "none", trigger, current.version, now).slice(0, 32);
+      const remainingGap = snapshot.gaps.join("; ") || null;
+      tx.db.prepare(`INSERT INTO research_strategy_review(review_id, question_id, round_id, trigger, stall_count,
+        decision, reason, finding, remaining_gap, next_reason, next_due, created_at, version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`).run(
+        reviewId, questionId, roundId, trigger, current.stallCount, chosen.decision, chosen.reason,
+        chosen.finding, advice?.remainingGap ?? remainingGap, chosen.nextReason, chosen.nextDue, now,
+      );
+      const excluded = chosen.excludedAdd && !current.excludedHypotheses.includes(chosen.excludedAdd)
+        ? [...current.excludedHypotheses, chosen.excludedAdd] : current.excludedHypotheses;
+      this.#setQuestion(tx, questionId, {
+        status: chosen.nextStatus, next_reason: chosen.nextReason, next_trigger: "strategy",
+        next_due: chosen.nextDue, last_reason: chosen.reason, excluded_json: json(excluded), updated_at: now,
+        ...(chosen.nextStatus === "closed" ? { closed_at: now } : {}),
+      });
+      if (chosen.decision === "finish" && snapshot.claims.some((claim) => claim.status !== "unknown")) {
+        this.#upsertFindingTx(tx, questionId, roundId, snapshot.claims, now);
+      }
+      this.#refreshGapSummary(tx, questionId, now);
+    });
+    const action = chosen.decision === "finish" ? "finish" : chosen.decision === "pause" ? "paused" : "strategy";
+    return {
+      questionId, roundId, action, outcome: null, reason: chosen.reason, externalBudgetRefs: [], modelCalls,
+      progress: false,
+    };
+  }
+
+  claimsEvidenceForModel(tx: LayerTx, question: ResearchQuestionRecord): ResearchModelAdviceEvidence[] {
+    const rows = tx.db.prepare("SELECT * FROM research_evidence_link WHERE question_id = ? AND state = 'current' ORDER BY claim_ref, canonical_url")
+      .all(question.questionId) as Row[];
+    return rows.map((row) => this.#linkFromRow(row)).filter((link) => link.evidenceId !== null && this.#linkEvidenceCurrent(tx, link))
+      .map((link) => ({
+        claimRef: link.claimRef, sourceId: link.sourceId ?? "", canonicalUrl: link.canonicalUrl,
+        version: link.version, quote: link.quote ?? "", originFamily: link.originFamily, role: link.role,
+      }));
+  }
+
+  async #callStrategyModel(
+    question: ResearchQuestionRecord, roundId: string | null, trigger: "two_stalled" | "counter_evidence" | "no_feasible_plan",
+    claims: readonly ResearchClaimRecord[], gaps: readonly string[], evidence: readonly ResearchModelAdviceEvidence[],
+    signal: AbortSignal,
+  ): Promise<{ advice: ResearchModelAdvice | null; calls: number; revoked: boolean; reason: string | null }> {
+    const model = this.#model;
+    if (!model) return { advice: null, calls: 0, revoked: false, reason: null };
+    const at = this.#now();
+    const key = {
+      jobId: "research:" + question.questionId,
+      stepId: `strategy:${roundId ?? "none"}:${trigger}:${question.version}`,
+      meter: "research_model" as ReserveMeter,
+    };
+    const prepared = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      if (!current) return { ok: false as const, reason: "unknown_question", revoked: true };
+      const auth = this.#authorize(current, at);
+      this.#recordGrant(tx, current, auth, at);
+      if (!auth.allowed) return { ok: false as const, reason: auth.reason ?? "not_authorized", revoked: true };
+      const remaining = usage(tx, {}, this.#budget).byMeter.research_model.remaining;
+      if (remaining !== null && remaining <= 0) return { ok: false as const, reason: "limit_research_model", revoked: false };
+      const reserved = reserve(tx, { ...key, kind: "research_strategy" }, this.#budget);
+      if (reserved.outcome !== "applied") {
+        return { ok: false as const, reason: reserved.reason ?? "reserve_denied", revoked: false };
+      }
+      const started = start(tx, key, this.#budget);
+      if (started.outcome !== "applied") {
+        release(tx, { ...key, reason: "model_start_failed" }, this.#budget);
+        return { ok: false as const, reason: started.reason ?? "start_denied", revoked: false };
+      }
+      return { ok: true as const };
+    });
+    if (!prepared.ok) {
+      if (prepared.revoked) {
+        this.store.transaction((tx) => this.#invalidateTx(tx, question.questionId, prepared.reason, at));
+      }
+      return { advice: null, calls: 0, revoked: prepared.revoked, reason: prepared.reason };
+    }
+    const remaining = this.#remaining();
+    let advice: ResearchModelAdvice | null = null;
+    let failed = false;
+    try {
+      advice = await model.advise({
+        kind: "strategy_review", questionId: question.questionId, roundId, trigger,
+        claims: claims.map((claim) => ({ claimRef: claim.claimRef, text: claim.text })),
+        evidence: [...evidence], gaps: [...gaps], excludedHypotheses: question.excludedHypotheses,
+        stallCount: question.stallCount,
+        remaining: { externalRead: remaining.externalRead, researchModel: remaining.researchModel },
+      }, signal);
+    } catch {
+      failed = true;
+    }
+    const settleAt = this.#now();
+    const settled = this.store.transaction((tx) => {
+      const current = this.#question(tx, question.questionId);
+      if (!current) {
+        settle(tx, { ...key, outcome: "stale", reason: "unknown_question" }, this.#budget);
+        return { revoked: true, reason: "unknown_question" as string | null };
+      }
+      const auth = this.#authorize(current, settleAt);
+      this.#recordGrant(tx, current, auth, settleAt);
+      if (!auth.allowed) {
+        settle(tx, { ...key, outcome: "stale", reason: auth.reason ?? "not_authorized" }, this.#budget);
+        this.#invalidateTx(tx, current.questionId, auth.reason ?? "not_authorized", settleAt);
+        return { revoked: true, reason: auth.reason ?? "not_authorized" as string | null };
+      }
+      settle(tx, {
+        ...key, outcome: failed ? "failed" : advice ? "accepted" : "failed",
+        reason: failed ? "model_failed" : advice ? null : "model_empty",
+      }, this.#budget);
+      return { revoked: false, reason: null };
+    });
+    if (settled.revoked) {
+      return { advice: null, calls: 1, revoked: true, reason: settled.reason };
+    }
+    return { advice: failed ? null : advice, calls: 1, revoked: false, reason: null };
+  }
+}
+
+// Local plan draft stored in `research_round.plan_json`. It is the exact
+// subset W07 consumes and is replayed only for the same authorization version.
+type QuestionSetup =
+  | { kind: "skip" }
+  | { kind: "denied"; auth: ResearchAuthorization }
+  | {
+    kind: "no_step"; auth: ResearchAuthorization; unresolved: boolean; allResolved: boolean;
+    question: ResearchQuestionRecord;
+  }
+  | {
+    kind: "ready"; auth: ResearchAuthorization; roundId: string; plan: ResearchSourceCheckPlanDraft;
+    question: ResearchQuestionRecord;
+  };
+
+interface ResearchPendingTarget {
+  canonicalUrl: string;
+  sourceType?: string;
+  sourceId?: string | null;
+  known?: ResearchSourceRecord | null;
+}
+
+interface ResearchSourceCheckPlanDraft {
+  action: "search" | "read";
+  query?: {
+    terms: string[]; sourceTypes: string[]; origins: string[]; applicableWindow: ResearchWindow | null;
+  };
+  targets?: { canonicalUrl: string; sourceType?: string; sourceId?: string | null; known?: ResearchSourceRecord | null }[];
+  known?: Record<string, ResearchSourceRecord>;
+  maxReads: number;
+}
+
+interface ResearchSourceCheckPlanForPort extends ResearchSourceCheckPlanDraft {
+  questionId: string;
+  roundId: string;
+  subject: string;
+  grantRevision: string;
+  claimIds: string[];
+  excludedHypotheses: string[];
+  cursor: string | null;
+}
+
+export type ResearchModelAdviceEvidence = {
+  claimRef: string; sourceId: string; canonicalUrl: string; version: string; quote: string;
+  originFamily: string | null; role: string;
+};

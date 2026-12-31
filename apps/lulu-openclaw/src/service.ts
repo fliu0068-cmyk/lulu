@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, lstatSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import { Initiative, type Opening, type Receipt, type Turn } from "../core/index.ts";
+import {
+  Initiative, type Opening, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
+} from "../core/index.ts";
 import { main, sessionKey, ownerSource, weixinMessageId, type Config, type TurnContext } from "./config.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
@@ -35,6 +37,16 @@ export interface Port {
   recheck?: typeof guardedRead;
 }
 
+export interface ServiceResearchOptions {
+  /**
+   * Explicitly constructed layer-10 research scheduler (W08). The host owns
+   * its W01 store, W03 grants, W04 budget, W05 compute and W07 source ports.
+   */
+  scheduler: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  /** Optional research wake period; defaults to 30 minutes. */
+  intervalMinutes?: number;
+}
+
 export interface ServiceOptions {
   /**
    * Explicit opt-in for the layer-10 joint observation capability. When it is
@@ -42,6 +54,13 @@ export interface ServiceOptions {
    * layer-10 store is opened.
    */
   layer10?: Layer10Options;
+  /**
+   * Explicit opt-in for layer-10 research scheduling. Research is scheduled
+   * independently from opening: `proactive`, quiet hours, busy state and the
+   * opening allowance never gate an authorized research round. When omitted
+   * the preview behavior is unchanged.
+   */
+  research?: ServiceResearchOptions;
 }
 
 function fingerprint(values: unknown[]) {
@@ -91,6 +110,8 @@ export class Service {
   #inbox?: string;
   #inboxError = false;
   #review?: AbortController;
+  #researchRun?: AbortController;
+  readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   readonly #layer10?: Layer10Observer;
@@ -106,6 +127,12 @@ export class Service {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
         schedule: (job) => port.schedule(job), model: port.model,
       }, options.layer10);
+    }
+    if (options.research) {
+      this.#research = options.research.scheduler;
+      const period = (options.research.intervalMinutes ?? 30) * 60_000;
+      // Research is scheduled even when preview openings are disabled.
+      port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
     }
     if (c.proactive) {
       if (c.weixin) {
@@ -214,12 +241,41 @@ export class Service {
   reset() {
     this.#resetPreview();
     this.#layer10?.resetSession();
+    // A reset aborts in-flight research; the W03 reset has revoked old grants,
+    // so the next wake re-authorizes and invalidates old derived evidence.
+    this.#researchRun?.abort();
+    this.#research?.sessionReset();
   }
 
   close() {
     this.#closed = true;
     this.#resetPreview();
     this.#layer10?.shutdown();
+    this.#researchRun?.abort();
+    this.#research?.abort();
+  }
+
+  /**
+   * Explicit opt-in research wake. It does not wait for chat attention, owner
+   * idleness, quiet hours or the opening allowance; each round re-checks its
+   * W03/W06 permission and reserves W04 budget before any source or model call.
+   */
+  async research(): Promise<ResearchCycleResult | undefined> {
+    const port = this.#port;
+    const scheduler = this.#research;
+    if (!scheduler || this.#closed || this.#researchRun || port.signal.aborted) return;
+    const controller = new AbortController();
+    this.#researchRun = controller;
+    try {
+      const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
+      if (result.wake !== "idle") port.log("research-" + result.wake);
+      return result;
+    } catch {
+      port.log("research-unavailable");
+      return;
+    } finally {
+      if (this.#researchRun === controller) this.#researchRun = undefined;
+    }
   }
 
   /** Test/diagnostic view of the opt-in layer-10 path. Never exposes owner text. */
