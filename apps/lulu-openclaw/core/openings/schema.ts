@@ -3,7 +3,7 @@
 // schema is never altered and no table here duplicates chat content.
 
 export const OPENINGS_RULE_VERSION = "c10@1.0";
-export const OPENINGS_SCHEMA_VERSION = 1;
+export const OPENINGS_SCHEMA_VERSION = 2;
 
 export const OPENING_TABLES = [
   "opening_meta",
@@ -12,6 +12,7 @@ export const OPENING_TABLES = [
   "opening_proposal",
   "opening_attempt_link",
   "opening_invitation",
+  "opening_invitation_evidence",
   "opening_feedback",
   "opening_activity",
   "opening_cooldown",
@@ -130,10 +131,47 @@ CREATE TABLE IF NOT EXISTS opening_invitation (
   response_state TEXT NOT NULL,
   response_root_id TEXT,
   attributed INTEGER NOT NULL DEFAULT 0,
+  base_state TEXT NOT NULL DEFAULT 'pending',
+  visible_at INTEGER,
+  window_ended_at INTEGER,
+  window_start INTEGER,
+  window_end INTEGER,
+  busy_at INTEGER,
+  unknown_at INTEGER,
+  invisible_at INTEGER,
+  last_evidence_kind TEXT,
+  last_evidence_id TEXT,
+  last_evidence_ref TEXT,
+  response_source TEXT,
+  response_evidence_ref TEXT,
+  response_observed_at INTEGER,
+  ineligible_reason TEXT,
+  ineligible_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS opening_invitation_state ON opening_invitation(response_state, invited_at);
+CREATE TABLE IF NOT EXISTS opening_invitation_evidence (
+  evidence_id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL,
+  invitation_id TEXT NOT NULL,
+  proposal_id TEXT,
+  source TEXT NOT NULL,
+  trust TEXT NOT NULL,
+  observed_at INTEGER NOT NULL,
+  window_start INTEGER,
+  window_end INTEGER,
+  evidence_ref TEXT NOT NULL,
+  root_id TEXT,
+  attributed INTEGER NOT NULL DEFAULT 0,
+  disposition TEXT NOT NULL,
+  reason TEXT,
+  state_changed INTEGER NOT NULL DEFAULT 0,
+  detail TEXT,
+  recorded_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS opening_invitation_evidence_attempt ON opening_invitation_evidence(attempt_id, recorded_at);
 CREATE TABLE IF NOT EXISTS opening_feedback (
   invitation_id TEXT NOT NULL,
   axis TEXT NOT NULL,
@@ -175,3 +213,29 @@ CREATE TABLE IF NOT EXISTS opening_cooldown (
 export function openingsSchemaVersionStatement(): string {
   return `PRAGMA user_version`;
 }
+
+/**
+ * Columns added to the existing `opening_invitation` table after schema v1.
+ * `CREATE TABLE IF NOT EXISTS` never alters an existing table, so the book
+ * adds any missing column lazily inside its W01 transaction. All additions are
+ * nullable (or carry a default) so old rows and W12 migration fixtures remain
+ * valid without a separate migration step.
+ */
+export const OPENING_INVITATION_COLUMN_MIGRATIONS: Readonly<Record<string, string>> = Object.freeze({
+  base_state: "TEXT NOT NULL DEFAULT 'pending'",
+  visible_at: "INTEGER",
+  window_ended_at: "INTEGER",
+  window_start: "INTEGER",
+  window_end: "INTEGER",
+  busy_at: "INTEGER",
+  unknown_at: "INTEGER",
+  invisible_at: "INTEGER",
+  last_evidence_kind: "TEXT",
+  last_evidence_id: "TEXT",
+  last_evidence_ref: "TEXT",
+  response_source: "TEXT",
+  response_evidence_ref: "TEXT",
+  response_observed_at: "INTEGER",
+  ineligible_reason: "TEXT",
+  ineligible_at: "INTEGER",
+});
