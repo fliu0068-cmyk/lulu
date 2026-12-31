@@ -11,7 +11,7 @@ used. Every harness removes its temporary directory.
 | `gateway.test.mjs` | Preview baseline: direct answer, tool round trip, notes, reminder tool, device offline/online, 503/overflow, one assistant opening and next-turn reference. | `npm --prefix apps/lulu-openclaw run test:gateway` with `LULU_TEST_SEARCH_PLUGIN` pointing at the installed plugin. |
 | `profile.test.mjs` | Profile generator / launch checks (with `apps/lulu-weixin` tests). | `node --test apps/lulu-weixin/test/*.test.mjs apps/lulu-openclaw/integration/profile.test.mjs` |
 | `weixin-replay.mjs` | 17 offline WeChat replay scenarios (duplicate id, wrong sender/account, background, mapping losses). | `networkAttempts:0`. |
-| `layer10-e2.test.mjs` | W13 E2: P01.c latency (preview / all-off / observation-on with 5 s background delay, 3 warmups + 30 interleaved samples), P12.d marker scan (host log + all Lulu-owned store files), J1 steps 1–2 (one `别了` ambiguity → A-only hold + one question, crash and restart preserved). | `node --test apps/lulu-openclaw/integration/layer10-e2.test.mjs` (about 2–3 min). |
+| `layer10-e2.test.mjs` | W13 E2: P01.a all layer-10 switches off (direct/tool/note/reminder/device, zero observation), P01.c latency (preview / all-off / observation-on with 5 s background delay, 3 warmups + 30 interleaved samples), P12.d marker scan (host log + all Lulu-owned store files), J1 steps 1–2 (one `别了` ambiguity → A-only hold + one question, crash and restart preserved), J1 step 3 (test clock: R at 10:05 once + 10:30 W10 comparison skip with preset grants). | `node --test apps/lulu-openclaw/integration/layer10-e2.test.mjs` (about 3–4 min). |
 | `fixture.mjs` | Local synthetic provider shared by the harnesses. `plan.observeDelayMs` / `plan.chatDelayMs` inject the P01.c delays; `plan.layer10Items` scripts a valid `observation.v1` reply. | Never opens a network socket off loopback. |
 
 ## W13 E2 limits recorded (not faked)
@@ -26,6 +26,10 @@ used. Every harness removes its temporary directory.
   and no fixed clock is exposed. **J1 steps 3–4, J2 and P09.d/P10.e** could not
   run as continuous E2 sequences; owner E1 evidence is listed in
   `work/w13/W13-E2-结果.json`.
+  A **test-only** switch now exists (see below): J1 step 3 and P01.a run under
+  a controllable clock/scheduler. J1 step 4 and J2 still lack an owner-facing
+  entry that registers research questions / grants or answers W03
+  clarifications (B0004), so they stay blocked.
 - Production has no owner-facing entry that registers research questions,
   grants or answers W03 clarifications (S7 F3). `research`/`reflection`/`opening`
   books are assembled in `index.ts`/`service.ts`, and an `ObservationCatalog`
@@ -50,3 +54,37 @@ used. Every harness removes its temporary directory.
   evidence root from that inbound event and calls W10
   `recordInvitationResponse` (attributed `replied`), so invitation/cooldown
   state can recompute. Unmapped/short replies never change attribution.
+
+## Test-only controllable clock / scheduler (W13 independent item ①)
+
+Production default is unchanged: without the environment variable below,
+`index.ts` passes the host `scheduler.now()` and `scheduler.schedule` straight
+to the Service and the reminder gate. The switch is **not** plugin config, is
+not reachable from chat, and is read only from the operator process
+environment before the plugin services start:
+
+- `LULU_TEST_CONTROL_PORT=<loopback port>` enables a small HTTP control
+  endpoint bound to `127.0.0.1` and replaces the Service's `now()`/7
+  `schedule()` with a controllable clock and job table. Plugin services that
+  use `scheduler.now()` (the reminder gate) see the same clock through a
+  narrow proxy; no other host API is changed.
+- `LULU_TEST_CONTROL_NOW=<epoch ms>` (optional) sets the initial test time
+  before the first service starts so jobs are scheduled relative to it.
+
+Endpoints (JSON only; job ids, due times and outcomes, never owner text):
+
+```
+GET  /state    -> { now, busy, jobs: [{id, dueAt, everyMs}], history }
+POST /set      -> { now }   set test wall time
+POST /advance  -> { ms }    advance test wall time
+POST /run-due  -> run all due jobs in (dueAt, id) order
+POST /run      -> { id }    run one registered job now
+```
+
+Host cron reminders are not in the Service job table: the test uses the host
+CLI RPC `cron.run { id, mode: "force" }` after advancing the test clock. The
+reminder gate's own `now()` is the test clock, so its `now >= due` check and the
+30-minute owner-turn window are consistent with the Service admission time.
+
+This switch is only for the E2 harness. It is not a product feature and is not
+documented for owners.

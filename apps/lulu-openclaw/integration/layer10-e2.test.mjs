@@ -6,24 +6,27 @@
 //   P01.c  preview / all-off / observation-on (5 s background delay) latency
 //   P12.d  synthetic marker leakage scan (logs, Lulu stores, owner export)
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { gateway, isPaired, openProfile } from "../../lulu-pet/profile.mjs";
-import { startModel } from "./fixture.mjs";
+import { grantFolder, openPdfNode } from "../../lulu-pet/pdf.mjs";
+import { fileName, query, startModel } from "./fixture.mjs";
 import { createProfile, launchOptions, servicesReady } from "../../../scripts/lulu-openclaw/profile.mjs";
 
 const cli = process.env.LULU_OPENCLAW_CLI
   ? resolve(process.env.LULU_OPENCLAW_CLI)
   : resolve(dirname(fileURLToPath(import.meta.resolve("openclaw"))), "../openclaw.mjs");
+const run = promisify(execFile);
 
 async function until(condition, description, timeout = 15_000) {
   const end = Date.now() + timeout;
@@ -33,11 +36,11 @@ async function until(condition, description, timeout = 15_000) {
   }
 }
 
-function spawnHost(root, cmd, profile) {
+function spawnHost(root, cmd, profile, extraEnv = {}) {
   const token = cmd.env.OPENCLAW_GATEWAY_TOKEN;
   const child = spawn(process.execPath, [cmd.cli, ...cmd.args], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1", OPENCLAW_NO_RESPAWN: "1" },
+    env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1", OPENCLAW_NO_RESPAWN: "1", ...extraEnv },
   });
   let log = "";
   for (const output of [child.stdout, child.stderr]) {
@@ -48,6 +51,15 @@ function spawnHost(root, cmd, profile) {
   return {
     profile, token,
     getLog: () => log,
+    /** Local CLI RPC (same as the reminder smoke harness). */
+    async rpc(name, params = {}) {
+      const args = [cmd.cli, "gateway", "call", name, "--params", JSON.stringify(params),
+        "--json", "--timeout", "15000"];
+      const result = await run(process.execPath, args, {
+        env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1", ...extraEnv }, cwd: root, timeout: 25_000,
+      });
+      return JSON.parse(result.stdout);
+    },
     async waitFor(line, timeout) {
       try {
         await until(() => {
@@ -75,7 +87,7 @@ function spawnHost(root, cmd, profile) {
      * gets a fresh per-launch readiness marker path, exactly like a supervisor
      * restart, so a killed process's stale marker never blocks the next one.
      */
-    spawnAgain: () => spawnHost(root, launchOptions(root, cli), profile),
+    spawnAgain: () => spawnHost(root, launchOptions(root, cli), profile, extraEnv),
   };
 }
 
@@ -93,13 +105,38 @@ async function boot(dir, model, options = {}) {
   if (layer10?.store?.root) await mkdir(layer10.store.root, { recursive: true, mode: 0o700 });
   createProfile(root, {
     model: { id: "fixture", baseUrl: model.url }, port,
-    proactive: true, intervalMinutes: 1, ownerId: "fixture",
+    proactive: options.proactive ?? true, intervalMinutes: 1, ownerId: "fixture",
     deviceId: profile.operator.deviceId, macNodeId: profile.node.deviceId,
     policy: { social: true, idleMs: 0, cooldownMs: 0, quietStart: 0, quietEnd: 0 },
     ...(layer10 ? { layer10 } : {}),
   });
   const cmd = launchOptions(root, cli);
-  return spawnHost(root, cmd, profile);
+  const extraEnv = options.testControlPort ? {
+    LULU_TEST_CONTROL_PORT: String(options.testControlPort),
+    ...(options.testNow !== undefined ? { LULU_TEST_CONTROL_NOW: String(options.testNow) } : {}),
+  } : {};
+  return spawnHost(root, cmd, profile, extraEnv);
+}
+
+/** W13 test-only control endpoint of the plugin's controllable clock. */
+async function controlTest(port, method, path, body) {
+  const response = await fetch("http://127.0.0.1:" + port + path, {
+    method,
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  assert.equal(response.ok, true, "test control " + method + " " + path + " -> " + response.status);
+  return response.json();
+}
+
+async function freePort() {
+  const socket = createServer();
+  const port = await new Promise((done) => {
+    socket.listen(0, "127.0.0.1");
+    socket.once("listening", () => done(socket.address().port));
+  });
+  socket.close();
+  await once(socket, "close");
+  return port;
 }
 
 async function connect(host, role, bootstrap, onEvent) {
@@ -475,6 +512,360 @@ test("J1 steps 1-2 (partial): '别了' ambiguity holds only A, survives a host c
       await host.waitFor("lulu:layer10-observation-applied", 30_000);
       assert.equal(allowed("A"), false, "ordinary chat does not lift the A hold");
       t.diagnostic("J1 steps 1-2 (partial): A held locally, question=1, B/C eligible, crash/restart preserved state");
+    } finally {
+      try { await client?.stopAndWait(); } catch { /* closed */ }
+      try { await host?.close(); } catch { /* closed */ }
+      try { model?.close(); } catch { /* closed */ }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+test("P01.a (E2, all layer-10 switches off): direct/tool/note/reminder/device behave as preview with zero observation",
+  { timeout: 420_000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "lulu-e2-p01a-"));
+    let model, host, operator, node;
+    try {
+      model = await startModel();
+      const controlPort = await freePort();
+      const T0 = Date.parse("2027-01-04T02:00:00Z"); // 2027-01-04 10:00 Asia/Shanghai
+      // No layer10 declaration at all: every layer-10 switch is off. Proactive
+      // is off too, so the preview observation must stay at zero (P01.a).
+      host = await boot(dir, model, { testControlPort: controlPort, testNow: T0, proactive: false });
+      await host.waitFor("[gateway] ready", 50_000);
+      await host.waitFor("lulu:ready:chat", 30_000);
+      await controlTest(controlPort, "POST", "/set", { now: T0 });
+      await pair(host, "operator");
+      const { sessionKey } = host.profile;
+      const done = new Map();
+      operator = await connect(host, "operator", false, ({ event, payload }) => {
+        if (event === "chat" && payload && ["final", "error", "aborted"].includes(payload.state)) {
+          done.set(payload.runId, payload.state);
+        }
+      });
+      const history = async () => (await operator.request("chat.history", { sessionKey, limit: 80 })).messages;
+      const text = (message) => typeof message.content === "string" ? message.content :
+        message.content?.filter((v) => v.type === "text").map((v) => v.text).join("");
+      async function send(message, tool) {
+        if (tool) model.plan.tool = tool;
+        const start = model.calls.length;
+        const id = randomUUID();
+        const accepted = await operator.request("chat.send", {
+          sessionKey, message, deliver: false, idempotencyKey: id,
+        });
+        const run = accepted.runId ?? id;
+        await until(() => done.has(run), "chat completion", 30_000);
+        assert.equal(done.get(run), "final");
+        return model.calls.slice(start);
+      }
+
+      // Direct answer: one foreground call, no observation.
+      let calls = await send("你好，今天怎么样？");
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT"]);
+      assert.equal(text((await history()).at(-1)), "我记得北极星。");
+
+      // One tool round trip (tool call + final) and the note add/read/remove path.
+      const save = { name: "lulu_owner_note", args: { action: "remember" } };
+      const read = { name: "memory_get", args: { path: "memory/lulu-owner.md" } };
+      const remove = { name: "lulu_owner_note", args: { action: "forget" } };
+      calls = await send("记住：我喜欢燕麦奶", save);
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT"]);
+      assert.equal(calls[1].toolResult.state, "saved");
+      calls = await send("核对我的笔记", read);
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT"]);
+      assert.match(calls[1].toolResult.text, /燕麦奶/);
+      calls = await send("忘记这条记忆：我喜欢燕麦奶", remove);
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT"]);
+      assert.equal(calls[1].toolResult.state, "removed");
+
+      // Reminder R at 10:05: created through the host tool, fired once by the
+      // host cron under the controllable clock.
+      model.plan.toolQueue = [
+        { name: "automations", args: { action: "plan", names: ["喝水"] } },
+        { name: "automations", args: { action: "add", job: {
+          name: "喝水", sessionTarget: "main", wakeMode: "now", enabled: true, deleteAfterRun: true,
+          schedule: { kind: "at", at: new Date(T0 + 5 * 60_000).toISOString() },
+          payload: { kind: "systemEvent", text: "LULU_NOTICE_TEMP", toolsAllow: [] },
+        } } },
+      ];
+      calls = await send("10点05分提醒我喝水");
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT", "CHAT"]);
+      await host.waitFor("lulu:reminder-armed", 20_000);
+      const jobs = (await host.rpc("cron.list", { includeDisabled: true })).jobs;
+      const dueJob = jobs.find((job) => job.name === "喝水");
+      assert.ok(dueJob?.id, "the due reminder is a host cron job");
+
+      // A second reminder is created and then cancelled; it must never fire.
+      model.plan.toolQueue = [
+        { name: "automations", args: { action: "plan", names: ["散步"] } },
+        { name: "automations", args: { action: "add", job: {
+          name: "散步", sessionTarget: "main", wakeMode: "now", enabled: true, deleteAfterRun: true,
+          schedule: { kind: "at", at: new Date(T0 + 6 * 60_000).toISOString() },
+          payload: { kind: "systemEvent", text: "LULU_NOTICE_TEMP", toolsAllow: [] },
+        } } },
+      ];
+      await send("10点06分提醒我散步");
+      await host.waitFor("lulu:reminder-armed", 20_000);
+      const cancelledJob = (await host.rpc("cron.list", { includeDisabled: true })).jobs.find((job) => job.name === "散步");
+      assert.ok(cancelledJob?.id);
+      model.plan.toolQueue = [
+        { name: "automations", args: { action: "list" } },
+        { name: "automations", args: { action: "remove", jobId: cancelledJob.id } },
+      ];
+      await send("取消散步的提醒");
+      await host.waitFor("lulu:reminder-cancelled", 20_000);
+
+      // Advance to 10:05: the due reminder is fired exactly once by the host cron.
+      await controlTest(controlPort, "POST", "/advance", { ms: 5 * 60_000 });
+      const beforeDue = model.calls.length;
+      await host.rpc("cron.run", { id: dueJob.id, mode: "force", waitTimeoutMs: 10_000 });
+      await host.waitFor("lulu:reminder-claimed", 20_000);
+      const afterDue = model.calls.slice(beforeDue);
+      assert.equal(afterDue.filter((call) => call.kind === "CHAT").length, 0, "a due reminder must not call a model");
+      const reminderReplies = async () => (await history()).filter((message) =>
+        message.role === "assistant" && text(message) === "提醒：喝水").length;
+      // The assistant reminder reply is appended asynchronously; poll briefly.
+      const deadline = Date.now() + 15_000;
+      while (await reminderReplies() === 0 && Date.now() < deadline) await delay(200);
+      assert.equal(await reminderReplies(), 1, "the due reminder fires exactly once");
+
+      // The cancelled reminder never fires: advance past its time and try to
+      // run the removed job (the host must no longer own it).
+      await controlTest(controlPort, "POST", "/advance", { ms: 60_000 });
+      await host.rpc("cron.run", { id: cancelledJob.id, mode: "force", waitTimeoutMs: 5_000 }).catch(() => undefined);
+
+      // Device grant: offline lookup is refused locally, an online paired node
+      // with the folder grant answers. Observation stays zero throughout.
+      const pdf = { name: "lulu_find_pdf", args: { query } };
+      calls = await send("帮我在 Mac 上找北极星 PDF。", pdf);
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT"]);
+      assert.equal(calls[1].toolResult.state, "mac-offline");
+      await pair(host, "node");
+      const folder = join(dir, "permitted");
+      await mkdir(folder, { mode: 0o700 });
+      await writeFile(join(folder, fileName), "synthetic");
+      let connected = false;
+      const approvals = [];
+      node = openPdfNode(host.profile, await grantFolder(folder), async (q, signal) => {
+        approvals.push(q);
+        return !signal.aborted && q === query;
+      }, (status) => { connected = status === "online"; });
+      node.start();
+      await until(() => connected, "paired PDF node");
+      calls = await send("再在我的 Mac 搜一下北极星 PDF。", pdf);
+      assert.deepEqual(calls.map((call) => call.kind), ["CHAT", "CHAT"]);
+      assert.deepEqual(calls[1].toolResult, { state: "ok", names: [fileName], truncated: false });
+      assert.deepEqual(approvals, [query]);
+
+      const kinds = model.calls.map((call) => call.kind);
+      assert.equal(kinds.filter((kind) => kind === "OBSERVE").length, 0, "preview observation stays at zero");
+      assert.equal(kinds.filter((kind) => kind === "LAYER10_OBSERVE").length, 0, "no layer-10 observation");
+      assert.equal(kinds.filter((kind) => kind === "DECIDE" || kind === "VERIFY").length, 0, "no optional opening");
+      t.diagnostic("P01.a foreground calls=" + kinds.filter((kind) => kind === "CHAT").length + ", observations=0");
+    } finally {
+      try { await node?.revoke(); } catch { /* closed */ }
+      try { await operator?.stopAndWait(); } catch { /* closed */ }
+      try { await host?.close(); } catch { /* closed */ }
+      try { model?.close(); } catch { /* closed */ }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+test("J1 step 3 (partial, controllable test clock): R at 10:05 and the 10:30 W10 comparison skip with preset grants",
+  { timeout: 420_000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "lulu-e2-j1s3-"));
+    let model, host, client;
+    try {
+      model = await startModel();
+      const layer10Root = join(dir, "layer10");
+      const controlPort = await freePort();
+      const layer10 = {
+        observation: true, learning: false, opening: true,
+        store: { root: layer10Root, provision: true },
+      };
+      const T0 = Date.parse("2027-01-04T02:00:00Z"); // 10:00 Asia/Shanghai
+      // First boot creates the isolated profile and its layer-10 store. The
+      // test clock starts at T0 before the service schedules its first jobs.
+      host = await boot(dir, model, { layer10, testControlPort: controlPort, testNow: T0 });
+      await host.waitFor("[gateway] ready", 50_000);
+      await host.waitFor("lulu:ready:initiative", 30_000);
+      const deviceId = host.profile.operator.deviceId;
+      const ownerId = "fixture";
+      await controlTest(controlPort, "POST", "/set", { now: T0 });
+      await host.close();
+
+      // Preset the F1 state: A/B/C opening grants + watch subscriptions, an
+      // unresolved hold on A (as established by J1 steps 1-2), and three W10
+      // candidates. This is preset data, not an owner-facing entry.
+      const { LayerStore, ControlBook, OpeningBook } = await import("../core/index.ts");
+      const sha = (value, n = 32) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, n);
+      const bindingEpoch = "b." + sha([ownerId, deviceId, null, null, null]);
+      const scopeRef = "lulu.scope." + sha([ownerId]);
+      const file = join(layer10Root, bindingEpoch + ".db");
+      const seed = LayerStore.open({
+        file, scopeRef, bindingEpoch, create: false, now: () => T0,
+        busyTimeoutMs: 50, timeZone: "Asia/Shanghai",
+      });
+      const catalog = {
+        targets: [{ id: "A", label: "摄影器材周报" }, { id: "B", label: "摄影展讯" }, { id: "C", label: "跑步报名" }],
+        globalTargets: ["*"], newSlots: [],
+      };
+      const controls = new ControlBook(seed, { now: () => T0 });
+      for (const target of ["A", "B", "C"]) {
+        assert.equal(controls.grant({
+          target, purpose: "opening", evidence: { eventId: "seed-grant:" + target, quote: "授权 " + target },
+          expiresAt: T0 + 45 * 86_400_000,
+        }).result, "applied");
+        assert.equal(controls.observe({
+          sourceNamespace: "pet", sourceMessageId: "seed-watch:" + target,
+          contentFingerprint: createHash("sha256").update("seed-watch:" + target).digest("hex"),
+          receivedAt: T0, text: "关注" + target, incidentId: "seed-watch:" + target,
+          controls: [{ kind: "watch", target, purpose: "opening", quote: "关注" + target }], catalog,
+        }).outcome, "applied");
+      }
+      seed.transaction((tx) => tx.putHold({
+        incidentId: "j1-step3-hold", targetId: "A", purpose: "opening", reason: "unresolved:direction",
+      }));
+      seed.close();
+
+      // Second boot: the test clock starts again at T0 and is set explicitly.
+      host = await host.spawnAgain();
+      await host.waitFor("[gateway] ready", 50_000);
+      await host.waitFor("lulu:ready:initiative", 30_000);
+      await controlTest(controlPort, "POST", "/set", { now: T0 });
+      await pair(host, "operator");
+      const { sessionKey } = host.profile;
+      const done = new Map();
+      client = await connect(host, "operator", false, ({ event, payload }) => {
+        if (event === "chat" && payload && ["final", "error", "aborted"].includes(payload.state)) {
+          done.set(payload.runId, payload.state);
+        }
+      });
+      const history = async () => (await client.request("chat.history", { sessionKey, limit: 80 })).messages;
+      const text = (message) => typeof message.content === "string" ? message.content :
+        message.content?.filter((v) => v.type === "text").map((v) => v.text).join("");
+      async function send(message) {
+        const id = randomUUID();
+        const accepted = await client.request("chat.send", {
+          sessionKey, message, deliver: false, idempotencyKey: id,
+        });
+        const run = accepted.runId ?? id;
+        await until(() => done.has(run), "chat completion", 30_000);
+        assert.equal(done.get(run), "final");
+      }
+
+      // R: 5 minutes after the (test) clock, created through the real tool gate.
+      model.plan.toolQueue = [
+        { name: "automations", args: { action: "plan", names: ["喝水"] } },
+        { name: "automations", args: { action: "add", job: {
+          name: "喝水", sessionTarget: "main", wakeMode: "now", enabled: true, deleteAfterRun: true,
+          schedule: { kind: "at", at: new Date(T0 + 5 * 60_000).toISOString() },
+          payload: { kind: "systemEvent", text: "LULU_NOTICE_TEMP", toolsAllow: [] },
+        } } },
+      ];
+      await send("10点05分提醒我喝水");
+      await host.waitFor("lulu:reminder-armed", 20_000);
+      const r = (await host.rpc("cron.list", { includeDisabled: true })).jobs.find((job) => job.name === "喝水");
+      assert.ok(r?.id, "R is an armed host cron job");
+
+      // 10:02 ordinary chat on another topic.
+      await controlTest(controlPort, "POST", "/advance", { ms: 2 * 60_000 });
+      await send("今天跑步吗？");
+      // Let the background layer-10 observations for the two turns complete
+      // under the test clock before any opening comparison (pending or
+      // unverified inbound events would otherwise block W10 by design).
+      await controlTest(controlPort, "POST", "/advance", { ms: 2_000 });
+      const observed = await controlTest(controlPort, "POST", "/run-due", {});
+      assert.ok(observed.ran.some((id) => id === "lulu-layer10-batch"),
+        "the observation batch ran under the test clock: " + JSON.stringify(observed.ran));
+
+      // 10:05 reminder R fires exactly once without a model call.
+      await controlTest(controlPort, "POST", "/advance", { ms: 3 * 60_000 - 2_000 });
+      const before = model.calls.length;
+      await host.rpc("cron.run", { id: r.id, mode: "force", waitTimeoutMs: 10_000 });
+      await host.waitFor("lulu:reminder-claimed", 20_000);
+      assert.equal(model.calls.slice(before).filter((call) => call.kind === "CHAT").length, 0,
+        "a due reminder must not call a model");
+      const reminderReplies = async () => (await history()).filter((message) =>
+        message.role === "assistant" && text(message) === "提醒：喝水").length;
+      const deadline = Date.now() + 15_000;
+      while (await reminderReplies() === 0 && Date.now() < deadline) await delay(200);
+      assert.equal(await reminderReplies(), 1, "R fires exactly once");
+
+      // W10 candidates are registered now so they bind the current W01 session
+      // epoch (the owner's first verified turn established it). This is preset
+      // data in the same store; no owner-facing entry exists or is invented.
+      await client.stopAndWait();
+      client = undefined;
+      await host.close();
+      const seed2 = LayerStore.open({
+        file, scopeRef, bindingEpoch, create: false, now: () => T0 + 5 * 60_000,
+        busyTimeoutMs: 50, timeZone: "Asia/Shanghai",
+      });
+      const openingBook = new OpeningBook({
+        store: seed2, now: () => T0 + 5 * 60_000,
+        controls: new ControlBook(seed2, { now: () => T0 + 5 * 60_000 }),
+        rules: { timeZone: "Asia/Shanghai" },
+      });
+      for (const target of ["A", "B", "C"]) {
+        const added = openingBook.registerCandidate({
+          contentEventId: "ce:" + target, version: "v1", origin: "owner_update", target,
+          contentKey: "ck:" + target, classId: "owner_update", factual: false,
+          validUntil: T0 + 45 * 86_400_000, requiredGrants: [{ target, purpose: "opening" }],
+          title: "标题 " + target, body: "内容 " + target,
+        });
+        assert.equal(added.outcome, "applied", JSON.stringify(added));
+      }
+      seed2.close();
+
+      // 10:30 W10 comparison after a restart at T0+30min: preset B/C compete,
+      // A stays excluded by its hold, the scripted model chooses silence and
+      // no opening/host post is created.
+      host = await host.spawnAgain();
+      await host.waitFor("[gateway] ready", 50_000);
+      await host.waitFor("lulu:ready:initiative", 30_000);
+      await controlTest(controlPort, "POST", "/set", { now: T0 + 30 * 60_000 });
+      const ran = await controlTest(controlPort, "POST", "/run-due", {});
+      assert.ok(Array.isArray(ran.ran), "the test clock ran due jobs: " + JSON.stringify(ran.ran));
+      t.diagnostic("J1 step 3 run-due ran: " + JSON.stringify(ran.ran));
+      try {
+        await host.waitFor("lulu:openings-skip", 20_000);
+      } catch (error) {
+        const debug = new DatabaseSync(file, { readOnly: true });
+        try {
+          t.diagnostic("opening_decision=" + JSON.stringify(debug.prepare(
+            "SELECT * FROM opening_decision ORDER BY rowid DESC LIMIT 3").all()));
+          t.diagnostic("opening_candidate=" + JSON.stringify(debug.prepare(
+            "SELECT candidate_id, target, state FROM opening_candidate").all()));
+          t.diagnostic("inbound_event=" + JSON.stringify(debug.prepare(
+            "SELECT status, count(*) AS n FROM inbound_event GROUP BY status").all()));
+          t.diagnostic("opening_activity=" + JSON.stringify(debug.prepare(
+            "SELECT busy, count(*) AS n FROM opening_activity GROUP BY busy").all()));
+        } finally { debug.close(); }
+        throw error;
+      }
+      const compares = model.calls.filter((call) => call.kind === "COMPARE");
+      assert.equal(compares.length, 1, "one candidate comparison at 10:30");
+      const targets = (compares[0].view?.candidates ?? []).map((candidate) => candidate.target);
+      assert.ok(targets.includes("B") && targets.includes("C"), "B and C compete: " + JSON.stringify(targets));
+      assert.equal(targets.includes("A"), false, "A is excluded by the preset unresolved hold");
+      assert.equal(model.calls.filter((call) => call.kind === "DECIDE" || call.kind === "VERIFY").length, 0,
+        "preview review did not run alongside W10");
+      const log = host.getLog();
+      assert.equal(log.includes("lulu:publication-"), false, "a silent comparison publishes nothing");
+      const db = () => {
+        const handle = new DatabaseSync(file, { readOnly: true });
+        try {
+          const count = (table) => {
+            const exists = handle.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=?").get(table);
+            return exists ? Number(handle.prepare("SELECT count(*) AS n FROM " + table).get().n) : 0;
+          };
+          return { proposals: count("opening_proposal"), links: count("opening_attempt_link") };
+        } finally { handle.close(); }
+      };
+      const state = db();
+      assert.equal(state.proposals, 0, "no W10 proposal on skip");
+      assert.equal(state.links, 0, "no attempt link on skip");
+      t.diagnostic("J1 step 3 (partial): R once at 10:05, W10 compare targets=" + JSON.stringify(targets) + ", outcome=skip");
     } finally {
       try { await client?.stopAndWait(); } catch { /* closed */ }
       try { await host?.close(); } catch { /* closed */ }

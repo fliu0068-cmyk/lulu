@@ -37,6 +37,11 @@ export async function startModel() {
     // Scripted layer-10 observation JSON (array of item overrides keyed by
     // arrival order). Empty means the valid empty observation for every event.
     layer10Items: undefined,
+    // W13 W10 comparison: queue of tool calls consumed on successive CHAT
+    // requests (used for automations plan+add), and the reply to
+    // LULU_OPENING_COMPARE (default silent skip).
+    toolQueue: undefined,
+    compareReply: undefined,
   };
   const server = createServer(async (request, response) => {
     try {
@@ -58,7 +63,8 @@ export async function startModel() {
       const prompt = JSON.stringify(last.content);
       const kind = prompt.includes("Write the context checkpoint for this session now.") ? "CHECKPOINT"
         : prompt.includes("LULU_JOINT_OBSERVE_V1") ? "LAYER10_OBSERVE"
-          : ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
+          : prompt.includes("LULU_OPENING_COMPARE") ? "COMPARE"
+            : ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
       const joined = JSON.stringify(data.messages);
       const tools = data.tools?.map((t) => t.function?.name) ?? [];
       const call = { kind, turns: data.messages.length, tools, identity: joined.includes("噜噜"),
@@ -68,6 +74,10 @@ export async function startModel() {
         toolResult: last.role === "tool" ? JSON.parse(last.content) : undefined,
         firstAt: Date.now(), endAt: null };
       calls.push(call);
+      if (kind === "COMPARE") {
+        const text = typeof last.content === "string" ? last.content : JSON.stringify(last.content);
+        try { call.view = JSON.parse(text.split("\n").at(-1)); } catch { call.view = undefined; }
+      }
       if (kind === "CHAT" && plan.chatDelayMs) await delay(plan.chatDelayMs);
       if ((kind === "OBSERVE" || kind === "LAYER10_OBSERVE") && plan.observeDelayMs) await delay(plan.observeDelayMs);
       if (kind === "CHAT" && plan.overflow) {
@@ -84,12 +94,16 @@ export async function startModel() {
         response.end('{"error":{"type":"server_error","message":"local fixture unavailable"}}');
         return;
       }
-      if (kind === "CHAT" && plan.tool && tools.includes(plan.tool.name)) {
-        const { name, args } = plan.tool;
-        plan.tool = undefined;
-        stream(response, { role: "assistant", tool_calls: [{ index: 0, id: "call_" + randomUUID(), type: "function",
-          function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
-        return;
+      if (kind === "CHAT" && tools.length) {
+        const queue = Array.isArray(plan.toolQueue) ? plan.toolQueue : undefined;
+        const next = queue && queue.length ? queue[0] : plan.tool;
+        if (next && tools.includes(next.name)) {
+          if (queue && queue.length) queue.shift();
+          else plan.tool = undefined;
+          stream(response, { role: "assistant", tool_calls: [{ index: 0, id: "call_" + randomUUID(), type: "function",
+            function: { name: next.name, arguments: JSON.stringify(next.args) } }] }, "tool_calls");
+          return;
+        }
       }
       let content = {
         CHAT: reply,
@@ -97,6 +111,7 @@ export async function startModel() {
           ? { feedback: { kind: "appreciation", excerpt: feedback } } : {}) }),
         DECIDE: JSON.stringify({ action: "say", text: opening }),
         VERIFY: JSON.stringify({ grounded: true, curiosity: "天文" }),
+        COMPARE: JSON.stringify(plan.compareReply ?? { action: "skip" }),
       }[kind];
       if (kind === "LAYER10_OBSERVE") {
         const text = typeof last.content === "string" ? last.content : JSON.stringify(last.content);

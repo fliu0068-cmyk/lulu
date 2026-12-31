@@ -1,4 +1,5 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
   ControlBook, InterestBook, OpeningBook, ReflectionBook, ResearchBook, ResearchReflectionAdapter,
@@ -14,7 +15,7 @@ import { model } from "./src/model.ts";
 import { candidateUrl, guardedRead, research } from "./src/research.ts";
 import { PublicationBook } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
-import { approvedRoute, Service, type ServiceOptions } from "./src/service.ts";
+import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
 import { fallbackCompute } from "./src/compute/index.ts";
 import {
   SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
@@ -24,6 +25,157 @@ import {
 
 type Search = NonNullable<Parameters<typeof research>[1]>;
 type HostRead = (url: string, signal: AbortSignal) => Promise<{ url: string; title: string; excerpt: string } | null>;
+type ScheduledJob = Parameters<Port["schedule"]>[0];
+type PluginServiceDefinition = Parameters<OpenClawPluginApi["registerService"]>[0];
+type SchedulerLike = { now: () => number };
+type RawServiceStart = (context: Record<string, unknown> & { scheduler?: SchedulerLike }) => unknown;
+type RawServiceDefinition = { start?: RawServiceStart } & Record<string, unknown>;
+
+// ---- W13 test-only clock / scheduler ---------------------------------------
+//
+// The fixed host exposes a wall clock and real timers, so the 30-minute
+// research/opening/review jobs and the 2027 test dates cannot be reached by an
+// E2 harness. This is an *explicit, opt-in test switch*, never a product
+// configuration: it is enabled only when the operator process sets
+// LULU_TEST_CONTROL_PORT to a loopback port. An optional
+// LULU_TEST_CONTROL_NOW (epoch ms) sets the initial test time before the first
+// service starts. Without that variable `control` stays undefined and every
+// production path uses the host scheduler and its real `now()`; nothing here
+// is reachable from plugin JSON or chat.
+//
+// When enabled it binds 127.0.0.1:<port> with four small endpoints:
+//   GET  /state      -> { now, busy, jobs, history }
+//   POST /set        -> { now }            set test wall time (ms)
+//   POST /advance    -> { ms }             advance test wall time
+//   POST /run-due    -> run all due jobs in (dueAt, id) order
+//   POST /run        -> { id }             run one registered job now
+// Only job ids, due times and outcomes are exposed; no owner text, no secret.
+
+const TEST_CONTROL_ENV = "LULU_TEST_CONTROL_PORT";
+
+function testControlPort(): number | undefined {
+  const raw = process.env[TEST_CONTROL_ENV];
+  if (raw === undefined || !/^\d{1,5}$/u.test(raw)) return undefined;
+  const port = Number(raw);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
+}
+
+interface TestControl {
+  readonly now: () => number;
+  readonly schedule: (job: ScheduledJob) => void;
+}
+
+function startTestControl(port: number, log: (event: string) => void): TestControl {
+  // Optional initial test time (ms). Set before the plugin service starts so
+  // jobs are scheduled relative to the controlled clock from the first wake.
+  const initial = process.env.LULU_TEST_CONTROL_NOW;
+  let now = initial !== undefined && /^\d{13,15}$/u.test(initial) && Number.isSafeInteger(Number(initial))
+    ? Number(initial) : Date.now();
+  let busy = false;
+  const jobs = new Map<string, { job: ScheduledJob; dueAt: number }>();
+  const history: string[] = [];
+  const schedule = (job: ScheduledJob) => {
+    const delay = "delayMs" in job ? job.delayMs : Math.max(0, job.atMs - now);
+    jobs.set(job.id, { job, dueAt: now + delay });
+  };
+  const runOne = async (id: string, entry: { job: ScheduledJob; dueAt: number }): Promise<void> => {
+    jobs.delete(id);
+    try {
+      await entry.job.run();
+      history.push(id);
+    } catch {
+      history.push(id + "!");
+    }
+    const everyMs = "everyMs" in entry.job ? entry.job.everyMs : undefined;
+    if (everyMs !== undefined && everyMs > 0 && !jobs.has(id)) {
+      jobs.set(id, { job: entry.job, dueAt: now + everyMs });
+    }
+  };
+  const runDue = async (): Promise<string[]> => {
+    if (busy) throw Error("test-control-busy");
+    busy = true;
+    const ran: string[] = [];
+    try {
+      for (let guard = 0; guard < 64; guard++) {
+        const next = [...jobs.entries()].filter(([, entry]) => entry.dueAt <= now)
+          .sort((a, b) => a[1].dueAt - b[1].dueAt || a[0].localeCompare(b[0]))[0];
+        if (!next) break;
+        ran.push(next[0]);
+        await runOne(next[0], next[1]);
+      }
+    } finally {
+      busy = false;
+    }
+    return ran;
+  };
+  const reply = (response: ServerResponse, status: number, payload: unknown) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(payload));
+  };
+  const body = async (request: IncomingMessage): Promise<Record<string, unknown>> => {
+    let text = "";
+    for await (const chunk of request) {
+      text += String(chunk);
+      if (text.length > 16_384) throw Error("body_too_large");
+    }
+    if (!text) return {};
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("body_invalid");
+    return value as Record<string, unknown>;
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      try {
+        const url = request.url ?? "";
+        if (request.method === "GET" && url === "/state") {
+          reply(response, 200, {
+            now, busy,
+            jobs: [...jobs.entries()].map(([id, entry]) => ({
+              id, dueAt: entry.dueAt,
+              everyMs: "everyMs" in entry.job ? entry.job.everyMs : undefined,
+            })),
+            history: history.slice(-80),
+          });
+          return;
+        }
+        if (request.method === "POST" && (url === "/set" || url === "/advance" || url === "/run" || url === "/run-due")) {
+          const data = await body(request);
+          if (url === "/set") {
+            if (typeof data.now !== "number" || !Number.isSafeInteger(data.now) || data.now < 0) throw Error("bad_now");
+            now = data.now;
+          } else if (url === "/advance") {
+            if (typeof data.ms !== "number" || !Number.isSafeInteger(data.ms) || data.ms < 0
+              || data.ms > 366 * 86_400_000) throw Error("bad_ms");
+            now += data.ms;
+          } else if (url === "/run-due") {
+            reply(response, 200, { now, ran: await runDue() });
+            return;
+          } else {
+            if (typeof data.id !== "string") throw Error("bad_id");
+            const entry = jobs.get(data.id);
+            if (!entry) {
+              reply(response, 404, { now, reason: "unknown_job" });
+              return;
+            }
+            await runOne(data.id, entry);
+            reply(response, 200, { now, ran: [data.id] });
+            return;
+          }
+          reply(response, 200, { now });
+          return;
+        }
+        reply(response, 404, { reason: "not_found" });
+      } catch {
+        reply(response, 400, { reason: "bad_request" });
+      }
+    })();
+  });
+  server.on("error", () => log("test-clock-control-unavailable"));
+  server.listen(port, "127.0.0.1");
+  server.unref();
+  log("test-clock-control:" + port);
+  return { now: () => now, schedule };
+}
 
 /**
  * W13: the production W07 `SourceAdapter` over the fixed host's search port
@@ -167,7 +319,41 @@ export function register(api: OpenClawPluginApi) {
   }
   if (api.registrationMode !== "full") return;
   const mark = serviceReadiness(c);
-  installReminders(api, c, (run, session) => service?.reminderTurn(run, session),
+  const controlPort = testControlPort();
+  let control: TestControl | undefined;
+  // W13 test-only: when explicitly enabled, the reminder service's clock is
+  // the same controllable clock as the main service (its own scheduler.now is
+  // the host wall clock otherwise). No other api method is altered.
+  const remindersApi: OpenClawPluginApi = controlPort === undefined ? api : new Proxy(api, {
+    get(target, property) {
+      if (property === "registerService") {
+        return (raw: PluginServiceDefinition) => {
+          const definition = raw as unknown as RawServiceDefinition;
+          const start = definition.start;
+          if (typeof start !== "function") return target.registerService(raw);
+          const wrapped: RawServiceDefinition = {
+            ...definition,
+            start(context) {
+              const clock = context.scheduler;
+              if (!clock) return start(context);
+              const proxy = new Proxy(clock, {
+                get(target, field) {
+                  if (field === "now") return () => (control ? control.now() : target.now());
+                  const value = Reflect.get(target, field, target);
+                  return typeof value === "function" ? value.bind(target) : value;
+                },
+              });
+              return start({ ...context, scheduler: proxy });
+            },
+          };
+          return target.registerService(wrapped as unknown as PluginServiceDefinition);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  installReminders(remindersApi, c, (run, session) => service?.reminderTurn(run, session),
     ok => mark("reminders", ok));
   // OpenClaw's overflow recovery bypasses both maxRetries and compaction.enabled.
   // It can summarize twice and then replay an unanswered owner request.
@@ -182,6 +368,12 @@ export function register(api: OpenClawPluginApi) {
     start({ scheduler, stateDir, logger }) {
       mark("conversation", false);
       service?.close();
+      // W13 test-only switch: see the comment above startTestControl. Without
+      // LULU_TEST_CONTROL_PORT this is undefined and every call below uses the
+      // real host scheduler and wall clock.
+      if (controlPort !== undefined && !control) {
+        control = startTestControl(controlPort, (event) => logger.info("lulu:" + event));
+      }
       const system = runtime.system;
       const sources = c.publicSources ?? [];
       // Formal layer-10 configuration (W12). Every new capability defaults off;
@@ -302,8 +494,9 @@ export function register(api: OpenClawPluginApi) {
         } : {}),
       };
       service = new Service(c, {
-        directory: stateDir, signal: scheduler.signal, now: () => scheduler.now(),
-        schedule: (job) => { scheduler.schedule(job); },
+        directory: stateDir, signal: scheduler.signal,
+        now: () => (control ? control.now() : scheduler.now()),
+        schedule: (job) => { if (control) control.schedule(job); else scheduler.schedule(job); },
         log: (event) => logger.info("lulu:" + event),
         capture: (params) => system.captureSessionGeneration(params),
         session: (params) => runtime.agent.session.getSessionEntryAsync(params),

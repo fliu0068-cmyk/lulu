@@ -613,8 +613,8 @@ export class Service {
     this.#openingsRun = controller;
     try {
       const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
-      if (result.outcome === "say" || result.outcome === "defer" || result.outcome === "skip") {
-        port.log("openings-" + result.outcome);
+      if (["say", "defer", "skip", "blocked", "silent"].includes(result.outcome)) {
+        port.log("openings-" + result.outcome + (result.reason ? ":" + result.reason : ""));
       }
       if (result.outcome === "say" && result.proposal && this.#publication) {
         try {
@@ -872,6 +872,17 @@ export class Service {
         prompt.appendSystemContext += "\n先前的消息尚未核对，主动开场暂停。普通对话和显式提醒可继续。";
       }
       if (!active) {
+        // S7 F6 / W13: layer-10 observation is the single writer for this
+        // turn. Preview `apply` is never scheduled while #obs() is active, so
+        // a preview Ledger `turns` pending row here would have no consumer and
+        // would permanently block preview openings after a rollback. Do not
+        // write it. Historical preview rows (pending/stops/marks) are never
+        // touched: a pre-existing pending still blocks preview until it is
+        // explicitly reconciled (not deleted by this change).
+        if (this.#obs()) {
+          if (matched) this.#handoff(candidate);
+          return { ...prompt, prependContext: personaContext(core.persona(), core.lastOpening()) };
+        }
         const result = core.observe(turn);
         receipt.recorded = result === "pending" || result === "duplicate";
         if (receipt.recorded && matched) this.#handoff(candidate);
