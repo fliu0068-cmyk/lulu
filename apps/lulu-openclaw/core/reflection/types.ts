@@ -102,6 +102,12 @@ export interface ExperienceInput {
   readonly supportGroups?: readonly (readonly SupportRoot[])[];
   readonly ownerInstruction?: OwnerInstructionInput;
   readonly occurredAt?: number;
+  /** Experience whose promotion must be backed by independent control
+   *  validation (e.g. the first low-risk source-order experience). Legacy
+   *  declarations default to false so existing records keep their meaning. */
+  readonly requiresControl?: boolean;
+  /** Free-form provenance tag (e.g. "research_source_order"). */
+  readonly origin?: string;
 }
 
 export interface ExperienceRecordResult {
@@ -134,6 +140,8 @@ export interface ReflectionExperienceView {
   readonly statusReason: string | null;
   readonly expiresAt: number | null;
   readonly ownerInstruction: OwnerInstructionInput | null;
+  readonly requiresControl: boolean;
+  readonly origin: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -152,6 +160,15 @@ export interface TrialInput {
   readonly supportRoots?: readonly SupportRoot[];
   readonly strongCounterEvidence?: boolean;
   readonly occurredAt?: number;
+  /** Experience revision that produced the suggestion being tried. A trial
+   *  against a stale suggestion version is not charged to the experience. */
+  readonly suggestionRevision?: number;
+  /** Independent control validation recorded before this trial. Required
+   *  when the experience was declared with `requiresControl`. */
+  readonly controlId?: string;
+  /** Logical task identity used to avoid counting retries, renamed tasks or
+   *  sub-tasks as independent samples. Defaults to the trial task id. */
+  readonly sampleKey?: string;
 }
 
 export interface ReflectionTrialRecord {
@@ -172,8 +189,61 @@ export interface ReflectionTrialRecord {
   readonly independentSample: boolean;
   readonly supportEvidenceId: string | null;
   readonly supportEvidenceRevision: number | null;
+  readonly suggestionRevision: number;
+  readonly executedSuggestion: boolean;
+  readonly controlId: string | null;
+  readonly controlValidated: boolean;
+  readonly sampleKey: string;
   readonly occurredAt: number;
   readonly createdAt: number;
+}
+
+/** Independent control run for one suggestion/trial pair. The control arm
+ *  executes the baseline action on a different task; the treatment arm
+ *  executes the suggested action. Both results must be verified, and the
+ *  control must be backed by its own current W01 evidence root. */
+export interface ControlValidationInput {
+  readonly controlId?: string;
+  readonly experienceId: string;
+  readonly taskId: string;
+  readonly controlTaskId: string;
+  readonly suggestionRevision: number;
+  readonly baselineAction: string;
+  readonly suggestionAction: string;
+  readonly actualAction: string;
+  readonly controlAction: string;
+  readonly treatmentResult: ExperienceResult;
+  readonly controlResult: ExperienceResult;
+  readonly evidenceRoot: SupportRoot;
+  readonly verifier: string;
+  readonly independence?: "separate_task" | "historical_comparable";
+  readonly occurredAt?: number;
+}
+
+export interface ControlValidationRecord {
+  readonly controlId: string;
+  readonly experienceId: string;
+  readonly taskId: string;
+  readonly controlTaskId: string;
+  readonly suggestionRevision: number;
+  readonly baselineAction: string;
+  readonly suggestionAction: string;
+  readonly actualAction: string;
+  readonly controlAction: string;
+  readonly treatmentResult: ExperienceResult;
+  readonly controlResult: ExperienceResult;
+  readonly evidenceId: string;
+  readonly evidenceRevision: number;
+  readonly verifier: string;
+  readonly independence: "separate_task" | "historical_comparable";
+  readonly occurredAt: number;
+  readonly createdAt: number;
+}
+
+export interface ControlValidationResult {
+  readonly outcome: "applied" | "duplicate" | "invalid" | "held" | "stale";
+  readonly reason: string | null;
+  readonly control: ControlValidationRecord | null;
 }
 
 export interface TrialRecordResult {
@@ -192,6 +262,10 @@ export interface TrajectoryInput {
   readonly conditions?: Conditions;
   readonly toolVersion?: string;
   readonly occurredAt?: number;
+  /** Logical sample identity across retries/renames/sub-tasks. When the same
+   *  key already produced a counted sample, the new round stays attributed
+   *  for audit but adds no independent sample. */
+  readonly sampleKey?: string;
 }
 
 export interface GapAttribution {
@@ -273,6 +347,42 @@ export interface ReadExperienceFilter {
   readonly conditions?: Conditions;
   readonly domain?: string;
   readonly toolVersion?: string;
+  readonly mode?: ExperienceReadMode;
+}
+
+export interface TrialCandidateFilter {
+  readonly now?: number;
+  readonly goal?: string;
+  readonly conditions?: Conditions;
+  readonly domain?: string;
+  readonly toolVersion?: string;
+  readonly mode?: ExperienceReadMode;
+  /** Restrict to these influences. Defaults to the low-risk order/tool set. */
+  readonly influences?: readonly ExperienceInfluence[];
+}
+
+export interface TrialCandidate {
+  readonly experienceId: string;
+  readonly revision: number;
+  readonly suggestionVersion: number;
+  readonly goal: string;
+  readonly conditions: Conditions;
+  readonly domain: string | null;
+  readonly baselineAction: string;
+  readonly chosenAction: string;
+  readonly influence: readonly ExperienceInfluence[];
+  readonly stage: "proposed" | "trial";
+  readonly result: ExperienceResult;
+}
+
+export interface ApplyTrialInput {
+  readonly experienceId: string;
+  readonly now?: number;
+  readonly goal?: string;
+  readonly conditions?: Conditions;
+  readonly domain?: string;
+  readonly toolVersion?: string;
+  readonly requestedInfluence?: ExperienceInfluence;
   readonly mode?: ExperienceReadMode;
 }
 
