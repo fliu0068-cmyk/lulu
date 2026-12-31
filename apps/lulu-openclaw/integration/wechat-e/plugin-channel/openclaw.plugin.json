@@ -1,0 +1,13 @@
+{
+  "id": "wechat-e-fake",
+  "version": "1.0.0",
+  "channels": ["openclaw-weixin"],
+  "channelConfigs": {
+    "openclaw-weixin": {
+      "schema": { "type": "object", "additionalProperties": true },
+      "label": "Weixin (synthetic E)",
+      "description": "Test-only synthetic channel; never a real WeChat endpoint."
+    }
+  },
+  "configSchema": { "type": "object", "additionalProperties": true }
+}

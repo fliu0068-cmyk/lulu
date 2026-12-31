@@ -181,6 +181,12 @@ export interface PublicationScheduler {
   claimPreDelivery?(attemptId: string, input?: PublicationPreDeliveryInput): Promise<PublicationPreDeliveryDecision>;
   releaseDeliveryClaim?(attemptId: string, claimId: string, reason?: string): PublicationPreDeliveryDecision;
   finishDeliveryClaim?(attemptId: string, claimId: string): PublicationPreDeliveryDecision;
+  /** Guard-routed recovery for an attempt that was never handed to the host. */
+  recoverHandoff?(attemptId: string, input?: { readonly signal?: AbortSignal }):
+    Promise<{ readonly outcome: string; readonly reason?: string | null }>;
+  /** Revalidate still-unhanded external attempts left by a previous process. */
+  recoverPendingHandoffs?(signal?: AbortSignal):
+    Promise<{ readonly attempted: number; readonly handed: number; readonly blocked: number }>;
   deliveryRecord?(attemptId: string): PublicationDeliveryRecord | null;
   deliveryRecords?(): PublicationDeliveryRecord[];
   abort?(): void;
@@ -1035,7 +1041,18 @@ export class Service {
     const controller = new AbortController();
     this.#publicationRun = controller;
     try {
-      await publisher.reconcile(AbortSignal.any([port.signal, controller.signal]));
+      const signal = AbortSignal.any([port.signal, controller.signal]);
+      if (publisher.recoverPendingHandoffs) {
+        try {
+          const recovered = await publisher.recoverPendingHandoffs(signal);
+          if (recovered.attempted > 0) {
+            port.log("publication-handoff-recovery:" + recovered.handed + ":" + recovered.blocked);
+          }
+        } catch {
+          port.log("publication-handoff-recovery-unavailable");
+        }
+      }
+      await publisher.reconcile(signal);
     } catch {
       port.log("publication-reconcile-unavailable");
     } finally {

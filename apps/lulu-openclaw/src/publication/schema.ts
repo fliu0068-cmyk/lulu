@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS publication_attempt_context (
   external_recovery INTEGER NOT NULL DEFAULT 0,
   suppressed INTEGER,
   suppression_reason TEXT,
+  guard_record_json TEXT,
+  guard_state TEXT,
+  guard_handoff TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -178,5 +181,6 @@ CREATE TABLE IF NOT EXISTS publication_correction (
     ["external_snapshot_json", "TEXT"], ["external_checked_at", "INTEGER"],
     ["external_recovery", "INTEGER NOT NULL DEFAULT 0"], ["suppressed", "INTEGER"],
     ["suppression_reason", "TEXT"],
+    ["guard_record_json", "TEXT"], ["guard_state", "TEXT"], ["guard_handoff", "TEXT"],
   ]);
 }

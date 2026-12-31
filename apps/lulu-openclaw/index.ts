@@ -1,6 +1,6 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
@@ -763,6 +763,7 @@ export function register(api: OpenClawPluginApi) {
   const controlPort = testControlPort();
   let control: TestControl | undefined;
   let compute: ComputeRuntime | undefined;
+  let preDeliveryHook: ((input: unknown) => Promise<unknown>) | undefined;
   // W13 test-only: when explicitly enabled, the reminder service's clock is
   // the same controllable clock as the main service (its own scheduler.now is
   // the host wall clock otherwise). No other api method is altered.
@@ -1011,6 +1012,37 @@ export function register(api: OpenClawPluginApi) {
                   owner: { senderId: c.weixin.senderId, channel: c.weixin.channel, accountId: c.weixin.accountId },
                 } : {}),
               });
+              // Lulu-owned pre-delivery hook for the isolated Lulu-only host
+              // gate (work/w11/e-wechat-host-patch). Production keeps the
+              // locked host unpatched and external delivery closed; the hook
+              // is installed only when the loopback test control seam is on.
+              if (control) {
+                const hook = async (ctx: {
+                  phase?: string; deliveryKey?: string; channel?: string | null;
+                  to?: string | null; accountId?: string | null; text?: string | null;
+                }) => {
+                  // Test-only barrier: lets the harness change Lulu/authority
+                  // state between the durable enqueue and the transport gate.
+                  const barrier = process.env.LULU_TEST_HANDOFF_BARRIER;
+                  if (barrier && ctx?.phase !== "recovery") {
+                    try { writeFileSync(join(barrier, "entered"), String(Date.now())); } catch { /* test-only */ }
+                    const deadline = Date.now() + 30_000;
+                    while (!existsSync(join(barrier, "release")) && Date.now() < deadline) {
+                      await new Promise<void>((done) => { setTimeout(done, 20); });
+                    }
+                  }
+                  return publisher.preDeliveryGate({
+                    deliveryKey: typeof ctx?.deliveryKey === "string" ? ctx.deliveryKey : "",
+                    phase: ctx?.phase === "recovery" ? "recovery" : "dispatch",
+                    channel: ctx?.channel ?? null,
+                    to: ctx?.to ?? null,
+                    accountId: ctx?.accountId ?? null,
+                    text: ctx?.text ?? null,
+                  });
+                };
+                preDeliveryHook = hook as (input: unknown) => Promise<unknown>;
+                (globalThis as unknown as Record<string, unknown>).__luluPreDeliveryCheck = hook;
+              }
               return {
                 openings,
                 publisher: {
@@ -1032,6 +1064,9 @@ export function register(api: OpenClawPluginApi) {
                     publisher.releaseDeliveryClaim(attemptId, claimId, reason),
                   finishDeliveryClaim: (attemptId, claimId) =>
                     publisher.finishDeliveryClaim(attemptId, claimId),
+                  recoverHandoff: (attemptId, input) => publisher.recoverHandoff(attemptId, input),
+                  recoverPendingHandoffs: (signal) =>
+                    publisher.recoverPendingHandoffs(signal ? { signal } : {}),
                   deliveryRecord: (attemptId) => publisher.deliveryRecord(attemptId),
                   deliveryRecords: () => publisher.deliveryRecords(),
                 },
@@ -1065,6 +1100,11 @@ export function register(api: OpenClawPluginApi) {
       const closing = compute;
       compute = undefined;
       void closing?.close().catch(() => {});
+      if (preDeliveryHook
+        && (globalThis as unknown as Record<string, unknown>).__luluPreDeliveryCheck === preDeliveryHook) {
+        delete (globalThis as unknown as Record<string, unknown>).__luluPreDeliveryCheck;
+      }
+      preDeliveryHook = undefined;
     },
   });
   api.on("before_model_resolve", (_event, ctx) => {
