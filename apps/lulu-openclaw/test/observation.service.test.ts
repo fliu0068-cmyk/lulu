@@ -32,7 +32,7 @@ function requestOf(prompt: string) {
 }
 
 function itemFor(event: { event: string }, overrides: Record<string, unknown> = {}) {
-  return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], ...overrides };
+  return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], requests: [], ...overrides };
 }
 
 function rig(t: TestContext, options: {
@@ -49,7 +49,7 @@ function rig(t: TestContext, options: {
   const calls: string[] = [];
   let handler: Model = async (prompt) => {
     const request = requestOf(prompt);
-    return { format: "observation.v1", items: request.events.map((event) => itemFor(event)) };
+    return { format: "observation.v2", items: request.events.map((event) => itemFor(event)) };
   };
   const port: Port = {
     directory, signal: new AbortController().signal, now: () => now,
@@ -68,7 +68,9 @@ function rig(t: TestContext, options: {
     },
   };
   const config: Config = { ...base, ...(options.config ?? {}) };
-  const layer10: Layer10Options = { file, create: options.create ?? true, catalog, ...(options.layer10 ?? {}) };
+  const layer10: Layer10Options = {
+    file, create: options.create ?? true, catalog, observationFormat: "v2", ...(options.layer10 ?? {}),
+  };
   const service = new Service(config, port, { layer10 });
   t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
 
@@ -182,7 +184,7 @@ test("P05.a: an empty wake and pure platform duplicates use zero observation cal
 
   await r.runDue();
   assert.equal(r.prompts.length, 1);
-  assert.ok(r.calls[0]!.startsWith("LULU_JOINT_OBSERVE_V1"));
+  assert.ok(r.calls[0]!.startsWith("LULU_JOINT_OBSERVE_V2"));
   assert.ok(!r.calls.some((call) => call.startsWith("LULU_OBSERVE") || call.startsWith("LULU_DECIDE")));
   const request = r.request(r.prompts[0]!);
   assert.deepEqual(request.events.map((event) => event.text), ["第一条", "第二条", "第三条"]);
@@ -215,7 +217,7 @@ test("P02.a: a replay is idempotent, same-id different text is isolated and cros
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => itemFor(event, {
         interests: [{ label: "摄影", signal: "practice", quote: event.text === text ? text : event.text.slice(0, 1) }],
       })),
@@ -302,24 +304,24 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
 
   await unverified(() => ({ changes: [] }), [{ id: "m1", text: "第一句" }]);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!)],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!), itemFor(request.events[0]!)],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!), { ...itemFor(request.events[0]!), event: "stale-event" }],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!)],
     uncertain: true,
   }), [{ id: "m1", text: "第一句" }]);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "助手说的原话" }],
     })],
@@ -328,7 +330,7 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
   // A corrupt non-critical interest item is dropped with a reason; the
   // independently verifiable stop still becomes a protective hold.
   const r = await oneBatch(t, [{ id: "m1", text: "以后别发器材周报了，我最近在学摄影" }], (request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" }],
       interests: [
@@ -358,7 +360,7 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
 
   // A corrupt critical control item holds the whole event, even with a valid interest.
   const critical = await oneBatch(t, [{ id: "m1", text: "以后别发器材周报了，我最近在学摄影" }], (request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_unknown", purpose: "opening", quote: "以后别发器材周报了" }],
       interests: [{ label: "摄影", signal: "practice", quote: "我最近在学摄影" }],
@@ -478,7 +480,7 @@ test("P02.f: an oversized batch is shrunk without truncating text and a trailing
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => itemFor(event, event.text === withdrawal
         ? { controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: withdrawal }] }
         : {})),
@@ -627,7 +629,7 @@ test("P01.b: foreground failure or observation failure never replays the foregro
   pythonless.setModel(async (prompt) => {
     const request = pythonless.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         unresolved: [{ targets: [], purpose: "opening", quote: "别了", reason: "scope" }],
       })],
@@ -680,7 +682,7 @@ test("conflicting controls and unresolved targets become protective holds, never
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         controls: [
           { kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" },

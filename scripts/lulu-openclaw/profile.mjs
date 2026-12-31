@@ -113,9 +113,14 @@ export const sessionSettings = { retry: { provider: { maxRetries: 0 } } };
 export function buildConfig(root, input, plugin = pluginRoot) {
   const { port, loopback } = settings(input);
   const { model, port: _port, weixin, weixinPlugin, searchPlugin, ...features } = input;
+  // W02 C01/C02: the restricted main-session tools belong to observation.v2
+  // and are only allowlisted when that capability is explicitly enabled.
+  // Every existing preview/default profile keeps its exact tool list.
+  const observationTools = layer10Policy({ layer10: input.layer10, policy: input.policy }).observation.hostTools;
   const id = "lulu-model/" + model.id;
   const tools = ["session_status", "memory_search", "memory_get", "lulu_owner_note", "web_fetch", "automations",
-    ...(searchPlugin ? ["web_search"] : []), ...(input.macNodeId ? ["lulu_find_pdf"] : [])];
+    ...(searchPlugin ? ["web_search"] : []), ...(input.macNodeId ? ["lulu_find_pdf"] : []),
+    ...observationTools.filter((name) => !["lulu_owner_note", "lulu_find_pdf"].includes(name))];
   const cfg = {
     // Fresh profiles must not inherit historical automatic plugin enrollment.
     meta: { migrations: { skillWorkshopPlugin: true } },

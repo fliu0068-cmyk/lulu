@@ -12,6 +12,9 @@ import { installReminders } from "./src/reminder.ts";
 import { noteTool } from "./src/notes.ts";
 import { serviceReadiness } from "./src/readiness.ts";
 import { model } from "./src/model.ts";
+import {
+  answerClarificationTool, ownerStatusTool, requestDelegationTool,
+} from "./src/observation/tools.ts";
 import { guardedRead, research } from "./src/research.ts";
 import { PublicationBook } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
@@ -233,6 +236,19 @@ export function register(api: OpenClawPluginApi) {
     contextVersion: 2,
     create: (ctx) => noteTool(ctx, (run, session) => service?.reminderTurn(run, session)),
   }, { name: "lulu_owner_note", optional: true });
+  const layer10Service = () => service;
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => requestDelegationTool(ctx, layer10Service),
+  }, { name: "lulu_request_delegation", optional: true });
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => answerClarificationTool(ctx, layer10Service),
+  }, { name: "lulu_answer_clarification", optional: true });
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => ownerStatusTool(ctx, layer10Service),
+  }, { name: "lulu_owner_status", optional: true });
   if (c.macNodeId) {
     const id = c.macNodeId;
     api.registerTool({
@@ -307,6 +323,10 @@ export function register(api: OpenClawPluginApi) {
       const layer10 = effective.enabled ? {
         root: effective.store.root ?? join(stateDir, "lulu", "layer10"),
         create: effective.store.provision === true,
+        // W02 C02: the real host path speaks observation.v2 together with the
+        // restricted tools. Direct E1 embedders may still inject v1 for old
+        // fixtures; prompts and parsers are never mixed.
+        observationFormat: "v2" as const,
       } : undefined;
       // W05 managed compute runtime: private per-child workdirs under the
       // state dir, pinned Python 3.12 resolution from the compute bundle, and
