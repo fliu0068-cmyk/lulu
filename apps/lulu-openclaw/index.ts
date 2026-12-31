@@ -22,14 +22,16 @@ import {
   answerClarificationTool, ownerStatusTool, requestDelegationTool,
 } from "./src/observation/tools.ts";
 import { guardedFullRead, guardedRead, research } from "./src/research.ts";
-import { PublicationBook, publicationChannelBindingRef } from "./src/publication/index.ts";
+import {
+  PublicationBook, publicationChannelBindingRef, type PublicationRecheck,
+} from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
 import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
 import { createComputeRuntime, type ComputeRuntime } from "./src/compute/index.ts";
 import {
   SOURCE_PARSER_VERSION, SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
   createGuardedFullTextRead, createHostSourceAdapter, type HostRead, type HostSourceMetadata,
-  type HostWebSearch, type SourceCheckPlan,
+  type HostWebSearch, type SourceCheckPlan, type SourceAdapter,
 } from "./src/sources/index.ts";
 
 type ScheduledJob = Parameters<Port["schedule"]>[0];
@@ -376,9 +378,16 @@ function startTestControl(
           return;
         }
         if (request.method === "POST" && (url === "/set" || url === "/advance" || url === "/run" || url === "/run-due"
-          || url === "/channel-policy")) {
+          || url === "/channel-policy" || url === "/source-variant")) {
           const data = await body(request);
-          if (url === "/channel-policy") {
+          if (url === "/source-variant") {
+            if (!testSourceFixture()) throw Error("source_fixture_disabled");
+            if (typeof data.variant !== "number" || !Number.isSafeInteger(data.variant)
+              || data.variant < 0 || data.variant > 99) throw Error("bad_variant");
+            syntheticSourceVariant = data.variant;
+            reply(response, 200, { variant: syntheticSourceVariant });
+            return;
+          } else if (url === "/channel-policy") {
             if (!channelSeam) throw Error("channel_seam_disabled");
             channel = testChannelPolicy(data, channel);
             reply(response, 200, {
@@ -456,6 +465,22 @@ function testSourceFixture(): boolean {
   return process.env[TEST_SOURCE_FIXTURE_ENV] === "1";
 }
 
+// Test-only full-text fixture version. The first paragraph is identical
+// across versions; the tail changes so a pre-send re-read can detect a real
+// full-text change (X08). Only the loopback test control endpoint can move
+// this while the source fixture is explicitly enabled.
+let syntheticSourceVariant = 0;
+
+function syntheticSourceHtml(url: URL, variant = syntheticSourceVariant): string {
+  const first = "Public update notification for " + url.hostname + "."
+    + " This complete synthetic article body has several sentences so the full-text reader can normalize and fingerprint it.";
+  const second = "The second paragraph records the current version of the public notice."
+    + " Synthetic variant " + variant + ".";
+  return "<!doctype html><html><head><title>Public update for " + url.hostname + "</title>"
+    + "<meta property=\"article:published_time\" content=\"2026-01-01T00:00:00Z\"></head>"
+    + "<body><article><p>" + first + "</p><p>" + second + "</p></article></body></html>";
+}
+
 interface HostSourceRegistry {
   readonly origins: readonly string[];
   readonly sourceIds: readonly string[];
@@ -530,12 +555,7 @@ export function syntheticFullTextRead(metadata: (url: string) => HostSourceMetad
     now: () => Date.now(),
     fetch: async (request) => {
       const url = new URL(request.url);
-      const sentence = "Public update notification for " + url.hostname + "."
-        + " This complete synthetic article body has several sentences so the full-text reader can normalize and fingerprint it."
-        + " The second paragraph records the current version of the public notice.";
-      const html = "<!doctype html><html><head><title>Public update for " + url.hostname + "</title>"
-        + "<meta property=\"article:published_time\" content=\"2026-01-01T00:00:00Z\"></head>"
-        + "<body><article><p>" + sentence + "</p><p>" + sentence + "</p></article></body></html>";
+      const html = syntheticSourceHtml(url);
       return {
         response: new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
         finalUrl: request.url,
@@ -548,6 +568,65 @@ export function syntheticFullTextRead(metadata: (url: string) => HostSourceMetad
 function hostFullRead(registry: HostSourceRegistry): HostRead {
   if (testSourceFixture()) return syntheticFullTextRead(registry.metadata);
   return guardedFullRead({ parserVersion: SOURCE_PARSER_VERSION, metadata: registry.metadata });
+}
+
+/**
+ * Test-only W11 pre-publication re-read over the same local synthetic
+ * full-text source as the research fixture (no network). The production
+ * `publicationRecheck` uses the host's SSRF-guarded HTTPS fetch; this mirror
+ * keeps the exact SourcePolicy/SourceRuntime.recheck semantics so a changed
+ * synthetic tail can invalidate a draft in the real host path. It is reachable
+ * only when LULU_TEST_SOURCE_FIXTURE=1 in an isolated harness.
+ */
+export function syntheticPublicationRecheck(options: {
+  readonly store: ConstructorParameters<typeof ResearchBook>[0];
+  readonly controls: ControlBook;
+  readonly now: () => number;
+  readonly origins: readonly string[];
+  readonly terms: readonly string[];
+}): PublicationRecheck {
+  const adapter: SourceAdapter = {
+    id: "lulu-openclaw-publication-read-synthetic",
+    async search() {
+      return { ok: false, reason: "search_not_configured" };
+    },
+    async read(request) {
+      let url: URL;
+      try {
+        url = new URL(request.canonicalUrl);
+      } catch {
+        return { ok: false, reason: "not_readable" };
+      }
+      return {
+        ok: true,
+        value: {
+          canonicalUrl: request.canonicalUrl,
+          sourceId: request.sourceId ?? undefined,
+          sourceType: request.sourceType,
+          parserVersion: SOURCE_PARSER_VERSION,
+          html: syntheticSourceHtml(url),
+        },
+      };
+    },
+  };
+  let sequence = 0;
+  return async (request, signal) => {
+    sequence += 1;
+    const jobId = "publication-synthetic-" + sequence;
+    const policy = new SourcePolicy({
+      subject: "publication", grantRevision: "publication",
+      allowedTerms: [...options.terms], allowedSourceTypes: ["page", "release", "paper", "subscription"],
+      allowedOrigins: [...options.origins], allowedSourceIds: [], allowedTargets: [request.known.canonicalUrl],
+      grantTarget: request.target, evaluateGrant: controlBookGrant(options.controls), now: options.now,
+    });
+    const runtime = new SourceRuntime({
+      adapter, policy, meter: budgetSourceMeter(options.store, { jobId }),
+      now: options.now, jobId,
+    });
+    return runtime.recheck({
+      known: request.known, roundId: request.roundId, requiredQuotes: request.requiredQuotes,
+    }, signal);
+  };
 }
 
 // Minimal verified owner evidence kept by W03 (never whole messages) is used
@@ -912,9 +991,15 @@ export function register(api: OpenClawPluginApi) {
                 controls: env.controls,
                 host,
                 model: env.model,
-                recheck: publicationRecheck({
-                  store: env.store, controls: env.controls, now: env.now, sources,
-                }),
+                recheck: testSourceFixture()
+                  ? syntheticPublicationRecheck({
+                    store: env.store, controls: env.controls, now: env.now,
+                    origins: hostRegistry.origins,
+                    terms: [...new Set(sources.map((source) => source.query ?? source.topic).filter((term) => term.trim()))],
+                  })
+                  : publicationRecheck({
+                    store: env.store, controls: env.controls, now: env.now, sources,
+                  }),
                 resolveSource: researchSourceResolver(env.store),
                 timing: bindings.timing,
                 // Closed by default and in production. Only the loopback

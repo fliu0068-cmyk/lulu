@@ -5,7 +5,7 @@
 //
 // Opt-in: node --test apps/lulu-openclaw/integration/d-natural.test.mjs
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { gateway, isPaired, openProfile } from "../../lulu-pet/profile.mjs";
 import { startModel } from "./fixture.mjs";
 import { createProfile, launchOptions, servicesReady } from "../../../scripts/lulu-openclaw/profile.mjs";
@@ -25,9 +26,11 @@ const cli = process.env.LULU_OPENCLAW_CLI
   : resolve(dirname(fileURLToPath(import.meta.resolve("openclaw"))), "../openclaw.mjs");
 const SEARCH_PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@openclaw/duckduckgo-plugin");
 
+const runCli = promisify(execFile);
 const OWNER = "fixture";
 const T0 = Date.parse("2027-02-01T02:00:00Z"); // 10:00 Asia/Shanghai
 const HOLDS = 60 * 86_400_000;
+const DAY = 86_400_000;
 
 async function freePort() {
   const socket = createServer();
@@ -72,7 +75,7 @@ function spawnHost(root, cmd, profile, extraEnv = {}) {
   const stopped = once(child, "exit");
   const closed = () => child.exitCode !== null || child.signalCode !== null;
   return {
-    profile, token,
+    profile, token, root,
     getLog: () => log,
     async waitFor(line, timeout = 50_000) {
       await until(() => {
@@ -142,6 +145,16 @@ async function connect(host, role, bootstrap, onEvent) {
 async function pair(host, role) {
   const client = await connect(host, role, true);
   await client.stopAndWait();
+}
+
+async function gatewayCall(host, name, params = {}) {
+  const cmd = launchOptions(host.root, cli);
+  const result = await runCli(process.execPath, [cmd.cli, "gateway", "call", name,
+    "--params", JSON.stringify(params), "--json", "--timeout", "15000"], {
+    cwd: host.root, env: { ...cmd.env, CI: "1", OPENCLAW_OFFLINE: "1" },
+    timeout: 25_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  return JSON.parse(result.stdout);
 }
 
 function reader(file) {
@@ -431,6 +444,162 @@ test("E2 D-natural X01 tool-only: one explicit delegation registers research, cr
       assert.equal(db.count("publication_attempt_meta"), 0, "no external publication attempt");
       t.diagnostic("D-natural X01 tool-only: one grant/decision/registration/question; research survives stop-opening; status read-only");
       db.close();
+    } finally {
+      try { await operator?.stopAndWait(); } catch { /* closed */ }
+      try { await host?.close(); } catch { /* closed */ }
+      try { model?.close(); } catch { /* closed */ }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+test("E2 D-natural X08: full-text re-read publishes an unchanged source once and blocks a changed tail before handoff",
+  { timeout: 420_000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "lulu-d-natural-x08-"));
+    let model, host, operator;
+    try {
+      model = await startModel();
+      const layer10Root = join(dir, "layer10");
+      const layer10 = {
+        observation: true, learning: false, research: true, opening: true,
+        query: { publicScope: ["acoustics"], timeWindows: [{ startHour: 0, endHour: 0 }] },
+        budget: { openingAttempt: 10, openingModel: 40, plannedModelTotal: 100, researchModel: 60 },
+        store: { root: layer10Root, provision: true },
+      };
+      const controlPort = await freePort();
+      const env = {
+        LULU_TEST_CONTROL_PORT: String(controlPort),
+        LULU_TEST_CONTROL_NOW: String(T0),
+        LULU_TEST_SOURCE_FIXTURE: "1",
+      };
+      host = await boot(dir, model, {
+        layer10,
+        searchPlugin: SEARCH_PLUGIN,
+        publicSources: [{ topic: "acoustics", query: "acoustics", origin: "https://alpha.example" }],
+        extraEnv: env,
+      });
+      await host.waitFor("[gateway] ready");
+      await host.waitFor("lulu:ready:initiative");
+      await controlTest(controlPort, "POST", "/set", { now: T0 });
+      await pair(host, "operator");
+      const { sessionKey } = host.profile;
+      const completed = new Map();
+      operator = await connect(host, "operator", false, ({ event, payload }) => {
+        if (event === "chat" && payload && ["final", "error", "aborted"].includes(payload.state)) {
+          completed.set(payload.runId, payload.state);
+        }
+      });
+      const deviceId = host.profile.operator.deviceId;
+      const bindingEpoch = "b." + sha([OWNER, deviceId, null, null, null]);
+      const file = join(layer10Root, bindingEpoch + ".db");
+      const db = reader(file);
+      async function send(message, toolQueue, layer10Items) {
+        const start = model.calls.length;
+        model.plan.toolQueue = toolQueue;
+        model.plan.layer10Items = layer10Items;
+        const id = randomUUID();
+        const accepted = await operator.request("chat.send", {
+          sessionKey, message, deliver: false, idempotencyKey: id,
+        });
+        const run = accepted.runId ?? id;
+        await until(() => completed.has(run), "chat completion", 45_000);
+        assert.equal(completed.get(run), "final");
+        await delay(150);
+        await controlTest(controlPort, "POST", "/advance", { ms: 2_000 });
+        await controlTest(controlPort, "POST", "/run-due", {});
+        await until(() => model.calls.slice(start).some((call) => call.kind === "LAYER10_OBSERVE"),
+          "layer-10 observation", 30_000);
+        await delay(400);
+        return model.calls.slice(start);
+      }
+      // Real host research flow with the local synthetic full-text fixture
+      // creates one complete, verified W07 source record.
+      const text = "未来两周帮我查公开项目甲的官方更新，有影响升级的变化就告诉我";
+      const quote = "未来两周帮我查公开项目甲的官方更新";
+      await send(text, [{
+        name: "lulu_request_delegation",
+        args: { target: "slot:1", purpose: "research", quote, term: "explicit", new_label: "公开项目甲", time_quote: "未来两周" },
+      }], undefined);
+      await controlTest(controlPort, "POST", "/run", { id: "lulu-research" });
+      await until(() => db.count("control_registration", "WHERE state = 'registered'") === 1, "research registered", 15_000);
+      await until(() => db.count("research_document", "WHERE state = 'current'") >= 1, "current source record", 15_000);
+      const document = db.row("SELECT record_json FROM research_document WHERE state = 'current' LIMIT 1");
+      const record = JSON.parse(document.record_json);
+      assert.equal(record.completeness, "complete");
+      assert.equal(record.integrity, "verified");
+      assert.ok(record.sourceId && record.version, "the record has source id and version");
+      const target = String(db.row("SELECT target_id FROM control_grant WHERE purpose = 'research'").target_id);
+      const evidenceId = db.row("SELECT id FROM evidence_use WHERE state = 'current' ORDER BY created_at DESC LIMIT 1")?.id;
+      assert.ok(evidenceId, "a current W01 evidence record exists for the factual candidate support");
+
+      // Stop the host and seed two factual opening candidates that both depend
+      // on this exact verified source version. Preset data only.
+      await operator.stopAndWait();
+      operator = undefined;
+      await host.close();
+      const { LayerStore, ControlBook, OpeningBook } = await import("../core/index.ts");
+      const seed = LayerStore.open({
+        file, scopeRef: "lulu.scope." + sha([OWNER]), bindingEpoch, create: false, now: () => T0,
+        busyTimeoutMs: 100, timeZone: "Asia/Shanghai",
+      });
+      const controls = new ControlBook(seed, { now: () => T0 });
+      assert.equal(controls.grant({
+        target, purpose: "opening", evidence: { eventId: "seed-opening:" + target, quote: "授权 " + target },
+        expiresAt: T0 + HOLDS,
+      }).result, "applied");
+      const book = new OpeningBook({ store: seed, now: () => T0, controls, rules: { timeZone: "Asia/Shanghai" } });
+      const ids = [];
+      for (const n of [1, 2]) {
+        const added = book.registerCandidate({
+          contentEventId: "ce:x08-" + n, version: "v1", origin: "owner_update", target,
+          contentKey: "ck:x08-" + n, classId: "owner_update", factual: true,
+          validUntil: T0 + 10 * DAY, requiredGrants: [{ target, purpose: "opening" }],
+          sourceVersions: { [record.sourceId]: record.version },
+          supportGroups: [[{ kind: "evidence", id: evidenceId }]],
+          requiredReads: [{ sourceId: record.sourceId, version: record.version }],
+          title: "公开更新", body: "公开项目甲有新的公开更新。",
+        });
+        assert.equal(added.outcome, "applied", JSON.stringify(added));
+        ids.push(added.candidate.candidateId);
+      }
+      seed.close();
+
+      // Restart: unchanged full text (variant 0) re-reads to the same version
+      // and the first factual candidate is published exactly once.
+      host = host.spawnAgain();
+      await host.waitFor("[gateway] ready");
+      await host.waitFor("lulu:ready:initiative");
+      // Move to the next local day so the W04 opening model/attempt daily
+      // budget is fresh (the research flow already used the previous day).
+      await controlTest(controlPort, "POST", "/set", { now: T0 + DAY });
+      await gatewayCall(host, "sessions.create", { key: host.profile.sessionKey });
+      const read = reader(file);
+      await controlTest(controlPort, "POST", "/source-variant", { variant: 0 });
+      model.plan.compareReply = { action: "say", candidateId: ids[0], text: "公开项目甲有新的公开更新。" };
+      let before = host.getLog().length;
+      await controlTest(controlPort, "POST", "/run", { id: "lulu-openings" });
+      let segment = host.getLog().slice(before);
+      assert.ok(segment.includes("lulu:openings-say"), segment);
+      assert.ok(segment.includes("lulu:publication-published"), "unchanged full text is publishable: " + segment);
+      assert.equal(read.count("publication_attempt_meta"), 1, "one publication attempt for the unchanged source");
+
+      // A later candidate points at the same source version; the pre-send
+      // re-read now sees a changed tail (same first paragraph) and the old
+      // draft is discarded before any host handoff.
+      await controlTest(controlPort, "POST", "/advance", { ms: DAY });
+      await controlTest(controlPort, "POST", "/source-variant", { variant: 1 });
+      model.plan.compareReply = { action: "say", candidateId: ids[1], text: "公开项目甲有新的公开更新。" };
+      before = host.getLog().length;
+      await controlTest(controlPort, "POST", "/run", { id: "lulu-openings" });
+      segment = host.getLog().slice(before);
+      assert.ok(segment.includes("lulu:openings-say"), "W10 selected the second candidate: " + segment);
+      assert.equal(segment.includes("lulu:publication-published"), false, "a changed original never publishes: " + segment);
+      assert.ok(segment.includes("lulu:publication-discarded") || segment.includes("lulu:publication-blocked"),
+        "W11 discarded/blocked the stale draft: " + segment);
+      assert.equal(read.count("publication_attempt_meta"), 1,
+        "no second attempt/handoff was created for the changed source");
+      read.close();
+      db.close();
+      t.diagnostic("D-natural X08: complete verified synthetic source published once when unchanged; changed tail discarded the stale draft with no new attempt/handoff");
     } finally {
       try { await operator?.stopAndWait(); } catch { /* closed */ }
       try { await host?.close(); } catch { /* closed */ }
