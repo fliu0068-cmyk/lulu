@@ -21,3 +21,11 @@ export type {
   LostOriginalScope, LostOriginalScopeResult, LostOriginalGrant, LostOriginalSubscription, LostOriginalHold,
   LostOriginalDisposition, DisposeLostOriginalInput, RepairTrustedFromSnapshotInput, LostOriginalCoreResult,
 } from "./lost-original.ts";
+export {
+  channelStatusQuery, notificationDedupeQuery, CHANNEL_STATUS_SCHEMA, NOTIFICATION_DEDUPE_SCHEMA,
+  DEFAULT_CHANNEL_FRESHNESS_MS,
+} from "./channel.ts";
+export type {
+  ChannelStatusOptions, ChannelStatusSnapshot, ChannelReadinessView, ChannelDecisionView,
+  ChannelDeliveryView, NotificationDedupe, NotificationDedupeGroup, NotificationDedupeVersion,
+} from "./channel.ts";

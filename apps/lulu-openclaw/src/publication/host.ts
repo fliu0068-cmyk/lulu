@@ -50,6 +50,8 @@ export interface SyntheticHostState {
   sessionId: string;
   generationRef: string;
   routeRef: string | null;
+  /** Opaque host route revision; helps exercise the recovery last-look gate. */
+  routeRevision: string | null;
   deliveryApproved: boolean;
   channel: string;
   accountId: string;
@@ -60,6 +62,8 @@ export interface SyntheticHostState {
   /** Optional direct channel evidence: a complete accepted segment or a
    * partial (accepted segment 0 + unknown segment 1) receipt. */
   segmentEvidence: "single" | "partial" | null;
+  /** Host reports suppression; `delivered` may still be true in that case. */
+  suppressed: boolean;
   /** Reconciliation probe visibility: available, unknown (lost receipt), off. */
   probe: "available" | "unknown" | "off";
   restarts: number;
@@ -73,10 +77,12 @@ export interface SyntheticHostOptions {
   readonly sessionId?: string;
   readonly generationRef?: string;
   readonly routeRef?: string | null;
+  readonly routeRevision?: string | null;
   readonly deliveryApproved?: boolean;
   readonly messageIds?: boolean;
   readonly deliveredOverride?: boolean | null;
   readonly segmentEvidence?: SyntheticHostState["segmentEvidence"];
+  readonly suppressed?: boolean;
   readonly probe?: SyntheticHostState["probe"];
   readonly channel?: string;
   readonly accountId?: string;
@@ -91,12 +97,14 @@ export function syntheticHostState(options: SyntheticHostOptions = {}): Syntheti
     sessionId: options.sessionId ?? "g1",
     generationRef: options.generationRef ?? "gen-1",
     routeRef: options.routeRef === undefined ? "route-weixin-1" : options.routeRef,
+    routeRevision: options.routeRevision === undefined ? "rev-1" : options.routeRevision,
     deliveryApproved: options.deliveryApproved ?? true,
     channel: options.channel ?? "openclaw-weixin",
     accountId: options.accountId ?? "bot",
     messageIds: options.messageIds ?? false,
     deliveredOverride: options.deliveredOverride ?? null,
     segmentEvidence: options.segmentEvidence ?? null,
+    suppressed: options.suppressed ?? false,
     probe: options.probe ?? "unknown",
     restarts: 0, inspections: 0, sequence: 0,
   };
@@ -154,6 +162,7 @@ export class SyntheticHost implements PublicationHost {
       sessionId: this.state.sessionId,
       generationRef: this.state.generationRef,
       routeRef: this.state.routeRef,
+      ...(this.state.routeRevision !== null ? { routeRevision: this.state.routeRevision } : {}),
       deliveryApproved: this.state.deliveryApproved,
       channel: this.state.channel,
       accountId: this.state.accountId,
@@ -243,6 +252,7 @@ export class SyntheticHost implements PublicationHost {
     const receipt: HostPostReceipt = {
       status: "posted", delivered: this.state.deliveredOverride ?? deliveredAccepted,
       queueId,
+      ...(this.state.suppressed ? { suppressed: true, suppressionReason: "synthetic_suppressed" } : {}),
       ...(messageId ? { messageId, serverMessageId: messageId } : {}),
       ...(segments ? { segments } : {}),
     };

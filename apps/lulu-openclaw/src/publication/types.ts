@@ -6,7 +6,8 @@ import type { BudgetConfig } from "../../core/budget/index.ts";
 import type { ControlBook } from "../../core/controls/index.ts";
 import type {
   OpeningBook, OpeningFeedbackInput, OpeningFeedbackOutcome, OpeningInvitationOutcome, OpeningProposal,
-  OpeningReadRef, OpeningTimingInput,
+  OpeningReadRef, OpeningTimingInput, OpeningExternalDecision, OpeningExternalPolicySnapshot,
+  OpeningExternalSyncResult,
 } from "../../core/openings/index.ts";
 import type { AttemptRecord, LayerStore } from "../../core/store/index.ts";
 import type { Model } from "../model.ts";
@@ -19,7 +20,7 @@ export type PublicationOpenings = Pick<
   OpeningBook,
   "proposal" | "proposals" | "candidates" | "checkVerification" | "recordAttempt" | "withdrawProposal"
   | "checkPreCallTiming" | "sweepExpired" | "observeInvitation" | "recordFeedback" | "feedback" | "timing"
-  | "withdrawInvitation" | "invitation"
+  | "withdrawInvitation" | "invitation" | "evaluateExternalSync" | "recordExternalSync"
 >;
 
 export interface PublicationRecheckRequest {
@@ -36,13 +37,18 @@ export type PublicationRecheck = (
 ) => Promise<SourceRecheckResult>;
 
 export type HostPostReceipt =
-  | { readonly status: "skipped"; readonly reason?: string; readonly queueId?: string }
+  | {
+    readonly status: "skipped"; readonly reason?: string; readonly queueId?: string;
+    readonly suppressed?: boolean; readonly suppressionReason?: string;
+  }
   | {
     readonly status: "posted"; readonly delivered?: boolean; readonly messageId?: string; readonly queueId?: string;
     /** Direct, host-supplied channel evidence (c11@2.0). */
     readonly channel?: "accepted" | "rejected" | "submitted" | "unknown";
     readonly segments?: readonly HostSegmentReceipt[];
     readonly clientId?: string; readonly serverMessageId?: string; readonly accountRef?: string; readonly peerRef?: string;
+    /** The host/transport reported the send was suppressed; `delivered` may still be true. */
+    readonly suppressed?: boolean; readonly suppressionReason?: string;
   }
   | {
     readonly status: "failed"; readonly stage: "transcript" | "delivery"; readonly reason?: string; readonly queueId?: string;
@@ -50,6 +56,7 @@ export type HostPostReceipt =
     readonly segments?: readonly HostSegmentReceipt[];
     readonly clientId?: string; readonly serverMessageId?: string;
     readonly accountRef?: string; readonly peerRef?: string;
+    readonly suppressed?: boolean; readonly suppressionReason?: string;
   };
 
 export interface HostSegmentReceipt {
@@ -77,6 +84,7 @@ export interface PublicationHostRequest {
   readonly effectiveVersion: string;
   readonly origin: string;
   readonly target: string;
+  readonly recipientRef: string | null;
 }
 
 export interface PublicationHostSession {
@@ -107,7 +115,17 @@ export interface HostInspection {
   readonly serverMessageId?: string;
   readonly accountRef?: string;
   readonly peerRef?: string;
+  readonly suppressed?: boolean;
 }
+
+/**
+ * Explicitly injected test/host port for decisions 08/09. Production wiring
+ * leaves this absent and keeps `externalDelivery: "closed"`. The port reports
+ * facts only; it never enables a live switch by itself.
+ */
+export type PublicationExternalPolicy = (
+  input: { readonly proposalId: string; readonly attemptId: string | null; readonly signal?: AbortSignal },
+) => OpeningExternalPolicySnapshot | null | Promise<OpeningExternalPolicySnapshot | null>;
 
 /** Injected host port. `post` is called at most once per claimed attempt. */
 export interface PublicationHost {
@@ -146,6 +164,14 @@ export interface PublicationOptions {
   readonly budget?: BudgetConfig;
   /** External delivery is closed unless explicitly enabled for a proven host. */
   readonly externalDelivery?: "closed" | "enabled";
+  /**
+   * Optional injected policy port. When present, publish/recovery evaluate the
+   * W10 decisions-08/09 state machine before claim and immediately before the
+   * host handoff. The result can only restrict delivery: `externalDelivery`
+   * still defaults to `"closed"` and a missing host proof always falls back to
+   * the main session, never to a guessed or later-backfilled external send.
+   */
+  readonly externalPolicy?: PublicationExternalPolicy;
   readonly timeZone?: string;
   readonly referenceTtlMs?: number;
   /** Owner identity for trusted inbound reference checks. */
@@ -198,6 +224,20 @@ export interface PublicationResult {
   /** c11@2.0: host route signal and reliable visibility, separate from channel/phone. */
   readonly routeSignal: string;
   readonly visibility: string;
+  /** c10@2.0: final external-sync decision, even when no policy port was used. */
+  readonly externalDecision: OpeningExternalDecision | null;
+  readonly externalReason: string | null;
+  /** Complete policy evaluation evidence for host callers; null when unavailable. */
+  readonly external: PublicationExternalEvidence | null;
+}
+
+export interface PublicationExternalEvidence {
+  readonly decision: OpeningExternalDecision;
+  readonly reason: string | null;
+  readonly checks: Readonly<Record<string, string>>;
+  readonly observedAt: number | null;
+  readonly recovery: boolean;
+  readonly snapshot: OpeningExternalPolicySnapshot | null;
 }
 
 export interface PublicationPublishInput {
@@ -222,6 +262,9 @@ export interface PublicationEvidenceInput {
   readonly attribution?: "none" | "exact" | "unmapped" | "unknown";
   readonly visibility?: "confirmed" | "not_confirmed";
   readonly routeSignal?: string;
+  /** Explicit suppression fact. `delivered`/provenance can never imply it. */
+  readonly suppressed?: boolean;
+  readonly suppressionReason?: string;
   readonly at?: number;
 }
 
@@ -474,6 +517,83 @@ export interface PublicationPreDeliveryDecision {
   readonly checks: Readonly<Record<string, string>>;
   readonly claimId: string | null;
   readonly requiredCall: string | null;
+  readonly externalDecision?: OpeningExternalDecision | null;
+  readonly externalReason?: string | null;
 }
+
+export interface RecordSuppressionInput {
+  readonly attemptId: string;
+  readonly trusted: boolean;
+  readonly reason?: string;
+  readonly evidenceRef?: string;
+  readonly at?: number;
+}
+
+export interface PublicationSuppressionResult {
+  readonly outcome: "applied" | "duplicate" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly attempt: AttemptRecord | null;
+}
+
+export interface PublicationExternalRecord {
+  readonly decision: string;
+  readonly reason: string | null;
+  readonly observedAt: number | null;
+  readonly recovery: boolean;
+}
+
+/**
+ * Lulu-visible delivery record for one attempt. It joins attempt identity,
+ * frozen binding/route fields, independent layers, suppression, provenance,
+ * quarantined conflicts and the provable normal path. Missing values remain
+ * explicit `null`/`unknown`; nothing is inferred from delivered booleans,
+ * client ids, equal text or elapsed time.
+ */
+export interface PublicationDeliveryRecord {
+  readonly attemptId: string;
+  readonly idempotencyKey: string;
+  readonly proposalId: string | null;
+  readonly contentEventId: string | null;
+  readonly effectiveVersion: string | null;
+  readonly substanceKey: string;
+  readonly state: string;
+  readonly layers: AttemptLayers;
+  readonly identity: {
+    readonly scopeRef: string;
+    readonly bindingEpoch: string;
+    readonly sessionEpoch: string;
+    readonly generationRef: string;
+    readonly sessionId: string;
+    readonly routeRef: string | null;
+    readonly routeRevision: string;
+    readonly recipientRef: string | null;
+    readonly policyRevision: number | null;
+    readonly inputSeq: number | null;
+    readonly dayId: string | null;
+    readonly contentEventId: string | null;
+    readonly effectiveVersion: string | null;
+    readonly target: string | null;
+    readonly contentKey: string | null;
+  };
+  readonly external: PublicationExternalRecord | null;
+  readonly suppression: {
+    readonly suppressed: boolean | null;
+    readonly reason: string | null;
+  };
+  readonly provenance: PublicationProvenanceView;
+  readonly quarantined: readonly PublicationQuarantineRecord[];
+  readonly receipts: readonly PublicationReceiptRecord[];
+  readonly deliveryGate: {
+    readonly state: string;
+    readonly claimId: string | null;
+    readonly claimedAt: number | null;
+    readonly abortedReason: string | null;
+  } | null;
+  /** `first_send`, `revalidated_recovery`, `reconcile_only` or `none`. */
+  readonly normalPath: "first_send" | "revalidated_recovery" | "reconcile_only" | "none";
+  readonly reconcileOnly: boolean;
+}
+
+export type { OpeningExternalDecision, OpeningExternalPolicySnapshot, OpeningExternalSyncResult };
 
 export type { OpeningFeedbackInput, OpeningInvitationOutcome };
