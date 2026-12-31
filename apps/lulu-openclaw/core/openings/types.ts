@@ -372,6 +372,23 @@ export interface OpeningVerificationPlan {
   readonly requiredReads: readonly OpeningReadRef[];
 }
 
+/**
+ * Explicit post-spend accounting for the W11 publication flow. After a strict
+ * `checkVerification` passed, W11 spends the plan's `openingModelUnits` and
+ * `externalReadUnits` itself; checking the same proposal again must not
+ * demand those units a second time. Only the declared units (capped at the
+ * plan's own requirement) are deducted from the remaining-quota demand.
+ * Callers that have not spent anything must omit this option.
+ */
+export interface OpeningVerificationOptions {
+  readonly consumed?: {
+    /** Units already started/settled for this proposal and plan. */
+    readonly openingModelUnits?: number;
+    /** Units already started/settled for this proposal's required reads. */
+    readonly externalReadUnits?: number;
+  };
+}
+
 export interface OpeningProposalSnapshot {
   readonly candidate: OpeningCandidateRecord;
   readonly timing: OpeningTimingSnapshot;

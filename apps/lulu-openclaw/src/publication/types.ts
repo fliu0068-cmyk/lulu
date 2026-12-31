@@ -18,7 +18,7 @@ export type { AttemptRecord, OpeningProposal, OpeningReadRef, OpeningTimingInput
 export type PublicationOpenings = Pick<
   OpeningBook,
   "proposal" | "proposals" | "candidates" | "checkVerification" | "recordAttempt" | "withdrawProposal"
-  | "sweepExpired" | "observeInvitation" | "recordFeedback" | "feedback" | "timing"
+  | "checkPreCallTiming" | "sweepExpired" | "observeInvitation" | "recordFeedback" | "feedback" | "timing"
 >;
 
 export interface PublicationRecheckRequest {
@@ -105,12 +105,14 @@ export interface PublicationOptions {
   readonly requiredQuotes?: (
     proposal: OpeningProposal, reads: readonly OpeningReadRef[],
   ) => Readonly<Record<string, readonly string[]>>;
-  /** Host-verified attention/timing for the W10 rechecks. Absent => unknown. */
-  readonly timing?: (signal?: AbortSignal) => OpeningTimingInput | Promise<OpeningTimingInput>;
   /**
-   * Optional host timing snapshot passed by a caller that already checked the
-   * session generation. Prefer the `timing` port for scheduled use.
+   * Fresh host-verified attention/timing port. It is read before verification
+   * and again after the independent review and immediately before the
+   * irreversible host call. Absent or failing => publication fails closed.
+   * A caller-supplied `publish({ timing })` snapshot is only the initial
+   * pre-check and is never reused for the post-review gates.
    */
+  readonly timing?: (signal?: AbortSignal) => OpeningTimingInput | Promise<OpeningTimingInput>;
   readonly budget?: BudgetConfig;
   /** External delivery is closed unless explicitly enabled for a proven host. */
   readonly externalDelivery?: "closed" | "enabled";
@@ -157,6 +159,7 @@ export interface PublicationResult {
 
 export interface PublicationPublishInput {
   readonly signal?: AbortSignal;
+  /** Initial pre-check snapshot only; fresh timing always comes from the `timing` port. */
   readonly timing?: OpeningTimingInput;
   /** Ask for external delivery; still requires proven route and enabled policy. */
   readonly external?: boolean;

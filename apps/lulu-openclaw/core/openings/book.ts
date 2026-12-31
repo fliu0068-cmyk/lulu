@@ -35,7 +35,7 @@ import {
   type OpeningProposal, type OpeningProposalSnapshot, type OpeningRankedCandidate,
   type OpeningReadRef, type OpeningRequiredGrant, type OpeningRouteSnapshot, type OpeningRules,
   type OpeningStatus, type OpeningSupportRef, type OpeningTimingInput, type OpeningTimingSnapshot,
-  type OpeningVerificationCheck, type OpeningVerificationPlan,
+  type OpeningVerificationCheck, type OpeningVerificationOptions, type OpeningVerificationPlan,
 } from "./types.ts";
 
 export const OPENING_EXPERIENCE_GOAL = "opening.competition";
@@ -71,6 +71,10 @@ function nonEmpty(value: unknown, max: number): value is string {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function wholeUnits(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -1118,7 +1122,7 @@ export class OpeningBook {
     return null;
   }
 
-  #globalBlock(ctx: Ctx, timing: OpeningTimingInput): string | null {
+  #globalBlock(ctx: Ctx, timing: OpeningTimingInput, preCall = false): string | null {
     if (timing.attention !== "idle") return timing.attention === "busy" ? "attention_busy" : "attention_unknown";
     if (!time(timing.lastOwnerActivityAt)) return "activity_unknown";
     if (timing.lastOwnerActivityAt > ctx.now) return "activity_unknown";
@@ -1133,8 +1137,16 @@ export class OpeningBook {
     if ((ctx.busyHours.get(ctx.localHour) ?? 0) >= this.#rules.busyPatternThreshold) return "busy_pattern";
     if (ctx.globalCooldownUntil !== null && ctx.now < ctx.globalCooldownUntil) return "cooldown_global";
     if (ctx.dailyLimit <= 0) return "openings_disabled";
-    if (ctx.usedToday >= ctx.dailyLimit) return "daily_attempts";
-    if (ctx.lastAttemptAt !== null && ctx.now < ctx.lastAttemptAt + this.#rules.intervalMs) return "cooldown_interval";
+    // `daily_attempts`, `cooldown_interval` and the social counters include
+    // the attempt W11 has just claimed. The pre-call gate skips only those
+    // self-counting allowances (the atomic claim recheck already enforced
+    // them) and still re-evaluates every host timing condition.
+    if (!preCall) {
+      if (ctx.usedToday >= ctx.dailyLimit) return "daily_attempts";
+      if (ctx.lastAttemptAt !== null && ctx.now < ctx.lastAttemptAt + this.#rules.intervalMs) {
+        return "cooldown_interval";
+      }
+    }
     return null;
   }
 
@@ -1879,7 +1891,10 @@ export class OpeningBook {
    * limits and the still-current W03 grants; without one it checks proposal
    * state, session binding, expiry and W04 quota only.
    */
-  checkVerification(proposalId: string, at = this.#now(), timing?: OpeningTimingInput): OpeningVerificationCheck {
+  checkVerification(
+    proposalId: string, at = this.#now(), timing?: OpeningTimingInput,
+    options?: OpeningVerificationOptions,
+  ): OpeningVerificationCheck {
     return this.#store.transaction((tx) => {
       this.#ensure(tx);
       ensureBudget(tx, { timeZone: this.#rules.timeZone });
@@ -1895,6 +1910,18 @@ export class OpeningBook {
       }
       const proposal = this.#proposalFromRow(row);
       const required = proposal.snapshot.verification;
+      // A post-spend recheck for the same attempt must not demand the model
+      // and re-read units it already started/settled. The option only ever
+      // reduces the demand by at most the plan's own requirement; without it
+      // the general check is unchanged and strict.
+      const consumedModel = Math.min(
+        wholeUnits(options?.consumed?.openingModelUnits), required.openingModelUnits,
+      );
+      const consumedReads = Math.min(
+        wholeUnits(options?.consumed?.externalReadUnits), required.externalReadUnits,
+      );
+      const neededModel = required.openingModelUnits - consumedModel;
+      const neededReads = required.externalReadUnits - consumedReads;
       const denied = (reason: string): OpeningVerificationCheck => ({
         allowed: false, reason, proposalId, required, remaining, expiresAt: proposal.expiresAt,
       });
@@ -1927,8 +1954,8 @@ export class OpeningBook {
           }
         }
       }
-      if ((remaining.openingModel ?? 0) < required.openingModelUnits) return denied("limit_opening_model");
-      if ((remaining.externalRead ?? 0) < required.externalReadUnits) return denied("limit_external_read");
+      if ((remaining.openingModel ?? 0) < neededModel) return denied("limit_opening_model");
+      if ((remaining.externalRead ?? 0) < neededReads) return denied("limit_external_read");
       const usedToday = Math.max(
         usageView.byMeter.opening_attempt.used,
         Number((tx.db.prepare("SELECT count(*) AS n FROM opening_attempt_link WHERE day_id = ?")
@@ -1938,6 +1965,50 @@ export class OpeningBook {
       if ((remaining.openingAttempt ?? 0) < required.openingAttemptUnits || usedToday >= dailyLimit) {
         return denied("limit_opening_attempt");
       }
+      return { allowed: true, reason: null, proposalId, required, remaining, expiresAt: proposal.expiresAt };
+    });
+  }
+
+  /**
+   * W11 final pre-call timing gate. Re-evaluates the host-observed timing
+   * conditions (attention, owner activity/idle, quiet hours, avoid windows,
+   * busy pattern, global/class cooldowns, pending/unverified input, session
+   * epoch) against a fresh snapshot immediately before the irreversible host
+   * call. The proposal is normally already `consumed` and the opening_attempt
+   * already claimed, so this method deliberately does not re-check proposal
+   * state, grants, budget or the self-counting daily/interval/social
+   * allowances. Missing timing fails closed (`attention_unknown`).
+   */
+  checkPreCallTiming(
+    proposalId: string, at = this.#now(), timing?: OpeningTimingInput,
+  ): OpeningVerificationCheck {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      ensureBudget(tx, { timeZone: this.#rules.timeZone });
+      const row = tx.db.prepare("SELECT * FROM opening_proposal WHERE proposal_id = ?").get(proposalId) as Row | undefined;
+      const usageView = budgetUsage(tx);
+      const remaining = {
+        openingModel: usageView.byMeter.opening_model.remaining,
+        externalRead: usageView.byMeter.external_read.remaining,
+        openingAttempt: usageView.byMeter.opening_attempt.remaining,
+      };
+      if (!row) {
+        return { allowed: false, reason: "proposal_not_found", proposalId, required: null, remaining, expiresAt: null };
+      }
+      const proposal = this.#proposalFromRow(row);
+      const required = proposal.snapshot.verification;
+      const denied = (reason: string): OpeningVerificationCheck => ({
+        allowed: false, reason, proposalId, required, remaining, expiresAt: proposal.expiresAt,
+      });
+      if (timing === undefined) return denied("attention_unknown");
+      const ctx = {
+        ...this.#buildContext(tx, at, timing, proposal.snapshot.route ?? undefined),
+        modelAvailable: true,
+      };
+      const block = this.#globalBlock(ctx, timing, true);
+      if (block !== null) return denied(block);
+      const classUntil = ctx.classCooldowns.get(proposal.classId);
+      if (classUntil !== undefined && at < classUntil) return denied("cooldown_class");
       return { allowed: true, reason: null, proposalId, required, remaining, expiresAt: proposal.expiresAt };
     });
   }
