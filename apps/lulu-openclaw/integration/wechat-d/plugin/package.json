@@ -1,0 +1,18 @@
+{
+  "name": "lulu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.mjs"],
+    "compat": { "pluginApi": ">=2026.12.23", "minGatewayVersion": "2026.12.23" },
+    "channel": {
+      "id": "wechat-d-fake",
+      "label": "WeChat D fake",
+      "selectionLabel": "WeChat D fake",
+      "docsPath": "/channels/wechat-d-fake",
+      "blurb": "Test-only fake channel for the WeChat reliability harness.",
+      "order": 999
+    }
+  }
+}
