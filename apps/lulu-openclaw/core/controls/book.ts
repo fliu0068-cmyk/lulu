@@ -12,13 +12,19 @@ import type { LayerStore, LayerTx } from "../store/index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { controlsSchema } from "./schema.ts";
 import {
-  CONTROL_PURPOSES, REMINDER_PURPOSE,
+  CONTROL_PURPOSES, DELEGATION_PURPOSES, REMINDER_PURPOSE,
   type ControlAliasRecord, type ControlCatalog, type ControlLogRecord,
   type ControlProposalInput, type ControlPurpose, type ControlStatus, type ContentRecord, type GrantInput,
   type GrantRecord, type ObservationControlInput, type OpenQuestionInput, type PurposeCheckInput, type PurposeDecision,
   type QuestionAnswerInput, type QuestionContext, type QuestionRecord, type ReleaseHoldInput, type RepairLostInput,
   type RepairTrustedInput, type RestrictionRecord, type SkipRecord, type SubscriptionRecord,
   type UnresolvedInput, type ClarificationRequest, type AppliedControlRecord,
+  type DelegationInput, type DelegationDecisionRecord, type DelegationReviewInput,
+  type RegistrationRecord, type RegistrationClaimInput, type RegistrationClaimResult,
+  type RegistrationSettleInput, type RegistrationResult, type RegistrationRequeueInput,
+  type RegistrationConsumeInput, type RegistrationConsumeResult,
+  type LostOriginalScopeRequest, type LostOriginalScopePreview, type RepairLostScopedInput,
+  type AffectedScopeCounts,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -57,6 +63,14 @@ function hasControlsSchema(db: DatabaseSync): boolean {
 
 function ensureSchema(db: DatabaseSync): void {
   db.exec(controlsSchema);
+}
+
+function hasTable(db: DatabaseSync, name: string): boolean {
+  try {
+    return !!db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name = ?").get(name);
+  } catch {
+    return false;
+  }
 }
 
 function literalQuote(text: string | undefined, quote: string): boolean {
@@ -109,11 +123,13 @@ function knownCatalogTarget(catalog: ControlCatalog | undefined, target: string)
     || catalog.globalTargets.includes(target) || catalog.newSlots.includes(target);
 }
 
-type ResolvedTarget = { ok: true; target: string } | { ok: false; reason: string };
+type ResolvedTarget =
+  | { ok: true; target: string }
+  | { ok: false; reason: string; target?: string };
 
 function resolveTarget(
   tx: LayerTx, raw: string, kind: string, newLabel: string | undefined,
-  catalog: ControlCatalog | undefined, at: number,
+  catalog: ControlCatalog | undefined, at: number, eventId: string,
 ): ResolvedTarget {
   if (!nonEmpty(raw)) return { ok: false, reason: "empty_target" };
   if (raw === "*") return { ok: true, target: "*" };
@@ -125,17 +141,25 @@ function resolveTarget(
   ).get(raw) as Row | undefined;
   if (existingTarget) return { ok: true, target: raw };
   if (catalog.newSlots.includes(raw)) {
-    if (kind !== "watch" && kind !== "followup") return { ok: false, reason: "new_slot_only_watch" };
-    if (!nonEmpty(newLabel)) return { ok: false, reason: "new_label_required" };
-    const mapped = "new." + digest("lulu-new-target-v1", raw, newLabel).slice(0, 24);
-    const prior = tx.db.prepare(
-      "SELECT to_target FROM control_target_map WHERE from_target = ? AND kind = 'slot' AND state = 'active'",
-    ).get(raw) as Row | undefined;
-    if (prior && String(prior.to_target) !== mapped) return { ok: false, reason: "slot_already_used" };
-    if (!prior) {
-      tx.db.prepare(`INSERT INTO control_target_map(from_target, to_target, kind, state, created_at, updated_at)
-        VALUES (?, ?, 'slot', 'active', ?, ?)`).run(raw, mapped, at, at);
+    if (kind !== "watch" && kind !== "followup" && kind !== "delegate") {
+      return { ok: false, reason: "new_slot_only_watch" };
     }
+    if (!nonEmpty(newLabel)) return { ok: false, reason: "new_label_required" };
+    // Event-local: the slot is bound to this scope/binding/event/slot/label and
+    // never becomes a permanent alias for later messages.
+    const mapped = "evt." + digest("lulu-event-slot-target-v1", tx.scopeRef, tx.bindingEpoch, eventId, raw, newLabel).slice(0, 24);
+    const prior = tx.db.prepare(
+      "SELECT * FROM control_event_slot WHERE scope_ref = ? AND binding_epoch = ? AND event_id = ? AND slot = ?",
+    ).get(tx.scopeRef, tx.bindingEpoch, eventId, raw) as Row | undefined;
+    if (prior) {
+      if (String(prior.target_id) !== mapped) {
+        return { ok: false, reason: "slot_already_used", target: String(prior.target_id) };
+      }
+      return { ok: true, target: mapped };
+    }
+    tx.db.prepare(`INSERT INTO control_event_slot
+      (scope_ref, binding_epoch, event_id, slot, target_id, label, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(tx.scopeRef, tx.bindingEpoch, eventId, raw, mapped, newLabel, at);
     return { ok: true, target: mapped };
   }
   return { ok: false, reason: "unknown_target" };
@@ -189,7 +213,43 @@ function grantRow(row: Row): GrantRecord {
     state: row.state as GrantRecord["state"], version: num(row.version),
     eventId: str(row.event_id), quoteSpan: str(row.quote_span), grantedAt: num(row.granted_at),
     expiresAt: maybeNum(row.expires_at), revokedReason: str(row.revoked_reason),
+    termKind: "legacy", termSource: "legacy", nextReviewAt: null,
+    reviewIntervalMs: null, basis: null, decisionId: null,
   };
+}
+
+function grantRowWithTerm(db: DatabaseSync, row: Row): GrantRecord {
+  const base = grantRow(row);
+  if (!hasTable(db, "control_grant_term")) return base;
+  const term = db.prepare("SELECT * FROM control_grant_term WHERE grant_id = ?").get(String(row.id)) as Row | undefined;
+  if (!term) return base;
+  return {
+    ...base,
+    termKind: term.term_kind === "until_cancelled" ? "until_cancelled" : "fixed",
+    termSource: term.term_source === "until_cancelled" ? "until_cancelled"
+      : term.term_source === "default_short" ? "default_short" : "explicit",
+    nextReviewAt: maybeNum(term.next_review_at), reviewIntervalMs: maybeNum(term.review_interval_ms),
+    basis: str(term.basis), decisionId: str(term.decision_id),
+  };
+}
+
+function upsertGrantTerm(
+  tx: LayerTx, grantId: string,
+  term: {
+    termKind: "fixed" | "until_cancelled"; termSource: "explicit" | "default_short" | "until_cancelled";
+    nextReviewAt: number | null; reviewIntervalMs: number | null; basis: string | null; decisionId: string | null;
+  },
+  at: number,
+): void {
+  tx.db.prepare(`INSERT INTO control_grant_term
+    (grant_id, term_kind, term_source, next_review_at, review_interval_ms, basis, decision_id, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(grant_id) DO UPDATE SET term_kind = excluded.term_kind, term_source = excluded.term_source,
+      next_review_at = excluded.next_review_at, review_interval_ms = excluded.review_interval_ms,
+      basis = excluded.basis, decision_id = excluded.decision_id, updated_at = excluded.updated_at`).run(
+    grantId, term.termKind, term.termSource, term.nextReviewAt, term.reviewIntervalMs, term.basis,
+    term.decisionId, at,
+  );
 }
 
 function restrictionRow(row: Row): RestrictionRecord {
@@ -261,7 +321,7 @@ function grantStatus(
   let sawRevoked = false;
   let sawForgotten = false;
   for (const row of rows) {
-    const grant = grantRow(row);
+    const grant = grantRowWithTerm(db, row);
     if (grant.state === "active") {
       if (grant.expiresAt !== null && now >= grant.expiresAt) { sawExpired = true; continue; }
       return { grant, reason: null };
@@ -473,6 +533,19 @@ function releaseHoldsFor(
   }
 }
 
+/** A valid answer resolves only the ambiguity hold of the question it answers. */
+function releaseAmbiguityHold(
+  tx: LayerTx, incidentId: string, targetId: string, purpose: string, at: number,
+): void {
+  for (const row of tx.db.prepare(
+    "SELECT * FROM hold WHERE state = 'active' AND incident_id = ? AND target_id = ? AND purpose = ?",
+  ).all(incidentId, targetId, purpose) as Row[]) {
+    if (String(row.reason).startsWith("unresolved:")) {
+      tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?").run(at, String(row.id));
+    }
+  }
+}
+
 function upsertRestriction(
   tx: LayerTx, ctx: SingleContext & { target: string; purpose: string; kind: "stop" | "pause"; reason: string; expiresAt?: number },
 ): { outcome: "applied" | "duplicate"; version: number } {
@@ -572,9 +645,10 @@ function applySingleControl(
     });
     return record(control.kind, control.target, purpose, "invalid", "purpose_not_managed");
   }
-  const resolved = resolveTarget(tx, control.target, control.kind, control.new_label, ctx.catalog, at);
+  const resolved = resolveTarget(tx, control.target, control.kind, control.new_label, ctx.catalog, at, ctx.eventId);
   if (!resolved.ok) {
-    const failTarget = resolved.reason === "unknown_target" || resolved.reason === "slot_already_used" ? "*" : control.target;
+    // A technical target/slot conflict is local: never widen it to a global `*` stop.
+    const failTarget = resolved.target ?? control.target;
     tx.putHold({ incidentId: ctx.incidentId, targetId: failTarget, purpose, reason: "control_target:" + resolved.reason });
     insertLog(tx, at, {
       incidentId: ctx.incidentId, eventId: ctx.eventId, inputSeq: ctx.inputSeq, ordinal: ctx.ordinal,
@@ -657,6 +731,9 @@ function applySingleControl(
         tx.db.prepare("UPDATE control_subscription SET state = 'stopped', version = version + 1, updated_at = ? WHERE id = ?")
           .run(at, String(row.id));
       }
+      // Withdrawal/stop blocks handed-off registration work before any
+      // recompute; W08 can no longer register or settle research.
+      blockRegistrationsFor(tx, target, purpose, "control:stop:" + ctx.incidentId, at);
     }
     tx.enqueueTask("recompute", "control_target", target, 0, "control:" + control.kind + ":" + ctx.incidentId);
     const version = bumpRevision(tx);
@@ -754,6 +831,8 @@ function applySingleControl(
       tx.db.prepare("DELETE FROM control_skip WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_question WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_content WHERE target_id = ?").run(item);
+      tx.db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(item);
+      tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
       tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
       tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
@@ -765,6 +844,11 @@ function applySingleControl(
       tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
         .run("control:forget-target:" + digest(item), at, currentRevision(tx), "forget");
     }
+    if (target === "*") {
+      tx.db.prepare("DELETE FROM control_registration").run();
+      tx.db.prepare("DELETE FROM control_decision").run();
+    }
+    tx.db.prepare("DELETE FROM control_grant_term WHERE grant_id NOT IN (SELECT id FROM control_grant)").run();
     const version = bumpRevision(tx);
     insertLog(tx, at, {
       incidentId: ctx.incidentId, eventId: ctx.eventId, inputSeq: ctx.inputSeq, ordinal: ctx.ordinal,
@@ -791,9 +875,11 @@ function applySingleControl(
       ON CONFLICT(from_target, to_target, kind) DO UPDATE SET state = 'active', updated_at = excluded.updated_at`)
       .run(previous, target, at, at);
     for (const row of previousGrants) {
-      const item = grantRow(row);
+      const item = grantRowWithTerm(tx.db, row);
       const existing = tx.db.prepare("SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?")
         .get(target, item.purpose) as Row | undefined;
+      const newGrantId = existing ? String(existing.id)
+        : digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, item.purpose);
       if (existing) {
         tx.db.prepare(`UPDATE control_grant SET state = 'active', version = version + 1, event_id = ?, quote_span = ?,
           granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL, updated_at = ? WHERE id = ?`)
@@ -802,10 +888,19 @@ function applySingleControl(
         tx.db.prepare(`INSERT INTO control_grant
           (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
            granted_at, expires_at, created_at, updated_at)
-          VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, item.purpose), target, item.purpose,
+           VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          newGrantId, target, item.purpose,
           ctx.incidentId, ctx.eventId, null, item.quoteSpan, at, item.expiresAt, at, at,
         );
+      }
+      if (item.termKind === "fixed" || item.termKind === "until_cancelled") {
+        upsertGrantTerm(tx, newGrantId, {
+          termKind: item.termKind,
+          termSource: item.termSource === "default_short" || item.termSource === "until_cancelled"
+            ? item.termSource : "explicit",
+          nextReviewAt: item.nextReviewAt, reviewIntervalMs: item.reviewIntervalMs,
+          basis: item.basis, decisionId: item.decisionId,
+        }, at);
       }
       tx.db.prepare("UPDATE control_grant SET state = 'revoked', version = version + 1, revoked_at = ?, revoked_reason = 'corrected', updated_at = ? WHERE id = ?")
         .run(at, at, String(row.id));
@@ -830,6 +925,16 @@ function applySingleControl(
         .run(at, previous, item.kind, item.purpose);
     }
     invalidateContent(tx, previous, purpose, at, "correct:" + ctx.incidentId);
+    blockRegistrationsFor(tx, previous, "all", "control:correct:" + ctx.incidentId, at);
+    for (const row of tx.db.prepare(
+      "SELECT * FROM control_grant WHERE target_id = ? AND state = 'active' AND purpose IN ('research','all')",
+    ).all(target) as Row[]) {
+      const item = grantRow(row);
+      upsertResearchRegistration(tx, {
+        target, decisionId: "correct." + ctx.eventId, grantVersion: item.version,
+        planRevision: undefined, now: at, nextDue: at,
+      });
+    }
     // Old derived results that depend exclusively on the old target's root
     // are invalidated through W01; shared roots are recomputed instead.
     revokeRootsForTargets(tx, oldTargets, "correct:" + previous);
@@ -962,6 +1067,14 @@ function applyObservationControlsTx(
     const outcome = applySingleControl(tx, { ...base, ordinal }, control, control.target);
     results.push(outcome);
   }
+  for (const delegation of input.delegations ?? []) {
+    results.push(delegateTx(tx, delegation, at, {
+      eventId: input.eventId, incidentId: input.incidentId, text: input.text, catalog: input.catalog,
+    }));
+  }
+  for (const answer of input.answers ?? []) {
+    results.push(answerQuestionTx(tx, answer, at));
+  }
   for (const unresolved of input.unresolved ?? []) {
     const targets = unresolved.targets.length ? unresolved.targets : ["*"];
     const purpose = isManagedPurpose(unresolved.purpose) ? unresolved.purpose : "all";
@@ -1015,6 +1128,33 @@ export function applyObservationControls(tx: LayerTx, input: ObservationControlI
   return applyObservationControlsTx(tx, input);
 }
 
+/** W02/W08 integration: apply one verified delegation in the caller's W01 transaction. */
+export function applyDelegation(
+  tx: LayerTx, input: DelegationInput,
+  defaults?: { eventId?: string; incidentId?: string; text?: string; catalog?: ControlCatalog },
+): AppliedControlRecord {
+  return delegateTx(tx, input, tx.now(), defaults);
+}
+
+/** W08 integration: registration helpers safe to call inside an existing transaction. */
+export function claimRegistrationInTransaction(tx: LayerTx, input: RegistrationClaimInput): RegistrationClaimResult {
+  return claimRegistrationTx(tx, input, input.now ?? tx.now());
+}
+
+export function settleRegistrationInTransaction(tx: LayerTx, input: RegistrationSettleInput): RegistrationResult {
+  return settleRegistrationTx(tx, input, input.now ?? tx.now());
+}
+
+export function requeueRegistrationInTransaction(tx: LayerTx, input: RegistrationRequeueInput): RegistrationResult {
+  return requeueRegistrationTx(tx, input, input.now ?? tx.now());
+}
+
+export function processRegistrationInTransaction(
+  tx: LayerTx, input: RegistrationConsumeInput,
+): RegistrationConsumeResult {
+  return processRegistrationTx(tx, input, input.now ?? tx.now());
+}
+
 function grantTx(tx: LayerTx, input: GrantInput, at: number): AppliedControlRecord {
   ensureSchema(tx.db);
   if (input.scopeRef !== undefined && input.scopeRef !== tx.scopeRef) {
@@ -1039,35 +1179,33 @@ function grantTx(tx: LayerTx, input: GrantInput, at: number): AppliedControlReco
     return record("grant", input.target, input.purpose, "invalid", "already_expired");
   }
   const target = input.target;
-  // An explicit fresh grant is a new owner decision: it supersedes older
-  // restrictions for exactly this target and purpose, but never a wildcard
-  // global stop and never a broader "all purposes" restriction.
-  const release = tx.db.prepare(
-    "SELECT * FROM control_restriction WHERE state = 'active' AND target_id = ? AND purpose = ?",
-  ).all(target, input.purpose) as Row[];
-  for (const row of release) {
-    tx.db.prepare(`UPDATE control_restriction SET state = 'released', released_at = ?, released_event_id = ?,
-      version = version + 1, updated_at = ? WHERE id = ?`).run(at, input.evidence.eventId, at, String(row.id));
-  }
+  // A fresh grant records authority only. It never releases a restriction
+  // (global stop, later stop, or an older scoped pause): resume is the only
+  // path that lifts a specific restriction, and only while the grant lives.
   const existing = tx.db.prepare("SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?")
     .get(target, input.purpose) as Row | undefined;
+  const grantId = existing ? String(existing.id)
+    : digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, input.purpose);
   if (existing) {
     tx.db.prepare(`UPDATE control_grant SET state = 'active', version = version + 1, incident_id = ?, event_id = ?,
-      fact_id = ?, quote_span = ?, granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL, updated_at = ?
-      WHERE id = ?`).run(
+      fact_id = ?, quote_span = ?, granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL,
+      updated_at = ? WHERE id = ?`).run(
       input.incidentId ?? null, input.evidence.eventId, input.evidence.factId ?? null, input.evidence.quote,
       at, input.expiresAt ?? null, at, String(existing.id),
     );
   } else {
-    const id = digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, input.purpose);
     tx.db.prepare(`INSERT INTO control_grant
       (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
        granted_at, expires_at, created_at, updated_at)
-      VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      id, target, input.purpose, input.incidentId ?? null, input.evidence.eventId, input.evidence.factId ?? null,
+       VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      grantId, target, input.purpose, input.incidentId ?? null, input.evidence.eventId, input.evidence.factId ?? null,
       input.evidence.quote, at, input.expiresAt ?? null, at, at,
     );
   }
+  upsertGrantTerm(tx, grantId, {
+    termKind: "fixed", termSource: "explicit", nextReviewAt: null, reviewIntervalMs: null,
+    basis: null, decisionId: null,
+  }, at);
   linkEvidence(tx, target, input.evidence.eventId, input.purpose, at);
   const version = bumpRevision(tx);
   insertLog(tx, at, {
@@ -1119,25 +1257,27 @@ function claimClarificationTx(
     });
     return { record: record("clarify", question.targetId, question.purpose, "denied", "not_material"), outcome: "denied", reason: "not_material", question };
   }
+  if (input.questionVersion !== undefined && input.questionVersion !== question.questionVersion) {
+    insertLog(tx, at, {
+      incidentId: question.incidentId, eventId: question.eventId, action: "clarify",
+      targetId: question.targetId, purpose: question.purpose, result: "denied", reason: "question_version",
+    });
+    return { record: record("clarify", question.targetId, question.purpose, "denied", "question_version"), outcome: "denied", reason: "question_version", question };
+  }
   const holdTarget = question.action === "skip" ? (question.contentKey ?? question.targetId) : question.targetId;
-  const version = input.questionVersion ?? question.questionVersion;
+  const version = question.questionVersion;
+  // Align an unclaimed hold's internal version with the question version; this
+  // is not a new question or a second claim.
+  const currentHold = tx.db.prepare("SELECT * FROM hold WHERE incident_id = ? AND target_id = ? AND purpose = ?")
+    .get(question.incidentId, holdTarget, question.purpose) as Row | undefined;
+  if (currentHold && currentHold.state === "active" && num(currentHold.clarification_claimed) === 0
+    && num(currentHold.question_version) !== version) {
+    tx.db.prepare("UPDATE hold SET question_version = ?, updated_at = ? WHERE id = ?")
+      .run(version, at, String(currentHold.id));
+  }
   let claim = tx.claimClarification({
     incidentId: question.incidentId, targetId: holdTarget, purpose: question.purpose, questionVersion: version,
   });
-  if (claim.outcome === "stale" && claim.reason === "question_version") {
-    const hold = tx.db.prepare(
-      "SELECT * FROM hold WHERE incident_id = ? AND target_id = ? AND purpose = ?",
-    ).get(question.incidentId, holdTarget, question.purpose) as Row | undefined;
-    if (hold && num(hold.clarification_claimed) === 0 && hold.state === "active") {
-      tx.putHold({
-        incidentId: question.incidentId, targetId: holdTarget, purpose: question.purpose,
-        reason: String(hold.reason), questionVersion: version, expiresAt: maybeNum(hold.expires_at) ?? undefined,
-      });
-      claim = tx.claimClarification({
-        incidentId: question.incidentId, targetId: holdTarget, purpose: question.purpose, questionVersion: version,
-      });
-    }
-  }
   if (claim.outcome !== "applied") {
     insertLog(tx, at, {
       incidentId: question.incidentId, eventId: question.eventId, action: "clarify",
@@ -1162,6 +1302,12 @@ function claimClarificationTx(
 
 function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): AppliedControlRecord {
   ensureSchema(tx.db);
+  if (input.scopeRef !== undefined && input.scopeRef !== tx.scopeRef) {
+    return record("answer", input.targetId ?? null, input.purpose ?? null, "denied", "identity_mismatch");
+  }
+  if (input.bindingEpoch !== undefined && input.bindingEpoch !== tx.bindingEpoch) {
+    return record("answer", input.targetId ?? null, input.purpose ?? null, "denied", "identity_mismatch");
+  }
   let row: Row | undefined;
   if (input.questionId) {
     row = tx.db.prepare("SELECT * FROM control_question WHERE id = ?").get(input.questionId) as Row | undefined;
@@ -1178,6 +1324,18 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     return record("answer", input.targetId ?? null, input.purpose ?? null, "invalid", "no_open_question");
   }
   const question = questionRow(row);
+  if (input.questionId && question.id !== input.questionId) {
+    return record("answer", question.targetId, question.purpose, "denied", "question_mismatch");
+  }
+  if (input.incidentId && question.incidentId !== input.incidentId) {
+    return record("answer", question.targetId, question.purpose, "denied", "question_mismatch");
+  }
+  if (input.targetId && question.targetId !== input.targetId) {
+    return record("answer", question.targetId, question.purpose, "denied", "question_mismatch");
+  }
+  if (input.purpose && question.purpose !== input.purpose) {
+    return record("answer", question.targetId, question.purpose, "denied", "question_mismatch");
+  }
   if (question.state === "answered") {
     return record("answer", question.targetId, question.purpose, "duplicate", "already_answered");
   }
@@ -1187,6 +1345,36 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
   if (question.state !== "asked") {
     return record("answer", question.targetId, question.purpose, "denied", "question_not_asked");
   }
+  if (input.expectedVersion !== undefined && input.expectedVersion !== question.questionVersion) {
+    insertLog(tx, at, {
+      incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
+      targetId: question.targetId, purpose: question.purpose, result: "denied", reason: "question_version_mismatch",
+    });
+    return record("answer", question.targetId, question.purpose, "denied", "question_version_mismatch");
+  }
+  if (!nonEmpty(input.ownerEventId)) {
+    return record("answer", question.targetId, question.purpose, "invalid", "owner_event_required");
+  }
+  if (input.inputSeq !== undefined) {
+    const decisionSeq = tx.db.prepare(
+      `SELECT max(input_seq) AS n FROM control_decision WHERE target_id = ? AND (purpose = ? OR purpose = 'all')`,
+    ).get(question.targetId, question.purpose) as Row | undefined;
+    const appliedSeq = tx.db.prepare(
+      `SELECT max(input_seq) AS n FROM control_log WHERE target_id = ? AND (purpose = ? OR purpose = 'all')
+       AND result IN ('applied','held') AND input_seq IS NOT NULL`,
+    ).get(question.targetId, question.purpose) as Row | undefined;
+    const latest = Math.max(
+      decisionSeq?.n === null || decisionSeq?.n === undefined ? 0 : num(decisionSeq.n),
+      appliedSeq?.n === null || appliedSeq?.n === undefined ? 0 : num(appliedSeq.n),
+    );
+    if (latest > input.inputSeq) {
+      insertLog(tx, at, {
+        incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
+        targetId: question.targetId, purpose: question.purpose, result: "stale", reason: "answer_overtaken",
+      });
+      return record("answer", question.targetId, question.purpose, "stale", "answer_overtaken");
+    }
+  }
   if (question.expiresAt !== null && at >= question.expiresAt) {
     tx.db.prepare("UPDATE control_question SET state = 'expired', updated_at = ? WHERE id = ?").run(at, question.id);
     insertLog(tx, at, {
@@ -1195,7 +1383,7 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     });
     return record("answer", question.targetId, question.purpose, "denied", "question_expired");
   }
-  if (!literalQuote(input.ownerText, input.quote)) {
+  if (!nonEmpty(input.ownerText) || !literalQuote(input.ownerText, input.quote)) {
     insertLog(tx, at, {
       incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
       targetId: question.targetId, purpose: question.purpose, result: "invalid", reason: "quote_not_owner_literal",
@@ -1227,6 +1415,7 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     tx.db.prepare(`UPDATE control_question SET state = 'answered', choice = ?, owner_event_id = ?, owner_quote = ?, updated_at = ? WHERE id = ?`)
       .run(input.choice, input.ownerEventId, input.quote, at, question.id);
     releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
+    releaseAmbiguityHold(tx, question.incidentId, question.targetId, question.purpose, at);
     bumpRevision(tx);
     insertLog(tx, at, {
       incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
@@ -1277,6 +1466,7 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     .run(input.choice, input.ownerEventId, input.quote, at, question.id);
   releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
   releaseHoldsFor(tx, question.targetId, question.purpose, at, "verified_control:");
+  releaseAmbiguityHold(tx, question.incidentId, question.targetId, question.purpose, at);
   insertLog(tx, at, {
     incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
     targetId: question.targetId, purpose: question.purpose, result: result.result, reason: result.reason,
@@ -1325,6 +1515,1098 @@ function openQuestionTx(tx: LayerTx, input: OpenQuestionInput, at: number): Appl
   return record("question", input.targetId, input.purpose, "applied", "asked:" + action, effective);
 }
 
+// ---- C02/C03/C04 delegation, terms and registration todo --------------------
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const DEFAULT_SHORT_MS = 7 * DAY_MS;
+const DEFAULT_REVIEW_MS = 30 * DAY_MS;
+const MIN_REVIEW_MS = HOUR_MS;
+const MAX_REVIEW_MS = 180 * DAY_MS;
+const MAX_TERM_MS = 10 * 366 * DAY_MS;
+const DEFAULT_CLAIM_TTL_MS = 5 * 60_000;
+const MAX_CLAIM_TTL_MS = 24 * HOUR_MS;
+
+const RESEARCH_INTENT = /(帮我|替我|给我|帮忙|麻烦|请你?|请)?\s*(查一下|查一查|查查|查|搜一下|搜搜|搜|搜索|研究|调研|跟进|跟踪|盯|盯着|留意|看看|看一下|了解|monitor|research|track|follow|check|look\s+into|keep\s+an\s+eye)/iu;
+const OPENING_INTENT = /(告诉|通知|推送|发给|发我|跟我说|说一声|汇报|同步|发消息|主动发|主动告诉|主动通知|notify|tell\s+me|let\s+me\s+know|send\s+me|ping\s+me|alert\s+me|update\s+me)/iu;
+const ONGOING_INTENT = /(一直|长期|持续|永久|以后都|之后都|往后都|直到.{0,12}?(?:取消|停止|说停|喊停|叫停|不用|不要)|别停|不停|不间断|长期有效|持续跟进|继续跟进|ongoing|indefinitely|until\s+(?:i\s+)?(?:cancel|stop)|keep\s+(?:checking|following|tracking|watching)|permanently)/iu;
+const REPORTED_SPEECH_START = /^(听说|据说|朋友说|同事说|他说|她说|别人说|有人(?:说|让我|要我|告诉我)|对方(?:说|让我|要我)|转述|转告)/u;
+const REPORTED_SPEECH_MID = /(朋友|同事|他|她|别人|有人|对方).{0,6}(?:说|问|让我|要我|叫我).{0,20}(?:帮|查|研究|跟进|告诉|通知|关注)/u;
+const EXPLICIT_REMINDER = /(提醒我|叫我|闹钟|remind\s+me)/iu;
+const REMINDER_TIME = /(明早|明天|后天|今晚|今天|周[一二三四五六日天]|星期[一二三四五六日天]|上午|下午|中午|晚上|[0-9一二两三四五六七八九十]+\s*点|[0-9]{1,2}:[0-9]{2})/u;
+const WHOLE_SCOPE_DISPOSITION = /(全部|所有|整个|全库|全都|一律|全局|都停|都别|都不|全停|all|everything|whole|entire)/iu;
+const EXPLICIT_DISPOSITION = /(继续|保留|留下|停止|停掉|停|不要|别|删|删除|取消|忘记|重来|可以|允许|查|研究|关注|停推|keep|continue|stop|cancel|delete|remove|forget|allow|resume)/iu;
+
+const CN_NUMERALS: Record<string, number> = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+
+function parseCount(raw: string): number | null {
+  if (/^\d+$/.test(raw)) {
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (raw === "半") return 0.5;
+  if (raw.length === 1) return CN_NUMERALS[raw] ?? null;
+  let total = 0;
+  let current = 0;
+  let seen = false;
+  for (const char of raw) {
+    if (char === "十") {
+      current = (current || 1) * 10;
+      total += current;
+      current = 0;
+      seen = true;
+    } else if (char in CN_NUMERALS) {
+      current = CN_NUMERALS[char]!;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + current : null;
+}
+
+function zoneParts(timestamp: number, timeZone: string): {
+  year: number; month: number; day: number; hour: number; minute: number; second: number;
+} {
+  try {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    const parts = formatter.formatToParts(new Date(timestamp));
+    const value = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+    return {
+      year: value("year"), month: value("month"), day: value("day"),
+      hour: value("hour") % 24, minute: value("minute"), second: value("second"),
+    };
+  } catch {
+    const date = new Date(timestamp);
+    return {
+      year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
+      hour: date.getUTCHours(), minute: date.getUTCMinutes(), second: date.getUTCSeconds(),
+    };
+  }
+}
+
+function zoneToUtc(
+  year: number, month: number, day: number, hour: number, minute: number, second: number, timeZone: string,
+): number {
+  const target = Date.UTC(year, month - 1, day, hour, minute, second);
+  let guess = target;
+  for (let round = 0; round < 3; round++) {
+    const parts = zoneParts(guess, timeZone);
+    const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    const diff = target - asUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function addCalendarMonths(timestamp: number, months: number, timeZone: string): number {
+  const parts = zoneParts(timestamp, timeZone);
+  const total = parts.year * 12 + (parts.month - 1) + months;
+  const year = Math.floor(total / 12);
+  const month = total - year * 12 + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return zoneToUtc(year, month, Math.min(parts.day, lastDay), parts.hour, parts.minute, parts.second, timeZone);
+}
+
+/**
+ * Program-side explicit-term computation from the trusted receive time and
+ * the store's locked time zone. The model only supplies the owner's literal
+ * phrase; a missing/unparseable/oversize phrase never becomes ongoing.
+ */
+export function resolveDelegationTime(
+  phrase: string, receivedAt: number, timeZone = "Asia/Shanghai",
+): { ok: true; expiresAt: number } | { ok: false; reason: string } {
+  const text = String(phrase ?? "").trim();
+  if (!text) return { ok: false, reason: "empty_time_quote" };
+  let expiresAt: number | null = null;
+  const absolute = text.match(/(\d{4})\s*[年\/\-.]\s*(\d{1,2})\s*[月\/\-.]\s*(\d{1,2})\s*[日号]?/u)
+    ?? text.match(/(?:到|截至|截止|until|by)?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/u);
+  if (absolute) {
+    const hasYear = absolute.length >= 4;
+    const year = hasYear ? Number(absolute[1]) : zoneParts(receivedAt, timeZone).year;
+    const month = hasYear ? Number(absolute[2]) : Number(absolute[1]);
+    const day = hasYear ? Number(absolute[3]) : Number(absolute[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const probe = new Date(Date.UTC(year, month - 1, day));
+      if (probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day) {
+        let targetYear = year;
+        // A bare month/day after that date in the current year means next year.
+        if (!hasYear) {
+          const candidateEnd = zoneToUtc(year, month, day, 0, 0, 0, timeZone) + DAY_MS;
+          if (candidateEnd <= receivedAt) targetYear += 1;
+        }
+        const next = new Date(Date.UTC(targetYear, month - 1, day + 1));
+        expiresAt = zoneToUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, 0, timeZone);
+      }
+    }
+  }
+  if (expiresAt === null) {
+    const relative = text.match(/([0-9]+|[零〇一二两三四五六七八九十]+|半)\s*(天|日|周|星期|礼拜|个?月|年)/u);
+    if (relative) {
+      const count = parseCount(relative[1]!);
+      const unit = relative[2]!;
+      if (count !== null) {
+        if (unit === "天" || unit === "日") expiresAt = receivedAt + count * DAY_MS;
+        else if (unit === "周" || unit === "星期" || unit === "礼拜") expiresAt = receivedAt + count * 7 * DAY_MS;
+        else if (unit.endsWith("月")) {
+          expiresAt = count === 0.5 ? receivedAt + 15 * DAY_MS : addCalendarMonths(receivedAt, count, timeZone);
+        } else if (unit === "年") expiresAt = addCalendarMonths(receivedAt, count * 12, timeZone);
+      }
+    }
+  }
+  if (expiresAt === null) {
+    const words: Record<string, number> = {
+      a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+    };
+    const english = text.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an)\s*(day|days|week|weeks|month|months|year|years)/iu);
+    if (english) {
+      const count = /^\d+$/.test(english[1]!) ? Number(english[1]) : words[english[1]!.toLowerCase()] ?? null;
+      const unit = english[2]!.toLowerCase();
+      if (count !== null) {
+        if (unit.startsWith("day")) expiresAt = receivedAt + count * DAY_MS;
+        else if (unit.startsWith("week")) expiresAt = receivedAt + count * 7 * DAY_MS;
+        else if (unit.startsWith("month")) expiresAt = addCalendarMonths(receivedAt, count, timeZone);
+        else if (unit.startsWith("year")) expiresAt = addCalendarMonths(receivedAt, count * 12, timeZone);
+      }
+    }
+  }
+  if (expiresAt === null || !Number.isSafeInteger(expiresAt)) return { ok: false, reason: "unparsed" };
+  if (expiresAt <= receivedAt) return { ok: false, reason: "already_expired" };
+  if (expiresAt - receivedAt > MAX_TERM_MS) return { ok: false, reason: "term_too_large" };
+  return { ok: true, expiresAt };
+}
+
+function normalizeDelegationTerm(raw: unknown): "fixed" | "short" | "until_cancelled" | "unclear" {
+  if (raw === "fixed" || raw === "explicit") return "fixed";
+  if (raw === "short" || raw === "default_short") return "short";
+  if (raw === "until_cancelled" || raw === "until-cancelled" || raw === "ongoing") return "until_cancelled";
+  return "unclear";
+}
+
+function ongoingMarker(text: string | undefined): string | null {
+  if (!text) return null;
+  const match = text.match(ONGOING_INTENT);
+  return match ? match[0] : null;
+}
+
+function isReportedSpeech(quote: string): boolean {
+  const text = quote.trim();
+  return REPORTED_SPEECH_START.test(text) || REPORTED_SPEECH_MID.test(text);
+}
+
+function validReviewInterval(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) return null;
+  if (value < MIN_REVIEW_MS || value > MAX_REVIEW_MS) return null;
+  return value;
+}
+
+function decisionRecord(row: Row): DelegationDecisionRecord {
+  return {
+    decisionId: String(row.decision_id), decisionKey: String(row.decision_key),
+    eventId: String(row.event_id), incidentId: str(row.incident_id), targetId: String(row.target_id),
+    purpose: String(row.purpose), action: String(row.action), termKind: str(row.term_kind),
+    termSource: str(row.term_source), expiresAt: maybeNum(row.expires_at), nextReviewAt: maybeNum(row.next_review_at),
+    basis: str(row.basis), timeQuote: str(row.time_quote), sourceQuote: str(row.source_quote),
+    quoteSpan: str(row.quote_span), meaningFingerprint: String(row.meaning_fingerprint),
+    result: String(row.result), reason: str(row.reason), grantId: str(row.grant_id),
+    grantRevision: maybeNum(row.grant_revision), registrationId: str(row.registration_id),
+    receivedAt: num(row.received_at), effectiveVersion: num(row.effective_version),
+    createdAt: num(row.created_at), updatedAt: num(row.updated_at),
+  };
+}
+
+function registrationRow(row: Row): RegistrationRecord {
+  return {
+    registrationId: String(row.registration_id), registrationKey: String(row.registration_key),
+    scopeRef: String(row.scope_ref), bindingEpoch: String(row.binding_epoch),
+    decisionId: String(row.decision_id), targetId: String(row.target_id), purpose: String(row.purpose),
+    grantRevision: num(row.grant_revision), policyRevision: num(row.policy_revision),
+    planRevision: String(row.plan_revision ?? "0"), questionId: str(row.question_id),
+    state: row.state as RegistrationRecord["state"], claimEpoch: num(row.claim_epoch),
+    claimedBy: str(row.claimed_by), claimExpiresAt: maybeNum(row.claim_expires_at),
+    nextDue: num(row.next_due), attempts: num(row.attempts), reason: str(row.reason),
+    createdAt: num(row.created_at), updatedAt: num(row.updated_at),
+  };
+}
+
+function registrationById(tx: { db: DatabaseSync }, registrationId: string): RegistrationRecord | null {
+  if (!hasTable(tx.db, "control_registration")) return null;
+  const row = tx.db.prepare("SELECT * FROM control_registration WHERE registration_id = ?")
+    .get(registrationId) as Row | undefined;
+  return row ? registrationRow(row) : null;
+}
+
+function findRegistration(
+  tx: { db: DatabaseSync }, input: { registrationId?: string; target?: string }, scopeRef: string, bindingEpoch: string,
+): RegistrationRecord | null {
+  if (!hasTable(tx.db, "control_registration")) return null;
+  if (nonEmpty(input.registrationId)) return registrationById(tx, input.registrationId);
+  if (nonEmpty(input.target)) {
+    const row = tx.db.prepare(
+      `SELECT * FROM control_registration WHERE scope_ref = ? AND binding_epoch = ? AND target_id = ?
+       ORDER BY created_at, registration_id LIMIT 1`,
+    ).get(scopeRef, bindingEpoch, input.target) as Row | undefined;
+    return row ? registrationRow(row) : null;
+  }
+  return null;
+}
+
+function activeRestrictionFor(
+  tx: { db: DatabaseSync }, target: string, purpose: string, now: number,
+): RestrictionRecord | null {
+  if (!hasControlsSchema(tx.db)) return null;
+  const targets = expandTargets(tx as LayerTx, target);
+  for (const row of tx.db.prepare("SELECT * FROM control_restriction WHERE state = 'active'").all() as Row[]) {
+    const restriction = restrictionRow(row);
+    if (restriction.expiresAt !== null && now >= restriction.expiresAt) continue;
+    if (restriction.purpose !== purpose && restriction.purpose !== "all") continue;
+    if (restriction.targetId !== "*" && !targets.includes(restriction.targetId)) continue;
+    return restriction;
+  }
+  return null;
+}
+
+function activeHoldFor(
+  tx: { db: DatabaseSync }, target: string, purpose: string,
+): { incidentId: string; targetId: string; purpose: string; reason: string } | null {
+  const targets = expandTargets(tx as LayerTx, target);
+  for (const row of tx.db.prepare("SELECT * FROM hold WHERE state = 'active'").all() as Row[]) {
+    const holdPurpose = String(row.purpose);
+    if (holdPurpose !== purpose && holdPurpose !== "all") continue;
+    const holdTarget = String(row.target_id);
+    if (holdTarget !== "*" && !targets.includes(holdTarget)) continue;
+    if (!holdBlocks(tx, row)) continue;
+    return { incidentId: String(row.incident_id), targetId: holdTarget, purpose: holdPurpose, reason: String(row.reason) };
+  }
+  return null;
+}
+
+function releaseDelegationHolds(tx: LayerTx, target: string, purpose: string, at: number): void {
+  const reasons = [
+    "delegation_conflict", "delegation_term_unclear", "delegation_time_quote_required",
+    "delegation_ongoing_intent_required", "delegation_evidence_unverified",
+    "delegation_time_quote_unverified", "delegation_basis_not_owner_literal",
+  ];
+  for (const row of tx.db.prepare("SELECT * FROM hold WHERE state = 'active' AND target_id = ?").all(target) as Row[]) {
+    if (String(row.purpose) !== purpose && String(row.purpose) !== "all") continue;
+    if (reasons.includes(String(row.reason))) {
+      tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?").run(at, String(row.id));
+    }
+  }
+}
+
+function blockRegistrationsFor(
+  tx: LayerTx, target: string, purpose: string, reason: string, at: number,
+): void {
+  if (!hasTable(tx.db, "control_registration")) return;
+  const targets = target === "*" ? null : new Set(expandTargets(tx, target));
+  const rows = tx.db.prepare(
+    "SELECT * FROM control_registration WHERE state IN ('pending','claimed','registered')",
+  ).all() as Row[];
+  for (const row of rows) {
+    if (targets && !targets.has(String(row.target_id))) continue;
+    if (purpose !== "all" && String(row.purpose) !== purpose) continue;
+    tx.db.prepare(`UPDATE control_registration SET state = 'withdrawn', reason = ?,
+      claim_epoch = claim_epoch + 1, claimed_by = NULL, claim_expires_at = NULL, updated_at = ?
+      WHERE registration_id = ?`).run(reason, at, String(row.registration_id));
+  }
+}
+
+function upsertResearchRegistration(
+  tx: LayerTx,
+  input: { target: string; decisionId: string; grantVersion: number; planRevision?: string; now: number; nextDue: number },
+): RegistrationRecord {
+  const key = digest("lulu-registration-key-v1", tx.scopeRef, tx.bindingEpoch, input.target, "research");
+  const policyRevision = tx.state().policyRevision;
+  const plan = nonEmpty(input.planRevision) ? input.planRevision.slice(0, 120) : null;
+  const existing = tx.db.prepare("SELECT * FROM control_registration WHERE registration_key = ?").get(key) as Row | undefined;
+  if (existing) {
+    const id = String(existing.registration_id);
+    if (String(existing.state) === "registered") {
+      tx.db.prepare(`UPDATE control_registration SET decision_id = ?, grant_revision = ?, policy_revision = ?,
+        plan_revision = COALESCE(?, plan_revision), updated_at = ? WHERE registration_id = ?`)
+        .run(input.decisionId, input.grantVersion, policyRevision, plan, input.now, id);
+    } else {
+      // A newer delegation is a new verified decision: hand the single stable
+      // todo back to pending and invalidate any old claim epoch.
+      tx.db.prepare(`UPDATE control_registration SET decision_id = ?, grant_revision = ?, policy_revision = ?,
+        plan_revision = ?, question_id = NULL, state = 'pending', claim_epoch = claim_epoch + 1,
+        claimed_by = NULL, claim_expires_at = NULL, next_due = ?, attempts = 0, reason = NULL, updated_at = ?
+        WHERE registration_id = ?`).run(
+        input.decisionId, input.grantVersion, policyRevision, plan ?? String(existing.plan_revision ?? "0"),
+        input.nextDue, input.now, id,
+      );
+    }
+    return registrationById(tx, id)!;
+  }
+  const id = "reg." + key.slice(0, 40);
+  tx.db.prepare(`INSERT INTO control_registration
+    (registration_id, registration_key, scope_ref, binding_epoch, decision_id, target_id, purpose,
+     grant_revision, policy_revision, plan_revision, question_id, state, claim_epoch, claimed_by,
+     claim_expires_at, next_due, attempts, reason, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'research', ?, ?, ?, NULL, 'pending', 0, NULL, NULL, ?, 0, NULL, ?, ?)`).run(
+    id, key, tx.scopeRef, tx.bindingEpoch, input.decisionId, input.target, input.grantVersion,
+    policyRevision, plan ?? "0", input.nextDue, input.now, input.now,
+  );
+  return registrationById(tx, id)!;
+}
+
+function registrationRecheck(
+  tx: LayerTx, registration: RegistrationRecord, now: number,
+): { ok: true } | { ok: false; terminal: boolean; state?: RegistrationRecord["state"]; reason: string } {
+  if (registration.scopeRef !== tx.scopeRef || registration.bindingEpoch !== tx.bindingEpoch) {
+    return { ok: false, terminal: true, state: "withdrawn", reason: "identity_mismatch" };
+  }
+  if (registration.purpose !== "research") {
+    return { ok: false, terminal: true, state: "withdrawn", reason: "purpose_not_research" };
+  }
+  const decision = tx.db.prepare("SELECT * FROM control_decision WHERE decision_id = ?")
+    .get(registration.decisionId) as Row | undefined;
+  if (!decision || String(decision.target_id) !== registration.targetId
+    || String(decision.purpose) !== "research") {
+    return { ok: false, terminal: true, state: "withdrawn", reason: "decision_missing" };
+  }
+  const current = grantStatus(tx.db, registration.targetId, "research", now);
+  if (!current.grant) {
+    const reason = current.reason ?? "grant_missing";
+    if (reason === "grant_expired") return { ok: false, terminal: true, state: "expired", reason };
+    return { ok: false, terminal: true, state: "withdrawn", reason };
+  }
+  if (current.grant.version !== registration.grantRevision && registration.state !== "registered") {
+    return { ok: false, terminal: false, reason: "grant_revision_changed" };
+  }
+  const decisionResult = evaluateWithDb(
+    tx.db, { target: registration.targetId, purpose: "research", now }, now, tx.scopeRef, tx.bindingEpoch,
+  );
+  if (!decisionResult.allowed) {
+    const reason = decisionResult.reason ?? "not_allowed";
+    if (reason === "grant_expired") return { ok: false, terminal: true, state: "expired", reason };
+    if (reason === "grant_revoked" || reason === "grant_forgotten" || reason === "grant_missing") {
+      return { ok: false, terminal: true, state: "withdrawn", reason };
+    }
+    return { ok: false, terminal: false, reason };
+  }
+  return { ok: true };
+}
+
+function claimRegistrationTx(
+  tx: LayerTx, input: RegistrationClaimInput, now: number,
+): RegistrationClaimResult {
+  ensureSchema(tx.db);
+  const registration = findRegistration(tx, input, tx.scopeRef, tx.bindingEpoch);
+  if (!registration) return { outcome: "not_found", reason: "registration_not_found", registration: null };
+  if (input.holder !== undefined && !nonEmpty(input.holder)) {
+    return { outcome: "invalid", reason: "invalid_holder", registration };
+  }
+  if (registration.state === "registered") {
+    return { outcome: "denied", reason: "already_registered", registration };
+  }
+  if (registration.state === "withdrawn" || registration.state === "expired"
+    || registration.state === "blocked" || registration.state === "failed") {
+    return { outcome: "denied", reason: registration.reason ?? registration.state, registration };
+  }
+  if (registration.state === "claimed" && registration.claimExpiresAt !== null && now < registration.claimExpiresAt) {
+    return { outcome: "denied", reason: "already_claimed", registration };
+  }
+  const recheck = registrationRecheck(tx, registration, now);
+  if (!recheck.ok) {
+    if (recheck.terminal) {
+      const bump = registration.state === "claimed" ? 1 : 0;
+      tx.db.prepare(`UPDATE control_registration SET state = ?, reason = ?, claim_epoch = claim_epoch + ?,
+        claimed_by = NULL, claim_expires_at = NULL, updated_at = ? WHERE registration_id = ?`)
+        .run(recheck.state ?? "withdrawn", recheck.reason, bump, now, registration.registrationId);
+      return { outcome: "denied", reason: recheck.reason, registration: registrationById(tx, registration.registrationId) };
+    }
+    return { outcome: "blocked", reason: recheck.reason, registration };
+  }
+  let ttl = DEFAULT_CLAIM_TTL_MS;
+  if (input.claimTtlMs !== undefined) {
+    if (!Number.isSafeInteger(input.claimTtlMs) || input.claimTtlMs <= 0 || input.claimTtlMs > MAX_CLAIM_TTL_MS) {
+      return { outcome: "invalid", reason: "invalid_claim_ttl", registration };
+    }
+    ttl = input.claimTtlMs;
+  }
+  const epoch = registration.claimEpoch + 1;
+  const holder = nonEmpty(input.holder) ? input.holder.slice(0, 120) : "w08";
+  tx.db.prepare(`UPDATE control_registration SET state = 'claimed', claim_epoch = ?, claimed_by = ?,
+    claim_expires_at = ?, attempts = attempts + 1, next_due = ?, policy_revision = ?, reason = NULL,
+    updated_at = ? WHERE registration_id = ?`).run(
+    epoch, holder, now + ttl, now, tx.state().policyRevision, now, registration.registrationId,
+  );
+  return { outcome: "claimed", reason: null, registration: registrationById(tx, registration.registrationId) };
+}
+
+function settleRegistrationTx(
+  tx: LayerTx, input: RegistrationSettleInput, now: number,
+): RegistrationResult {
+  ensureSchema(tx.db);
+  const registration = registrationById(tx, input.registrationId);
+  if (!registration) return { outcome: "invalid", reason: "registration_not_found", registration: null };
+  if (registration.state === "registered") {
+    if (input.state === "registered"
+      && (!nonEmpty(input.questionId) || input.questionId === registration.questionId)
+      && (input.planRevision === undefined || input.planRevision === registration.planRevision)) {
+      return { outcome: "duplicate", reason: "already_registered", registration };
+    }
+    const conflictReason = input.planRevision !== undefined && input.planRevision !== registration.planRevision
+      ? "plan_conflict" : "question_conflict";
+    return { outcome: "denied", reason: conflictReason, registration };
+  }
+  if (registration.state !== "claimed") {
+    return { outcome: "denied", reason: "not_claimed", registration };
+  }
+  if (input.claimEpoch !== registration.claimEpoch) {
+    return { outcome: "denied", reason: "stale_claim_epoch", registration };
+  }
+  if (registration.claimExpiresAt !== null && now >= registration.claimExpiresAt) {
+    return { outcome: "denied", reason: "claim_expired", registration };
+  }
+  if (input.state === "registered") {
+    if (!nonEmpty(input.questionId)) return { outcome: "invalid", reason: "question_required", registration };
+    const recheck = registrationRecheck(tx, registration, now);
+    if (!recheck.ok) {
+      if (recheck.terminal) {
+        tx.db.prepare(`UPDATE control_registration SET state = ?, reason = ?, claim_epoch = claim_epoch + 1,
+          claimed_by = NULL, claim_expires_at = NULL, updated_at = ? WHERE registration_id = ?`)
+          .run(recheck.state ?? "withdrawn", recheck.reason, now, registration.registrationId);
+      } else {
+        tx.db.prepare(`UPDATE control_registration SET state = 'pending', reason = ?,
+          claimed_by = NULL, claim_expires_at = NULL, updated_at = ? WHERE registration_id = ?`)
+          .run(recheck.reason, now, registration.registrationId);
+      }
+      return { outcome: "denied", reason: recheck.reason, registration: registrationById(tx, registration.registrationId) };
+    }
+    if (input.planRevision !== undefined && registration.planRevision !== "0"
+      && input.planRevision !== registration.planRevision) {
+      return { outcome: "denied", reason: "plan_conflict", registration };
+    }
+    const plan = nonEmpty(input.planRevision) ? input.planRevision.slice(0, 120) : registration.planRevision;
+    tx.db.prepare(`UPDATE control_registration SET state = 'registered', question_id = ?, plan_revision = ?,
+      claimed_by = NULL, claim_expires_at = NULL, next_due = COALESCE(?, next_due), reason = NULL,
+      updated_at = ? WHERE registration_id = ?`).run(
+      input.questionId!.slice(0, 200), plan, input.nextDue ?? null, now, registration.registrationId,
+    );
+    return { outcome: "settled", reason: null, registration: registrationById(tx, registration.registrationId) };
+  }
+  if (input.state !== "failed" && input.state !== "blocked" && input.state !== "withdrawn" && input.state !== "expired") {
+    return { outcome: "invalid", reason: "invalid_settle_state", registration };
+  }
+  tx.db.prepare(`UPDATE control_registration SET state = ?, reason = ?,
+    claimed_by = NULL, claim_expires_at = NULL, next_due = COALESCE(?, next_due), updated_at = ?
+    WHERE registration_id = ?`).run(
+    input.state, input.reason ?? input.state, input.nextDue ?? null, now, registration.registrationId,
+  );
+  return { outcome: "settled", reason: null, registration: registrationById(tx, registration.registrationId) };
+}
+
+function requeueRegistrationTx(
+  tx: LayerTx, input: RegistrationRequeueInput, now: number,
+): RegistrationResult {
+  ensureSchema(tx.db);
+  const registration = registrationById(tx, input.registrationId);
+  if (!registration) return { outcome: "invalid", reason: "registration_not_found", registration: null };
+  if (registration.state === "claimed") {
+    if (input.claimEpoch !== registration.claimEpoch) {
+      return { outcome: "denied", reason: "stale_claim_epoch", registration };
+    }
+    if (registration.claimExpiresAt !== null && now >= registration.claimExpiresAt) {
+      return { outcome: "denied", reason: "claim_expired", registration };
+    }
+  } else if (registration.state === "blocked" || registration.state === "failed") {
+    if (input.claimEpoch !== registration.claimEpoch) {
+      return { outcome: "denied", reason: "stale_claim_epoch", registration };
+    }
+  } else {
+    return { outcome: "denied", reason: "not_retryable", registration };
+  }
+  tx.db.prepare(`UPDATE control_registration SET state = 'pending', claimed_by = NULL, claim_expires_at = NULL,
+    next_due = COALESCE(?, next_due), reason = ?, updated_at = ? WHERE registration_id = ?`).run(
+    input.nextDue ?? null, input.reason ?? "requeued", now, registration.registrationId,
+  );
+  return { outcome: "settled", reason: "requeued", registration: registrationById(tx, registration.registrationId) };
+}
+
+function processRegistrationTx(
+  tx: LayerTx, input: RegistrationConsumeInput, now: number,
+): RegistrationConsumeResult {
+  ensureSchema(tx.db);
+  const claimed = claimRegistrationTx(tx, {
+    registrationId: input.registrationId, target: input.target, holder: input.holder,
+    claimTtlMs: input.claimTtlMs, now,
+  }, now);
+  if (claimed.outcome !== "claimed" || !claimed.registration) {
+    const outcome: RegistrationConsumeResult["outcome"] = claimed.outcome === "blocked" ? "blocked"
+      : claimed.outcome === "not_found" ? "not_found"
+        : claimed.outcome === "invalid" ? "invalid" : "denied";
+    return { outcome, reason: claimed.reason, registration: claimed.registration };
+  }
+  const registration = claimed.registration;
+  const result = input.register(tx, registration);
+  if (result && result.ok === true && nonEmpty(result.questionId)) {
+    const settled = settleRegistrationTx(tx, {
+      registrationId: registration.registrationId, claimEpoch: registration.claimEpoch,
+      state: "registered", questionId: result.questionId, planRevision: result.planRevision,
+      nextDue: result.nextDue, now,
+    }, now);
+    return {
+      outcome: settled.outcome === "settled" || settled.outcome === "duplicate" ? "registered" : "denied",
+      reason: settled.reason, registration: settled.registration, registerResult: result,
+    };
+  }
+  const reason = result?.reason ?? (result?.ok === true ? "question_required" : "register_failed");
+  const settled = settleRegistrationTx(tx, {
+    registrationId: registration.registrationId, claimEpoch: registration.claimEpoch,
+    state: "failed", reason, nextDue: result?.nextDue, now,
+  }, now);
+  return {
+    outcome: "failed", reason: settled.reason ?? reason, registration: settled.registration, registerResult: result,
+  };
+}
+
+function insertDelegationDecision(
+  tx: LayerTx, entry: {
+    decisionId: string; decisionKey: string; eventId: string; incidentId: string; inputSeq: number;
+    target: string; purpose: string; termKind: string | null; termSource: string | null;
+    timeQuote: string | null; sourceQuote: string | null; quote: string; expiresAt: number | null;
+    nextReviewAt: number | null; basis: string | null; meaning: string; result: string;
+    reason: string | null; grantId: string | null; grantRevision: number | null;
+    registrationId: string | null; receivedAt: number; effectiveVersion: number; at: number;
+  },
+): void {
+  tx.db.prepare(`INSERT INTO control_decision
+    (decision_id, decision_key, scope_ref, binding_epoch, event_id, incident_id, input_seq, target_id,
+     purpose, action, term_kind, term_source, time_quote, source_quote, quote_span, expires_at,
+     next_review_at, basis, meaning_fingerprint, result, reason, grant_id, grant_revision,
+     registration_id, received_at, effective_version, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    entry.decisionId, entry.decisionKey, tx.scopeRef, tx.bindingEpoch, entry.eventId, entry.incidentId,
+    entry.inputSeq, entry.target, entry.purpose, "delegate", entry.termKind, entry.termSource,
+    entry.timeQuote, entry.sourceQuote, entry.quote, entry.expiresAt, entry.nextReviewAt, entry.basis,
+    entry.meaning, entry.result, entry.reason, entry.grantId, entry.grantRevision, entry.registrationId,
+    entry.receivedAt, entry.effectiveVersion, entry.at, entry.at,
+  );
+}
+
+function delegateTx(
+  tx: LayerTx, input: DelegationInput, at: number,
+  defaults?: { eventId?: string; incidentId?: string; text?: string; catalog?: ControlCatalog },
+): AppliedControlRecord {
+  ensureSchema(tx.db);
+  const targetRaw = nonEmpty(input.target) ? input.target : "";
+  const purposeRaw = String(input.purpose ?? "");
+  const baseRecord = (
+    result: AppliedControlRecord["result"], reason: string | null, target: string | null = targetRaw || null,
+    extra: Partial<AppliedControlRecord> = {},
+  ): AppliedControlRecord => ({
+    kind: "delegate", target, purpose: purposeRaw || null, result, reason, ...extra,
+  });
+  if (input.kind !== undefined && input.kind !== "delegate") return baseRecord("invalid", "invalid_kind");
+  if (input.scopeRef !== undefined && input.scopeRef !== tx.scopeRef) {
+    return baseRecord("denied", "identity_mismatch");
+  }
+  if (input.bindingEpoch !== undefined && input.bindingEpoch !== tx.bindingEpoch) {
+    return baseRecord("denied", "identity_mismatch");
+  }
+  const eventId = input.eventId ?? defaults?.eventId;
+  if (!nonEmpty(eventId)) return baseRecord("invalid", "verified_event_required");
+  const event = tx.db.prepare("SELECT * FROM inbound_event WHERE id = ?").get(eventId) as Row | undefined;
+  if (!event) return baseRecord("invalid", "trusted_event_required");
+  const incidentId = nonEmpty(input.incidentId ?? defaults?.incidentId)
+    ? String(input.incidentId ?? defaults?.incidentId) : "delegate." + eventId;
+  const inputSeq = num(event.input_seq);
+  const receivedAt = num(event.received_at);
+  const log = (
+    target: string | null, result: string, reason: string | null, effectiveVersion?: number,
+  ) => insertLog(tx, at, {
+    incidentId, eventId, inputSeq, action: "delegate", targetId: target, sourceTarget: targetRaw || null,
+    purpose: purposeRaw || null, result, reason, ...(effectiveVersion !== undefined ? { effectiveVersion } : {}),
+  });
+  if (!(DELEGATION_PURPOSES as readonly string[]).includes(purposeRaw)) {
+    log(targetRaw || null, "invalid", "purpose_not_delegable");
+    return baseRecord("invalid", "purpose_not_delegable");
+  }
+  const text = input.text ?? defaults?.text;
+  const catalog = input.catalog ?? defaults?.catalog;
+  if (!nonEmpty(text)) return baseRecord("invalid", "owner_text_required");
+  if (!nonEmpty(input.quote) || !literalQuote(text, input.quote)) {
+    const holdTarget = targetRaw || "unresolved.delegation";
+    tx.putHold({
+      incidentId, targetId: holdTarget === "*" ? "unresolved.delegation" : holdTarget,
+      purpose: purposeRaw, reason: "delegation_evidence_unverified",
+    });
+    log(holdTarget, "invalid", "quote_not_owner_literal");
+    return baseRecord("invalid", "quote_not_owner_literal", holdTarget);
+  }
+  if (isReportedSpeech(input.quote)) {
+    log(targetRaw || null, "invalid", "reported_speech_not_owner_request");
+    return baseRecord("invalid", "reported_speech_not_owner_request");
+  }
+  if (input.evidenceTrusted === false) {
+    log(targetRaw || null, "invalid", "evidence_not_trusted");
+    return baseRecord("invalid", "evidence_not_trusted");
+  }
+  const hasResearch = RESEARCH_INTENT.test(input.quote);
+  const hasOpening = OPENING_INTENT.test(input.quote);
+  const reminderOnly = EXPLICIT_REMINDER.test(input.quote) && REMINDER_TIME.test(input.quote)
+    && !hasResearch && !ongoingMarker(input.quote);
+  if (reminderOnly) {
+    log(targetRaw || null, "invalid", "explicit_reminder_path");
+    return baseRecord("invalid", "explicit_reminder_path");
+  }
+  if (purposeRaw === "research" && !hasResearch) {
+    log(targetRaw || null, "invalid", "explicit_owner_delegation_required");
+    return baseRecord("invalid", "explicit_owner_delegation_required");
+  }
+  if (purposeRaw === "opening" && !hasOpening) {
+    log(targetRaw || null, "invalid", "explicit_owner_delegation_required");
+    return baseRecord("invalid", "explicit_owner_delegation_required");
+  }
+  if (input.policyAllowed === false) {
+    log(targetRaw || null, "denied", "policy_not_allowed");
+    return baseRecord("denied", "policy_not_allowed");
+  }
+  if (!catalog) {
+    log(targetRaw || null, "invalid", "catalog_required");
+    return baseRecord("invalid", "catalog_required");
+  }
+  const resolved = resolveTarget(tx, targetRaw, "delegate", input.new_label, catalog, at, eventId);
+  if (!resolved.ok) {
+    const holdTarget = (resolved.target ?? targetRaw) || "unresolved.delegation";
+    tx.putHold({
+      incidentId, targetId: holdTarget, purpose: purposeRaw,
+      reason: "delegation_target:" + resolved.reason,
+    });
+    log(holdTarget, "denied", resolved.reason);
+    return baseRecord("denied", resolved.reason, holdTarget);
+  }
+  const target = resolved.target;
+  let timeQuote: string | null = null;
+  if (input.time_quote !== undefined && input.time_quote !== null && String(input.time_quote).length > 0) {
+    const candidate = String(input.time_quote);
+    if (!literalQuote(text, candidate)) {
+      tx.putHold({ incidentId, targetId: target, purpose: purposeRaw, reason: "delegation_time_quote_unverified" });
+      log(target, "invalid", "time_quote_not_owner_literal");
+      return baseRecord("invalid", "time_quote_not_owner_literal", target);
+    }
+    timeQuote = candidate;
+  }
+  let sourceQuote: string | null = null;
+  if (input.source_quote !== undefined && input.source_quote !== null && String(input.source_quote).length > 0) {
+    const candidate = String(input.source_quote);
+    if (!literalQuote(text, candidate)) {
+      tx.putHold({ incidentId, targetId: target, purpose: purposeRaw, reason: "delegation_source_quote_unverified" });
+      log(target, "invalid", "source_quote_not_owner_literal");
+      return baseRecord("invalid", "source_quote_not_owner_literal", target);
+    }
+    sourceQuote = candidate;
+  }
+
+  const proposed = normalizeDelegationTerm(input.term);
+  const timeZone = tx.state().timeZone;
+  let termKind: "fixed" | "until_cancelled" | null = null;
+  let termSource: "explicit" | "default_short" | "until_cancelled" | null = null;
+  let expiresAt: number | null = null;
+  let nextReviewAt: number | null = null;
+  let reviewIntervalMs: number | null = null;
+  let basis: string | null = null;
+  let unclearReason: string | null = null;
+  if (proposed === "fixed") {
+    if (!timeQuote) {
+      unclearReason = "delegation_time_quote_required";
+    } else {
+      const parsed = resolveDelegationTime(timeQuote, receivedAt, timeZone);
+      if (!parsed.ok) unclearReason = "delegation_term_unclear";
+      else {
+        termKind = "fixed"; termSource = "explicit"; expiresAt = parsed.expiresAt;
+      }
+    }
+  } else if (proposed === "short") {
+    if (timeQuote) {
+      // A specified time wins over the short default (decision 04).
+      const parsed = resolveDelegationTime(timeQuote, receivedAt, timeZone);
+      if (!parsed.ok) unclearReason = "delegation_term_unclear";
+      else {
+        termKind = "fixed"; termSource = "explicit"; expiresAt = parsed.expiresAt;
+      }
+    } else {
+      termKind = "fixed"; termSource = "default_short"; expiresAt = receivedAt + DEFAULT_SHORT_MS;
+    }
+  } else if (proposed === "until_cancelled") {
+    if (timeQuote) {
+      const parsed = resolveDelegationTime(timeQuote, receivedAt, timeZone);
+      if (!parsed.ok) unclearReason = "delegation_term_unclear";
+      else {
+        // An explicit finite time is never widened to an ongoing grant.
+        termKind = "fixed"; termSource = "explicit"; expiresAt = parsed.expiresAt;
+      }
+    } else {
+      const marker = ongoingMarker(input.quote) ?? ongoingMarker(text);
+      if (!marker) {
+        unclearReason = "delegation_ongoing_intent_required";
+      } else if (input.basis !== undefined && String(input.basis).length > 0 && !literalQuote(text, String(input.basis))) {
+        unclearReason = "delegation_basis_not_owner_literal";
+      } else {
+        basis = input.basis !== undefined && String(input.basis).length > 0 ? String(input.basis) : marker;
+        const interval = input.review_interval_ms === undefined
+          ? DEFAULT_REVIEW_MS : validReviewInterval(input.review_interval_ms);
+        if (interval === null) {
+          unclearReason = "invalid_review_interval";
+        } else {
+          termKind = "until_cancelled"; termSource = "until_cancelled"; expiresAt = null;
+          reviewIntervalMs = interval; nextReviewAt = receivedAt + interval;
+        }
+      }
+    }
+  } else {
+    unclearReason = "delegation_term_unclear";
+  }
+
+  const meaning = termKind === null
+    ? digest("lulu-delegation-meaning-v1", target, purposeRaw, "unclear", String(input.term ?? ""), timeQuote ?? "", 0, 0)
+    : digest("lulu-delegation-meaning-v1", target, purposeRaw, termKind, termSource, expiresAt, nextReviewAt);
+  const decisionKey = digest(
+    "lulu-delegation-decision-v1", tx.scopeRef, tx.bindingEpoch, eventId, target, purposeRaw, "delegate",
+  );
+  const existingDecision = tx.db.prepare("SELECT * FROM control_decision WHERE decision_key = ?")
+    .get(decisionKey) as Row | undefined;
+  if (existingDecision) {
+    if (String(existingDecision.meaning_fingerprint) === meaning) {
+      const original = String(existingDecision.result);
+      const result = (original === "applied" ? "duplicate" : original) as AppliedControlRecord["result"];
+      return baseRecord(result, original === "applied" ? "same_decision" : (str(existingDecision.reason) ?? "same_decision"), target, {
+        effectiveVersion: num(existingDecision.effective_version),
+        decisionId: String(existingDecision.decision_id), termKind: str(existingDecision.term_kind) ?? undefined,
+        expiresAt: maybeNum(existingDecision.expires_at), nextReviewAt: maybeNum(existingDecision.next_review_at),
+        registrationId: str(existingDecision.registration_id),
+      });
+    }
+    // Same business key, different meaning: protect the current decision and
+    // wait for a trusted original/new explicit owner event instead of guessing.
+    tx.putHold({ incidentId, targetId: target, purpose: purposeRaw, reason: "delegation_conflict" });
+    log(target, "held", "delegation_conflict");
+    return baseRecord("held", "delegation_conflict", target);
+  }
+  // A late proposal for an already-superseded input can never override a newer
+  // decision (stop/pause/term) that has already been applied.
+  const maxAppliedRow = tx.db.prepare("SELECT max(input_seq) AS n FROM control_applied_event").get() as Row | undefined;
+  if (maxAppliedRow && maxAppliedRow.n !== null && maxAppliedRow.n !== undefined && inputSeq < num(maxAppliedRow.n)) {
+    log(target, "stale", "older_than_applied");
+    return baseRecord("stale", "older_than_applied", target);
+  }
+  if (termKind === null) {
+    const reason = unclearReason ?? "delegation_term_unclear";
+    tx.putHold({ incidentId, targetId: target, purpose: purposeRaw, reason });
+    insertDelegationDecision(tx, {
+      decisionId: decisionKey, decisionKey, eventId, incidentId, inputSeq, target, purpose: purposeRaw,
+      termKind: "unclear", termSource: null, timeQuote, sourceQuote, quote: input.quote, expiresAt: null,
+      nextReviewAt: null, basis: null, meaning, result: "held", reason, grantId: null, grantRevision: null,
+      registrationId: null, receivedAt, effectiveVersion: currentRevision(tx), at,
+    });
+    log(target, "held", reason);
+    return baseRecord("held", reason, target, { decisionId: decisionKey, termKind: "unclear" });
+  }
+  if (expiresAt !== null && expiresAt <= at) {
+    insertDelegationDecision(tx, {
+      decisionId: decisionKey, decisionKey, eventId, incidentId, inputSeq, target, purpose: purposeRaw,
+      termKind, termSource, timeQuote, sourceQuote, quote: input.quote, expiresAt, nextReviewAt: null,
+      basis: null, meaning, result: "invalid", reason: "already_expired", grantId: null, grantRevision: null,
+      registrationId: null, receivedAt, effectiveVersion: currentRevision(tx), at,
+    });
+    log(target, "invalid", "already_expired");
+    return baseRecord("invalid", "already_expired", target, { decisionId: decisionKey, termKind, expiresAt });
+  }
+
+  // Valid explicit owner decision: write grant version, subscription, release
+  // only delegation-specific holds, and create the research registration todo.
+  releaseDelegationHolds(tx, target, purposeRaw, at);
+  const existingGrant = tx.db.prepare(
+    "SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?",
+  ).get(target, purposeRaw) as Row | undefined;
+  const grantId = existingGrant ? String(existingGrant.id)
+    : digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, purposeRaw);
+  const grantVersion = existingGrant ? num(existingGrant.version) + 1 : 1;
+  if (existingGrant) {
+    tx.db.prepare(`UPDATE control_grant SET state = 'active', version = ?, incident_id = ?, event_id = ?,
+      fact_id = NULL, quote_span = ?, granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL,
+      updated_at = ? WHERE id = ?`).run(
+      grantVersion, incidentId, eventId, input.quote, at, expiresAt, at, grantId,
+    );
+  } else {
+    tx.db.prepare(`INSERT INTO control_grant
+      (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
+       granted_at, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, 'active', 1, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
+      grantId, target, purposeRaw, incidentId, eventId, input.quote, at, expiresAt, at, at,
+    );
+  }
+  upsertGrantTerm(tx, grantId, {
+    termKind, termSource: termSource ?? "explicit", nextReviewAt, reviewIntervalMs, basis, decisionId: decisionKey,
+  }, at);
+  const restriction = activeRestrictionFor(tx, target, purposeRaw, at);
+  const subState = restriction ? "stopped" : "active";
+  const existingSub = tx.db.prepare(
+    "SELECT * FROM control_subscription WHERE target_id = ? AND kind = 'watch' AND purpose = ?",
+  ).get(target, purposeRaw) as Row | undefined;
+  if (existingSub) {
+    tx.db.prepare(`UPDATE control_subscription SET state = ?, label = COALESCE(?, label), slot = ?,
+      event_id = ?, incident_id = ?, quote_span = ?, version = version + 1, expires_at = ?, updated_at = ?
+      WHERE id = ?`).run(
+      subState, input.new_label ?? null, targetRaw, eventId, incidentId, input.quote, expiresAt, at,
+      String(existingSub.id),
+    );
+  } else {
+    tx.db.prepare(`INSERT INTO control_subscription
+      (id, target_id, purpose, kind, state, label, slot, event_id, incident_id, quote_span, version,
+       expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, 'watch', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(
+      digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, "watch", purposeRaw),
+      target, purposeRaw, subState, input.new_label ?? null, targetRaw, eventId, incidentId, input.quote,
+      expiresAt, at, at,
+    );
+  }
+  linkEvidence(tx, target, eventId, purposeRaw, at);
+  let registrationId: string | null = null;
+  if (purposeRaw === "research") {
+    const registration = upsertResearchRegistration(tx, {
+      target, decisionId: decisionKey, grantVersion, planRevision: input.planRevision,
+      now: at, nextDue: at,
+    });
+    registrationId = registration.registrationId;
+  }
+  const blockingHold = restriction ? null : activeHoldFor(tx, target, purposeRaw);
+  const result: AppliedControlRecord["result"] = restriction || blockingHold ? "held" : "applied";
+  const reason = restriction ? "restricted:" + restriction.kind
+    : blockingHold ? "hold:" + blockingHold.reason : null;
+  const effectiveVersion = bumpRevision(tx);
+  insertDelegationDecision(tx, {
+    decisionId: decisionKey, decisionKey, eventId, incidentId, inputSeq, target, purpose: purposeRaw,
+    termKind, termSource, timeQuote, sourceQuote, quote: input.quote, expiresAt, nextReviewAt, basis,
+    meaning, result, reason, grantId, grantRevision: grantVersion, registrationId, receivedAt,
+    effectiveVersion, at,
+  });
+  log(target, result, reason, effectiveVersion);
+  return baseRecord(result, reason, target, {
+    effectiveVersion, decisionId: decisionKey, registrationId, termKind,
+    expiresAt, nextReviewAt,
+  });
+}
+
+function reviewDelegationTx(tx: LayerTx, input: DelegationReviewInput, at: number): AppliedControlRecord {
+  ensureSchema(tx.db);
+  const row = tx.db.prepare("SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?")
+    .get(input.target, input.purpose) as Row | undefined;
+  if (!row || String(row.state) !== "active") {
+    return record("review", input.target, input.purpose, "denied", "grant_missing");
+  }
+  const grant = grantRowWithTerm(tx.db, row);
+  if (grant.termKind !== "until_cancelled") {
+    return record("review", input.target, input.purpose, "denied", "not_ongoing");
+  }
+  if (grant.expiresAt !== null && at >= grant.expiresAt) {
+    return record("review", input.target, input.purpose, "denied", "grant_expired");
+  }
+  if (grant.nextReviewAt !== null && at < grant.nextReviewAt) {
+    return record("review", input.target, input.purpose, "denied", "review_not_due");
+  }
+  const currentInterval = grant.reviewIntervalMs ?? DEFAULT_REVIEW_MS;
+  let interval = currentInterval;
+  if (input.action === "downgrade") {
+    const requested = validReviewInterval(input.review_interval_ms);
+    if (requested === null) return record("review", input.target, input.purpose, "invalid", "invalid_review_interval");
+    if (requested <= currentInterval) {
+      return record("review", input.target, input.purpose, "denied", "not_a_downgrade");
+    }
+    interval = requested;
+  } else if (input.action !== "continue") {
+    return record("review", input.target, input.purpose, "invalid", "invalid_review_action");
+  }
+  const nextReviewAt = at + interval;
+  // Review only moves the independent review date; it never changes expiry,
+  // grant state/version or creates a new permission.
+  tx.db.prepare("UPDATE control_grant SET updated_at = ? WHERE id = ?").run(at, String(row.id));
+  upsertGrantTerm(tx, String(row.id), {
+    termKind: "until_cancelled", termSource: "until_cancelled", nextReviewAt,
+    reviewIntervalMs: interval, basis: grant.basis, decisionId: grant.decisionId,
+  }, at);
+  const effectiveVersion = bumpRevision(tx);
+  insertLog(tx, at, {
+    incidentId: "review." + input.target, action: "review", targetId: input.target, sourceTarget: input.target,
+    purpose: input.purpose, effectiveVersion, result: "applied", reason: input.action,
+  });
+  return {
+    ...record("review", input.target, input.purpose, "applied", input.action, effectiveVersion),
+    nextReviewAt, expiresAt: null, termKind: "until_cancelled",
+  };
+}
+
+function lostScopeTargets(input: LostOriginalScopeRequest): { targets: string[]; purposes: string[]; wholeStore: boolean } {
+  const targets = [...new Set((input.targets ?? []).map((item) => String(item).trim()).filter(Boolean))];
+  const purposes = [...new Set((input.purposes ?? []).map((item) => String(item).trim()).filter(Boolean))];
+  return {
+    targets: targets.length ? targets : ["*"],
+    purposes: purposes.length ? purposes : ["all"],
+    wholeStore: targets.length === 0 || targets.includes("*"),
+  };
+}
+
+function computeLostScope(
+  tx: { db: DatabaseSync }, input: LostOriginalScopeRequest, now: number,
+): LostOriginalScopePreview {
+  const empty: LostOriginalScopePreview = {
+    ok: false, reason: null, eventId: null, revision: null, targets: [], purposes: [],
+    wholeStore: false, grants: [], subscriptions: [], registrationIds: [],
+    counts: { grants: 0, subscriptions: 0, registrations: 0 }, scopeVersion: "",
+  };
+  const event = tx.db.prepare("SELECT * FROM inbound_event WHERE id = ?").get(input.eventId) as Row | undefined;
+  if (!event) return { ...empty, reason: "unknown_inbound" };
+  if (String(event.status) !== "unverified") return { ...empty, reason: "not_unverified", eventId: input.eventId };
+  if (input.expectedRevision !== undefined && num(event.revision) !== input.expectedRevision) {
+    return { ...empty, reason: "inbound_revision", eventId: input.eventId, revision: num(event.revision) };
+  }
+  const { targets, purposes, wholeStore } = lostScopeTargets(input);
+  const expanded = new Set<string>();
+  if (!wholeStore) {
+    for (const target of targets) for (const item of expandTargets(tx as LayerTx, target)) expanded.add(item);
+  }
+  const targetMatches = (target: string) => wholeStore || expanded.has(target);
+  const purposeMatches = (purpose: string) => purposes.includes("all") || purposes.includes(purpose);
+  const grants: GrantRecord[] = [];
+  const subscriptions: SubscriptionRecord[] = [];
+  const registrationIds: string[] = [];
+  if (hasControlsSchema(tx.db)) {
+    for (const row of tx.db.prepare("SELECT * FROM control_grant WHERE state = 'active' ORDER BY id").all() as Row[]) {
+      const grant = grantRowWithTerm(tx.db, row);
+      if (!targetMatches(grant.targetId) || !purposeMatches(grant.purpose)) continue;
+      if (grant.expiresAt !== null && now >= grant.expiresAt) continue;
+      grants.push(grant);
+    }
+    for (const row of tx.db.prepare("SELECT * FROM control_subscription WHERE state = 'active' ORDER BY id").all() as Row[]) {
+      const sub = subscriptionRow(row);
+      if (!targetMatches(sub.targetId) || !purposeMatches(sub.purpose)) continue;
+      subscriptions.push(sub);
+    }
+    if (hasTable(tx.db, "control_registration")) {
+      for (const row of tx.db.prepare(
+        "SELECT * FROM control_registration WHERE state IN ('pending','claimed','registered') ORDER BY registration_id",
+      ).all() as Row[]) {
+        if (!targetMatches(String(row.target_id))) continue;
+        if (!purposeMatches(String(row.purpose))) continue;
+        registrationIds.push(String(row.registration_id));
+      }
+    }
+  }
+  const scopeVersion = digest(
+    "lulu-lost-original-scope-v1", input.eventId, num(event.revision), String(event.content_fingerprint),
+    targets.join(","), purposes.join(","),
+    JSON.stringify(grants.map((grant) => [grant.targetId, grant.purpose, grant.version, grant.expiresAt])),
+    JSON.stringify(subscriptions.map((sub) => [sub.targetId, sub.purpose, sub.kind, sub.version])),
+    JSON.stringify(registrationIds),
+  );
+  return {
+    ok: true, reason: null, eventId: input.eventId, revision: num(event.revision), targets, purposes, wholeStore,
+    grants, subscriptions, registrationIds,
+    counts: { grants: grants.length, subscriptions: subscriptions.length, registrations: registrationIds.length },
+    scopeVersion,
+  };
+}
+
+function resolveLostOriginalScopedTx(tx: LayerTx, input: RepairLostScopedInput, at: number): AppliedControlRecord {
+  ensureSchema(tx.db);
+  const now = input.now ?? at;
+  const preview = computeLostScope(tx, input, now);
+  if (!preview.ok) {
+    const result = preview.reason === "inbound_revision" ? "stale" : "denied";
+    return record("repair", null, null, result, preview.reason);
+  }
+  if (input.scopeShown !== true) return record("repair", null, null, "denied", "scope_not_shown");
+  if (input.expectedRevision !== undefined && preview.revision !== input.expectedRevision) {
+    return record("repair", null, null, "stale", "inbound_revision");
+  }
+  if (!nonEmpty(input.ownerEventId) || !nonEmpty(input.ownerText) || !literalQuote(input.ownerText, input.quote)) {
+    return record("repair", null, null, "invalid", "owner_explicit_decision_required");
+  }
+  if (input.scopeVersion !== preview.scopeVersion) {
+    return record("repair", null, null, "stale", "scope_changed");
+  }
+  const disposition = input.quote + " " + (input.ownerText ?? "");
+  if (!EXPLICIT_DISPOSITION.test(disposition)) {
+    return record("repair", null, null, "denied", "explicit_disposition_required");
+  }
+  if (preview.wholeStore && !WHOLE_SCOPE_DISPOSITION.test(disposition)) {
+    return record("repair", null, null, "denied", "whole_scope_disposition_required");
+  }
+  if (input.decision) {
+    const decisionTarget = input.decision.target;
+    const decisionPurpose = input.decision.purpose;
+    if (!(preview.targets.includes("*") || preview.targets.includes(decisionTarget))
+      || !(preview.purposes.includes("all") || preview.purposes.includes(decisionPurpose))) {
+      return {
+        ...record("repair", null, null, "denied", "decision_outside_scope"),
+        affected: preview.counts,
+      };
+    }
+  }
+  for (const grant of preview.grants) {
+    tx.db.prepare(`UPDATE control_grant SET state = 'revoked', version = version + 1,
+      revoked_at = ?, revoked_reason = 'lost_original_scope', updated_at = ? WHERE id = ?`)
+      .run(now, now, digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, grant.targetId, grant.purpose));
+  }
+  for (const sub of preview.subscriptions) {
+    tx.db.prepare(`UPDATE control_subscription SET state = 'stopped', version = version + 1, updated_at = ?
+      WHERE target_id = ? AND purpose = ? AND kind = ?`).run(now, sub.targetId, sub.purpose, sub.kind);
+  }
+  for (const registrationId of preview.registrationIds) {
+    tx.db.prepare(`UPDATE control_registration SET state = 'withdrawn', reason = 'lost_original_scope',
+      claim_epoch = claim_epoch + 1, claimed_by = NULL, claim_expires_at = NULL, updated_at = ?
+      WHERE registration_id = ?`).run(now, registrationId);
+  }
+  const holdTargets = new Set<string>();
+  for (const target of preview.targets) {
+    if (target === "*") continue;
+    for (const item of expandTargets(tx, target)) holdTargets.add(item);
+  }
+  for (const row of tx.db.prepare("SELECT * FROM hold WHERE state = 'active'").all() as Row[]) {
+    const holdTarget = String(row.target_id);
+    const holdPurpose = String(row.purpose);
+    const targetInScope = preview.wholeStore || holdTargets.has(holdTarget);
+    const purposeInScope = preview.purposes.includes("all") || preview.purposes.includes(holdPurpose) || holdPurpose === "all";
+    const reason = String(row.reason);
+    if (targetInScope && purposeInScope && (reason.startsWith("context_lost") || reason.startsWith("unverified"))) {
+      tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?").run(now, String(row.id));
+    }
+  }
+  const ready = tx.setInboundStatus(String(preview.eventId), preview.revision ?? 0, "ready", "lost_original_explicit_repair");
+  if (ready.outcome !== "applied" && ready.outcome !== "duplicate") {
+    return record("repair", null, null, ready.outcome, ready.reason);
+  }
+  const commit = tx.commitObservation({
+    incidentId: "repair.lost.scoped." + String(preview.eventId), inboundIds: [String(preview.eventId)],
+  });
+  if (commit.outcome !== "applied") return record("repair", null, null, commit.outcome, commit.reason);
+  bumpRevision(tx);
+  insertLog(tx, now, {
+    incidentId: "repair.lost.scoped." + String(preview.eventId), eventId: String(preview.eventId),
+    inputSeq: num(tx.db.prepare("SELECT input_seq FROM inbound_event WHERE id = ?").get(preview.eventId)?.input_seq),
+    action: "repair_lost_scoped", targetId: null, purpose: null, result: "applied",
+    reason: "scoped_old_authority_invalidated",
+  });
+  let applied: AppliedControlRecord = {
+    ...record("repair", null, null, "applied", "scoped_old_authority_invalidated", currentRevision(tx)),
+    affected: preview.counts,
+  };
+  if (input.decision) {
+    const next = grantTx(tx, { ...input.decision, ownerText: input.decision.ownerText ?? input.ownerText }, now);
+    applied = { ...next, affected: preview.counts };
+  }
+  return applied;
+}
+
 // ---- public facade -----------------------------------------------------------
 
 export interface ControlBookOptions {
@@ -1353,6 +2635,108 @@ export class ControlBook {
     return this.store.transaction((tx) => grantTx(tx, input, tx.now()));
   }
 
+  /** C02/C03 delegation: one owner request -> decision, grant version, subscription and research todo. */
+  delegate(input: DelegationInput): AppliedControlRecord {
+    return this.store.transaction((tx) => delegateTx(tx, input, tx.now()));
+  }
+
+  /** W02 tool path: apply inside the same transaction as the verified event. */
+  applyDelegation(tx: LayerTx, input: DelegationInput): AppliedControlRecord {
+    return delegateTx(tx, input, tx.now());
+  }
+
+  /** Independent review of an ongoing delegation (never extends a finite term or creates a right). */
+  reviewDelegation(input: DelegationReviewInput): AppliedControlRecord {
+    return this.store.transaction((tx) => reviewDelegationTx(tx, input, input.now ?? tx.now()));
+  }
+
+  registrations(filter: { targetId?: string; state?: string } = {}): RegistrationRecord[] {
+    if (!hasTable(this.store.db, "control_registration")) return [];
+    const rows = this.store.db.prepare("SELECT * FROM control_registration ORDER BY created_at, registration_id").all() as Row[];
+    return rows.map(registrationRow).filter((row) =>
+      (filter.targetId === undefined || row.targetId === filter.targetId)
+      && (filter.state === undefined || row.state === filter.state));
+  }
+
+  registration(registrationId: string): RegistrationRecord | null {
+    return registrationById(this.store, registrationId);
+  }
+
+  registrationForTarget(target: string): RegistrationRecord | null {
+    return findRegistration(this.store, { target }, this.store.scopeRef, this.store.bindingEpoch);
+  }
+
+  /** W08: claim the single research registration todo with a bounded lease. */
+  claimRegistration(input: RegistrationClaimInput): RegistrationClaimResult {
+    return this.store.transaction((tx) => claimRegistrationTx(tx, input, input.now ?? tx.now()));
+  }
+
+  /** W08: settle only with the current unexpired claim epoch. */
+  settleRegistration(input: RegistrationSettleInput): RegistrationResult {
+    return this.store.transaction((tx) => settleRegistrationTx(tx, input, input.now ?? tx.now()));
+  }
+
+  /** W08: release a claimed/blocked/failed attempt back to pending. */
+  requeueRegistration(input: RegistrationRequeueInput): RegistrationResult {
+    return this.store.transaction((tx) => requeueRegistrationTx(tx, input, input.now ?? tx.now()));
+  }
+
+  /**
+   * W08: claim + recheck + `registerQuestion` + settle in ONE transaction.
+   * A throw from `register` rolls back the claim and every write with it.
+   */
+  processRegistration(input: RegistrationConsumeInput): RegistrationConsumeResult {
+    return this.store.transaction((tx) => processRegistrationTx(tx, input, input.now ?? tx.now()));
+  }
+
+  /** C02/C03 decisions traceability (read-only, never renews). */
+  delegationDecisions(filter: { targetId?: string; purpose?: string; eventId?: string } = {}): DelegationDecisionRecord[] {
+    if (!hasTable(this.store.db, "control_decision")) return [];
+    return (this.store.db.prepare("SELECT * FROM control_decision ORDER BY created_at, decision_id").all() as Row[])
+      .map(decisionRecord)
+      .filter((row) =>
+        (filter.targetId === undefined || row.targetId === filter.targetId)
+        && (filter.purpose === undefined || row.purpose === filter.purpose)
+        && (filter.eventId === undefined || row.eventId === filter.eventId));
+  }
+
+  /** Owner-query core: one read-only trace of everything that concerns a target. */
+  traceTarget(target: string): {
+    target: string;
+    grants: GrantRecord[];
+    subscriptions: SubscriptionRecord[];
+    restrictions: RestrictionRecord[];
+    decisions: DelegationDecisionRecord[];
+    registrations: RegistrationRecord[];
+    holds: { incidentId: string; targetId: string; purpose: string; reason: string; state: string }[];
+  } {
+    const holds = this.store.holds()
+      .filter((hold) => hold.targetId === target || hold.targetId === "*")
+      .map((hold) => ({
+        incidentId: hold.incidentId, targetId: hold.targetId, purpose: hold.purpose,
+        reason: hold.reason, state: hold.state,
+      }));
+    return {
+      target,
+      grants: this.grants().filter((row) => row.targetId === target),
+      subscriptions: this.subscriptions().filter((row) => row.targetId === target),
+      restrictions: this.restrictions().filter((row) => row.targetId === target || row.targetId === "*"),
+      decisions: this.delegationDecisions({ targetId: target }),
+      registrations: this.registrations({ targetId: target }),
+      holds,
+    };
+  }
+
+  /** Read-only lost-original scope snapshot; pass its scopeVersion to the scoped disposition. */
+  previewLostOriginalScope(input: LostOriginalScopeRequest): LostOriginalScopePreview {
+    return computeLostScope(this.store, input, input.now ?? this.#now());
+  }
+
+  /** C12: dispose only the shown scope/counts, never the whole store from a single "continue". */
+  resolveLostOriginalScoped(input: RepairLostScopedInput): AppliedControlRecord {
+    return this.store.transaction((tx) => resolveLostOriginalScopedTx(tx, input, tx.now()));
+  }
+
   /** Apply one verified observation's controls inside an existing W01 B transaction. */
   applyInTransaction(tx: LayerTx, input: ObservationControlInput): AppliedControlRecord[] {
     return applyObservationControlsTx(tx, input);
@@ -1362,6 +2746,7 @@ export class ControlBook {
   observe(input: {
     sourceNamespace: string; sourceMessageId: string; contentFingerprint: string; receivedAt: number;
     text?: string; incidentId: string; controls?: readonly ControlProposalInput[];
+    delegations?: readonly DelegationInput[]; answers?: readonly QuestionAnswerInput[];
     unresolved?: readonly UnresolvedInput[]; amends?: readonly { prior_event: string; target: string; quote: string }[];
     contentKey?: string; catalog?: ControlCatalog; question?: QuestionContext;
     closing?: boolean; materialImpact?: boolean; naturalReminder?: boolean;
@@ -1390,7 +2775,8 @@ export class ControlBook {
           results.push(...applyObservationControlsTx(inner, {
             incidentId: input.incidentId, eventId: event!.id, inputSeq: event!.inputSeq,
             receivedAt: event!.receivedAt, text: input.text, catalog: input.catalog,
-            controls: input.controls, unresolved: input.unresolved, amends: input.amends,
+            controls: input.controls, delegations: input.delegations, answers: input.answers,
+            unresolved: input.unresolved, amends: input.amends,
             contentKey: input.contentKey, question: input.question,
             closing: input.closing, materialImpact: input.materialImpact, naturalReminder: input.naturalReminder,
           }));
@@ -1411,6 +2797,7 @@ export class ControlBook {
    */
   submitResult(input: {
     incidentId: string; eventId: string; controls?: readonly ControlProposalInput[];
+    delegations?: readonly DelegationInput[]; answers?: readonly QuestionAnswerInput[];
     unresolved?: readonly UnresolvedInput[]; amends?: readonly { prior_event: string; target: string; quote: string }[];
     contentKey?: string; catalog?: ControlCatalog; question?: QuestionContext;
     closing?: boolean; materialImpact?: boolean; naturalReminder?: boolean;
@@ -1423,6 +2810,7 @@ export class ControlBook {
       const existing = tx.db.prepare("SELECT * FROM control_pending_result WHERE event_id = ?").get(input.eventId) as Row | undefined;
       const payload = JSON.stringify({
         controls: input.controls ?? [], unresolved: input.unresolved ?? [], amends: input.amends ?? [],
+        delegations: input.delegations ?? [], answers: input.answers ?? [],
         contentKey: input.contentKey, catalog: input.catalog, question: input.question,
         closing: input.closing, materialImpact: input.materialImpact, naturalReminder: input.naturalReminder,
       });
@@ -1555,6 +2943,7 @@ export class ControlBook {
     target: string; incidentId?: string; eventId?: string; inputSeq?: number; quote?: string; ownerText?: string;
   }): AppliedControlRecord {
     return this.store.transaction((tx) => {
+      ensureSchema(tx.db);
       const now = tx.now();
       return applySingleControl(tx, {
         incidentId: input.incidentId ?? "forget." + input.target, eventId: input.eventId ?? "forget." + input.target,
@@ -1612,6 +3001,13 @@ export class ControlBook {
       if (!nonEmpty(input.ownerEventId) || !literalQuote(input.ownerText, input.quote)) {
         return record("repair", null, null, "invalid", "owner_explicit_decision_required");
       }
+      // This legacy API revokes every active grant in the store. A bare
+      // "continue"/"继续" must never trigger that; the disposition must
+      // explicitly name the whole-store effect. Prefer resolveLostOriginalScoped.
+      const disposition = input.quote + " " + (input.ownerText ?? "");
+      if (!WHOLE_SCOPE_DISPOSITION.test(disposition)) {
+        return record("repair", null, null, "denied", "whole_scope_disposition_required");
+      }
       // Invalidate old authority across the unprovable scope before closing
       // the gap; old instructions are never replayed.
       const grants = tx.db.prepare("SELECT * FROM control_grant WHERE state = 'active'").all() as Row[];
@@ -1624,6 +3020,13 @@ export class ControlBook {
         tx.db.prepare("UPDATE control_subscription SET state = 'stopped', version = version + 1, updated_at = ? WHERE id = ?")
           .run(now, String(row.id));
       }
+      const activeRegistrations = hasTable(tx.db, "control_registration")
+        ? num((tx.db.prepare("SELECT count(*) AS n FROM control_registration WHERE state IN ('pending','claimed','registered')").get() as Row | undefined)?.n)
+        : 0;
+      blockRegistrationsFor(tx, "*", "all", "lost_original_scope", now);
+      const affected: AffectedScopeCounts = {
+        grants: grants.length, subscriptions: subs.length, registrations: activeRegistrations,
+      };
       const ready = tx.setInboundStatus(String(event.id), num(event.revision), "ready", "lost_original_explicit_repair");
       if (ready.outcome !== "applied" && ready.outcome !== "duplicate") {
         return record("repair", null, null, ready.outcome, ready.reason);
@@ -1646,9 +3049,15 @@ export class ControlBook {
         action: "repair_lost", targetId: null, purpose: null, result: "applied",
         reason: "old_authority_invalidated",
       });
-      let applied: AppliedControlRecord = record("repair", null, null, "applied", "old_authority_invalidated", currentRevision(tx));
+      let applied: AppliedControlRecord = {
+        ...record("repair", null, null, "applied", "old_authority_invalidated", currentRevision(tx)),
+        affected,
+      };
       if (input.decision) {
-        applied = grantTx(tx, { ...input.decision, ownerText: input.decision.ownerText ?? input.ownerText }, now);
+        applied = {
+          ...grantTx(tx, { ...input.decision, ownerText: input.decision.ownerText ?? input.ownerText }, now),
+          affected,
+        };
       }
       return applied;
     });
@@ -1698,7 +3107,8 @@ export class ControlBook {
 
   grants(): GrantRecord[] {
     if (!hasControlsSchema(this.store.db)) return [];
-    return (this.store.db.prepare("SELECT * FROM control_grant ORDER BY target_id, purpose").all() as Row[]).map(grantRow);
+    return (this.store.db.prepare("SELECT * FROM control_grant ORDER BY target_id, purpose").all() as Row[])
+      .map((row) => grantRowWithTerm(this.store.db, row));
   }
 
   restrictions(): RestrictionRecord[] {
@@ -1760,7 +3170,8 @@ function drainPending(tx: LayerTx): string[] {
     ).get(String(head.id)) as Row | undefined;
     if (!pending) break;
     const payload = JSON.parse(String(pending.payload)) as {
-      controls?: ControlProposalInput[]; unresolved?: UnresolvedInput[];
+      controls?: ControlProposalInput[]; delegations?: DelegationInput[]; answers?: QuestionAnswerInput[];
+      unresolved?: UnresolvedInput[];
       amends?: { prior_event: string; target: string; quote: string }[];
       contentKey?: string; catalog?: ControlCatalog; question?: QuestionContext;
       closing?: boolean; materialImpact?: boolean; naturalReminder?: boolean;
@@ -1772,7 +3183,8 @@ function drainPending(tx: LayerTx): string[] {
         results.push(...applyObservationControlsTx(inner, {
           incidentId: String(pending.incident_id), eventId: String(head.id),
           inputSeq: num(head.input_seq), receivedAt: num(head.received_at),
-          catalog: payload.catalog, controls: payload.controls, unresolved: payload.unresolved,
+          catalog: payload.catalog, controls: payload.controls, delegations: payload.delegations,
+          answers: payload.answers, unresolved: payload.unresolved,
           amends: payload.amends, contentKey: payload.contentKey, question: payload.question,
           closing: payload.closing, materialImpact: payload.materialImpact, naturalReminder: payload.naturalReminder,
         }));

@@ -5,6 +5,7 @@
 // already passed the owner-literal and catalog checks; this module still
 // refuses anything it cannot bound to an explicit target, purpose and
 // lifetime.
+import type { LayerTx } from "../store/index.ts";
 
 export const CONTROL_PURPOSES = ["opening", "research", "learning", "reflection", "all"] as const;
 export type ControlPurpose = (typeof CONTROL_PURPOSES)[number];
@@ -16,6 +17,13 @@ export const CONTROL_KINDS = [
   "watch", "followup", "correct", "pause", "stop", "forget", "resume", "skip_once",
 ] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
+
+/** C02 `delegate` purposes. A delegation is never valid for learning/reflection/all. */
+export const DELEGATION_PURPOSES = ["research", "opening"] as const;
+export type DelegationPurpose = (typeof DELEGATION_PURPOSES)[number];
+
+export type DelegationTermKind = "fixed" | "until_cancelled" | "legacy";
+export type DelegationTermSource = "explicit" | "default_short" | "until_cancelled" | "legacy";
 
 export const UNRESOLVED_REASONS = ["direction", "duration", "object", "scope"] as const;
 export type UnresolvedReason = (typeof UNRESOLVED_REASONS)[number];
@@ -86,6 +94,10 @@ export interface ObservationControlInput {
   text?: string;
   catalog?: ControlCatalog;
   controls?: readonly ControlProposalInput[];
+  /** C02 v2 `requests` delegated to W03 in the same observation transaction. */
+  delegations?: readonly DelegationInput[];
+  /** `answer` requests handled with the same current-question checks as answerQuestion. */
+  answers?: readonly QuestionAnswerInput[];
   unresolved?: readonly UnresolvedInput[];
   amends?: readonly AmendInput[];
   /** Content instance for skip_once when the catalog/caller does not supply it. */
@@ -106,6 +118,12 @@ export interface AppliedControlRecord {
   result: "applied" | "duplicate" | "denied" | "held" | "stale" | "invalid" | "unavailable";
   reason: string | null;
   effectiveVersion?: number;
+  decisionId?: string;
+  registrationId?: string | null;
+  termKind?: string;
+  expiresAt?: number | null;
+  nextReviewAt?: number | null;
+  affected?: AffectedScopeCounts;
 }
 
 export interface GrantInput {
@@ -131,6 +149,215 @@ export interface GrantRecord {
   grantedAt: number;
   expiresAt: number | null;
   revokedReason: string | null;
+  termKind: DelegationTermKind;
+  termSource: DelegationTermSource;
+  nextReviewAt: number | null;
+  reviewIntervalMs: number | null;
+  basis: string | null;
+  decisionId: string | null;
+}
+
+/** C02/C03 `delegate`: verified owner-literal request for one purpose and term. */
+export interface DelegationInput {
+  kind?: "delegate";
+  /** Catalog target id or an event-local slot listed in `catalog.newSlots`. */
+  target: string;
+  purpose: DelegationPurpose | string;
+  /** Owner-literal, unique quote carrying the direct request. */
+  quote: string;
+  /** fixed|explicit, short|default_short, until_cancelled|ongoing, unclear or missing. */
+  term: string;
+  new_label?: string;
+  /** Required for an explicit/fixed term; must be an owner-literal phrase. */
+  time_quote?: string;
+  /** Optional owner-literal source phrase; never expires or authorizes by itself. */
+  source_quote?: string;
+  /** For until_cancelled: owner-literal ongoing basis (runtime finds the marker if omitted). */
+  basis?: string;
+  /** Trusted scheduling policy input; only affects the independent review date. */
+  review_interval_ms?: number;
+  planRevision?: string;
+  /** Set false by W02 when the scope has no public-research allowance. */
+  policyAllowed?: boolean;
+  /** Set false when the source was not verified as the owner's direct message. */
+  evidenceTrusted?: boolean;
+  eventId?: string;
+  incidentId?: string;
+  catalog?: ControlCatalog;
+  text?: string;
+  scopeRef?: string;
+  bindingEpoch?: string;
+}
+
+export interface AffectedScopeCounts {
+  grants: number;
+  subscriptions: number;
+  registrations: number;
+}
+
+export interface DelegationDecisionRecord {
+  decisionId: string;
+  decisionKey: string;
+  eventId: string;
+  incidentId: string | null;
+  targetId: string;
+  purpose: string;
+  action: string;
+  termKind: string | null;
+  termSource: string | null;
+  expiresAt: number | null;
+  nextReviewAt: number | null;
+  basis: string | null;
+  timeQuote: string | null;
+  sourceQuote: string | null;
+  quoteSpan: string | null;
+  meaningFingerprint: string;
+  result: string;
+  reason: string | null;
+  grantId: string | null;
+  grantRevision: number | null;
+  registrationId: string | null;
+  receivedAt: number;
+  effectiveVersion: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type RegistrationState =
+  | "pending" | "claimed" | "registered" | "blocked" | "failed" | "withdrawn" | "expired";
+
+/** C03/C04 research registration todo. References only; never raw conversation. */
+export interface RegistrationRecord {
+  registrationId: string;
+  registrationKey: string;
+  scopeRef: string;
+  bindingEpoch: string;
+  decisionId: string;
+  targetId: string;
+  purpose: string;
+  grantRevision: number;
+  policyRevision: number;
+  planRevision: string;
+  questionId: string | null;
+  state: RegistrationState;
+  claimEpoch: number;
+  claimedBy: string | null;
+  claimExpiresAt: number | null;
+  nextDue: number;
+  attempts: number;
+  reason: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RegistrationClaimInput {
+  registrationId?: string;
+  target?: string;
+  holder?: string;
+  now?: number;
+  claimTtlMs?: number;
+}
+
+export interface RegistrationClaimResult {
+  outcome: "claimed" | "blocked" | "not_found" | "denied" | "invalid";
+  reason: string | null;
+  registration: RegistrationRecord | null;
+}
+
+export interface RegistrationSettleInput {
+  registrationId: string;
+  claimEpoch: number;
+  state: "registered" | "failed" | "blocked" | "withdrawn" | "expired";
+  questionId?: string;
+  planRevision?: string;
+  reason?: string;
+  nextDue?: number;
+  now?: number;
+}
+
+export interface RegistrationResult {
+  outcome: "settled" | "duplicate" | "denied" | "invalid";
+  reason: string | null;
+  registration: RegistrationRecord | null;
+}
+
+export interface RegistrationRequeueInput {
+  registrationId: string;
+  claimEpoch: number;
+  nextDue?: number;
+  reason?: string;
+  now?: number;
+}
+
+export interface RegistrationConsumeInput {
+  registrationId?: string;
+  target?: string;
+  holder?: string;
+  now?: number;
+  claimTtlMs?: number;
+  /**
+   * Runs inside the same W01 transaction as claim/settle. Returning `ok:false`
+   * settles the registration as failed; throwing rolls the whole transaction
+   * (including the claim) back.
+   */
+  register: (tx: LayerTx, registration: RegistrationRecord) => {
+    ok: boolean;
+    questionId?: string;
+    planRevision?: string;
+    reason?: string;
+    nextDue?: number;
+  };
+}
+
+export interface RegistrationConsumeResult {
+  outcome: "registered" | "blocked" | "failed" | "denied" | "not_found" | "invalid";
+  reason: string | null;
+  registration: RegistrationRecord | null;
+  registerResult?: { ok: boolean; questionId?: string; planRevision?: string; reason?: string; nextDue?: number };
+}
+
+export interface DelegationReviewInput {
+  target: string;
+  purpose: string;
+  action: "continue" | "downgrade";
+  review_interval_ms?: number;
+  reason?: string;
+  now?: number;
+}
+
+export interface LostOriginalScopeRequest {
+  eventId: string;
+  expectedRevision?: number;
+  /** Explicit affected targets supplied from the trusted partial observation. */
+  targets?: string[];
+  purposes?: string[];
+  now?: number;
+}
+
+export interface LostOriginalScopePreview {
+  ok: boolean;
+  reason: string | null;
+  eventId: string | null;
+  revision: number | null;
+  targets: string[];
+  purposes: string[];
+  wholeStore: boolean;
+  grants: GrantRecord[];
+  subscriptions: SubscriptionRecord[];
+  registrationIds: string[];
+  counts: AffectedScopeCounts;
+  scopeVersion: string;
+}
+
+export interface RepairLostScopedInput extends LostOriginalScopeRequest {
+  /** Must equal the preview's scopeVersion; a changed scope must be re-shown. */
+  scopeVersion: string;
+  ownerEventId: string;
+  quote: string;
+  ownerText?: string;
+  scopeShown: boolean;
+  decision?: GrantInput;
+  now?: number;
 }
 
 export interface RestrictionRecord {
@@ -259,6 +486,12 @@ export interface QuestionAnswerInput {
   incidentId?: string;
   targetId?: string;
   purpose?: string;
+  /** Current version of the question this button/reply was rendered for. */
+  expectedVersion?: number;
+  scopeRef?: string;
+  bindingEpoch?: string;
+  /** Input order of the owner's answer event; older than a newer decision is stale. */
+  inputSeq?: number;
   choice: "yes" | "no" | "ambiguous" | "invalid";
   ownerEventId: string;
   quote: string;
