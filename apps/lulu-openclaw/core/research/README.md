@@ -93,9 +93,11 @@ Every step, model call and re-check asks the host's current state:
   all deny; reasons are preserved (`grant_missing`, `grant_expired`,
   `restricted:stop`, `pending_input`, …). No grant means zero adapter/model
   calls.
-- `owner_watch` also needs an active W03 `watch`/`followup` subscription with
-  purpose `research` or `all` and no expiry. Stopping opening does not by
-  itself revoke an independent research grant; stopping research does.
+- `owner_watch` also needs an active W03 `watch`/`followup` subscription for
+  the target (any managed purpose, unexpired). The subscription marks the
+  subject as still explicitly watched; research permission itself still comes
+  from the purpose matrix above. Stopping an opening watch does not by itself
+  revoke an independent research grant; stopping research does.
 - `owner_interest` must still be a current W06 owner interest (including
   tentative); `lulu_own` must still be a current `lulu_idea`. Lulu's own topic
   never borrows an owner grant even when labels match.

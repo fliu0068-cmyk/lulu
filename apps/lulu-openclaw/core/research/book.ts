@@ -657,9 +657,12 @@ export class ResearchBook {
       return deny(decision.reason ?? "grant_denied", "grant", grantRevision, decision.grant?.expiresAt ?? null);
     }
     if (question.subjectKind === "owner_watch") {
+      // The owner must still be watching the subject. The watch purpose is the
+      // proposal's purpose; research permission itself comes from the purpose
+      // matrix above, so stopping an opening watch does not by itself cancel
+      // an independent research grant.
       const active = this.#controls.subscriptions().some((sub) =>
         sub.targetId === question.subjectRef && sub.state === "active"
-        && (sub.purpose === "research" || sub.purpose === "all")
         && (sub.expiresAt === null || sub.expiresAt > at));
       if (!active) return deny("watch_missing", "subject", grantRevision, decision.grant?.expiresAt ?? null);
     } else if (question.subjectKind === "owner_interest") {
@@ -902,7 +905,6 @@ export class ResearchBook {
     if (!this.#controls) return "controls_unavailable";
     const active = this.#controls.subscriptions().some((sub) =>
       sub.targetId === question.subjectRef && sub.state === "active"
-      && (sub.purpose === "research" || sub.purpose === "all")
       && (sub.expiresAt === null || sub.expiresAt > at));
     if (!active) return "watch_missing";
     const decision = this.#controls.evaluate({

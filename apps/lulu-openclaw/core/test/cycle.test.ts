@@ -1386,3 +1386,43 @@ test("an empty research queue makes zero external or model calls and does not to
   assert.equal(used.byMeter.opening_attempt.used, 0);
   assert.equal(rig.adapter.searchLog.length + rig.adapter.readLog.length, 0);
 });
+
+
+test("an explicit opening watch plus a separate research grant authorizes research without enabling openings", async (t) => {
+  const goodUrl = ALPHA + "/good";
+  const claimText = "Titan opening-watch claim is true.";
+  const adapter = new LocalSourceAdapter({
+    pages: [sourcePage(goodUrl, {
+      sourceId: "source-good", family: "fam-good", paragraphs: [claimText],
+      claims: [{ id: "g1", text: claimText, quote: claimText }],
+    })],
+  });
+  const rig = researchRig(t, { at: FI, adapter });
+  // An opening-purpose watch: the research grant is the only permission for network access.
+  const openingWatch = rig.controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "watch-opening", contentFingerprint: "fp-watch-opening",
+    receivedAt: rig.clock.at, text: "关注 Q 的开场推送", incidentId: "inc-watch-opening",
+    controls: [{ kind: "watch", target: "Q", purpose: "opening", quote: "关注 Q 的开场推送" }],
+    catalog: { targets: [{ id: "Q", label: "Q" }], globalTargets: [], newSlots: [] },
+  });
+  assert.equal(openingWatch.results[0]?.result, "applied");
+  // Without a research grant, the opening watch alone cannot research.
+  rig.book.registerQuestion({
+    questionId: "Q", subjectKind: "owner_watch", subjectRef: "Q", hypothesis: "Titan claim",
+    claims: [{ claimRef: "c1", text: claimText }], singleSourceOk: true,
+    sourcePlan: { origins: [ALPHA], sourceIds: ["source-good"], targets: [{ canonicalUrl: goodUrl }] },
+  });
+  const denied = await rig.book.cycle();
+  assert.equal(denied.steps[0]!.reason, "grant_missing");
+  assert.equal(adapter.readLog.length, 0);
+  // Granting research permission authorizes the research step; opening budgets stay zero.
+  rig.grant("Q");
+  rig.clock.at += hour;
+  const cycle = await rig.book.cycle();
+  assert.equal(cycle.steps[0]!.outcome, "found");
+  assert.equal(adapter.readLog.length, 1);
+  const used = budgetOf(rig.store);
+  assert.equal(used.byMeter.opening_model.used, 0);
+  assert.equal(used.byMeter.opening_attempt.used, 0);
+  assert.equal(used.byMeter.external_read.used, 1);
+});
