@@ -1,0 +1,287 @@
+# Layer-10 W10 qualified candidate competition and timing (C10)
+
+This module implements the layer-10 unified opening competition, silence /
+deferral / `say` proposals, timing learning, feedback correction and the
+disposable expiring handoff to W11. It is **opt-in**: the preview
+`Initiative`/`Ledger` selector, `Service.review()` and the plugin defaults are
+unchanged when no `OpeningBook` is injected.
+
+All writes use the W01 single-writer SQLite connection inside
+`LayerStore.transaction`. The package creates only its own `opening_*` tables
+lazily and never changes the W01 schema, W03/W04/W06/W08/W09 records, the
+preview ledger, configuration, plugin JSON or lockfiles. It opens no second
+connection, no socket, no timer and no real model provider. A model comparison
+goes through an injected port and W04 `opening_model` metering. **W10 never
+publishes, never claims a W01 attempt/placeholder and never writes a draft.**
+W11 remains the sole publisher.
+
+Import from `core/openings/index.ts` (also re-exported by `core/index.ts`).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `schema.ts` | Lazy `opening_*` DDL, rule/schema versions; W01 schema untouched |
+| `types.ts` | C10 vocabulary: candidate, timing, proposal, attempt/invitation, feedback, rules |
+| `book.ts` | `OpeningBook`: registration/import, eligibility, dedup, ranking, compare, handoff, timing learning, feedback |
+| `index.ts` | Public exports |
+
+## Tables (all created lazily)
+
+| Table | Contents |
+|---|---|
+| `opening_meta` | Rule version (`c10@1.0`), schema version, module revision |
+| `opening_candidate` | Host-supplied candidate rows: `candidate_id`, `version`, `content_event_id`, `content_key` (stable fact identity), `origin`, `purpose`, `target`, `class_id`, social/factual flags, `valid_until`, `source_versions`, `support_groups`, `required_grants`, `required_reads`, route/recipient, bounded title/body, ranking value, binding/session epoch, state and processed time |
+| `opening_decision` | One comparison result per instant: skip/defer/say/blocked/silent outcome, reason, chosen candidate, `until`, text, proposal id, pool digest, ranking and result snapshot |
+| `opening_proposal` | Disposable expiring proposal for W11: snapshot of candidate, timing, route, experience mode, comparison budget step and verification plan; `proposed`/`consumed`/`expired`/`withdrawn` |
+| `opening_attempt_link` | W11's E-claim linkage (`attempt_id` → proposal/candidate/content), attempt time, budget day, `budget_ref`, route, state; W10 does not create the W01 attempt itself |
+| `opening_invitation` | One current response result per attempt: visibility/window flags, `pending`/`unanswered`/`replied`/`refused`/`unknown`/`busy`/`invisible`, attributed response root |
+| `opening_feedback` | One row per `(invitation_id, axis)` for content/timing/acceptance; a later valid root replaces the value once instead of adding a second score |
+| `opening_activity` | Injected owner activity/busy observations (`at`, local day, hour); unique event dedupe; 30-day statistics only |
+| `opening_cooldown` | `global`/`class` unanswered cooldowns and per-content `defer` points |
+
+No table stores a full conversation log, personal excerpts beyond the
+host-supplied bounded title/body, or a message to send.
+
+## Public API
+
+```ts
+const openings = new OpeningBook({
+  store, now, controls, interests, research, reflection, // optional W03/W06/W08/W09 ports
+  rules, socialEnabled, experienceMode: "enabled" | "disabled",
+  host: { timing, route, model },                       // injected host/scheduler ports
+});
+```
+
+Reads and ingestion:
+
+- `registerCandidate(input)` accepts the C10 shape
+  (`candidateId?`, `contentEventId`, `version`, `origin`, `purpose`, `target`,
+  `contentKey?`, `classId?`, `social?`, `factual?`, `validUntil`,
+  `sourceVersions`, `supportGroups`, `requiredGrants`, `requiredReads`,
+  `routeRef?`, `recipientRef?`, bounded `title`/`body`, `value`).
+  Same `(candidateId, version)` with identical data is `duplicate`; a changed
+  payload for the same version is `invalid/version_conflict`.
+- `importResearchFindings()` reads W08 `findings(undefined, { currentOnly:
+  true })`, question subject kind and claim/evidence outputs. Findings with
+  support groups and readable source versions become `owner_update` (watch /
+  owner interest) or `lulu_finding` (own question) candidates; a followup
+  subscription makes it `unfinished_topic`.
+- `importOwnIdeas()` reads W06 `currentOwnIdeas()` into `lulu_finding`
+  candidates. `importSubscriptions()` reads active W03 `followup`
+  subscriptions into `unfinished_topic` candidates. `importAll()` runs all
+  three. Neither import invents a grant: W03 `evaluate` is still required.
+- `candidates()`, `proposals()`, `proposal(id)`, `attempts()`, `invitations()`,
+  `feedback()`, `cooldowns()`, `status()`, `timing(now)`.
+
+Competition:
+
+- `compare({ now?, timing?, route?, model?, signal? })` is the one wake. With
+  the injected `host` ports, `cycle(signal?)` is the scheduler entry and
+  `abort()`/`sessionReset()` are the scheduler lifecycle.
+- `timing` is host-injected: `{ attention: "idle" | "busy" | "unknown",
+  lastOwnerActivityAt? }`. Missing/unknown attention, busy attention, missing
+  activity, quiet hours, pending/unverified input, global cooldown, exhausted
+  daily attempts or the 3-hour interval produce a blocked result with **zero**
+  model calls. Explicit reminders have no path here and are never counted or
+  blocked.
+- `compare` returns at most one disposable `OpeningProposal` (say), one
+  `defer` point, or `skip`/`silent`/`blocked`. The model receives only the
+  ranked finite candidate list and must return `skip`, `defer + candidate_id +
+  until`, or `say + candidate_id + text`. Unknown candidate ids, invalid
+  text/until or a new target are discarded; no proposal or attempt is made.
+- Ranking: weighted deferral loss, concrete value, novelty, comprehensibility,
+  duplication and interruption cost, plus recent same-class feedback and
+  bounded W09 experience influence (`candidate_ranking` only, via
+  `currentExperiences`/`applyExperience`; `experienceMode: "disabled"` or a
+  disabled `ReflectionBook` returns no experience). Equal scores break by
+  nearest `valid_until`, then stable `content_event_id` (then stable ids), never
+  by source category or insertion order. No category quota or priority exists.
+- Eligibility runs before content merging and ranking: state, binding/session
+  epoch, expiry, purpose, active proposal, deferral, already-attempted content
+  facts, social flag, class cooldown, every `requiredGrants` through W03
+  `evaluate` (grant missing/expired/revoked, stop/pause, hold, unverified/
+  pending input, skip-once/content invalidated), factual evidence support
+  groups against current unexpired W01 `evidence_use`/`derived_object`, read
+  version consistency, W04 `external_read` availability for the mandatory
+  re-reads, and route/recipient equality. A factual claim without required
+  re-reads or support groups is rejected (`original_required` /
+  `support_required`) and cannot be downgraded to pure chat.
+- Same `content_key` candidates merge to the latest registered valid version;
+  an attempted fact is not resent even if a later candidate renames it.
+- Pure social is `origin === "social"`, `classId === "social"` or the explicit
+  `social` flag, so relabeling an update cannot bypass the switch. It is off by
+  default (`socialEnabled: false`); when enabled it has its own same-local-day
+  limit and rolling 24-hour cooldown and competes equally in the same pool.
+
+Budget and timing:
+
+- Each comparison reserves and starts one W04 `opening_model` unit before the
+  injected model call and settles it once afterwards, even for skip/defer or
+  an invalid reply. Preflight requires today's comparison unit plus the
+  independent verification units (`verifyModelUnits`, default 1) and enough
+  `external_read` units for the candidate's required re-reads; otherwise no
+  comparison is made. A spend on comparison is retained even if the later
+  step is refused.
+- Daily opening attempts are the stricter of `rules.dailyAttempts` (default 10)
+  and W04's effective `opening_attempt` limit (which already keeps a stricter
+  `legacyDailyAttempts`); 0 disables. W04's day calendar supplies the day id
+  and counters. The 3-hour interval is measured from the last W10 attempt link
+  or W01 `opening_attempt.claimed_at`; there is no cross-day cooldown reset.
+  Default quiet hours are 22:00–08:00 Asia/Shanghai, idle is 10 minutes and the
+  theoretical first-day opportunities are 08/11/14/17/20 (five).
+- `proposal(id, at?)` returns only an unexpired proposed handoff. Proposal
+  expiry is the earlier of the candidate `valid_until` and
+  `now + proposalTtlMs` (default 5 minutes). `withdrawProposal` and
+  `sweepExpired` maintain disposable state.
+- `checkVerification(proposalId, at?, timing?)` is the W11 pre-placeholder
+  check: it re-reads the proposal state/expiry, binding/session epoch, current
+  W03 grants, W04 remaining units and (when a host timing snapshot is supplied)
+  quiet/busy/idle/interval/cooldown/class/social limits; it refuses
+  `limit_opening_model`, `limit_external_read` or `limit_opening_attempt`
+  without skipping verification. It never reserves or claims anything; W11
+  reserves/consumes its own verification and E placeholder.
+- W11 handoff: `proposal.snapshot` carries the frozen candidate (content,
+  versions, support groups, required grants/reads), timing snapshot, route,
+  experience mode/applied experiences, comparison budget step
+  (`snapshot.comparison`) and `snapshot.verification`
+  (`openingModelUnits`, `externalReadUnits`, `openingAttemptUnits`,
+  `requiredReads`). W11 re-verifies wording and re-reads the originals, then
+  records its placeholder and calls
+  `recordAttempt({ attemptId, proposalId, at?, state?, budgetRef? })` in the
+  same E flow. W10 links the attempt, marks the content processed and creates
+  the invitation; W10 itself still never creates the W01 placeholder.
+
+Timing learning and feedback:
+
+- `recordActivity({ at?, eventId?, kind?, busy?, ownerInitiated? })` records
+  injected owner activity (and optional busy evidence) with event dedupe.
+  Active hours feed only `timing().activeHours`/`nextReviewAt`; busy hours
+  avoid interruption when the same local hour reaches the threshold (default
+  two observations in 30 days). Owner activity while busy raises active
+  evidence but cannot open while busy; acceptance is never inferred from a
+  question or clarification.
+- `recordAttempt(input)` records W11's E claim. A `cancelled_before_call`
+  attempt still counts as an attempt and blocks resending that content, but
+  creates no invitation; unknown states start as `unknown`.
+- `observeInvitation({ attemptId, at?, observation, windowEnded? })` only
+  marks `unanswered` when the invitation is proven visible and its observation
+  window ended with no reply. Unknown receipt, busy, no reliable visibility
+  and explicit refusal never count as unanswered. A reply/refusal replaces the
+  original status once; `#recomputeCooldowns` rebuilds global (6h after two
+  consecutive valid unseen misses) and same-class (24h) cooldowns from the
+  current invitation rows, so a late valid reply removes the stale cooldown
+  and recomputes frequency once. Past opportunities are never flushed.
+  W10 never writes W06 interest scores.
+- `recordFeedback({ attemptId|invitationId, rootId, attributed, taskId?,
+  content?, timing?, acceptance?, at? })` requires an attributed, current W01
+  root and (when supplied with a W09 port) a non-empty
+  `reflection.attribution(taskId)`. Content value, timing window preference
+  (`morning`/`afternoon`/`evening`/`night`) and acceptance are separate rows,
+  one per invitation and axis. The same root replays as duplicate; a later
+  root replaces that axis once rather than adding a second contradictory
+  score. A `timing` `avoid` window blocks that window only; a `content` value
+  influences same-class ranking; only `acceptance` feedback on an attributed
+  invitation changes acceptance statistics. Replying to a prompt never does.
+
+## Integration with W03/W04/W06/W08/W09
+
+- **W03:** every candidate's `requiredGrants` are checked with
+  `ControlBook.evaluate({ target, purpose, contentKey, now })`; purpose/hold,
+  stop/pause, pending/unverified input, skip-once/content invalidation and
+  missing/expired grants are authoritative. Candidate scopes are recorded with
+  the W01 binding and session epoch; a reset or wrong binding excludes old
+  candidates. W10 never changes permissions.
+- **W04:** `ensureBudget(tx, { timeZone })`, `usage(tx)`, and
+  `reserve`/`start`/`settle` for `opening_model` comparison. Daily limit and
+  day id come from W04; `opening_attempt` is consumed by W11 through
+  `claimBudgetedAttempt`, not here. `checkVerification` re-reads remaining
+  units before W11's placeholder.
+- **W06:** `currentOwnIdeas` supplies `lulu_finding` candidates and
+  `feedbackSummary` supplies bounded recent same-target feedback advice for
+  ranking. W10 never writes interests/persona; an unanswered streak lowers
+  opening frequency, never interest score.
+- **W08:** `findings(currentOnly)`, `question`, `claims` and `evidence`
+  outputs are read into candidates; claim derived objects and evidence links
+  become support groups/read versions. Findings remain readable after a silent
+  opening and silence is not a research failure.
+- **W09:** reads only current experiences with
+  `goal: "opening.competition"`, `domain: "openings"` and
+  `influence: "candidate_ranking"`. Recognized chosen actions are
+  `prefer_origin:<origin>`, `prefer_class:<classId>` and
+  `penalize_interruption`; the bonus is bounded (`experienceBonus`, default
+  0.05). `experienceMode: "disabled"` (on the book or the reflection book)
+  returns no experience; both paths are tested. Experience can never grant a
+  permission, bypass W03/W04 or change attempt counting.
+- **Host/scheduler:** `Initiative` accepts `openings` and exposes
+  `openingsCycle(signal?)` (undefined when not injected). `ServiceOptions.
+  openings = { scheduler, intervalMinutes? }` schedules an independent
+  `lulu-openings` job; it calls only `cycle` and never publishes. Preview
+  `Initiative.cycle`, `Service.review()` and plugin defaults are untouched.
+
+## Acceptance fixtures (E1)
+
+`core/test/initiative.test.ts` (fixed clock, temporary W01 SQLite, synthetic
+F4 candidates and scripted model/timing/activity; no real model, network,
+channel or personal data):
+
+- **IR-01.c:** overnight quiet does not publish; next morning the preserved
+  finding is re-compared exactly once (fixed skip), read/withdrawn copies never
+  compare old items, zero attempts and no batch catch-up.
+- **IR-06.a:** quiet end with several eligible candidates produces at most one
+  proposal; say/defer/skip variants, in-range defer at the deferred point,
+  no placeholder on skip, repeated same-instant scans keep one proposal and
+  the deferral/backlog; 22:00 and idle 10-minute boundaries.
+- **P05.e:** opening-model remainder 1 refuses before comparison; two re-reads
+  with one network unit excludes before comparison; after comparison a
+  temporary lowering of reads or model denies verification without skipping a
+  re-read; no W01 placeholder, spent comparison retained.
+- **P05.f:** default 10/quiet 22–8/3h yields exactly 08/11/14/17/20; next day
+  08:00 is allowed; stricter 2 and disabled 0 hold; a 60-minute interval
+  spends 08:00–17:00 and blocks the 11th at 18:00; a quiet boundary at 22:00
+  and an explicit reminder are unaffected.
+- **P08.a:** owner activity while busy raises active/busy evidence but busy
+  blocks; unknown attention blocks; content `useful` and morning `avoid` are
+  recorded separately once; acceptance is never raised by a question,
+  content or timing feedback; learned busy-hour avoidance.
+- **P08.b:** two valid visible unanswered attempts trigger global 6h and
+  same-class 24h cooldowns at exact boundaries; W06 interest state unchanged;
+  unknown/busy/invisible/refused do not count; late attributed reply replaces
+  the original status, clears the stale cooldown, recomputes once and creates
+  no past catch-up.
+- **P08.c:** all three origins can win under rotated input order and value
+  profiles; equal scores break by expiry then stable content id, never input
+  order/category; the model may choose any supplied id but an invented id is
+  discarded; all-unsuitable/all-ineligible stays silent; social relabeled as
+  update cannot bypass the switch.
+- **P08.d:** social off by default excludes only social while normal
+  candidates still compete; enabled social wins equally, is limited to one
+  same-day attempt and a rolling 24h; expired/invalid defer is dropped and an
+  expired deferral is swept; old/new versions merge to the latest valid one,
+  renamed facts are not resent and unrelated facts still compete.
+- **Experience:** enabled vs disabled produce identical ranking/behavior when
+  no applicable experience exists; a trial `candidate_ranking` experience
+  prefers Lulu findings only when enabled, grants no authority and leaves
+  budgets/attempts unchanged.
+- **Integration:** W06 own ideas, W03 followup subscriptions and a real W08
+  research finding are read into candidates; W03 stop grants still gate.
+
+## Known boundaries
+
+- Only E1 synthetic evidence is implemented here. Real model quality, host
+  scheduling, gateway queues, concurrent SQLite, real channel/phone receipts
+  and personal data remain W12/W13/W14/W15 work.
+- W11 is not present in this package. `OpeningProposal`/`checkVerification`/
+  `recordAttempt` are the documented typed handoff; W11 must perform wording
+  verification, the mandatory original re-reads, E placeholder
+  (`claimBudgetedAttempt`) and independent verification reservation itself.
+- The model is an injected port. No real model call, prompt assembly or
+  provider transport exists here; the host must reserve/verify and keep the
+  finite-candidate contract outside the model.
+- Reminders are outside this module by design; no reminder API is added or
+  changed. The preview `Ledger`/`Initiative.cycle` selector remains the old
+  path when no `openings` scheduler is injected.
+- Ranking weights, cooldown lengths, thresholds and social limits are
+  replaceable trial defaults in `DEFAULT_OPENING_RULES`; they are not claimed
+  to be long-term calibrated values.
+- No independent review has been performed for W10; this is a self-check.
