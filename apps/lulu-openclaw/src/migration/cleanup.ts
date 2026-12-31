@@ -227,10 +227,16 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (has(db, "grant_term_v2")) {
       db.prepare("DELETE FROM grant_term_v2 WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
     }
+    if (has(db, "control_grant_term")) {
+      db.prepare("DELETE FROM control_grant_term WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+    }
     if (has(db, "control_grant")) db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(target);
     if (has(db, "control_restriction")) db.prepare("DELETE FROM control_restriction WHERE target_id = ?").run(target);
     if (has(db, "control_evidence_link")) db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
     if (has(db, "control_target_map")) db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(target, target);
+    if (has(db, "control_decision")) db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(target);
+    if (has(db, "control_event_slot")) db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(target);
+    if (has(db, "control_registration")) db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(target);
     if (has(db, "control_log")) {
       db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
         .run(target, target);
@@ -628,6 +634,11 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
       (SELECT id FROM control_grant)`).get() as Row).n);
     if (n > 0) problems.push(`grant_term:${n}`);
   }
+  if (has(db, "control_grant_term") && has(db, "control_grant")) {
+    const n = Number((db.prepare(`SELECT count(*) AS n FROM control_grant_term WHERE grant_id NOT IN
+      (SELECT id FROM control_grant)`).get() as Row).n);
+    if (n > 0) problems.push(`control_grant_term:${n}`);
+  }
   if (selectors.attemptIds && selectors.attemptIds.length > 0) {
     const ph = placeholders(selectors.attemptIds);
     for (const table of [
@@ -641,6 +652,21 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
     }
   }
   if (selectors.targetId) {
+    if (has(db, "control_decision")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM control_decision WHERE target_id = ?")
+        .get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`control_decision:${n}`);
+    }
+    if (has(db, "control_registration")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM control_registration WHERE target_id = ?")
+        .get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`control_registration:${n}`);
+    }
+    if (has(db, "control_event_slot")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM control_event_slot WHERE target_id = ?")
+        .get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`control_event_slot:${n}`);
+    }
     for (const table of OPTIONAL_TARGET_TABLES) {
       if (!has(db, table)) continue;
       const cols = tableColumns(db, table);

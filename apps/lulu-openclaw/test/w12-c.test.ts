@@ -19,7 +19,7 @@ import {
   migrate, rollbackMigration, requestForget, runCleanup, runExpiryCleanup, cleanupStatus,
   restoreBackup, markBackupCheckpoint, journalAttempt, journalInvitation,
   defineGrantTerm, grantTerm, inspectGrantTerms, inspectSemantics, assertTermsRepresentableForRollback,
-  CLEANUP_PHASE_ORDER, MIGRATION_SCHEMA,
+  CLEANUP_PHASE_ORDER, MIGRATION_SCHEMA, ensureW03C03C04Schema, W03_C03_C04_TABLES,
 } from "../src/migration/index.ts";
 import {
   ownerQuery, classifyFailure, registerFailure, recoverFailure, planFailureRetry,
@@ -217,6 +217,66 @@ test("X06: old/new readers reject unknown semantics; migration copies terms and 
   assert.equal(inspectSemantics(newer, startAt).oldReader.reason, "new_publication_semantics");
   unknown.close();
   newer.close();
+});
+
+test("X06: c-core C03/C04 decision/event_slot/registration/grant_term tables are owned, migrated and term metadata is recognized", (t) => {
+  const src = layerSource(t);
+  const grantId = (src.store.db.prepare("SELECT id FROM control_grant WHERE target_id = 'topic-A' AND purpose = 'research'")
+    .get() as { id: string }).id;
+  src.store.transaction((tx) => {
+    ensureW03C03C04Schema(tx.db);
+    tx.db.prepare(`INSERT INTO control_decision
+      (decision_id, decision_key, scope_ref, binding_epoch, event_id, input_seq, target_id, purpose, action,
+       term_kind, term_source, next_review_at, meaning_fingerprint, result, received_at, effective_version, created_at, updated_at)
+      VALUES ('dec:1', 'key:1', ?, ?, 'ev:1', 1, 'topic-A', 'research', 'delegate',
+       'until_cancelled', 'until_cancelled', ?, 'fp:1', 'applied', ?, 1, ?, ?)`).run(
+      scopeRef, bindingEpoch, src.now + 5 * DAY, src.now, src.now, src.now,
+    );
+    tx.db.prepare(`INSERT INTO control_event_slot
+      (scope_ref, binding_epoch, event_id, slot, target_id, label, created_at)
+      VALUES (?, ?, 'ev:1', 'slot:1', 'topic-A', 'label-A', ?)`).run(scopeRef, bindingEpoch, src.now);
+    tx.db.prepare(`INSERT INTO control_registration
+      (registration_id, registration_key, scope_ref, binding_epoch, decision_id, target_id, purpose,
+       grant_revision, policy_revision, state, next_due, created_at, updated_at)
+      VALUES ('reg:1', 'reg-key:1', ?, ?, 'dec:1', 'topic-A', 'research', 1, 1, 'pending', ?, ?, ?)`).run(
+      scopeRef, bindingEpoch, src.now, src.now, src.now,
+    );
+    tx.db.prepare(`INSERT INTO control_grant_term
+      (grant_id, term_kind, term_source, next_review_at, updated_at)
+      VALUES (?, 'until_cancelled', 'until_cancelled', ?, ?)`).run(grantId, src.now + 5 * DAY, src.now);
+  });
+  // The authoritative c-core term table is understood by W12 readers and is
+  // never downgraded to a legacy finite term.
+  const term = grantTerm(src.store, grantId, src.now)!;
+  assert.equal(term.kind, "until_cancelled");
+  assert.equal(term.ongoing, true);
+  assert.equal(term.nextReviewAt, src.now + 5 * DAY);
+  const inspection = inspectGrantTerms(src.store, src.now);
+  assert.equal(inspection.readable, true);
+  assert.equal(inspection.ongoing.some((item) => item.grantId === grantId), true);
+  src.store.close();
+  chmodSync(src.file, 0o600);
+
+  const options = migrateOptions(src.dir, src.file, "c03target.sqlite");
+  const migrated = migrate(options);
+  assert.equal(migrated.outcome, "applied", JSON.stringify(migrated));
+  const target = new DatabaseSync(options.targetFile, { readOnly: true });
+  try {
+    for (const table of W03_C03_C04_TABLES) {
+      const row = target.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number };
+      assert.equal(row.n, 1, `c-core table ${table} is copied`);
+    }
+    const semantics = inspectSemantics(target, src.now);
+    assert.equal(semantics.currentReader.allowed, true);
+    assert.equal(semantics.terms.ongoing.some((item) => item.grantId === grantId), true);
+    assert.equal(semantics.oldReader.allowed, false);
+    assert.equal(semantics.oldReader.reason, "ongoing_term_unrepresentable");
+  } finally {
+    target.close();
+  }
+  const rollback = rollbackMigration(options);
+  assert.equal(rollback.outcome, "denied");
+  assert.equal(rollback.reason, "ongoing_term_unrepresentable");
 });
 
 // ---------------------------------------------------------- X10 lost original --

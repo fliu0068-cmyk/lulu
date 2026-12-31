@@ -20,6 +20,7 @@ import {
 import { MIGRATION_SCHEMA } from "./schema.ts";
 import { OWNER_ORDER, OWNER_TABLES } from "./tables.ts";
 import { ensureGrantTermSchema } from "./terms.ts";
+import { ensureW03C03C04Schema } from "./w03-schema.ts";
 import type {
   ActiveWriterPointer, MigrationOptions, MigrationPlan, MigrationReport, MigrationRunResult, QuarantinedItem,
   RecordCounts,
@@ -41,7 +42,11 @@ function lockFileOf(options: MigrationOptions): string {
 }
 
 function ensureGroupSchema(owner: string, target: DatabaseSync): void {
-  if (owner === "w03") { target.exec(controlsSchema); ensureGrantTermSchema(target); }
+  if (owner === "w03") {
+    target.exec(controlsSchema);
+    ensureGrantTermSchema(target);
+    ensureW03C03C04Schema(target);
+  }
   else if (owner === "w04") target.exec(BUDGET_SCHEMA);
   else if (owner === "w06") target.exec(interestsSchema);
   else if (owner === "w08") target.exec(RESEARCH_SCHEMA);

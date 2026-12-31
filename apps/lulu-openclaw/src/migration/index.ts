@@ -30,9 +30,11 @@ export { OWNER_TABLES, OWNER_ORDER } from "./tables.ts";
 export {
   defineGrantTerm, grantTerm, nextReviewDue, inspectGrantTerms, inspectSemantics, inspectStoreSemantics,
   assertTermsRepresentableForRollback, ensureGrantTermSchema, GRANT_TERM_TABLE,
+  CONTROL_GRANT_TERM_TABLE,
   DEFAULT_SHORT_TERM_MS, GRANT_TERM_SCHEMA_VERSION, SUPPORTED_LAYER_VERSIONS, SUPPORTED_CONTRACT_VERSIONS,
   SUPPORTED_PUBLICATION_RULES,
 } from "./terms.ts";
+export { W03_C03_C04_TABLES, W03_C03_C04_SCHEMA, ensureW03C03C04Schema } from "./w03-schema.ts";
 export type {
   GrantTerm, GrantTermKind, GrantTermSource, DefineGrantTermInput, DefineGrantTermResult, TermInspection,
   SemanticsInspection,

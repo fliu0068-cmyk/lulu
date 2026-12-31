@@ -14,6 +14,7 @@ import type { LayerStore } from "../../core/store/store.ts";
 type Row = Record<string, unknown>;
 
 export const GRANT_TERM_TABLE = "grant_term_v2";
+export const CONTROL_GRANT_TERM_TABLE = "control_grant_term";
 export const GRANT_TERM_SCHEMA_VERSION = 1;
 export const DEFAULT_SHORT_TERM_MS = 7 * 86_400_000;
 
@@ -50,7 +51,7 @@ function safeTime(value: unknown): value is number {
 }
 
 export type GrantTermKind = "fixed" | "until_cancelled" | "unprovable";
-export type GrantTermSource = "explicit" | "default_short" | "inferred_old" | "missing" | "unknown";
+export type GrantTermSource = "explicit" | "default_short" | "until_cancelled" | "inferred_old" | "missing" | "unknown";
 
 export interface GrantTerm {
   readonly grantId: string;
@@ -137,6 +138,17 @@ export function defineGrantTerm(input: DefineGrantTermInput): DefineGrantTermRes
       const grant = tx.db.prepare("SELECT id FROM control_grant WHERE id = ?").get(input.grantId) as Row | undefined;
       if (!grant) return { outcome: "invalid" as const, reason: "grant_not_found", term: null };
     }
+    if (has(tx.db, CONTROL_GRANT_TERM_TABLE)) {
+      const ccore = tx.db.prepare("SELECT * FROM control_grant_term WHERE grant_id = ?").get(input.grantId) as Row | undefined;
+      if (ccore) {
+        const current = readGrantTerm(tx.db, input.grantId, now);
+        const same = current !== null && current.kind === input.termKind
+          && (input.termKind === "until_cancelled" ? current.nextReviewAt === nextReviewAt : current.expiresAt === expiresAt);
+        return same
+          ? { outcome: "duplicate" as const, reason: "term_unchanged", term: current }
+          : { outcome: "denied" as const, reason: "term_conflict", term: current };
+      }
+    }
     const existing = tx.db.prepare("SELECT * FROM grant_term_v2 WHERE grant_id = ?").get(input.grantId) as Row | undefined;
     if (existing) {
       const same = String(existing.term_kind) === input.termKind
@@ -150,24 +162,52 @@ export function defineGrantTerm(input: DefineGrantTermInput): DefineGrantTermRes
       VALUES (?,?,?,?,?,?,1,?,?)`).run(
       input.grantId, input.termKind, termSource, expiresAt, nextReviewAt, receivedAt, now, now,
     );
-    const row = tx.db.prepare("SELECT * FROM grant_term_v2 WHERE grant_id = ?").get(input.grantId) as Row;
-    return { outcome: "applied" as const, reason: null, term: termFromRow(row, now) };
+    if (has(tx.db, CONTROL_GRANT_TERM_TABLE)) {
+      tx.db.prepare(`INSERT INTO control_grant_term
+        (grant_id, term_kind, term_source, next_review_at, updated_at) VALUES (?,?,?,?,?)`).run(
+        input.grantId, input.termKind,
+        input.termKind === "until_cancelled" ? "until_cancelled" : termSource,
+        nextReviewAt, now,
+      );
+      if (input.termKind === "fixed" && has(tx.db, "control_grant")) {
+        tx.db.prepare("UPDATE control_grant SET expires_at = ?, updated_at = ? WHERE id = ?").run(expiresAt, now, input.grantId);
+      }
+    }
+    return { outcome: "applied" as const, reason: null, term: readGrantTerm(tx.db, input.grantId, now) };
   });
 }
 
-/**
- * Resolve one grant's term without writing. Explicit 2.1 rows win; otherwise
- * the legacy finite `expires_at` is used; a missing/null old term is
- * `unprovable` and never `until_cancelled`.
- */
-export function grantTerm(store: LayerStore, grantId: string, now = Date.now()): GrantTerm | null {
-  const db = store.db;
+function readGrantTerm(db: DatabaseSync, grantId: string, now: number): GrantTerm | null {
+  const grant = has(db, "control_grant")
+    ? db.prepare("SELECT id, state, expires_at FROM control_grant WHERE id = ?").get(grantId) as Row | undefined
+    : undefined;
+  if (has(db, CONTROL_GRANT_TERM_TABLE)) {
+    const row = db.prepare("SELECT * FROM control_grant_term WHERE grant_id = ?").get(grantId) as Row | undefined;
+    if (row) {
+      const kind = String(row.term_kind);
+      if (kind !== "fixed" && kind !== "until_cancelled") {
+        return {
+          grantId, kind: "unprovable", source: "unknown", expiresAt: null, nextReviewAt: null,
+          receivedAt: null, active: false, ongoing: false, version: 1,
+        };
+      }
+      const expiresAt = kind === "fixed" && grant && grant.expires_at !== null && grant.expires_at !== undefined
+        ? Number(grant.expires_at) : null;
+      const nextReviewAt = row.next_review_at === null || row.next_review_at === undefined ? null : Number(row.next_review_at);
+      return {
+        grantId, kind, source: String(row.term_source) as GrantTermSource, expiresAt, nextReviewAt,
+        receivedAt: null,
+        active: kind === "fixed"
+          ? expiresAt !== null && expiresAt > now && String(grant?.state ?? "active") === "active"
+          : nextReviewAt !== null,
+        ongoing: kind === "until_cancelled", version: 1,
+      };
+    }
+  }
   if (has(db, GRANT_TERM_TABLE)) {
     const row = db.prepare("SELECT * FROM grant_term_v2 WHERE grant_id = ?").get(grantId) as Row | undefined;
     if (row) return termFromRow(row, now);
   }
-  if (!has(db, "control_grant")) return null;
-  const grant = db.prepare("SELECT id, state, expires_at FROM control_grant WHERE id = ?").get(grantId) as Row | undefined;
   if (!grant) return null;
   const expiresAt = grant.expires_at === null || grant.expires_at === undefined ? null : Number(grant.expires_at);
   if (expiresAt !== null) {
@@ -180,6 +220,15 @@ export function grantTerm(store: LayerStore, grantId: string, now = Date.now()):
     grantId, kind: "unprovable", source: "missing", expiresAt: null, nextReviewAt: null, receivedAt: null,
     active: false, ongoing: false, version: 1,
   };
+}
+
+/**
+ * Resolve one grant's term without writing. Explicit 2.1 rows win; otherwise
+ * the legacy finite `expires_at` is used; a missing/null old term is
+ * `unprovable` and never `until_cancelled`.
+ */
+export function grantTerm(store: LayerStore, grantId: string, now = Date.now()): GrantTerm | null {
+  return readGrantTerm(store.db, grantId, now);
 }
 
 export function nextReviewDue(term: GrantTerm, now: number): boolean {
@@ -214,10 +263,36 @@ export function inspectGrantTerms(store: LayerStore, now = Date.now()): TermInsp
       terms.push(termFromRow(row, now));
     }
   }
+  const explicitIds = new Set(terms.map((term) => term.grantId));
+  // c-core C03/C04 authoritative per-grant term table (control_grant_term).
+  if (has(db, CONTROL_GRANT_TERM_TABLE)) {
+    for (const row of db.prepare("SELECT * FROM control_grant_term ORDER BY grant_id").all() as Row[]) {
+      const id = String(row.grant_id);
+      if (explicitIds.has(id)) continue;
+      const kind = String(row.term_kind);
+      const source = String(row.term_source);
+      if (kind !== "fixed" && kind !== "until_cancelled") {
+        unknown.push(`control_grant_term:${id}:${kind}`);
+        continue;
+      }
+      if (!["explicit", "default_short", "until_cancelled"].includes(source)) {
+        unknown.push(`control_grant_term:${id}:source:${source}`);
+        continue;
+      }
+      if (kind === "until_cancelled" && (row.next_review_at === null || row.next_review_at === undefined)) {
+        unknown.push(`control_grant_term:${id}:missing_next_review`);
+        continue;
+      }
+      const term = readGrantTerm(db, id, now);
+      if (term) {
+        terms.push(term);
+        explicitIds.add(id);
+      }
+    }
+  }
   // Legacy grants without a 2.1 row stay visible to readers: a finite
   // expires_at is a fixed term; a missing/null old term is unprovable (and
   // explicitly NOT an ongoing until_cancelled grant).
-  const explicitIds = new Set(terms.map((term) => term.grantId));
   if (has(db, "control_grant")) {
     for (const row of db.prepare("SELECT id, state, expires_at FROM control_grant ORDER BY id").all() as Row[]) {
       const id = String(row.id);
@@ -249,6 +324,18 @@ export function inspectGrantTerms(store: LayerStore, now = Date.now()): TermInsp
         }
       } else if (kind === null && grantColumns.has("expires_at") && row.expires_at === null) {
         // Old missing term stays unprovable; not ongoing.
+      }
+    }
+  }
+  if (has(db, "control_decision")) {
+    for (const row of db.prepare("SELECT decision_id, term_kind, term_source FROM control_decision").all() as Row[]) {
+      const kind = row.term_kind === null || row.term_kind === undefined ? null : String(row.term_kind);
+      const source = row.term_source === null || row.term_source === undefined ? null : String(row.term_source);
+      if (kind !== null && kind !== "fixed" && kind !== "until_cancelled") {
+        unknown.push(`control_decision:${String(row.decision_id)}:unknown_term_kind`);
+      }
+      if (source !== null && !["explicit", "default_short", "until_cancelled"].includes(source)) {
+        unknown.push(`control_decision:${String(row.decision_id)}:unknown_term_source`);
       }
     }
   }
