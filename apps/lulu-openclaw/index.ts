@@ -44,6 +44,15 @@ export function register(api: OpenClawPluginApi) {
       service?.close();
       const system = runtime.system;
       const sources = c.publicSources ?? [];
+      // Temporary provisioning surface until the layer-10 configuration
+      // (W12) exists. Default off: without these variables the preview path
+      // and its storage are unchanged.
+      const layer10Dir = process.env.LULU_LAYER10_STORE_DIR?.trim();
+      const layer10On = process.env.LULU_LAYER10 === "1" || !!layer10Dir;
+      const layer10 = layer10On ? {
+        ...(layer10Dir ? { root: layer10Dir } : {}),
+        create: process.env.LULU_LAYER10_PROVISION === "1",
+      } : undefined;
       service = new Service(c, {
         directory: stateDir, signal: scheduler.signal, now: () => scheduler.now(),
         schedule: (job) => { scheduler.schedule(job); },
@@ -57,7 +66,7 @@ export function register(api: OpenClawPluginApi) {
           research: research(sources, (params) => runtime.webSearch.search({ ...params, config: api.config })),
           recheck: guardedRead,
         } : {}),
-      });
+      }, layer10 ? { layer10 } : undefined);
       mark("conversation", true);
       logger.info("lulu:ready:" + (c.proactive ? "initiative" : "chat"));
     },

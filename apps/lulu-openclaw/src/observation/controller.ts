@@ -1,0 +1,888 @@
+// Layer-10 W02: opt-in admission, batching and joint observation for the
+// OpenClaw plugin service. This is the only writer of the layer-10 store in
+// this package. It records proposals as inert evidence/derived objects and
+// protective holds; it never applies control, interest or feedback authority.
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import { LayerStore, StorageError } from "../../core/index.ts";
+import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
+import type { Config } from "../config.ts";
+import type { Model } from "../model.ts";
+import { DEFAULT_MAX_BATCH_CHARS, eligibilityAt, fitBatch, headUnresolved, readyRun } from "./batch.ts";
+import {
+  OBSERVATION_FORMAT, ObservationFormatError, UNBOUNDED_TARGET, boundedCatalog, isTightening, observationPromptV1,
+  parseObservationV1,
+  type ControlKind, type ObservationCatalog, type ParsedItem, type ParsedObservationV1,
+} from "./protocol.ts";
+
+type Job = Parameters<PluginServiceSchedulerV1["schedule"]>[0];
+
+export interface Layer10Options {
+  /** Exact store file. Overrides root. Must already exist unless create is true. */
+  file?: string;
+  /** Private directory holding one store per verified profile/binding. */
+  root?: string;
+  /** Explicit provisioning only; normal startup must leave this false. */
+  create?: boolean;
+  /** Program-issued candidates. W03/W06/W07 replace this placeholder. */
+  catalog?: ObservationCatalog | (() => ObservationCatalog);
+  /** Bound on the total owner-text code units sent in one observation. */
+  maxBatchChars?: number;
+  /** Host-injected urgency signal. It ends the window early, never reorders. */
+  urgent?: (message: { source: "pet" | "weixin"; messageId: string; text: string }) => boolean;
+  /** Observation lease; should exceed the existing 20 s model timeout. */
+  leaseMs?: number;
+  busyTimeoutMs?: number;
+}
+
+export interface Layer10Host {
+  directory: string;
+  now: () => number;
+  signal: AbortSignal;
+  log: (event: string) => void;
+  schedule: (job: Job) => void;
+  model: Model;
+}
+
+export interface Layer10BatchRecord {
+  batchId: string;
+  incidentId: string;
+  eventIds: string[];
+  inputSeqs: number[];
+  sessionEpoch: string;
+  firstReadyAt: number;
+  eligibleAt: number;
+  submittedAt: number | null;
+  scheduledDelayMs: number | null;
+  modelCalls: number;
+  outcome: string;
+  reason: string | null;
+  dropped: number;
+}
+
+export interface Layer10Counts {
+  admitted: number;
+  duplicates: number;
+  conflicts: number;
+  observationCalls: number;
+  batches: number;
+  applied: number;
+  reviewed: number;
+  unverified: number;
+  crossEndpointDuplicates: number;
+  dropped: number;
+  gaps: number;
+  invalidResponses: number;
+  modelFailures: number;
+  inputTooLarge: number;
+  ready: number;
+}
+
+export interface Layer10Snapshot {
+  enabled: true;
+  available: boolean;
+  file: string;
+  scopeRef: string;
+  bindingEpoch: string;
+  sessionEpoch: string | null;
+  counts: Layer10Counts;
+  batches: readonly Layer10BatchRecord[];
+  pending: number;
+  readyPending: number;
+  unverifiedPending: number;
+  activeHolds: number;
+  evidence: number;
+  derived: number;
+}
+
+interface RunAdmission {
+  eventId: string;
+  sessionId: string;
+  source: "pet" | "weixin";
+  messageId: string;
+  textDigest: string;
+  sessionEpoch: string;
+}
+
+const BATCH_JOB = "lulu-layer10-batch";
+const INTEREST_RETENTION_MS = 7 * 86_400_000;
+const MAX_RESIDENT_TEXTS = 512;
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function short(value: string, length = 32): string {
+  return sha256(value).slice(0, length);
+}
+
+function privateDirectory(path: string): string {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
+    throw Error("Lulu requires a private state directory");
+  }
+  return path;
+}
+
+export class Layer10Observer {
+  readonly #c: Config;
+  readonly #host: Layer10Host;
+  readonly #options: Layer10Options;
+  readonly #scopeRef: string;
+  readonly #bindingEpoch: string;
+  readonly #file: string;
+  #store?: LayerStore;
+  #state: "new" | "open" | "unavailable" = "new";
+  readonly #runs = new Map<string, RunAdmission>();
+  readonly #texts = new Map<string, string>();
+  readonly #urgent = new Set<string>();
+  readonly #batches: Layer10BatchRecord[] = [];
+  readonly #counts: Layer10Counts = {
+    admitted: 0, duplicates: 0, conflicts: 0, observationCalls: 0, batches: 0, applied: 0, reviewed: 0,
+    unverified: 0, crossEndpointDuplicates: 0, dropped: 0, gaps: 0, invalidResponses: 0, modelFailures: 0,
+    inputTooLarge: 0, ready: 0,
+  };
+  #controller = new AbortController();
+  #closed = false;
+  #inFlight = false;
+  #hostSessionId?: string;
+  #hostSessionBase?: string;
+
+  constructor(c: Config, host: Layer10Host, options: Layer10Options) {
+    this.#c = c;
+    this.#host = host;
+    this.#options = options;
+    this.#scopeRef = "lulu.scope." + short(JSON.stringify([c.ownerId]), 32);
+    this.#bindingEpoch = "b." + short(JSON.stringify([
+      c.ownerId, c.deviceId ?? null, c.weixin?.channel ?? null, c.weixin?.accountId ?? null, c.weixin?.senderId ?? null,
+    ]), 32);
+    try {
+      if (options.file) {
+        this.#file = options.file;
+      } else {
+        const root = options.root ?? join(host.directory, "lulu", "layer10");
+        this.#file = join(privateDirectory(root), this.#bindingEpoch + ".db");
+      }
+    } catch {
+      this.#file = "";
+      this.#state = "unavailable";
+      this.#host.log("layer10-store-unavailable");
+      return;
+    }
+    if (this.#ensureOpen()) this.#scheduleNext();
+  }
+
+  get active(): boolean {
+    return !this.#closed;
+  }
+
+  #ensureOpen(): LayerStore | undefined {
+    if (this.#closed || this.#state === "unavailable") return undefined;
+    if (this.#store) return this.#store;
+    try {
+      const store = LayerStore.open({
+        file: this.#file, scopeRef: this.#scopeRef, bindingEpoch: this.#bindingEpoch,
+        create: this.#options.create === true, now: this.#host.now,
+        busyTimeoutMs: this.#options.busyTimeoutMs ?? 50, timeZone: "Asia/Shanghai",
+      });
+      this.#store = store;
+      this.#state = "open";
+      this.#recover(store);
+      return store;
+    } catch (error) {
+      this.#state = "unavailable";
+      this.#host.log(error instanceof StorageError ? "layer10-store-" + error.kind : "layer10-store-unavailable");
+      return undefined;
+    }
+  }
+
+  // A ready input recovered after a restart has no resident owner text in W02.
+  // Keep it protected and stop automatic observation; a host replay can
+  // re-admit the same source id and supply the text again.
+  #recover(store: LayerStore): void {
+    try {
+      for (const event of store.inboundEvents()) {
+        if (event.status !== "ready" || this.#texts.has(event.id)) continue;
+        const result = store.setInboundStatus(event.id, event.revision, "unverified", "original_text_unavailable");
+        if (result.outcome === "applied") this.#host.log("layer10-original-text-unavailable");
+      }
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  #namespace(source: "pet" | "weixin"): string {
+    const c = this.#c;
+    if (source === "pet") return "pet." + short(JSON.stringify(["pet", c.deviceId ?? null]), 24);
+    return "weixin." + short(JSON.stringify([
+      "weixin", c.weixin?.channel ?? null, c.weixin?.accountId ?? null, c.weixin?.senderId ?? null,
+    ]), 24);
+  }
+
+  #sessionBase(sessionId: string): string {
+    return "s:" + short(JSON.stringify([this.#scopeRef, this.#bindingEpoch, sessionId]), 32);
+  }
+
+  #ensureSession(store: LayerStore, sessionId: string): void {
+    const base = this.#sessionBase(sessionId);
+    const current = store.state().sessionEpoch;
+    if (current !== base && !current.startsWith(base + ":r:")) {
+      const result = store.beginSession(base);
+      if (result.outcome !== "applied" && result.outcome !== "duplicate") this.#host.log("layer10-session-" + result.outcome);
+    }
+    this.#hostSessionId = sessionId;
+    this.#hostSessionBase = base;
+  }
+
+  #rememberText(eventId: string, text: string): void {
+    this.#texts.delete(eventId);
+    this.#texts.set(eventId, text);
+    while (this.#texts.size > MAX_RESIDENT_TEXTS) {
+      const oldest = this.#texts.keys().next().value;
+      if (oldest === undefined) break;
+      this.#texts.delete(oldest);
+      this.#host.log("layer10-resident-text-evicted");
+    }
+  }
+
+  /** before_dispatch: invalidate open drafts for a new, non-duplicate valid input. */
+  stage(input: { source: "pet" | "weixin"; messageId?: string; text: string }): void {
+    if (this.#closed || !input.messageId) return;
+    const store = this.#ensureOpen();
+    if (!store) return;
+    try {
+      const namespace = this.#namespace(input.source);
+      const existing = store.inboundEvents().find(
+        (event) => event.sourceNamespace === namespace && event.sourceMessageId === input.messageId,
+      );
+      // An exact or conflicting replay is not a new owner letter. The event
+      // itself is registered later by prepare; here only the staged body's
+      // effect on open drafts is committed.
+      if (existing) return;
+      store.invalidateDrafts("staged_input");
+      this.#host.log("layer10-draft-invalidated");
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  /**
+   * prepare: register one verified owner input. Dedupe, ordered input_seq and
+   * draft invalidation commit in the W01 A boundary. Without identity or
+   * source metadata no owner event is invented; a protective hold is left.
+   */
+  admit(input: { source: "pet" | "weixin"; sessionId: string; runId: string; messageId?: string; text?: string }): void {
+    if (this.#closed) return;
+    if (!input.messageId) {
+      this.protectGap("owner_input_missing_source_id", { sessionId: input.sessionId, runId: input.runId });
+      return;
+    }
+    if (!input.text?.trim()) {
+      this.protectGap("owner_input_missing_text", { sessionId: input.sessionId, runId: input.runId });
+      return;
+    }
+    const store = this.#ensureOpen();
+    if (!store) return;
+    try {
+      this.#ensureSession(store, input.sessionId);
+      const digest = sha256(input.text);
+      const existingRun = this.#runs.get(input.runId);
+      if (existingRun) {
+        if (existingRun.messageId === input.messageId && existingRun.textDigest === digest) return;
+        this.#host.log("layer10-ambiguous-run");
+        return;
+      }
+      const result = store.registerInbound({
+        sourceNamespace: this.#namespace(input.source), sourceMessageId: input.messageId,
+        contentFingerprint: digest, receivedAt: this.#host.now(),
+        hostLocator: JSON.stringify({ sessionId: input.sessionId, runId: input.runId, source: input.source }),
+      });
+      if (result.outcome === "invalid") {
+        this.#counts.conflicts++;
+        this.#host.log("layer10-inbound-conflict");
+        return;
+      }
+      if (!result.event || (result.outcome !== "applied" && result.outcome !== "duplicate")) {
+        this.#host.log("layer10-admission-" + result.outcome);
+        return;
+      }
+      if (result.outcome === "duplicate") this.#counts.duplicates++;
+      else this.#counts.admitted++;
+      const event = result.event;
+      this.#runs.set(input.runId, {
+        eventId: event.id, sessionId: input.sessionId, source: input.source, messageId: input.messageId,
+        textDigest: digest, sessionEpoch: event.sessionEpoch,
+      });
+      if (event.status === "registered" || event.status === "ready" || event.status === "unverified") {
+        this.#rememberText(event.id, input.text);
+        if (this.#options.urgent?.({ source: input.source, messageId: input.messageId, text: input.text })) {
+          this.#urgent.add(event.id);
+        }
+      }
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  /** Leave a durable protective hold when a verified input lacks usable metadata. */
+  protectGap(reason: string, context: { sessionId?: string; runId?: string } = {}): void {
+    if (this.#closed) return;
+    const store = this.#ensureOpen();
+    if (!store) return;
+    try {
+      const incidentId = "admission-gap." + short(JSON.stringify([
+        reason, context.sessionId ?? "", context.runId ?? "", this.#host.now(),
+      ]), 32);
+      store.putHold({ incidentId, targetId: UNBOUNDED_TARGET, purpose: "all", reason });
+      this.#counts.gaps++;
+      this.#host.log("layer10-admission-gap:" + reason);
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  currentRun(runId: string): RunAdmission | undefined {
+    return this.#runs.get(runId);
+  }
+
+  /** finish: only after a verified successful completion and host anchor. */
+  complete(runId: string, anchor: { sessionId: string; entryId: string }): void {
+    if (this.#closed) return;
+    const run = this.#runs.get(runId);
+    this.#runs.delete(runId);
+    if (!run || run.sessionId !== anchor.sessionId) return;
+    const store = this.#ensureOpen();
+    if (!store) return;
+    try {
+      const current = store.inboundEvents().find((event) => event.id === run.eventId);
+      if (!current) {
+        this.#host.log("layer10-event-missing");
+        return;
+      }
+      if (current.status !== "registered" && current.status !== "ready" && current.status !== "unverified") {
+        this.#host.log("layer10-complete-ignored:" + current.status);
+        return;
+      }
+      const at = this.#host.now();
+      const factId = "completion:" + short(JSON.stringify([anchor.sessionId, anchor.entryId]), 32);
+      const result = store.transaction((tx) => {
+        let event = current;
+        if (current.status !== "ready") {
+          const changed = tx.setInboundStatus(current.id, current.revision, "ready");
+          if (changed.outcome !== "applied" && changed.outcome !== "duplicate") {
+            return { ok: false as const, outcome: changed.outcome };
+          }
+          if (changed.event) event = changed.event;
+        }
+        const evidence = tx.recordContribution({
+          rootType: "inbound", rootId: run.eventId, rootVersion: String(event.revision),
+          purpose: "observation.completion", subjectId: "host", factId, signal: "completion_anchor",
+          occurredAt: at,
+        });
+        return { ok: true as const, outcome: evidence.outcome };
+      });
+      if (!result.ok) {
+        this.#host.log("layer10-ready-failed:" + result.outcome);
+        return;
+      }
+      if (current.status === "registered" || current.status === "unverified") this.#counts.ready++;
+      this.#scheduleNext();
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  incomplete(runId: string): void {
+    this.#runs.delete(runId);
+    if (!this.#closed) this.#host.log("layer10-owner-turn-incomplete");
+  }
+
+  resetSession(): void {
+    if (this.#closed) return;
+    this.#controller.abort();
+    this.#controller = new AbortController();
+    this.#runs.clear();
+    const store = this.#store;
+    if (!store) return;
+    try {
+      const base = this.#hostSessionBase
+        ?? ("s:" + short(JSON.stringify([this.#scopeRef, this.#bindingEpoch, randomUUID()]), 32));
+      const epoch = base + ":r:" + randomUUID();
+      const result = store.beginSession(epoch);
+      if (result.outcome === "applied" || result.outcome === "duplicate") {
+        // Ready inputs from the old session generation must not be observed by
+        // the new session; keep them protected for reconciliation.
+        for (const event of store.inboundEvents()) {
+          if ((event.status === "ready" || event.status === "reviewed") && event.sessionEpoch !== epoch) {
+            store.setInboundStatus(event.id, event.revision, "unverified", "session_reset");
+            this.#counts.unverified++;
+          }
+        }
+      }
+      this.#host.log("layer10-session-reset-" + result.outcome);
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  shutdown(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#controller.abort();
+    this.#runs.clear();
+    try {
+      this.#store?.close();
+    } catch { /* the process is stopping; the store stays as last committed */ }
+    this.#store = undefined;
+  }
+
+  #catalog(): ObservationCatalog {
+    try {
+      const configured = typeof this.#options.catalog === "function" ? this.#options.catalog() : this.#options.catalog;
+      return boundedCatalog(configured);
+    } catch {
+      this.#host.log("layer10-catalog-unavailable");
+      return boundedCatalog(undefined);
+    }
+  }
+
+  #fail(error: unknown): void {
+    this.#host.log(error instanceof StorageError ? "layer10-storage-" + error.kind : "layer10-error");
+  }
+
+  #markUnverified(store: LayerStore, event: InboundEvent, reason: string): void {
+    try {
+      const current = store.inboundEvents().find((candidate) => candidate.id === event.id);
+      if (!current || current.status === "applied" || current.status === "unverified") return;
+      const result = store.setInboundStatus(current.id, current.revision, "unverified", reason);
+      if (result.outcome === "applied") this.#counts.unverified++;
+      else if (result.outcome !== "duplicate") this.#host.log("layer10-hold-failed:" + result.outcome);
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  #markManyUnverified(store: LayerStore, events: readonly InboundEvent[], reason: string): void {
+    for (const event of events) this.#markUnverified(store, event, reason);
+  }
+
+  #markReviewed(store: LayerStore, event: InboundEvent): void {
+    try {
+      const current = store.inboundEvents().find((candidate) => candidate.id === event.id);
+      if (!current || current.status === "applied" || current.status === "reviewed") return;
+      const result = store.setInboundStatus(current.id, current.revision, "reviewed", "queued_behind_unverified");
+      if (result.outcome === "applied") this.#counts.reviewed++;
+      else this.#host.log("layer10-reviewed-failed:" + result.outcome);
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  #settle(store: LayerStore, jobId: string, claimEpoch: number, outcome: string): void {
+    try {
+      const result = store.settleJob({ jobId, stepId: "observe", meter: "observation", claimEpoch, outcome });
+      if (result.outcome !== "applied") this.#host.log("layer10-job-settle-" + result.outcome);
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  #scheduleNext(): void {
+    if (this.#closed || this.#inFlight) return;
+    const store = this.#store;
+    if (!store) return;
+    try {
+      const events = store.inboundEvents();
+      const head = headUnresolved(events);
+      if (!head || head.status !== "ready") return;
+      const maxChars = this.#options.maxBatchChars ?? DEFAULT_MAX_BATCH_CHARS;
+      const text = this.#texts.get(head.id);
+      if (text === undefined) {
+        this.#markUnverified(store, head, "original_text_unavailable");
+        return;
+      }
+      if (text.length > maxChars) {
+        this.#markUnverified(store, head, "input_too_large");
+        this.#counts.inputTooLarge++;
+        this.#host.log("layer10-input-too-large");
+        return;
+      }
+      const run = readyRun(events, head);
+      const eligibleAt = eligibilityAt(run.map((event) => ({
+        updatedAt: event.updatedAt, urgent: this.#urgent.has(event.id),
+      })));
+      const delay = Math.max(0, eligibleAt - this.#host.now());
+      this.#host.schedule({ id: BATCH_JOB, delayMs: delay, mode: "replace", run: () => this.#runBatch() });
+    } catch (error) {
+      this.#fail(error);
+    }
+  }
+
+  async #runBatch(): Promise<void> {
+    if (this.#closed || this.#inFlight) return;
+    const store = this.#store;
+    if (!store) return;
+    let reschedule = true;
+    try {
+      const events = store.inboundEvents();
+      const head = headUnresolved(events);
+      if (!head || head.status !== "ready") return;
+      const maxChars = this.#options.maxBatchChars ?? DEFAULT_MAX_BATCH_CHARS;
+      const headText = this.#texts.get(head.id);
+      if (headText === undefined) {
+        this.#markUnverified(store, head, "original_text_unavailable");
+        return;
+      }
+      if (headText.length > maxChars) {
+        this.#markUnverified(store, head, "input_too_large");
+        this.#counts.inputTooLarge++;
+        this.#host.log("layer10-input-too-large");
+        return;
+      }
+      // Identical text from a different source with an already applied canonical
+      // event is admitted as its own input, but never observed again or counted
+      // as independent support.
+      const canonical = events.find((event) => event.inputSeq < head.inputSeq && event.status === "applied"
+        && event.contentFingerprint === head.contentFingerprint && event.sourceNamespace !== head.sourceNamespace);
+      if (canonical) {
+        const outcome = store.commitObservation({
+          incidentId: "incident.cross." + short(JSON.stringify([this.#scopeRef, head.id, canonical.id]), 40),
+          inboundIds: [head.id],
+        });
+        if (outcome.outcome === "applied") {
+          this.#counts.crossEndpointDuplicates++;
+          this.#counts.applied++;
+          this.#texts.delete(head.id);
+          this.#host.log("layer10-cross-endpoint-duplicate");
+        } else {
+          this.#markUnverified(store, head, "cross_endpoint_" + outcome.outcome);
+        }
+        return;
+      }
+      const now = this.#host.now();
+      const run = readyRun(events, head);
+      const eligibleAt = eligibilityAt(run.map((event) => ({
+        updatedAt: event.updatedAt, urgent: this.#urgent.has(event.id),
+      })));
+      if (now < eligibleAt) {
+        this.#host.schedule({ id: BATCH_JOB, delayMs: eligibleAt - now, mode: "replace", run: () => this.#runBatch() });
+        reschedule = false;
+        return;
+      }
+      const candidates: { event: InboundEvent; text: string }[] = [];
+      for (const event of run) {
+        const text = this.#texts.get(event.id);
+        if (text === undefined) break;
+        candidates.push({ event, text });
+      }
+      const count = fitBatch(candidates.map((candidate) => candidate.text), maxChars);
+      if (!count) {
+        this.#markUnverified(store, head, "input_too_large");
+        this.#counts.inputTooLarge++;
+        this.#host.log("layer10-input-too-large");
+        return;
+      }
+      const selected = candidates.slice(0, count);
+      const batchEvents = selected.map((candidate) => candidate.event);
+      const maxSeq = batchEvents[batchEvents.length - 1]!.inputSeq;
+      const seed = JSON.stringify([
+        this.#scopeRef, this.#bindingEpoch, head.sessionEpoch,
+        ...batchEvents.map((event) => [event.id, event.revision]),
+      ]);
+      const batchId = "batch." + short(seed, 40);
+      const incidentId = "incident." + short(seed, 40);
+      const record: Layer10BatchRecord = {
+        batchId, incidentId, eventIds: batchEvents.map((event) => event.id),
+        inputSeqs: batchEvents.map((event) => event.inputSeq), sessionEpoch: head.sessionEpoch,
+        firstReadyAt: head.updatedAt, eligibleAt, submittedAt: now,
+        scheduledDelayMs: Math.max(0, now - eligibleAt), modelCalls: 0, outcome: "pending", reason: null, dropped: 0,
+      };
+      this.#batches.push(record);
+      if (this.#batches.length > 64) this.#batches.shift();
+      this.#counts.batches++;
+      this.#inFlight = true;
+      try {
+        const claim = store.claimJob({
+          jobId: "obs." + short(seed, 40), stepId: "observe", meter: "observation", kind: "observation",
+          leaseMs: this.#options.leaseMs ?? 30_000,
+          inputVersions: { sessionEpoch: head.sessionEpoch, inputSeq: maxSeq },
+        });
+        if (claim.outcome !== "applied" || !claim.job) {
+          record.outcome = "claim_" + claim.outcome;
+          record.reason = claim.reason;
+          if (claim.outcome === "held" || (claim.outcome === "denied" && claim.reason !== "job_claimed")) {
+            this.#markManyUnverified(store, batchEvents, "observation_claim_" + claim.outcome);
+          } else if (claim.outcome === "denied") {
+            reschedule = false;
+          }
+          this.#host.log("layer10-observation-claim-" + claim.outcome);
+          return;
+        }
+        const claimEpoch = claim.job.claimEpoch;
+        const started = store.startJob({ jobId: claim.job.jobId, stepId: "observe", meter: "observation", claimEpoch });
+        if (started.outcome !== "applied") {
+          record.outcome = "start_" + started.outcome;
+          this.#settle(store, claim.job.jobId, claimEpoch, "released");
+          this.#markManyUnverified(store, batchEvents, "observation_not_started");
+          return;
+        }
+        record.modelCalls = 1;
+        this.#counts.observationCalls++;
+        const catalog = this.#catalog();
+        const prompt = observationPromptV1({
+          events: selected.map(({ event, text }) => ({ id: event.id, seq: event.inputSeq, text })),
+          priorEvents: events.filter((event) => event.inputSeq < head.inputSeq && event.sessionEpoch === head.sessionEpoch)
+            .slice(-8).map((event) => ({ id: event.id, seq: event.inputSeq })),
+          catalog, now,
+        });
+        const controller = this.#controller;
+        const signal = AbortSignal.any([this.#host.signal, controller.signal]);
+        let raw: Record<string, unknown>;
+        try {
+          raw = await this.#host.model(prompt, signal);
+        } catch {
+          this.#counts.modelFailures++;
+          this.#settle(store, claim.job.jobId, claimEpoch, "failed");
+          record.outcome = "model_failed";
+          this.#host.log("layer10-observation-failed");
+          if (!this.#closed) {
+            this.#markManyUnverified(store, batchEvents, controller.signal.aborted
+              ? "observation_interrupted" : "observation_failed");
+          }
+          return;
+        }
+        if (this.#closed) return;
+        if (signal.aborted || store.state().sessionEpoch !== head.sessionEpoch) {
+          this.#settle(store, claim.job.jobId, claimEpoch, "unknown");
+          record.outcome = "interrupted";
+          this.#markManyUnverified(store, batchEvents, "observation_interrupted");
+          this.#host.log("layer10-observation-interrupted");
+          return;
+        }
+        const latest = store.inboundEvents();
+        const currentById = new Map(latest.map((event) => [event.id, event]));
+        let parsed: ParsedObservationV1;
+        try {
+          parsed = parseObservationV1(raw, {
+            expected: selected.map(({ event, text }) => ({
+              id: event.id, seq: event.inputSeq, text, sessionEpoch: event.sessionEpoch, receivedAt: event.receivedAt,
+            })),
+            catalog,
+            earlierEvent: (prior, eventId) => {
+              const before = currentById.get(prior);
+              const current = currentById.get(eventId);
+              return !!before && !!current && before.inputSeq < current.inputSeq
+                && before.sessionEpoch === current.sessionEpoch;
+            },
+          });
+        } catch (error) {
+          const reason = error instanceof ObservationFormatError ? error.reason : "invalid_shape";
+          this.#counts.invalidResponses++;
+          this.#settle(store, claim.job.jobId, claimEpoch, "invalid");
+          record.outcome = "invalid";
+          record.reason = reason;
+          this.#host.log("layer10-observation-invalid:" + reason);
+          this.#markManyUnverified(store, batchEvents, "invalid_observation:" + reason);
+          return;
+        }
+        record.dropped = parsed.items.reduce((sum, item) => sum + item.dropped.length, 0);
+        this.#counts.dropped += record.dropped;
+        const parsedById = new Map(parsed.items.map((item) => [item.event, item]));
+        const current = selected.map(({ event }) => currentById.get(event.id) ?? event);
+        const firstFatal = current.findIndex((event) => parsedById.get(event.id)?.fatal);
+        if (firstFatal >= 0) {
+          let appliedPrefix = 0;
+          if (firstFatal > 0) {
+            const prefix = current.slice(0, firstFatal);
+            const prefixResult = this.#commit(store, incidentId + ".prefix", prefix, parsedById, latest);
+            if (prefixResult.outcome === "applied") {
+              appliedPrefix = prefix.length;
+              this.#counts.applied += prefix.length;
+              for (const event of prefix) this.#texts.delete(event.id);
+            } else {
+              this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
+            }
+          }
+          for (let index = firstFatal; index < current.length; index++) {
+            const event = current[index]!;
+            const item = parsedById.get(event.id);
+            if (!item || item.fatal) this.#markUnverified(store, event, "invalid_item:" + (item?.fatal ?? "missing"));
+            else this.#markReviewed(store, event);
+          }
+          record.outcome = "partial";
+          record.reason = "event_unverified";
+          this.#settle(store, claim.job.jobId, claimEpoch, appliedPrefix ? "partial" : "invalid");
+          this.#host.log("layer10-observation-partial");
+          return;
+        }
+        const committed = this.#commit(store, incidentId, current, parsedById, latest);
+        if (committed.outcome === "applied") {
+          record.outcome = "applied";
+          this.#counts.applied += current.length;
+          for (const event of current) this.#texts.delete(event.id);
+          this.#settle(store, claim.job.jobId, claimEpoch, "applied");
+          this.#host.log("layer10-observation-applied");
+        } else {
+          record.outcome = "commit_" + committed.outcome;
+          record.reason = committed.reason;
+          this.#settle(store, claim.job.jobId, claimEpoch, "held");
+          this.#markManyUnverified(store, current, "observation_commit_" + committed.outcome);
+          this.#host.log("layer10-observation-commit-" + committed.outcome);
+        }
+      } finally {
+        this.#inFlight = false;
+      }
+    } catch (error) {
+      this.#fail(error);
+    } finally {
+      if (reschedule && !this.#closed) this.#scheduleNext();
+    }
+  }
+
+  /**
+   * B boundary: record only inert evidence, derived proposals and protective
+   * holds inside the same transaction that applies the inbound events.
+   */
+  #commit(
+    store: LayerStore, incidentId: string, events: readonly InboundEvent[],
+    parsedById: ReadonlyMap<string, ParsedItem>, latest: readonly InboundEvent[],
+  ): { outcome: string; reason: string | null } {
+    try {
+      const result = store.commitObservation({
+        incidentId,
+        inboundIds: events.map((event) => event.id),
+        apply: (tx) => {
+          for (const event of events) {
+            const item = parsedById.get(event.id);
+            if (!item || item.fatal) continue;
+            const canonical = latest.filter((candidate) => candidate.contentFingerprint === event.contentFingerprint)
+              .sort((a, b) => a.inputSeq - b.inputSeq)[0];
+            if (canonical && canonical.id !== event.id) {
+              this.#host.log("layer10-cross-endpoint-correlated");
+              continue;
+            }
+            const evidence = new Map<string, DerivedMemberInput>();
+            const recorded = {
+              controls: [] as ParsedItem["controls"], interests: [] as ParsedItem["interests"],
+              feedback: [] as ParsedItem["feedback"], amends: [] as ParsedItem["amends"],
+              unresolved: [] as ParsedItem["unresolved"],
+            };
+            const recordEvidence = (purpose: string, fact: string, signal: string, quote: string, expiresAt?: number) => {
+              const contribution = tx.recordContribution({
+                rootType: "inbound", rootId: event.id, rootVersion: String(event.revision), purpose,
+                subjectId: "owner", factId: "w02:" + short(JSON.stringify([purpose, fact, quote]), 40),
+                signal, quoteSpan: quote, occurredAt: event.receivedAt,
+                ...(expiresAt !== undefined ? { expiresAt } : {}),
+              });
+              if (!contribution.evidence
+                || (contribution.outcome !== "applied" && contribution.outcome !== "duplicate")) return false;
+              evidence.set(contribution.evidence.id + ":" + contribution.evidence.revision, {
+                kind: "evidence", id: contribution.evidence.id, revision: contribution.evidence.revision,
+              });
+              return true;
+            };
+            const expiresAt = event.receivedAt + INTEREST_RETENTION_MS;
+            for (const control of item.controls) {
+              if (recordEvidence("observation.control", JSON.stringify(control), control.kind, control.quote)) {
+                recorded.controls.push(control);
+              }
+            }
+            for (const interest of item.interests) {
+              if (recordEvidence("observation.interest", JSON.stringify(interest), interest.signal, interest.quote, expiresAt)) {
+                recorded.interests.push(interest);
+              }
+            }
+            for (const feedback of item.feedback) {
+              if (recordEvidence("observation.feedback", JSON.stringify(feedback), feedback.axis + ":" + feedback.value,
+                feedback.quote, expiresAt)) recorded.feedback.push(feedback);
+            }
+            for (const amend of item.amends) {
+              if (recordEvidence("observation.amend", JSON.stringify(amend), "amend", amend.quote)) {
+                recorded.amends.push(amend);
+              }
+            }
+            for (const unresolved of item.unresolved) {
+              if (recordEvidence("observation.unresolved", JSON.stringify(unresolved), "unresolved", unresolved.quote)) {
+                recorded.unresolved.push(unresolved);
+              }
+            }
+            if (evidence.size) {
+              const payload = {
+                format: OBSERVATION_FORMAT, event: event.id, ...recorded, dropped: item.dropped,
+              };
+              const added = tx.addDerived({
+                type: "lulu.observation.proposal.v1", id: event.id,
+                fingerprint: sha256(JSON.stringify(payload)), payload, groups: [[...evidence.values()]],
+              });
+              if (added.outcome !== "applied" && added.outcome !== "duplicate") {
+                this.#host.log("layer10-proposal-" + added.outcome);
+              }
+            }
+            // Protective placeholders only. W03 owns concrete control semantics.
+            const groups = new Map<string, { target: string; purpose: string; kinds: Set<string> }>();
+            for (const control of recorded.controls) {
+              const key = control.target + "\n" + control.purpose;
+              const group = groups.get(key) ?? { target: control.target, purpose: control.purpose, kinds: new Set<string>() };
+              group.kinds.add(control.kind);
+              groups.set(key, group);
+            }
+            for (const group of groups.values()) {
+              if (group.kinds.size > 1) {
+                tx.putHold({ incidentId, targetId: group.target, purpose: group.purpose, reason: "conflicting_control_proposals" });
+                continue;
+              }
+              const kind = [...group.kinds][0] as ControlKind;
+              if (isTightening(kind)) {
+                tx.putHold({ incidentId, targetId: group.target, purpose: group.purpose, reason: "verified_control:" + kind });
+              }
+            }
+            for (const amend of recorded.amends) {
+              tx.putHold({ incidentId, targetId: amend.target, purpose: "all", reason: "verified_control:amend" });
+            }
+            for (const unresolved of recorded.unresolved) {
+              const targets = unresolved.targets.length ? unresolved.targets : [UNBOUNDED_TARGET];
+              for (const target of targets) {
+                tx.putHold({ incidentId, targetId: target, purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
+              }
+            }
+          }
+        },
+      });
+      return { outcome: result.outcome, reason: result.reason };
+    } catch (error) {
+      this.#fail(error);
+      return { outcome: "unavailable", reason: "storage_error" };
+    }
+  }
+
+  snapshot(): Layer10Snapshot {
+    const base: Layer10Snapshot = {
+      enabled: true, available: !!this.#store, file: this.#file, scopeRef: this.#scopeRef,
+      bindingEpoch: this.#bindingEpoch, sessionEpoch: null, counts: { ...this.#counts },
+      batches: [...this.#batches], pending: 0, readyPending: 0, unverifiedPending: 0,
+      activeHolds: 0, evidence: 0, derived: 0,
+    };
+    const store = this.#store;
+    if (!store) return base;
+    try {
+      const recovery = store.recovery();
+      const events = store.inboundEvents();
+      return {
+        ...base,
+        sessionEpoch: store.state().sessionEpoch,
+        counts: { ...base.counts, conflicts: store.conflicts().length },
+        pending: recovery.pendingInputs,
+        readyPending: events.filter((event) => event.status === "ready").length,
+        unverifiedPending: recovery.unverified,
+        activeHolds: recovery.activeHolds,
+        evidence: store.evidence().length,
+        derived: store.derivedObjects().length,
+      };
+    } catch {
+      return base;
+    }
+  }
+}
