@@ -8,3 +8,4 @@ export type {
 } from "./store/index.ts";
 export * from "./controls/index.ts";
 export * from "./interests/index.ts";
+export * from "./research/index.ts";
