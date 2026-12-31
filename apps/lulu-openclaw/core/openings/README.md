@@ -396,6 +396,19 @@ sole publisher and production external delivery stays closed by default.
   or mute-unknown: keep the selection re-evaluable, no placeholder/count.
   `blocked` = withdrawn, rebound, route-changed, expired, muted or invalid
   route version.
+- **Main-session-first ordering.** Withdrawal, pending/unverified input,
+  expiry, mute and policy freshness are checked first. Independent permission
+  (`not_requested`/`revoked`/`unverified`), capability not ready and at-time
+  ineligible return `not_requested` **before** any WeChat binding, route,
+  listener, health or pet check, so a conservative policy snapshot with no
+  WeChat binding/route never blocks the main session. Confirmed unavailable
+  with a fresh online pet returns `main_only_fallback` without requiring a
+  WeChat binding/route; confirmed unavailable with offline/unknown/stale pet
+  defers. Only the final `sync` branch requires valid binding,
+  route/routeRevision, channel binding, unique listener, healthy inbound/
+  outbound and fresh policy; unknown capability/eligibility/availability/
+  listener/health or stale policy still defers (never guessed). When WeChat is
+  available the pet state is irrelevant to sync.
 - **Recovery order.** Every evaluation checks, in order, withdrawal, pending/
   unverified input, rebind, route/version, expiry, mute, then permission,
   capability, eligibility, unique listener, inbound/outbound health,

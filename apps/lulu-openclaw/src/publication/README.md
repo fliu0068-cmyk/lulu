@@ -359,3 +359,14 @@ unknown, never guessed):
   re-evaluate, last-look recovery (permission, pet, binding, route/revision,
   input, withdrawal, expiry, mute, unknown), suppression, provider/callback
   limits and unknown reconciliation.
+- **Main-session preservation (D fix).** With an injected policy port,
+  `not_requested` and `main_only_fallback` publish the main session without
+  requiring `externalDelivery`, a WeChat binding or a host route; `sync` still
+  requires all of them (closed policy or unproven route degrades to
+  `main_only_fallback`; a proven different route is `route_changed`), while
+  `deferred_pending_recheck`/`blocked` keep blocking. `publication_attempt_meta.external_requested`
+  now means an external channel send was actually requested (`deliver`), not
+  merely that the policy considered WeChat; recovery denies such non-external
+  attempts with `not_external_request` instead of treating them as queued
+  channel sends. The final WeChat route/revision look is enforced only for an
+  actual external sync (legacy no-policy behavior is unchanged).

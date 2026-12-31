@@ -336,3 +336,81 @@ test("W10 D final state is observable on the proposal/attempt without creating a
   assert.equal(deferred.decision, "deferred_pending_recheck");
   assert.equal(deferred.reason, "policy_port_unavailable");
 });
+
+test("W10 D conservative policy: not_requested and unavailable+online branches need no WeChat binding/route", async (t) => {
+  const rigged = rig(t);
+  const proposal = (await rigged.propose("保守策略仍可主会话。")).proposal!;
+  const at = rigged.env.clock.at;
+  const evaluate = (overrides: Partial<OpeningExternalPolicySnapshot> = {}) =>
+    rigged.book.evaluateExternalSync({
+      proposalId: proposal.proposalId, snapshot: rigged.snapshot(overrides), at,
+    });
+  const unknownChannel = {
+    listener: "unknown" as const, inbound: "unknown" as const, outbound: "unknown" as const,
+    availability: "unknown" as const, pet: { state: "unknown" as const, observedAt: null },
+    binding: null,
+  };
+  const noRoute = { binding: null };
+
+  // No independent permission / unverified permission: not_requested, and
+  // listener/health/availability/pet/binding/route are never consulted.
+  for (const permission of ["not_requested", "revoked", "unverified"] as const) {
+    const result = evaluate({ ...unknownChannel, permission });
+    assert.equal(result.decision, "not_requested", permission);
+    assert.equal(result.reason, "permission_" + permission);
+    assert.equal(result.checks.permission, "not_requested");
+    assert.equal("rebind" in result.checks, false, "no WeChat binding check on this branch");
+    assert.equal("route" in result.checks, false, "no WeChat route check on this branch");
+    assert.equal(result.checks.listener, undefined, "listener is not consulted");
+    assert.equal(result.checks.pet, undefined, "pet is not consulted");
+  }
+  // Capability not accepted/ready or at-time ineligible: not_requested.
+  const capability = evaluate({ ...unknownChannel, capability: "not_ready" });
+  assert.equal(capability.decision, "not_requested");
+  assert.equal(capability.reason, "capability_not_ready");
+  assert.equal("rebind" in capability.checks, false);
+  const ineligible = evaluate({ ...unknownChannel, eligibility: "ineligible" });
+  assert.equal(ineligible.decision, "not_requested");
+  assert.equal(ineligible.reason, "eligibility_ineligible");
+  assert.equal("route" in ineligible.checks, false);
+
+  // Unknown capability/eligibility still defers (never guessed).
+  assert.equal(evaluate({ ...noRoute, capability: "unknown" }).decision, "deferred_pending_recheck");
+  assert.equal(evaluate({ ...noRoute, eligibility: "unknown" }).decision, "deferred_pending_recheck");
+
+  // Confirmed unavailable + fresh online pet: main-only fallback without any
+  // WeChat binding/route.
+  const online = evaluate({
+    ...noRoute, availability: "unavailable", pet: { state: "online", observedAt: at },
+  });
+  assert.equal(online.decision, "main_only_fallback");
+  assert.equal(online.reason, "wechat_unavailable:availability_unavailable");
+  assert.equal(online.checks.pet, "online");
+  assert.equal("rebind" in online.checks, false);
+  assert.equal("route" in online.checks, false);
+
+  // Confirmed unavailable + offline/unknown/stale pet: defer, no placeholder.
+  for (const pet of [
+    { state: "offline" as const, observedAt: at },
+    { state: "unknown" as const, observedAt: at },
+    { state: "online" as const, observedAt: at - 61_000 },
+  ]) {
+    const deferred = evaluate({ ...noRoute, availability: "unavailable", pet });
+    assert.equal(deferred.decision, "deferred_pending_recheck", JSON.stringify(pet));
+    assert.equal("rebind" in deferred.checks, false);
+  }
+
+  // Sync is the only branch that requires a proven binding and route.
+  const missingBinding = evaluate({ binding: null });
+  assert.equal(missingBinding.decision, "deferred_pending_recheck");
+  assert.equal(missingBinding.reason, "binding_unknown");
+  const routeChanged = evaluate({
+    binding: {
+      bindingEpoch: rigged.env.store.bindingEpoch, routeRef: "route-new",
+      routeRevision: "rev-1", channelBindingRef: CHANNEL_BINDING,
+    },
+  });
+  assert.equal(routeChanged.decision, "blocked");
+  assert.equal(routeChanged.reason, "route_changed");
+  assert.equal(evaluate().decision, "sync");
+});
