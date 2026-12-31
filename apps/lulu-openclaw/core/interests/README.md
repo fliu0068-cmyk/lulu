@@ -107,6 +107,17 @@ runs `beginSession` and the reset in one W01 transaction. It:
 
 - archives unconfirmed owner topics and invalidates their contributions,
   clues, raw feedback and active delegations;
+- invalidates the interest/feedback `evidence_use` rows through the W01
+  `tx.revoke({targetType:"evidence", ...})` API in the same transaction, not
+  with a direct UPDATE. Each evidence row is targeted individually rather than
+  its `evidence_root`, because one root can also carry confirmed-interest
+  evidence, the other purpose of a shared interest, W02 observation evidence
+  or feedback with its own lifetime/whitelist semantics. W01 therefore
+  invalidates derived objects that depend on those rows (for example W09
+  reflection experiences) through the support graph, records the revocation
+  replay mark, and enqueues cleanup/recompute `pending_task` rows for W12.
+  `revokeDelegation` uses the same W01 path for the delegated evidence row and
+  leaves the independent inferred use of the shared root current;
 - keeps confirmed interests, Lulu growth/own ideas, and all non-personal
   W03 controls (stop/pause restrictions, holds, questions, skip/anti-repeat
   markers and replay marks);
@@ -175,6 +186,8 @@ unchanged.
   categories only; W08/W09 must expose their own still-valid conclusions and
   stable experience.
 - W06 does not physically delete rows. W12 owns cleanup and backup handling.
+- W06 reset/revocation writes W01 cleanup and recompute `pending_task` rows;
+  W12 still owns the worker that claims/completes them and reconciles W09.
 - W03 positive grants are revoked by the reset helper through its public
   table state because W03 currently has no reset API. The W03 files were not
   modified. If W03 later adds its own reset semantics, the two must stay
