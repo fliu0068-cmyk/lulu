@@ -48,3 +48,19 @@ export {
   emptyWorkerDiagnostics,
   type WorkerDiagnostics, type WorkerExitReason, type StderrFault,
 } from "./worker.ts";
+export {
+  ComputeRuntime,
+  createComputeRuntime,
+  COMPUTE_FALLBACK_REASONS,
+  type ComputeAdviceSource,
+  type ComputeFallbackMode,
+  type ComputeRuntimeBootstrapDiagnostics,
+  type ComputeRuntimeDiagnostics,
+  type ComputeRuntimeHealth,
+  type ComputeRuntimeOptions,
+  type ComputeRuntimeStart,
+  type ComputeRuntimeState,
+  type HostComputeAdvice,
+  type HostComputePort,
+  type HostComputeRequest,
+} from "./factory.ts";

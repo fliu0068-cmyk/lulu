@@ -4,6 +4,7 @@ export * from "./version.ts";
 export * from "./url.ts";
 export * from "./policy.ts";
 export * from "./adapter.ts";
+export * from "./host.ts";
 export * from "./independence.ts";
 export * from "./meter.ts";
 export * from "./runtime.ts";
