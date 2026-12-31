@@ -1,0 +1,6 @@
+{
+  "id": "wechat-d-other",
+  "version": "1.0.0",
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": true }
+}

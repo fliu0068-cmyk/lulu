@@ -1,0 +1,10 @@
+{
+  "name": "wechat-d-other",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.mjs"],
+    "compat": { "pluginApi": ">=2026.12.23", "minGatewayVersion": "2026.12.23" }
+  }
+}
