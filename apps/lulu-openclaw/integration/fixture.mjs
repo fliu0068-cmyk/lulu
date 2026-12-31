@@ -68,6 +68,7 @@ export async function startModel() {
         : prompt.includes("LULU_JOINT_OBSERVE_V1") ? "v1" : undefined;
       const kind = prompt.includes("Write the context checkpoint for this session now.") ? "CHECKPOINT"
         : observeFormat !== undefined ? "LAYER10_OBSERVE"
+          : prompt.includes("LULU_PUBLISH_VERIFY") ? "PUBLISH_VERIFY"
           : prompt.includes("LULU_OPENING_COMPARE") ? "COMPARE"
             : ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
       const joined = JSON.stringify(data.messages);
@@ -116,6 +117,7 @@ export async function startModel() {
           ? { feedback: { kind: "appreciation", excerpt: feedback } } : {}) }),
         DECIDE: JSON.stringify({ action: "say", text: opening }),
         VERIFY: JSON.stringify({ grounded: true, curiosity: "天文" }),
+        PUBLISH_VERIFY: JSON.stringify({ grounded: true }),
         COMPARE: JSON.stringify(plan.compareReply ?? { action: "skip" }),
       }[kind];
       if (kind === "LAYER10_OBSERVE") {
