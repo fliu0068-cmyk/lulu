@@ -5,6 +5,7 @@ export {
   RESEARCH_RULE_VERSION, RESEARCH_SCHEMA_VERSION, ensureResearchSchema, hasResearchSchema, researchTableNames,
 } from "./schema.ts";
 export {
+  canonicalPlanKey, mergeCompatiblePlans, planNarrowingError,
   isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict, reputationScore, reputationWeight,
   researchDigest, roleApplies,
 } from "./support.ts";

@@ -4,8 +4,8 @@
 
 import type { DatabaseSync } from "node:sqlite";
 
-export const RESEARCH_SCHEMA_VERSION = 1;
-export const RESEARCH_RULE_VERSION = "c08@1.0";
+export const RESEARCH_SCHEMA_VERSION = 2;
+export const RESEARCH_RULE_VERSION = "c08@2.0";
 
 export const RESEARCH_SCHEMA = `
 CREATE TABLE IF NOT EXISTS research_meta (
@@ -61,6 +61,17 @@ CREATE TABLE IF NOT EXISTS research_question (
   grant_target TEXT NOT NULL,
   grant_revision TEXT NOT NULL,
   grant_state TEXT NOT NULL,
+  root_question_id TEXT,
+  parent_id TEXT,
+  gap_ref TEXT,
+  change_reason TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  merged_into TEXT,
+  registration_id TEXT,
+  delegation_decision_id TEXT,
+  plan_revision TEXT NOT NULL DEFAULT '0',
+  plan_digest TEXT,
+  delegated_grant_version INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   version INTEGER NOT NULL
@@ -252,6 +263,20 @@ CREATE TABLE IF NOT EXISTS research_invalidation (
   evidence_invalidated INTEGER NOT NULL DEFAULT 0,
   claims_invalidated INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS research_evolution (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  root_question_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  parent_id TEXT,
+  gap_ref TEXT,
+  related_ids_json TEXT NOT NULL DEFAULT '[]',
+  change_reason TEXT,
+  revision INTEGER NOT NULL,
+  actor TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS research_evolution_question ON research_evolution (root_question_id, question_id);
 `;
 
 export function researchTableNames(): string[] {
@@ -259,7 +284,7 @@ export function researchTableNames(): string[] {
     "research_meta", "research_subject", "research_question", "research_source_plan", "research_claim",
     "research_gap", "research_round", "research_document", "research_evidence_link", "research_finding",
     "research_grant", "research_cursor", "research_strategy_review", "research_source_reputation",
-    "research_reputation_event", "research_invalidation",
+    "research_reputation_event", "research_invalidation", "research_evolution",
   ];
 }
 
@@ -271,9 +296,34 @@ export function hasResearchSchema(db: DatabaseSync): boolean {
 /** Idempotent lazy DDL. The caller must be inside a W01 transaction. */
 export function ensureResearchSchema(db: DatabaseSync, now: number): void {
   db.exec(RESEARCH_SCHEMA);
+  // c08@2.0: add the evolution/plan/delegation columns to an existing
+  // c08@1.0 question table. Every step is idempotent and stays on the W08
+  // table; W01's schema and version are untouched.
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(research_question)").all() as { name: string }[]).map((row) => row.name),
+  );
+  const add = (name: string, ddl: string): void => {
+    if (!columns.has(name)) db.exec(`ALTER TABLE research_question ADD COLUMN ${name} ${ddl}`);
+  };
+  add("root_question_id", "TEXT");
+  add("parent_id", "TEXT");
+  add("gap_ref", "TEXT");
+  add("change_reason", "TEXT");
+  add("revision", "INTEGER NOT NULL DEFAULT 1");
+  add("merged_into", "TEXT");
+  add("registration_id", "TEXT");
+  add("delegation_decision_id", "TEXT");
+  add("plan_revision", "TEXT NOT NULL DEFAULT '0'");
+  add("plan_digest", "TEXT");
+  add("delegated_grant_version", "INTEGER");
+  db.prepare("UPDATE research_question SET root_question_id = question_id WHERE root_question_id IS NULL").run();
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS research_question_root_gap ON research_question (root_question_id, gap_ref) WHERE gap_ref IS NOT NULL");
   const meta = db.prepare("SELECT id FROM research_meta WHERE id = 1").get();
   if (!meta) {
     db.prepare("INSERT INTO research_meta(id, rule_version, revision, updated_at) VALUES (1, ?, 1, ?)")
       .run(RESEARCH_RULE_VERSION, now);
+  } else {
+    db.prepare("UPDATE research_meta SET rule_version = ? WHERE id = 1 AND rule_version <> ?")
+      .run(RESEARCH_RULE_VERSION, RESEARCH_RULE_VERSION);
   }
 }

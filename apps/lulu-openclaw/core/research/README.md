@@ -28,9 +28,9 @@ for the actual I/O. Import from `core/research/index.ts` (also re-exported by
 
 | Table | Contents |
 |---|---|
-| `research_meta` | Rule version (`c08@1.0`) and module revision |
+| `research_meta` | Rule version (`c08@2.0`) and module revision |
 | `research_subject` | Subject `(kind, ref)` where kind is `owner_watch`, `owner_interest` or `lulu_own`; unique per subject |
-| `research_question` | Hypothesis, claims, importance, status, round counter, open round/cursor, excluded hypotheses, gap summary, last progress/reason, next trigger/due, stall/substantive counters, opportunity count, search attempts/last search, priority/saved priority, closed/reopen reason, grant revision/state |
+| `research_question` | Hypothesis, claims, importance, status, round counter, open round/cursor, excluded hypotheses, gap summary, last progress/reason, next trigger/due, stall/substantive counters, opportunity count, search attempts/last search, priority/saved priority, closed/reopen reason, grant revision/state; C08@2.0 adds `root_question_id`, `parent_id`, `gap_ref`, `change_reason`, `revision`, `merged_into`, `registration_id`, `delegation_decision_id`, `plan_revision`, `plan_digest`, `delegated_grant_version` |
 | `research_source_plan` | Public terms, source types, origins, source ids, host-known targets, read/applicable windows, claim domain |
 | `research_claim` | Per-claim text/status and the W01 derived-object id/revision |
 | `research_gap` | Open/closed gaps with scope, target, claim, reason and round |
@@ -43,6 +43,7 @@ for the actual I/O. Import from `core/research/index.ts` (also re-exported by
 | `research_strategy_review` | Trigger, stall count, decision, reason, finding, remaining gap, next reason/due |
 | `research_source_reputation` / `research_reputation_event` | Trust metadata and one row per verified later result; unique `(source_id, result_id)` |
 | `research_invalidation` | Audit of a revocation/forget invalidation (evidence and claim counts) |
+| `research_evolution` | C08@2.0 split/merge/pause/resume/finish/revise audit (`root_question_id`, `parent_id`, `gap_ref`, `related_ids_json`, `change_reason`, `revision`) |
 
 `research_document` intentionally keeps the exact normalized record while a
 question is open because W07 `compareSourceVersions` needs it for `unchanged`
@@ -74,6 +75,14 @@ book.strategyReviews("Q"); book.reputation("source-alpha");
 book.reopenQuestion("Q", { trigger: "retraction" });
 book.recordLaterResults([verifiedRecord]); // reputation only; preferences/no reply never count
 book.invalidateQuestion("Q", "owner_forget");
+book.processRegistrations({ plan: registrationPlan }); // W03 claim/lease/epoch + atomic W08 insert
+book.splitQuestion("Q", { reason: "two claim gaps", children: [...] });
+book.mergeQuestions("Q", { questionIds: ["Q2"], reason: "same subject/grant/scope" });
+book.pauseQuestion("Q", "owner_paused");
+book.resumeQuestion("Q");                  // only after current permission re-check
+book.finishQuestion("Q", { reason: "owner_done" });
+book.reviseQuestion("Q", { reason: "review_new_evidence", hypothesis: "…" });
+book.evolution("Q");
 book.abort(); book.sessionReset();
 ```
 
@@ -82,6 +91,123 @@ book.abort(); book.sessionReset();
 `researchCycle(signal)`; `ServiceOptions.research = { scheduler, intervalMinutes }`
 schedules a `lulu-research` job independently of preview openings. Without
 those explicit options the preview behavior and schedules are untouched.
+
+## W03 registration consumption (C08@2.0 / C04)
+
+W03 owns `control_registration` (lease, `claim_epoch`, attempts, decision,
+policy/grant/plan revisions, withdrawal/expiry). W08 never writes that table
+directly. `ResearchBook.processRegistrations({ holder?, registrationId?,
+target?, now?, claimTtlMs?, plan })` iterates due research todos and calls
+W03's `ControlBook.processRegistration` for each one. W03 claims the todo with
+a lease, re-checks identity/decision/grant/policy/pending input and terminal
+states, then invokes the callback **inside the same W01 SQLite transaction**;
+the callback calls `registerQuestion` (a nested savepoint) and W03 settles the
+todo as `registered` in that same transaction. A crash anywhere in the
+callback rolls back the claim, question and settlement together.
+
+`plan(registration, decision)` is the host hook that maps the verified todo
+to a **public** research plan (`hypothesis`, `claims`, `sourcePlan`, optional
+`planRevision`). The host builds terms/targets from the public research
+catalog, never from private conversation text. W08 rejects a plan whose
+public question/claims copy the verified owner quote (`private_owner_text`),
+requires at least one public origin and term/target, and keeps the question
+`owner_watch` with `subjectRef = grantTarget = registration.targetId`. The
+stable question id is `delegationQuestionId(target)` (`q-<digest(scope,
+binding,target,"research")>`), so one stable target has one core question
+even if a proposal is surfaced twice.
+
+Existing question ids are never treated as equivalent merely because the id
+matches. W08 verifies subject/kind/ref, claims, plan digest and
+`planRevision`, and the delegated grant snapshot (`delegatedGrantVersion`,
+grant target). Mismatch returns `plan_conflict`/`claims_mismatch`/
+`subject_mismatch`/`grant_conflict` and W03 records a failed todo without
+overwriting the question. If a question was inserted by an earlier
+transaction and the todo is still pending, restart finds it and reuses it
+only when equivalent (no second question, no new read). A stale claim epoch,
+expired lease or old holder cannot settle: that is enforced by W03, and the
+W08 callback re-checks identity/scope, decision target/purpose/grant
+revision, policy revision, W03 grant/current permission, question activity
+and the public plan. Paused questions block a new handoff by rolling the
+claim/transaction back (`blocked question_paused`); excluded/expired/
+withdrawn/revoked/deleted work never creates a question or calls a source
+adapter.
+
+`ResearchBookOptions.registrationPlan` (and optional
+`registrationHolder`) wires the same consumption into `cycle()`: after
+interrupted-round recovery and before normal scheduling, a wake consumes due
+registrations and then schedules any newly authorized questions. Host service
+wiring is therefore either:
+
+- call `await book.processRegistrations({ plan, holder: "lulu-host" })` once
+  after startup recovery (and periodically), then `await book.cycle(signal)`;
+  or
+- construct `ResearchBook` with `registrationPlan` and let every
+  `book.cycle(signal)` (normally the `lulu-research` job) consume due todos
+  first.
+
+`ResearchCycleResult.registrations` reports each handoff outcome
+(`registered`/`blocked`/`failed`/`denied`/...). W08 does not extend W03 grant
+expiry, review dates or registration state. A new delegation for a target
+whose registration is already registered does not create a new question.
+
+## Question evolution (C08@2.0, decision 05)
+
+Every question has `rootQuestionId`, optional `parentId`, `gapRef`,
+`changeReason` and `revision`. Normal questions are their own root at
+revision 1. Evolution is opt-in and never changes the W03 grant.
+
+- **Split** (`splitQuestion`): triggered by evidence gaps / next cost. The
+  caller supplies one child per `gapRef`; `(root_question_id, gap_ref)` is
+  unique (a duplicate returns `duplicate_split`, a repeated gap in one call
+  returns `duplicate_split_gap`). Children must use the parent's subject and
+  grant target, have a strict subset of the parent's claims, a source plan
+  that only narrows terms/origins/source ids/source types/targets/windows
+  and domain, and cannot turn on `singleSourceOk`. `parentId` links are
+  checked against ancestors (`cycle` denied); existing ids cannot be
+  re-parented. The parent becomes `superseded` (not scheduled) and its
+  findings are invalidated; current source documents/evidence are copied to
+  each child and claim support is recomputed under the child's W01 subject.
+  All children retain the same `rootQuestionId`, so one root gets at most one
+  external scheduler step per wake: their budget and fairness opportunity is
+  shared, never multiplied by creating questions. The global W04
+  `external_read` cap is unchanged.
+- **Merge** (`mergeQuestions`): only questions with the same subject kind/ref
+  and grant target and a non-empty evidence-scope intersection can merge.
+  Plans are intersected (terms/source types/origins/source ids/targets, both
+  windows), never unioned; disjoint origins or no common term/target is
+  `evidence_scope_incompatible`. Identical claim refs must have identical
+  text (`claim_conflict`). The primary keeps the union of claims, takes a new
+  revision, copies current source records from every member, recomputes
+  support/findings and records the merge in `research_evolution` with the old
+  ids. Absorbed questions become `superseded`, `mergedInto = primary`, their
+  open rounds/cursors are cancelled and stale findings invalidated. Old rows
+  and ids remain traceable; the merged plan can never be broader than any
+  member. Similar titles alone never satisfy the subject/grant/scope checks.
+- **Pause** (`pauseQuestion`, or strategy review's pause decision): status
+  `paused`, no further scheduling. A paused stable question causes
+  `processRegistrations` to skip/rollback a new handoff (`question_paused`).
+  In-flight rounds are rejected at finalize. `resumeQuestion` re-runs the
+  current W03/W06 authorization and denies (stays paused) on a revoked or
+  expired grant; it never revives a cancelled task, never calls
+  `reviewDelegation` and never renews a right.
+- **Finish** (`finishQuestion`, or an automatic all-resolved finish): status
+  `closed`, open gaps closed, cursor cleared, any open round revoked, any
+  still-pending/claimed W03 todo for the same target withdrawn (pending
+  handoff cannot proceed), and late finalize results are rejected with no
+  evidence/finding content. A closed or superseded question cannot be
+  resumed or revised.
+- **Revise** (`reviseQuestion`): a new version of the same core question at a
+  normal review (`revision + 1`, `changeReason`). The current grant/subject
+  permission is re-checked; claims and the public plan may only narrow. It
+  never changes `expiresAt`, grant version, `nextReviewAt` or W03 review
+  dates, so an ongoing delegation can evolve at a review while an expired or
+  cancelled one is denied. W03 `reviewDelegation` remains the only place a
+  review date moves.
+
+W09 `ResearchReflectionPort` advice remains a proposal: it can suggest a
+strategy decision only among existing allowed decisions and never calls
+split/merge/revise, creates a registration/todo, or grants permission. The
+same is true of W05 model/compute advice.
 
 ## Authorization (W03 + W06, never opening conditions)
 
@@ -144,6 +270,11 @@ Every step, model call and re-check asks the host's current state:
   due question gets `saved_priority`/`saved_reason` and a next due at the W04
   quota-day end; tomorrow re-authorizes and re-verifies the grant/version
   before any access. No tomorrow budget is borrowed.
+- C08@2.0 derived children share their root's fairness slot: within one wake
+  at most one member of a `rootQuestionId` group takes an external step (the
+  sibling stays due for a later wake), while independent roots keep their
+  own steps. W04's daily external-read limit is global and unaffected by
+  splitting or merging.
 - Every source operation is wrapped by the host's W07 `budgetSourceMeter` /
   W04 `external_read` reservation before adapter I/O; every actual strategy
   model call reserves and starts `research_model` before the call and settles
@@ -242,6 +373,11 @@ transaction re-authorizes under the current clock. Then:
 - **W03**: `ControlBook.evaluate`/`subscriptions`/`grant` state is the
   authority; watch/stops/correct/forget revoke or change grants before W08
   reads; W08 only reads W03 and calls W01 revoke on its own evidence.
+  `processRegistrations` consumes W03 `control_registration` todos via
+  `processRegistration` (lease/epoch/terminal state owned by W03) and
+  inserts/verifies the W08 question in the callback transaction. W08 never
+  writes W03 tables or duplicates its grant terms; `finishQuestion` withdraws
+  an outstanding todo through W03's registration helpers.
 - **W04**: `ensureBudget` at start; `usage` for remaining external/model
   budget and quota day; `reserve/start/settle` for each strategy model call;
   source operations use the host's `budgetSourceMeter` (external_read); quota
@@ -293,6 +429,17 @@ provider/channel calls):
 - Budget/model: `research_model` is reserved/started before a model call and
   discarded on in-flight revocation; W05 `research.plan` advice chooses only
   among feasible actions; the TS fallback runs when Python is unavailable.
+- C08@2.0 registration/evolution (`core/test/research-c.test.ts`,
+  `core/test/cycle-c.test.ts`): X01/X03 one question per valid delegation,
+  opening-only never registers, Lulu-own cannot borrow an owner grant, dual
+  proposals dedupe, orphan/equivalent question reuse, same-id different
+  plan rejected, restart epoch takeover/old holder denied, late withdrawal
+  before/after handoff, split by two gaps with unique root+gap/acyclic/
+  narrowing, merge intersection with subject/grant/evidence-scope/claim
+  checks and old-id traceability, pause/resume reauth, finish closing todos
+  and rejecting in-flight results, W09 advice-only; X07 root-fairness and
+  unchanged daily budget; X05 fixed expiry, ongoing review/downgrade,
+  cancellation and unchanged inferred-retention expiry.
 
 ## Known boundaries / E2 pending (W13)
 
@@ -317,3 +464,13 @@ provider/channel calls):
   `experience.reduce`, but W08 consults `research.plan` only; experience
   reduction is W09's ownership and evidence review is not authoritative.
 - No independent review has been performed for W08; this is a self-check.
+- C08@2.0 consumes W03 registration todos but W02's host wiring (main tool +
+  observer v2, service startup/periodic invocation, `ServiceOptions`) is not
+  changed by this locked workstream. The host must supply a verified public
+  `registrationPlan` and call `processRegistrations` or set
+  `ResearchBookOptions.registrationPlan`. W12 migration must include the new
+  W08 `research_evolution` table and the new `research_question` columns in
+  its W08 ownership copy list; this branch only changes `core/research/**`.
+- Split/merge/revise audit is E1 synthetic only; W10 candidate competition
+  and W11 publication are expected to consume only current authorized
+  findings, and W09 reflection/W05 advice cannot create tasks or grants.
