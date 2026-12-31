@@ -8,15 +8,16 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ControlBook } from "../core/index.ts";
+import { ControlBook, type ReflectionComputePort, type ResearchComputePort } from "../core/index.ts";
 import { newStore } from "../core/test/store-support.ts";
 import {
   ComputeClient, COMPUTE_REASONS, FrameTooLargeError, OPERATIONS, PINNED_PYTHON, PINNED_WORKER_SHA256,
-  PROTOCOL, WORKER_ENV_KEYS,
+  PROTOCOL, WORKER_ENV_KEYS, ComputeRuntime, createComputeRuntime,
   buildHelloRequest, buildTaskRequest, buildWorkerSpawnSpec, createPrivateWorkdir, encodeFrame,
   fallbackCompute, isComputeReason, loadComputeBundle, matchTaskReply, resolveInterpreter,
   validateHelloResponse, validateOperationOutput, validateOperationPayload,
   type ComputeClientOptions, type ComputeOperation, type ComputeRequest, type ComputeResult,
+  type ComputeRuntimeOptions, type HostComputeRequest,
   type EvidenceReviewInput,
   type ExperienceReduceInput, type InterestReduceInput, type OperationInput, type ResearchPlanInput,
   type TimingFeaturesInput,
@@ -1100,4 +1101,473 @@ test("P09.b: raw worker rejects extra fields, unknown operations and oversized f
   const wrongProtocol = await runRaw(python, [encodeFrame({ ...buildHelloRequest(), protocol: "lulu.compute.v99" })]);
   assert.equal(wrongProtocol.lines.length, 1);
   assert.equal(wrongProtocol.lines[0]!.reason, "protocol_major_mismatch");
+});
+
+// ---------------------------------------------------------------------------
+// W05 runtime assembly factory: preflight, fallback, lifecycle and diagnostics
+
+function allOperationFixtures(): { operation: ComputeOperation; payload: OperationInput[ComputeOperation] }[] {
+  return [
+    { operation: "interest.reduce", payload: interestInput() },
+    { operation: "research.plan", payload: researchInput() },
+    { operation: "evidence.review", payload: evidenceInput() },
+    { operation: "experience.reduce", payload: experienceInput() },
+    { operation: "timing.features", payload: timingInput() },
+  ];
+}
+
+function hostRequest(
+  operation: ComputeOperation,
+  payload: unknown,
+  overrides: Partial<HostComputeRequest> = {},
+): HostComputeRequest {
+  return {
+    operation, payload, jobId: "job-factory", generation: 5,
+    expectedVersions: { topic: 4, evidence: 7 },
+    deadline: Date.now() + 2_000,
+    ...overrides,
+  };
+}
+
+function fakeRuntime(
+  t: TestContext,
+  python: string,
+  mode: FakeMode,
+  options: Partial<ComputeRuntimeOptions> = {},
+): ComputeRuntime {
+  const fake = fakeWorker(t, mode, { marker: true });
+  const runtime = new ComputeRuntime({
+    python,
+    directory: privateDir(t, "lulu-w05-factory-fake-"),
+    idleMs: 5_000,
+    taskTimeoutMs: 1_000,
+    handshakeTimeoutMs: 500,
+    ...options,
+    clientFor: (clientOptions) => new ComputeClient({ ...clientOptions, testEntry: fake.entry }),
+  });
+  t.after(() => runtime.close());
+  return runtime;
+}
+
+test("W05 runtime factory: real CPython 3.12.16 assembles, runs all five operations on one child, and closes", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+  const base = privateDir(t, "lulu-w05-factory-");
+  const runtime = await createComputeRuntime({ python, directory: base, idleMs: 5_000, fallback: "never" });
+  t.after(() => runtime.close());
+  const health = runtime.health();
+  assert.equal(health.state, "ready");
+  assert.equal(health.managedAvailable, true);
+  assert.equal(health.client?.state, "ready");
+  assert.deepEqual(health.capabilities, [...OPERATIONS]);
+  assert.deepEqual(health.missing, []);
+  for (const operation of OPERATIONS) assert.equal(runtime.available(operation), true, operation);
+  const diag = runtime.diagnostics();
+  assert.equal(diag.bootstrap.bundle, "ok");
+  assert.equal(diag.bootstrap.interpreter, "ok");
+  assert.equal(diag.bootstrap.interpreterVersion, "3.12.16");
+  assert.equal(diag.bootstrap.manifestVersion, 1);
+  assert.equal(diag.bootstrap.protocol, PROTOCOL);
+  assert.equal(diag.bootstrap.workerSha256, PINNED_WORKER_SHA256);
+  assert.equal(diag.client?.childStarts, 1);
+  assert.equal(diag.client?.requests, 0);
+  assert.equal(JSON.stringify(diag).includes("no-such"), false);
+
+  for (const fixture of allOperationFixtures()) {
+    const result = await runtime.port.submit(hostRequest(fixture.operation, fixture.payload));
+    assert.equal(result.status, "ok", `${fixture.operation}: ${JSON.stringify(result)}`);
+    assert.equal(result.source, "managed");
+    assert.equal(result.operation, fixture.operation);
+    assert.equal(result.jobId, "job-factory");
+    assert.equal(result.generation, 5);
+    assert.deepEqual(result.expectedVersions, { topic: 4, evidence: 7 });
+    const fallback = fallbackCompute(fixture.operation, fixture.payload);
+    assert.equal(fallback.ok, true);
+    if (fallback.ok) {
+      assert.deepEqual(result.payload, fallback.payload, `${fixture.operation} matches TS reference`);
+      assert.deepEqual(result.usedRoots, fallback.payload.used_roots);
+    }
+  }
+  const afterAll = runtime.diagnostics();
+  assert.equal(afterAll.requests, 5);
+  assert.equal(afterAll.managedRequests, 5);
+  assert.equal(afterAll.managedOk, 5);
+  assert.equal(afterAll.fallbackUsed, 0);
+  assert.equal(afterAll.client?.childStarts, 1, "all five operations reuse the same child");
+  assert.equal(runtime.health().managedAvailable, true);
+
+  // A stale guard and invalid input are structured and never fall back.
+  const stale = await runtime.port.submit(hostRequest("interest.reduce", interestInput(), { guard: () => false }));
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.reason, "stale_generation");
+  assert.equal(stale.source, "none");
+  assert.equal(stale.payload, undefined);
+  const invalid = await runtime.port.submit(hostRequest("interest.reduce", { ...interestInput(), extra: 1 }));
+  assert.equal(invalid.status, "invalid");
+  assert.equal(invalid.reason, "unknown_field");
+  assert.equal(invalid.source, "none");
+  assert.equal(runtime.diagnostics().managedRequests, 5, "stale/invalid requests reach no worker");
+
+  // Diagnostics carry no prompt, payload or synthetic secret text.
+  const marker = "SYNTHETIC_FACTORY_MARKER";
+  const marked = await runtime.port.submit(hostRequest("interest.reduce", interestInput({ topic_ref: marker })));
+  assert.equal(marked.status, "ok");
+  assert.equal(JSON.stringify(runtime.diagnostics()).includes(marker), false);
+  assert.equal(JSON.stringify(runtime.health()).includes(marker), false);
+  assert.equal(JSON.stringify(runtime.port).includes(marker), false);
+
+  // Structurally usable by the W08/W09 ports without an adapter cast.
+  const researchPort: ResearchComputePort = runtime.port;
+  const reflectionPort: ReflectionComputePort = runtime.port;
+  assert.equal(researchPort.available("research.plan"), true);
+  assert.equal(reflectionPort.available("experience.reduce"), true);
+
+  const pid = runtime.health().client?.pid ?? null;
+  assert.notEqual(pid, null);
+  await runtime.close();
+  assert.equal(runtime.health().state, "closed");
+  assert.equal(runtime.health().client, null);
+  assert.equal(pid === null || pidAlive(pid), false, "close reaps the child");
+  for (const operation of OPERATIONS) assert.equal(runtime.available(operation), false);
+  const closed = await runtime.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(closed.status, "unavailable");
+  assert.equal(closed.reason, "closed");
+  assert.equal(closed.source, "none");
+  assert.equal(runtime.diagnostics().fallbackUsed, 0);
+  assert.equal((await runtime.start()).reason, "closed");
+});
+
+test("W05 runtime factory: missing or mismatched interpreter never spawns; opt-in fallback covers all five operations", async (t) => {
+  const base = privateDir(t, "lulu-w05-factory-missing-");
+  const missing = join(base, "no-such-python-3.12");
+  const degraded = await createComputeRuntime({ python: missing, directory: base, fallback: "unavailable" });
+  t.after(() => degraded.close());
+  const health = degraded.health();
+  assert.equal(health.state, "unavailable");
+  assert.equal(health.managedAvailable, false);
+  assert.equal(health.client, null);
+  assert.deepEqual(health.capabilities, []);
+  assert.equal(degraded.available("timing.features"), true, "opt-in fallback is a usable capability");
+  const degradedDiag = degraded.diagnostics();
+  assert.equal(degradedDiag.bootstrap.bundle, "ok");
+  assert.equal(degradedDiag.bootstrap.interpreter, "interpreter_unavailable");
+  assert.equal(degradedDiag.client, null, "no managed client and therefore no child was constructed");
+  assert.equal(degradedDiag.bootstrap.workerSha256, PINNED_WORKER_SHA256);
+
+  for (const fixture of allOperationFixtures()) {
+    const result = await degraded.port.submit(hostRequest(fixture.operation, fixture.payload));
+    assert.equal(result.status, "ok", `${fixture.operation}: ${JSON.stringify(result)}`);
+    assert.equal(result.source, "fallback");
+    assert.equal(result.managedReason, "interpreter_unavailable");
+    const fallback = fallbackCompute(fixture.operation, fixture.payload);
+    assert.equal(fallback.ok, true);
+    if (fallback.ok) {
+      assert.deepEqual(result.payload, fallback.payload);
+      assert.deepEqual(result.usedRoots, fallback.payload.used_roots);
+    }
+  }
+  const afterFallback = degraded.diagnostics();
+  assert.equal(afterFallback.requests, 5);
+  assert.equal(afterFallback.fallbackUsed, 5);
+  assert.equal(afterFallback.managedRequests, 0);
+  assert.equal(afterFallback.client, null);
+  assert.equal(afterFallback.lastSource, "fallback");
+
+  // Fallback stays opt-in: without it the same environment fails closed.
+  const failClosed = await createComputeRuntime({ python: missing, directory: base, fallback: "never" });
+  t.after(() => failClosed.close());
+  assert.equal(failClosed.available("interest.reduce"), false);
+  const refused = await failClosed.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(refused.status, "unavailable");
+  assert.equal(refused.reason, "interpreter_unavailable");
+  assert.equal(refused.source, "managed");
+  assert.equal(refused.payload, undefined);
+  const failDiag = failClosed.diagnostics();
+  assert.equal(failDiag.fallbackUsed, 0);
+  assert.equal(failDiag.managedRequests, 0);
+  assert.equal(failDiag.client, null);
+
+  // A non-pinned interpreter is rejected, never silently substituted.
+  const dir = privateDir(t, "lulu-w05-factory-version-");
+  const fake = join(dir, "python3.12");
+  writeFileSync(
+    fake,
+    "#!/bin/sh\nprintf '%s\\n' '{\"implementation\":\"cpython\",\"major\":3,\"minor\":12,\"micro\":15,\"executable\":\"fake-python-3.12.15\"}'\n",
+  );
+  chmodSync(fake, 0o755);
+  const wrong = await createComputeRuntime({ python: fake, directory: dir, fallback: "unavailable" });
+  t.after(() => wrong.close());
+  const wrongDiag = wrong.diagnostics();
+  assert.equal(wrongDiag.bootstrap.bundle, "ok");
+  assert.equal(wrongDiag.bootstrap.interpreter, "interpreter_version_mismatch");
+  assert.equal(wrongDiag.bootstrap.interpreterFound, "3.12.15");
+  assert.equal(wrongDiag.client, null);
+  const wrongResult = await wrong.port.submit(hostRequest("research.plan", researchInput()));
+  assert.equal(wrongResult.status, "ok");
+  assert.equal(wrongResult.source, "fallback");
+  assert.equal(wrongResult.managedReason, "interpreter_version_mismatch");
+});
+
+test("W05 runtime factory: corrupt manifest or checksum is rejected before interpreter resolution or spawn", async (t) => {
+  const base = privateDir(t, "lulu-w05-factory-bundle-");
+  for (const reason of ["manifest_invalid", "worker_checksum_mismatch"] as const) {
+    let resolveCalls = 0;
+    let clientCalls = 0;
+    const runtime = await createComputeRuntime({
+      directory: base,
+      fallback: "unavailable",
+      verifyBundle: () => ({ ok: false, reason }),
+      resolve: async () => {
+        resolveCalls += 1;
+        return { ok: true, executable: "/never/used/python3.12", version: "3.12.16" };
+      },
+      clientFor: () => {
+        clientCalls += 1;
+        throw new Error("client must not be constructed when the bundle is rejected");
+      },
+    });
+    t.after(() => runtime.close());
+    const diag = runtime.diagnostics();
+    assert.equal(diag.state, "unavailable");
+    assert.equal(diag.bootstrap.bundle, reason);
+    assert.equal(diag.bootstrap.interpreter, "not_checked");
+    assert.equal(diag.client, null);
+    assert.equal(resolveCalls, 0, "the interpreter is not probed for a rejected bundle");
+    assert.equal(clientCalls, 0);
+    const result = await runtime.port.submit(hostRequest("interest.reduce", interestInput()));
+    assert.equal(result.status, "ok");
+    assert.equal(result.source, "fallback");
+    assert.equal(result.managedReason, reason);
+    assert.equal(resolveCalls, 0, "fallback performs no interpreter probe");
+    assert.equal(clientCalls, 0, "fallback spawns nothing");
+    assert.equal(runtime.diagnostics().fallbackUsed, 1);
+  }
+
+  const failClosed = await createComputeRuntime({
+    directory: base,
+    fallback: "never",
+    verifyBundle: () => ({ ok: false, reason: "worker_checksum_mismatch" }),
+  });
+  t.after(() => failClosed.close());
+  const refused = await failClosed.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(refused.status, "unavailable");
+  assert.equal(refused.reason, "worker_checksum_mismatch");
+  assert.equal(refused.source, "managed");
+  assert.equal(refused.payload, undefined);
+});
+
+test("W05 runtime factory: handshake failure and child exit degrade once; timeout and cancellation never fall back", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+
+  // Handshake failure: bootstrap reports unavailable, explicit submit may use fallback.
+  const handshake = fakeRuntime(t, python, "handshake_timeout", {
+    fallback: "unavailable", handshakeTimeoutMs: 100,
+  });
+  const handshakeStart = await handshake.start();
+  assert.equal(handshakeStart.ok, false);
+  assert.equal(handshakeStart.reason, "handshake_timeout");
+  assert.equal(handshake.health().state, "unavailable");
+  assert.equal(handshake.diagnostics().client, null, "failed client is disposed");
+  const handshakeResult = await handshake.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(handshakeResult.status, "ok");
+  assert.equal(handshakeResult.source, "fallback");
+  assert.equal(handshakeResult.managedReason, "handshake_timeout");
+  assert.equal(handshake.diagnostics().fallbackUsed, 1);
+  assert.equal(handshake.diagnostics().managedRequests, 0, "bootstrap failure is not retried on submit");
+
+  // Child exit after sending: structured unavailable when fail-closed; fallback when opted in.
+  const exitClosed = fakeRuntime(t, python, "exit_once", { fallback: "never", taskTimeoutMs: 500 });
+  assert.equal((await exitClosed.start()).ok, true);
+  const exitRefused = await exitClosed.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(exitRefused.status, "unavailable");
+  assert.equal(exitRefused.reason, "child_exit");
+  assert.equal(exitRefused.source, "managed");
+  assert.equal(exitRefused.payload, undefined);
+  assert.equal(exitClosed.diagnostics().fallbackUsed, 0);
+  assert.equal(exitClosed.diagnostics().managedRequests, 1, "one explicit submit, no automatic retry");
+
+  const exitFallback = fakeRuntime(t, python, "exit_once", { fallback: "unavailable", taskTimeoutMs: 500 });
+  assert.equal((await exitFallback.start()).ok, true);
+  const exitRecovered = await exitFallback.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(exitRecovered.status, "ok");
+  assert.equal(exitRecovered.source, "fallback");
+  assert.equal(exitRecovered.managedReason, "child_exit");
+  assert.equal(exitFallback.diagnostics().managedRequests, 1);
+  assert.equal(exitFallback.diagnostics().fallbackUsed, 1);
+
+  // Timeout: fallback must not mask it; the next explicit request may restart.
+  const timeoutRuntime = fakeRuntime(t, python, "timeout_once", { fallback: "unavailable", taskTimeoutMs: 150 });
+  assert.equal((await timeoutRuntime.start()).ok, true);
+  const timedOut = await timeoutRuntime.port.submit(hostRequest("interest.reduce", interestInput(), {
+    deadline: Date.now() + 1_000,
+  }));
+  assert.equal(timedOut.status, "timed_out");
+  assert.equal(timedOut.reason, "task_timeout");
+  assert.equal(timedOut.source, "managed");
+  assert.equal(timedOut.payload, undefined);
+  assert.equal(timeoutRuntime.diagnostics().fallbackUsed, 0, "timed_out is never replaced by fallback");
+  const nextExplicit = await timeoutRuntime.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(nextExplicit.status, "ok");
+  assert.equal(nextExplicit.source, "managed");
+  const timeoutDiag = timeoutRuntime.diagnostics();
+  assert.equal(timeoutDiag.managedRequests, 2, "only the two explicit submits");
+  assert.equal(timeoutDiag.managedOk, 1);
+  assert.equal(timeoutDiag.timedOut, 1);
+  assert.equal(timeoutDiag.fallbackUsed, 0);
+  assert.equal(timeoutDiag.client?.childStarts, 2, "the second explicit request starts a fresh child");
+
+  // Pre-aborted and in-flight cancellation: no fallback, no replay.
+  const slow = fakeRuntime(t, python, "slow", { fallback: "unavailable", taskTimeoutMs: 2_000 });
+  assert.equal((await slow.start()).ok, true);
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preCancelled = await slow.port.submit(hostRequest("interest.reduce", interestInput(), {
+    signal: preAborted.signal,
+  }));
+  assert.equal(preCancelled.status, "unavailable");
+  assert.equal(preCancelled.reason, "cancelled");
+  assert.equal(preCancelled.source, "none");
+  assert.equal(slow.diagnostics().managedRequests, 0);
+  const controller = new AbortController();
+  const pending = slow.port.submit(hostRequest("interest.reduce", interestInput(), {
+    deadline: Date.now() + 3_000, signal: controller.signal,
+  }));
+  await waitFor(() => slow.health().client?.inFlight === true, "in-flight slow task");
+  controller.abort();
+  const cancelled = await pending;
+  assert.equal(cancelled.status, "unavailable");
+  assert.equal(cancelled.reason, "cancelled");
+  assert.equal(cancelled.source, "managed");
+  assert.equal(cancelled.payload, undefined);
+  const slowDiag = slow.diagnostics();
+  assert.equal(slowDiag.fallbackUsed, 0, "cancellation is never replaced by fallback");
+  assert.equal(slowDiag.managedRequests, 1);
+});
+
+test("W05 runtime factory: idle exit keeps the assembly, an explicit submit restarts, and shutdown reaps in-flight work", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+  const base = privateDir(t, "lulu-w05-factory-idle-");
+  const runtime = await createComputeRuntime({ python, directory: base, idleMs: 100, fallback: "never" });
+  t.after(() => runtime.close());
+  const first = await runtime.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(first.status, "ok");
+  assert.equal(first.source, "managed");
+  const firstPid = runtime.health().client?.pid ?? null;
+  assert.notEqual(firstPid, null);
+  await waitFor(() => runtime.health().client?.state === "stopped"
+    && runtime.health().client?.lastExit === "idle_exit"
+    && (firstPid === null || !pidAlive(firstPid)), "factory child idle exit");
+  assert.equal(runtime.health().state, "ready", "the assembly stays ready across child idle exit");
+  assert.equal(runtime.health().managedAvailable, false);
+  assert.equal(runtime.available("interest.reduce"), true, "a ready assembly may restart on an explicit request");
+
+  const second = await runtime.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(second.status, "ok");
+  assert.equal(second.source, "managed");
+  const secondPid = runtime.health().client?.pid ?? null;
+  assert.notEqual(secondPid, null);
+  assert.notEqual(secondPid, firstPid, "the next explicit request starts a fresh child");
+  const reuseDiag = runtime.diagnostics();
+  assert.equal(reuseDiag.client?.childStarts, 2);
+  assert.equal(reuseDiag.managedRequests, 2);
+  assert.equal(reuseDiag.managedOk, 2);
+  assert.equal(reuseDiag.fallbackUsed, 0);
+  await runtime.close();
+  assert.equal(secondPid === null || pidAlive(secondPid), false, "close reaps the reused child");
+
+  // In-flight shutdown returns shutting_down (never fallback) and reaps the child.
+  const fakeSlow = fakeWorker(t, "slow");
+  const slow = await createComputeRuntime({
+    python,
+    directory: privateDir(t, "lulu-w05-factory-slow-"),
+    idleMs: 5_000,
+    taskTimeoutMs: 2_000,
+    fallback: "unavailable",
+    clientFor: (clientOptions) => new ComputeClient({ ...clientOptions, testEntry: fakeSlow.entry }),
+  });
+  t.after(() => slow.close());
+  assert.equal((await slow.start()).ok, true);
+  const pending = slow.port.submit(hostRequest("interest.reduce", interestInput(), {
+    deadline: Date.now() + 3_000,
+    jobId: "job-shutdown",
+  }));
+  await waitFor(() => slow.health().client?.inFlight === true, "in-flight slow task");
+  const slowPid = slow.health().client?.pid ?? null;
+  assert.notEqual(slowPid, null);
+  await slow.close();
+  const shutDown = await pending;
+  assert.equal(shutDown.status, "unavailable");
+  assert.equal(shutDown.reason, "shutting_down");
+  assert.equal(shutDown.source, "managed");
+  assert.equal(shutDown.payload, undefined);
+  assert.equal(slow.diagnostics().fallbackUsed, 0, "shutdown is never replaced by fallback");
+  assert.equal(slowPid === null || pidAlive(slowPid), false, "shutdown reaps the in-flight child");
+  assert.equal(slow.health().state, "closed");
+  const afterClose = await slow.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(afterClose.status, "unavailable");
+  assert.equal(afterClose.reason, "closed");
+});
+
+test("W05 runtime factory: managed child keeps the allowlisted environment, private 0700 workdir and fixed launch", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+  const base = privateDir(t, "lulu-w05-factory-env-");
+  const probeFile = join(base, "probe.json");
+  const saved = new Map<string, string | undefined>();
+  const sentinels: Record<string, string> = {
+    LULU_LAYER10_STORE_DIR: "/tmp/synthetic-product-database-path",
+    LULU_DB_PATH: "/tmp/synthetic-product-database-path",
+    LULU_MODEL_API_KEY: "synthetic-credential-value",
+    WEIXIN_TOKEN: "synthetic-delivery-token",
+  };
+  for (const [key, value] of Object.entries(sentinels)) {
+    saved.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const fake = fakeWorker(t, "probe", { marker: true, probe: probeFile });
+  const runtime = await createComputeRuntime({
+    python,
+    directory: base,
+    idleMs: 5_000,
+    handshakeTimeoutMs: 1_000,
+    fallback: "never",
+    clientFor: (clientOptions) => new ComputeClient({ ...clientOptions, testEntry: fake.entry }),
+  });
+  t.after(() => runtime.close());
+  const result = await runtime.port.submit(hostRequest("interest.reduce", interestInput()));
+  assert.equal(result.status, "ok");
+  const probe = JSON.parse(readFileSync(probeFile, "utf8")) as { cwd: string; env: Record<string, string> };
+  const envKeys = Object.keys(probe.env).filter((key) => key !== "__CF_USER_TEXT_ENCODING").sort();
+  assert.deepEqual(envKeys, [...WORKER_ENV_KEYS].sort(), "factory launch passes no host env or PATH");
+  for (const key of Object.keys(sentinels)) {
+    assert.equal(Object.hasOwn(probe.env, key), false, `${key} must not reach the child`);
+  }
+  assert.equal(Object.hasOwn(probe.env, "PATH"), false);
+  assert.equal(realpathSync(probe.env.HOME ?? ""), realpathSync(probe.cwd));
+  assert.equal(realpathSync(probe.env.TMPDIR ?? ""), realpathSync(probe.cwd));
+  assert.equal(probe.cwd.startsWith(realpathSync(base)), true);
+  assert.equal(basename(probe.cwd).startsWith("lulu-compute-"), true);
+  assert.equal(statSync(probe.cwd).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(probe.cwd), []);
+
+  // The factory does not default to a test entry, shell, extra args or a
+  // writable shared directory: the probe above was reached only through the
+  // explicit test seam, while the production startup spec is asserted here.
+  const spec = buildWorkerSpawnSpec("pinned-python", "/pinned/worker.py", "/private/workdir");
+  assert.deepEqual(spec.args, ["-I", "-S", "-B", "-u", "/pinned/worker.py"]);
+  assert.deepEqual(Object.keys(spec.env).sort(), [...WORKER_ENV_KEYS].sort());
+  const diagnostic = JSON.stringify(runtime.diagnostics());
+  for (const value of Object.values(sentinels)) {
+    assert.equal(diagnostic.includes(value), false, "diagnostics never echo host secrets");
+  }
+  await runtime.close();
+  assert.equal(existsSync(probe.cwd), false, "private workdir is removed on close");
 });

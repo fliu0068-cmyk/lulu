@@ -5,10 +5,11 @@ import { configureBudget, usage } from "../core/budget/index.ts";
 import { newStore, startAt } from "../core/test/store-support.ts";
 import { prePublicationRecheck, researchWithSources } from "../src/research.ts";
 import {
-  LocalSourceAdapter, SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant, locateQuote,
-  normalizeSourceArticle, roleApplies, summarizeIndependence, verifiedLaterResults,
+  HOST_SOURCE_PARSER_VERSION, LocalSourceAdapter, SourcePolicy, SourceRuntime, budgetSourceMeter,
+  controlBookGrant, createHostSourceAdapter, locateQuote, normalizeSourceArticle, roleApplies,
+  summarizeIndependence, verifiedLaterResults,
   type LocalCandidateFixture, type LocalPageFixture, type SourceCheckPlan, type SourceMeter, type SourceMeterAction,
-  type SourcePolicyOptions, type SourceRecord,
+  type HostRead, type HostSourceMetadata, type HostWebSearch, type SourcePolicyOptions, type SourceRecord,
 } from "../src/sources/index.ts";
 
 const signal = new AbortController().signal;
@@ -793,4 +794,590 @@ test("W07 opt-in research path returns a C08 group while the preview path remain
   assert.equal(result.items.some((item) => item.state === "found"), true);
   assert.equal(await run({ topic: "unknown" }, signal), null);
   assert.equal(adapter.searchLog.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// W07 host source adapter: injected search/read fixtures only (no network)
+
+test("W07 host adapter: controlled search/read succeeds with full-body versions, quote spans and W04 metering", async (t) => {
+  const calls: { search: { query: string; count: number }[]; read: string[] } = { search: [], read: [] };
+  const search = (async (params: { args: { query: string; count?: number }; signal: AbortSignal }) => {
+    calls.search.push({ query: params.args.query, count: params.args.count ?? 0 });
+    return {
+      result: {
+        results: [
+          { url: URL_A, title: "Alpha Titan report" },
+          { url: URL_B, title: "Beta Titan report" },
+          { url: URL_A, title: "duplicate row" },
+          { url: "https://outside.example.org/articles/x", title: "out of scope" },
+          { url: "https://alpha.example.org/private/secret", title: "private path" },
+        ],
+      },
+    };
+  }) as unknown as HostWebSearch;
+  const read: HostRead = async (url, readSignal) => {
+    readSignal.throwIfAborted();
+    calls.read.push(url);
+    if (url === URL_A) {
+      return {
+        url, html: html(A_PARAS), claims: A_CLAIMS, sourceId: "source-alpha", publisher: "Alpha News",
+        role: "publisher", lineage: "original", originFamily: "fam-alpha",
+        publishedAt: NOW - HOUR, applicableAt: NOW - HOUR,
+      };
+    }
+    if (url === URL_B) {
+      return {
+        url, html: html(B_PARAS), claims: B_CLAIMS, sourceId: "source-beta", publisher: "Beta News",
+        role: "publisher", lineage: "original", originFamily: "fam-beta",
+        publishedAt: NOW - HOUR, applicableAt: NOW - HOUR,
+      };
+    }
+    return null;
+  };
+  const identify = (input: { canonicalUrl: string; origin: string }): HostSourceMetadata | null => {
+    if (input.canonicalUrl === URL_A) {
+      return {
+        sourceId: "source-alpha", publisher: "Alpha News", role: "publisher", originFamily: "fam-alpha",
+        lineage: "original", sourceType: "page", publishedAt: NOW - HOUR, applicableAt: NOW - HOUR,
+        identityVerified: true,
+      };
+    }
+    if (input.canonicalUrl === URL_B) {
+      return {
+        sourceId: "source-beta", publisher: "Beta News", originFamily: "fam-beta", lineage: "original",
+        sourceType: "page", publishedAt: NOW - HOUR, applicableAt: NOW - HOUR, identityVerified: true,
+      };
+    }
+    return null;
+  };
+  const adapter = createHostSourceAdapter({ search, read, identify });
+  const env = newStore(t);
+  const runtime = new SourceRuntime({
+    adapter,
+    policy: basePolicy({ allowedOrigins: [ALPHA, BETA], allowedSourceIds: ["source-alpha", "source-beta"] }),
+    meter: budgetSourceMeter(env.store, { jobId: "host-round" }),
+    now: () => NOW,
+    jobId: "host-round",
+  });
+  const group = await runtime.check(makePlan({
+    query: { terms: ["Titan"], sourceTypes: ["page"], origins: [ALPHA, BETA] },
+  }), signal);
+  assert.deepEqual(group.items.map((item) => item.state), ["found", "found"]);
+  assert.equal(group.complete, true);
+  assert.equal(group.cursor, null);
+  assert.equal(group.search?.state, "ok");
+  assert.equal(calls.search.length, 1);
+  assert.equal(calls.search[0]!.query, "Titan (site:alpha.example.org OR site:beta.example.org)");
+  assert.equal(calls.search[0]!.count, 5);
+  assert.deepEqual(calls.read, [URL_A, URL_B], "off-scope, private-path and duplicate rows are never read");
+  assert.deepEqual(
+    group.candidates.map((entry) => [entry.candidate.canonicalUrl, entry.verified, entry.read]),
+    [[URL_A, true, true], [URL_B, true, true]],
+  );
+  const recordA = group.items[0]!.record!;
+  assert.equal(recordA.sourceId, "source-alpha");
+  assert.equal(recordA.originFamily, "fam-alpha");
+  assert.equal(recordA.role, "publisher");
+  assert.equal(recordA.parserVersion, HOST_SOURCE_PARSER_VERSION);
+  assert.ok(recordA.version.startsWith(HOST_SOURCE_PARSER_VERSION + ":"));
+  assert.equal(recordA.normalizedText, [A_PARAS[0], A_PARAS[1], A_PARAS[2]].join("\n"));
+  assert.ok(recordA.normalizedText.includes(A_PARAS[2]!), "the full body, including the tail, is versioned");
+  assert.equal(recordA.claims.length, 2);
+  assert.equal(recordA.quotes.length, 2);
+  for (const span of recordA.quotes) {
+    assert.equal(recordA.normalizedText.slice(span.start, span.end), span.text, "quote spans index the exact version");
+  }
+  assert.ok(recordA.quotes.some((span) => span.claimId === "claim-a-2"
+    && span.text === "the sensor was recalibrated on Monday"));
+  assert.equal(snapshot(env.store).byMeter.external_read.used, 3, "one search plus two reads");
+  assert.equal(group.budgetRefs.length, 3);
+});
+
+test("W07 host adapter: timeouts and errors are source_error, complete emptiness is no_match, truncation keeps an incomplete cursor", async (t) => {
+  const policy = basePolicy({ allowedOrigins: [ALPHA], allowedSourceIds: ["source-alpha"] });
+  const query = { terms: ["Titan"], sourceTypes: ["page"] as const, origins: [ALPHA] };
+
+  const timeoutSearch = ((params: { signal: AbortSignal }) => new Promise((_, reject) => {
+    params.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  })) as unknown as HostWebSearch;
+  const env = newStore(t);
+  const timeout = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: timeoutSearch, read: async () => null, timeoutMs: 30 }),
+    policy,
+    meter: budgetSourceMeter(env.store, { jobId: "host-timeout" }),
+    now: () => NOW,
+    jobId: "host-timeout",
+  }).check(makePlan({ query }), signal);
+  assert.equal(timeout.search?.state, "source_error");
+  assert.equal(timeout.search?.reason, "timeout");
+  assert.equal(timeout.items[0]!.state, "source_error");
+  assert.equal(timeout.items[0]!.reason, "timeout");
+  assert.equal(timeout.items[0]!.record, null);
+  assert.equal(timeout.items[0]!.usable, false);
+  assert.ok(timeout.gap.some((entry) => entry.scope === "search" && entry.state === "source_error"));
+  assert.equal(snapshot(env.store).byMeter.external_read.used, 1, "a timed-out search still consumes one unit");
+
+  let errorCalls = 0;
+  const errorSearch = (async () => {
+    errorCalls += 1;
+    throw new Error("synthetic search backend failure");
+  }) as unknown as HostWebSearch;
+  const errored = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: errorSearch, read: async () => null }), policy, now: () => NOW,
+  }).check(makePlan({ query }), signal);
+  assert.equal(errorCalls, 1);
+  assert.equal(errored.search?.state, "source_error");
+  assert.equal(errored.search?.reason, "search_failed");
+  assert.notEqual(errored.search?.state, "no_match");
+  assert.equal(errored.items[0]!.state, "source_error");
+  assert.equal(errored.items[0]!.record, null);
+
+  const emptySearch = (async () => ({ result: { results: [] } })) as unknown as HostWebSearch;
+  const none = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: emptySearch, read: async () => null }), policy, now: () => NOW,
+  }).check(makePlan({ query }), signal);
+  assert.equal(none.search?.state, "no_match");
+  assert.equal(none.items[0]!.state, "no_match");
+  assert.equal(none.items[0]!.record, null);
+  assert.equal(none.cursor, null);
+  assert.equal(none.complete, true);
+
+  let truncatedReads = 0;
+  const truncatedSearch = (async () => ({
+    result: { results: [{ url: URL_A, title: "Alpha" }], truncated: true, cursor: "page-2" },
+  })) as unknown as HostWebSearch;
+  const truncated = await new SourceRuntime({
+    adapter: createHostSourceAdapter({
+      search: truncatedSearch,
+      read: async () => { truncatedReads += 1; return null; },
+    }),
+    policy, now: () => NOW,
+  }).check(makePlan({ query }), signal);
+  assert.equal(truncated.search?.state, "incomplete");
+  assert.equal(truncated.search?.reason, "truncated");
+  assert.equal(truncated.search?.truncated, true);
+  assert.equal(truncated.search?.cursor, "page-2");
+  assert.notEqual(truncated.cursor, null, "an incomplete search stores a resumable cursor");
+  assert.equal(truncated.complete, false);
+  assert.equal(truncatedReads, 0, "a truncated search is not treated as a complete candidate list");
+  assert.ok(truncated.gap.some((entry) => entry.scope === "search" && entry.state === "incomplete"));
+
+  // More rows than the requested count is also truncated: never no_match.
+  let overReads = 0;
+  const overSearch = (async () => ({
+    result: { results: [{ url: URL_A, title: "Alpha" }, { url: "https://alpha.example.org/articles/a2", title: "second" }] },
+  })) as unknown as HostWebSearch;
+  const over = await new SourceRuntime({
+    adapter: createHostSourceAdapter({
+      search: overSearch, read: async () => { overReads += 1; return null; }, searchCount: 1,
+    }),
+    policy, now: () => NOW,
+  }).check(makePlan({ query }), signal);
+  assert.equal(over.search?.state, "incomplete");
+  assert.equal(over.search?.reason, "truncated");
+  assert.notEqual(over.cursor, null);
+  assert.equal(over.complete, false);
+  assert.equal(overReads, 0);
+
+  // Caller abort rejects promptly even if the injected port ignores its signal.
+  const controller = new AbortController();
+  let sawAbort = false;
+  const hangingSearch = ((params: { signal: AbortSignal }) => new Promise(() => {
+    params.signal.addEventListener("abort", () => { sawAbort = true; }, { once: true });
+  })) as unknown as HostWebSearch;
+  const hanging = createHostSourceAdapter({ search: hangingSearch, read: async () => null, timeoutMs: 1_000 });
+  const started = Date.now();
+  const pending = hanging.search({
+    terms: ["Titan"], sourceTypes: ["page"], origins: [ALPHA], applicableWindow: null, grantRevision: "g1",
+  }, controller.signal);
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(pending);
+  assert.equal(sawAbort, true);
+  assert.ok(Date.now() - started < 500, "caller abort is observed without waiting for the adapter timeout");
+});
+
+test("W07 host adapter: read timeout, read_failed, canonical mismatch, truncation and excerpt-only reads never become found", async (t) => {
+  const policy = basePolicy({
+    allowedOrigins: [ALPHA], allowedSourceIds: ["source-alpha"], allowedTargets: [URL_A],
+  });
+  const plan = () => makePlan({
+    query: undefined, targets: [{ canonicalUrl: URL_A, sourceType: "page" }],
+  });
+  const env = newStore(t);
+  const meter = () => budgetSourceMeter(env.store, { jobId: "host-read" });
+
+  const timeoutRead = ((_url: string, readSignal: AbortSignal) => new Promise((_, reject) => {
+    readSignal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  })) as HostRead;
+  const timedOut = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: async () => { throw new Error("unused"); }, read: timeoutRead, timeoutMs: 30 }),
+    policy, meter: meter(), now: () => NOW, jobId: "host-read",
+  }).check(plan(), signal);
+  assert.equal(timedOut.items[0]!.state, "source_error");
+  assert.equal(timedOut.items[0]!.reason, "timeout");
+  assert.equal(timedOut.items[0]!.record, null);
+  assert.equal(timedOut.cursor, null);
+
+  const nullRead: HostRead = async () => null;
+  const failed = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: async () => { throw new Error("unused"); }, read: nullRead }),
+    policy, meter: meter(), now: () => NOW, jobId: "host-read",
+  }).check(plan(), signal);
+  assert.equal(failed.items[0]!.state, "source_error");
+  assert.equal(failed.items[0]!.reason, "read_failed");
+  assert.equal(failed.items[0]!.record, null);
+
+  const wrongUrlRead: HostRead = async () => ({ url: URL_B, html: html(A_PARAS) });
+  const mismatch = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: async () => { throw new Error("unused"); }, read: wrongUrlRead }),
+    policy, now: () => NOW,
+  }).check(plan(), signal);
+  assert.equal(mismatch.items[0]!.state, "source_error");
+  assert.equal(mismatch.items[0]!.reason, "canonical_mismatch");
+  assert.equal(mismatch.items[0]!.record, null);
+
+  const truncatedRead: HostRead = async () => ({
+    url: URL_A, html: html(A_PARAS), truncated: true, cursor: "chunk-2", sourceId: "source-alpha",
+  });
+  const truncated = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: async () => { throw new Error("unused"); }, read: truncatedRead }),
+    policy, now: () => NOW,
+  }).check(plan(), signal);
+  assert.equal(truncated.items[0]!.state, "incomplete");
+  assert.equal(truncated.items[0]!.reason, "truncated");
+  assert.equal(truncated.items[0]!.record, null);
+  assert.notEqual(truncated.cursor, null);
+  assert.equal(truncated.complete, false);
+
+  // The W13 guardedRead prototype returns only a title/excerpt. That is not
+  // the full body and must never become a found/unchanged version.
+  const excerptOnly: HostRead = async () => ({
+    url: URL_A, title: "Alpha Titan report", excerpt: A_PARAS[0], sourceId: "source-alpha",
+  });
+  const excerpt = await new SourceRuntime({
+    adapter: createHostSourceAdapter({ search: async () => { throw new Error("unused"); }, read: excerptOnly }),
+    policy, now: () => NOW,
+  }).check(plan(), signal);
+  assert.equal(excerpt.items[0]!.state, "incomplete");
+  assert.equal(excerpt.items[0]!.reason, "truncated");
+  assert.equal(excerpt.items[0]!.record, null);
+  assert.equal(excerpt.items[0]!.usable, false);
+  assert.equal(excerpt.complete, false);
+});
+
+test("W07 host adapter: denied, out-of-scope and private terms are refused before any host I/O; unknown dynamic candidates are never read", async () => {
+  let searchCalls = 0;
+  let readCalls = 0;
+  const readingSearch = (async () => {
+    searchCalls += 1;
+    return { result: { results: [] } };
+  }) as unknown as HostWebSearch;
+  const readingRead: HostRead = async (url) => {
+    readCalls += 1;
+    return { url, html: html(A_PARAS), claims: [], sourceId: "source-alpha" };
+  };
+  const direct = createHostSourceAdapter({
+    search: readingSearch,
+    read: readingRead,
+    allowedOrigins: [ALPHA],
+    allowedSourceTypes: ["page"],
+    allowedSourceIds: ["source-alpha"],
+    allowedTerms: ["Titan"],
+    privateOwnerText: ["secret owner phrase"],
+  });
+  const query = {
+    terms: ["Titan"], sourceTypes: ["page"] as const, origins: [ALPHA], applicableWindow: null, grantRevision: "g1",
+  };
+  assert.deepEqual(await direct.search({ ...query, origins: [BETA] }, signal),
+    { ok: false, reason: "out_of_scope_source", retryable: false });
+  assert.deepEqual(await direct.search({ ...query, terms: ["Other"] }, signal),
+    { ok: false, reason: "term_not_allowed", retryable: false });
+  assert.deepEqual(await direct.search({ ...query, terms: ["owner phrase"] }, signal),
+    { ok: false, reason: "private_owner_text", retryable: false });
+  assert.deepEqual(await direct.search({ ...query, terms: [] }, signal),
+    { ok: false, reason: "empty_query", retryable: false });
+  assert.deepEqual(await direct.read({
+    canonicalUrl: "https://alpha.example.org/private/x", sourceType: "page", sourceId: "source-alpha",
+    purpose: "read", roundId: "r1",
+  }, signal), { ok: false, reason: "private_path", retryable: false });
+  assert.deepEqual(await direct.read({
+    canonicalUrl: URL_B, sourceType: "page", sourceId: "source-alpha", purpose: "read", roundId: "r1",
+  }, signal), { ok: false, reason: "out_of_scope_source", retryable: false });
+  assert.deepEqual(await direct.read({
+    canonicalUrl: URL_A, sourceType: "page", sourceId: "source-other", purpose: "read", roundId: "r1",
+  }, signal), { ok: false, reason: "source_not_allowed", retryable: false });
+  assert.deepEqual(await direct.read({
+    canonicalUrl: URL_A, sourceType: "release", sourceId: "source-alpha", purpose: "read", roundId: "r1",
+  }, signal), { ok: false, reason: "unsupported_source_type", retryable: false });
+  assert.equal(searchCalls, 0, "no refused query reached the host search port");
+  assert.equal(readCalls, 0, "no refused read reached the host reader");
+  const allowedRead = await direct.read({
+    canonicalUrl: URL_A, sourceType: "page", sourceId: "source-alpha", purpose: "read", roundId: "r1",
+  }, signal);
+  assert.equal(allowedRead.ok, true);
+  assert.equal(readCalls, 1);
+
+  const deniedGrant = createHostSourceAdapter({
+    search: readingSearch, read: readingRead, checkGrant: () => ({ allowed: false, reason: "grant_expired" }),
+  });
+  assert.deepEqual(await deniedGrant.search(query, signal),
+    { ok: false, reason: "grant_expired", retryable: false });
+  assert.equal(searchCalls, 0, "a denied grant refuses before any host search I/O");
+
+  // Through the W07 policy/runtime: a private term and an unlisted term are
+  // refused before adapter I/O; an unknown dynamic candidate is never read.
+  let policySearchCalls = 0;
+  let policyReadCalls = 0;
+  const dynamicSearch = (async () => {
+    policySearchCalls += 1;
+    return {
+      result: {
+        results: [
+          { url: URL_A, title: "Alpha Titan report" },
+          { url: URL_C, title: "Unknown Gamma Titan report" },
+        ],
+      },
+    };
+  }) as unknown as HostWebSearch;
+  const dynamicRead: HostRead = async (url) => {
+    policyReadCalls += 1;
+    return { url, html: html(A_PARAS), claims: [], sourceId: "source-alpha" };
+  };
+  const identifyA = (input: { canonicalUrl: string; origin: string }): HostSourceMetadata | null =>
+    input.canonicalUrl === URL_A
+      ? {
+        sourceId: "source-alpha", publisher: "Alpha News", originFamily: "fam-alpha", lineage: "original",
+        sourceType: "page", publishedAt: NOW - HOUR, applicableAt: NOW - HOUR, identityVerified: true,
+      }
+      : null;
+  const adapter = createHostSourceAdapter({
+    search: dynamicSearch,
+    read: dynamicRead,
+    identify: identifyA,
+    allowedOrigins: [ALPHA, GAMMA],
+    allowedSourceTypes: ["page"],
+    allowedTerms: ["Titan", "owner phrase"],
+    privateOwnerText: ["secret owner phrase"],
+  });
+  const policy = basePolicy({
+    allowedOrigins: [ALPHA, GAMMA], allowedSourceIds: ["source-alpha"], allowedTargets: [],
+    allowedTerms: ["Titan", "owner phrase"], privateOwnerText: ["secret owner phrase"],
+  });
+  const runtime = new SourceRuntime({ adapter, policy, now: () => NOW });
+  const group = await runtime.check(makePlan({
+    query: { terms: ["Titan"], sourceTypes: ["page"], origins: [ALPHA, GAMMA] },
+  }), signal);
+  assert.equal(policySearchCalls, 1);
+  assert.deepEqual(policyReadCalls, 1, "only the verified candidate is read");
+  assert.deepEqual(group.items.map((item) => [item.state, item.canonicalUrl]), [["found", URL_A]]);
+  const candidateA = group.candidates.find((entry) => entry.candidate.canonicalUrl === URL_A);
+  const candidateC = group.candidates.find((entry) => entry.candidate.canonicalUrl === URL_C);
+  assert.equal(candidateA?.verified, true);
+  assert.equal(candidateA?.read, true);
+  assert.equal(candidateC?.verified, false, "unknown dynamic source stays unverified");
+  assert.equal(candidateC?.read, false);
+  assert.equal(candidateC?.reason, "source_unverified");
+  assert.equal(candidateC?.candidate.identityVerified, false);
+  assert.equal(group.complete, false);
+  assert.ok(group.gap.some((entry) => entry.scope === "candidate" && entry.target === URL_C
+    && entry.state === "incomplete" && entry.reason === "source_unverified"));
+
+  const privateQuery = await runtime.check(makePlan({
+    query: { terms: ["owner phrase"], sourceTypes: ["page"], origins: [ALPHA, GAMMA] },
+  }), signal);
+  assert.equal(privateQuery.search?.state, "source_error");
+  assert.equal(privateQuery.search?.reason, "private_owner_text");
+  assert.ok(privateQuery.refusals.some((entry) => entry.stage === "query" && entry.reason === "private_owner_text"
+    && entry.beforeAdapterIo === true));
+  assert.equal(policySearchCalls, 1, "the private query reached no adapter");
+  const unlistedQuery = await runtime.check(makePlan({
+    query: { terms: ["Other"], sourceTypes: ["page"], origins: [ALPHA, GAMMA] },
+  }), signal);
+  assert.equal(unlistedQuery.search?.state, "source_error");
+  assert.equal(unlistedQuery.search?.reason, "term_not_allowed");
+  assert.equal(policySearchCalls, 1, "the unlisted term reached no adapter");
+});
+
+test("W07 host adapter: repost origin-family metadata is preserved and same-family reposts count as one support", async () => {
+  const readRepost: HostRead = async (url) => {
+    if (url === URL_B) {
+      return {
+        url, html: html(B_PARAS), claims: B_CLAIMS, sourceId: "source-beta", publisher: "Beta News",
+        publishedAt: NOW - HOUR, applicableAt: NOW - HOUR,
+      };
+    }
+    return {
+      url,
+      html: html(url === URL_A ? A_PARAS : C_PARAS),
+      claims: url === URL_A ? A_CLAIMS : [],
+      sourceId: url === URL_A ? "source-alpha" : "source-gamma",
+      publisher: url === URL_A ? "Alpha News" : "Gamma Wire",
+      role: "repost",
+      lineage: "repost",
+      originFamily: "fam-wire",
+      originalUrl: "https://origin.example.org/articles/original",
+      publishedAt: NOW - HOUR,
+      applicableAt: NOW - HOUR,
+    };
+  };
+  const adapter = createHostSourceAdapter({
+    search: (async () => ({ result: { results: [] } })) as unknown as HostWebSearch,
+    read: readRepost,
+  });
+  const runtime = new SourceRuntime({
+    adapter,
+    policy: basePolicy({
+      allowedOrigins: [ALPHA, BETA, GAMMA],
+      allowedSourceIds: ["source-alpha", "source-beta", "source-gamma"],
+      allowedTargets: [URL_A, URL_B, URL_C],
+    }),
+    now: () => NOW,
+  });
+  const group = await runtime.check(makePlan({
+    query: undefined,
+    targets: [
+      { canonicalUrl: URL_A, sourceType: "page" },
+      { canonicalUrl: URL_C, sourceType: "page" },
+      { canonicalUrl: URL_B, sourceType: "page" },
+    ],
+  }), signal);
+  assert.deepEqual(group.items.map((item) => item.state), ["found", "found", "found"]);
+  const [recordA, recordC, recordB] = group.items.map((item) => item.record!) as [SourceRecord, SourceRecord, SourceRecord];
+  for (const record of [recordA, recordC]) {
+    assert.equal(record.originFamily, "fam-wire");
+    assert.equal(record.lineage, "repost");
+    assert.equal(record.role, "repost");
+    assert.equal(record.originalUrl, "https://origin.example.org/articles/original");
+  }
+  assert.equal(recordB.originFamily, null);
+  assert.equal(recordB.lineage, "unknown");
+  const summary = summarizeIndependence([recordA, recordC, recordB], { domain: "health" });
+  assert.deepEqual(summary.families, ["fam-wire"]);
+  assert.equal(summary.independentSupports, 1, "two same-family reposts count once; an unknown origin adds none");
+  assert.equal(summary.unknownOriginCount, 1);
+  assert.equal(summary.entries.length, 3);
+  assert.equal(summary.entries[2]!.independent, false);
+  assert.equal(summary.entries[0]!.lineage, "repost");
+});
+
+test("W07 host adapter: tail-only change, removed quote, parser change and pre-publication recheck use the full body", async (t) => {
+  let body = html(A_PARAS);
+  let parserVersion = "host-parser-v1";
+  let claims: readonly { readonly id: string; readonly text: string; readonly quote: string }[] = A_CLAIMS;
+  let readCalls = 0;
+  const read: HostRead = async (url) => {
+    readCalls += 1;
+    return {
+      url, html: body, claims, sourceId: "source-alpha", publisher: "Alpha News",
+      role: "publisher", lineage: "original", originFamily: "fam-alpha",
+      publishedAt: NOW - HOUR, applicableAt: NOW - HOUR, parserVersion,
+    };
+  };
+  const adapter = createHostSourceAdapter({
+    search: (async () => ({ result: { results: [] } })) as unknown as HostWebSearch,
+    read,
+  });
+  const env = newStore(t);
+  const policy = basePolicy({ allowedOrigins: [ALPHA], allowedSourceIds: ["source-alpha"], allowedTargets: [URL_A] });
+  const runtime = new SourceRuntime({
+    adapter, policy, meter: budgetSourceMeter(env.store, { jobId: "host-pub" }), now: () => NOW, jobId: "host-pub",
+  });
+  const first = await runtime.check(makePlan({
+    query: undefined, targets: [{ canonicalUrl: URL_A, sourceType: "page" }],
+  }), signal);
+  assert.equal(first.items[0]!.state, "found");
+  const known = first.items[0]!.record!;
+  assert.equal(known.version, `host-parser-v1:${known.contentFingerprint}`);
+  assert.ok(known.normalizedText.endsWith(A_PARAS[2]!));
+
+  const recheck = prePublicationRecheck(runtime);
+  const verified = await recheck(known, signal, { roundId: "host-check-1" });
+  assert.equal(verified.state, "unchanged");
+  assert.equal(verified.decision, "verified");
+  assert.equal(verified.usable, true);
+  assert.equal(verified.invalidatesDraft, false);
+  assert.equal(readCalls, 2, "the pre-publication re-read is a fresh adapter read");
+  assert.equal(snapshot(env.store).byMeter.external_read.used, 2);
+
+  // Tail-only substantive edit: the first paragraph is unchanged, the version is not.
+  const tailParagraph = A_PARAS[2]!.replace("three sites", "four sites");
+  body = html([A_PARAS[0], A_PARAS[1], tailParagraph]);
+  const changed = await recheck(known, signal, { roundId: "host-check-2" });
+  assert.equal(changed.state, "found");
+  assert.equal(changed.decision, "changed");
+  assert.equal(changed.reason, "substantive_change");
+  assert.equal(changed.usable, false);
+  assert.equal(changed.invalidatesDraft, true);
+  assert.notEqual(changed.record!.version, known.version);
+  assert.ok(changed.record!.normalizedText.startsWith(A_PARAS[0]!), "the first paragraph alone did not decide the change");
+  assert.ok(changed.record!.normalizedText.includes("four sites"));
+  for (const span of changed.record!.quotes) {
+    assert.equal(changed.record!.normalizedText.slice(span.start, span.end), span.text);
+  }
+
+  // Removed cited sentence: the old draft quote is gone from the new version.
+  body = html([A_PARAS[0], A_PARAS[1], "Additional tail detail: the public log lists three sites."]);
+  claims = [A_CLAIMS[0]!];
+  const removed = await recheck(known, signal, {
+    roundId: "host-check-3", requiredQuotes: ["the sensor was recalibrated on Monday"],
+  });
+  assert.equal(removed.state, "found");
+  assert.equal(removed.decision, "changed");
+  assert.equal(removed.reason, "quote_removed");
+  assert.equal(removed.usable, false);
+  assert.equal(removed.invalidatesDraft, true);
+  assert.equal(locateQuote(removed.record!.normalizedText, "the sensor was recalibrated on Monday"), null);
+
+  // Parser-version change makes the old record incomparable, not unchanged.
+  body = html(A_PARAS);
+  claims = A_CLAIMS;
+  parserVersion = "host-parser-v2";
+  const invalid = await recheck(known, signal, { roundId: "host-check-4" });
+  assert.equal(invalid.state, "source_error");
+  assert.equal(invalid.decision, "invalid");
+  assert.equal(invalid.reason, "parser_incomparable");
+  assert.equal(invalid.usable, false);
+  assert.equal(invalid.invalidatesDraft, true);
+  assert.equal(invalid.record, null);
+  assert.equal(readCalls, 5);
+  assert.equal(snapshot(env.store).byMeter.external_read.used, 5, "every recheck is separately metered");
+});
+
+test("W07 host adapter: an in-flight grant expiry is revoked and host-returned content is discarded", async (t) => {
+  const env = newStore(t);
+  const book = new ControlBook(env.store, { now: env.now });
+  const granted = book.grant({
+    target: "Q", purpose: "research",
+    evidence: { eventId: "seed:host:Q:research", quote: "授权 Q research" },
+    expiresAt: env.clock.at + 1_000,
+  });
+  assert.equal(granted.result, "applied");
+  const read: HostRead = async (url) => {
+    env.clock.at += 2_000; // the research grant expires while the host read is in flight
+    return {
+      url, html: html(A_PARAS), claims: A_CLAIMS, sourceId: "source-alpha",
+      lineage: "original", originFamily: "fam-alpha", parserVersion: "host-parser-v1",
+    };
+  };
+  const adapter = createHostSourceAdapter({
+    search: (async () => ({ result: { results: [] } })) as unknown as HostWebSearch,
+    read,
+  });
+  const runtime = new SourceRuntime({
+    adapter,
+    policy: basePolicy({
+      allowedOrigins: [ALPHA], allowedSourceIds: ["source-alpha"], allowedTargets: [URL_A],
+      evaluateGrant: controlBookGrant(book), now: env.now,
+    }),
+    now: env.now,
+  });
+  const group = await runtime.check(makePlan({
+    query: undefined, targets: [{ canonicalUrl: URL_A, sourceType: "page" }],
+  }), signal);
+  assert.equal(group.items[0]!.state, "revoked");
+  assert.equal(group.items[0]!.reason, "grant_expired");
+  assert.equal(group.items[0]!.record, null, "no host-returned content is accepted after revocation");
+  assert.equal(group.items[0]!.usable, false);
+  assert.equal(group.items[0]!.invalidatesDraft, true);
+  assert.ok(group.gap.some((entry) => entry.scope === "article" && entry.state === "revoked"));
 });

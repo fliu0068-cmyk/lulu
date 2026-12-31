@@ -19,6 +19,7 @@ Import from `src/sources/index.ts`. No plugin JSON, `src/config.ts`,
 | `url.ts` | Canonical HTTPS address checks (no credentials/query/fragment/percent escapes/private paths) |
 | `policy.ts` | Controlled query/read gate and optional W03 grant check |
 | `adapter.ts` | `SourceAdapter` interface and `LocalSourceAdapter` synthetic fixtures |
+| `host.ts` | Reusable `HostSourceAdapter` / `createHostSourceAdapter` over injected host search/read ports |
 | `runtime.ts` | `SourceRuntime`: metered search, per-article group check, authoritative re-read |
 | `meter.ts` | `SourceMeter`; `budgetSourceMeter` wires each action to W04 `external_read`; `noopSourceMeter` |
 | `independence.ts` | Origin-family/support summaries and verifiable-later-result filtering |
@@ -176,6 +177,77 @@ for callers that account elsewhere. `budgetRefs` on results list the metered
 steps. W08 owns cross-question scheduling/fairness; W04 limits are enforced by
 the meter, not re-implemented here.
 
+## Host source adapter (production wiring)
+
+`createHostSourceAdapter(options)` in `host.ts` is the reusable factory that
+generalizes the W13 prototype. The caller injects host-provided functions; the
+adapter itself performs no network access, no model call and no store write.
+W07's `SourcePolicy`/`SourceRuntime` remain the authoritative gate and meter:
+policy and grant checks happen before the adapter is called and again after it
+returns, and every search/read/recheck consumes one `external_read` unit
+through `budgetSourceMeter`.
+
+```ts
+const adapter = createHostSourceAdapter({
+  // bound by the wiring layer; both are host-provided:
+  search: (params) => runtime.webSearch.search({ ...params, config: api.config }),
+  read: fullBodyGuardedRead,
+  // optional defense-in-depth matching the SourcePolicy, not a replacement:
+  allowedOrigins: context.plan.origins,
+  allowedSourceTypes: context.plan.sourceTypes,
+  allowedTerms: context.plan.terms,
+  privateOwnerText: ownerPrivateText,
+  identify: hostSourceRegistry,            // null/unknown -> candidate stays unverified
+  // checkGrant: optional adapter-time grant re-check,
+  timeoutMs: 8_000,
+  parserVersion: "lulu-host-reader-v1",
+});
+```
+
+- Query terms are validated again; only canonical HTTPS origins from the
+  already-authorized query are searched (`site:` restriction; multiple origins
+  become an `OR` of site terms). Refused terms, private owner text, out-of-scope
+  origins/types and denied grants return a stable failure before any injected
+  I/O, and `SourceRuntime` records them as pre-adapter refusals.
+- Search results are re-validated against `validateSourceUrl` and the query's
+  allowed origins before becoming candidates. Rows for other origins, private
+  paths, malformed URLs and duplicates are dropped. A candidate is marked
+  `identityVerified:true` only when the injected `identify` registry returns a
+  source id and does not explicitly deny verification; unknown dynamic sources
+  stay as unverified candidates (never read, `complete:false`, gap entry).
+  `originFamily`/`lineage`/`originalUrl`/role metadata from the registry and
+  reader is preserved for `summarizeIndependence`.
+- Search/read calls are bounded by `timeoutMs` and the caller's `AbortSignal`.
+  Timeout yields a retryable `timeout` failure (`source_error`, distinct from
+  `no_match`); a thrown host error yields `search_failed`/`read_failed`; a
+  caller abort rejects promptly even if the injected port ignores its signal.
+  An empty complete search is `no_match`. More rows than requested, an explicit
+  host `truncated` flag, or fewer rows than a complete page yields
+  `incomplete` with the host cursor preserved and no article reads.
+- A read is accepted only for the exact requested canonical URL; a differing
+  returned URL is `canonical_mismatch` and a conflicting source id is
+  `source_identity_mismatch`. The adapter never follows redirects.
+- **Full body required for a version.** `HostReadResult` accepts `html`,
+  `text`, `paragraphs` or UTF-8 `bytes`; only those establish the normalized
+  substantive body that `normalizeSourceArticle` fingerprints, indexes quote
+  spans into, and compares (including tail-only edits). A result with only
+  `title`/`excerpt` (the shape the existing W13 `guardedRead` prototype
+  returns) is treated as truncated, i.e. `incomplete` with `record:null` — it
+  is never `found` or `unchanged`. A real-site full-body reader is still
+  needed for W14/W15/E2/E3 verification.
+- Parser version comes from `result.parserVersion ?? options.parserVersion`
+  (default `lulu-host-reader-v1`); changing it between reads makes versions
+  incomparable, so `recheck` returns `invalid` and the old draft is
+  invalidated. A removed cited sentence yields `quote_removed`; a tail-only
+  substantive edit yields `substantive_change`. Every `recheck` calls the host
+  reader again and consumes a new meter unit; there is no cache shortcut.
+
+Not yet verified here: real search engines/sites, live redirects, anti-bot or
+encoding differences, actual extraction quality/coverage, host search cursor
+resumption beyond the first page (the locked host `webSearch` API has no
+cursor parameter), and any E2/E3/E4 network behavior. These remain for
+W14/W15/E2 and are not claimed by the synthetic tests.
+
 ## Origin and independence
 
 `summarizeIndependence(records, { domain })` collapses records by known
@@ -197,7 +269,9 @@ reputation formula and no preference/repost count is treated as fact.
   config/migration.
 - `LocalSourceAdapter` is a deterministic E1 fixture adapter. Real subscription,
   release, paper or web adapters must implement `SourceAdapter` and preserve all
-  policy/meter/re-read invariants; no real network adapter is included here.
+  policy/meter/re-read invariants. `HostSourceAdapter` covers the injected
+  host-port wiring path, but a full-body host reader and real-site validation
+  remain open (see above); no test in this package uses the real internet.
 - The issue's "WAL" mention has no source-layer definition in the design package;
   SQLite WAL/journal handling belongs to W01/W04 storage. Source fixtures handle
   encoding, HTML-to-text, boilerplate, truncation and failure injection
