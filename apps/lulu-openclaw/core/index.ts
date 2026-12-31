@@ -10,3 +10,4 @@ export * from "./controls/index.ts";
 export * from "./interests/index.ts";
 export * from "./research/index.ts";
 export * from "./reflection/index.ts";
+export * from "./openings/index.ts";
