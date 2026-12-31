@@ -851,3 +851,179 @@ test("D08/09 suppression API and missing values stay explicit and never trigger 
   assert.equal(rig.host.state.calls.length, 1);
   assert.equal(rig.host.state.channelCalls.length, 1);
 });
+
+test("D08 fix: conservative no-permission policy with missing WeChat binding/route still publishes the main session", async (t) => {
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("无许可仍写主会话。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({
+      permission: "not_requested", binding: null,
+      listener: "unknown", inbound: "unknown", outbound: "unknown", availability: "unknown",
+      pet: { state: "unknown", observedAt: null },
+    }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "published");
+    assert.equal(result.externalDecision, "not_requested");
+    assert.equal(result.externalReason, "permission_not_requested");
+    assert.equal(result.external?.checks.permission, "not_requested");
+    assert.equal("rebind" in (result.external?.checks ?? {}), false);
+    assert.equal("route" in (result.external?.checks ?? {}), false);
+    assert.equal(rig.host.state.calls.length, 1);
+    assert.equal(rig.host.state.calls[0]!.deliver, false);
+    assert.equal(rig.host.state.channelCalls.length, 0, "no external send is requested");
+    assert.equal(rig.host.state.transcripts.length, 1);
+    assert.equal(rig.budget().byMeter.opening_attempt.used, 1);
+    const record = rig.publisher.deliveryRecord(result.attemptId!)!;
+    assert.equal(record.external?.decision, "not_requested");
+    assert.equal(record.layers.channel, "not_requested");
+    const meta = rig.env.store.db.prepare(
+      "SELECT external_requested, delivery_requested FROM publication_attempt_meta WHERE attempt_id = ?",
+    ).get(result.attemptId!) as { external_requested: number; delivery_requested: number };
+    assert.equal(meta.external_requested, 0, "the attempt did not request an external channel send");
+    assert.equal(meta.delivery_requested, 0);
+  }
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("未验收仍写主会话。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({ capability: "not_ready", binding: null }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "published");
+    assert.equal(result.externalDecision, "not_requested");
+    assert.equal(result.externalReason, "capability_not_ready");
+    assert.equal(rig.host.state.calls.length, 1);
+    assert.equal(rig.host.state.calls[0]!.deliver, false);
+    assert.equal(rig.host.state.channelCalls.length, 0);
+    assert.equal(rig.host.state.transcripts.length, 1);
+  }
+});
+
+test("D09 fix: unavailable + online pet needs no WeChat binding/route and publishes main only; offline defers", async (t) => {
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("不可用在线写主会话。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({
+      availability: "unavailable", binding: null,
+      pet: { state: "online", observedAt: rig.env.clock.at },
+    }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "published");
+    assert.equal(result.externalDecision, "main_only_fallback");
+    assert.equal(result.externalReason, "wechat_unavailable:availability_unavailable");
+    assert.equal(result.external?.checks.pet, "online");
+    assert.equal(rig.host.state.calls.length, 1);
+    assert.equal(rig.host.state.calls[0]!.deliver, false);
+    assert.equal(rig.host.state.channelCalls.length, 0);
+    assert.equal(rig.host.state.transcripts.length, 1);
+    assert.equal(rig.budget().byMeter.opening_attempt.used, 1);
+    const record = rig.publisher.deliveryRecord(result.attemptId!)!;
+    assert.equal(record.external?.decision, "main_only_fallback");
+    assert.equal(record.layers.channel, "not_requested");
+    const meta = rig.env.store.db.prepare(
+      "SELECT external_requested, delivery_requested FROM publication_attempt_meta WHERE attempt_id = ?",
+    ).get(result.attemptId!) as { external_requested: number; delivery_requested: number };
+    assert.equal(meta.external_requested, 0);
+    assert.equal(meta.delivery_requested, 0);
+
+    // Recovery later never upgrades this completed main-only attempt.
+    rig.setPolicy(rig.policy());
+    assert.equal((await rig.publisher.reviewBeforeDelivery(result.attemptId!)).outcome, "denied");
+    assert.equal((await rig.publisher.claimPreDelivery(result.attemptId!)).outcome, "denied");
+    assert.equal(rig.host.state.channelCalls.length, 0);
+  }
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("不可用离线暂缓。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({
+      availability: "unavailable", binding: null,
+      pet: { state: "offline", observedAt: rig.env.clock.at },
+    }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.reason, "wechat_unavailable:availability_unavailable:pet_offline");
+    assert.equal(result.externalDecision, "deferred_pending_recheck");
+    assert.equal(rig.host.state.calls.length, 0);
+    assert.equal(rig.env.store.attempts().length, 0);
+    assert.equal(rig.budget().byMeter.opening_attempt.used, 0);
+    assert.equal(rig.book.proposals().find((item) => item.proposalId === proposal.proposalId)?.state, "proposed");
+  }
+});
+
+test("D08/09 fix: unknown capability/eligibility/availability still defers; sync requires proven binding/route", async (t) => {
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("未知能力暂缓。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({ capability: "unknown", binding: null }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.reason, "capability_unknown");
+    assert.equal(result.externalDecision, "deferred_pending_recheck");
+    assert.equal(rig.host.state.calls.length, 0);
+    assert.equal(rig.budget().byMeter.opening_attempt.used, 0);
+  }
+  {
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("未知当天资格暂缓。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({ eligibility: "unknown", binding: null }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.reason, "eligibility_unknown");
+    assert.equal(result.externalDecision, "deferred_pending_recheck");
+    assert.equal(rig.host.state.calls.length, 0);
+  }
+  {
+    // Granted + ready + eligible + available, but no binding/route: cannot
+    // sync and must not publish solely because external policy wanted sync.
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("缺少路由不猜同步。")).proposal!;
+    rig.host.state.routeRef = null;
+    rig.setPolicy(rig.policy({ binding: null }));
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.reason, "binding_unknown");
+    assert.equal(result.externalDecision, "deferred_pending_recheck");
+    assert.equal(rig.host.state.calls.length, 0);
+    assert.equal(rig.budget().byMeter.opening_attempt.used, 0);
+  }
+  {
+    // A proven but different route is a safety block, not a redirect.
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("旧路由不改道。")).proposal!;
+    rig.host.state.routeRef = "route-other";
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.reason, "route_changed");
+    assert.equal(result.externalDecision, "sync");
+    assert.equal(rig.host.state.calls.length, 0);
+    assert.equal(rig.env.store.attempts().length, 0);
+  }
+  {
+    // Sync with an unproven host route (null) degrades to main-only; it never
+    // queues or sends the old content to WeChat.
+    const rig = pubRig(t);
+    rig.register({ id: "a" });
+    const proposal = (await rig.propose("路由未证降级主会话。")).proposal!;
+    rig.host.state.routeRef = null;
+    const result = await rig.publisher.publish(proposal.proposalId);
+    assert.equal(result.outcome, "published");
+    assert.equal(result.externalDecision, "main_only_fallback");
+    assert.equal(result.externalReason, "host_delivery_unproven");
+    assert.equal(rig.host.state.calls.length, 1);
+    assert.equal(rig.host.state.calls[0]!.deliver, false);
+    assert.equal(rig.host.state.channelCalls.length, 0);
+    assert.equal(rig.host.state.transcripts.length, 1);
+  }
+});

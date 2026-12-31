@@ -164,3 +164,34 @@ test("W10 D: no injected policy port means no external action and no live switch
   assert.equal(rigged.book.candidates({ state: "current" }).length, 1);
   assert.equal(rigged.openingAttemptUsed(), 0);
 });
+
+test("W10 D: conservative not_requested policy needs no WeChat binding/route and keeps main available", async (t) => {
+  const rigged = rig(t);
+  rigged.register("a");
+  const proposal = (await rigged.propose("保守许可仍可主会话。")).proposal!;
+  const conservative = rigged.snapshot({
+    permission: "not_requested",
+    binding: null,
+    availability: "unknown",
+    listener: "unknown",
+    inbound: "unknown",
+    outbound: "unknown",
+    pet: { state: "unknown", observedAt: null },
+  });
+  const result = rigged.book.recordExternalSync({ proposalId: proposal.proposalId, snapshot: conservative });
+  assert.equal(result.decision, "not_requested");
+  assert.equal(result.reason, "permission_not_requested");
+  assert.equal("rebind" in result.checks, false);
+  assert.equal("route" in result.checks, false);
+  assert.equal(result.checks.listener, undefined);
+  assert.equal(result.checks.pet, undefined);
+  assert.equal(rigged.book.attempts().length, 0);
+  assert.equal(rigged.openingAttemptUsed(), 0);
+  assert.equal(rigged.book.proposals().find((item) => item.proposalId === proposal.proposalId)?.state, "proposed");
+  assert.equal(rigged.book.candidates({ state: "current" }).length, 1);
+  const reminder = rigged.book.recordActivity({
+    at: rigged.env.clock.at + 60_000, eventId: "explicit-reminder:3", kind: "explicit_reminder",
+  });
+  assert.equal(reminder.outcome, "applied");
+  assert.equal(rigged.book.externalSyncState({ proposalId: proposal.proposalId })?.decision, "not_requested");
+});
