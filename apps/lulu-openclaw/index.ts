@@ -224,6 +224,36 @@ export function testChannelPolicySnapshot(
   };
 }
 
+/**
+ * Production decisions-08/09 policy facts. No independent WeChat permission
+ * provider or channel readiness probe is configured in the product today, so
+ * every fact is conservative: no independent permission is requested/known,
+ * capability/eligibility/listener/health/availability/pet are unknown, the
+ * binding is unknown, and mute is unknown. `observedAt` is the host's current
+ * clock (fresh by construction). W10 evaluates this as `not_requested`, which
+ * preserves the main-session opening and never requests external delivery.
+ * `muted` is false because no external WeChat entry is configured on this
+ * host; it is not an independent opening grant and cannot enable anything
+ * while permission stays `not_requested`.
+ * This is a policy *port* for the decision-08/09 call path, not a live switch:
+ * it never grants permission and never claims WeChat is available.
+ */
+export function productionChannelPolicySnapshot(now: number): OpeningExternalPolicySnapshot {
+  return {
+    observedAt: now,
+    permission: "not_requested",
+    capability: "unknown",
+    eligibility: "unknown",
+    listener: "unknown",
+    inbound: "unknown",
+    outbound: "unknown",
+    availability: "unknown",
+    binding: null,
+    pet: { state: "unknown", observedAt: null },
+    muted: false,
+  };
+}
+
 /** Read the boot-time synthetic policy file. Requires the loopback control
  *  port; the file path must be absolute. Absent/invalid => seam disabled. */
 function testChannelPolicyFile(): TestChannelPolicy {
@@ -709,12 +739,17 @@ export function register(api: OpenClawPluginApi) {
           controlPort, (event) => logger.info("lulu:" + event), testChannelPolicyFile(),
         );
       }
-      // Decisions 08/09 policy port. Only an isolated harness that supplied a
-      // private synthetic policy file at boot gets a provider; production has
-      // no such provider, installs no port and keeps external delivery closed.
-      const externalPolicy: OpeningExternalPolicyPort | undefined = control?.channelSeam
-        ? async () => testChannelPolicySnapshot(control!.channelPolicy(), control!.now())
-        : undefined;
+      // Decisions 08/09 policy port, always installed. Production supplies a
+      // conservative host-fact snapshot (no independent permission, unknown
+      // capability/health/availability/pet, binding unknown) so the call path
+      // evaluates to `not_requested` and the main session is unaffected. An
+      // isolated harness may replace those facts through its loopback-only
+      // synthetic policy file; external delivery itself stays closed unless
+      // that same loopback harness explicitly opts in.
+      const hostNow = () => (control ? control.now() : scheduler.now());
+      const externalPolicy: OpeningExternalPolicyPort = async () => control?.channelSeam
+        ? testChannelPolicySnapshot(control.channelPolicy(), control.now())
+        : productionChannelPolicySnapshot(hostNow());
       const system = runtime.system;
       const sources = c.publicSources ?? [];
       // Formal layer-10 configuration (W12). Every new capability defaults off;
@@ -868,7 +903,7 @@ export function register(api: OpenClawPluginApi) {
                     return raw as OpeningModelReply;
                   },
                 },
-                ...(externalPolicy ? { externalPolicy } : {}),
+                externalPolicy,
               });
               const publisher = new PublicationBook({
                 store: env.store,
@@ -886,7 +921,7 @@ export function register(api: OpenClawPluginApi) {
                 // synthetic harness with LULU_TEST_EXTERNAL_DELIVERY=1 may
                 // request an external delivery for its fake channel.
                 externalDelivery: control?.externalDelivery() ?? "closed",
-                ...(externalPolicy ? { externalPolicy } : {}),
+                externalPolicy,
                 ...(c.weixin ? {
                   owner: { senderId: c.weixin.senderId, channel: c.weixin.channel, accountId: c.weixin.accountId },
                 } : {}),

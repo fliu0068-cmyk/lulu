@@ -17,7 +17,8 @@ import { main, sessionKey, type Config, type TurnContext } from "../src/config.t
 import type { Model } from "../src/model.ts";
 import { Service, type Port, type ResearchSchedulerLike } from "../src/service.ts";
 import {
-  testChannelPolicy, testChannelPolicySnapshot, type TestChannelPolicy,
+  testChannelPolicy, testChannelPolicySnapshot, productionChannelPolicySnapshot,
+  type TestChannelPolicy,
 } from "../index.ts";
 
 const OWNER = "owner-w13-d";
@@ -68,6 +69,22 @@ test("host channel policy seam validates facts and never invents a binding", () 
   const reset = testChannelPolicy({ reset: true });
   assert.equal(reset.enabled, false);
   assert.equal(reset.permission, "unverified");
+
+  // Production policy facts are conservative: no independent permission, no
+  // binding inferred from the main-session opening, every uncertain fact
+  // explicit and observedAt fresh from the host clock.
+  const production = productionChannelPolicySnapshot(T0);
+  assert.equal(production.permission, "not_requested");
+  assert.equal(production.capability, "unknown");
+  assert.equal(production.eligibility, "unknown");
+  assert.equal(production.listener, "unknown");
+  assert.equal(production.inbound, "unknown");
+  assert.equal(production.outbound, "unknown");
+  assert.equal(production.availability, "unknown");
+  assert.equal(production.binding, null);
+  assert.deepEqual(production.pet, { state: "unknown", observedAt: null });
+  assert.equal(production.muted, false, "no external channel mute gate is configured");
+  assert.equal(production.observedAt, T0);
 });
 
 function baseConfig(root: string, extra: Partial<Config> = {}): Config {

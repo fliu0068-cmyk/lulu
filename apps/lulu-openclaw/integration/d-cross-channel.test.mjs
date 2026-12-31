@@ -257,8 +257,16 @@ test("E2 D-cross-channel: default production wiring publishes only the main-sess
         assert.equal(Number(meta.delivery_requested), 0, "external delivery not requested by default");
         assert.equal(Number(meta.external_requested), 0);
         const context = db.row("SELECT external_decision, external_reason, external_snapshot_json FROM publication_attempt_context");
-        assert.equal(String(context.external_decision), "not_requested");
-        assert.equal(context.external_snapshot_json, null, "no policy port was installed without a provider");
+        assert.equal(String(context.external_decision), "not_requested", "the production policy port records no independent permission");
+        assert.ok(context.external_snapshot_json, "the conservative production policy snapshot was evaluated and recorded");
+        const snapshot = JSON.parse(String(context.external_snapshot_json));
+        assert.equal(snapshot.permission, "not_requested", "production never claims an independent WeChat permission");
+        assert.equal(snapshot.availability, "unknown");
+        assert.equal(snapshot.binding, null, "no binding is inferred from the main-session opening");
+        assert.equal(snapshot.pet.state, "unknown");
+        assert.equal(typeof snapshot.observedAt, "number");
+        const proposal = db.row("SELECT external_decision FROM opening_proposal WHERE state = 'consumed'");
+        assert.equal(String(proposal.external_decision), "not_requested");
       } finally { db.close(); }
       t.diagnostic("default-closed E2: publication-published, delivery_requested=0, external_requested=0");
     } finally {
@@ -356,7 +364,7 @@ test("E2 D-cross-channel: loopback synthetic policy seam drives the real host W1
         assert.equal(String(context.external_decision), "main_only_fallback");
         assert.equal(String(context.external_reason), "external_delivery_closed");
         assert.equal(Number(context.delivery_requested), 0);
-        assert.equal(Number(context.external_requested), 1, "the policy asked for sync (observability only)");
+        assert.equal(Number(context.external_requested), 0, "closed external delivery records no external request");
       } finally { handle.close(); }
 
       // 3) Confirmed WeChat unavailable + fresh online pet: main only, never backfilled.
