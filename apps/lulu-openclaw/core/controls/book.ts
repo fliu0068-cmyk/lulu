@@ -11,6 +11,7 @@ import { ownerSpan } from "../owner-span.ts";
 import type { LayerStore, LayerTx } from "../store/index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { controlsSchema } from "./schema.ts";
+import { applyTargetForgetTx } from "./forget-scope.ts";
 import {
   CONTROL_PURPOSES, DELEGATION_PURPOSES, REMINDER_PURPOSE,
   type ControlAliasRecord, type ControlCatalog, type ControlLogRecord,
@@ -822,21 +823,34 @@ function applySingleControl(
 
   if (control.kind === "forget") {
     const targets = target === "*" ? ["*"] : expandTargets(tx, target);
-    revokeRootsForTargets(tx, targets, "forget:" + target);
+    // Target/purpose-scoped W01/W06/W08/W09/W10 invalidation happens in the
+    // same transaction that accepts the owner's forget. Whole roots are never
+    // a generic solution: shared roots only lose this target's evidence.
+    const scoped = applyTargetForgetTx(tx, { targets, purpose, now: at });
+    if (scoped.revokedRoots > 0 || scoped.invalidatedDerived > 0) {
+      tx.enqueueTask("recompute", "control_target", targets[0]!, 0, "forget:" + target);
+    }
+    const scopedDelete = (table: string, item: string) => {
+      if (purpose === "all") tx.db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(item);
+      else tx.db.prepare(`DELETE FROM ${table} WHERE target_id = ? AND (purpose = ? OR purpose = 'all')`).run(item, purpose);
+    };
     for (const item of targets) {
       const loggedEvents = targetEvents(tx, item);
-      tx.db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_restriction WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_subscription WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_skip WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_question WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_content WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
-      tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
-      tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
-      tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      scopedDelete("control_grant", item);
+      scopedDelete("control_restriction", item);
+      scopedDelete("control_subscription", item);
+      scopedDelete("control_skip", item);
+      scopedDelete("control_question", item);
+      scopedDelete("control_content", item);
+      scopedDelete("control_registration", item);
+      scopedDelete("control_decision", item);
+      if (purpose === "all") tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
+      if (purpose === "all") tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      else tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ? AND (purpose = ? OR purpose = 'all' OR purpose = 'control')").run(item, purpose);
+      if (purpose === "all") tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
+      else tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ? AND (purpose = ? OR purpose = 'all')").run(at, item, purpose);
+      if (purpose === "all") tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      else tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')").run(item, item, purpose);
       for (const itemEvent of loggedEvents) {
         tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
           .run("control:forget:" + digest(item, itemEvent), at, currentRevision(tx), "forget");
@@ -844,7 +858,7 @@ function applySingleControl(
       tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
         .run("control:forget-target:" + digest(item), at, currentRevision(tx), "forget");
     }
-    if (target === "*") {
+    if (target === "*" && purpose === "all") {
       tx.db.prepare("DELETE FROM control_registration").run();
       tx.db.prepare("DELETE FROM control_decision").run();
     }
@@ -855,7 +869,7 @@ function applySingleControl(
       action: control.kind, targetId: target === "*" ? null : null, sourceTarget: null, purpose,
       effectiveVersion: version, result: "applied", reason: "forgotten", forgotten: true,
     });
-    return record(control.kind, null, purpose, "applied", "forgotten", version);
+    return record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version);
   }
 
   if (control.kind === "correct") {

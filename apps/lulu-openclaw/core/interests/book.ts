@@ -446,6 +446,7 @@ function contributionEvidence(db: DatabaseSync, subject: InterestSubject, topicI
       CASE WHEN EXISTS (
         SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || c.root_id
           OR r.key = 'evidence:' || COALESCE(c.evidence_id, '')
+          OR (r.key = 'forget:interest:' || c.topic_id AND c.occurred_at <= r.first_at)
       ) THEN 1 ELSE 0 END AS evidence_revoked
     FROM interest_contribution c LEFT JOIN evidence_use e ON e.id = c.evidence_id
     WHERE c.subject = ? AND c.topic_id = ? AND c.state = 'current'
@@ -677,6 +678,17 @@ function recordObservedInterest(
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // Check the deterministic topic id before creating anything, so an old
+  // queued observation cannot recreate a forgotten interest topic either.
+  const topicIdCandidate = sha("lulu-interest-topic-v1", ctx.tx.scopeRef, ctx.tx.bindingEpoch,
+    "owner", normalizeLabel(label).toLowerCase());
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:interest:" + topicIdCandidate) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "interest", subject: "owner", outcome: "invalid", reason: "target_forgotten", label };
+    }
+  }
   const topic = ensureTopicTx(ctx, "owner", label, topicOriginForSignal(proposal.signal), ctx.tx.now());
   const attribution: Attribution = thirdPartyAttribution(proposal.quote) ? "clue" : "owner";
   const counted = attribution === "owner";
@@ -742,6 +754,17 @@ function recordObservedFeedback(ctx: Ctx, event: Row, textValue: string, proposa
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // A target-level forget marker blocks an old queued/backup observation
+  // whose received time predates the forget from re-learning that target.
+  // A genuinely new explicit statement after the forget (later received_at)
+  // remains learnable.
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:feedback:" + target) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "feedback", subject: "owner", outcome: "invalid", reason: "target_forgotten", targetId: target };
+    }
+  }
   const existing = ctx.tx.db.prepare(`SELECT * FROM interest_feedback
     WHERE root_type = 'inbound' AND root_id = ? AND subject = 'owner' AND target_id = ? AND axis = ?`)
     .get(eventId, target, proposal.axis) as Row | undefined;
@@ -1261,6 +1284,7 @@ export class InterestBook {
         CASE WHEN EXISTS (
           SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || f.root_id
             OR r.key = 'evidence:' || COALESCE(f.evidence_id, '')
+            OR (r.key = 'forget:feedback:' || f.target_id AND f.occurred_at <= r.first_at)
         ) THEN 1 ELSE 0 END AS evidence_revoked
       FROM interest_feedback f LEFT JOIN evidence_use e ON e.id = f.evidence_id
       WHERE f.subject = ? AND f.state = 'current' AND f.stat_expires_at > ?

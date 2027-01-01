@@ -80,6 +80,12 @@ export interface Layer10Options {
    */
   onApplied?: () => void;
   /**
+   * W03/W12: called after an applied forget control has been committed in
+   * the same W01 transaction. The host starts the restartable W12 forget run
+   * and maintenance; immediate refusal already happened in the transaction.
+   */
+  onForget?: (forgets: readonly { target: string; purpose: string }[]) => void;
+  /**
    * W02 C01/C02: whether the current formal configuration authorizes a new
    * explicit owner delegation for this purpose. W03 still computes the final
    * term/permission; this only supplies the public research allowance (and
@@ -1027,6 +1033,7 @@ export class Layer10Observer {
               appliedPrefix = prefix.length;
               this.#counts.applied += prefix.length;
               for (const event of prefix) this.#texts.delete(event.id);
+              try { this.#options.onForget?.(prefixResult.forgets); } catch { /* W12 startup recovery remains safe */ }
               try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
             } else {
               this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
@@ -1049,6 +1056,7 @@ export class Layer10Observer {
           record.outcome = "applied";
           this.#counts.applied += current.length;
           for (const event of current) this.#texts.delete(event.id);
+          try { this.#options.onForget?.(committed.forgets); } catch { /* W12 startup recovery remains safe */ }
           try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
           this.#settle(store, claim.job.jobId, claimEpoch, "applied");
           this.#host.log("layer10-observation-applied");
@@ -1076,7 +1084,8 @@ export class Layer10Observer {
   #commit(
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
     parsedById: ReadonlyMap<string, ParsedItemV2>, latest: readonly InboundEvent[],
-  ): { outcome: string; reason: string | null } {
+  ): { outcome: string; reason: string | null; forgets: readonly { target: string; purpose: string }[] } {
+    const forgets: { target: string; purpose: string }[] = [];
     try {
       const result = store.commitObservation({
         incidentId,
@@ -1218,7 +1227,7 @@ export class Layer10Observer {
                 });
               }
             }
-            applyObservationControls(tx, {
+            const appliedControls = applyObservationControls(tx, {
               incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
               text: this.#texts.get(event.id), catalog: this.#catalog(),
               controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
@@ -1229,6 +1238,11 @@ export class Layer10Observer {
               materialImpact: ambiguity?.materialImpact,
               naturalReminder: ambiguity?.naturalReminder,
             });
+            for (const applied of appliedControls) {
+              if (applied.kind === "forget" && applied.result === "applied" && applied.target) {
+                forgets.push({ target: applied.target, purpose: applied.purpose ?? "all" });
+              }
+            }
             // W06: turn the already verified interest/feedback proposals into
             // deduplicated, subject-scoped learning in this same B transaction.
             // Control authority stays with W03; W06 only writes its own tables
@@ -1245,10 +1259,10 @@ export class Layer10Observer {
           }
         },
       });
-      return { outcome: result.outcome, reason: result.reason };
+      return { outcome: result.outcome, reason: result.reason, forgets };
     } catch (error) {
       this.#fail(error);
-      return { outcome: "unavailable", reason: "storage_error" };
+      return { outcome: "unavailable", reason: "storage_error", forgets: [] };
     }
   }
 

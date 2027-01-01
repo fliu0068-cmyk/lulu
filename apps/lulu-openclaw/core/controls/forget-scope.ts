@@ -1,0 +1,470 @@
+// Target/purpose-scoped whole-item forget shared by W03 (control acceptance)
+// and W12 (cleanup/restore). The resolver only invalidates data attributable
+// to the remembered target and purpose. A shared inbound root is never
+// revoked wholesale: only the target's own evidence rows are revoked, so the
+// remaining target's body and feedback stay usable.
+import type { LayerTx } from "../store/index.ts";
+
+type Row = Record<string, unknown>;
+
+export type ForgetPurposeScope = "opening" | "research" | "learning" | "reflection" | "all";
+
+export interface TargetForgetInput {
+  readonly targets: readonly string[];
+  readonly purpose?: string;
+  readonly now: number;
+  /** Explicit roots supplied by a caller. With a target present they are
+   *  classified like every other root; without a target W12 handles them as
+   *  the historical whole-root selectors. */
+  readonly extraRoots?: readonly string[];
+}
+
+export interface TargetForgetResult {
+  readonly revokedRoots: number;
+  readonly revokedRootIds: readonly string[];
+  readonly invalidatedEvidence: number;
+  readonly invalidatedDerived: number;
+  readonly feedbackInvalidated: number;
+  readonly contributionsInvalidated: number;
+  readonly openingsWithdrawn: number;
+  readonly researchCleared: number;
+  readonly experiencesRetired: number;
+}
+
+function has(db: LayerTx["db"], table: string): boolean {
+  return !!db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table);
+}
+
+function placeholders(values: readonly unknown[]): string {
+  return values.map(() => "?").join(",");
+}
+
+function tableColumns(db: LayerTx["db"], table: string): Set<string> {
+  if (!has(db, table)) return new Set();
+  return new Set((db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as Row[])
+    .map((row) => String(row.name)));
+}
+
+function text(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function wants(purpose: string, domain: string): boolean {
+  return purpose === "all" || purpose === domain;
+}
+
+/** Domains a stored purpose belongs to. Unknown/control rows are only
+ *  attributable when the forget itself is global. */
+function domainsOf(purpose: string | null): readonly string[] {
+  if (!purpose) return ["control"];
+  if (purpose === "all") return ["opening", "research", "learning", "reflection"];
+  if (purpose === "opening" || purpose.startsWith("opening.")) return ["opening"];
+  if (purpose === "research" || purpose.startsWith("research.")) return ["research"];
+  if (purpose === "reflection" || purpose.startsWith("reflection.")) return ["reflection"];
+  if (purpose === "learning" || purpose.startsWith("learning.") || purpose.startsWith("feedback.")
+    || purpose.startsWith("interest.") || purpose === "observation.interest" || purpose === "observation.feedback") {
+    return ["learning"];
+  }
+  if (purpose === "control" || purpose.startsWith("observation.control")) return ["control"];
+  return [];
+}
+
+function inScope(storedPurpose: string | null, forgetPurpose: string): boolean {
+  if (forgetPurpose === "all") return true;
+  const domains = domainsOf(storedPurpose);
+  if (domains.includes(forgetPurpose)) return true;
+  // Control evidence is attributable through its control_log row. The caller
+  // substitutes the control's purpose as storedPurpose when known.
+  return domains.includes("control") && storedPurpose !== "control" && storedPurpose !== null;
+}
+
+function clearResearchQuestion(db: LayerTx["db"], questionId: string, now: number): void {
+  if (has(db, "research_question")) {
+    db.prepare("UPDATE research_question SET status = 'closed', hypothesis = '', grant_state = 'revoked', closed_at = COALESCE(closed_at, ?), grant_revision = 'revoked', updated_at = ?, version = version + 1 WHERE question_id = ?")
+      .run(now, now, questionId);
+  }
+  if (has(db, "research_document")) {
+    db.prepare("UPDATE research_document SET record_json = '{}', state = 'invalid', updated_at = ?, row_version = row_version + 1 WHERE question_id = ?")
+      .run(now, questionId);
+  }
+  if (has(db, "research_finding")) {
+    db.prepare("UPDATE research_finding SET summary = '', state = 'invalid', updated_at = ?, version = version + 1 WHERE question_id = ?")
+      .run(now, questionId);
+  }
+  if (has(db, "research_round")) {
+    db.prepare("UPDATE research_round SET items_json = '[]', plan_json = NULL, candidates_json = '[]', version = version + 1 WHERE question_id = ?")
+      .run(questionId);
+  }
+  if (has(db, "research_claim")) db.prepare("UPDATE research_claim SET text = '', updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_gap")) db.prepare("UPDATE research_gap SET reason = NULL, target = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_evidence_link")) db.prepare("UPDATE research_evidence_link SET quote = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_source_plan")) db.prepare("UPDATE research_source_plan SET terms_json = '[]', origins_json = '[]', targets_json = '[]', source_ids_json = '[]', updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_strategy_review")) db.prepare("UPDATE research_strategy_review SET finding = NULL, remaining_gap = NULL WHERE question_id = ?").run(questionId);
+  if (has(db, "research_grant")) db.prepare("UPDATE research_grant SET state = 'revoked', reason = 'owner_forget', version = version + 1 WHERE question_id = ?").run(questionId);
+}
+
+function withdrawInvitationsForAttempts(db: LayerTx["db"], attemptIds: readonly string[], now: number): number {
+  if (attemptIds.length === 0 || !has(db, "opening_invitation")) return 0;
+  const columns = tableColumns(db, "opening_invitation");
+  const ph = placeholders(attemptIds);
+  let changed = 0;
+  if (columns.has("ineligible_reason")) {
+    changed += Number(db.prepare(`UPDATE opening_invitation SET response_state = 'withdrawn',
+      ineligible_reason = 'withdrawn', ineligible_at = COALESCE(ineligible_at, ?), updated_at = ?
+      WHERE attempt_id IN (${ph}) AND response_state NOT IN ('replied','refused','withdrawn','expired','skipped')`)
+      .run(now, now, ...attemptIds).changes);
+  } else {
+    changed += Number(db.prepare(`UPDATE opening_invitation SET response_state = 'withdrawn', updated_at = ?
+      WHERE attempt_id IN (${ph}) AND response_state NOT IN ('replied','refused')`).run(now, ...attemptIds).changes);
+  }
+  if (has(db, "opening_invitation_evidence")) {
+    db.prepare(`DELETE FROM opening_invitation_evidence WHERE attempt_id IN (${ph})`).run(...attemptIds);
+  }
+  return changed;
+}
+
+function withdrawInvitationsForProposals(
+  db: LayerTx["db"], proposalIds: readonly string[], contentKeys: readonly string[], now: number,
+): number {
+  if (!has(db, "opening_invitation")) return 0;
+  const ids = new Set<string>();
+  if (proposalIds.length > 0) {
+    const ph = placeholders(proposalIds);
+    for (const row of db.prepare(`SELECT attempt_id FROM opening_invitation WHERE proposal_id IN (${ph})`).all(...proposalIds) as Row[]) {
+      ids.add(String(row.attempt_id));
+    }
+  }
+  if (contentKeys.length > 0) {
+    const ph = placeholders(contentKeys);
+    for (const row of db.prepare(`SELECT attempt_id FROM opening_invitation WHERE content_key IN (${ph})`).all(...contentKeys) as Row[]) {
+      ids.add(String(row.attempt_id));
+    }
+  }
+  return withdrawInvitationsForAttempts(db, [...ids], now);
+}
+
+function openingScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose: string, now: number): number {
+  if (purpose !== "all" && purpose !== "opening") return 0;
+  if (!has(db, "opening_candidate")) return 0;
+  const targets = [...targetSet];
+  if (targets.length === 0) return 0;
+  const ph = placeholders(targets);
+  const columns = tableColumns(db, "opening_candidate");
+  const purposeFilter = purpose === "all" ? "" : " AND (purpose = ? OR purpose = 'all')";
+  const args = purpose === "all" ? [...targets] : [...targets, purpose];
+  const rows = db.prepare(`SELECT candidate_id, content_key FROM opening_candidate WHERE target IN (${ph})${purposeFilter}`)
+    .all(...args) as Row[];
+  if (rows.length === 0) return 0;
+  const candidateIds = unique(rows.map((row) => String(row.candidate_id)));
+  const keys = unique(rows.map((row) => String(row.content_key)));
+  const proposalIds = has(db, "opening_proposal") && candidateIds.length > 0
+    ? (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE candidate_id IN (${placeholders(candidateIds)})`).all(...candidateIds) as Row[])
+      .map((row) => String(row.proposal_id))
+    : [];
+  withdrawInvitationsForProposals(db, proposalIds, keys, now);
+  let changed = 0;
+  changed += Number(db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
+    WHERE candidate_id IN (${placeholders(candidateIds)})${columns.has("state") ? "" : ""}`).run(now, ...candidateIds).changes);
+  if (has(db, "opening_proposal")) {
+    changed += Number(db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
+      WHERE candidate_id IN (${placeholders(candidateIds)})`).run(now, ...candidateIds).changes);
+  }
+  if (has(db, "opening_decision") && keys.length > 0) {
+    db.prepare(`UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]' WHERE content_key IN (${placeholders(keys)})`).run(...keys);
+  }
+  return changed;
+}
+
+function researchScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose: string, now: number): number {
+  if (purpose !== "all" && purpose !== "research") return 0;
+  if (!has(db, "research_question")) return 0;
+  const targets = [...targetSet];
+  if (targets.length === 0) return 0;
+  const ph = placeholders(targets);
+  const subjectIds = has(db, "research_subject")
+    ? (db.prepare(`SELECT subject_id FROM research_subject WHERE ref IN (${ph}) OR subject_id IN (${ph})`).all(...targets, ...targets) as Row[])
+      .map((row) => String(row.subject_id))
+    : [];
+  const questionIds = new Set<string>();
+  for (const row of db.prepare(`SELECT question_id FROM research_question WHERE grant_target IN (${ph})`).all(...targets) as Row[]) {
+    questionIds.add(String(row.question_id));
+  }
+  if (subjectIds.length > 0) {
+    for (const row of db.prepare(`SELECT question_id FROM research_question WHERE subject_id IN (${placeholders(subjectIds)})`).all(...subjectIds) as Row[]) {
+      questionIds.add(String(row.question_id));
+    }
+  }
+  for (const questionId of questionIds) clearResearchQuestion(db, questionId, now);
+  return questionIds.size;
+}
+
+function unique(values: readonly string[]): string[] {
+  return [...new Set(values.filter((value) => value.length > 0))];
+}
+
+/** Resolve and invalidate the target/purpose-scoped part of a forget. All
+ * writes are inside the caller's W01 transaction. Shared roots keep the other
+ * target's evidence current. */
+export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): TargetForgetResult {
+  const db = tx.db;
+  const targets = unique(input.targets.map(String));
+  const targetSet = new Set(targets);
+  const purpose = input.purpose ?? "all";
+  const now = input.now;
+  const learning = wants(purpose, "learning");
+  let revokedRoots = 0;
+  let invalidatedEvidence = 0;
+  let invalidatedDerived = 0;
+  const revokedRootIds: string[] = [];
+  let feedbackInvalidated = 0;
+  let contributionsInvalidated = 0;
+  if (targets.length === 0) {
+    return { revokedRoots: 0, revokedRootIds: [], invalidatedEvidence: 0, invalidatedDerived: 0,
+      feedbackInvalidated: 0, contributionsInvalidated: 0, openingsWithdrawn: 0, researchCleared: 0, experiencesRetired: 0 };
+  }
+
+  const feedbackAll = learning && has(db, "interest_feedback")
+    ? db.prepare("SELECT * FROM interest_feedback WHERE state = 'current'").all() as Row[] : [];
+  const contribAll = learning && has(db, "interest_contribution")
+    ? db.prepare("SELECT * FROM interest_contribution WHERE state = 'current'").all() as Row[] : [];
+  const forgottenFeedback = feedbackAll.filter((row) => targetSet.has(String(row.target_id)));
+  const forgottenContrib = contribAll.filter((row) => targetSet.has(String(row.topic_id)));
+  const forgottenFeedbackIds = new Set(forgottenFeedback.map((row) => String(row.id)));
+  const forgottenContribIds = new Set(forgottenContrib.map((row) => String(row.id)));
+  const remainingFeedback = feedbackAll.filter((row) => !forgottenFeedbackIds.has(String(row.id)));
+  const remainingContrib = contribAll.filter((row) => !forgottenContribIds.has(String(row.id)));
+  // Target evidence that may carry reflection dependents, independent of the
+  // requested purpose (a reflection-only forget still needs the dependency).
+  const targetEvidence = new Set<string>();
+  for (const row of feedbackAll) if (targetSet.has(String(row.target_id)) && row.evidence_id) targetEvidence.add(String(row.evidence_id));
+  for (const row of contribAll) if (targetSet.has(String(row.topic_id)) && row.evidence_id) targetEvidence.add(String(row.evidence_id));
+
+  // Candidate roots: W06 rows for the target, control links for the target,
+  // and explicit caller roots. Whole-root revocation is only ever considered
+  // for a root that contains nothing outside this target puropse.
+  const candidateRoots = new Set<string>();
+  for (const row of [...forgottenFeedback, ...forgottenContrib]) {
+    if (row.root_id) candidateRoots.add(String(row.root_id));
+  }
+  for (const row of [...feedbackAll, ...contribAll]) {
+    if ((targetSet.has(String(row.target_id)) || targetSet.has(String(row.topic_id))) && row.root_id) {
+      candidateRoots.add(String(row.root_id));
+    }
+  }
+  const explicitRoots = new Set<string>((input.extraRoots ?? []).map(String).filter((root) => root.length > 0));
+  const targetLinkedRoots = new Set<string>();
+  if (has(db, "control_evidence_link")) {
+    const ph = placeholders(targets);
+    const links = db.prepare(`SELECT root_id, purpose FROM control_evidence_link WHERE target_id IN (${ph})`).all(...targets) as Row[];
+    for (const link of links) {
+      const root = String(link.root_id);
+      if (purpose === "all") { candidateRoots.add(root); targetLinkedRoots.add(root); continue; }
+      // A control link created by a control whose purpose is in scope, or a
+      // generic "control"/"all" link, may carry the control evidence itself.
+      const linkPurpose = text(link.purpose);
+      if (linkPurpose === null || linkPurpose === "control" || linkPurpose === "all" || inScope(linkPurpose, purpose)) {
+        candidateRoots.add(root);
+        targetLinkedRoots.add(root);
+      }
+    }
+  }
+  for (const root of explicitRoots) candidateRoots.add(root);
+
+  const controlRows = has(db, "control_log") ? db.prepare("SELECT event_id, action, target_id, purpose FROM control_log WHERE event_id IS NOT NULL").all() as Row[] : [];
+  const evidenceByRoot = new Map<string, Row[]>();
+  if (has(db, "evidence_use") && candidateRoots.size > 0) {
+    const roots = [...candidateRoots];
+    const rows = db.prepare(`SELECT * FROM evidence_use WHERE state = 'current' AND root_id IN (${placeholders(roots)})`).all(...roots) as Row[];
+    for (const row of rows) {
+      const root = String(row.root_id);
+      const list = evidenceByRoot.get(root) ?? [];
+      list.push(row);
+      evidenceByRoot.set(root, list);
+    }
+  }
+
+  const evidenceAttribution = (row: Row, root: string, bulk = false): { attributable: boolean; inScope: boolean; meta?: boolean } => {
+    const id = String(row.id);
+    const storedPurpose = text(row.purpose);
+    // W01's observation completion anchor is host metadata, not owner content.
+    // It never makes a target's otherwise-exclusive root shared, and it is
+    // not revoked individually from a shared root.
+    if (storedPurpose === "observation.completion") return { attributable: true, inScope: true, meta: true };
+    if (forgottenFeedback.some((f) => String(f.evidence_id ?? "") === id)
+      || forgottenContrib.some((c) => String(c.evidence_id ?? "") === id)) {
+      return { attributable: true, inScope: inScope(storedPurpose, purpose) };
+    }
+    const subjectTarget = targetSet.has(String(row.subject_id ?? ""));
+    if (subjectTarget) return { attributable: true, inScope: inScope(storedPurpose, purpose) };
+    if (storedPurpose === "observation.feedback") {
+      const signal = text(row.signal);
+      const quote = text(row.quote_span);
+      const mine = forgottenFeedback.some((f) => String(f.root_id) === root
+        && text(f.evidence_id) !== null
+        && (() => {
+          const ev = has(db, "evidence_use") ? db.prepare("SELECT signal, quote_span FROM evidence_use WHERE id = ?").get(String(f.evidence_id)) as Row | undefined : undefined;
+          return ev ? text(ev.signal) === signal && text(ev.quote_span) === quote : false;
+        })());
+      if (!mine) return { attributable: false, inScope: false };
+      const shared = remainingFeedback.some((f) => {
+        if (String(f.root_id) !== root) return false;
+        const ev = has(db, "evidence_use") ? db.prepare("SELECT signal, quote_span FROM evidence_use WHERE id = ?").get(String(f.evidence_id)) as Row | undefined : undefined;
+        return !!ev && text(ev.signal) === signal && text(ev.quote_span) === quote;
+      });
+      return { attributable: !shared, inScope: inScope(storedPurpose, purpose) };
+    }
+    if (storedPurpose === "observation.interest") {
+      const signal = text(row.signal);
+      const quote = text(row.quote_span);
+      const mine = forgottenContrib.some((c) => String(c.root_id) === root
+        && (() => {
+          const ev = has(db, "evidence_use") ? db.prepare("SELECT signal, quote_span FROM evidence_use WHERE id = ?").get(String(c.evidence_id)) as Row | undefined : undefined;
+          return ev ? text(ev.signal) === signal && text(ev.quote_span) === quote : false;
+        })());
+      if (!mine) return { attributable: false, inScope: false };
+      const shared = remainingContrib.some((c) => {
+        if (String(c.root_id) !== root) return false;
+        const ev = has(db, "evidence_use") ? db.prepare("SELECT signal, quote_span FROM evidence_use WHERE id = ?").get(String(c.evidence_id)) as Row | undefined : undefined;
+        return !!ev && text(ev.signal) === signal && text(ev.quote_span) === quote;
+      });
+      return { attributable: !shared, inScope: inScope(storedPurpose, purpose) };
+    }
+    if (storedPurpose === "observation.control") {
+      const action = text(row.signal);
+      const mine = controlRows.filter((c) => String(c.event_id) === root && String(c.action) === action
+        && targetSet.has(String(c.target_id)));
+      const others = controlRows.filter((c) => String(c.event_id) === root && String(c.action) === action
+        && !targetSet.has(String(c.target_id)));
+      const allowed = mine.filter((c) => inScope(text(c.purpose), purpose) || purpose === "all");
+      if (allowed.length === 0 || others.length > 0) return { attributable: false, inScope: false };
+      return { attributable: true, inScope: true };
+    }
+    // An explicit root (or a control-linked exclusive root) may carry
+    // research/opening/reflection evidence whose subject is not named after
+    // the target (for example research evidence with subject "owner"). It is
+    // attributable when the root has no other target data at all and the
+    // stored purpose is within the requested scope. Learning evidence is
+    // deliberately excluded here: an independent interest in the same message
+    // is not the forgotten target's data.
+    if (bulk) {
+      const domains = domainsOf(storedPurpose);
+      if (domains.length > 0 && !domains.includes("learning") && !domains.includes("control")
+        && (purpose === "all" || domains.includes(purpose))) {
+        return { attributable: true, inScope: true };
+      }
+    }
+    return { attributable: false, inScope: false };
+  };
+
+  for (const root of candidateRoots) {
+    const rows = evidenceByRoot.get(root) ?? [];
+    if (rows.length === 0) continue;
+    const remainingFeedbackInRoot = remainingFeedback.filter((row) => String(row.root_id) === root);
+    const remainingContribInRoot = remainingContrib.filter((row) => String(row.root_id) === root);
+    // Control links to another target keep the root shared.
+    let otherTargetLink = false;
+    if (has(db, "control_evidence_link")) {
+      const links = db.prepare("SELECT DISTINCT target_id FROM control_evidence_link WHERE root_id = ?").all(root) as Row[];
+      otherTargetLink = links.some((link) => !targetSet.has(String(link.target_id)));
+    }
+    let exclusive = remainingFeedbackInRoot.length === 0 && remainingContribInRoot.length === 0 && !otherTargetLink;
+    const bulk = (explicitRoots.has(root) || targetLinkedRoots.has(root)) && exclusive;
+    let anyAttributable = false;
+    const attributableIds: string[] = [];
+    const contentIds: string[] = [];
+    for (const row of rows) {
+      const attribution = evidenceAttribution(row, root, bulk);
+      if (attribution.attributable) {
+        if (!attribution.meta) anyAttributable = true;
+        if (attribution.inScope) {
+          attributableIds.push(String(row.id));
+          if (!attribution.meta) contentIds.push(String(row.id));
+        } else exclusive = false;
+      } else {
+        exclusive = false;
+      }
+    }
+    if (!anyAttributable || contentIds.length === 0) continue;
+    if (exclusive && attributableIds.length === rows.length) {
+      try {
+        const revoked = tx.revoke({ targetType: "evidence_root", targetId: root, reason: "owner_forget" });
+        revokedRoots += 1;
+        revokedRootIds.push(root);
+        invalidatedEvidence += revoked.invalidatedEvidence;
+        invalidatedDerived += revoked.invalidatedDerived;
+      } catch { /* legacy root without evidence rows: fall through to ids */ }
+    } else {
+      for (const id of contentIds) {
+        try {
+          const revoked = tx.revoke({ targetType: "evidence", targetId: id, reason: "owner_forget" });
+          invalidatedEvidence += revoked.invalidatedEvidence;
+          invalidatedDerived += revoked.invalidatedDerived;
+        } catch { /* continue with the remaining target evidence */ }
+      }
+    }
+  }
+
+  // Mark the W06 rows themselves invalid so every feedback read stops using
+  // them immediately. Physical deletion is W12's w06_cleanup step.
+  if (has(db, "interest_feedback")) {
+    for (const row of forgottenFeedback) {
+      feedbackInvalidated += Number(db.prepare("UPDATE interest_feedback SET state = 'invalid', updated_at = ? WHERE id = ? AND state = 'current'")
+        .run(now, String(row.id)).changes);
+    }
+  }
+  if (has(db, "interest_contribution")) {
+    for (const row of forgottenContrib) {
+      contributionsInvalidated += Number(db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE id = ? AND state = 'current'")
+        .run(now, String(row.id)).changes);
+    }
+  }
+
+  // Durable target-level replay marks block an old queued observation (whose
+  // received_at predates the forget) from re-introducing learning, while a
+  // genuinely new explicit statement after the forget can still be learned.
+  const seq = Number((db.prepare("SELECT revocation_seq AS s FROM scope_state WHERE id = 1").get() as Row | undefined)?.s ?? 0);
+  if (learning && has(db, "replay_mark")) {
+    for (const target of targets) {
+      for (const key of [`forget:feedback:${target}`, `forget:interest:${target}`]) {
+        db.prepare(`INSERT INTO replay_mark(key, first_at, seq, reason) VALUES (?, ?, ?, 'owner_forget')
+          ON CONFLICT(key) DO UPDATE SET first_at = max(first_at, excluded.first_at), seq = max(seq, excluded.seq)`).run(key, now, seq);
+      }
+    }
+  }
+  if (learning) {
+    for (const target of targets) {
+      if (has(db, "interest_state")) db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
+      if (has(db, "interest_topic")) db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
+      if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);
+      if (has(db, "lulu_idea")) db.prepare("DELETE FROM lulu_idea WHERE topic_id = ?").run(target);
+    }
+  }
+
+  const openingsWithdrawn = openingScope(db, targetSet, purpose, now);
+  const researchCleared = researchScope(db, targetSet, purpose, now);
+
+  // Reflection-only forget retires experiences attributable to the target's
+  // evidence. Learning/all forget relies on W01 dependency invalidation and
+  // W09 reconcile, which may rebuild an experience from independent groups.
+  let experiencesRetired = 0;
+  if (purpose === "reflection" && has(db, "reflection_experience") && targetEvidence.size > 0) {
+    const latest = db.prepare(`SELECT e.* FROM reflection_experience e
+      JOIN (SELECT experience_id, max(revision) AS revision FROM reflection_experience GROUP BY experience_id) m
+        ON m.experience_id = e.experience_id AND m.revision = e.revision`).all() as Row[];
+    for (const row of latest) {
+      const groups = text(row.support_groups_json) ?? "";
+      if (![...targetEvidence].some((id) => groups.includes(id))) continue;
+      if (String(row.status) === "retired" || String(row.status) === "forgotten") continue;
+      try { tx.revoke({ targetType: "derived", targetId: String(row.experience_id), reason: "owner_forget" }); } catch { /* legacy row */ }
+      db.prepare(`UPDATE reflection_experience SET stage = 'retired', status = 'retired', status_reason = 'owner_forget',
+        support_groups_json = '[]', updated_at = ? WHERE experience_id = ? AND revision = ?`)
+        .run(now, String(row.experience_id), Number(row.revision));
+      experiencesRetired += 1;
+    }
+  }
+
+  return {
+    revokedRoots, revokedRootIds, invalidatedEvidence, invalidatedDerived,
+    feedbackInvalidated, contributionsInvalidated, openingsWithdrawn, researchCleared, experiencesRetired,
+  };
+}

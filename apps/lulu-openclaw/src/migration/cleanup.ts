@@ -4,6 +4,7 @@ import { StorageError } from "../../core/store/errors.ts";
 import type { LayerStore } from "../../core/store/store.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
 import { ReflectionBook } from "../../core/reflection/index.ts";
+import { applyTargetForgetTx } from "../../core/controls/forget-scope.ts";
 import { runReflectionRecompute } from "../../core/reflection/recompute.ts";
 import { appendIncrement } from "./journal.ts";
 import {
@@ -26,6 +27,8 @@ export interface ForgetOptions {
   readonly store: LayerStore;
   readonly now?: number;
   readonly targetId?: string;
+  /** W03 purpose matrix; omitted keeps the historical whole-item scope. */
+  readonly purpose?: string;
   readonly evidenceRoots?: readonly string[];
   readonly experienceIds?: readonly string[];
   readonly attemptIds?: readonly string[];
@@ -174,6 +177,7 @@ function deleteOptionalAttemptRows(db: DatabaseSync, attemptIds: readonly string
 
 export interface ForgetSelectors {
   readonly targetId?: string;
+  readonly purpose?: string;
   readonly evidenceRoots?: readonly string[];
   readonly experienceIds?: readonly string[];
   readonly attemptIds?: readonly string[];
@@ -184,10 +188,11 @@ export interface ForgetSelectors {
  * the caller's single writable transaction; physical removal is a later,
  * restartable cleanup step. */
 export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: number): {
-  revokedRoots: number; invalidatedEvidence: number; invalidatedDerived: number;
+  revokedRoots: number; invalidatedEvidence: number; invalidatedDerived: number; revokedRootIds: readonly string[];
 } {
   const db = tx.db;
   ensureW12(db);
+  const purpose = selectors.purpose ?? "all";
   const roots = [...new Set(selectors.evidenceRoots ?? [])];
   const target = selectors.targetId;
   const experienceIds = [...new Set(selectors.experienceIds ?? [])];
@@ -195,95 +200,109 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
   const contentKeys = [...new Set(selectors.contentKeys ?? [])];
   let invalidatedEvidence = 0;
   let invalidatedDerived = 0;
-  for (const root of roots) {
-    const evidence = has(db, "evidence_use")
-      ? Number((db.prepare("SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND state = 'current'").get(root) as Row).n) : 0;
-    if (evidence > 0 || (has(db, "derived_object") && db.prepare("SELECT 1 AS ok FROM derived_object WHERE id = ? LIMIT 1").get(root))) {
-      try {
-        const result = tx.revoke({ targetType: "evidence_root", targetId: root, reason: "owner_forget" });
-        invalidatedEvidence += result.invalidatedEvidence;
-        invalidatedDerived += result.invalidatedDerived;
-        continue;
-      } catch { /* fall through to a direct invalidation for a legacy root */ }
-    }
-    if (has(db, "evidence_use")) {
-      invalidatedEvidence += Number(db.prepare("UPDATE evidence_use SET state = 'invalid', invalidated_at = ? WHERE root_id = ? AND state = 'current'")
-        .run(now, root).changes);
-    }
-    if (has(db, "derived_object")) {
-      invalidatedDerived += Number(db.prepare("UPDATE derived_object SET state = 'invalid', invalidated_at = ? WHERE state = 'current' AND (payload LIKE ? OR id = ?)")
-        .run(now, `%${root}%`, root).changes);
-    }
-    if (has(db, "replay_mark")) {
-      db.prepare("INSERT OR IGNORE INTO replay_mark(key, first_at, seq, reason) VALUES (?, ?, ?, 'owner_forget')")
-        .run(`evidence_root:${root}`, now, Number((db.prepare("SELECT revocation_seq AS s FROM scope_state WHERE id = 1").get() as Row).s));
+  let revokedRoots = 0;
+  let revokedRootIds: readonly string[] = [];
+  // A target-scoped forget resolves its own target/purpose rows. Explicit
+  // roots supplied alongside a target are classified by the same resolver:
+  // only roots exclusive to this target/purpose are revoked wholesale; a
+  // shared root only loses the forgotten target's evidence.
+  if (target !== undefined) {
+    const scoped = applyTargetForgetTx(tx, { targets: [target], purpose, now, extraRoots: roots });
+    revokedRoots = scoped.revokedRoots;
+    revokedRootIds = scoped.revokedRootIds;
+    invalidatedEvidence += scoped.invalidatedEvidence;
+    invalidatedDerived += scoped.invalidatedDerived;
+  } else {
+    for (const root of roots) {
+      const evidence = has(db, "evidence_use")
+        ? Number((db.prepare("SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND state = 'current'").get(root) as Row).n) : 0;
+      if (evidence > 0 || (has(db, "derived_object") && db.prepare("SELECT 1 AS ok FROM derived_object WHERE id = ? LIMIT 1").get(root))) {
+        try {
+          const result = tx.revoke({ targetType: "evidence_root", targetId: root, reason: "owner_forget" });
+          invalidatedEvidence += result.invalidatedEvidence;
+          invalidatedDerived += result.invalidatedDerived;
+          revokedRoots += 1;
+          revokedRootIds = [...revokedRootIds, root];
+          continue;
+        } catch { /* fall through to a direct invalidation for a legacy root */ }
+      }
+      if (has(db, "evidence_use")) {
+        invalidatedEvidence += Number(db.prepare("UPDATE evidence_use SET state = 'invalid', invalidated_at = ? WHERE root_id = ? AND state = 'current'")
+          .run(now, root).changes);
+      }
+      if (has(db, "derived_object")) {
+        invalidatedDerived += Number(db.prepare("UPDATE derived_object SET state = 'invalid', invalidated_at = ? WHERE state = 'current' AND (payload LIKE ? OR id = ?)")
+          .run(now, `%${root}%`, root).changes);
+      }
+      if (has(db, "replay_mark")) {
+        db.prepare("INSERT OR IGNORE INTO replay_mark(key, first_at, seq, reason) VALUES (?, ?, ?, 'owner_forget')")
+          .run(`evidence_root:${root}`, now, Number((db.prepare("SELECT revocation_seq AS s FROM scope_state WHERE id = 1").get() as Row).s));
+      }
     }
   }
   if (target !== undefined) {
-    if (has(db, "control_question")) db.prepare("DELETE FROM control_question WHERE target_id = ?").run(target);
-    if (has(db, "control_subscription")) db.prepare("DELETE FROM control_subscription WHERE target_id = ?").run(target);
-    if (has(db, "control_skip")) db.prepare("DELETE FROM control_skip WHERE target_id = ?").run(target);
-    if (has(db, "control_content")) db.prepare("DELETE FROM control_content WHERE target_id = ?").run(target);
+    const scopedPurpose = (table: string, column = "target_id") => {
+      if (purpose === "all") db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(target);
+      else db.prepare(`DELETE FROM ${table} WHERE ${column} = ? AND (purpose = ? OR purpose = 'all')`).run(target, purpose);
+    };
+    if (has(db, "control_question")) scopedPurpose("control_question");
+    if (has(db, "control_subscription")) scopedPurpose("control_subscription");
+    if (has(db, "control_skip")) scopedPurpose("control_skip");
+    if (has(db, "control_content")) scopedPurpose("control_content");
     if (has(db, "grant_term_v2")) {
-      db.prepare("DELETE FROM grant_term_v2 WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+      if (purpose === "all") db.prepare("DELETE FROM grant_term_v2 WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+      else db.prepare("DELETE FROM grant_term_v2 WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ? AND (purpose = ? OR purpose = 'all'))").run(target, purpose);
     }
     if (has(db, "control_grant_term")) {
-      db.prepare("DELETE FROM control_grant_term WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+      if (purpose === "all") db.prepare("DELETE FROM control_grant_term WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ?)").run(target);
+      else db.prepare("DELETE FROM control_grant_term WHERE grant_id IN (SELECT id FROM control_grant WHERE target_id = ? AND (purpose = ? OR purpose = 'all'))").run(target, purpose);
     }
-    if (has(db, "control_grant")) db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(target);
-    if (has(db, "control_restriction")) db.prepare("DELETE FROM control_restriction WHERE target_id = ?").run(target);
-    if (has(db, "control_evidence_link")) db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
-    if (has(db, "control_target_map")) db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(target, target);
-    if (has(db, "control_decision")) db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(target);
-    if (has(db, "control_event_slot")) db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(target);
-    if (has(db, "control_registration")) db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(target);
+    if (has(db, "control_grant")) scopedPurpose("control_grant");
+    if (has(db, "control_restriction")) scopedPurpose("control_restriction");
+    if (has(db, "control_evidence_link")) {
+      if (purpose === "all") db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
+      else db.prepare("DELETE FROM control_evidence_link WHERE target_id = ? AND (purpose = ? OR purpose = 'all' OR purpose = 'control')").run(target, purpose);
+    }
+    if (has(db, "control_target_map") && purpose === "all") {
+      db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(target, target);
+    }
+    if (has(db, "control_decision")) scopedPurpose("control_decision");
+    if (has(db, "control_event_slot") && purpose === "all") db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(target);
+    if (has(db, "control_registration")) scopedPurpose("control_registration");
     if (has(db, "control_log")) {
-      db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
-        .run(target, target);
+      if (purpose === "all") db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(target, target);
+      else db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')").run(target, target, purpose);
     }
-    if (has(db, "opening_candidate") && has(db, "opening_proposal")) {
-      const proposalIds = (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE candidate_id IN
-        (SELECT candidate_id FROM opening_candidate WHERE target = ?) OR content_key IN
-        (SELECT content_key FROM opening_candidate WHERE target = ?)`).all(target, target) as Row[]).map((row) => String(row.proposal_id));
-      const keys = (db.prepare("SELECT DISTINCT content_key FROM opening_candidate WHERE target = ?").all(target) as Row[])
-        .map((row) => String(row.content_key));
-      withdrawInvitationsForProposals(db, proposalIds, keys, now);
+    if (purpose === "all") deleteOptionalTargetRows(db, target);
+    if (has(db, "pending_task")) {
+      db.prepare(`INSERT OR IGNORE INTO pending_task(id, kind, target_type, target_id, target_revision, reason, state, created_at, updated_at, attempts)
+        VALUES (?, 'cleanup', 'forget', ?, 0, 'owner_forget', 'pending', ?, ?, 0)`).run("cleanup:" + target, target, now, now);
     }
-    deleteOptionalTargetRows(db, target);
-    if (has(db, "opening_candidate")) {
-      db.prepare("UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ? WHERE target = ?")
-        .run(now, target);
-    }
-    if (has(db, "opening_proposal")) {
-      db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
-        WHERE candidate_id IN (SELECT candidate_id FROM opening_candidate WHERE target = ?)`).run(now, target);
-    }
-    if (has(db, "interest_state")) db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
-    if (has(db, "interest_topic")) db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
-    if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);
-    if (has(db, "lulu_idea")) db.prepare("DELETE FROM lulu_idea WHERE topic_id = ?").run(target);
   }
-  if (roots.length > 0) {
-    const ph = placeholders(roots);
-    if (has(db, "interest_contribution")) db.prepare(`DELETE FROM interest_contribution WHERE root_id IN (${ph})`).run(...roots);
-    if (has(db, "interest_feedback")) db.prepare(`DELETE FROM interest_feedback WHERE root_id IN (${ph})`).run(...roots);
+  // Whole roots that the scoped resolver actually revoked (or explicit roots
+  // when no target was given) may still carry legacy/root-keyed rows.
+  const cleanupRoots = target !== undefined ? [...revokedRootIds] : roots;
+  if (cleanupRoots.length > 0) {
+    const ph = placeholders(cleanupRoots);
+    if (has(db, "interest_contribution")) db.prepare(`DELETE FROM interest_contribution WHERE root_id IN (${ph})`).run(...cleanupRoots);
+    if (has(db, "interest_feedback")) db.prepare(`DELETE FROM interest_feedback WHERE root_id IN (${ph})`).run(...cleanupRoots);
     if (target !== undefined) {
-      if (has(db, "interest_contribution")) db.prepare("DELETE FROM interest_contribution WHERE topic_id = ?").run(target);
-      if (has(db, "interest_feedback")) db.prepare("DELETE FROM interest_feedback WHERE target_id = ?").run(target);
+      if (has(db, "interest_contribution") && purpose === "all") db.prepare("DELETE FROM interest_contribution WHERE topic_id = ?").run(target);
+      if (has(db, "interest_feedback") && (purpose === "all" || purpose === "learning")) db.prepare("DELETE FROM interest_feedback WHERE target_id = ?").run(target);
     }
     const affected = has(db, "research_question")
       ? (db.prepare(`SELECT question_id FROM research_question WHERE grant_target IN (${ph}) OR subject_id IN
-          (SELECT subject_id FROM research_subject WHERE ref IN (${ph}))`).all(...roots, ...roots) as Row[]).map((row) => String(row.question_id))
+          (SELECT subject_id FROM research_subject WHERE ref IN (${ph}))`).all(...cleanupRoots, ...cleanupRoots) as Row[]).map((row) => String(row.question_id))
       : [];
     for (const questionId of affected) clearResearchQuestion(db, questionId, now);
     if (has(db, "reflection_experience")) {
-      for (const root of roots) {
+      for (const root of cleanupRoots) {
         const ids = (db.prepare("SELECT DISTINCT experience_id FROM reflection_experience WHERE support_groups_json LIKE ?")
           .all(`%${root}%`) as Row[]).map((row) => String(row.experience_id));
         for (const id of ids) if (!experienceIds.includes(id)) experienceIds.push(id);
       }
     }
-    if (has(db, "reflection_root")) db.prepare(`DELETE FROM reflection_root WHERE root_id IN (${ph})`).run(...roots);
+    if (has(db, "reflection_root")) db.prepare(`DELETE FROM reflection_root WHERE root_id IN (${ph})`).run(...cleanupRoots);
   }
   const forgottenExperienceIds = new Set(experienceIds);
   for (const id of [...forgottenExperienceIds]) {
@@ -295,31 +314,24 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (has(db, "reflection_negative_result")) db.prepare("DELETE FROM reflection_negative_result WHERE experience_id = ?").run(id);
     if (has(db, "reflection_strategy_suggestion")) db.prepare("DELETE FROM reflection_strategy_suggestion WHERE experience_id = ?").run(id);
   }
-  if (has(db, "opening_candidate") && (contentKeys.length > 0 || target !== undefined)) {
+  if (has(db, "opening_candidate") && contentKeys.length > 0) {
     const keys = new Set(contentKeys);
-    if (target !== undefined) {
-      for (const row of db.prepare("SELECT content_key FROM opening_candidate WHERE target = ?").all(target) as Row[]) {
-        keys.add(String(row.content_key));
-      }
-    }
-    if (keys.size > 0) {
-      const list = [...keys];
-      const ph = placeholders(list);
-      const proposalIds = has(db, "opening_proposal")
-        ? (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE content_key IN (${ph})`).all(...list) as Row[])
-          .map((row) => String(row.proposal_id))
-        : [];
-      withdrawInvitationsForProposals(db, proposalIds, list, now);
-      db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
+    const list = [...keys];
+    const ph = placeholders(list);
+    const proposalIds = has(db, "opening_proposal")
+      ? (db.prepare(`SELECT proposal_id FROM opening_proposal WHERE content_key IN (${ph})`).all(...list) as Row[])
+        .map((row) => String(row.proposal_id))
+      : [];
+    withdrawInvitationsForProposals(db, proposalIds, list, now);
+    db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
+      WHERE content_key IN (${ph})`).run(now, ...list);
+    if (has(db, "opening_proposal")) {
+      db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
         WHERE content_key IN (${ph})`).run(now, ...list);
-      if (has(db, "opening_proposal")) {
-        db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
-          WHERE content_key IN (${ph})`).run(now, ...list);
-      }
-      if (has(db, "opening_decision")) {
-        db.prepare(`UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]'
-          WHERE content_key IN (${ph})`).run(...list);
-      }
+    }
+    if (has(db, "opening_decision")) {
+      db.prepare(`UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]'
+        WHERE content_key IN (${ph})`).run(...list);
     }
   }
   if (attemptIds.length > 0) {
@@ -330,12 +342,12 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (has(db, "publication_correction")) db.prepare(`DELETE FROM publication_correction WHERE attempt_id IN (${ph})`).run(...attemptIds);
     if (has(db, "publication_attempt_meta")) db.prepare(`DELETE FROM publication_attempt_meta WHERE attempt_id IN (${ph})`).run(...attemptIds);
   }
-  if (has(db, "pending_task")) {
-    const targetId = target ?? roots[0] ?? experienceIds[0] ?? attemptIds[0] ?? "forget";
+  if (target === undefined && has(db, "pending_task")) {
+    const targetId = roots[0] ?? experienceIds[0] ?? attemptIds[0] ?? contentKeys[0] ?? "forget";
     db.prepare(`INSERT OR IGNORE INTO pending_task(id, kind, target_type, target_id, target_revision, reason, state, created_at, updated_at, attempts)
       VALUES (?, 'cleanup', 'forget', ?, 0, 'owner_forget', 'pending', ?, ?, 0)`).run("cleanup:" + targetId, targetId, now, now);
   }
-  return { revokedRoots: roots.length, invalidatedEvidence, invalidatedDerived };
+  return { revokedRoots, invalidatedEvidence, invalidatedDerived, revokedRootIds };
 }
 
 function clearResearchQuestion(db: DatabaseSync, questionId: string, now: number): void {
@@ -372,6 +384,7 @@ export function requestForget(options: ForgetOptions): ForgetResult {
   const runId = "forget:" + randomUUID();
   const selectors: ForgetSelectors = {
     ...(options.targetId !== undefined ? { targetId: options.targetId } : {}),
+    ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
     ...(options.evidenceRoots ? { evidenceRoots: options.evidenceRoots } : {}),
     ...(options.experienceIds ? { experienceIds: options.experienceIds } : {}),
     ...(options.attemptIds ? { attemptIds: options.attemptIds } : {}),
@@ -381,9 +394,15 @@ export function requestForget(options: ForgetOptions): ForgetResult {
     ensureW12(tx.db);
     const result = applyForgetTx(tx, selectors, now);
     const db = tx.db;
+    // Verify only the roots actually revoked wholesale. A shared explicit
+    // root stays readable for the other target and must not make the run
+    // report an incomplete cleanup forever.
+    const effective: ForgetSelectors = options.targetId !== undefined
+      ? { ...selectors, evidenceRoots: [...result.revokedRootIds] }
+      : selectors;
     db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, target, cursor, steps_json, selectors_json, deleted_json, notes_json, reason)
       VALUES (?, 'forget', 'clearing', ?, ?, ?, 0, ?, ?, '{}', '[]', ?)`).run(
-      runId, now, now, options.targetId ?? null, JSON.stringify(CLEANUP_FORGET_STEPS), JSON.stringify({ selectors, reason: options.reason ?? "owner_forget" }),
+      runId, now, now, options.targetId ?? null, JSON.stringify(CLEANUP_FORGET_STEPS), JSON.stringify({ selectors: effective, reason: options.reason ?? "owner_forget" }),
       options.reason ?? "owner_forget",
     );
     for (const step of CLEANUP_FORGET_STEPS) {
@@ -586,6 +605,55 @@ function blockInvalidTx(tx: LayerTx, now: number): number {
       }
     }
   }
+  // Target-scoped forget can revoke a single evidence row inside a shared
+  // root. A restored backup or late writer brings that row back as current;
+  // the evidence:<id> replay mark blocks it (and its W06 rows) before any
+  // read or W09 rebuild can use it.
+  const evidenceMarkers = has(db, "replay_mark")
+    ? (db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence:%'").all() as Row[])
+      .map((row) => String(row.key).slice("evidence:".length))
+    : [];
+  for (const id of evidenceMarkers) {
+    if (has(db, "evidence_use")) {
+      changed += Number(db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
+        WHERE id = ? AND state = 'current'`).run(now, id).changes);
+      const row = db.prepare("SELECT id FROM evidence_use WHERE id = ?").get(id) as Row | undefined;
+      if (row) pending.push({ kind: "evidence", id: String(row.id) });
+    }
+    if (has(db, "interest_feedback")) {
+      db.prepare("UPDATE interest_feedback SET state = 'invalid', updated_at = ? WHERE evidence_id = ? AND state = 'current'").run(now, id);
+    }
+    if (has(db, "interest_contribution")) {
+      db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE evidence_id = ? AND state = 'current'").run(now, id);
+    }
+  }
+  // Target-level W06 forget marks also block an old restored root from
+  // remaining readable after a restore even before W06 physical cleanup.
+  const targetMarks = has(db, "replay_mark")
+    ? (db.prepare("SELECT key, first_at FROM replay_mark WHERE key LIKE 'forget:feedback:%' OR key LIKE 'forget:interest:%'").all() as Row[])
+    : [];
+  for (const mark of targetMarks) {
+    const key = String(mark.key);
+    const target = key.slice(key.lastIndexOf(":") + 1);
+    const firstAt = Number(mark.first_at);
+    if (key.startsWith("forget:feedback:") && has(db, "interest_feedback")) {
+      db.prepare("UPDATE interest_feedback SET state = 'invalid', updated_at = ? WHERE target_id = ? AND state = 'current' AND occurred_at <= ?")
+        .run(now, target, firstAt);
+    }
+    if (key.startsWith("forget:interest:") && has(db, "interest_contribution")) {
+      db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE topic_id = ? AND state = 'current' AND occurred_at <= ?")
+        .run(now, target, firstAt);
+    }
+    if (key.startsWith("forget:interest:") && has(db, "interest_topic")) {
+      const topic = db.prepare("SELECT created_at FROM interest_topic WHERE topic_id = ?").get(target) as Row | undefined;
+      if (topic && Number(topic.created_at) <= firstAt) {
+        db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
+        db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
+        if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);
+        if (has(db, "lulu_idea")) db.prepare("DELETE FROM lulu_idea WHERE topic_id = ? AND created_at <= ?").run(target, firstAt);
+      }
+    }
+  }
   // A late/restored dependent may name only the evidence id in its payload
   // while the replay mark is keyed by root. Follow the recorded support graph
   // so an invalid basis cannot leave a current dependent readable before W09
@@ -658,6 +726,33 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
     if (has(db, "interest_contribution")) {
       const n = Number((db.prepare(`SELECT count(*) AS n FROM interest_contribution WHERE root_id IN (${ph})`).get(...roots) as Row).n);
       if (n > 0) problems.push(`interest:${n}`);
+    }
+  }
+  if (selectors.targetId) {
+    const purpose = selectors.purpose ?? "all";
+    if (purpose === "all" || purpose === "learning") {
+      if (has(db, "interest_feedback")) {
+        const n = Number((db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = ?").get(selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`interest_feedback:${n}`);
+      }
+      if (has(db, "interest_contribution")) {
+        const n = Number((db.prepare("SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ?").get(selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`interest_contribution:${n}`);
+      }
+    }
+    if (purpose === "all" || purpose === "opening") {
+      if (has(db, "opening_candidate")) {
+        const n = Number((db.prepare("SELECT count(*) AS n FROM opening_candidate WHERE target = ? AND (title IS NOT NULL OR body IS NOT NULL)").get(selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`opening_candidate:${n}`);
+      }
+    }
+    if (purpose === "all" || purpose === "research") {
+      if (has(db, "research_question")) {
+        const n = Number((db.prepare(`SELECT count(*) AS n FROM research_question q WHERE (q.grant_target = ? OR q.subject_id IN
+          (SELECT subject_id FROM research_subject WHERE ref = ?)) AND (q.status != 'closed' OR q.hypothesis != '')`)
+          .get(selectors.targetId, selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`research_question:${n}`);
+      }
     }
   }
   if (selectors.targetId && has(db, "control_grant")) {

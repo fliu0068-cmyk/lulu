@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { InterestBook, LayerStore } from "../core/index.ts";
+import { interestsSchema } from "../core/interests/schema.ts";
+import {
+  cleanupStatus, latestIncrementSeq, markBackupCheckpoint, requestForget, restoreBackup, runCleanup,
+} from "../src/migration/index.ts";
+import { insertSynthetic } from "./w12-fixtures.ts";
+import { privateDir, startAt } from "../core/test/store-support.ts";
+
+// F step 1 focused E1 (W12): target-only and target+purpose selectors resolve
+// W06 feedback/contributions inside a shared message root, revoke only the
+// forgotten target's evidence, survive interruption/restart, and cannot be
+// revived by a restored backup. Synthetic only; no network/model/channel.
+
+const scopeRef = "scope-f-forget";
+const bindingEpoch = "binding-f-forget";
+const DAY = 86_400_000;
+const MARK = "F-FORGET-MARKER";
+
+function fixture(t: Parameters<typeof privateDir>[0], options: { backup?: boolean } = {}) {
+  const dir = privateDir(t, "lulu-f-forget-");
+  const file = join(dir, "live.sqlite");
+  const now = startAt;
+  const store = LayerStore.open({
+    file, scopeRef, bindingEpoch, sessionEpoch: "s1", timeZone: "Asia/Shanghai", create: true, now: () => now,
+  });
+  t.after(() => { try { store.close(); } catch { /* closed */ } });
+  const ids = store.transaction((tx) => {
+    tx.db.exec(interestsSchema);
+    const a = tx.recordContribution({
+      rootType: "inbound", rootId: "root-shared", rootVersion: "1", purpose: "feedback.style",
+      subjectId: "owner", factId: "target:watch_7", signal: "style:correction",
+      quoteSpan: `${MARK}-JIA-QUOTE`, occurredAt: now, expiresAt: now + 7 * DAY,
+    });
+    const b = tx.recordContribution({
+      rootType: "inbound", rootId: "root-shared", rootVersion: "1", purpose: "feedback.style",
+      subjectId: "owner", factId: "target:watch_8", signal: "style:positive",
+      quoteSpan: `${MARK}-YI-QUOTE`, occurredAt: now, expiresAt: now + 7 * DAY,
+    });
+    const photo = tx.recordContribution({
+      rootType: "inbound", rootId: "root-photo", rootVersion: "1", purpose: "interest.observed",
+      subjectId: "owner", factId: "topic:photo", signal: "explicit",
+      quoteSpan: `${MARK}-PHOTO`, occurredAt: now, expiresAt: now + 7 * DAY,
+    });
+    if (!a.evidence || !b.evidence || !photo.evidence) throw Error("fixture evidence missing");
+    const feedback = (id: string, target: string, axis: string, value: string, evidence: { id: string; revision: number }) => {
+      insertSynthetic(tx.db, "interest_feedback", {
+        id, subject: "owner", target_id: target, axis, value, root_type: "inbound", root_id: "root-shared",
+        root_version: "1", purpose: "feedback." + axis, evidence_id: evidence.id, evidence_revision: evidence.revision,
+        occurred_at: now, local_date: "2027-01-04", evidence_expires_at: now + 7 * DAY,
+        stat_expires_at: now + 30 * DAY, rule_version: "c07@1.0", state: "current", created_at: now, updated_at: now,
+      });
+    };
+    feedback("fb-jia", "watch_7", "style", "correction", a.evidence);
+    feedback("fb-yi", "watch_8", "style", "positive", b.evidence);
+    insertSynthetic(tx.db, "interest_topic", {
+      topic_id: "topic-photo", subject: "owner", label: "摄影", label_key: "摄影",
+      origin: "owner_explicit", created_at: now, updated_at: now,
+    });
+    insertSynthetic(tx.db, "interest_state", {
+      subject: "owner", topic_id: "topic-photo", state: "active", confirmed: 1, confidence: 1, support_count: 1,
+      support_root_ids: '["root-photo"]', support_dates: '["2027-01-04"]', last_independent_at: now, review_at: null,
+      rule_version: "c07@1.0", version: 1, created_at: now, updated_at: now,
+    });
+    insertSynthetic(tx.db, "interest_contribution", {
+      id: "contrib-photo", subject: "owner", topic_id: "topic-photo", root_type: "inbound",
+      root_id: "root-photo", root_version: "1", purpose: "interest.observed", fact_id: "topic:topic-photo",
+      signal: "explicit", attribution: "owner", counted: 1, quote_span: `${MARK}-PHOTO`,
+      evidence_id: photo.evidence.id, evidence_revision: photo.evidence.revision, occurred_at: now,
+      local_date: "2027-01-04", evidence_expires_at: now + 7 * DAY, stat_expires_at: now + 30 * DAY,
+      rule_version: "c07@1.0", state: "current", created_at: now, updated_at: now,
+    });
+    return { jia: a.evidence.id, yi: b.evidence.id, photo: photo.evidence.id };
+  });
+  let backup = "";
+  let journal = "";
+  if (options.backup) {
+    backup = join(dir, "backup.sqlite");
+    journal = join(dir, "journal.sqlite");
+    markBackupCheckpoint(store, journal, now);
+    copyFileSync(file, backup);
+    chmodSync(backup, 0o600);
+  }
+  return { dir, file, store, now, ids, backup, journal };
+}
+
+function feedbackRows(store: LayerStore) {
+  return store.db.prepare("SELECT id, target_id, state FROM interest_feedback ORDER BY id").all() as { id: string; target_id: string; state: string }[];
+}
+
+test("F/W12: interrupted cleanup resumes after restart and removes only甲's row; cleanup never reports complete while copies are unverified", (t) => {
+  const { file, store, now, ids } = fixture(t);
+  const forget = requestForget({ store, now, targetId: "watch_7" });
+  assert.equal(forget.state, "clearing");
+  assert.equal(runCleanup(store, { now: () => now, haltAfter: 2 }).halted, true);
+  store.close();
+  const reopened = LayerStore.open({ file, scopeRef, bindingEpoch, now: () => now });
+  t.after(() => { try { reopened.close(); } catch { /* closed */ } });
+  const resumed = runCleanup(reopened, { now: () => now });
+  assert.equal(resumed.halted, false);
+  const status = cleanupStatus(reopened);
+  assert.equal(status.runs.find((run) => run.kind === "forget")?.stepsDone, 8);
+  assert.equal(status.state, "partial", "unverified external copies keep the forget partial");
+  assert.ok(status.unverifiedCopies.includes("backup"));
+  const rows = feedbackRows(reopened);
+  assert.equal(rows.some((row) => row.id === "fb-jia"), false, "甲's physical W06 row is gone");
+  assert.equal(rows.find((row) => row.id === "fb-yi")?.state, "current", "乙's row remains current");
+  const evidence = reopened.evidence();
+  assert.equal(evidence.some((row) => row.id === ids.jia), false, "甲's evidence row is physically gone");
+  assert.equal(evidence.find((row) => row.id === ids.yi)?.state, "current");
+  assert.equal(evidence.find((row) => row.id === ids.photo)?.state, "current");
+  const book = new InterestBook(reopened, { now: () => now, timeZone: "Asia/Shanghai" });
+  assert.deepEqual(book.feedbackSummary().map((row) => row.targetId), ["watch_8"]);
+  assert.deepEqual(book.readPersonalization().interests.map((item) => item.label), ["摄影"]);
+  const allText = JSON.stringify(reopened.db.prepare("SELECT * FROM evidence_use").all());
+  assert.equal(allText.includes(`${MARK}-JIA-QUOTE`), false, "no forgotten target body copy remains in evidence");
+  assert.ok(allText.includes(`${MARK}-YI-QUOTE`), "乙's body copy remains in the shared root");
+});
+
+test("F/W12: purpose-scoped forget removes only that purpose; opening forget keeps learning feedback", (t) => {
+  const { store, now } = fixture(t);
+  const forget = requestForget({ store, now, targetId: "watch_7", purpose: "opening" });
+  assert.equal(forget.state, "clearing");
+  assert.equal(forget.invalidatedEvidence, 0);
+  assert.equal(feedbackRows(store).find((row) => row.id === "fb-jia")?.state, "current");
+  assert.equal(store.evidence().find((row) => row.rootId === "root-shared" && row.purpose === "feedback.style")?.state, "current");
+  assert.equal(store.evidence().find((row) => row.rootId === "root-photo")?.state, "current");
+  runCleanup(store, { now: () => now });
+  const book = new InterestBook(store, { now: () => now, timeZone: "Asia/Shanghai" });
+  assert.deepEqual(book.feedbackSummary().map((row) => row.targetId).sort(), ["watch_7", "watch_8"]);
+});
+
+test("F/W12: a restored backup replays the target-scoped deletion increment; the old shared-root backup cannot revive甲", (t) => {
+  const { dir, store, now, ids, backup, journal } = fixture(t, { backup: true });
+  const forget = requestForget({
+    store, now: now + 1_000, targetId: "watch_7", purpose: "all", journalFile: journal,
+  });
+  assert.equal(forget.state, "clearing");
+  runCleanup(store, { now: () => now + 1_000 });
+  store.close();
+  const restoredFile = join(dir, "restored.sqlite");
+  const restored = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: latestIncrementSeq(journal), now: () => now + 2_000,
+  });
+  assert.equal(restored.state, "complete");
+  assert.equal(restored.usable, true);
+  const copy = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, readOnly: true });
+  t.after(() => { try { copy.close(); } catch { /* closed */ } });
+  // The deletion increment re-applied the target scope.
+  const rows = copy.db.prepare("SELECT id, target_id, state FROM interest_feedback ORDER BY id").all() as { id: string; target_id: string; state: string }[];
+  assert.notEqual(rows.find((row) => row.id === "fb-jia")?.state, "current", "甲 is not revived");
+  assert.equal(rows.find((row) => row.id === "fb-yi")?.state, "current", "乙 survives the restore");
+  const evidence = copy.evidence();
+  assert.notEqual(evidence.find((row) => row.id === ids.jia)?.state, "current");
+  assert.equal(evidence.find((row) => row.id === ids.yi)?.state, "current");
+  assert.equal(evidence.find((row) => row.id === ids.photo)?.state, "current");
+  const book = new InterestBook(copy, { now: () => now + 2_000, timeZone: "Asia/Shanghai" });
+  assert.deepEqual(book.feedbackSummary().map((row) => row.targetId), ["watch_8"]);
+  assert.deepEqual(book.readPersonalization().interests.map((item) => item.label), ["摄影"]);
+});
