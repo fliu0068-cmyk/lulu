@@ -24,9 +24,45 @@ export function roleApplies(record: Pick<ResearchSourceRecord, "role" | "roleSco
   return record.roleScope.some((scope) => normalizeKey(scope) === wanted);
 }
 
-/** A known origin family with a non-unknown lineage can count once. */
-export function isIndependentSource(record: Pick<ResearchSourceRecord, "originFamily" | "lineage">): boolean {
+/**
+ * Missing identity evidence is never assumed verified. A record needs a
+ * source id, a known publisher/role, an origin family and a non-unknown
+ * lineage before it can contribute an independent family vote. A domain-like
+ * family alone does not make an unknown publisher independent.
+ */
+export function isIndependentSource(record: Pick<ResearchSourceRecord,
+  "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage">): boolean {
+  const publisher = record.publisher.trim();
+  if (!record.sourceId.trim() || !publisher || normalizeKey(publisher) === "unknown") return false;
+  if (record.role === "unknown") return false;
+  if (record.role === "official" && !record.roleScope.some((scope) => scope.trim() !== "")) return false;
   return record.originFamily !== null && record.originFamily.trim().length > 0 && record.lineage !== "unknown";
+}
+
+function canonicalQualificationScope(scope: readonly string[]): string[] {
+  return [...new Set(scope.map((entry) => normalizeKey(entry)).filter(Boolean))].sort();
+}
+
+/** Whether two records carry the same source identity/role qualification. */
+export function sameSourceQualification(
+  known: Pick<ResearchSourceRecord,
+    "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">,
+  next: Pick<ResearchSourceRecord,
+    "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">,
+): boolean {
+  const optional = (value: string | null | undefined): string | null => {
+    const trimmed = (value ?? "").trim();
+    return trimmed ? trimmed : null;
+  };
+  return known.sourceId.trim() === next.sourceId.trim()
+    && known.publisher.trim() === next.publisher.trim()
+    && known.role === next.role
+    && JSON.stringify(canonicalQualificationScope(known.roleScope))
+      === JSON.stringify(canonicalQualificationScope(next.roleScope))
+    && optional(known.originFamily) === optional(next.originFamily)
+    && known.lineage === next.lineage
+    && optional(known.originalUrl) === optional(next.originalUrl)
+    && known.sourceType === next.sourceType;
 }
 
 const NEGATION_PREFIXES = [
