@@ -1,2 +1,8 @@
 export type * from "./types.ts";
 export { Initiative } from "./initiative.ts";
+export {
+  LayerStore, LayerTx, StorageError, LAYER_FORMAT, LAYER_SCHEMA_VERSION, convertPreview, conversionReport,
+} from "./store/index.ts";
+export type {
+  ConversionOptions, ConversionReport, ObservationInput, HoldInput, ClarifyInput,
+} from "./store/index.ts";
