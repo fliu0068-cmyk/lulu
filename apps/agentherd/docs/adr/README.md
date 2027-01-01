@@ -186,3 +186,4 @@ Format and rules: [ADR 0001](0001-record-architecture-decisions.md).
 | [0180](0180-lulu-conversation-and-initiative.md) | Separate personal chat, proactive openings and reminders | Accepted |
 | [0181](0181-lulu-openclaw-runtime.md) | Use OpenClaw for a separate Lulu personal profile | Accepted |
 | [0182](0182-lulu-initiative-and-persona.md) | Keep initiative and persona independent of the host | Accepted |
+| [0183](0183-separate-research-from-openings.md) | Separate private research and reflection from proactive openings | Accepted |
