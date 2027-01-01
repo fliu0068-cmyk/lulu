@@ -372,6 +372,7 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
     let anyAttributable = false;
     const attributableIds: string[] = [];
     const contentIds: string[] = [];
+    const metaIds: string[] = [];
     for (const row of rows) {
       const attribution = evidenceAttribution(row, root, bulk);
       if (attribution.attributable) {
@@ -379,12 +380,19 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
         if (attribution.inScope) {
           attributableIds.push(String(row.id));
           if (!attribution.meta) contentIds.push(String(row.id));
+          else metaIds.push(String(row.id));
         } else exclusive = false;
       } else {
         exclusive = false;
       }
     }
-    if (!anyAttributable || contentIds.length === 0) continue;
+    // A target-linked exclusive root may contain only host completion
+    // metadata (no owner body). Still revoke that root: derived objects that
+    // were built from this relation must become unreadable, while shared
+    // roots keep the meta row and are handled row-by-row below.
+    const metaOnlyTargetRoot = bulk && exclusive && metaIds.length > 0 && contentIds.length === 0
+      && attributableIds.length === metaIds.length;
+    if ((!anyAttributable && !metaOnlyTargetRoot) || (contentIds.length === 0 && !metaOnlyTargetRoot)) continue;
     if (exclusive && attributableIds.length === rows.length) {
       try {
         const revoked = tx.revoke({ targetType: "evidence_root", targetId: root, reason: "owner_forget" });

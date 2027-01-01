@@ -830,9 +830,13 @@ function applySingleControl(
     if (scoped.revokedRoots > 0 || scoped.invalidatedDerived > 0) {
       tx.enqueueTask("recompute", "control_target", targets[0]!, 0, "forget:" + target);
     }
+    // Whole-item forget removes the target's control surface (grants,
+    // subscriptions, pending decisions/questions and links) regardless of the
+    // control's data-domain purpose. Purpose still scopes which W06/W09/W01
+    // learning/research/opening evidence is invalidated above; e.g. an
+    // opening-only forget keeps that target's learning feedback.
     const scopedDelete = (table: string, item: string) => {
-      if (purpose === "all") tx.db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(item);
-      else tx.db.prepare(`DELETE FROM ${table} WHERE target_id = ? AND (purpose = ? OR purpose = 'all')`).run(item, purpose);
+      tx.db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(item);
     };
     for (const item of targets) {
       const loggedEvents = targetEvents(tx, item);
@@ -844,13 +848,10 @@ function applySingleControl(
       scopedDelete("control_content", item);
       scopedDelete("control_registration", item);
       scopedDelete("control_decision", item);
-      if (purpose === "all") tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
-      if (purpose === "all") tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
-      else tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ? AND (purpose = ? OR purpose = 'all' OR purpose = 'control')").run(item, purpose);
-      if (purpose === "all") tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
-      else tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ? AND (purpose = ? OR purpose = 'all')").run(at, item, purpose);
-      if (purpose === "all") tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
-      else tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')").run(item, item, purpose);
+      tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
+      tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
+      tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
       for (const itemEvent of loggedEvents) {
         tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
           .run("control:forget:" + digest(item, itemEvent), at, currentRevision(tx), "forget");
