@@ -284,6 +284,60 @@ test("P03.b: stop research, forget an item, an explicit reminder and a short res
   assert.equal(env2.book.grants().find((grant) => grant.targetId === "B")?.expiresAt, env2.clock.at - HOUR);
 });
 
+test("P03.b: forgetting H preserves a shared input root and revokes H's exclusive root", (t) => {
+  const env = setup(t);
+  env.seed("H", "research");
+  env.seed("Z", "research");
+  const shared = env.observe("shared-input", "关注 H 和 Z 的公开更新", [
+    { kind: "watch", target: "H", purpose: "research", quote: "关注 H 和 Z 的公开更新" },
+    { kind: "watch", target: "Z", purpose: "research", quote: "关注 H 和 Z 的公开更新" },
+  ]);
+  const solo = env.observe("h-only-input", "只关注 H 的公开更新", [
+    { kind: "watch", target: "H", purpose: "research", quote: "只关注 H 的公开更新" },
+  ]);
+  assert.equal(shared.outcome, "applied");
+  assert.equal(solo.outcome, "applied");
+  assert.ok(shared.eventId && solo.eventId);
+  const sharedEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: shared.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "H", factId: "shared", signal: "practice", quoteSpan: "关注 H 和 Z 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  const soloEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: solo.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "H", factId: "solo", signal: "practice", quoteSpan: "只关注 H 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  assert.ok(sharedEvidence.evidence && soloEvidence.evidence);
+  const sharedDerived = env.store.addDerived({
+    type: "lulu.test.derived.v1", id: "shared-root-derived",
+    groups: [[{ kind: "evidence", id: sharedEvidence.evidence.id, revision: sharedEvidence.evidence.revision }]],
+  });
+  const soloDerived = env.store.addDerived({
+    type: "lulu.test.derived.v1", id: "solo-root-derived",
+    groups: [[{ kind: "evidence", id: soloEvidence.evidence.id, revision: soloEvidence.evidence.revision }]],
+  });
+  assert.equal(sharedDerived.outcome, "applied");
+  assert.equal(soloDerived.outcome, "applied");
+
+  const forgotten = env.observe("forget-h", "忘记 H 这项", [
+    { kind: "forget", target: "H", purpose: "all", quote: "忘记 H 这项" },
+  ]);
+  assert.equal(forgotten.results[0]!.result, "applied");
+  assert.equal(env.store.evidence().find((row) => row.id === sharedEvidence.evidence!.id)?.state, "current",
+    "a root shared with Z is not revoked by forgetting H");
+  assert.equal(env.store.currentDerived("shared-root-derived")?.state, "current");
+  assert.equal(env.store.evidence().find((row) => row.id === soloEvidence.evidence!.id)?.state, "invalid",
+    "H's exclusive root is still revoked");
+  assert.equal(env.store.currentDerived("solo-root-derived"), undefined);
+  assert.ok(env.store.tasks().some((task) =>
+    task.kind === "recompute" && task.targetType === "control_target" && task.targetId === "H"
+    && task.reason === "forget:H_shared_root"),
+  "shared root queues recompute instead of revoking");
+  assert.equal(env.open("H", "research").allowed, false);
+  assert.equal(env.open("Z", "research").allowed, true, "Z's independent permission and shared root survive");
+});
+
 test("P03.d: answers need trusted question context; ambiguous direction holds; only current unambiguous choices apply", (t) => {
   const env = setup(t);
   env.seed("A", "opening");
