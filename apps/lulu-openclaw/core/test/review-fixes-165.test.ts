@@ -147,3 +147,88 @@ test("PR165 review 3: a time-zone change does not retroactively apply to an alre
   assert.equal(after.activeDayId, "2027-01-04");
   assert.equal(snap(rollback.store).clock.trusted, false);
 });
+
+test("PR165 review 3B: same-zone configuration after a passed boundary preserves the due pending transition", (t) => {
+  const opened = Date.parse("2027-01-04T02:00:00Z");
+  const later = Date.parse("2027-01-05T02:00:00Z");
+  const boundary = Date.parse("2027-01-04T16:00:00Z");
+  const transitionEnd = Date.parse("2027-01-06T08:00:00Z");
+  const scheduled = () => {
+    const env = newStore(t);
+    env.store.transaction((tx) => ensureBudget(tx, { timeZone: "Asia/Shanghai" }));
+    env.clock.at = opened;
+    assert.equal(snap(env.store).activeDayId, "2027-01-04");
+    assert.equal(withTx(env.store, (tx) => configureBudget(tx, { timeZone: "America/Los_Angeles" })).outcome, "applied");
+    assert.equal(snap(env.store).pendingTimeZone, "America/Los_Angeles");
+    env.clock.at = later;
+    return env;
+  };
+  const directEnv = scheduled();
+  const directConfig = withTx(directEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" }));
+  assert.equal(directConfig.outcome, "applied");
+  const controlEnv = scheduled();
+  assert.equal(snap(controlEnv.store).day?.timeZone, "America/Los_Angeles");
+  assert.equal(withTx(controlEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" })).outcome, "applied");
+  const direct = snap(directEnv.store);
+  const control = snap(controlEnv.store);
+  for (const current of [direct, control]) {
+    assert.equal(current.activeDayId, "2027-01-05");
+    assert.equal(current.day?.timeZone, "America/Los_Angeles");
+    assert.equal(current.day?.transition, true);
+    assert.equal(current.day?.startsAt, boundary);
+    assert.equal(current.day?.endsAt, transitionEnd);
+    assert.equal(current.pendingTimeZone, "Asia/Shanghai");
+  }
+  const directKey = { jobId: "same-zone-direct", stepId: "research", meter: "research_model" as const };
+  const controlKey = { jobId: "same-zone-control", stepId: "research", meter: "research_model" as const };
+  assert.equal(withTx(directEnv.store, (tx) => reserve(tx, directKey)).outcome, "applied");
+  assert.equal(withTx(controlEnv.store, (tx) => reserve(tx, controlKey)).outcome, "applied");
+  for (const env of [directEnv, controlEnv]) env.clock.at = boundary + 24 * 3_600_000;
+  const directStill = snap(directEnv.store);
+  const controlStill = snap(controlEnv.store);
+  for (const current of [directStill, controlStill]) {
+    assert.equal(current.activeDayId, "2027-01-05");
+    assert.equal(current.day?.timeZone, "America/Los_Angeles");
+    assert.equal(current.day?.endsAt, transitionEnd);
+    assert.equal(current.byMeter.research_model.used, 1);
+    assert.equal(current.pendingTimeZone, "Asia/Shanghai");
+  }
+  for (const env of [directEnv, controlEnv]) env.clock.at = transitionEnd;
+  for (const current of [snap(directEnv.store), snap(controlEnv.store)]) {
+    assert.equal(current.day?.timeZone, "Asia/Shanghai");
+    assert.equal(current.day?.transition, true);
+    assert.equal(current.day?.startsAt, transitionEnd);
+    assert.equal(current.pendingTimeZone, null);
+  }
+
+  // Cancelling a pending future transition before its old-day boundary still works.
+  const cancelEnv = scheduled();
+  cancelEnv.clock.at = Date.parse("2027-01-04T10:00:00Z");
+  const cancelled = withTx(cancelEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" }));
+  assert.equal(cancelled.outcome, "applied");
+  const cancelledState = snap(cancelEnv.store);
+  assert.equal(cancelledState.activeDayId, "2027-01-04");
+  assert.equal(cancelledState.day?.timeZone, "Asia/Shanghai");
+  assert.equal(cancelledState.day?.endsAt, boundary);
+  assert.equal(cancelledState.pendingTimeZone, null);
+
+  // Rollback and clock suspension cannot cancel or rewrite the existing pending zone.
+  const rollbackEnv = scheduled();
+  rollbackEnv.clock.at = opened - 3_600_000;
+  const rollback = withTx(rollbackEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" }));
+  assert.equal(rollback.outcome, "denied");
+  assert.equal(rollback.reason, "clock_rollback");
+  assert.equal(snap(rollbackEnv.store).pendingTimeZone, "America/Los_Angeles");
+  assert.equal(snap(rollbackEnv.store).activeDayId, "2027-01-04");
+
+  const jumpEnv = scheduled();
+  jumpEnv.clock.at = later + 72 * 3_600_000;
+  const jumped = withTx(jumpEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" }));
+  assert.equal(jumped.outcome, "denied");
+  assert.equal(jumped.reason, "clock_jump");
+  assert.equal(snap(jumpEnv.store).pendingTimeZone, "America/Los_Angeles");
+  const suspended = withTx(jumpEnv.store, (tx) => configureBudget(tx, { timeZone: "Asia/Shanghai" }));
+  assert.equal(suspended.outcome, "denied");
+  assert.equal(suspended.reason, "clock_suspended");
+  assert.equal(snap(jumpEnv.store).pendingTimeZone, "America/Los_Angeles");
+});

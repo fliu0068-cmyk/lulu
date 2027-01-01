@@ -1005,17 +1005,12 @@ export function configureBudget(tx: LayerTx, input: ConfigureBudgetInput, config
         nextPendingRevision = null;
         changed = true;
       }
-    } else if (input.timeZone === meta.timeZone) {
-      if (meta.pendingTimeZone !== null) {
-        nextPendingZone = null;
-        nextPendingRevision = null;
-        changed = true;
-      }
     } else {
-      // The request may be the first budget operation after midnight. Close
-      // elapsed days under the old zone before queuing the new one; otherwise
-      // the pending zone would apply at an already-passed boundary. A clock
-      // rollback/jump must never be bypassed by configuring a zone.
+      // The request may be the first budget operation after midnight, and it
+      // may even name the current zone to cancel a pending change. Reconcile
+      // elapsed days under the current configuration before deciding whether
+      // that pending change already became due. A clock rollback/jump must
+      // never be bypassed by configuring a zone.
       const trust = trustClock(tx, now);
       meta = loadMeta(tx);
       if (!trust.trusted) {
@@ -1029,7 +1024,13 @@ export function configureBudget(tx: LayerTx, input: ConfigureBudgetInput, config
       nextZoneRevision = meta.zoneRevision;
       nextPendingZone = meta.pendingTimeZone;
       nextPendingRevision = meta.pendingZoneRevision;
-      if (input.timeZone !== meta.timeZone && meta.pendingTimeZone !== input.timeZone) {
+      if (input.timeZone === meta.timeZone) {
+        if (meta.pendingTimeZone !== null) {
+          nextPendingZone = null;
+          nextPendingRevision = null;
+          changed = true;
+        }
+      } else if (meta.pendingTimeZone !== input.timeZone) {
         nextPendingZone = input.timeZone;
         nextPendingRevision = meta.zoneRevision + 1;
         changed = true;
