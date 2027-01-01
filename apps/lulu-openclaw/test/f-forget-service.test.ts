@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { InterestBook, LayerStore } from "../core/index.ts";
+import { main, sessionKey, type Config, type TurnContext } from "../src/config.ts";
+import type { Layer10Options, ObservationCatalog } from "../src/observation/index.ts";
+import type { Model } from "../src/model.ts";
+import { Service, type Port } from "../src/service.ts";
+
+const EPOCH = Date.parse("2027-01-05T02:00:00.000Z");
+const DEVICE = "pet-device";
+const OWNER = "owner-jia";
+const generation = { ...main, storePath: "fixture", sessionId: "session", lifecycleRevision: null };
+const base: Config = {
+  enabled: true, ownerId: OWNER, deviceId: DEVICE, sessionKey, proactive: true, layer10: { observation: true, learning: true, research: false, opening: false, reflection: false, weixin_delivery: false } as any,
+  policy: { social: true, quietStart: 0, quietEnd: 0, idleMs: 0, cooldownMs: 0 },
+};
+const catalog: ObservationCatalog = {
+  targets: [{ id: "watch_7", label: "摄影器材周报" }, { id: "watch_8", label: "小说周报" }],
+  globalTargets: ["global"], newSlots: ["slot_1"],
+};
+const success = { success: true, messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }] };
+const LAYER = { observation: true, learning: true, research: false, opening: false, reflection: false, weixin_delivery: false };
+
+function requestOf(prompt: string) {
+  return JSON.parse(prompt.split("\n").at(-1)!) as {
+    format: string; now: number; catalog: ObservationCatalog;
+    events: { event: string; seq: number; text: string }[];
+    priorEvents: { event: string; seq: number }[];
+  };
+}
+function itemFor(event: { event: string }, overrides: Record<string, unknown> = {}) {
+  return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], requests: [], ...overrides };
+}
+
+function rig(t: TestContext, options: { config?: Partial<Config>; layer10?: Partial<Layer10Options> } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "lulu-f-forget-service-"));
+  const file = join(directory, "layer10.db");
+  let now = EPOCH;
+  const jobs = new Map<string, { job: Parameters<Port["schedule"]>[0]; dueAt: number }>();
+  const logs: string[] = [];
+  const prompts: string[] = [];
+  const calls: string[] = [];
+  let handler: Model = async (prompt) => {
+    const request = requestOf(prompt);
+    return { format: "observation.v2", items: request.events.map((event) => itemFor(event)) };
+  };
+  const port: Port = {
+    directory, signal: new AbortController().signal, now: () => now,
+    log: (event) => { logs.push(event); },
+    schedule: (job) => {
+      const delay = "delayMs" in job ? job.delayMs : Math.max(0, job.atMs - now);
+      jobs.set(job.id, { job, dueAt: now + delay });
+    },
+    capture: async () => generation,
+    session: async () => ({ sessionId: "session", updatedAt: EPOCH }),
+    post: async () => ({ status: "posted", delivered: false }),
+    model: async (prompt, signal) => {
+      calls.push(prompt.split("\n")[0]!);
+      prompts.push(prompt);
+      return handler(prompt, signal);
+    },
+  };
+  const config: Config = { ...base, ...(options.config ?? {}) };
+  const layer10: Layer10Options = { file, create: true, catalog, observationFormat: "v2", ...(options.layer10 ?? {}) };
+  const service = new Service(config, port, { layer10 });
+  t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
+  async function runDue() {
+    for (let guard = 0; guard < 60; guard++) {
+      let next: [string, { job: Parameters<Port["schedule"]>[0]; dueAt: number }] | undefined;
+      for (const entry of jobs) {
+        if (entry[1].dueAt <= now && (!next || entry[1].dueAt < next[1].dueAt || (entry[1].dueAt === next[1].dueAt && entry[0] < next[0]))) next = entry;
+      }
+      if (!next) return;
+      jobs.delete(next[0]);
+      await next[1].job.run();
+    }
+    throw Error("runDue did not settle");
+  }
+  function prepareTurn(id: string, text: string) {
+    const ctx: TurnContext & { runId: string } = { ...main, requesterDeviceId: DEVICE, trigger: "user", runId: "run-" + id, sessionId: "session" };
+    const prompt = service.prepare({ currentUserMessage: text, currentUserMessageId: id }, ctx);
+    return { ctx, prompt };
+  }
+  function finishTurn(ctx: TurnContext & { runId: string }) {
+    service.finish(success, { ...ctx, completedTurn: { sessionId: "session", entryId: "entry-" + ctx.runId } });
+  }
+  function inspect<T>(fn: (store: LayerStore) => T): T {
+    const state = service.layer10State();
+    assert.ok(state);
+    const store = LayerStore.open({ file: state.file, scopeRef: state.scopeRef, bindingEpoch: state.bindingEpoch, readOnly: true });
+    try { return fn(store); } finally { store.close(); }
+  }
+  return {
+    service, logs, prompts,
+    advance: (ms: number) => { now += ms; },
+    runDue, setModel: (next: Model) => { handler = next; }, prepareTurn, finishTurn, request: requestOf, inspect,
+  };
+}
+
+/** Synthetic E1: two targets甲/乙 + independent interest, scripted observation.v2. */
+async function harness(t: TestContext) {
+  const r = rig(t);
+  const batch = async (key: string, text: string, select: (event: { event: string; text: string }) => Record<string, unknown>) => {
+    r.setModel(async (prompt) => {
+      const req = r.request(prompt);
+      return { format: "observation.v2" as const, items: req.events.map((event) => itemFor(event, select(event))) };
+    });
+    const run = r.prepareTurn(key, text);
+    r.finishTurn(run.ctx);
+    r.advance(2200);
+    await r.runDue();
+    return r.service.layer10State()!.batches.at(-1)?.outcome;
+  };
+  await batch("like", "我一直喜欢摄影。", (event) => ({ interests: [{ label: "摄影", signal: "explicit", quote: event.text }] }));
+  await batch("style", "摄影器材周报以后请先说结论。", (event) => ({ feedback: [{ target: "watch_7", axis: "style", value: "correction", quote: event.text }] }));
+  await batch("other", "小说周报的写法我很喜欢。", (event) => ({ feedback: [{ target: "watch_8", axis: "style", value: "positive", quote: event.text }] }));
+  return { r, batch };
+}
+
+function read(r: ReturnType<typeof rig>) {
+  return r.inspect((store) => {
+    const book = new InterestBook(store, { now: () => EPOCH + 1_000_000, timeZone: "Asia/Shanghai" });
+    const view = book.readPersonalization({ now: EPOCH + 1_000_000 });
+    const feedback: [string, string, number][] = view.feedback.map((row) => [row.targetId, row.value, row.count]);
+    const exists = (table: string) => !!store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+    const control = exists("control_log") ? (store.db.prepare("SELECT action, result FROM control_log ORDER BY id").all() as { action: string; result: string }[]).map((x) => [x.action, x.result]) : [];
+    const forgetRuns = exists("w12_cleanup_run") ? (store.db.prepare("SELECT kind, state FROM w12_cleanup_run WHERE kind='forget'").all() as { kind: string; state: string }[]).map((x) => [x.kind, x.state]) : [];
+    return { feedback, feedbackInExpression: view.feedback.length, control, forgetRuns };
+  });
+}
+
+test("R2 inbound observation forget immediately refuses甲 feedback and creates W12 run", async (t) => {
+  const { r, batch } = await harness(t);
+  const before = read(r);
+  assert.deepEqual(before.feedback.map((x) => x[0]), ["watch_7", "watch_8"]);
+  await batch("control", "忘记关于摄影器材周报的全部记录，包括我给过的表达反馈。", (event) => ({
+    controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: event.text }],
+  }));
+  const afterRead = read(r);
+  assert.deepEqual(afterRead.control.at(-1), ["forget", "applied"]);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"), "forgotten target feedback is never readable");
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"), "independent target feedback survives");
+  assert.equal(afterRead.feedbackInExpression, 1);
+  assert.ok(afterRead.forgetRuns.length >= 1, "the applied forget starts a W12 run");
+  const interests = r.inspect((store) => new InterestBook(store, { now: () => EPOCH + 1_000_000, timeZone: "Asia/Shanghai" }).readPersonalization({ now: EPOCH + 1_000_000 }).interests.map((x) => x.label));
+  assert.deepEqual(interests, ["摄影"], "independent interest survives");
+});
+
+test("R4 Service.forget(targetId only) scopes feedback and creates a real forget run", async (t) => {
+  const { r } = await harness(t);
+  const result = r.service.forget({ targetId: "watch_7" });
+  assert.ok(result);
+  assert.ok(result.revokedRoots >= 1, "target-only forget resolves affected feedback roots");
+  const afterRead = read(r);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"), "forgotten target feedback is gone after target-only Service.forget");
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"), "other target feedback survives");
+  assert.equal(afterRead.feedbackInExpression, 1);
+  assert.ok(afterRead.forgetRuns.length >= 1);
+});
+
+test("R5 distinct-root extra evidenceRoot still removes only甲 and preserves乙", async (t) => {
+  const { r } = await harness(t);
+  const root = r.inspect((store) => (store.db.prepare("SELECT root_id FROM interest_feedback WHERE target_id='watch_7' LIMIT 1").get() as { root_id: string } | undefined)?.root_id);
+  assert.ok(root);
+  const result = r.service.forget({ targetId: "watch_7", evidenceRoots: [root] });
+  assert.ok(result);
+  const afterRead = read(r);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"));
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"));
+  assert.equal(afterRead.feedbackInExpression, 1);
+});
+
+test("R9 shared message inbound forget removes only甲 and preserves乙 evidence/feedback", async (t) => {
+  const r = rig(t);
+  const batch = async (key: string, text: string, select: (event: { event: string; text: string }) => Record<string, unknown>) => {
+    r.setModel(async (prompt) => {
+      const req = r.request(prompt);
+      return { format: "observation.v2" as const, items: req.events.map((event) => itemFor(event, select(event))) };
+    });
+    const run = r.prepareTurn(key, text);
+    r.finishTurn(run.ctx);
+    r.advance(2200);
+    await r.runDue();
+  };
+  await batch("like", "我一直喜欢摄影。", (event) => ({ interests: [{ label: "摄影", signal: "explicit", quote: event.text }] }));
+  await batch("both", "摄影器材周报以后请先说结论。小说周报的写法我很喜欢。", (event) => ({
+    feedback: [
+      { target: "watch_7", axis: "style", value: "correction", quote: "摄影器材周报以后请先说结论。" },
+      { target: "watch_8", axis: "style", value: "positive", quote: "小说周报的写法我很喜欢。" },
+    ],
+  }));
+  const distinct = r.inspect((store) => Number((store.db.prepare("SELECT count(DISTINCT root_id) AS n FROM interest_feedback").get() as { n: number }).n));
+  assert.equal(distinct, 1);
+  const root = r.inspect((store) => (store.db.prepare("SELECT root_id FROM interest_feedback WHERE target_id='watch_7' LIMIT 1").get() as { root_id: string }).root_id);
+  await batch("control", "忘记关于摄影器材周报的全部记录，包括我给过的表达反馈。", (event) => ({
+    controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: event.text }],
+  }));
+  const afterRead = read(r);
+  assert.deepEqual(afterRead.control.at(-1), ["forget", "applied"]);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"));
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"), "shared message keeps乙's feedback");
+  assert.equal(afterRead.feedbackInExpression, 1);
+  const rootStill = r.inspect((store) => !!store.db.prepare("SELECT 1 FROM interest_feedback WHERE target_id='watch_8' AND root_id = ?").get(root));
+  assert.equal(rootStill, true, "the shared message root remains for乙");
+});
+
+test("R10 shared message Service.forget(targetId only) removes only甲", async (t) => {
+  const r = rig(t);
+  const batch = async (key: string, text: string, select: (event: { event: string; text: string }) => Record<string, unknown>) => {
+    r.setModel(async (prompt) => {
+      const req = r.request(prompt);
+      return { format: "observation.v2" as const, items: req.events.map((event) => itemFor(event, select(event))) };
+    });
+    const run = r.prepareTurn(key, text);
+    r.finishTurn(run.ctx);
+    r.advance(2200);
+    await r.runDue();
+  };
+  await batch("like", "我一直喜欢摄影。", (event) => ({ interests: [{ label: "摄影", signal: "explicit", quote: event.text }] }));
+  await batch("both", "摄影器材周报以后请先说结论。小说周报的写法我很喜欢。", (event) => ({
+    feedback: [
+      { target: "watch_7", axis: "style", value: "correction", quote: "摄影器材周报以后请先说结论。" },
+      { target: "watch_8", axis: "style", value: "positive", quote: "小说周报的写法我很喜欢。" },
+    ],
+  }));
+  const result = r.service.forget({ targetId: "watch_7" });
+  assert.ok(result);
+  const afterRead = read(r);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"));
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"));
+  assert.equal(afterRead.feedbackInExpression, 1);
+});
+
+test("R11 shared-root extra evidenceRoot is target-scoped:乙 survives", async (t) => {
+  const r = rig(t);
+  const batch = async (key: string, text: string, select: (event: { event: string; text: string }) => Record<string, unknown>) => {
+    r.setModel(async (prompt) => {
+      const req = r.request(prompt);
+      return { format: "observation.v2" as const, items: req.events.map((event) => itemFor(event, select(event))) };
+    });
+    const run = r.prepareTurn(key, text);
+    r.finishTurn(run.ctx);
+    r.advance(2200);
+    await r.runDue();
+  };
+  await batch("like", "我一直喜欢摄影。", (event) => ({ interests: [{ label: "摄影", signal: "explicit", quote: event.text }] }));
+  await batch("both", "摄影器材周报以后请先说结论。小说周报的写法我很喜欢。", (event) => ({
+    feedback: [
+      { target: "watch_7", axis: "style", value: "correction", quote: "摄影器材周报以后请先说结论。" },
+      { target: "watch_8", axis: "style", value: "positive", quote: "小说周报的写法我很喜欢。" },
+    ],
+  }));
+  const root = r.inspect((store) => (store.db.prepare("SELECT root_id FROM interest_feedback WHERE target_id='watch_7' LIMIT 1").get() as { root_id: string }).root_id);
+  const result = r.service.forget({ targetId: "watch_7", evidenceRoots: [root] });
+  assert.ok(result);
+  const afterRead = read(r);
+  assert.ok(!afterRead.feedback.some((x) => x[0] === "watch_7"), "甲 is removed");
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"), "extra root must not delete乙");
+  assert.equal(afterRead.feedbackInExpression, 1);
+});
+
+test("stop-only contrast: stopping a push preserves both feedbacks and creates no forget run", async (t) => {
+  const { r, batch } = await harness(t);
+  await batch("control", "以后别主动推摄影器材周报了。", (event) => ({
+    controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: event.text }],
+  }));
+  const afterRead = read(r);
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_7"), "normal stop preserves learning");
+  assert.ok(afterRead.feedback.some((x) => x[0] === "watch_8"));
+  assert.equal(afterRead.forgetRuns.length, 0);
+});

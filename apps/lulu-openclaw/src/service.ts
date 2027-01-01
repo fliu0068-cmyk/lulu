@@ -401,6 +401,11 @@ export class Service {
         // are reconciled, never re-sent; this is a no-op when opening/
         // publication is not wired.
         onApplied: () => { this.#enforceWithdrawals(); },
+        // W03 → W12: an inbound forget that committed its immediate refusal
+        // starts the restartable forget run right away. The run's cleanup is
+        // idempotent; if this callback is lost to a crash, startup
+        // maintenance still clears invalid W01/W06/W09 rows.
+        onForget: (forgets) => { this.#forgetAppliedControls(forgets); },
       });
       if (this.#formal) this.#startLayer10(port);
     }
@@ -1405,12 +1410,32 @@ export class Service {
     }
   }
 
+  /** W03 observation forget → W12 run: targets are already scoped and
+   *  immediately refused in the commit transaction; this records the durable
+   *  run and drives the ordered cleanup. */
+  #forgetAppliedControls(forgets: readonly { target: string; purpose: string }[]) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || !this.#formal || this.#closed || forgets.length === 0) return;
+    try {
+      for (const forget of forgets) {
+        requestForget({
+          store: handle.store, now: this.#port.now(),
+          targetId: forget.target, purpose: forget.purpose, reason: "owner_control_forget",
+        });
+      }
+      this.#maintain(this.#port);
+    } catch {
+      this.#port.log("layer10-forget-unavailable");
+    }
+  }
+
   /**
-   * W12 C12 forget entry. Selectors are the same bounded ids W12 owns; the
-   * block→reconcile→cleanup maintenance runs immediately afterwards.
+   * W12 C12 forget entry. Selectors are the same bounded ids W12 owns; a
+   * target-only call resolves the target's W06/W01/W09/W08/W10 rows by
+   * scope. The block→reconcile→cleanup maintenance runs immediately.
    */
   forget(input: {
-    targetId?: string; evidenceRoots?: readonly string[]; experienceIds?: readonly string[];
+    targetId?: string; purpose?: string; evidenceRoots?: readonly string[]; experienceIds?: readonly string[];
     attemptIds?: readonly string[]; contentKeys?: readonly string[]; reason?: string;
   } = {}): ForgetResult | undefined {
     const handle = this.#layer10?.storeHandle();
