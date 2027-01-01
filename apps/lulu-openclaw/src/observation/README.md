@@ -25,18 +25,15 @@ const service = new Service(config, port, {
 `Service.layer10State()` exposes counts, batch boundaries, scheduler delay and
 store health for tests and diagnostics; it never returns owner text.
 
-**Plugin entry (temporary operator opt-in).** The plugin configuration schema
-is out of W02's write scope, so `index.ts` reads these environment variables
-until W12 adds a real configuration field:
-
-| Variable | Effect |
-| --- | --- |
-| `LULU_LAYER10=1` | Enable the capability with the default private directory `<stateDir>/lulu/layer10`. |
-| `LULU_LAYER10_STORE_DIR=/private/path` | Enable it with an explicit private directory. |
-| `LULU_LAYER10_PROVISION=1` | Also allow creating the store for a binding that has none. Leave unset on normal startup. |
-
-If neither enabling variable is set, no layer-10 store is opened and no
-layer-10 job is scheduled.
+**Ordinary plugin entry is deliberately not wired yet.** `index.ts` does not
+read `LULU_LAYER10*` environment variables and does not pass a `layer10`
+option to `Service`. A stray `LULU_LAYER10=0` value, a pre-created store
+directory, or a residual provisioning flag therefore cannot select the new
+observer, open/create its store, or suppress the preview classifier. W12 owns
+the formal capability configuration and host wiring; until then only explicit
+`ServiceOptions.layer10` injection in an embedder or test enables W02. Without
+that explicit option no layer-10 store is opened and no layer-10 job is
+scheduled.
 
 ## Store identity and open rules
 
