@@ -396,9 +396,18 @@ function startTestControl(
             return;
           } else if (url === "/source-metadata") {
             if (!testSourceFixture()) throw Error("source_fixture_disabled");
+            if (data.canonicalUrl !== undefined) {
+              if (data.canonicalUrl === null) {
+                syntheticPublicationCanonicalUrl = null;
+              } else if (typeof data.canonicalUrl === "string" && /^https:\/\//u.test(data.canonicalUrl)) {
+                syntheticPublicationCanonicalUrl = data.canonicalUrl;
+              } else {
+                throw Error("bad_canonicalUrl");
+              }
+            }
             if (data.metadata === null) {
               syntheticPublicationMetadata = null;
-            } else {
+            } else if (data.metadata !== undefined) {
               const value = data.metadata;
               if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("bad_metadata");
               const input = value as Record<string, unknown>;
@@ -435,7 +444,9 @@ function startTestControl(
               }
               syntheticPublicationMetadata = metadata as HostSourceMetadata;
             }
-            reply(response, 200, { metadata: syntheticPublicationMetadata });
+            reply(response, 200, {
+              metadata: syntheticPublicationMetadata, canonicalUrl: syntheticPublicationCanonicalUrl,
+            });
             return;
           } else if (url === "/channel-policy") {
             if (!channelSeam) throw Error("channel_seam_disabled");
@@ -532,6 +543,11 @@ let syntheticSourceVariant = 0;
 // publication re-read mirror. It is only writable through the loopback test
 // control endpoint while LULU_TEST_SOURCE_FIXTURE=1; production never sets it.
 let syntheticPublicationMetadata: HostSourceMetadata | null = null;
+// Test-only canonical-URL override for the synthetic publication re-read
+// mirror. It simulates a redirect/final-address change while the synthetic
+// body stays identical. Writable only through the loopback test control
+// endpoint while LULU_TEST_SOURCE_FIXTURE=1; production never sets it.
+let syntheticPublicationCanonicalUrl: string | null = null;
 
 /** Public sentence carried by the synthetic full-text pages. It is only a
  *  fixture; a test-only scripted extractor may return it as a claim quote. */
@@ -696,6 +712,8 @@ export function syntheticPublicationRecheck(options: {
   readonly origins: readonly string[];
   readonly terms: readonly string[];
   readonly metadata?: (canonicalUrl: string) => HostSourceMetadata | null;
+  /** Test-only final-address override; absent leaves the requested URL in place. */
+  readonly canonicalUrl?: () => string | null;
 }): PublicationRecheck {
   const adapter: SourceAdapter = {
     id: "lulu-openclaw-publication-read-synthetic",
@@ -710,10 +728,14 @@ export function syntheticPublicationRecheck(options: {
         return { ok: false, reason: "not_readable" };
       }
       const metadata = options.metadata?.(request.canonicalUrl) ?? null;
+      const html = syntheticSourceHtml(url);
+      const supportClaims = process.env[TEST_CLAIM_EXTRACTOR_ENV] === "1"
+        ? syntheticClaimExtractor({ text: html } as Parameters<FullTextClaimExtractor>[0])
+        : undefined;
       return {
         ok: true,
         value: {
-          canonicalUrl: request.canonicalUrl,
+          canonicalUrl: options.canonicalUrl?.() ?? request.canonicalUrl,
           ...(metadata?.sourceId ?? request.sourceId
             ? { sourceId: metadata?.sourceId ?? request.sourceId ?? undefined } : {}),
           ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),
@@ -727,7 +749,8 @@ export function syntheticPublicationRecheck(options: {
           ...(metadata && metadata.identityVerified !== undefined ? { identityVerified: metadata.identityVerified } : {}),
           sourceType: metadata?.sourceType ?? request.sourceType,
           parserVersion: SOURCE_PARSER_VERSION,
-          html: syntheticSourceHtml(url),
+          html,
+          ...(supportClaims ? { claims: supportClaims } : {}),
         },
       };
     },
@@ -1631,6 +1654,7 @@ export function register(api: OpenClawPluginApi) {
                     origins: hostRegistry.origins,
                     terms: [...new Set(sources.map((source) => source.query ?? source.topic).filter((term) => term.trim()))],
                     metadata: (canonicalUrl) => syntheticPublicationMetadata ?? hostRegistry.metadata(canonicalUrl),
+                    canonicalUrl: () => syntheticPublicationCanonicalUrl,
                   })
                   : publicationRecheck({
                     store: env.store, controls: env.controls, now: env.now, sources,
