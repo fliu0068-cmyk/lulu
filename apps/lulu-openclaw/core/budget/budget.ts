@@ -954,7 +954,8 @@ export function recoverStarted(tx: LayerTx, config: BudgetConfig = {}): BudgetCo
   const started = tx.db.prepare("SELECT * FROM budget_entry WHERE state = 'started'").all() as Row[];
   if (started.length > 0) {
     tx.db.prepare(`UPDATE budget_entry SET state = 'unknown', outcome = 'unknown',
-      next_condition = 'reconcile_started_step', updated_at = ?, revision = revision + 1
+      cost_unknown = 1, usage_unknown = 1, next_condition = 'reconcile_started_step',
+      updated_at = ?, revision = revision + 1
       WHERE state = 'started'`).run(now);
     bumpRevision(tx, now);
   }
@@ -983,7 +984,7 @@ export function markStartedUnknown(tx: LayerTx, config: BudgetConfig = {}): Retu
 export function configureBudget(tx: LayerTx, input: ConfigureBudgetInput, config: BudgetConfig = {}): BudgetCommandResult {
   ensureBudget(tx, config);
   const now = tx.now();
-  const meta = loadMeta(tx);
+  let meta = loadMeta(tx);
   const nextLimits = input.limits ? resolveLimits(meta.limits, input.limits) : { ...meta.limits };
   let nextZone = meta.timeZone;
   let nextZoneRevision = meta.zoneRevision;
@@ -1010,10 +1011,29 @@ export function configureBudget(tx: LayerTx, input: ConfigureBudgetInput, config
         nextPendingRevision = null;
         changed = true;
       }
-    } else if (meta.pendingTimeZone !== input.timeZone) {
-      nextPendingZone = input.timeZone;
-      nextPendingRevision = meta.zoneRevision + 1;
-      changed = true;
+    } else {
+      // The request may be the first budget operation after midnight. Close
+      // elapsed days under the old zone before queuing the new one; otherwise
+      // the pending zone would apply at an already-passed boundary. A clock
+      // rollback/jump must never be bypassed by configuring a zone.
+      const trust = trustClock(tx, now);
+      meta = loadMeta(tx);
+      if (!trust.trusted) {
+        return {
+          ...resultBase(meta, openDay(tx)?.dayId ?? null), outcome: "denied", reason: trust.reason,
+          nextCondition: trust.reason === "clock_suspended" || trust.reason === "clock_jump"
+            ? "reconcile_clock" : "clock_recovers",
+        };
+      }
+      nextZone = meta.timeZone;
+      nextZoneRevision = meta.zoneRevision;
+      nextPendingZone = meta.pendingTimeZone;
+      nextPendingRevision = meta.pendingZoneRevision;
+      if (input.timeZone !== meta.timeZone && meta.pendingTimeZone !== input.timeZone) {
+        nextPendingZone = input.timeZone;
+        nextPendingRevision = meta.zoneRevision + 1;
+        changed = true;
+      }
     }
   }
   if (input.maxClockAdvanceMs !== undefined) {
