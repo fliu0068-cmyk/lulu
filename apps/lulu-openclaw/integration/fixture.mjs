@@ -199,6 +199,10 @@ export async function startPluginHost({
   const hooks = new Map();
   const tools = new Map();
   const services = new Map();
+  // Scripted layer-10 observation items for each batched event (same shape as
+  // the gateway fixture's plan.layer10Items). Tests only; unset means the
+  // valid empty observation is returned.
+  const plan = { layer10Items: undefined };
   const abort = new AbortController();
   let now = T0;
   const pluginConfig = {
@@ -229,9 +233,13 @@ export async function startPluginHost({
             const events = Array.isArray(parsed.events) ? parsed.events : [];
             text = JSON.stringify({
               format: "observation.v2",
-              items: events.map((event) => ({
-                event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], requests: [],
-              })),
+              items: events.map((event, index) => {
+                const override = Array.isArray(plan.layer10Items) ? plan.layer10Items[index] : undefined;
+                return {
+                  event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], requests: [],
+                  ...(override && typeof override === "object" ? override : {}),
+                };
+              }),
             });
           }
           return {
@@ -290,6 +298,31 @@ export async function startPluginHost({
     }
     return result.details;
   }
+  async function dueObservationJobs() {
+    for (let guard = 0; guard < 30; guard++) {
+      const due = [...jobs].filter(([id, entry]) =>
+        (id.startsWith("lulu-observe:") || id === "lulu-layer10-batch") && entry.dueAt <= now);
+      if (due.length === 0) return;
+      for (const [id] of due) {
+        const entry = jobs.get(id);
+        jobs.delete(id);
+        await entry.job.run();
+      }
+    }
+    throw Error("observation jobs did not settle");
+  }
+  // One real owner turn with scripted observation items. The model, Service,
+  // W02 observer, W03/W06 books and SQLite are the real documented path.
+  async function message(text, items) {
+    plan.layer10Items = items;
+    const ctx = admit(text);
+    fire("agent_end", { success: true, messages: [{ role: "assistant", stopReason: "stop" }] }, {
+      ...ctx, completedTurn: { sessionId: ctx.sessionId, entryId: "entry-" + ctx.runId },
+    });
+    now += 2_500;
+    await dueObservationJobs();
+    plan.layer10Items = undefined;
+  }
   async function runJob(id) {
     const entry = jobs.get(id);
     if (!entry) throw Error("scheduled job " + id + " does not exist");
@@ -297,11 +330,11 @@ export async function startPluginHost({
     return entry;
   }
   return {
-    dir, stateDir, layer10Root, logs, jobs, tools, hooks, pluginConfig, service,
+    dir, stateDir, layer10Root, logs, jobs, tools, hooks, pluginConfig, service, plan,
     get now() { return now; },
     advance(ms) { now += ms; },
     setNow(value) { now = value; },
-    admit, delegate, fire, runJob,
+    admit, delegate, fire, runJob, message, dueObservationJobs,
     async runResearch() { return runJob("lulu-research"); },
     async db() {
       const files = (await readdir(layer10Root)).filter((name) => name.endsWith(".db"));
