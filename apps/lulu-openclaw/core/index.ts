@@ -6,3 +6,4 @@ export {
 export type {
   ConversionOptions, ConversionReport, ObservationInput, HoldInput, ClarifyInput,
 } from "./store/index.ts";
+export * from "./controls/index.ts";

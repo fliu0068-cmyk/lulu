@@ -165,6 +165,17 @@ The layer-10 tests use synthetic identities, temporary SQLite files, a fixed
 clock and child processes that exit at a declared boundary. They do not
 exercise a real channel, model, phone or personal profile. W02 adds an
 opt-in layer-10 observer (`src/observation/`) that uses this store for
-admission and joint observation; control, budget and publication semantics
-belong to later packages. See
+admission and joint observation. W03 adds `core/controls/` on top of the same
+store and transaction: the purpose matrix (`opening`, `research`, `learning`,
+`reflection`, `all`; explicit reminders excluded), ordered verified controls,
+scoped local holds, one-time clarification, withdrawal/correction/forgetting,
+explicit aliases and unverified repair. W03 creates its own tables lazily on
+the W01 connection, never alters `core/store/**`, and is called by W02's
+`commitObservation` callback so observation, holds and controls commit or
+roll back together. `ControlBook.evaluate` checks identity, pending
+inputs/unverified risk, holds, current restrictions, skipped/invalidated
+content and a current grant before an optional action; `grant`,
+`registerContent`, `addAlias`, `submitResult`, question and repair methods
+are the C03 surface for W06/W08/W10/W11. Budget and publication semantics
+belong to later packages. See [controls/README.md](controls/README.md) and
 [src/observation/README.md](../src/observation/README.md).

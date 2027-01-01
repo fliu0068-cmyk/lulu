@@ -168,6 +168,16 @@ The observer writes only:
      target and purpose have more than one kind; `verified_control:amend` on
      `(target, "all")`; `unresolved:<reason>` on each target, or on target `*`
      when the scope is unbounded.
+   - W03 `applyObservationControls(tx, ...)` with the validated controls,
+     unresolved items, amends and verified owner text (and optional
+     `contentInstance` / `ambiguity` context from `Layer10Options`). W03
+     lazily creates its own `control_*` tables on the same W01 connection,
+     writes real purpose grants/restrictions/holds/questions and bumps
+     `control_revision` only for real control state changes. The W02 evidence,
+     derived proposal and placeholder holds remain for audit; W03 tables are
+     authoritative for purpose checks. A placeholder is ignored by
+     `ControlBook.evaluate` once a matching W03 control was applied for that
+     incident.
 6. `putHold` with `(target "*", purpose "all")` for never-completed
    registration gaps (`owner_input_missing_source_id`, `owner_input_missing_text`,
    `owner_input_too_large`, `ambiguous_owner_admission`, `admission_overflow`).
@@ -179,25 +189,31 @@ later identical-text events are applied but cannot add new evidence/proposals
 resolved without another model call). One message, its summaries and a replay
 therefore never become independent support.
 
-The observer **never** writes control/grant/suppression rows, policy or
-control revisions (except the W01 `beginSession` bump), opening attempts,
-publications, lifecycle/deletion, or the preview `Ledger`. Model output cannot
-write authority.
+The observer itself never decides or writes authority from model output. It
+passes only parsed, owner-literal verified proposals to W03 inside the same
+B transaction; W03 applies grants/restrictions only where its own purpose,
+scope and evidence checks hold. The observer still never writes opening
+attempts, publications, lifecycle/deletion or the preview `Ledger`; W03 never
+opens, researches, publishes or touches explicit reminders.
 
 ## Known gaps (owned by later packages)
 
-- W03: concrete control application, clarifications, `resume`/`skip_once`,
-  conflict resolution and reconciliation of `unverified` inputs; today a
-  verified stop is only a protective hold plus an inert proposal.
+- W03 is implemented in `core/controls/` (purpose matrix, ordered controls,
+  scoped holds, one-time clarification, `resume`/`skip_once`, forget/correct,
+  aliases and unverified repair). Its `contentInstance` and `ambiguity`
+  callbacks are opt-in `Layer10Options`; W10/W11 must supply real content
+  instances and W12 must expose the formal configuration surface.
 - W04: budget reservation/settlement; no shared quota is consumed here.
 - W05: Python is not required or called. Unresolved risk is still held.
 - W06: interest/feedback interpretation, retention and independent-support
   counting; W02 only records quote evidence and derived proposals (with a
   7-day cap on inferred interest/feedback quotes).
 - W11: layer-10 publication checks/attempt receipts; `postSessionNotice`
-  stays on the preview path.
-- W12: real configuration surface (the environment variables above are
-  temporary), full retention/deletion and recovery from the host transcript.
+  stays on the preview path. W10/W11 must call `ControlBook.evaluate`
+  (opening/publish purposes) before acting.
+- W12: real capability configuration surface and ordinary-host wiring (the
+  host remains deliberately unwired until then), full retention/deletion and
+  recovery from the host transcript.
 - The program-issued candidate catalog defaults to empty, so in production
   without a catalog a model cannot name a concrete control target; the
   placeholder `urgent` predicate default is false. W03/W07 should supply both.
