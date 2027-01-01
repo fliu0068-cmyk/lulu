@@ -328,7 +328,9 @@ export class HostSourceAdapter implements SourceAdapter {
       const candidate: SourceSearchCandidate = {
         canonicalUrl: url.url,
         sourceType,
-        identityVerified: Boolean(metadata?.identityVerified !== false && metadata?.sourceId),
+        // Only explicit host verification counts; an omitted flag is missing
+        // identity evidence, not an implied pass.
+        identityVerified: metadata?.identityVerified === true && Boolean(metadata.sourceId),
         ...(title !== undefined ? { title } : {}),
         ...(metadata?.sourceId ? { sourceId: metadata.sourceId } : {}),
         ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),

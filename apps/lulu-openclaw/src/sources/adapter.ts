@@ -159,7 +159,14 @@ export class LocalSourceAdapter implements SourceAdapter {
         if (!candidate.matchTerms) return true;
         return candidate.matchTerms.some((term) => wanted.has(termKey(term)));
       })
-      .map(({ matchTerms: _matchTerms, ...candidate }) => candidate);
+      .map(({ matchTerms: _matchTerms, ...candidate }) => ({
+        ...candidate,
+        // The local fixture adapter represents already-declared synthetic
+        // sources. An unspecified flag therefore keeps the historical fixture
+        // behaviour; a real adapter and the policy still require an explicit
+        // true, and explicit false remains unverified.
+        identityVerified: candidate.identityVerified === undefined ? true : candidate.identityVerified,
+      }));
     const payload: SourceSearchPayload = { candidates };
     if (outcome.kind === "truncated") {
       return { ok: true, value: payload, truncated: true, cursor: outcome.cursor ?? "search-cursor" };
