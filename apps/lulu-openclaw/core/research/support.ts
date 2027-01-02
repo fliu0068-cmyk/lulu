@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import type {
-  ResearchClaimVerdict, ResearchLaterResult, ResearchSourceRecord, ResearchSubjectKind,
+  ResearchClaimVerdict, ResearchLaterResult, ResearchSourcePlanRecord, ResearchSourceRecord, ResearchSubjectKind,
 } from "./types.ts";
 
 export function researchDigest(...items: (string | number | null | undefined)[]): string {
@@ -148,4 +148,150 @@ export function priorityValue(input: {
   importance: number; gapCount: number; progress: boolean; estimatedCost: number;
 }): number {
   return input.importance * 1_000_000 + input.gapCount * 1_000 + (input.progress ? 100 : 0) - input.estimatedCost;
+}
+
+// ---- C08@2.0 plan scope: narrowing, compatibility and canonical digest --------
+
+export type ResearchPlanShape = Pick<
+  ResearchSourcePlanRecord,
+  "terms" | "sourceTypes" | "origins" | "sourceIds" | "targets" | "readWindow" | "applicableWindow" | "domain"
+>;
+
+function sortedUnique<T extends string>(values: readonly T[]): T[] {
+  return [...new Set(values)].sort((left, right) => left.localeCompare(right));
+}
+
+function canonicalPlan(plan: ResearchPlanShape): unknown {
+  return {
+    terms: sortedUnique(plan.terms.map((term) => normalizeKey(term))),
+    sourceTypes: sortedUnique(plan.sourceTypes),
+    origins: sortedUnique(plan.origins),
+    sourceIds: sortedUnique(plan.sourceIds),
+    targets: [...plan.targets]
+      .map((target) => ({
+        canonicalUrl: target.canonicalUrl,
+        sourceType: target.sourceType ?? null,
+        sourceId: target.sourceId ?? null,
+      }))
+      .sort((left, right) => left.canonicalUrl.localeCompare(right.canonicalUrl)),
+    readWindow: plan.readWindow === null ? null : { from: plan.readWindow.from, to: plan.readWindow.to },
+    applicableWindow: plan.applicableWindow === null ? null : {
+      from: plan.applicableWindow.from, to: plan.applicableWindow.to,
+    },
+    domain: plan.domain,
+  };
+}
+
+/** Order-insensitive summary of an already-normalized public source plan. */
+export function canonicalPlanKey(plan: ResearchPlanShape): string {
+  return JSON.stringify(canonicalPlan(plan));
+}
+
+/**
+ * A derived question's source plan may only narrow its parent's permission.
+ * Terms, source types, origins, explicit source ids, host-known targets and
+ * both time windows must be contained; a parent domain cannot be dropped.
+ */
+export function planNarrowingError(parent: ResearchPlanShape, child: ResearchPlanShape): string | null {
+  const parentTerms = new Set(parent.terms.map((term) => normalizeKey(term)));
+  for (const term of child.terms) if (!parentTerms.has(normalizeKey(term))) return "scope_widening";
+  const parentTypes = new Set(parent.sourceTypes);
+  for (const type of child.sourceTypes) if (!parentTypes.has(type)) return "scope_widening";
+  const parentOrigins = new Set(parent.origins);
+  for (const origin of child.origins) if (!parentOrigins.has(origin)) return "scope_widening";
+  if (parent.sourceIds.length > 0) {
+    // Empty sourceIds means unrestricted to SourcePolicy, so removing a parent
+    // allowlist by narrowing to [] would silently widen access.
+    if (child.sourceIds.length === 0) return "scope_widening";
+    const parentIds = new Set(parent.sourceIds);
+    for (const id of child.sourceIds) if (!parentIds.has(id)) return "scope_widening";
+  }
+  const parentTargets = new Set(parent.targets.map((target) => target.canonicalUrl));
+  for (const target of child.targets) if (!parentTargets.has(target.canonicalUrl)) return "scope_widening";
+  const narrowerWindow = (outer: ResearchPlanShape["readWindow"], inner: ResearchPlanShape["readWindow"]): boolean => {
+    if (outer === null) return true;
+    if (inner === null) return false;
+    return inner.from >= outer.from && inner.to <= outer.to;
+  };
+  if (!narrowerWindow(parent.readWindow, child.readWindow)) return "scope_widening";
+  if (!narrowerWindow(parent.applicableWindow, child.applicableWindow)) return "scope_widening";
+  if (parent.domain !== null && child.domain !== parent.domain) return "scope_widening";
+  return null;
+}
+
+function intersectValues(
+  plans: readonly ResearchPlanShape[],
+  values: (plan: ResearchPlanShape) => readonly string[],
+  ignoreEmpty = false,
+): string[] {
+  let result: string[] | null = null;
+  for (const plan of plans) {
+    const entries = values(plan);
+    if (ignoreEmpty && entries.length === 0) continue;
+    const set = new Set(entries);
+    result = result === null ? [...set] : result.filter((value) => set.has(value));
+  }
+  return sortedUnique(result ?? []);
+}
+
+function intersectWindow(
+  plans: readonly ResearchPlanShape[], key: "readWindow" | "applicableWindow",
+): { ok: true; window: ResearchPlanShape["readWindow"] } | { ok: false } {
+  const windows = plans.map((plan) => plan[key]).filter((window) => window !== null);
+  if (windows.length === 0) return { ok: true, window: null };
+  const from = Math.max(...windows.map((window) => window!.from));
+  const to = Math.min(...windows.map((window) => window!.to));
+  if (from >= to) return { ok: false };
+  return { ok: true, window: { from, to } };
+}
+
+/**
+ * Merge permission is the intersection of every member's public plan. The
+ * result can never be broader than any member; subjects and grants are
+ * checked by the caller before this point. Similar titles are irrelevant.
+ */
+export function mergeCompatiblePlans(
+  plans: readonly ResearchPlanShape[],
+): { ok: true; plan: ResearchPlanShape } | { ok: false; reason: string } {
+  if (plans.length === 0) return { ok: false, reason: "no_plans" };
+  const domains = new Set(plans.map((plan) => plan.domain).filter((domain) => domain !== null));
+  if (domains.size > 1) return { ok: false, reason: "domain_mismatch" };
+  const termsByKey = new Map<string, string>();
+  for (const plan of plans) for (const term of plan.terms) {
+    const key = normalizeKey(term);
+    if (!termsByKey.has(key)) termsByKey.set(key, term);
+  }
+  const termKeys = intersectValues(plans, (plan) => plan.terms.map((term) => normalizeKey(term)));
+  const terms = termKeys.map((key) => termsByKey.get(key)!).filter(Boolean);
+  const sourceTypes = intersectValues(plans, (plan) => plan.sourceTypes);
+  const origins = intersectValues(plans, (plan) => plan.origins);
+  // Empty sourceIds is unrestricted; intersect only restricted members. A
+  // restricted intersection that becomes empty must fail, never become [].
+  const restrictedSourcePlans = plans.filter((plan) => plan.sourceIds.length > 0);
+  const sourceIds = restrictedSourcePlans.length > 0
+    ? intersectValues(restrictedSourcePlans, (plan) => plan.sourceIds)
+    : [];
+  const targetByUrl = new Map<string, ResearchPlanShape["targets"][number]>();
+  for (const plan of plans) for (const target of plan.targets) {
+    if (!targetByUrl.has(target.canonicalUrl)) targetByUrl.set(target.canonicalUrl, target);
+  }
+  const targets = intersectValues(plans, (plan) => plan.targets.map((target) => target.canonicalUrl))
+    .map((url) => targetByUrl.get(url)!);
+  const readWindow = intersectWindow(plans, "readWindow");
+  const applicableWindow = intersectWindow(plans, "applicableWindow");
+  if (!readWindow.ok || !applicableWindow.ok) return { ok: false, reason: "window_incompatible" };
+  if (origins.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
+  if (sourceTypes.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
+  if (restrictedSourcePlans.length > 0 && sourceIds.length === 0) {
+    return { ok: false, reason: "evidence_scope_incompatible" };
+  }
+  if (terms.length === 0 && targets.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
+  return {
+    ok: true,
+    plan: {
+      terms, sourceTypes: sourceTypes as ResearchPlanShape["sourceTypes"], origins, sourceIds, targets,
+      readWindow: readWindow.window, applicableWindow: applicableWindow.window,
+      domain: [...domains][0] ?? null,
+    },
+  };
 }

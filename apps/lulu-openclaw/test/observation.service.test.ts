@@ -33,7 +33,7 @@ function requestOf(prompt: string) {
 }
 
 function itemFor(event: { event: string }, overrides: Record<string, unknown> = {}) {
-  return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], ...overrides };
+  return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [], requests: [], ...overrides };
 }
 
 function rig(t: TestContext, options: {
@@ -50,7 +50,7 @@ function rig(t: TestContext, options: {
   const calls: string[] = [];
   let handler: Model = async (prompt) => {
     const request = requestOf(prompt);
-    return { format: "observation.v1", items: request.events.map((event) => itemFor(event)) };
+    return { format: "observation.v2", items: request.events.map((event) => itemFor(event)) };
   };
   const port: Port = {
     directory, signal: new AbortController().signal, now: () => now,
@@ -69,7 +69,9 @@ function rig(t: TestContext, options: {
     },
   };
   const config: Config = { ...base, ...(options.config ?? {}) };
-  const layer10: Layer10Options = { file, create: options.create ?? true, catalog, ...(options.layer10 ?? {}) };
+  const layer10: Layer10Options = {
+    file, create: options.create ?? true, catalog, observationFormat: "v2", ...(options.layer10 ?? {}),
+  };
   let service = new Service(config, port, { layer10 });
   t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
 
@@ -190,7 +192,7 @@ test("P05.a: an empty wake and pure platform duplicates use zero observation cal
 
   await r.runDue();
   assert.equal(r.prompts.length, 1);
-  assert.ok(r.calls[0]!.startsWith("LULU_JOINT_OBSERVE_V1"));
+  assert.ok(r.calls[0]!.startsWith("LULU_JOINT_OBSERVE_V2"));
   assert.ok(!r.calls.some((call) => call.startsWith("LULU_OBSERVE") || call.startsWith("LULU_DECIDE")));
   const request = r.request(r.prompts[0]!);
   assert.deepEqual(request.events.map((event) => event.text), ["第一条", "第二条", "第三条"]);
@@ -223,7 +225,7 @@ test("P02.a: a replay is idempotent, same-id different text is isolated and cros
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => itemFor(event, {
         interests: [{ label: "摄影", signal: "practice", quote: event.text === text ? text : event.text.slice(0, 1) }],
       })),
@@ -345,7 +347,7 @@ test("P02.a/A2: repeated text is observed for controls/protective holds without 
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => {
         const interests = [{ label: "摄影", signal: "practice", quote: event.text }];
         if (event.seq === 1) return itemFor(event, { interests });
@@ -476,7 +478,7 @@ test("B2 W03 through Service/observer: repeated stop wins after explicit restore
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => ({
         event: event.event,
         controls: event.text === "别再推甲了"
@@ -486,7 +488,7 @@ test("B2 W03 through Service/observer: repeated stop wins after explicit restore
             : event.text === "先暂停推甲"
               ? [{ kind: "pause", target: "A", purpose: "opening", quote: event.text }]
               : [],
-        interests: [], feedback: [], amends: [], unresolved: [],
+        interests: [], feedback: [], amends: [], unresolved: [], requests: [],
       })),
     };
   });
@@ -494,14 +496,19 @@ test("B2 W03 through Service/observer: repeated stop wins after explicit restore
     book.evaluate({ target: "A", purpose: "opening", now: r.now() }));
   const evaluateB = () => withBook((book) =>
     book.evaluate({ target: "B", purpose: "opening", now: r.now() }));
-  const restoreA = () => withBook((book) => {
-    const restored = book.grant({
-      target: "A", purpose: "opening",
-      evidence: { eventId: "explicit-restore:" + r.now(), quote: "授权恢复 A opening" },
-      expiresAt: r.now() + 45 * 86_400_000,
+  const restoreA = async () => {
+    withBook((book) => {
+      const restored = book.grant({
+        target: "A", purpose: "opening",
+        evidence: { eventId: "explicit-restore:" + r.now(), quote: "授权恢复 A opening" },
+        expiresAt: r.now() + 45 * 86_400_000,
+      });
+      assert.equal(restored.result, "applied", JSON.stringify(restored));
     });
-    assert.equal(restored.result, "applied", JSON.stringify(restored));
-  });
+    // Contract 2.1: a fresh grant never lifts a stop by itself; an explicit
+    // resume control is required while the grant is valid.
+    await say("explicit-restore-resume-" + r.now(), "可以继续推甲了");
+  };
   async function say(id: string, text: string) {
     const turn = r.prepareTurn(id, text);
     assert.ok(turn.prompt);
@@ -519,28 +526,28 @@ test("B2 W03 through Service/observer: repeated stop wins after explicit restore
 
   // The explicit API grant restores owner authority after a stop (as resume
   // alone is intentionally insufficient without a still-valid grant).
-  restoreA();
+  await restoreA();
   assert.equal(evaluateA().allowed, true);
 
   // New message id, exactly the same stop text: A2 must observe it so W03
   // applies the latest stop instead of treating it as a text replay.
   await say("b2-stop-2", "别再推甲了");
-  assert.equal(r.prompts.length, 2);
+  assert.equal(r.prompts.length, 3);
   assert.equal(evaluateA().reason, "restricted:stop", "the latest stop wins after explicit restore");
   assert.equal(evaluateB().allowed, true);
-  restoreA();
+  await restoreA();
   assert.equal(evaluateA().allowed, true);
 
   // Pause preserves the grant. An older resume callback is recorded first,
   // then the pause wins; re-delivering that old callback after pause cannot
   // recover the permission.
   await say("b2-resume-before-pause", "可以继续推甲了");
-  assert.equal(r.prompts.length, 3);
+  assert.equal(r.prompts.length, 5);
   const resumeEventId = r.inspect((store) =>
     store.inboundEvents().find((event) => event.sourceMessageId === "b2-resume-before-pause")!.id);
 
   await say("b2-pause", "先暂停推甲");
-  assert.equal(r.prompts.length, 4);
+  assert.equal(r.prompts.length, 6);
   assert.equal(evaluateA().reason, "restricted:pause");
   // A late/duplicate callback for the already-applied resume cannot lift the
   // later pause; target B remains untouched.
@@ -577,24 +584,24 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
 
   await unverified(() => ({ changes: [] }), [{ id: "m1", text: "第一句" }]);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!)],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!), itemFor(request.events[0]!)],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!), { ...itemFor(request.events[0]!), event: "stale-event" }],
   }), two);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!)],
     uncertain: true,
   }), [{ id: "m1", text: "第一句" }]);
   await unverified((request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "助手说的原话" }],
     })],
@@ -603,7 +610,7 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
   // A corrupt non-critical interest item is dropped with a reason; the
   // independently verifiable stop still becomes a protective hold.
   const r = await oneBatch(t, [{ id: "m1", text: "以后别发器材周报了，我最近在学摄影" }], (request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" }],
       interests: [
@@ -633,7 +640,7 @@ test("P02.c: malformed or mis-addressed batches hold every event; a damaged inte
 
   // A corrupt critical control item holds the whole event, even with a valid interest.
   const critical = await oneBatch(t, [{ id: "m1", text: "以后别发器材周报了，我最近在学摄影" }], (request) => ({
-    format: "observation.v1",
+    format: "observation.v2",
     items: [itemFor(request.events[0]!, {
       controls: [{ kind: "stop", target: "watch_unknown", purpose: "opening", quote: "以后别发器材周报了" }],
       interests: [{ label: "摄影", signal: "practice", quote: "我最近在学摄影" }],
@@ -753,7 +760,7 @@ test("P02.f: an oversized batch is shrunk without truncating text and a trailing
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: request.events.map((event) => itemFor(event, event.text === withdrawal
         ? { controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: withdrawal }] }
         : {})),
@@ -902,7 +909,7 @@ test("P01.b: foreground failure or observation failure never replays the foregro
   pythonless.setModel(async (prompt) => {
     const request = pythonless.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         unresolved: [{ targets: [], purpose: "opening", quote: "别了", reason: "scope" }],
       })],
@@ -1043,7 +1050,7 @@ test("A3 old-session replay/conflict cannot switch epoch or interrupt a newer in
       started.resolve();
       await release.promise;
     }
-    return { format: "observation.v1", items: request.events.map((event) => itemFor(event)) };
+    return { format: "observation.v2", items: request.events.map((event) => itemFor(event)) };
   });
   const firstCtx = { ...main, requesterDeviceId: DEVICE, trigger: "user", runId: "run-s1", sessionId: "session-1" };
   assert.ok(r.service.prepare({ currentUserMessage: "第一条", currentUserMessageId: "m1" }, firstCtx));
@@ -1111,7 +1118,7 @@ test("conflicting controls and unresolved targets become protective holds, never
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         controls: [
           { kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" },
@@ -1190,7 +1197,7 @@ test("PRB-03 P1 through Service/observer: a conflicting global proposal holds th
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         controls: [
           { kind: "stop", target: "global_all", purpose: "opening", quote: "全球停推" },
@@ -1279,7 +1286,7 @@ test("PRB-04 B5 through Service: an auto-claimed skip answer after restart affec
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期跳过吗", reason: "direction" }],
       })],
@@ -1360,7 +1367,7 @@ test("PRB-04 B5 through Service: explicit clarification and keep answer release 
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期保留吗", reason: "direction" }],
       })],
@@ -1443,7 +1450,7 @@ test("PRB-04 B5 through Service: an expired question keeps its unresolved protec
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期要跳过吗", reason: "duration" }],
       })],
@@ -1489,7 +1496,7 @@ test("PRB-04 W06 through Service: the observer receives program experience candi
     candidateCount = candidates.length;
     const event = request.events[0]!;
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(event, {
         interests: event.text === "昨晚拍了月亮"
           ? [{ label: "摄影", signal: "practice", quote: "昨晚拍了月亮", experience: { mode: "new" } }]
@@ -1536,7 +1543,7 @@ test("W12 review: the formal learning switch gates W06 ingest while preserving o
   r.setModel(async (prompt) => {
     const request = r.request(prompt);
     return {
-      format: "observation.v1",
+      format: "observation.v2",
       items: [itemFor(request.events[0]!, {
         controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" }],
         interests: [{ label: "摄影", signal: "practice", quote: "我最近在学摄影" }],

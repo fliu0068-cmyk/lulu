@@ -265,3 +265,49 @@ Not verified here (E2/E4, owned by W13/W15):
   and the residual TOCTOU window between the last timing read and the host
   call need E2/W13 verification.
 - Phone confirmation and real-device acceptance (W15).
+
+## C11@2.0 (L10-1231-C)
+
+`PublicationBook` defaults to `ruleVersion: "c11@2.0"`; `c11@1.0` is an explicit
+legacy adapter for the old `delivered=true -> channel=submitted` table.
+`PUBLICATION_RULE_VERSION = "c11@2.0"` and `PUBLICATION_SCHEMA_VERSION = 2`.
+
+Additive tables (old `publication_*` rows keep working; missing fields are
+unknown, never guessed):
+
+| Table | Contents |
+| --- | --- |
+| `publication_attempt_context` | attempt provenance: scope/binding/route/policy/session/input/day/content/target/grants, route signal, visibility, and the atomic pre-delivery claim |
+| `publication_provenance` | opaque `host_queue_id / account_ref / peer_ref / route_ref / client_id / server_message_id / segment` links, idempotent per key |
+| `publication_provenance_quarantine` | conflicting/one-id-many-meaning mappings, kept for diagnosis and never overwritten |
+| `publication_segment` | per-segment `accepted/rejected/submitted/unknown` channel evidence |
+
+- `posted, delivered=true/false` now records only the session write and the
+  host route signal (`layers.routeSignal`). The channel layer stays `unknown`
+  when external delivery was requested unless the host supplies direct
+  channel/segment evidence (`HostPostReceipt.channel|segments`). A suppressed
+  receipt may still report `delivered=true`; it is never promoted to channel
+  acceptance or a phone receipt.
+- `layers.visibility` is separate from `phone`, `attribution` and `channel`.
+  `recordEvidence({source:"phone_evidence", phone})` and
+  `recordEvidence({source:"visibility_evidence", visibility})` are the only
+  layer-advancing entries; `delivered`/channel/online never prove either.
+- `recordProvenance(...)`, `provenance(...)`, `provenanceView(...)`,
+  `quarantinedMappings(...)`, `recordSegmentEvidence(...)`. Values are opaque
+  strings; numbers/objects are refused. One value has one meaning, one attempt
+  has at most one non-segment value per kind. Accepted/rejected segments are
+  terminal; conflicts are quarantined and unknown segments remain unknown.
+- `withdraw({attemptId?, contentEventId?, reason?})`: pre-call attempts are
+  cancelled with the placeholder/charge kept; handed-off attempts are never
+  retracted and stay for reconciliation. Both withdraw the W10 invitation via
+  `withdrawInvitation`; reference mappings of the attempt are revoked.
+- Pre-delivery recovery (host queue must call this immediately before the
+  channel): `reviewBeforeDelivery(attemptId)` (read-only) and
+  `claimPreDelivery(attemptId)` (atomic claim). Both re-check state, binding,
+  session/generation, route, pinned input, pending/unverified input, holds,
+  grants, W10 invitation withdrawal/answer, content version/expiry/revocation
+  and quiet/busy timing. `releaseDeliveryClaim` records an abandoned pre-call
+  claim; `finishDeliveryClaim` marks it used. A second claim, unknown outcome,
+  withdrawn invitation or changed condition is denied; there is **no**
+  automatic retry. The fixed OpenClaw host still needs wiring to call these
+  from its persistent queue before the channel invocation (W13/E2).

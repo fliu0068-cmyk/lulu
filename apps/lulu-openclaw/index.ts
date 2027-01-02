@@ -1,25 +1,31 @@
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
   ControlBook, InterestBook, OpeningBook, ReflectionBook, ResearchBook, ResearchReflectionAdapter,
   type OpeningComparisonView, type OpeningModelReply, type ResearchSourceContext,
-  type ResearchSourceGroup, type ResearchSourceProvider,
+  type ResearchSourceGroup, type ResearchSourceProvider, type ResearchRegistrationPlan,
+  type ResearchBookOptions,
 } from "./core/index.ts";
-import { config, configSchema, layer10Policy, main, sessionKey, version } from "./src/config.ts";
+import { config, configSchema, layer10Policy, main, sessionKey, version, type Config } from "./src/config.ts";
 import { pdfTool } from "./src/desktop.ts";
 import { installReminders } from "./src/reminder.ts";
 import { noteTool } from "./src/notes.ts";
 import { serviceReadiness } from "./src/readiness.ts";
 import { model } from "./src/model.ts";
-import { guardedRead, research } from "./src/research.ts";
+import {
+  answerClarificationTool, ownerStatusTool, requestDelegationTool,
+} from "./src/observation/tools.ts";
+import { guardedFullRead, guardedRead, research } from "./src/research.ts";
 import { PublicationBook } from "./src/publication/index.ts";
 import { openClawPublication, publicationRecheck, researchSourceResolver } from "./src/publication/index.ts";
 import { approvedRoute, Service, type Port, type ServiceOptions } from "./src/service.ts";
 import { createComputeRuntime, type ComputeRuntime } from "./src/compute/index.ts";
 import {
-  SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant, createHostSourceAdapter,
-  type SourceAdapter, type SourceCheckPlan,
+  SOURCE_PARSER_VERSION, SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
+  createGuardedFullTextRead, createHostSourceAdapter, type HostRead, type HostSourceMetadata,
+  type HostWebSearch, type SourceCheckPlan,
 } from "./src/sources/index.ts";
 
 type ScheduledJob = Parameters<Port["schedule"]>[0];
@@ -174,41 +180,203 @@ function startTestControl(port: number, log: (event: string) => void): TestContr
   return { now: () => now, schedule };
 }
 
-// W13/W07: the host reader available today (`guardedRead`) returns only
-// title/excerpt metadata, not a full body. The reusable `createHostSourceAdapter`
-// treats such a result as truncated/incomplete: it never claims `found` or
-// `unchanged` from an excerpt. A full-body guarded reader remains a recorded
-// residual for W07/W14/W15.
-async function hostRead(url: string, signal: AbortSignal) {
-  const original = await guardedRead(url, signal);
-  return original
-    ? { url: original.url, title: original.title, excerpt: original.excerpt, truncated: true }
-    : null;
+// W07 C08 full-text wiring. `guardedFullRead` binds the host's locked
+// `fetchWithSsrFGuard` as the injected fetch of the bounded full-text reader;
+// it never falls back to an uncontrolled direct fetch. The old excerpt-only
+// `guardedRead` remains only for the preview `research`/`recheck` path. A
+// summary/truncated read is reported as `incomplete`, never `found`/`unchanged`.
+//
+// Test-only source fixture: when the operator process explicitly sets
+// LULU_TEST_SOURCE_FIXTURE=1 the host binds local synthetic search/full-body
+// ports instead of `runtime.webSearch`/`fetchWithSsrFGuard`. It performs no
+// network I/O (the candidate URLs are synthetic public https names and the
+// "fetch" is an in-memory Response). It is not reachable from plugin JSON or
+// chat and defaults off, so production always uses the guarded host ports.
+const TEST_SOURCE_FIXTURE_ENV = "LULU_TEST_SOURCE_FIXTURE";
+
+function testSourceFixture(): boolean {
+  return process.env[TEST_SOURCE_FIXTURE_ENV] === "1";
+}
+
+interface HostSourceRegistry {
+  readonly origins: readonly string[];
+  readonly sourceIds: readonly string[];
+  readonly metadata: (canonicalUrl: string) => HostSourceMetadata | null;
+  readonly identify: (input: { canonicalUrl: string; origin: string; title?: string }) => HostSourceMetadata | null;
+}
+
+// The operator-curated `publicSources` config is the host's public-source
+// registry: only configured origins are identified and therefore readable.
+// The sourceId is derived from the canonical origin (stable, no owner text).
+export function hostSourceRegistry(c: Config): HostSourceRegistry {
+  const entries = new Map<string, { readonly sourceId: string; readonly host: string }>();
+  for (const source of c.publicSources ?? []) {
+    let origin: string;
+    try {
+      origin = new URL(source.origin).origin;
+    } catch {
+      continue;
+    }
+    if (entries.has(origin)) continue;
+    entries.set(origin, {
+      sourceId: "pub-" + createHash("sha256").update(origin).digest("hex").slice(0, 16),
+      host: new URL(origin).hostname,
+    });
+  }
+  const metadata = (canonicalUrl: string): HostSourceMetadata | null => {
+    let url: URL;
+    try {
+      url = new URL(canonicalUrl);
+    } catch {
+      return null;
+    }
+    const entry = entries.get(url.origin);
+    if (!entry) return null;
+    return {
+      sourceId: entry.sourceId, publisher: entry.host, role: "publisher",
+      originFamily: url.origin, sourceType: "page", identityVerified: true,
+    };
+  };
+  return {
+    origins: [...entries.keys()],
+    sourceIds: [...new Set([...entries.values()].map((entry) => entry.sourceId))],
+    metadata,
+    identify: (input) => metadata(input.canonicalUrl),
+  };
+}
+
+// Test-only synthetic search: answers only the origins the policy already
+// put in the query (`site:<host>`), so it cannot widen scope or reach the web.
+export function syntheticHostSearch(): HostWebSearch {
+  return (async (params: { args?: { query?: unknown } }) => {
+    const query = typeof params?.args?.query === "string" ? params.args.query : "";
+    const sites = [...query.matchAll(/site:([a-z0-9.-]+)/giu)].map((match) => match[1]!.toLowerCase());
+    return {
+      result: {
+        results: [...new Set(sites)].map((host) => ({
+          url: "https://" + host + "/updates/alpha", title: "Public update feed",
+        })),
+        truncated: false,
+      },
+    };
+  }) as unknown as HostWebSearch;
+}
+
+// Test-only synthetic full-body fetch. It goes through the real bounded
+// `createGuardedFullTextRead` port so completeness/parser/version semantics
+// are exercised, but the "HTTP response" is constructed in memory.
+export function syntheticFullTextRead(metadata: (url: string) => HostSourceMetadata | null): HostRead {
+  return createGuardedFullTextRead({
+    parserVersion: SOURCE_PARSER_VERSION,
+    metadata,
+    now: () => Date.now(),
+    fetch: async (request) => {
+      const url = new URL(request.url);
+      const sentence = "Public update notification for " + url.hostname + "."
+        + " This complete synthetic article body has several sentences so the full-text reader can normalize and fingerprint it."
+        + " The second paragraph records the current version of the public notice.";
+      const html = "<!doctype html><html><head><title>Public update for " + url.hostname + "</title>"
+        + "<meta property=\"article:published_time\" content=\"2026-01-01T00:00:00Z\"></head>"
+        + "<body><article><p>" + sentence + "</p><p>" + sentence + "</p></article></body></html>";
+      return {
+        response: new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+        finalUrl: request.url,
+        release: async () => {},
+      };
+    },
+  });
+}
+
+function hostFullRead(registry: HostSourceRegistry): HostRead {
+  if (testSourceFixture()) return syntheticFullTextRead(registry.metadata);
+  return guardedFullRead({ parserVersion: SOURCE_PARSER_VERSION, metadata: registry.metadata });
+}
+
+// Minimal verified owner evidence kept by W03 (never whole messages) is used
+// as defensive private text so a generated query can never echo it.
+function ownerPrivateText(controls: ControlBook, target: string): string[] {
+  try {
+    const snippets = new Set<string>();
+    for (const decision of controls.delegationDecisions({ targetId: target, purpose: "research" })) {
+      for (const value of [decision.quoteSpan, decision.timeQuote, decision.sourceQuote, decision.basis]) {
+        if (typeof value === "string" && value.trim().length >= 2) snippets.add(value);
+      }
+    }
+    return [...snippets];
+  } catch {
+    return [];
+  }
+}
+
+// Host-built public research plan for a W03 registration. Nothing owner-
+// private is copied: the hypothesis/claims are program text, the terms are
+// the configured public scope, and the origins are the curated public sources.
+export function hostRegistrationPlan(
+  terms: readonly string[], registry: HostSourceRegistry, controls: ControlBook,
+): NonNullable<ResearchBookOptions["registrationPlan"]> {
+  return (registration): ResearchRegistrationPlan | null => {
+    if (terms.length === 0 || registry.origins.length === 0) return null;
+    let label: string | undefined;
+    try {
+      label = controls.subscriptions().find((subscription) =>
+        subscription.targetId === registration.targetId && subscription.state === "active"
+        && typeof subscription.label === "string" && subscription.label.trim().length > 0)?.label ?? undefined;
+    } catch {
+      label = undefined;
+    }
+    const name = label?.trim() || "公开对象";
+    return {
+      hypothesis: "追踪" + name + "的公开更新",
+      label: name,
+      claims: [{ claimRef: "public-update", text: name + "存在可核验的公开更新" }],
+      sourcePlan: {
+        terms: [...terms], origins: [...registry.origins], sourceIds: [...registry.sourceIds],
+        sourceTypes: ["page"],
+      },
+    };
+  };
 }
 
 // W08 -> W07 bridge. Every question gets its own SourcePolicy from the
 // registered plan and the live W03 grant; W04 `external_read` is metered per
 // step through `budgetSourceMeter`, never bypassed.
-function hostResearchProvider(
-  store: ConstructorParameters<typeof ResearchBook>[0], controls: ControlBook, adapter: SourceAdapter,
-  now: () => number,
+export function hostResearchProvider(
+  store: ConstructorParameters<typeof ResearchBook>[0], controls: ControlBook,
+  search: HostWebSearch, read: HostRead, registry: HostSourceRegistry, now: () => number,
 ): ResearchSourceProvider {
-  return (context: ResearchSourceContext) => ({
-    async check(plan, signal) {
+  return (context: ResearchSourceContext) => {
+    const privateOwnerText = ownerPrivateText(controls, context.grantTarget);
+    // Defensive adapter allow-lists mirror this question's W07 policy; the
+    // authoritative check remains SourcePolicy with the live W03 grant.
+    const adapter = createHostSourceAdapter({
+      search, read, identify: registry.identify,
+      allowedOrigins: context.plan.origins,
+      allowedSourceTypes: context.plan.sourceTypes,
+      allowedSourceIds: context.plan.sourceIds,
+      allowedTerms: context.plan.terms,
+      privateOwnerText,
+      parserVersion: SOURCE_PARSER_VERSION,
+      maxBodyBytes: 384 * 1024,
+      now,
+    });
+    return {
+      async check(plan, signal) {
       const policy = new SourcePolicy({
         subject: plan.subject, grantRevision: plan.grantRevision, grantTarget: context.grantTarget,
         allowedTerms: context.plan.terms, allowedSourceTypes: context.plan.sourceTypes,
         allowedOrigins: context.plan.origins, allowedSourceIds: context.plan.sourceIds,
         allowedTargets: context.plan.targets.map((target) => target.canonicalUrl),
         readWindow: context.plan.readWindow, applicableWindow: context.plan.applicableWindow,
+        privateOwnerText,
         evaluateGrant: controlBookGrant(controls), now,
       });
       const runtime = new SourceRuntime({
         adapter, policy, meter: budgetSourceMeter(store, {}), now, jobId: context.invocationId,
       });
       return runtime.check(plan as unknown as SourceCheckPlan, signal) as unknown as Promise<ResearchSourceGroup>;
-    },
-  });
+      },
+    };
+  };
 }
 
 // W10 owns candidate ranking; the host only asks the same bounded model to
@@ -233,6 +401,19 @@ export function register(api: OpenClawPluginApi) {
     contextVersion: 2,
     create: (ctx) => noteTool(ctx, (run, session) => service?.reminderTurn(run, session)),
   }, { name: "lulu_owner_note", optional: true });
+  const layer10Service = () => service;
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => requestDelegationTool(ctx, layer10Service),
+  }, { name: "lulu_request_delegation", optional: true });
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => answerClarificationTool(ctx, layer10Service),
+  }, { name: "lulu_answer_clarification", optional: true });
+  api.registerTool({
+    contextVersion: 2,
+    create: (ctx) => ownerStatusTool(ctx, layer10Service),
+  }, { name: "lulu_owner_status", optional: true });
   if (c.macNodeId) {
     const id = c.macNodeId;
     api.registerTool({
@@ -307,6 +488,10 @@ export function register(api: OpenClawPluginApi) {
       const layer10 = effective.enabled ? {
         root: effective.store.root ?? join(stateDir, "lulu", "layer10"),
         create: effective.store.provision === true,
+        // W02 C02: the real host path speaks observation.v2 together with the
+        // restricted tools. Direct E1 embedders may still inject v1 for old
+        // fixtures; prompts and parsers are never mixed.
+        observationFormat: "v2" as const,
       } : undefined;
       // W05 managed compute runtime: private per-child workdirs under the
       // state dir, pinned Python 3.12 resolution from the compute bundle, and
@@ -339,15 +524,15 @@ export function register(api: OpenClawPluginApi) {
       // delivery stays closed by default; only the main-session native opening
       // is wired here.
       const publicationOn = effective.capabilities.opening === true;
-      // W13: W07 source adapter over the fixed host's public search/read ports.
-      // Constructed only when a layer-10 capability needs public sources, so
-      // the preview path keeps its own `research` wiring below.
-      const hostAdapter: SourceAdapter | undefined = layer10
-        && (effective.capabilities.research || effective.capabilities.opening)
-        ? createHostSourceAdapter({
-          search: (params) => runtime.webSearch.search({ ...params, config: api.config }),
-          read: hostRead,
-        })
+      // W13/W07: the source adapter is built per question inside
+      // hostResearchProvider so the allow-lists mirror that question's plan.
+      // The curated public-source registry identifies only configured origins.
+      const hostRegistry = hostSourceRegistry(c);
+      const hostSearch: HostWebSearch = testSourceFixture()
+        ? syntheticHostSearch()
+        : (params) => runtime.webSearch.search({ ...params, config: api.config });
+      const hostSources = layer10 && (effective.capabilities.research || effective.capabilities.opening)
+        ? { read: hostFullRead(hostRegistry), search: hostSearch, registry: hostRegistry }
         : undefined;
       const researchBook = (env: {
         readonly store: ConstructorParameters<typeof ResearchBook>[0];
@@ -359,19 +544,32 @@ export function register(api: OpenClawPluginApi) {
           experienceMode: effective.capabilities.reflection ? "enabled" : "disabled",
           ...(compute ? { compute: compute.port } : {}),
         });
-        return new ResearchBook(env.store, {
+        // W08: the host builds the public plan for each W03 registration from
+        // the configured public scope/sources; W08 consumes it inside the W03
+        // claim transaction on startup recovery and every cycle wake.
+        const registrationPlan = hostRegistrationPlan(
+          effective.query.publicScope, hostRegistry, env.controls,
+        );
+        const book = new ResearchBook(env.store, {
           now: env.now, controls: env.controls, interests,
-          sources: hostResearchProvider(env.store, env.controls, hostAdapter!, env.now),
+          sources: hostResearchProvider(
+            env.store, env.controls, hostSources!.search, hostSources!.read, hostSources!.registry, env.now,
+          ),
           reflection: new ResearchReflectionAdapter(reflection),
+          registrationPlan,
+          registrationHolder: "lulu-host",
           ...(compute ? { compute: compute.port } : {}),
         });
+        // Expose the same plan to the Service so it can consume registrations
+        // once on startup (before the first scheduled research wake).
+        return Object.assign(book, { registrationPlan });
       };
       const serviceOptions: ServiceOptions = {
         ...(layer10 ? { layer10 } : {}),
         ...(layer10 ? { computeHealth: () => compute?.health() } : {}),
         // W13: production W08 research assembly. Only the explicit
         // `research` switch schedules it; the observer owns the shared store.
-        ...(layer10 && hostAdapter && effective.capabilities.research ? {
+        ...(layer10 && hostSources && effective.capabilities.research ? {
           research: {
             intervalMinutes: 30,
             create: (env) => researchBook(env),
@@ -401,7 +599,7 @@ export function register(api: OpenClawPluginApi) {
                 // eligibility; W09 reflection feeds experience influence only
                 // when the reflection capability is on.
                 interests: new InterestBook(env.store, { now: env.now, timeZone: effective.timeZone }),
-                ...(hostAdapter ? {
+                ...(hostSources ? {
                   research: researchBook(env),
                   reflection: new ReflectionBook(env.store, {
                     now: env.now,
@@ -442,6 +640,11 @@ export function register(api: OpenClawPluginApi) {
                   publish: (proposal, input) => publisher.publish(proposal.proposalId, { signal: input?.signal }),
                   reconcile: (signal) => publisher.reconcile(undefined, signal),
                   resolveReference: (input) => publisher.resolveReference(input),
+                  // W11/W10 cancellation path: the host may withdraw an exact
+                  // attempt/content event; handed-off attempts are never
+                  // cancelled or re-sent by W11 (reconciliation evidence kept).
+                  withdraw: (input) => publisher.withdraw(input),
+                  attempts: () => publisher.attempts(),
                 },
               };
             },

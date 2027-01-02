@@ -37,11 +37,15 @@ import type {
   AttemptLayers, HostPostReceipt, PublicationCorrectionRecord, PublicationEvidenceInput,
   PublicationEvidenceResult, PublicationOptions, PublicationOutcome, PublicationPublishInput,
   PublicationReceiptRecord, PublicationReconcileResult, PublicationResult, PublicationStatus,
+  PublicationPreDeliveryDecision, PublicationPreDeliveryInput, PublicationProvenanceRecord,
+  PublicationProvenanceKind, PublicationProvenanceResult, PublicationProvenanceView, PublicationQuarantineRecord,
+  PublicationSegmentEvidenceResult, PublicationWithdrawInput, PublicationWithdrawResult,
+  RecordProvenanceInput, RecordSegmentEvidenceInput, PublicationHostSession,
   OpeningTimingInput, RecordCorrectionInput, RecordCorrectionResult, RecordReferenceInput, ReferenceRecordResult,
   ReferenceResolution, ResolveReferenceInput,
 } from "./types.ts";
 
-type Layer = "host_call" | "transcript" | "channel" | "phone" | "attribution";
+type Layer = "host_call" | "transcript" | "channel" | "phone" | "attribution" | "route" | "visibility" | "delivery_claim";
 type Row = Record<string, unknown>;
 
 const text = (value: unknown): string => (value === null || value === undefined ? "" : String(value));
@@ -51,18 +55,25 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function opaqueId(value: unknown, max = 1024): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max
+    && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 function finish(proposalId: string, overrides: Partial<PublicationResult> = {}): PublicationResult {
   return {
     outcome: "blocked", reason: null, proposalId, attemptId: null, attempt: null, receipt: null, layers: null,
     hostCalls: 0, reads: 0, verifyModelCalls: 0, externalRequested: false, delivered: false,
-    externalSubmitted: false, externalFallback: false, ...overrides,
+    externalSubmitted: false, externalFallback: false, routeSignal: "unknown", visibility: "unknown", ...overrides,
   };
 }
 
-function layersOf(attempt: AttemptRecord): AttemptLayers {
+function layersOf(attempt: AttemptRecord, context?: Row): AttemptLayers {
   return {
     hostCall: attempt.hostCall, transcript: attempt.transcript, channel: attempt.channel,
     phone: attempt.phone, attribution: attempt.attribution,
+    routeSignal: context ? text(context.route_signal) : "unknown",
+    visibility: context ? text(context.visibility) : "unknown",
   };
 }
 
@@ -87,6 +98,9 @@ const ADVANCES: Record<Layer, Record<string, readonly string[]>> = {
   },
   phone: { unknown: ["confirmed", "not_confirmed"], confirmed: [], not_confirmed: [] },
   attribution: { none: ["exact", "unmapped", "unknown"], unknown: ["exact", "unmapped"], unmapped: ["exact"], exact: [] },
+  route: {},
+  visibility: {},
+  delivery_claim: {},
 };
 
 function advance(layer: Layer, current: string, next: string | undefined): string {
@@ -114,6 +128,15 @@ interface ClaimContext {
   readonly dayId: string;
   readonly now: number;
   readonly timing: unknown;
+  readonly scopeRef: string;
+  readonly bindingEpoch: string;
+  readonly routeRevision: string;
+  readonly policyRevision: number;
+  readonly inputSeq: number;
+  readonly sessionId: string;
+  readonly generationRef: string;
+  readonly routeRef: string | null;
+  readonly requiredGrantsJson: string;
 }
 
 export class PublicationBook {
@@ -131,6 +154,7 @@ export class PublicationBook {
   readonly #budget: BudgetConfig;
   readonly #externalDelivery: "closed" | "enabled";
   readonly #timeZone: string;
+  readonly #ruleVersion: "c11@1.0" | "c11@2.0";
   readonly references: ReferenceBook;
 
   constructor(options: PublicationOptions) {
@@ -148,6 +172,7 @@ export class PublicationBook {
     this.#budget = options.budget ?? {};
     this.#externalDelivery = options.externalDelivery ?? "closed";
     this.#timeZone = options.timeZone ?? this.#budget.timeZone ?? "Asia/Shanghai";
+    this.#ruleVersion = options.ruleVersion ?? "c11@2.0";
     this.references = new ReferenceBook({
       store: options.store, now: this.#now, openings: options.openings,
       ...(options.owner !== undefined ? { owner: options.owner } : {}),
@@ -163,7 +188,19 @@ export class PublicationBook {
     if (!meta) {
       db.prepare("INSERT INTO publication_meta(id, schema_version, rule_version, updated_at) VALUES (1,?,?,?)")
         .run(PUBLICATION_SCHEMA_VERSION, PUBLICATION_RULE_VERSION, at);
+    } else {
+      db.prepare("UPDATE publication_meta SET schema_version = ?, rule_version = ?, updated_at = ? WHERE id = 1")
+        .run(PUBLICATION_SCHEMA_VERSION, PUBLICATION_RULE_VERSION, at);
     }
+  }
+
+  #context(attemptId: string): Row | undefined {
+    return this.#store.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+  }
+
+  #layers(attempt: AttemptRecord): AttemptLayers {
+    return layersOf(attempt, this.#context(attempt.attemptId));
   }
 
   #attempt(attemptId: string): AttemptRecord | undefined {
@@ -449,11 +486,16 @@ export class PublicationBook {
       proposal.contentEventId, proposal.version, substanceKey,
     ]));
     const claimNow = this.#now();
+    const routeRevision = hostSession.routeRevision === undefined ? "unknown" : String(hostSession.routeRevision);
     const claimCtx: ClaimContext = {
       proposalId, contentEventId: proposal.contentEventId, effectiveVersion: proposal.version,
       substanceKey, sessionEpoch: proposal.sessionEpoch, target: candidate.target,
       contentKey: proposal.contentKey, requiredGrants: candidate.requiredGrants,
       proposalCreatedAt: proposal.createdAt, pinned, dayId, now: claimNow, timing,
+      scopeRef: this.#store.scopeRef, bindingEpoch: this.#store.bindingEpoch,
+      routeRevision, policyRevision: pinnedState.policyRevision, inputSeq: pinnedState.inputSeq,
+      sessionId: hostSession.sessionId, generationRef: hostSession.generationRef,
+      routeRef: hostSession.routeRef, requiredGrantsJson: JSON.stringify(candidate.requiredGrants),
     };
     type ClaimOutcome =
       | { readonly kind: "claim"; readonly result: ReturnType<typeof claimBudgetedAttempt> }
@@ -489,6 +531,18 @@ export class PublicationBook {
           attemptId, proposalId, deliver ? 1 : 0, externalRequested ? 1 : 0,
           verifyKey.jobId + ":" + verifyKey.stepId + ":" + verifyKey.meter, claimNow, claimNow,
         );
+        tx.db.prepare(`INSERT INTO publication_attempt_context
+          (attempt_id, proposal_id, scope_ref, binding_epoch, route_revision, policy_revision, session_epoch,
+           session_id, generation_ref, route_ref, input_seq, day_id, content_event_id, effective_version,
+           target, content_key, required_grants_json, route_signal, visibility, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(attempt_id) DO UPDATE SET updated_at = excluded.updated_at`).run(
+          attemptId, proposalId, claimCtx.scopeRef, claimCtx.bindingEpoch, claimCtx.routeRevision,
+          claimCtx.policyRevision, claimCtx.sessionEpoch, claimCtx.sessionId, claimCtx.generationRef,
+          claimCtx.routeRef, claimCtx.inputSeq, dayId, claimCtx.contentEventId, claimCtx.effectiveVersion,
+          claimCtx.target, claimCtx.contentKey, claimCtx.requiredGrantsJson,
+          deliver ? "pending" : "not_requested", "unknown", claimNow, claimNow,
+        );
         return { kind: "claim" as const, result };
       });
     } catch (error) {
@@ -508,7 +562,7 @@ export class PublicationBook {
       const outcome: PublicationOutcome = claim.outcome === "duplicate" ? "duplicate" : "blocked";
       return finish(proposalId, {
         outcome, reason: claim.reason ?? claim.outcome, attemptId: claim.attempt?.attemptId ?? attemptId,
-        attempt: claim.attempt, layers: claim.attempt ? layersOf(claim.attempt) : null,
+        attempt: claim.attempt, layers: claim.attempt ? this.#layers(claim.attempt) : null,
         reads, verifyModelCalls: 1, externalRequested, externalFallback,
       });
     }
@@ -551,9 +605,14 @@ export class PublicationBook {
         const lateCancel = this.#store.cancelAttemptBeforeCall(attemptId, cancelled.reason ?? "cancelled");
         if (lateCancel.outcome === "applied" && lateCancel.attempt) attempt = lateCancel.attempt;
       }
+      if (attempt.state === "cancelled_before_call") {
+        this.#withdrawInvitationFor(attemptId, "withdrawn");
+      }
       return finish(proposalId, {
         outcome: "cancelled_before_call", reason: cancelled.reason, attemptId, attempt,
-        layers: layersOf(attempt), reads, verifyModelCalls: 1, externalRequested, externalFallback,
+        layers: this.#layers(attempt), reads, verifyModelCalls: 1, externalRequested, externalFallback,
+        routeSignal: text(this.#context(attemptId)?.route_signal) || "unknown",
+        visibility: text(this.#context(attemptId)?.visibility) || "unknown",
       });
     }
 
@@ -582,15 +641,22 @@ export class PublicationBook {
     let outcome: PublicationOutcome = "unknown";
     let reason: string | null = thrown ? "host_call_unknown" : null;
     if (!thrown && receipt) {
-      const next = receiptLayers(receipt, deliver);
+      const next = receiptLayers(receipt, deliver, this.#ruleVersion === "c11@1.0");
+      const routeSignal = !deliver ? "not_requested"
+        : receipt.status === "posted"
+          ? (receipt.delivered === true ? "delivered_true" : receipt.delivered === false ? "delivered_false" : "unknown")
+          : "unknown";
       const conclusive = receipt.status === "posted" || receipt.status === "skipped" || receipt.status === "failed";
       const applied = this.#store.transaction((tx) => {
         this.#ensure(tx.db, tx.now());
-        return this.#applyLayersTx(
+        const layers = this.#applyLayersTx(
           tx, attemptId, next, "host_receipt", "host_call", conclusive,
         );
+        this.#setRouteSignalTx(tx, attemptId, routeSignal, "host_receipt", this.#now());
+        return layers;
       });
       if (applied.attempt) finalAttempt = applied.attempt;
+      this.#recordReceiptProvenance(attemptId, receipt, hostSession);
       if (receipt.status === "posted") {
         outcome = "published";
         reason = externalFallback ? "external_not_proven" : null;
@@ -613,7 +679,13 @@ export class PublicationBook {
       } else if (receipt.status === "skipped") {
         outcome = "skipped";
         reason = receipt.reason ?? "session-changed";
-        this.#openings.observeInvitation({ attemptId, observation: "not_visible", windowEnded: true, at: this.#now() });
+        if (this.#ruleVersion === "c11@1.0") {
+          this.#openings.observeInvitation({ attemptId, observation: "not_visible", windowEnded: true, at: this.#now() });
+        } else {
+          // A skip is not proof that an external channel was never requested;
+          // the invitation is still made ineligible for unanswered counting.
+          this.#withdrawInvitationFor(attemptId, "skip_once");
+        }
       } else {
         outcome = "failed";
         reason = receipt.stage + (receipt.reason ? ":" + receipt.reason : "");
@@ -625,17 +697,22 @@ export class PublicationBook {
     if (thrown) {
       const applied = this.#store.transaction((tx) => {
         this.#ensure(tx.db, tx.now());
-        return this.#applyLayersTx(tx, attemptId, {
+        const layers = this.#applyLayersTx(tx, attemptId, {
           hostCall: "unknown", transcript: "unknown", channel: deliver ? "unknown" : "not_requested",
         }, "host_receipt", "host_call_timeout", false);
+        this.#setRouteSignalTx(tx, attemptId, deliver ? "unknown" : "not_requested", "host_receipt", this.#now());
+        return layers;
       });
       if (applied.attempt) finalAttempt = applied.attempt;
     }
+    const finalContext = this.#context(attemptId);
     return finish(proposalId, {
-      outcome, reason, attemptId, attempt: finalAttempt, receipt, layers: layersOf(finalAttempt),
+      outcome, reason, attemptId, attempt: finalAttempt, receipt, layers: this.#layers(finalAttempt),
       hostCalls: 1, reads, verifyModelCalls: 1, externalRequested, externalFallback,
       delivered: finalAttempt.channel === "submitted" || finalAttempt.channel === "accepted",
       externalSubmitted: finalAttempt.channel === "submitted" || finalAttempt.channel === "accepted",
+      routeSignal: finalContext ? text(finalContext.route_signal) || "unknown" : "unknown",
+      visibility: finalContext ? text(finalContext.visibility) || "unknown" : "unknown",
     });
   }
 
@@ -726,6 +803,90 @@ export class PublicationBook {
     return null;
   }
 
+  #withdrawInvitationFor(attemptId: string, reason: "withdrawn" | "expired" | "skip_once"): void {
+    try {
+      this.#openings.withdrawInvitation({ attemptId, reason, at: this.#now() });
+    } catch { /* W10 invitation state is advisory for the attempt; never throw from cleanup */ }
+  }
+
+  #setRouteSignalTx(tx: LayerTx, attemptId: string, signal: string, source: string, at: number): boolean {
+    const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    if (!context) return false;
+    if (text(context.route_signal) === signal) return false;
+    tx.db.prepare("UPDATE publication_attempt_context SET route_signal = ?, updated_at = ? WHERE attempt_id = ?")
+      .run(signal, at, attemptId);
+    this.#log(tx.db, attemptId, "route", signal, source, null, true, at);
+    return true;
+  }
+
+  #setVisibilityTx(tx: LayerTx, attemptId: string, visibility: string, source: string, evidenceRef: string | null, at: number): boolean {
+    const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    if (!context) return false;
+    if (text(context.visibility) === visibility) return false;
+    tx.db.prepare("UPDATE publication_attempt_context SET visibility = ?, visibility_source = ?, visibility_ref = ?, updated_at = ? WHERE attempt_id = ?")
+      .run(visibility, source, evidenceRef, at, attemptId);
+    this.#log(tx.db, attemptId, "visibility", visibility, source, evidenceRef, true, at);
+    return true;
+  }
+
+  #recordReceiptProvenance(
+    attemptId: string, receipt: HostPostReceipt, hostSession: PublicationHostSession,
+  ): void {
+    if (receipt.queueId !== undefined) {
+      this.#recordProvenanceSafe(attemptId, "host_queue_id", receipt.queueId, "host_receipt");
+    }
+    const accountRef = ("accountRef" in receipt ? receipt.accountRef : undefined)
+      ?? (hostSession.channel !== undefined && hostSession.accountId !== undefined
+      ? "acct:" + sha256(hostSession.channel + "\n" + hostSession.accountId).slice(0, 24) : undefined);
+    if (accountRef !== undefined) this.#recordProvenanceSafe(attemptId, "account_ref", accountRef, "host_receipt");
+    if ("peerRef" in receipt && receipt.peerRef !== undefined) this.#recordProvenanceSafe(attemptId, "peer_ref", receipt.peerRef, "host_receipt");
+    if (hostSession.routeRef !== null) this.#recordProvenanceSafe(attemptId, "route_ref", hostSession.routeRef, "host_receipt");
+    if (receipt.status !== "skipped") {
+      if (receipt.clientId !== undefined) this.#recordProvenanceSafe(attemptId, "client_id", receipt.clientId, "host_receipt");
+      const serverId = receipt.serverMessageId ?? (receipt.status === "posted" ? receipt.messageId : undefined);
+      if (serverId !== undefined) this.#recordProvenanceSafe(attemptId, "server_message_id", serverId, "host_receipt");
+      for (const segment of receipt.segments ?? []) {
+        this.#recordSegmentSafe(attemptId, segment, "host_receipt");
+      }
+    }
+  }
+
+  #recordSegmentSafe(
+    attemptId: string,
+    segment: { readonly seq: number; readonly state: "accepted" | "rejected" | "submitted" | "unknown"; readonly messageId?: string; readonly clientId?: string },
+    source: string,
+  ): void {
+    if (!Number.isSafeInteger(segment.seq) || segment.seq < 0) return;
+    try {
+      this.recordSegmentEvidence({
+        attemptId, segmentSeq: segment.seq, state: segment.state, trusted: true, source,
+        evidenceRef: source + ":" + attemptId + ":" + segment.seq,
+      });
+    } catch { /* segment evidence is additive; never break the host receipt path */ }
+    if (typeof segment.messageId === "string" && segment.messageId.length > 0) {
+      this.#recordProvenanceSafe(attemptId, "server_message_id", segment.messageId, source, segment.seq);
+    }
+    if (typeof segment.clientId === "string" && segment.clientId.length > 0) {
+      this.#recordProvenanceSafe(attemptId, "client_id", segment.clientId, source, segment.seq);
+    }
+  }
+
+  #recordProvenanceSafe(
+    attemptId: string, kind: "host_queue_id" | "account_ref" | "peer_ref" | "route_ref" | "client_id" | "server_message_id",
+    value: unknown, source: string, segmentSeq?: number,
+  ): void {
+    if (typeof value !== "string" || value.length === 0) return;
+    try {
+      this.recordProvenance({
+        attemptId, kind, value, trusted: true, source,
+        ...(segmentSeq !== undefined ? { segmentSeq } : {}),
+        evidenceRef: source + ":" + attemptId,
+      });
+    } catch { /* provenance is diagnostic linkage; the attempt evidence stays authoritative */ }
+  }
+
   // ------------------------------ receipts -----------------------------------
 
   #log(
@@ -797,6 +958,12 @@ export class PublicationBook {
     if (input.phone !== undefined && input.source !== "phone_evidence") {
       return { outcome: "denied", reason: "phone_needs_explicit_evidence", attempt: this.#attempt(input.attemptId) ?? null };
     }
+    if (input.visibility !== undefined && input.source !== "visibility_evidence") {
+      return { outcome: "denied", reason: "visibility_needs_explicit_evidence", attempt: this.#attempt(input.attemptId) ?? null };
+    }
+    if (input.visibility !== undefined && input.visibility !== "confirmed" && input.visibility !== "not_confirmed") {
+      return { outcome: "invalid", reason: "invalid_visibility", attempt: this.#attempt(input.attemptId) ?? null };
+    }
     const source = input.source ?? "late_receipt";
     return this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
@@ -816,10 +983,24 @@ export class PublicationBook {
       const result = this.#applyLayersTx(
         tx, input.attemptId, next, source, input.evidenceRef ?? null, conclusive, input.at ?? this.#now(),
       );
+      const at = input.at ?? this.#now();
+      let changedExtra = false;
+      if (input.visibility !== undefined) {
+        changedExtra = this.#setVisibilityTx(
+          tx, input.attemptId, input.visibility, source, input.evidenceRef ?? null, at,
+        ) || changedExtra;
+      }
+      if (input.routeSignal !== undefined) {
+        if (!["not_requested", "pending", "unknown", "delivered_true", "delivered_false"].includes(input.routeSignal)) {
+          return { outcome: "invalid" as const, reason: "invalid_route_signal", attempt: current };
+        }
+        changedExtra = this.#setRouteSignalTx(tx, input.attemptId, input.routeSignal, source, at) || changedExtra;
+      }
       const attempt = result.attempt ?? current;
+      const changed = result.changed.length > 0 || changedExtra;
       return {
-        outcome: result.changed.length > 0 ? "applied" as const : "duplicate" as const,
-        reason: result.changed.length > 0 ? null : "no_layer_changed",
+        outcome: changed ? "applied" as const : "duplicate" as const,
+        reason: changed ? null : "no_layer_changed",
         attempt,
       };
     });
@@ -852,10 +1033,536 @@ export class PublicationBook {
         ...(probe.channel !== undefined ? { channel: probe.channel } : {}),
       });
       if (result.outcome === "applied") advanced += 1;
+      if (probe.queueId !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "host_queue_id", probe.queueId, "host_probe");
+      if (probe.accountRef !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "account_ref", probe.accountRef, "host_probe");
+      if (probe.peerRef !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "peer_ref", probe.peerRef, "host_probe");
+      if (probe.clientId !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "client_id", probe.clientId, "host_probe");
+      if (probe.serverMessageId !== undefined) this.#recordProvenanceSafe(attempt.attemptId, "server_message_id", probe.serverMessageId, "host_probe");
+      for (const segment of probe.segments ?? []) {
+        this.#recordSegmentSafe(attempt.attemptId, segment, "host_probe");
+      }
     }
     const after = this.#store.attempts();
     const final = attemptId ? after.filter((item) => item.attemptId === attemptId) : after;
     return { inspected, advanced, unknown: final.filter(isUnknownAttempt).length, attempts: final };
+  }
+
+  // ----------------------- provenance and segments ---------------------------
+
+  recordProvenance(input: RecordProvenanceInput): PublicationProvenanceResult {
+    const attempt = this.#attempt(input.attemptId);
+    if (!attempt) return { outcome: "invalid", reason: "unknown_attempt", provenance: null };
+    if (input.trusted !== true) return { outcome: "denied", reason: "untrusted_provenance", provenance: null };
+    if (!["host_queue_id", "account_ref", "peer_ref", "route_ref", "client_id", "server_message_id", "segment"].includes(input.kind)) {
+      return { outcome: "invalid", reason: "invalid_provenance_kind", provenance: null };
+    }
+    if (!opaqueId(input.value)) {
+      return {
+        outcome: "invalid",
+        reason: typeof input.value === "string" ? "invalid_provenance_value" : "untrusted_metadata",
+        provenance: null,
+      };
+    }
+    if (input.segmentSeq !== undefined && (!Number.isSafeInteger(input.segmentSeq) || input.segmentSeq < 0)) {
+      return { outcome: "invalid", reason: "invalid_segment_seq", provenance: null };
+    }
+    if (input.kind === "segment" && input.segmentSeq === undefined) {
+      return { outcome: "invalid", reason: "segment_seq_required", provenance: null };
+    }
+    if (attempt.state === "claimed") return { outcome: "denied", reason: "not_handed_off", provenance: null };
+    const source = input.source ?? "host";
+    const at = input.at ?? this.#now();
+    const value = input.value;
+    const segmentSeq = input.segmentSeq ?? null;
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const sharedIdentity = ["account_ref", "peer_ref", "route_ref"].includes(input.kind);
+      const existing = (sharedIdentity
+        ? tx.db.prepare(`SELECT * FROM publication_provenance WHERE attempt_id = ? AND kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.attemptId, input.kind, value, segmentSeq ?? -1)
+        : tx.db.prepare(`SELECT * FROM publication_provenance WHERE kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.kind, value, segmentSeq ?? -1)) as Row | undefined;
+      const quarantine = (reason: string, existingAttempt: string | null): PublicationProvenanceResult => {
+        tx.db.prepare(`INSERT INTO publication_provenance_quarantine
+          (attempt_id, kind, value, segment_seq, existing_attempt_id, reason, source, recorded_at)
+          VALUES (?,?,?,?,?,?,?,?)`).run(
+          input.attemptId, input.kind, value, segmentSeq, existingAttempt, reason, source, at,
+        );
+        return { outcome: "quarantined", reason, provenance: null };
+      };
+      if (existing) {
+        if (text(existing.attempt_id) === input.attemptId) {
+          return { outcome: "duplicate" as const, reason: null, provenance: this.#provenanceFromRow(existing) };
+        }
+        return quarantine("conflicting_mapping", text(existing.attempt_id));
+      }
+      // One value per attempt for non-segment linkage kinds: a second,
+      // different queue/account/route/client/server id is a conflict, not an
+      // overwrite and not a best guess.
+      if (input.kind !== "segment" && segmentSeq === null) {
+        const sameAttempt = tx.db.prepare(
+          "SELECT * FROM publication_provenance WHERE attempt_id = ? AND kind = ? AND segment_seq IS NULL LIMIT 1",
+        ).get(input.attemptId, input.kind) as Row | undefined;
+        if (sameAttempt && text(sameAttempt.value) !== value) {
+          return quarantine("attempt_conflict", input.attemptId);
+        }
+      }
+      tx.db.prepare(`INSERT INTO publication_provenance
+        (attempt_id, kind, value, segment_seq, source, trusted, evidence_ref, recorded_at)
+        VALUES (?,?,?,?,?,?,?,?)`).run(
+        input.attemptId, input.kind, value, segmentSeq, source, 1, input.evidenceRef ?? null, at,
+      );
+      const row = (sharedIdentity
+        ? tx.db.prepare(`SELECT * FROM publication_provenance WHERE attempt_id = ? AND kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.attemptId, input.kind, value, segmentSeq ?? -1)
+        : tx.db.prepare(`SELECT * FROM publication_provenance WHERE kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.kind, value, segmentSeq ?? -1)) as Row;
+      return { outcome: "applied" as const, reason: null, provenance: this.#provenanceFromRow(row) };
+    });
+  }
+
+  #provenanceFromRow(row: Row): PublicationProvenanceRecord {
+    return {
+      id: count(row.id), attemptId: text(row.attempt_id),
+      kind: text(row.kind) as PublicationProvenanceRecord["kind"], value: text(row.value),
+      segmentSeq: row.segment_seq === null || row.segment_seq === undefined ? null : count(row.segment_seq),
+      source: text(row.source), trusted: count(row.trusted) === 1,
+      evidenceRef: row.evidence_ref === null || row.evidence_ref === undefined ? null : text(row.evidence_ref),
+      at: count(row.recorded_at),
+    };
+  }
+
+  provenance(attemptId?: string): PublicationProvenanceRecord[] {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const rows = (attemptId
+        ? tx.db.prepare("SELECT * FROM publication_provenance WHERE attempt_id = ? ORDER BY id").all(attemptId)
+        : tx.db.prepare("SELECT * FROM publication_provenance ORDER BY id").all()) as Row[];
+      return rows.map((row) => this.#provenanceFromRow(row));
+    });
+  }
+
+  provenanceView(attemptId: string): PublicationProvenanceView {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const rows = tx.db.prepare("SELECT * FROM publication_provenance WHERE attempt_id = ? ORDER BY id")
+        .all(attemptId) as Row[];
+      const one = (kind: string): string | null => {
+        const row = rows.find((item) => text(item.kind) === kind && item.segment_seq === null)
+          ?? rows.find((item) => text(item.kind) === kind);
+        return row ? text(row.value) : null;
+      };
+      const kinds: PublicationProvenanceKind[] = ["host_queue_id", "account_ref", "peer_ref", "route_ref", "client_id", "server_message_id"];
+      const segments = (tx.db.prepare(
+        "SELECT segment_seq, state, source, evidence_ref FROM publication_segment WHERE attempt_id = ? ORDER BY segment_seq",
+      ).all(attemptId) as Row[]).map((row) => ({
+        seq: count(row.segment_seq), state: text(row.state), source: text(row.source),
+        evidenceRef: row.evidence_ref === null || row.evidence_ref === undefined ? null : text(row.evidence_ref),
+      }));
+      return {
+        attemptId,
+        hostQueueId: one("host_queue_id"), accountRef: one("account_ref"), peerRef: one("peer_ref"),
+        routeRef: one("route_ref"), clientId: one("client_id"), serverMessageId: one("server_message_id"),
+        unknown: kinds.filter((kind) => one(kind) === null),
+        segments,
+      };
+    });
+  }
+
+  quarantinedMappings(attemptId?: string): PublicationQuarantineRecord[] {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const rows = (attemptId
+        ? tx.db.prepare("SELECT * FROM publication_provenance_quarantine WHERE attempt_id = ? ORDER BY id").all(attemptId)
+        : tx.db.prepare("SELECT * FROM publication_provenance_quarantine ORDER BY id").all()) as Row[];
+      return rows.map((row) => ({
+        id: count(row.id), attemptId: text(row.attempt_id), kind: text(row.kind), value: text(row.value),
+        segmentSeq: row.segment_seq === null || row.segment_seq === undefined ? null : count(row.segment_seq),
+        existingAttemptId: row.existing_attempt_id === null || row.existing_attempt_id === undefined ? null : text(row.existing_attempt_id),
+        reason: text(row.reason), source: row.source === null || row.source === undefined ? null : text(row.source),
+        at: count(row.recorded_at),
+      }));
+    });
+  }
+
+  recordSegmentEvidence(input: RecordSegmentEvidenceInput): PublicationSegmentEvidenceResult {
+    const attempt = this.#attempt(input.attemptId);
+    if (!attempt) return { outcome: "invalid", reason: "unknown_attempt", segment: null };
+    if (input.trusted !== true) return { outcome: "denied", reason: "untrusted_segment_evidence", segment: null };
+    if (!["accepted", "rejected", "submitted", "unknown"].includes(input.state)) {
+      return { outcome: "invalid", reason: "invalid_segment_state", segment: null };
+    }
+    if (!Number.isSafeInteger(input.segmentSeq) || input.segmentSeq < 0) {
+      return { outcome: "invalid", reason: "invalid_segment_seq", segment: null };
+    }
+    if (attempt.state === "claimed" || attempt.state === "cancelled_before_call") {
+      return { outcome: "denied", reason: "not_handed_off", segment: null };
+    }
+    const source = input.source ?? "segment_evidence";
+    const at = input.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const existing = tx.db.prepare("SELECT * FROM publication_segment WHERE attempt_id = ? AND segment_seq = ?")
+        .get(input.attemptId, input.segmentSeq) as Row | undefined;
+      const quarantine = (reason: string): PublicationSegmentEvidenceResult => {
+        tx.db.prepare(`INSERT INTO publication_provenance_quarantine
+          (attempt_id, kind, value, segment_seq, existing_attempt_id, reason, source, recorded_at)
+          VALUES (?,?,?,?,?,?,?,?)`).run(
+          input.attemptId, "segment", String(input.segmentSeq), input.segmentSeq,
+          input.attemptId, reason, source, at,
+        );
+        return {
+          outcome: "quarantined", reason,
+          segment: existing ? this.#segmentFromRow(existing) : null,
+        };
+      };
+      if (existing) {
+        const current = text(existing.state);
+        if (current === input.state) {
+          return { outcome: "duplicate" as const, reason: null, segment: this.#segmentFromRow(existing) };
+        }
+        if ((current === "accepted" || current === "rejected") && current !== input.state) {
+          return quarantine("segment_conflict");
+        }
+        if (current === "submitted" && input.state === "unknown") {
+          return { outcome: "duplicate" as const, reason: "no_layer_changed", segment: this.#segmentFromRow(existing) };
+        }
+      }
+      tx.db.prepare(`INSERT INTO publication_segment
+        (attempt_id, segment_seq, state, source, trusted, evidence_ref, detail, updated_at)
+        VALUES (?,?,?,?,1,?,?,?)
+        ON CONFLICT(attempt_id, segment_seq) DO UPDATE SET state = excluded.state, source = excluded.source,
+          evidence_ref = excluded.evidence_ref, detail = excluded.detail, updated_at = excluded.updated_at`).run(
+        input.attemptId, input.segmentSeq, input.state, source, input.evidenceRef ?? null, input.detail ?? null, at,
+      );
+      // Aggregate only from known segments; unknown segments are preserved in
+      // the table and never filled in by inference.
+      const rows = tx.db.prepare("SELECT state FROM publication_segment WHERE attempt_id = ? ORDER BY segment_seq")
+        .all(input.attemptId) as Row[];
+      const states = rows.map((row) => text(row.state));
+      // Incremental evidence does not declare the total segment count, so an
+      // all-rejected prefix is not proof that every segment failed. Keep it
+      // non-terminal so a later accepted segment can still advance the channel.
+      const aggregate = states.includes("accepted") ? "accepted"
+        : states.includes("submitted") ? "submitted" : "unknown";
+      const applied = this.#applyLayersTx(
+        tx, input.attemptId, { channel: aggregate }, source, input.evidenceRef ?? null,
+        aggregate === "accepted", at,
+      );
+      const updated = tx.db.prepare("SELECT * FROM publication_segment WHERE attempt_id = ? AND segment_seq = ?")
+        .get(input.attemptId, input.segmentSeq) as Row;
+      const changed = applied.changed.length > 0 || !existing || text(existing.state) !== input.state;
+      return {
+        outcome: changed ? "applied" as const : "duplicate" as const,
+        reason: changed ? null : "no_layer_changed",
+        segment: this.#segmentFromRow(updated),
+      };
+    });
+  }
+
+  #segmentFromRow(row: Row): { readonly attemptId: string; readonly seq: number; readonly state: string; readonly source: string; readonly evidenceRef: string | null; readonly at: number } {
+    return {
+      attemptId: text(row.attempt_id), seq: count(row.segment_seq), state: text(row.state),
+      source: text(row.source),
+      evidenceRef: row.evidence_ref === null || row.evidence_ref === undefined ? null : text(row.evidence_ref),
+      at: count(row.updated_at),
+    };
+  }
+
+  // ---------------------- withdrawal / cancellation --------------------------
+
+  /**
+   * Withdraw one attempt, one content event or every attempt of a content
+   * event. A pre-call attempt is cancelled (no host call, conservative charge
+   * stays). A handed-off attempt is never retracted: it stays for
+   * reconciliation while its W10 invitation is withdrawn and its reference
+   * mappings are revoked. Never calls the host and never resubmits.
+   */
+  withdraw(input: PublicationWithdrawInput): PublicationWithdrawResult {
+    const reason = input.reason ?? "withdrawn";
+    if (reason !== "withdrawn" && reason !== "expired" && reason !== "skip_once") {
+      return { outcome: "invalid", reason: "invalid_withdrawal_reason", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0, attempts: [] };
+    }
+    const at = input.at ?? this.#now();
+    const ids = new Set<string>();
+    let proposalsWithdrawn = 0;
+    if (input.attemptId !== undefined) {
+      if (!this.#attempt(input.attemptId)) {
+        return { outcome: "invalid", reason: "unknown_attempt", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0, attempts: [] };
+      }
+      ids.add(input.attemptId);
+    }
+    if (input.contentEventId !== undefined) {
+      try {
+        const links = this.#store.db.prepare("SELECT attempt_id FROM opening_attempt_link WHERE content_event_id = ?")
+          .all(input.contentEventId) as Row[];
+        for (const link of links) ids.add(text(link.attempt_id));
+      } catch { /* W10 schema may be absent in an isolated W11 database */ }
+      try {
+        const contexts = this.#store.db.prepare("SELECT attempt_id FROM publication_attempt_context WHERE content_event_id = ?")
+          .all(input.contentEventId) as Row[];
+        for (const row of contexts) ids.add(text(row.attempt_id));
+      } catch { /* older database without context */ }
+      try {
+        for (const proposal of this.#openings.proposals()) {
+          if (proposal.contentEventId === input.contentEventId && proposal.state === "proposed") {
+            const result = this.#openings.withdrawProposal(proposal.proposalId, reason);
+            if (result.outcome === "applied") proposalsWithdrawn += 1;
+          }
+        }
+      } catch { /* proposal state is advisory here */ }
+    }
+    if (ids.size === 0) {
+      if (input.contentEventId !== undefined) {
+        return {
+          outcome: proposalsWithdrawn > 0 ? "applied" : "duplicate", reason: proposalsWithdrawn > 0 ? null : "no_attempt",
+          cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0, attempts: [],
+        };
+      }
+      return { outcome: "invalid", reason: "attempt_or_content_event_required", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0, attempts: [] };
+    }
+    let cancelled = 0;
+    let invitations = 0;
+    let references = 0;
+    let changed = proposalsWithdrawn > 0;
+    for (const attemptId of ids) {
+      let attempt = this.#attempt(attemptId);
+      if (!attempt) continue;
+      if (attempt.state === "claimed") {
+        const result = this.#store.cancelAttemptBeforeCall(attemptId, "withdrawn:" + reason);
+        if (result.outcome === "applied" && result.attempt) {
+          attempt = result.attempt;
+          cancelled += 1;
+          changed = true;
+          this.#store.transaction((tx) => {
+            this.#ensure(tx.db, tx.now());
+            this.#setRouteSignalTx(tx, attemptId, "not_requested", "withdrawal", at);
+          });
+        }
+      }
+      const withdrawn = (() => {
+        try {
+          return this.#openings.withdrawInvitation({
+            attemptId, reason, at,
+          });
+        } catch {
+          return null;
+        }
+      })();
+      if (withdrawn && withdrawn.outcome === "applied") {
+        invitations += 1;
+        changed = true;
+      }
+      const revoked = this.references.revokeForAttempt(attemptId, at);
+      if (revoked.revoked > 0) {
+        references += revoked.revoked;
+        changed = true;
+      }
+    }
+    return {
+      outcome: changed ? "applied" : "duplicate", reason: changed ? null : "no_change",
+      cancelled, invitationsWithdrawn: invitations, referencesRevoked: references,
+      attempts: [...ids],
+    };
+  }
+
+  // -------------------------- pre-delivery recovery --------------------------
+
+  #deliveryDecision(
+    tx: LayerTx, attemptId: string, timing: OpeningTimingInput | null,
+    hostSession: PublicationHostSession | null, claim: boolean,
+  ): PublicationPreDeliveryDecision {
+    const checks: Record<string, string> = {};
+    const attempt = tx.attempts().find((item) => item.attemptId === attemptId);
+    if (!attempt) return { outcome: "invalid", reason: "unknown_attempt", attemptId, checks: { attempt: "missing" }, claimId: null, requiredCall: null };
+    const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    if (!context || text(context.binding_epoch) === "" || context.input_seq === null || context.input_seq === undefined) {
+      return { outcome: "denied", reason: "attempt_context_unknown", attemptId, checks: { context: "missing" }, claimId: null, requiredCall: null };
+    }
+    const deny = (reason: string): PublicationPreDeliveryDecision => ({
+      outcome: "denied", reason, attemptId, checks: { ...checks, [reason]: "fail" }, claimId: null, requiredCall: null,
+    });
+    checks.attempt = "ok";
+    if (attempt.state === "cancelled_before_call") return deny("cancelled_before_call");
+    if (attempt.state === "claimed") return deny("not_handed_off");
+    if (attempt.state !== "handed_off") return deny("already_completed");
+    if (attempt.hostCall === "posted" || attempt.hostCall === "failed" || attempt.hostCall === "skipped") {
+      return deny("already_completed");
+    }
+    if (attempt.hostCall === "unknown") return deny("outcome_unknown_reconcile_only");
+    checks.state = "ok";
+    const state = tx.state();
+    if (state.bindingEpoch !== this.#store.bindingEpoch || attempt.sessionEpoch === "" || text(context.binding_epoch) !== state.bindingEpoch) {
+      return deny("wrong_binding");
+    }
+    checks.binding = "ok";
+    if (attempt.sessionEpoch !== state.sessionEpoch || text(context.session_epoch) !== state.sessionEpoch) {
+      return deny("session_changed");
+    }
+    checks.session = "ok";
+    const pinned = count(context.input_seq);
+    if (state.inputSeq !== pinned || state.processedSeq !== pinned || tx.pendingInputCount() > 0) {
+      return deny(state.inputSeq !== pinned || state.processedSeq !== pinned ? "new_input" : "pending_input");
+    }
+    if (tx.inboundEvents().some((event) => event.receivedAt > count(context.created_at))) return deny("new_input");
+    checks.input = "ok";
+    const target = text(context.target);
+    const now = this.#now();
+    for (const hold of tx.holds()) {
+      if (holdApplies(hold, target, now)) return deny("hold_active:" + hold.reason);
+    }
+    checks.holds = "ok";
+    let requiredGrants: { target: string; purpose: string }[] = [];
+    try { requiredGrants = JSON.parse(text(context.required_grants_json) || "[]") as { target: string; purpose: string }[]; } catch { requiredGrants = []; }
+    for (const grant of requiredGrants) {
+      const decision = this.#controls.evaluate({
+        target: grant.target, purpose: grant.purpose, contentKey: text(context.content_key), now,
+      });
+      if (!decision.allowed) return deny(decision.reason ?? "grant_denied");
+    }
+    checks.grants = "ok";
+    const invitation = (() => {
+      try { return this.#openings.invitation(attemptId); } catch { return null; }
+    })();
+    if (!invitation) return deny("invitation_unknown");
+    if (invitation.ineligibleReason !== null && invitation.ineligibleReason !== undefined) return deny("withdrawn");
+    if (["withdrawn", "expired", "skipped"].includes(invitation.responseState)) return deny("withdrawn");
+    if (invitation.responseState === "replied" || invitation.responseState === "refused") return deny("invitation_answered");
+    checks.invitation = "ok";
+    const proposal = (() => {
+      try { return this.#openings.proposals().find((item) => item.proposalId === text(context.proposal_id)); } catch { return undefined; }
+    })();
+    if (!proposal) return deny("content_unavailable");
+    if (proposal.version !== text(context.effective_version) || proposal.contentEventId !== text(context.content_event_id)) {
+      return deny("content_version_changed");
+    }
+    checks.content = "ok";
+    if (now >= proposal.expiresAt) return deny("proposal_expired");
+    checks.expiry = "ok";
+    const revokedContent = tx.db.prepare(
+      "SELECT 1 AS ok FROM replay_mark WHERE key = ? OR key = ? LIMIT 1",
+    ).get(`content:${text(context.content_event_id)}:${text(context.effective_version)}`,
+      `substance:${attempt.substanceKey}`);
+    if (revokedContent) return deny("content_revoked");
+    checks.revocation = "ok";
+    if (!timing) return deny("attention_unknown");
+    const timingDecision = this.#openings.checkPreCallTiming(text(context.proposal_id), now, timing);
+    if (!timingDecision.allowed) return deny(timingDecision.reason ?? "timing_denied");
+    checks.timing = "ok";
+    if (!hostSession) return deny("host_session_unknown");
+    if (hostSession.sessionId !== text(context.session_id) || hostSession.generationRef !== text(context.generation_ref)) {
+      return deny("session_changed");
+    }
+    checks.host_session = "ok";
+    const expectedRoute = context.route_ref === null || context.route_ref === undefined ? null : text(context.route_ref);
+    if (expectedRoute !== null && hostSession.routeRef !== expectedRoute) return deny("route_changed");
+    const meta = tx.db.prepare("SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?")
+      .get(attemptId) as Row | undefined;
+    if (count(meta?.external_requested) === 1 && (expectedRoute === null || hostSession.routeRef === null)) {
+      return deny("route_unknown");
+    }
+    checks.route = "ok";
+    if (text(context.delivery_aborted_reason) !== "") return deny("delivery_aborted");
+    if (text(context.delivery_claim_state) === "used") return deny("already_claimed");
+    if (text(context.delivery_claim_state) === "claimed" && text(context.delivery_claim_id) !== "") {
+      return deny("already_claimed");
+    }
+    checks.claim = claim ? "ready" : "ok";
+    return { outcome: "allowed", reason: null, attemptId, checks, claimId: null, requiredCall: null };
+  }
+
+  /** Read-only review of every gate that must hold before handing an already
+   * queued record to the channel. Never calls the host, never retries. */
+  async reviewBeforeDelivery(
+    attemptId: string, input: PublicationPreDeliveryInput = {},
+  ): Promise<PublicationPreDeliveryDecision> {
+    const signal = input.signal ?? new AbortController().signal;
+    if (!this.#attempt(attemptId)) {
+      return { outcome: "invalid", reason: "unknown_attempt", attemptId, checks: { attempt: "missing" }, claimId: null, requiredCall: null };
+    }
+    let hostSession: PublicationHostSession | null = null;
+    try { hostSession = await this.#host.current(signal); } catch { hostSession = null; }
+    const timing = input.timing ?? await this.#freshTiming(signal);
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      return this.#deliveryDecision(tx, attemptId, timing, hostSession, false);
+    });
+  }
+
+  /**
+   * Atomically claim one delivery slot after re-checking every gate. The host
+   * queue must call the channel at most once with this claim id and must call
+   * releaseDeliveryClaim when it abandons the call before handoff. A second
+   * claim, an unknown outcome, a withdrawn invitation, a changed binding/
+   * session/route, pending input, grant loss, quiet/busy timing, expiry or a
+   * changed content version is denied.
+   */
+  async claimPreDelivery(
+    attemptId: string, input: PublicationPreDeliveryInput = {},
+  ): Promise<PublicationPreDeliveryDecision> {
+    const signal = input.signal ?? new AbortController().signal;
+    if (!this.#attempt(attemptId)) {
+      return { outcome: "invalid", reason: "unknown_attempt", attemptId, checks: { attempt: "missing" }, claimId: null, requiredCall: null };
+    }
+    let hostSession: PublicationHostSession | null = null;
+    try { hostSession = await this.#host.current(signal); } catch { hostSession = null; }
+    const timing = input.timing ?? await this.#freshTiming(signal);
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const decision = this.#deliveryDecision(tx, attemptId, timing, hostSession, true);
+      if (decision.outcome !== "allowed") return decision;
+      const now = this.#now();
+      const claimId = "claim:" + sha256(JSON.stringify([attemptId, now, text((tx.db.prepare(
+        "SELECT delivery_claim_id FROM publication_attempt_context WHERE attempt_id = ?",
+      ).get(attemptId) as Row | undefined)?.delivery_claim_id)]));
+      tx.db.prepare(`UPDATE publication_attempt_context SET delivery_claim_id = ?, delivery_claimed_at = ?,
+        delivery_claim_state = 'claimed', delivery_aborted_reason = NULL, updated_at = ? WHERE attempt_id = ?`)
+        .run(claimId, now, now, attemptId);
+      this.#log(tx.db, attemptId, "delivery_claim", "claimed", "pre_delivery_claim", claimId, true, now);
+      return {
+        outcome: "allowed", reason: null, attemptId, checks: decision.checks, claimId,
+        requiredCall: "host_channel_call_once:" + claimId,
+      };
+    });
+  }
+
+  releaseDeliveryClaim(attemptId: string, claimId: string, reason = "before_call_abandoned"): PublicationPreDeliveryDecision {
+    if (!opaqueId(claimId)) {
+      return { outcome: "invalid", reason: "invalid_claim_id", attemptId, checks: {} as Record<string, string>, claimId: null, requiredCall: null };
+    }
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+        .get(attemptId) as Row | undefined;
+      if (!context) return { outcome: "invalid", reason: "attempt_context_unknown", attemptId, checks: {} as Record<string, string>, claimId: null, requiredCall: null };
+      if (text(context.delivery_claim_id) !== claimId || text(context.delivery_claim_state) !== "claimed") {
+        return { outcome: "denied", reason: "claim_mismatch", attemptId, checks: {} as Record<string, string>, claimId: null, requiredCall: null };
+      }
+      const at = this.#now();
+      tx.db.prepare(`UPDATE publication_attempt_context SET delivery_claim_state = 'released',
+        delivery_aborted_reason = ?, updated_at = ? WHERE attempt_id = ?`).run(reason, at, attemptId);
+      this.#log(tx.db, attemptId, "delivery_claim", "released", "pre_delivery_release", reason, true, at);
+      return { outcome: "allowed", reason: null, attemptId, checks: { claim: "released" } as Record<string, string>, claimId: null, requiredCall: null };
+    });
+  }
+
+  finishDeliveryClaim(attemptId: string, claimId: string): PublicationPreDeliveryDecision {
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx.db, tx.now());
+      const context = tx.db.prepare("SELECT * FROM publication_attempt_context WHERE attempt_id = ?")
+        .get(attemptId) as Row | undefined;
+      if (!context || text(context.delivery_claim_id) !== claimId || text(context.delivery_claim_state) !== "claimed") {
+        return { outcome: "denied", reason: "claim_mismatch", attemptId, checks: {} as Record<string, string>, claimId: null, requiredCall: null };
+      }
+      tx.db.prepare("UPDATE publication_attempt_context SET delivery_claim_state = 'used', updated_at = ? WHERE attempt_id = ?")
+        .run(this.#now(), attemptId);
+      return { outcome: "allowed", reason: null, attemptId, checks: { claim: "used" } as Record<string, string>, claimId, requiredCall: null };
+    });
   }
 
   // ------------------------------ references ---------------------------------
@@ -948,6 +1655,9 @@ export class PublicationBook {
         references: n("SELECT count(*) AS n FROM publication_reference WHERE revoked_at IS NULL"),
         corrections: n("SELECT count(*) AS n FROM publication_correction"),
         receipts: n("SELECT count(*) AS n FROM publication_receipt"),
+        provenance: n("SELECT count(*) AS n FROM publication_provenance"),
+        quarantined: n("SELECT count(*) AS n FROM publication_provenance_quarantine"),
+        segments: n("SELECT count(*) AS n FROM publication_segment"),
       };
     });
   }
@@ -968,28 +1678,65 @@ function isUnknownAttempt(attempt: AttemptRecord): boolean {
     || ["pending", "unknown"].includes(attempt.channel);
 }
 
-/** Map a concrete host receipt to the independent layers. No receipt proves phone delivery. */
+function directChannelState(
+  receipt: { readonly channel?: "accepted" | "rejected" | "submitted" | "unknown"; readonly segments?: readonly { readonly state: string }[] },
+  deliveryRequested: boolean,
+): string {
+  if (!deliveryRequested) return "not_requested";
+  if (receipt.segments && receipt.segments.length > 0) {
+    const states = receipt.segments.map((segment) => segment.state);
+    if (states.includes("accepted")) return "accepted";
+    if (states.every((state) => state === "rejected")) return "failed";
+    if (states.includes("submitted")) return "submitted";
+  }
+  if (receipt.channel === "accepted") return "accepted";
+  if (receipt.channel === "rejected") return "failed";
+  if (receipt.channel === "submitted") return "submitted";
+  return "unknown";
+}
+
+/** Map a concrete host receipt to the independent layers. No receipt proves phone delivery.
+ * c11@2.0: `posted` proves only the session write; `delivered` is a host
+ * route signal and never upgrades the channel layer without direct channel
+ * evidence. `legacy` keeps the explicit c11@1.0 adapter mapping. */
 function receiptLayers(
-  receipt: HostPostReceipt, deliveryRequested: boolean,
+  receipt: HostPostReceipt, deliveryRequested: boolean, legacy = false,
 ): Partial<Record<"hostCall" | "transcript" | "channel" | "phone", string>> {
+  if (legacy) {
+    switch (receipt.status) {
+      case "skipped":
+        return { hostCall: "skipped", transcript: "skipped", channel: "not_requested" };
+      case "posted":
+        return {
+          hostCall: "posted", transcript: "written",
+          channel: receipt.delivered === true ? "submitted" : deliveryRequested ? "unknown" : "not_requested",
+        };
+      case "failed":
+        return receipt.stage === "transcript"
+          ? { hostCall: "failed", transcript: "failed", channel: deliveryRequested ? "unknown" : "not_requested" }
+          : { hostCall: "failed", transcript: "unknown", channel: deliveryRequested ? "unknown" : "not_requested" };
+    }
+  }
   switch (receipt.status) {
     case "skipped":
-      return { hostCall: "skipped", transcript: "skipped", channel: "not_requested" };
+      return {
+        hostCall: "skipped", transcript: "skipped",
+        channel: deliveryRequested ? "unknown" : "not_requested",
+      };
     case "posted": {
-      const channel = receipt.delivered === true
-        ? "submitted" : deliveryRequested ? "unknown" : "not_requested";
+      let channel = directChannelState(receipt, deliveryRequested);
       return { hostCall: "posted", transcript: "written", channel };
     }
     case "failed": {
       if (receipt.stage === "transcript") {
         return {
           hostCall: "failed", transcript: "failed",
-          channel: deliveryRequested ? "unknown" : "not_requested",
+          channel: directChannelState(receipt, deliveryRequested),
         };
       }
       return {
         hostCall: "failed", transcript: "unknown",
-        channel: deliveryRequested ? "unknown" : "not_requested",
+        channel: directChannelState(receipt, deliveryRequested),
       };
     }
   }

@@ -52,6 +52,10 @@ export interface HostReadResult {
   readonly excerpt?: string;
   /** True when the host could only retrieve part of the body. */
   readonly truncated?: boolean;
+  /** Stable incomplete reason when `truncated` is true (e.g. `not_found`). */
+  readonly incompleteReason?: string;
+  /** Stable pre-body failure reason (e.g. `redirect_refused`) -> `source_error`. */
+  readonly failureReason?: string;
   readonly cursor?: string | null;
   readonly bytes?: Uint8Array;
   readonly sourceId?: string;
@@ -126,6 +130,8 @@ export interface HostSourceAdapterOptions {
   readonly searchCount?: number;
   /** Parser version stamped on every full-body record. Default `lulu-host-reader-v1`. */
   readonly parserVersion?: string;
+  /** Defensive maximum combined body bytes accepted from the injected reader. Default 384 KiB, max 8 MiB. */
+  readonly maxBodyBytes?: number;
   readonly now?: () => number;
   /** Optional defense-in-depth allow lists mirroring the W07 SourcePolicy. */
   readonly allowedOrigins?: readonly string[];
@@ -141,6 +147,7 @@ export interface HostSourceAdapterOptions {
 }
 
 export const HOST_SOURCE_PARSER_VERSION = "lulu-host-reader-v1";
+export const HOST_SOURCE_MAX_BODY_BYTES = 384 * 1024;
 
 function normalizeKey(value: string): string {
   return value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
@@ -185,6 +192,23 @@ function hasFullBody(result: HostReadResult): boolean {
   return result.bytes instanceof Uint8Array && result.bytes.byteLength > 0;
 }
 
+function stableReason(value: unknown): string | null {
+  return typeof value === "string" && /^[a-z][a-z0-9_:-]{0,127}$/u.test(value) ? value : null;
+}
+
+function bodyByteLength(result: HostReadResult): number {
+  let total = 0;
+  if (typeof result.html === "string") total += Buffer.byteLength(result.html, "utf8");
+  if (typeof result.text === "string") total += Buffer.byteLength(result.text, "utf8");
+  if (Array.isArray(result.paragraphs)) {
+    for (const paragraph of result.paragraphs) {
+      if (typeof paragraph === "string") total += Buffer.byteLength(paragraph, "utf8");
+    }
+  }
+  if (result.bytes instanceof Uint8Array) total += result.bytes.byteLength;
+  return total;
+}
+
 type BoundedOutcome<T> =
   | { readonly kind: "ok"; readonly value: T }
   | { readonly kind: "timeout" }
@@ -197,6 +221,7 @@ export class HostSourceAdapter implements SourceAdapter {
   readonly #timeoutMs: number;
   readonly #searchCount: number;
   readonly #parserVersion: string;
+  readonly #maxBodyBytes: number;
   readonly #now: () => number;
   readonly #allowedOrigins: ReadonlySet<string>;
   readonly #allowedSourceTypes: ReadonlySet<SourceType>;
@@ -217,6 +242,7 @@ export class HostSourceAdapter implements SourceAdapter {
     this.#timeoutMs = positiveInteger(options.timeoutMs, 8_000, "timeoutMs", 60_000);
     this.#searchCount = positiveInteger(options.searchCount, 5, "searchCount", 10);
     this.#maxTitleLength = positiveInteger(options.maxTitleLength, 300, "maxTitleLength", 2_000);
+    this.#maxBodyBytes = positiveInteger(options.maxBodyBytes, HOST_SOURCE_MAX_BODY_BYTES, "maxBodyBytes", 8 * 1024 * 1024);
     const parserVersion = options.parserVersion ?? HOST_SOURCE_PARSER_VERSION;
     if (typeof parserVersion !== "string" || parserVersion.trim().length === 0 || parserVersion.length > 128) {
       throw new TypeError("Invalid host source adapter option: parserVersion");
@@ -334,6 +360,13 @@ export class HostSourceAdapter implements SourceAdapter {
     if (outcome.kind === "failed") return { ok: false, reason: "read_failed", retryable: true };
     const result = outcome.value;
     if (result === null || typeof result !== "object") return { ok: false, reason: "read_failed", retryable: true };
+    const failureReason = stableReason(result.failureReason);
+    if (failureReason !== null) {
+      return {
+        ok: false, reason: failureReason,
+        retryable: failureReason === "timeout" || failureReason === "read_failed",
+      };
+    }
     if (result.url !== request.canonicalUrl) {
       return { ok: false, reason: "canonical_mismatch", retryable: false };
     }
@@ -370,10 +403,17 @@ export class HostSourceAdapter implements SourceAdapter {
     const cursor = typeof result.cursor === "string" && result.cursor.length > 0 && result.cursor.length <= 1_024
       ? result.cursor
       : null;
-    if (result.truncated === true || !hasFullBody(result)) {
+    const incompleteReason = stableReason(result.incompleteReason);
+    const tooLarge = bodyByteLength(result) > this.#maxBodyBytes;
+    if (result.truncated === true || !hasFullBody(result) || tooLarge) {
       // An excerpt-only read cannot establish a full-body version. Marking it
       // incomplete is safe: SourceRuntime never compares or accepts it.
-      return { ok: true, value: raw, truncated: true, ...(cursor !== null ? { cursor } : {}) };
+      const reason = incompleteReason ?? (tooLarge ? "body_too_large" : null);
+      return {
+        ok: true, value: raw, truncated: true,
+        ...(reason !== null ? { reason } : {}),
+        ...(cursor !== null ? { cursor } : {}),
+      };
     }
     return { ok: true, value: raw };
   }

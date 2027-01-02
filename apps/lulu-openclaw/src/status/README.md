@@ -31,3 +31,32 @@ credentials, targets or model output; `assertRedacted` is the test guard.
 Both views are read-only: use `LayerStore.open({ readOnly: true })` or the
 existing single-writer connection from `Service.ownerStatus` /
 `Service.diagnostics`.
+
+## C12@2.0 additions (L10-1231-C)
+
+- `ownerQuery(...)` remains strictly read-only and owner/current-binding only.
+  It now also returns `conditions` distinguishing `unauthorized`,
+  `waiting_verification`, `pending_confirmation`, `quota_exhausted`,
+  `source_incomplete`, `active_silence` and `channel_unknown`, plus `silence`
+  and `failures` (reason/next_condition/deadline_risk/notice_state). Attempts
+  expose idempotency key, route signal, visibility, provenance and segment
+  state.
+- **Lost original** (`lost-original.ts`, X10):
+  `lostOriginalScope(store, eventId)` returns the actual affected grants/
+  subscriptions/holds/targets/counts and an exact `scopeFingerprint`.
+  `repairTrustedOriginalFromSnapshot(...)` requires the stored fingerprint (or
+  matching text hash) and expected revision and calls only
+  `repairTrustedOriginal`. `disposeLostOriginal(...)` requires the exact
+  snapshot fingerprint/revision plus explicit owner evidence: `continue`
+  applies one scoped grant only, `stop`/`forget` affect one target only, and
+  only `global_revoke` with matching `confirmation` and `scopeShown: true`
+  reaches the broad `resolveLostOriginal`. A changed scope/version returns
+  `stale` with no mutation. The broad core method is never called
+  accidentally by query or by a bare "continue".
+- **Failure** (`failure.ts`): `registerFailure/classifyFailure/recoverFailure/
+  claimFailureNotice/confirmFailureNotice/planFailureRetry/
+  authorizeFailureRetry`. Ordinary ongoing failures are natural-chat only;
+  urgent explicit-deadline/high-impact failures are announced at most once per
+  failure version across endpoints and only through an authorized, available
+  entry; without one the state stays owner-query-visible (`state_only`).
+  Unknown external handoff is reconcile-only and never retried.

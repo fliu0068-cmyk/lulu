@@ -61,8 +61,13 @@ export async function startModel() {
       if (!data.stream || data.model !== "fixture") throw Error("Wrong provider");
       const last = data.messages.at(-1);
       const prompt = JSON.stringify(last.content);
+      // W02 C02: the formal host speaks observation.v2; the old v1 fixture is
+      // kept for historical tests. A v2 request gets items with the required
+      // `requests` array (empty unless the plan scripts one).
+      const observeFormat = prompt.includes("LULU_JOINT_OBSERVE_V2") ? "v2"
+        : prompt.includes("LULU_JOINT_OBSERVE_V1") ? "v1" : undefined;
       const kind = prompt.includes("Write the context checkpoint for this session now.") ? "CHECKPOINT"
-        : prompt.includes("LULU_JOINT_OBSERVE_V1") ? "LAYER10_OBSERVE"
+        : observeFormat !== undefined ? "LAYER10_OBSERVE"
           : prompt.includes("LULU_OPENING_COMPARE") ? "COMPARE"
             : ["OBSERVE", "DECIDE", "VERIFY"].find((k) => prompt.includes("LULU_" + k)) ?? "CHAT";
       const joined = JSON.stringify(data.messages);
@@ -118,14 +123,16 @@ export async function startModel() {
         const request = JSON.parse(text.split("\n").at(-1));
         const events = Array.isArray(request.events) ? request.events : [];
         content = JSON.stringify({
-          format: "observation.v1",
+          format: observeFormat === "v2" ? "observation.v2" : "observation.v1",
           items: events.map((event, index) => {
             const override = Array.isArray(plan.layer10Items) ? plan.layer10Items[index] : undefined;
             return { event: event.event, controls: [], interests: [], feedback: [], amends: [], unresolved: [],
+              ...(observeFormat === "v2" ? { requests: [] } : {}),
               ...(override && typeof override === "object" ? override : {}) };
           }),
         });
         call.layer10Prompt = text;
+        call.layer10Format = observeFormat;
       }
       stream(response, { role: "assistant", content }, "stop");
       call.endAt = Date.now();

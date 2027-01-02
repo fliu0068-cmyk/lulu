@@ -474,11 +474,13 @@ test("J1 steps 1-2 (partial): '别了' ambiguity holds only A, survives a host c
       await host.waitFor("lulu:layer10-observation-applied", 30_000);
       model.plan.layer10Items = undefined;
 
-      // Atomic B commit: the A-only hold and exactly one clarification question.
+      // Atomic B commit: the A-only hold and exactly one clarification
+      // question. The formal host ambiguity policy sees A's active opening
+      // grant (material impact) and asks it once, so W03 marks it asked.
       const holds = read("SELECT target_id, purpose, state, reason FROM hold WHERE target_id = 'A' AND state = 'active'");
       assert.ok(holds.length >= 1 && holds.some((row) => String(row.reason).startsWith("unresolved:")),
         "A gets a local unresolved hold");
-      assert.equal(count("SELECT count(*) AS n FROM control_question WHERE target_id = 'A' AND purpose = 'opening' AND state = 'pending'"), 1,
+      assert.equal(count("SELECT count(*) AS n FROM control_question WHERE target_id = 'A' AND purpose = 'opening' AND state = 'asked'"), 1,
         "one clarification question for A");
       const pendingBefore = count("SELECT count(*) AS n FROM inbound_event WHERE status NOT IN ('applied')");
       assert.equal(allowed("A"), false, "A is not publishable while the ambiguity is held");
@@ -496,7 +498,7 @@ test("J1 steps 1-2 (partial): '别了' ambiguity holds only A, survives a host c
       await host.waitFor("lulu:ready:initiative", 30_000);
       assert.ok(read("SELECT 1 AS ok FROM hold WHERE target_id = 'A' AND state = 'active' AND reason LIKE 'unresolved:%'").length >= 1,
         "the A hold survived the crash");
-      assert.equal(count("SELECT count(*) AS n FROM control_question WHERE target_id = 'A' AND purpose = 'opening' AND state = 'pending'"), 1,
+      assert.equal(count("SELECT count(*) AS n FROM control_question WHERE target_id = 'A' AND purpose = 'opening' AND state = 'asked'"), 1,
         "no duplicate question after restart");
       assert.equal(count("SELECT count(*) AS n FROM inbound_event WHERE status NOT IN ('applied')"), pendingBefore,
         "no residual general wait was recreated");

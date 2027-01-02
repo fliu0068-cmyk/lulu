@@ -166,6 +166,15 @@ export class SourcePolicy {
     return this.#allowedOrigins;
   }
 
+  /**
+   * Whether a caller-supplied label/term contains literal private owner text.
+   * Used to keep private words out of emitted plan labels and diagnostics.
+   */
+  containsPrivateText(value: string): boolean {
+    if (typeof value !== "string") return false;
+    return this.#containsPrivateText(normalizeKey(value));
+  }
+
   /** Whether the exact URL is a host-known target or an already-verified record. */
   isHostKnownTarget(canonicalUrl: string): boolean {
     return this.#allowedTargets.has(canonicalUrl);

@@ -270,3 +270,35 @@ npm --prefix apps/lulu-openclaw/core run ci
 All tests use synthetic identities and a scripted model against temporary
 SQLite; they do not establish real model quality, a real channel or phone
 receipt.
+
+## 2.1 / C02: `observation.v2` and restricted main-session tools
+
+The formal host path (`index.ts` -> `Service` -> `Layer10Observer`) speaks
+`observation.v2`: prompt `LULU_JOINT_OBSERVE_V2` and `parseObservationV2` are
+one versioned unit. Each item keeps `event, controls, interests, feedback,
+amends, unresolved` and adds a required `requests` array. A request is either
+`delegate {kind,target,purpose,quote,term,new_label?,time_quote?,source_quote?}`
+or `answer {kind,question_ref,expected_version,quote,direction}`. Unknown
+fields, missing/duplicate/unknown event ids, invalid/ambiguous quotes, multiple
+meanings for the same target+purpose and extra authority fields (URL, query,
+recipient, platform id, timestamp, authorization boolean or command) reject the
+batch or hold the event. Absolute times, final permission, target slot mapping,
+dedupe and durability stay in W03; the observation path only verifies the
+owner-literal proposal and calls `applyObservationControls` with `delegations`
+and `answers` in the same W01 B transaction.
+
+The old `observation.v1` prompt/parser remain exported and separate for direct
+E1 tests; a mixed prompt/response version fails the batch and preserves the
+protected input. The legacy `{ changes, feedback? }` adapter in `model.ts` is
+unchanged and cannot mint new authority.
+
+Three restricted tools are registered through `api.registerTool` and allowlisted
+by the profile generator only when `layer10.observation` is true:
+`lulu_request_delegation`, `lulu_answer_clarification` and `lulu_owner_status`.
+They re-check the current admitted owner turn (verified owner, binding, session,
+run and owner-literal evidence; quotes/tool results/assistant text cannot
+authorize). The delegation/answer tools return `op_id, outcome, reason,
+current_revision, next_condition, registration_state` and only the status tool
+is read-only (no renewal, rebuild, unblock, network or opening). Foreground and
+background proposals share the same validators and W03 stable keys, so a
+missed tool call can be backfilled and dual proposals dedupe.

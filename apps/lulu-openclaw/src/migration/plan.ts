@@ -6,6 +6,7 @@ import { openLayerDatabase, openPreviewReadOnly } from "../../core/store/open.ts
 import { LAYER_FORMAT, LAYER_SCHEMA_VERSION } from "../../core/store/schema.ts";
 import { defaultPlanFile, defaultPointerFile, readPlan, readPointer, writePlan } from "./pointer.ts";
 import { allOwnedTables, OWNER_ORDER, OWNER_TABLES } from "./tables.ts";
+import { inspectSemantics } from "./terms.ts";
 import type { MigrationOptions, MigrationPlan, QuarantinedItem, RecordCounts } from "./types.ts";
 
 export const W12_CONVERTER_VERSION = 1;
@@ -139,15 +140,21 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
   const fingerprint = sha256File(options.sourceFile);
   const opened = openLayerDatabase({
     file: options.sourceFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch, readOnly: true,
+    allowLegacyVersion: true,
   });
   try {
     const db = opened.db;
+    const sourceVersion = Number((db.prepare("PRAGMA user_version").get() as Row | undefined)?.user_version ?? LAYER_SCHEMA_VERSION);
     const meta = db.prepare("SELECT format, scope_ref, binding_epoch FROM store_meta WHERE id = 1").get() as Row | undefined;
     if (!meta || String(meta.format) !== LAYER_FORMAT) throw new StorageError("invalid", "Unknown layer source format");
     if (String(meta.scope_ref) !== options.scopeRef || String(meta.binding_epoch) !== options.bindingEpoch) {
       throw new StorageError("identity", "Layer source belongs to a different scope or binding");
     }
     const names = tableNames(db);
+    const semantics = inspectSemantics(db, options.now ? options.now() : Date.now());
+    if (!semantics.currentReader.allowed) {
+      throw new StorageError("invalid", `Unsupported layer semantics: ${semantics.currentReader.reason ?? "unknown_semantics"}`);
+    }
     const state = db.prepare("SELECT * FROM scope_state WHERE id = 1").get() as Row | undefined;
     if (!state) throw new StorageError("invalid", "Layer source scope state is missing");
     const inbound = names.has("inbound_event")
@@ -190,8 +197,18 @@ function layerSnapshot(options: MigrationOptions): SourceSnapshot {
       }
       if (Object.keys(counts).length > 0) recordCounts[owner] = counts;
     }
+    // Newer 2.1 records owned by another package (registration, clarification,
+    // terms, send linkage, ...) are covered by a generic extract so a new
+    // table is never silently dropped by migration. W12 metadata is excluded.
+    const owned = new Set(allOwnedTables());
+    const extra: Record<string, number> = {};
+    for (const table of names) {
+      if (table.startsWith("sqlite_") || table.startsWith("w12_") || table === "store_meta" || owned.has(table)) continue;
+      extra[table] = Number((db.prepare(`SELECT count(*) AS n FROM "${table.replaceAll('"', '""')}"`).get() as Row).n);
+    }
+    if (Object.keys(extra).length > 0) recordCounts.other = extra;
     return {
-      kind: "layer", file: options.sourceFile, version: LAYER_SCHEMA_VERSION, format: LAYER_FORMAT, fingerprint,
+      kind: "layer", file: options.sourceFile, version: sourceVersion, format: LAYER_FORMAT, fingerprint,
       scopeRef: String(meta.scope_ref), bindingEpoch: String(meta.binding_epoch),
       sessionEpoch: String(state.session_epoch), timeZone: String(state.time_zone),
       inputHighWater: Number(state.input_seq), lastInboundSeq: Number(state.input_seq),
@@ -225,7 +242,7 @@ export function inspectSource(options: MigrationOptions): SourceSnapshot {
     probe.close();
   }
   if (version === 1 || version === 2) return previewSnapshot(options);
-  if (version === LAYER_SCHEMA_VERSION) {
+  if (version === LAYER_SCHEMA_VERSION || version === 3) {
     if (!options.scopeRef?.trim() || !options.bindingEpoch?.trim()) {
       throw new StorageError("invalid", "A layer migration requires the expected scope and binding epoch");
     }

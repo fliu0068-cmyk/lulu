@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { StorageError } from "../index.ts";
+import { LayerStore, StorageError } from "../index.ts";
+import { openLayerDatabase } from "../store/open.ts";
 import { bindingEpoch, fixedClock, newStore, scopeRef, startAt } from "./store-support.ts";
 
 function admitted(store: ReturnType<typeof newStore>["store"], namespace: string, id: string, fp = `fp-${id}`) {
@@ -389,4 +391,28 @@ test("the store binds an opaque scope and binding, and keeps revisions monotonic
   assert.ok(store.state().ledgerRevision > before);
   assert.equal(store.state().timeZone, "Asia/Shanghai");
   assert.equal(fixedClock().now(), startAt);
+});
+
+test("layer schema v4: active open rejects a v3 file; migration-only read-only open accepts it", (t) => {
+  const { file, store } = newStore(t);
+  assert.equal(Number((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 4);
+  store.close();
+  const raw = new DatabaseSync(file);
+  try { raw.exec("PRAGMA user_version = 3"); } finally { raw.close(); }
+  // The active reader must not silently open an older semantic version.
+  assert.throws(
+    () => LayerStore.open({ file, scopeRef, bindingEpoch }),
+    /Unknown layer store format version/,
+  );
+  // W12 migration may inspect/copy a v3 source read-only into an independent
+  // v4 target, but never upgrades the source in place.
+  const legacy = openLayerDatabase({
+    file, scopeRef, bindingEpoch, readOnly: true, allowLegacyVersion: true,
+  });
+  try {
+    assert.equal(Number((legacy.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 3);
+    assert.equal(legacy.created, false);
+  } finally {
+    legacy.db.close();
+  }
 });

@@ -317,11 +317,11 @@ test("PRB-03 P2: lost-original repair of a later input is retryable and mutates 
   const subscriptionsBefore = env.book.subscriptions().map((row) => [row.targetId, row.purpose, row.kind, row.state]);
   const holdsBefore = env.book.status().activeHolds.map((row) => [row.incidentId, row.targetId, row.purpose, row.reason]);
   const laterRepair = {
-    eventId: second.event.id, ownerEventId: "m-repair-2", quote: "新的决定", ownerText: "新的决定",
+    eventId: second.event.id, ownerEventId: "m-repair-2", quote: "新的决定，全部停止", ownerText: "新的决定，全部停止",
     scopeShown: true,
     decision: {
       target: "A", purpose: "research" as const,
-      evidence: { eventId: "m-repair-2", quote: "新的决定" },
+      evidence: { eventId: "m-repair-2", quote: "新的决定，全部停止" },
       expiresAt: env.clock.at + 45 * DAY,
     },
   };
@@ -339,8 +339,8 @@ test("PRB-03 P2: lost-original repair of a later input is retryable and mutates 
     "the rejected later repair is still retryable");
 
   const firstRepair = env.book.resolveLostOriginal({
-    eventId: first.event.id, ownerEventId: "m-repair-1", quote: "旧的丢失内容",
-    ownerText: "旧的丢失内容", scopeShown: true, now: env.clock.at,
+    eventId: first.event.id, ownerEventId: "m-repair-1", quote: "旧的丢失内容，全部停止",
+    ownerText: "旧的丢失内容，全部停止", scopeShown: true, now: env.clock.at,
   });
   assert.equal(firstRepair.result, "applied");
   assert.equal(env.store.inboundEvents().find((row) => row.id === first.event!.id)!.status, "applied");

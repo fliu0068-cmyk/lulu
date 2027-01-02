@@ -21,6 +21,13 @@ export const layer10Capabilities = [
 ] as const;
 export type Layer10Capability = (typeof layer10Capabilities)[number];
 
+/** W02 C01/C02: restricted main-session tools that accompany observation.v2. */
+export const layer10ObservationTools = [
+  "lulu_request_delegation", "lulu_answer_clarification", "lulu_owner_status",
+] as const;
+/** The only model observation protocol the layer-10 controller speaks. */
+export const layer10ObservationFormat = "observation.v2" as const;
+
 /** Plugin-declared opening attempts per local day. The core planned model
  * total (100) is a separate number and is never mixed with this limit. */
 export const pluginOpeningAttempts = [0, 2, 10] as const;
@@ -117,6 +124,11 @@ export interface Layer10Effective {
     readonly suggestionDays: number;
   };
   readonly store: { readonly root: string | null; readonly provision: boolean };
+  /** Current observation protocol and the host tools that belong to it. */
+  readonly observation: {
+    readonly format: typeof layer10ObservationFormat;
+    readonly hostTools: readonly string[];
+  };
   readonly timeZone: string;
   /** Stable non-negative revision of the effective config (not a timestamp). */
   readonly revision: number;
@@ -291,6 +303,10 @@ export function layer10Policy(c: Pick<Config, "layer10" | "policy">): Layer10Eff
     query: { publicScope, timeWindows },
     retention,
     store: { root: s?.root ?? null, provision: s?.provision === true },
+    observation: {
+      format: layer10ObservationFormat,
+      hostTools: capabilities.observation ? [...layer10ObservationTools] : [],
+    },
     timeZone: c.policy?.timeZone ?? "Asia/Shanghai",
   };
   const revision = Number.parseInt(

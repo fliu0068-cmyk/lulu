@@ -20,6 +20,7 @@ Import from `src/sources/index.ts`. No plugin JSON, `src/config.ts`,
 | `policy.ts` | Controlled query/read gate and optional W03 grant check |
 | `adapter.ts` | `SourceAdapter` interface and `LocalSourceAdapter` synthetic fixtures |
 | `host.ts` | Reusable `HostSourceAdapter` / `createHostSourceAdapter` over injected host search/read ports |
+| `fulltext.ts` | Bounded full-text `HostRead` port (`createGuardedFullTextRead`/`guardedFullRead`) over injected guarded fetch; stable incomplete/failure reasons |
 | `runtime.ts` | `SourceRuntime`: metered search, per-article group check, authoritative re-read |
 | `meter.ts` | `SourceMeter`; `budgetSourceMeter` wires each action to W04 `external_read`; `noopSourceMeter` |
 | `independence.ts` | Origin-family/support summaries and verifiable-later-result filtering |
@@ -108,8 +109,11 @@ const policy = new SourcePolicy({
 `sourceId`, `publisher`, `role`/`roleScope`, `canonicalUrl`, `origin`,
 `originFamily`/`lineage`/`originalUrl`, `sourceType`, `applicableAt`,
 `publishedAt`, `fetchedAt`, `parserVersion`, opaque `version`,
-`contentFingerprint`, `normalizedText`, `excerpt`, `quotes` and `claims`
-(optional) plus preserved `laterResults`.
+`contentFingerprint`, explicit `completeness:"complete"` and
+`integrity:"verified"` flags, `normalizedText`, `excerpt`, `quotes` and
+`claims` (optional) plus preserved `laterResults`. Only a complete verified
+full-body read produces a record; summary/excerpt-only, truncated, missing or
+unsupported reads never do.
 
 - Normalization uses only the substantive body. Comments, scripts, styles,
   templates, `nav`/`header`/`footer`/`aside` regions and attribute-marked
@@ -124,6 +128,12 @@ const policy = new SourcePolicy({
   more than once is rejected (`quote_unlocatable`) rather than guessed.
 - A truncated adapter response is `incomplete` and is never normalized or
   compared as a complete article.
+- A full-text port can attach a stable `incompleteReason`
+  (`not_found`, `unsupported_content_type`, `body_too_large`, `empty_body`) or
+  `failureReason` (`redirect_refused`, `timeout`, `http_status`, `read_failed`)
+  to a host read. Incomplete reasons stay `incomplete` with a gap; failure
+  reasons map to `source_error`. `HostSourceAdapter` also enforces a
+  defensive `maxBodyBytes` limit (default 384 KiB) on any injected reader.
 - `compareSourceVersions`: different parser versions are incomparable (even if
   text matches); changed body with a missing previously cited quote yields
   `quote_removed`; otherwise a changed body yields `substantive_change`. Both
@@ -252,6 +262,58 @@ encoding differences, actual extraction quality/coverage, host search cursor
 resumption beyond the first page (the locked host `webSearch` API has no
 cursor parameter), and any E2/E3/E4 network behavior. These remain for
 W14/W15/E2 and are not claimed by the synthetic tests.
+
+### Controlled full-text read port (C2/W07, X08)
+
+`guardedRead` in `src/research.ts` is still excerpt-only and must not be
+described as full text. The full-body read port for `createHostSourceAdapter`
+is `createGuardedFullTextRead` (alias `guardedFullRead`) in
+`src/sources/fulltext.ts`; `src/research.ts` exports the host-bound
+`guardedFullRead` / `fullTextRead` wrappers that inject the locked
+`fetchWithSsrFGuard`. The helper never calls global fetch or opens a socket by
+itself: callers inject the guarded fetch port (production:
+`fetchWithSsrFGuard`; tests: local synthetic fixtures or a loopback-only
+controlled server).
+
+```ts
+const adapter = createHostSourceAdapter({
+  search: (params) => runtime.webSearch.search({ ...params, config: api.config }),
+  read: guardedFullRead({
+    maxBytes: 384 * 1024,           // default, max 8 MiB
+    timeoutMs: 8_000,                // default, max 60 s
+    parserVersion: HOST_SOURCE_PARSER_VERSION,
+    metadata: (url) => hostSourceRegistryLookup(url), // identity/role/originFamily/times
+  }),
+  identify: hostSourceRegistry,      // candidate identity verification
+  allowedOrigins: context.plan.origins,
+  allowedSourceTypes: context.plan.sourceTypes,
+  allowedTerms: context.plan.terms,
+  privateOwnerText: ownerPrivateText,
+  // checkGrant: optional adapter-time live W03 re-check
+});
+```
+
+The port requests only the canonical HTTPS URL with `maxRedirects: 0`,
+`requireHttps: true`, `pinDns: true` and the caller's abort signal. It rejects
+a differing final URL (redirect refused without fetching the target), bounds
+the decoded body (`maxBytes`), and returns the complete raw `bytes` only on a
+200 `text/html`/`application/xhtml+xml`/`text/plain` response. `404`/`410` is
+`incomplete` with reason `not_found`; an unsupported media type is `incomplete`
+with `unsupported_content_type`; an oversized/empty/truncated body is
+`incomplete` with `body_too_large`/`empty_body`/`truncated`; a redirect,
+timeout or HTTP failure is `source_error`. A title/excerpt-only host read
+(the old `guardedRead` shape) is still `incomplete`. The host adapter and
+`SourceRuntime` remain the authority for canonical URL, source identity,
+allow lists, source types, public terms/private owner text, time windows,
+live W03 grants, per-action `external_read` metering and pre-publication
+re-read. The port returns only the full body plus optional metadata/title/time;
+the runtime fingerprints the normalized substantive body, indexes quote spans
+and stamps `completeness`/`integrity` on the record.
+
+W13 still has to replace the excerpt-only `hostRead` in `index.ts` with
+`guardedFullRead(...)` (and pass the host registry metadata), then run the
+host-level E2 flow. This package only verifies the injected synthetic path;
+no production site, redirect chain or live host wiring is claimed.
 
 ## Origin and independence
 

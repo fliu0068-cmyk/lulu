@@ -335,7 +335,7 @@ test("W13 migration ownership: W10 opening_invitation_evidence is an owned copie
     "W12 full migration and rollback must copy the W10 visibility evidence table");
 });
 
-test("W13 W01/W09: formal start drains reflection recompute tasks once; periodic wake drains new ones; foreign/cleanup tasks stay",
+test("W13 W01/W09: formal start drains reflection recompute tasks once; periodic wake drains new ones; W09 leaves foreign/cleanup work",
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lulu-w13-recompute-"));
     const root = join(directory, "layer10");
@@ -464,8 +464,13 @@ test("W13 W01/W09: formal start drains reflection recompute tasks once; periodic
       }).length, 1, "the periodic lulu-recompute wake drained the new task");
       assert.equal(after.tasks({ kind: "recompute", targetType: "control_target", state: "pending" }).length, 1,
         "the periodic wake still left the foreign task untouched");
-      assert.ok(after.tasks({ kind: "cleanup", state: "pending" }).length >= 1,
-        "the periodic wake still left cleanup tasks untouched");
+      // The periodic maintenance includes W12's expiry cleanup, so a pending
+      // `cleanup` task is consumed by its owner (W12), while the W09 driver
+      // alone (asserted above) leaves it for W12.
+      assert.equal(after.tasks({ kind: "cleanup", state: "pending" }).length, 0,
+        "the periodic W12 maintenance consumed the cleanup task");
+      assert.ok(after.tasks({ kind: "cleanup", state: "done" }).length >= 1,
+        "the cleanup task was settled done by W12, not deleted");
       const again = service.recompute();
       assert.ok(again);
       assert.equal(again.claimed, 0);

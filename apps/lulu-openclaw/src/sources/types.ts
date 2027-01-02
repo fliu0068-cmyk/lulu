@@ -84,6 +84,13 @@ export interface SourceRecord {
   readonly parserVersion: string;
   readonly version: string;
   readonly contentFingerprint: string;
+  /**
+   * Records exist only for a complete, verified full-body read. Summary,
+   * excerpt-only, truncated or partial reads never produce a record.
+   */
+  readonly completeness: "complete";
+  /** Canonical identity, body, version and policy checks all passed. */
+  readonly integrity: "verified";
   readonly normalizedText: string;
   readonly excerpt: string;
   readonly quotes: readonly QuoteSpan[];
@@ -164,7 +171,14 @@ export interface SourceAdapterReadRequest {
 }
 
 export type AdapterResult<T> =
-  | { readonly ok: true; readonly value: T; readonly truncated?: boolean; readonly cursor?: string | null }
+  | {
+    readonly ok: true;
+    readonly value: T;
+    readonly truncated?: boolean;
+    /** Stable incomplete reason when truncated (defaults to `truncated`). */
+    readonly reason?: string;
+    readonly cursor?: string | null;
+  }
   | { readonly ok: false; readonly reason: string; readonly retryable?: boolean };
 
 export interface SourceSearchPayload {

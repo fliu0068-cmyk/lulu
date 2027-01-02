@@ -291,3 +291,31 @@ test("P10.d readiness: since is stable while state is unchanged and revision fol
   // separate: no capability state is stored in the launch marker.
   assert.equal(board.status().length, 6);
 });
+
+test("P10.d config/readiness: observation.v2 and its restricted host tools are declared only when enabled", () => {
+  const off = layer10Policy(config(base())!);
+  assert.equal(off.observation.format, "observation.v2");
+  assert.deepEqual(off.observation.hostTools, []);
+  const on = config(base({ layer10: { observation: true } }))!;
+  const effective = layer10Policy(on);
+  assert.equal(effective.observation.format, "observation.v2");
+  assert.deepEqual(effective.observation.hostTools, [
+    "lulu_request_delegation", "lulu_answer_clarification", "lulu_owner_status",
+  ]);
+  // A host that cannot register/allowlist the tools or speak the same
+  // protocol blocks observation readiness; unrelated capabilities are not
+  // silently switched on by the probe.
+  const noTools = one(on, "observation", { tools: { ok: false, reason: "host_tools_unavailable" } });
+  assert.equal(noTools.state, "blocked");
+  assert.equal(noTools.reason, "host_tools_unavailable");
+  assert.equal(noTools.nextCondition, "register_observation_v2_tools");
+  const noProtocol = one(on, "observation", {
+    observationProtocol: { ok: false, reason: "observation_protocol_unavailable" },
+  });
+  assert.equal(noProtocol.state, "blocked");
+  assert.equal(noProtocol.nextCondition, "verify_observation_v2_protocol");
+  assert.equal(one(on, "research").state, "disabled");
+  // The facts are optional probes; existing callers with no probe facts keep
+  // their previous readiness result.
+  assert.equal(one(on, "observation").state, "ready");
+});

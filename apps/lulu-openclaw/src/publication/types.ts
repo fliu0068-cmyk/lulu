@@ -19,6 +19,7 @@ export type PublicationOpenings = Pick<
   OpeningBook,
   "proposal" | "proposals" | "candidates" | "checkVerification" | "recordAttempt" | "withdrawProposal"
   | "checkPreCallTiming" | "sweepExpired" | "observeInvitation" | "recordFeedback" | "feedback" | "timing"
+  | "withdrawInvitation" | "invitation"
 >;
 
 export interface PublicationRecheckRequest {
@@ -35,9 +36,28 @@ export type PublicationRecheck = (
 ) => Promise<SourceRecheckResult>;
 
 export type HostPostReceipt =
-  | { readonly status: "skipped"; readonly reason?: string }
-  | { readonly status: "posted"; readonly delivered?: boolean; readonly messageId?: string }
-  | { readonly status: "failed"; readonly stage: "transcript" | "delivery"; readonly reason?: string };
+  | { readonly status: "skipped"; readonly reason?: string; readonly queueId?: string }
+  | {
+    readonly status: "posted"; readonly delivered?: boolean; readonly messageId?: string; readonly queueId?: string;
+    /** Direct, host-supplied channel evidence (c11@2.0). */
+    readonly channel?: "accepted" | "rejected" | "submitted" | "unknown";
+    readonly segments?: readonly HostSegmentReceipt[];
+    readonly clientId?: string; readonly serverMessageId?: string; readonly accountRef?: string; readonly peerRef?: string;
+  }
+  | {
+    readonly status: "failed"; readonly stage: "transcript" | "delivery"; readonly reason?: string; readonly queueId?: string;
+    readonly channel?: "accepted" | "rejected" | "submitted" | "unknown";
+    readonly segments?: readonly HostSegmentReceipt[];
+    readonly clientId?: string; readonly serverMessageId?: string;
+    readonly accountRef?: string; readonly peerRef?: string;
+  };
+
+export interface HostSegmentReceipt {
+  readonly seq: number;
+  readonly state: "accepted" | "rejected" | "submitted" | "unknown";
+  readonly messageId?: string;
+  readonly clientId?: string;
+}
 
 export interface PublicationHostRequest {
   readonly attemptId: string;
@@ -69,6 +89,8 @@ export interface PublicationHostSession {
   /** Verified channel/account identity used to scope platform id mappings. */
   readonly channel?: string;
   readonly accountId?: string;
+  /** Opaque host route revision; missing means unknown, never current. */
+  readonly routeRevision?: string | number;
 }
 
 export interface HostInspection {
@@ -77,6 +99,14 @@ export interface HostInspection {
   readonly channel?: "submitted" | "accepted" | "failed" | "unknown" | "not_requested";
   readonly delivered?: boolean;
   readonly evidenceRef?: string;
+  /** Optional direct per-segment evidence for reconciliation. */
+  readonly segments?: readonly HostSegmentReceipt[];
+  /** Optional queue/server provenance recovered by a trusted probe. */
+  readonly queueId?: string;
+  readonly clientId?: string;
+  readonly serverMessageId?: string;
+  readonly accountRef?: string;
+  readonly peerRef?: string;
 }
 
 /** Injected host port. `post` is called at most once per claimed attempt. */
@@ -128,6 +158,12 @@ export interface PublicationOptions {
   readonly owner?: { readonly senderId?: string; readonly channel?: string; readonly accountId?: string };
   /** Optional W03/W06/W09 attribution hook; called at most once per correction. */
   readonly onCorrection?: (input: PublicationCorrectionRecord) => void | Promise<void>;
+  /**
+   * Rule semantics of this reader. Default is c11@2.0. `c11@1.0` is an
+   * explicit legacy adapter for the old 2.0 table (delivered=true inferred
+   * channel=submitted); it is never selected implicitly.
+   */
+  readonly ruleVersion?: "c11@1.0" | "c11@2.0";
 }
 
 export type PublicationOutcome =
@@ -140,6 +176,10 @@ export interface AttemptLayers {
   readonly channel: string;
   readonly phone: string;
   readonly attribution: string;
+  /** c11@2.0: host route signal is separate from channel evidence. */
+  readonly routeSignal: string;
+  /** c11@2.0: reliable display/visibility is separate from phone and channel. */
+  readonly visibility: string;
 }
 
 export interface PublicationResult {
@@ -161,6 +201,9 @@ export interface PublicationResult {
   readonly externalSubmitted: boolean;
   /** True when external delivery was requested but not proven; opening stayed in the main session. */
   readonly externalFallback: boolean;
+  /** c11@2.0: host route signal and reliable visibility, separate from channel/phone. */
+  readonly routeSignal: string;
+  readonly visibility: string;
 }
 
 export interface PublicationPublishInput {
@@ -175,7 +218,7 @@ export interface PublicationEvidenceInput {
   readonly attemptId: string;
   readonly trusted: boolean;
   readonly evidenceRef?: string;
-  readonly source?: "host_receipt" | "host_probe" | "channel_evidence" | "phone_evidence" | "late_receipt";
+  readonly source?: "host_receipt" | "host_probe" | "channel_evidence" | "phone_evidence" | "visibility_evidence" | "late_receipt";
   readonly hostCall?: "posted" | "failed" | "skipped" | "unknown";
   readonly transcript?: "written" | "failed" | "skipped" | "unknown";
   readonly channel?: "submitted" | "accepted" | "failed" | "unknown" | "not_requested";
@@ -183,6 +226,8 @@ export interface PublicationEvidenceInput {
   /** Only explicit trusted phone evidence may advance this layer. */
   readonly phone?: "confirmed" | "not_confirmed";
   readonly attribution?: "none" | "exact" | "unmapped" | "unknown";
+  readonly visibility?: "confirmed" | "not_confirmed";
+  readonly routeSignal?: string;
   readonly at?: number;
 }
 
@@ -326,6 +371,115 @@ export interface PublicationStatus {
   readonly references: number;
   readonly corrections: number;
   readonly receipts: number;
+  readonly provenance: number;
+  readonly quarantined: number;
+  readonly segments: number;
+}
+
+export type PublicationProvenanceKind =
+  "host_queue_id" | "account_ref" | "peer_ref" | "route_ref" | "client_id" | "server_message_id" | "segment";
+
+export interface RecordProvenanceInput {
+  readonly attemptId: string;
+  readonly kind: PublicationProvenanceKind;
+  /** Opaque identifier string; numbers/objects are refused, never converted. */
+  readonly value: unknown;
+  readonly segmentSeq?: number;
+  readonly source?: string;
+  readonly trusted: boolean;
+  readonly evidenceRef?: string;
+  readonly at?: number;
+}
+
+export interface PublicationProvenanceRecord {
+  readonly id: number;
+  readonly attemptId: string;
+  readonly kind: PublicationProvenanceKind;
+  readonly value: string;
+  readonly segmentSeq: number | null;
+  readonly source: string;
+  readonly trusted: boolean;
+  readonly evidenceRef: string | null;
+  readonly at: number;
+}
+
+export interface PublicationProvenanceResult {
+  readonly outcome: "applied" | "duplicate" | "quarantined" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly provenance: PublicationProvenanceRecord | null;
+}
+
+export interface PublicationQuarantineRecord {
+  readonly id: number;
+  readonly attemptId: string;
+  readonly kind: string;
+  readonly value: string;
+  readonly segmentSeq: number | null;
+  readonly existingAttemptId: string | null;
+  readonly reason: string;
+  readonly source: string | null;
+  readonly at: number;
+}
+
+export interface PublicationProvenanceView {
+  readonly attemptId: string;
+  readonly hostQueueId: string | null;
+  readonly accountRef: string | null;
+  readonly peerRef: string | null;
+  readonly routeRef: string | null;
+  readonly clientId: string | null;
+  readonly serverMessageId: string | null;
+  /** Kinds with no trusted record are explicitly unknown. */
+  readonly unknown: readonly PublicationProvenanceKind[];
+  readonly segments: readonly { readonly seq: number; readonly state: string; readonly source: string; readonly evidenceRef: string | null }[];
+}
+
+export interface RecordSegmentEvidenceInput {
+  readonly attemptId: string;
+  readonly segmentSeq: number;
+  readonly state: "accepted" | "rejected" | "submitted" | "unknown";
+  readonly trusted: boolean;
+  readonly source?: string;
+  readonly evidenceRef?: string;
+  readonly detail?: string;
+  readonly at?: number;
+}
+
+export interface PublicationSegmentEvidenceResult {
+  readonly outcome: "applied" | "duplicate" | "quarantined" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly segment: { readonly attemptId: string; readonly seq: number; readonly state: string; readonly source: string; readonly evidenceRef: string | null; readonly at: number } | null;
+}
+
+export interface PublicationWithdrawInput {
+  readonly attemptId?: string;
+  readonly contentEventId?: string;
+  readonly reason?: "withdrawn" | "expired" | "skip_once";
+  readonly at?: number;
+}
+
+export interface PublicationWithdrawResult {
+  readonly outcome: "applied" | "duplicate" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly cancelled: number;
+  readonly invitationsWithdrawn: number;
+  readonly referencesRevoked: number;
+  readonly attempts: readonly string[];
+}
+
+export interface PublicationPreDeliveryInput {
+  readonly signal?: AbortSignal;
+  readonly timing?: OpeningTimingInput;
+}
+
+export interface PublicationPreDeliveryDecision {
+  readonly outcome: "allowed" | "denied" | "invalid";
+  readonly reason: string | null;
+  readonly attemptId: string | null;
+  /** Individual gates, in evaluation order. */
+  readonly checks: Readonly<Record<string, string>>;
+  readonly claimId: string | null;
+  readonly requiredCall: string | null;
 }
 
 export type { OpeningFeedbackInput, OpeningInvitationOutcome };

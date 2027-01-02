@@ -2,10 +2,12 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { StorageError } from "../../core/store/errors.ts";
 import { LayerStore } from "../../core/store/store.ts";
+import { LAYER_SCHEMA_VERSION } from "../../core/store/schema.ts";
 import { readPlan, readPointer, writePlan, writePointer } from "./pointer.ts";
 import { planFileOf, pointerFileOf, verifySourceUnchanged } from "./plan.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
 import type { ActiveWriterPointer, MigrationOptions, MigrationPlan } from "./types.ts";
+import { inspectSemantics } from "./terms.ts";
 
 export interface IncrementSet {
   readonly inputs?: readonly string[];
@@ -221,6 +223,29 @@ export function rollbackMigration(options: RollbackOptions): RollbackResult {
     }
     return { outcome: "applied", reason: "new_facts_after_cutover", action: "forward_fix", plan: next };
   }
+  // 2.1 rollback guard: a continuation (until_cancelled) or an unknown term
+  // semantic cannot be represented by a pre-2.1 source. Finite grants can.
+  try {
+    const targetDb = new DatabaseSync(plan.targetFile, { readOnly: true, timeout: 100 });
+    try {
+      const semantics = inspectSemantics(targetDb, options.now ? options.now() : Date.now());
+      if (semantics.terms.unknownSemantics.length > 0) {
+        return { outcome: "denied", reason: "unknown_term_semantics", action: null, plan };
+      }
+      if (semantics.terms.ongoing.length > 0) {
+        return { outcome: "denied", reason: "ongoing_term_unrepresentable", action: null, plan };
+      }
+      if (semantics.publicationRule === "c11@2.0") {
+        // The pre-2.1 reader would drop provenance/segments/recovery claims;
+        // keep the target and use forward-fix instead of reviving an old snapshot.
+        return { outcome: "denied", reason: "publication_semantics_unrepresentable", action: null, plan };
+      }
+    } finally {
+      targetDb.close();
+    }
+  } catch {
+    return { outcome: "denied", reason: "target_semantics_unreadable", action: null, plan };
+  }
   const facts = newFactsSince(plan);
   if (facts.changed) {
     if (!options.increments) {
@@ -232,6 +257,9 @@ export function rollbackMigration(options: RollbackOptions): RollbackResult {
     if (!sameSet(facts.inputs, options.increments.inputs ?? []) || !sameSet(facts.attempts, options.increments.attempts ?? [])
       || !sameSet(facts.revocations.map(String), (options.increments.revocations ?? []).map(String))) {
       return { outcome: "denied", reason: "incomplete_increments", action: null, plan };
+    }
+    if (plan.source.kind === "layer" && plan.source.version !== LAYER_SCHEMA_VERSION) {
+      return { outcome: "denied", reason: "legacy_source_increments_require_forward_fix", action: "forward_fix", plan };
     }
     try {
       applyIncrements(options, plan, options.increments);

@@ -57,6 +57,9 @@ export interface SyntheticHostState {
   messageIds: boolean;
   /** Optional override for a `posted` receipt's delivered flag (injected host behavior). */
   deliveredOverride: boolean | null;
+  /** Optional direct channel evidence: a complete accepted segment or a
+   * partial (accepted segment 0 + unknown segment 1) receipt. */
+  segmentEvidence: "single" | "partial" | null;
   /** Reconciliation probe visibility: available, unknown (lost receipt), off. */
   probe: "available" | "unknown" | "off";
   restarts: number;
@@ -73,6 +76,7 @@ export interface SyntheticHostOptions {
   readonly deliveryApproved?: boolean;
   readonly messageIds?: boolean;
   readonly deliveredOverride?: boolean | null;
+  readonly segmentEvidence?: SyntheticHostState["segmentEvidence"];
   readonly probe?: SyntheticHostState["probe"];
   readonly channel?: string;
   readonly accountId?: string;
@@ -92,6 +96,7 @@ export function syntheticHostState(options: SyntheticHostOptions = {}): Syntheti
     accountId: options.accountId ?? "bot",
     messageIds: options.messageIds ?? false,
     deliveredOverride: options.deliveredOverride ?? null,
+    segmentEvidence: options.segmentEvidence ?? null,
     probe: options.probe ?? "unknown",
     restarts: 0, inspections: 0, sequence: 0,
   };
@@ -176,6 +181,13 @@ export class SyntheticHost implements PublicationHost {
       channelSubmittedAt: null, transcriptWrittenAt: null, completedAt: null, failure: null,
     };
     this.state.queue.push(item);
+    const messageId = this.state.messageIds ? "wxmsg-" + queueId : undefined;
+    const segments = this.state.segmentEvidence === "single"
+      ? [{ seq: 0, state: "accepted" as const, ...(messageId ? { messageId } : {}) }]
+      : this.state.segmentEvidence === "partial"
+        ? [{ seq: 0, state: "accepted" as const, ...(messageId ? { messageId } : {}) }, { seq: 1, state: "unknown" as const }]
+        : undefined;
+    let channelAccepted = false;
 
     // Fixed host with delivery: channel call may happen BEFORE transcript.
     if (request.deliver) {
@@ -187,11 +199,11 @@ export class SyntheticHost implements PublicationHost {
         item.state = "failed";
         item.failure = "channel_" + channelFault;
         item.completedAt = this.#now();
-        return { status: "failed", stage: "delivery", reason: item.failure };
+        return { status: "failed", stage: "delivery", reason: item.failure, queueId };
       }
       item.state = "channel_submitted";
-      const messageId = this.state.messageIds ? "wxmsg-" + queueId : null;
-      this.state.channelAccepted.push({ attemptId: request.attemptId, at, messageId });
+      this.state.channelAccepted.push({ attemptId: request.attemptId, at, messageId: messageId ?? null });
+      channelAccepted = true;
       if (channelFault === "cut") {
         // Channel accepted, then the connection was cut before the transcript.
         item.failure = "cut_after_channel";
@@ -206,7 +218,11 @@ export class SyntheticHost implements PublicationHost {
       item.state = "failed";
       item.failure = "transcript_" + transcriptFault;
       item.completedAt = this.#now();
-      return { status: "failed", stage: "transcript", reason: item.failure };
+      return {
+        status: "failed", stage: "transcript", reason: item.failure, queueId,
+        ...(request.deliver && channelAccepted ? { channel: "accepted" as const } : {}),
+        ...(request.deliver && channelAccepted && segments ? { segments } : {}),
+      };
     }
     this.state.transcripts.push({
       attemptId: request.attemptId, entryId: "entry-" + queueId, text: request.text, at: this.#now(),
@@ -223,10 +239,12 @@ export class SyntheticHost implements PublicationHost {
     this.#log(request.attemptId, "receipt:" + (receiptFault ?? "ok"));
     item.state = "done";
     item.completedAt = this.#now();
-    const channelAccepted = request.deliver && this.state.channelAccepted.some((entry) => entry.attemptId === request.attemptId);
+    const deliveredAccepted = request.deliver && channelAccepted;
     const receipt: HostPostReceipt = {
-      status: "posted", delivered: this.state.deliveredOverride ?? channelAccepted,
-      ...(this.state.messageIds ? { messageId: "wxmsg-" + queueId } : {}),
+      status: "posted", delivered: this.state.deliveredOverride ?? deliveredAccepted,
+      queueId,
+      ...(messageId ? { messageId, serverMessageId: messageId } : {}),
+      ...(segments ? { segments } : {}),
     };
     this.state.receipts.push({ attemptId: request.attemptId, receipt, at: this.#now() });
     if (receiptFault === "cut" || receiptFault === "throw" || receiptFault === "timeout") {
@@ -246,12 +264,15 @@ export class SyntheticHost implements PublicationHost {
     const channelSubmitted = this.state.channelCalls.some((entry) => entry.attemptId === attempt.attemptId);
     const transcript = this.state.transcripts.some((entry) => entry.attemptId === attempt.attemptId);
     if (!called && !item) return null;
+    const accepted = this.state.channelAccepted.find((entry) => entry.attemptId === attempt.attemptId);
     return {
       hostCall: channelAccepted || transcript ? "posted" : item ? "unknown" : "unknown",
       transcript: transcript ? "written" : item && item.state === "failed" ? "failed" : "unknown",
       channel: channelAccepted ? "accepted" : channelSubmitted ? "submitted" : "unknown",
       delivered: channelAccepted,
       evidenceRef: "synthetic-probe:" + attempt.attemptId,
+      ...(item ? { queueId: item.queueId } : {}),
+      ...(accepted?.messageId ? { serverMessageId: accepted.messageId } : {}),
     };
   }
 }
