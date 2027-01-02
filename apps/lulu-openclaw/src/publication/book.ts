@@ -33,7 +33,7 @@ import type {
   AttemptLayers, HostPostReceipt, PublicationCorrectionRecord, PublicationEvidenceInput,
   PublicationEvidenceResult, PublicationOptions, PublicationOutcome, PublicationPublishInput,
   PublicationReceiptRecord, PublicationReconcileResult, PublicationResult, PublicationStatus,
-  RecordCorrectionInput, RecordCorrectionResult, RecordReferenceInput, ReferenceRecordResult,
+  OpeningTimingInput, RecordCorrectionInput, RecordCorrectionResult, RecordReferenceInput, ReferenceRecordResult,
   ReferenceResolution, ResolveReferenceInput,
 } from "./types.ts";
 
@@ -164,6 +164,17 @@ export class PublicationBook {
     return this.#store.attempts().find((item) => item.attemptId === attemptId);
   }
 
+  /** Fresh host timing. Missing, failing or aborted input fails closed. */
+  async #freshTiming(signal: AbortSignal): Promise<OpeningTimingInput | null> {
+    if (!this.#timing) return null;
+    try {
+      const timing = await this.#timing(signal);
+      return timing ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   // ------------------------------ publication --------------------------------
 
   async publish(proposalId: string, input: PublicationPublishInput = {}): Promise<PublicationResult> {
@@ -186,7 +197,13 @@ export class PublicationBook {
     if (!this.#candidateCurrent(proposal.candidateId, proposal.version, proposal.contentEventId)) {
       return finish(proposalId, { outcome: "blocked", reason: "candidate_not_current" });
     }
-    const timing = input.timing ?? await this.#timing?.(signal);
+    if (signal.aborted) {
+      this.#discard(proposalId, "cancelled_before_claim");
+      return finish(proposalId, { outcome: "cancelled_before_call", reason: "cancelled_before_claim" });
+    }
+    // A caller-supplied snapshot is accepted only for this initial pre-check;
+    // every later gate re-reads the host timing port.
+    const timing = input.timing ?? await this.#freshTiming(signal);
     if (!timing) return finish(proposalId, { outcome: "blocked", reason: "attention_unknown" });
     const preflight = this.#openings.checkVerification(proposalId, now, timing);
     if (!preflight.allowed) {
@@ -200,7 +217,15 @@ export class PublicationBook {
     let reads = 0;
 
     // Every necessary original is re-read through W07 before wording review.
-    const requiredReads = candidate.requiredReads;
+    // W10's verification plan counts unique (sourceId, version) reads, so the
+    // same duplicate reference must not be re-read (and charged) twice here.
+    const seenReads = new Set<string>();
+    const requiredReads = candidate.requiredReads.filter((read) => {
+      const key = read.sourceId + "\n" + read.version;
+      if (seenReads.has(key)) return false;
+      seenReads.add(key);
+      return true;
+    });
     if (candidate.factual && requiredReads.length === 0) {
       this.#discard(proposalId, "original_required");
       return finish(proposalId, { outcome: "discarded", reason: "original_required", externalRequested });
@@ -247,6 +272,13 @@ export class PublicationBook {
         }
         verifiedRecords.push({ sourceId: read.sourceId, version: read.version, record: result.record });
       }
+    }
+
+    if (signal.aborted) {
+      this.#discard(proposalId, "cancelled_before_claim");
+      return finish(proposalId, {
+        outcome: "cancelled_before_call", reason: "cancelled_before_claim", reads, externalRequested,
+      });
     }
 
     // One independent wording/evidence review through the existing model path.
@@ -311,7 +343,30 @@ export class PublicationBook {
       });
     }
 
-    const after = this.#openings.checkVerification(proposalId, this.#now(), timing);
+    if (signal.aborted) {
+      this.#discard(proposalId, "cancelled_before_claim");
+      return finish(proposalId, {
+        outcome: "cancelled_before_call", reason: "cancelled_before_claim", reads, verifyModelCalls: 1, externalRequested,
+      });
+    }
+    // Re-evaluate attention/quiet/owner activity at the last moment before
+    // the E boundary. The model and re-read units spent by this attempt are
+    // declared as consumed so the quota check does not demand them twice.
+    const afterTiming = await this.#freshTiming(signal);
+    if (signal.aborted) {
+      this.#discard(proposalId, "cancelled_before_claim");
+      return finish(proposalId, {
+        outcome: "cancelled_before_call", reason: "cancelled_before_claim", reads, verifyModelCalls: 1, externalRequested,
+      });
+    }
+    if (!afterTiming) {
+      return finish(proposalId, {
+        outcome: "blocked", reason: "attention_unknown", reads, verifyModelCalls: 1, externalRequested,
+      });
+    }
+    const after = this.#openings.checkVerification(proposalId, this.#now(), afterTiming, {
+      consumed: { openingModelUnits: verifyUnits, externalReadUnits: reads },
+    });
     if (!after.allowed) {
       const reason = after.reason ?? "verification_denied";
       const discard = this.#discardOn(reason);
@@ -322,6 +377,12 @@ export class PublicationBook {
     }
 
     const hostSession = await this.#host.current(signal);
+    if (signal.aborted) {
+      this.#discard(proposalId, "cancelled_before_claim");
+      return finish(proposalId, {
+        outcome: "cancelled_before_call", reason: "cancelled_before_claim", reads, verifyModelCalls: 1, externalRequested,
+      });
+    }
     if (!hostSession) {
       return finish(proposalId, {
         outcome: "blocked", reason: "host_session_unknown", reads, verifyModelCalls: 1, externalRequested,
@@ -428,6 +489,9 @@ export class PublicationBook {
 
     // ---- final local + route check before the irreversible handoff ----------
     const hostNow = await this.#host.current(signal);
+    // The last host timing read happens after the placeholder and immediately
+    // before the handoff transaction; `#timing` is never the earlier snapshot.
+    const callTiming = await this.#freshTiming(signal);
     const routeProblem = (hostNow === null
       ? "host_session_unknown"
       : hostNow.sessionId !== hostSession.sessionId || hostNow.generationRef !== hostSession.generationRef
@@ -435,15 +499,21 @@ export class PublicationBook {
         : expectedRoute !== null && hostNow.routeRef !== expectedRoute ? "route_changed" : null);
     const cancelled = this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
-      const reason = signal.aborted ? "cancelled" : routeProblem ?? this.#preCallProblem(tx, claimCtx, this.#now());
+      const now = this.#now();
+      let reason: string | null = signal.aborted ? "cancelled" : routeProblem ?? this.#preCallProblem(tx, claimCtx, now);
+      if (reason === null && callTiming === null) reason = "attention_unknown";
+      if (reason === null && callTiming !== null) {
+        const timing = this.#openings.checkPreCallTiming(proposalId, now, callTiming);
+        if (!timing.allowed) reason = timing.reason ?? "timing_denied";
+      }
       if (reason) {
         tx.cancelAttemptBeforeCall(attemptId, reason);
-        this.#log(tx.db, attemptId, "host_call", "skipped", "pre_call_recheck", reason, true, this.#now());
+        this.#log(tx.db, attemptId, "host_call", "skipped", "pre_call_recheck", reason, true, now);
         return { ok: false as const, reason };
       }
       const handed = tx.recordAttemptReceipt({ attemptId, state: "handed_off" });
       if (handed.outcome !== "applied") return { ok: false as const, reason: handed.reason ?? "handoff_failed" };
-      this.#log(tx.db, attemptId, "host_call", "pending", "handoff", null, true, this.#now());
+      this.#log(tx.db, attemptId, "host_call", "pending", "handoff", null, true, now);
       return { ok: true as const, reason: null };
     });
     if (!cancelled.ok) {
@@ -559,6 +629,7 @@ export class PublicationBook {
     // authority, budget or object invalidation discards the draft.
     return !(reason.startsWith("attention_") || reason.startsWith("quiet") || reason.startsWith("busy")
       || reason.startsWith("interval") || reason.startsWith("cooldown") || reason.startsWith("idle")
+      || reason === "owner_active" || reason === "activity_unknown" || reason.startsWith("timing_avoid")
       || reason === "outside_read_window");
   }
 
