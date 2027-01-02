@@ -609,11 +609,6 @@ export class Service {
     if (!handle) return { targets: [], globalTargets: [], newSlots: [], questions: [] };
     let subscriptions: ReturnType<ControlBook["subscriptions"]> = [];
     let questions: ReturnType<ControlBook["questions"]> = [];
-    let aliases: ReturnType<ControlBook["aliases"]> = [];
-    try {
-      const book = new ControlBook(handle.store, { now: this.#port.now });
-      subscriptions = book.subscriptions();
-      questions = book.questions();
       aliases = book.aliases();
     } catch {
       return { targets: [], globalTargets: [], newSlots: [], questions: [] };
