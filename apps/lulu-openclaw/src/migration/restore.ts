@@ -8,7 +8,7 @@ import { controlsSchema } from "../../core/controls/schema.ts";
 import { OPENINGS_SCHEMA } from "../../core/openings/schema.ts";
 import { ensurePublicationSchema } from "../publication/schema.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
-import { applyForgetTx, runExpiryCleanup, type ForgetSelectors } from "./cleanup.ts";
+import { applyForgetTx, applyWholeTargetControlForgetTx, runExpiryCleanup, type ForgetSelectors } from "./cleanup.ts";
 import { appendIncrement, latestIncrementSeq, readIncrements, type Increment } from "./journal.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
 
@@ -58,14 +58,22 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
   const payload = (increment.payload ?? {}) as Row;
   if (increment.kind === "deletion") {
     const selectors: ForgetSelectors = {
-      ...(typeof payload.targetId === "string" ? { targetId: payload.targetId } : {}),
       ...(typeof payload.purpose === "string" ? { purpose: payload.purpose } : {}),
       ...(Array.isArray(payload.evidenceRoots) ? { evidenceRoots: payload.evidenceRoots.map(String) } : {}),
       ...(Array.isArray(payload.experienceIds) ? { experienceIds: payload.experienceIds.map(String) } : {}),
       ...(Array.isArray(payload.attemptIds) ? { attemptIds: payload.attemptIds.map(String) } : {}),
       ...(Array.isArray(payload.contentKeys) ? { contentKeys: payload.contentKeys.map(String) } : {}),
     };
-    applyForgetTx(tx, selectors, now);
+    const targets = [...new Set([
+      ...(Array.isArray(payload.targets) ? payload.targets.map(String) : []),
+      ...(typeof payload.targetId === "string" ? [payload.targetId] : []),
+    ].filter((value) => value.length > 0))];
+    if (targets.length > 0) {
+      for (const targetId of targets) applyForgetTx(tx, { ...selectors, targetId }, now);
+      if (payload.wholeTargetControl === true) applyWholeTargetControlForgetTx(tx, targets, now);
+    } else {
+      applyForgetTx(tx, selectors, now);
+    }
     return;
   }
   if (increment.kind === "restriction") {

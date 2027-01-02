@@ -1446,7 +1446,7 @@ export class Service {
   /** W03 observation forget → W12 run: targets are already scoped and
    *  immediately refused in the commit transaction; this records the durable
    *  run and drives the ordered cleanup. */
-  #forgetAppliedControls(forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[] }[]) {
+  #forgetAppliedControls(forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[]) {
     const handle = this.#layer10?.storeHandle();
     if (!handle || !this.#formal || this.#closed || forgets.length === 0) return;
     try {
@@ -1458,6 +1458,7 @@ export class Service {
         // and let its generic steps remove only rows already invalid.
         requestAppliedForgetCleanup({
           store: handle.store, now: this.#port.now(), targetId: forget.target, purpose: forget.purpose,
+          targets: forget.forgetTargets ?? [forget.target], wholeTargetControl: true,
           ...(forget.revokedRootIds?.length ? { evidenceRoots: forget.revokedRootIds } : {}),
           ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
           reason: "owner_control_forget",

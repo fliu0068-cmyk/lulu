@@ -17,6 +17,9 @@ export interface TargetForgetInput {
    *  classified like every other root; without a target W12 handles them as
    *  the historical whole-root selectors. */
   readonly extraRoots?: readonly string[];
+  /** The control currently being applied, available while its log row has not
+   *  yet been inserted (the W03 forget resolver runs before the log write). */
+  readonly currentControl?: { readonly eventId: string; readonly action: string; readonly target: string; readonly purpose: string };
 }
 
 export interface TargetForgetResult {
@@ -80,26 +83,61 @@ function inScope(storedPurpose: string | null, forgetPurpose: string): boolean {
 
 function clearResearchQuestion(db: LayerTx["db"], questionId: string, now: number): void {
   if (has(db, "research_question")) {
-    db.prepare("UPDATE research_question SET status = 'closed', hypothesis = '', grant_state = 'revoked', closed_at = COALESCE(closed_at, ?), grant_revision = 'revoked', updated_at = ?, version = version + 1 WHERE question_id = ?")
-      .run(now, now, questionId);
+    // Keep only claim references (needed by public read APIs to report the
+    // closed question as unknown/empty); redact all claim text.
+    const prior = db.prepare("SELECT claims_json FROM research_question WHERE question_id = ?").get(questionId) as Row | undefined;
+    let redactedClaims: string = "[]";
+    try {
+      const parsed = JSON.parse(String(prior?.claims_json ?? "[]")) as unknown;
+      if (Array.isArray(parsed)) {
+        redactedClaims = JSON.stringify(parsed
+          .filter((claim): claim is Row => !!claim && typeof claim === "object" && !Array.isArray(claim))
+          .map((claim) => ({ claimRef: String(claim.claimRef ?? ""), text: "" }))
+          .filter((claim) => claim.claimRef.length > 0));
+      }
+    } catch { /* malformed legacy claims stay empty */ }
+    // Scrub every owner-derived text field, not only the hypothesis/claim
+    // table. Public read APIs join this row with the subject and return
+    // claims/excluded hypotheses/gap and priority reasons from these columns.
+    db.prepare(`UPDATE research_question SET status = 'closed', hypothesis = '', claims_json = ?,
+      excluded_json = '[]', gap_count = 0, gap_summary = '', last_reason = NULL, next_reason = NULL,
+      next_trigger = NULL, priority_reason = NULL, saved_reason = NULL, reopen_reason = NULL,
+      change_reason = NULL, cursor = NULL, cursor_round_id = NULL, open_round_id = NULL,
+      domain = NULL, gap_ref = NULL, plan_digest = NULL, grant_state = 'revoked',
+      closed_at = COALESCE(closed_at, ?), grant_revision = 'revoked', updated_at = ?, version = version + 1
+      WHERE question_id = ?`).run(redactedClaims, now, now, questionId);
   }
   if (has(db, "research_document")) {
     db.prepare("UPDATE research_document SET record_json = '{}', state = 'invalid', updated_at = ?, row_version = row_version + 1 WHERE question_id = ?")
       .run(now, questionId);
   }
   if (has(db, "research_finding")) {
-    db.prepare("UPDATE research_finding SET summary = '', state = 'invalid', updated_at = ?, version = version + 1 WHERE question_id = ?")
+    db.prepare("UPDATE research_finding SET summary = '', claim_statuses_json = '[]', state = 'invalid', updated_at = ?, version = version + 1 WHERE question_id = ?")
       .run(now, questionId);
   }
   if (has(db, "research_round")) {
-    db.prepare("UPDATE research_round SET items_json = '[]', plan_json = NULL, candidates_json = '[]', version = version + 1 WHERE question_id = ?")
-      .run(questionId);
+    db.prepare(`UPDATE research_round SET subject = '', claim_ids_json = '[]', source_plan_json = '[]',
+      plan_json = NULL, cursor_before = NULL, cursor_after = NULL, excluded_json = '[]', gap_json = '[]',
+      next_reason = NULL, budget_refs_json = '[]', items_json = '[]', candidates_json = '[]',
+      version = version + 1 WHERE question_id = ?`).run(questionId);
   }
   if (has(db, "research_claim")) db.prepare("UPDATE research_claim SET text = '', updated_at = ? WHERE question_id = ?").run(now, questionId);
   if (has(db, "research_gap")) db.prepare("UPDATE research_gap SET reason = NULL, target = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
   if (has(db, "research_evidence_link")) db.prepare("UPDATE research_evidence_link SET quote = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
-  if (has(db, "research_source_plan")) db.prepare("UPDATE research_source_plan SET terms_json = '[]', origins_json = '[]', targets_json = '[]', source_ids_json = '[]', updated_at = ? WHERE question_id = ?").run(now, questionId);
-  if (has(db, "research_strategy_review")) db.prepare("UPDATE research_strategy_review SET finding = NULL, remaining_gap = NULL WHERE question_id = ?").run(questionId);
+  if (has(db, "research_source_plan")) {
+    db.prepare(`UPDATE research_source_plan SET terms_json = '[]', source_types_json = '[]', origins_json = '[]',
+      source_ids_json = '[]', targets_json = '[]', read_window_json = NULL, applicable_window_json = NULL,
+      domain = NULL, updated_at = ? WHERE question_id = ?`).run(now, questionId);
+  }
+  if (has(db, "research_strategy_review")) {
+    db.prepare(`UPDATE research_strategy_review SET reason = 'owner_forget', finding = NULL,
+      remaining_gap = NULL, next_reason = NULL WHERE question_id = ?`).run(questionId);
+  }
+  if (has(db, "research_cursor")) db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(questionId);
+  if (has(db, "research_evolution")) {
+    db.prepare("UPDATE research_evolution SET change_reason = NULL WHERE question_id = ? OR root_question_id = ?")
+      .run(questionId, questionId);
+  }
   if (has(db, "research_grant")) db.prepare("UPDATE research_grant SET state = 'revoked', reason = 'owner_forget', version = version + 1 WHERE question_id = ?").run(questionId);
 }
 
@@ -229,6 +267,15 @@ function researchScope(tx: LayerTx, targetSet: ReadonlySet<string>, purpose: str
     }
   }
   for (const questionId of questionIds) clearResearchQuestion(db, questionId, now);
+  if (has(db, "research_subject") && subjectIds.length > 0) {
+    // Subject label/ref are owner-derived. Replace them with an opaque marker;
+    // keep the subject row so independent questions can still join if they
+    // happen to share it (their own question fields remain untouched).
+    for (const subjectId of [...new Set(subjectIds)]) {
+      db.prepare(`UPDATE research_subject SET label = '', ref = ?, updated_at = ?, version = version + 1
+        WHERE subject_id = ?`).run("forgotten:" + subjectId, now, subjectId);
+    }
+  }
   return questionIds.size;
 }
 
@@ -307,7 +354,18 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
   }
   for (const root of explicitRoots) candidateRoots.add(root);
 
-  const controlRows = has(db, "control_log") ? db.prepare("SELECT event_id, action, target_id, purpose FROM control_log WHERE event_id IS NOT NULL").all() as Row[] : [];
+  const controlRows = has(db, "control_log")
+    ? db.prepare("SELECT event_id, action, target_id, purpose FROM control_log WHERE event_id IS NOT NULL").all() as Row[]
+    : [];
+  if (input.currentControl) {
+    // W03 writes the forget log row only after this resolver returns. Include
+    // the in-flight control so its own observation.control owner quote is
+    // attributable, while the shared-root checks still apply.
+    controlRows.push({
+      event_id: input.currentControl.eventId, action: input.currentControl.action,
+      target_id: input.currentControl.target, purpose: input.currentControl.purpose,
+    });
+  }
   const evidenceByRoot = new Map<string, Row[]>();
   if (has(db, "evidence_use") && candidateRoots.size > 0) {
     const roots = [...candidateRoots];

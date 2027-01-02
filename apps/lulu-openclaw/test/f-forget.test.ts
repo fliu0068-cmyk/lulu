@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { chmodSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { InterestBook, LayerStore, ReflectionBook } from "../core/index.ts";
+import { ControlBook, InterestBook, LayerStore, ReflectionBook, ResearchBook } from "../core/index.ts";
 import { controlsSchema } from "../core/controls/schema.ts";
 import { interestsSchema } from "../core/interests/schema.ts";
 import { RESEARCH_SCHEMA } from "../core/research/schema.ts";
 import {
-  cleanupStatus, latestIncrementSeq, markBackupCheckpoint, requestForget, restoreBackup, runCleanup,
+  cleanupStatus, latestIncrementSeq, markBackupCheckpoint, requestAppliedForgetCleanup,
+  requestForget, restoreBackup, runCleanup,
 } from "../src/migration/index.ts";
 import { insertSynthetic } from "./w12-fixtures.ts";
 import { privateDir, startAt } from "../core/test/store-support.ts";
@@ -212,12 +213,35 @@ test("F/W12: target forget resolves question research evidence and invalidates d
       quoteSpan: "FORGOTTEN-RESEARCH-QUOTE", occurredAt: now, expiresAt: now + 7 * DAY,
     });
     assert.ok(recorded.evidence);
+    insertSynthetic(tx.db, "research_subject", {
+      subject_id: "q-forget-research", kind: "topic", ref: "watch_7",
+      label: "PRIVATE-RESEARCH-LABEL", created_at: now, updated_at: now, version: 1,
+    });
     insertSynthetic(tx.db, "research_question", {
       question_id: "q-forget-research", subject_id: "q-forget-research",
-      hypothesis: "old hypothesis", domain: "release-notes", importance: 1, single_source_ok: 0,
-      status: "open", claims_json: "[]", excluded_json: "[]", next_due: now,
+      hypothesis: "PRIVATE-RESEARCH-HYPOTHESIS", domain: "PRIVATE-RESEARCH-DOMAIN",
+      importance: 1, single_source_ok: 0, status: "open",
+      claims_json: JSON.stringify([{ claimRef: "c1", text: "PRIVATE-RESEARCH-CLAIM" }]),
+      excluded_json: JSON.stringify(["PRIVATE-RESEARCH-EXCLUDED"]),
+      gap_summary: "PRIVATE-RESEARCH-GAP", last_reason: "PRIVATE-RESEARCH-LAST",
+      next_reason: "PRIVATE-RESEARCH-NEXT", priority_reason: "PRIVATE-RESEARCH-PRIORITY",
+      saved_reason: "PRIVATE-RESEARCH-SAVED", change_reason: "PRIVATE-RESEARCH-CHANGE",
+      gap_ref: "PRIVATE-RESEARCH-GAPREF", next_due: now,
       priority_value: 1, grant_target: "watch_7", grant_revision: "1", grant_state: "granted",
       created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_round", {
+      round_id: "round-forget-research", question_id: "q-forget-research", round_number: 1,
+      status: "finished", outcome: "found", subject: "PRIVATE-RESEARCH-ROUND", grant_revision: "1",
+      claim_ids_json: JSON.stringify(["PRIVATE-RESEARCH-CLAIM-ID"]),
+      source_plan_json: JSON.stringify(["PRIVATE-RESEARCH-PLANS"]),
+      excluded_json: JSON.stringify(["PRIVATE-RESEARCH-ROUND-EXCLUDED"]),
+      gap_json: JSON.stringify(["PRIVATE-RESEARCH-ROUND-GAP"]),
+      next_reason: "PRIVATE-RESEARCH-ROUND-NEXT", cursor_before: "PRIVATE-RESEARCH-CURSOR-BEFORE",
+      cursor_after: "PRIVATE-RESEARCH-CURSOR-AFTER", budget_refs_json: "[]",
+      items_json: JSON.stringify([{ text: "PRIVATE-RESEARCH-ITEM" }]),
+      candidates_json: JSON.stringify([{ text: "PRIVATE-RESEARCH-CANDIDATE" }]),
+      started_at: now, finished_at: now, version: 1,
     });
     insertSynthetic(tx.db, "research_evidence_link", {
       question_id: "q-forget-research", claim_ref: "c1", canonical_url: "https://alpha.example/updates/alpha",
@@ -237,6 +261,10 @@ test("F/W12: target forget resolves question research evidence and invalidates d
   });
   assert.equal(experience.outcome, "applied");
   assert.ok(reflection.experience("exp-research-forget"));
+  const research = new ResearchBook(store, { now: () => now, sources: {} as never });
+  assert.equal(research.question("q-forget-research")?.label, "PRIVATE-RESEARCH-LABEL");
+  assert.equal(JSON.stringify(research.question("q-forget-research")).includes("PRIVATE-RESEARCH"), true,
+    "the fixture exposes owner-derived research fields before forget");
 
   const forget = requestForget({ store, now, targetId: "watch_7", purpose: "all" });
   assert.equal(forget.state, "clearing");
@@ -251,12 +279,82 @@ test("F/W12: target forget resolves question research evidence and invalidates d
   assert.equal(question.grant_state, "revoked");
   const link = store.db.prepare("SELECT quote FROM research_evidence_link WHERE question_id = ?").get("q-forget-research") as { quote: string | null };
   assert.equal(link.quote, null, "the research evidence link no longer exposes the forgotten quote");
+  const sanitized = research.question("q-forget-research");
+  assert.ok(sanitized, "the sanitized closed question remains addressable for audit");
+  assert.equal(JSON.stringify(sanitized).includes("PRIVATE-RESEARCH"), false,
+    "W08 public question reads expose no owner-derived hypothesis, claims, exclusions, gap, priority or round text");
+  assert.equal(sanitized.label, "");
+  const subject = research.subjects().find((row) => row.subjectId === "q-forget-research");
+  assert.ok(subject);
+  assert.equal(subject.label, "");
+  assert.equal(subject.ref, "forgotten:q-forget-research");
+  const savedRound = research.rounds("q-forget-research")[0]!;
+  assert.equal(JSON.stringify(savedRound).includes("PRIVATE-RESEARCH"), false,
+    "W08 round reads expose no owner-derived subject, cursor, plan, items or candidates");
 
   runCleanup(store, { now: () => now });
   const run = cleanupStatus(store).runs.find((entry) => entry.kind === "forget");
   assert.ok(run && run.stepsDone === run.stepsTotal, "the research-target forget cleanup completes");
   assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM evidence_use WHERE id = ?").get(evidence.id) as { n: number }).n), 0,
     "the invalid research evidence row is physically removed by W12");
+});
+
+test("F/W12: restore replays expanded targets and W03 whole-control deletion without losing purpose", (t) => {
+  const { dir, file, store, now } = fixture(t);
+  const controls = new ControlBook(store, { now: () => now });
+  for (const target of ["A", "B"]) {
+    const grant = controls.grant({
+      target, purpose: "research", evidence: { eventId: "seed-grant:" + target, quote: "授权 " + target },
+      expiresAt: now + 30 * DAY,
+    });
+    assert.equal(grant.result, "applied");
+  }
+  store.transaction((tx) => {
+    tx.db.prepare(`INSERT INTO control_target_map(from_target, to_target, kind, state, created_at, updated_at)
+      VALUES (?,?,?,?,?,?)`).run("A", "B", "alias", "active", now, now);
+  });
+  const journal = join(dir, "alias-journal.sqlite");
+  const backup = join(dir, "alias-backup.sqlite");
+  markBackupCheckpoint(store, journal, now);
+  copyFileSync(file, backup);
+  chmodSync(backup, 0o600);
+  const text = "忘记 A 的开场资料";
+  const observed = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "alias-forget", contentFingerprint: "fp:alias-forget",
+    receivedAt: now, text, incidentId: "alias-forget",
+    controls: [{ kind: "forget", target: "A", purpose: "opening", quote: text }],
+    catalog: { targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [] },
+  });
+  assert.equal(observed.outcome, "applied");
+  const forget = observed.results.find((entry) => entry.kind === "forget")!;
+  assert.equal(forget.result, "applied");
+  assert.deepEqual([...(forget.forgetTargets ?? [])].sort(), ["A", "B"],
+    "W03 captures every alias-expanded target for deletion journal replay");
+  assert.equal(Number((store.db.prepare(
+    "SELECT count(*) AS n FROM control_grant WHERE target_id IN ('A','B')").get() as { n: number }).n), 0,
+  "live W03 forget removes the whole control surface of both expanded targets");
+  assert.equal(feedbackRows(store).find((row) => row.id === "fb-jia")?.state, "current",
+    "the opening-only data purpose retains W06 learning");
+  requestAppliedForgetCleanup({
+    store, now: now + 1_000, targetId: "A", purpose: "opening", targets: forget.forgetTargets,
+    wholeTargetControl: true, evidenceRoots: forget.revokedRootIds, journalFile: journal,
+    reason: "owner_control_forget",
+  });
+  store.close();
+  const restoredFile = join(dir, "restored-alias.sqlite");
+  const restored = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: latestIncrementSeq(journal), now: () => now + 2_000,
+  });
+  assert.equal(restored.state, "complete", JSON.stringify(restored));
+  assert.equal(restored.usable, true);
+  const copy = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, readOnly: true });
+  t.after(() => { try { copy.close(); } catch { /* closed */ } });
+  assert.equal(Number((copy.db.prepare(
+    "SELECT count(*) AS n FROM control_grant WHERE target_id IN ('A','B')").get() as { n: number }).n), 0,
+  "restored deletion increment removes both expanded targets' whole control surface");
+  assert.equal(feedbackRows(copy).find((row) => row.id === "fb-jia")?.state, "current",
+    "the same replay keeps the original purpose's retained learning");
 });
 
 test("F/W12: a colon-containing target id replays only its own forget marks", (t) => {

@@ -297,7 +297,7 @@ test("F/W03 batch: forget followed by a new research delegation keeps the later 
   assert.equal(r.request(r.prompts[0]!).events.length, 2);
   assert.equal(r.service.layer10State()!.batches.at(-1)?.outcome, "applied");
   const log = r.inspect((store) => (store.db.prepare(
-    "SELECT action, result, target_id FROM control_log ORDER BY id").all() as { action: string; result: string; target_id: string | null }[]));
+    "SELECT event_id, action, result, target_id FROM control_log ORDER BY id").all() as { event_id: string | null; action: string; result: string; target_id: string | null }[]));
   const forget = log.find((row) => row.action === "forget");
   const delegate = log.find((row) => row.action === "delegate");
   assert.equal(forget?.result, "applied");
@@ -305,6 +305,12 @@ test("F/W03 batch: forget followed by a new research delegation keeps the later 
   const grant = r.inspect((store) => store.db.prepare(
     "SELECT state FROM control_grant WHERE target_id = 'watch_7' AND purpose = 'research'").get() as { state: string } | undefined);
   assert.equal(grant?.state, "active", "the newer delegation in the same batch survives post-commit cleanup");
+  const forgetRoot = forget?.event_id;
+  assert.ok(forgetRoot, "the applied forget has a control log event");
+  assert.equal(r.inspect((store) => Number((store.db.prepare(
+    "SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND signal = 'forget' AND quote_span = ? AND state = 'current'"
+  ).get(forgetRoot, forgetText) as { n: number }).n)), 0,
+  "the forget command's own observation.control quote is no longer current");
   assert.equal(r.inspect((store) => Number((store.db.prepare(
     "SELECT count(*) AS n FROM w12_cleanup_run WHERE kind = 'forget'").get() as { n: number }).n)), 1,
   "the applied forget still starts one durable W12 cleanup run");

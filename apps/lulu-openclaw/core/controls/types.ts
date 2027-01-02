@@ -126,6 +126,8 @@ export interface AppliedControlRecord {
   affected?: AffectedScopeCounts;
   /** For an applied forget: W01 evidence roots revoked wholesale at commit. */
   revokedRootIds?: readonly string[];
+  /** For an applied forget: expanded targets actually removed by W03. */
+  forgetTargets?: readonly string[];
 }
 
 export interface GrantInput {

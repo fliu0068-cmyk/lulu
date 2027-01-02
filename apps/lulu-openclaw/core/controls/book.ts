@@ -854,7 +854,10 @@ function applySingleControl(
     // Target/purpose-scoped W01/W06/W08/W09/W10 invalidation happens in the
     // same transaction that accepts the owner's forget. Whole roots are never
     // a generic solution: shared roots only lose this target's evidence.
-    const scoped = applyTargetForgetTx(tx, { targets, purpose, now: at });
+    const scoped = applyTargetForgetTx(tx, {
+      targets, purpose, now: at,
+      currentControl: { eventId: ctx.eventId, action: control.kind, target, purpose },
+    });
     if (scoped.revokedRoots > 0 || scoped.invalidatedDerived > 0) {
       tx.enqueueTask("recompute", "control_target", targets[0]!, 0, "forget:" + target);
     }
@@ -896,7 +899,7 @@ function applySingleControl(
       effectiveVersion: version, result: "applied", reason: "forgotten", forgotten: true,
     });
     return { ...record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version),
-      revokedRootIds: [...scoped.revokedRootIds] };
+      revokedRootIds: [...scoped.revokedRootIds], forgetTargets: [...targets] };
   }
 
   if (control.kind === "correct") {

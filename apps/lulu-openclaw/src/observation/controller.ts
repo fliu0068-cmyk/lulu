@@ -90,7 +90,7 @@ export interface Layer10Options {
    * the same W01 transaction. The host starts the restartable W12 forget run
    * and maintenance; immediate refusal already happened in the transaction.
    */
-  onForget?: (forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[] }[]) => void;
+  onForget?: (forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[]) => void;
   /**
    * W02 C01/C02: whether the current formal configuration authorizes a new
    * explicit owner delegation for this purpose. W03 still computes the final
@@ -1142,8 +1142,8 @@ export class Layer10Observer {
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
     parsedById: ReadonlyMap<string, ParsedItemV2>, latest: readonly InboundEvent[],
   ): { outcome: string; reason: string | null; crossEndpointDuplicates: number;
-    forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[] }[] } {
-    const forgets: { target: string; purpose: string; revokedRootIds?: readonly string[] }[] = [];
+    forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[] } {
+    const forgets: { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[] = [];
     try {
       let crossEndpointDuplicates = 0;
       const result = store.commitObservation({
@@ -1311,6 +1311,7 @@ export class Layer10Observer {
                 forgets.push({
                   target: applied.target, purpose: applied.purpose ?? "all",
                   ...(applied.revokedRootIds ? { revokedRootIds: [...applied.revokedRootIds] } : {}),
+                  ...(applied.forgetTargets ? { forgetTargets: [...applied.forgetTargets] } : {}),
                 });
               }
             }

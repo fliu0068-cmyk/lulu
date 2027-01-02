@@ -468,6 +468,10 @@ export interface AppliedForgetCleanupOptions {
   readonly targetId: string;
   /** Purpose already applied by W03; replayed by backup restore. */
   readonly purpose?: string;
+  /** Expanded targets removed by the already-committed W03 forget. */
+  readonly targets?: readonly string[];
+  /** W03 removed the full target control surface regardless of data purpose. */
+  readonly wholeTargetControl?: boolean;
   /** W01 evidence roots the already-committed forget revoked wholesale. */
   readonly evidenceRoots?: readonly string[];
   readonly reason?: string;
@@ -501,14 +505,55 @@ export function requestAppliedForgetCleanup(options: AppliedForgetCleanupOptions
   // The live transaction already applied the refusal, but a restored backup
   // still needs this deletion increment to replay the same target and purpose.
   if (options.journalFile) {
+    const targets = [...new Set((options.targets ?? []).map(String).filter((value) => value.length > 0))];
     appendIncrement(options.journalFile, "deletion", {
       targetId: options.targetId,
       ...(options.purpose ? { purpose: options.purpose } : {}),
+      ...(targets.length > 0 ? { targets } : {}),
+      ...(options.wholeTargetControl === true ? { wholeTargetControl: true } : {}),
       ...(evidenceRoots.length > 0 ? { evidenceRoots } : {}),
       runId, reason,
     }, now);
   }
   return { runId, state: "clearing", copiedSteps: CLEANUP_FORGET_STEPS };
+}
+
+/**
+ * Replay W03's whole-target control-surface removal on an old backup. W03
+ * forget removes grants/subscriptions/decisions/registrations/slots/link rows
+ * regardless of the data-domain purpose, while W12's applyForgetTx keeps its
+ * purpose-scoped control deletion for direct W12 selector requests. Restore
+ * uses both: applyForgetTx for data purpose, then this helper for the control
+ * surface recorded as already applied by W03.
+ */
+export function applyWholeTargetControlForgetTx(tx: LayerTx, targets: readonly string[], now: number): void {
+  const db = tx.db;
+  const items = [...new Set(targets.map(String).filter((value) => value.length > 0))];
+  for (const item of items) {
+    for (const table of [
+      "control_grant", "control_restriction", "control_subscription", "control_skip",
+      "control_question", "control_content", "control_registration", "control_decision",
+      "control_event_slot", "control_evidence_link",
+    ]) {
+      if (has(db, table)) db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(item);
+    }
+    if (has(db, "control_target_map")) {
+      db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
+    }
+    if (has(db, "hold")) {
+      db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(now, item);
+    }
+    if (has(db, "control_log")) {
+      db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
+        .run(item, item);
+    }
+  }
+  if (has(db, "grant_term_v2")) {
+    db.prepare("DELETE FROM grant_term_v2 WHERE grant_id NOT IN (SELECT id FROM control_grant)").run();
+  }
+  if (has(db, "control_grant_term")) {
+    db.prepare("DELETE FROM control_grant_term WHERE grant_id NOT IN (SELECT id FROM control_grant)").run();
+  }
 }
 
 // ------------------------------------------------------ physical cleanup --
