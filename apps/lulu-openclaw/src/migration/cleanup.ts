@@ -836,14 +836,6 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
       const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`).get(selectors.targetId) as Row).n);
       if (n > 0) problems.push(`${table}:${n}`);
     }
-    if (has(db, "interest_contribution")) {
-      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ?").get(selectors.targetId) as Row).n);
-      if (n > 0) problems.push(`interest_target:${n}`);
-    }
-    if (has(db, "interest_feedback")) {
-      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = ?").get(selectors.targetId) as Row).n);
-      if (n > 0) problems.push(`feedback_target:${n}`);
-    }
   }
   if (problems.length > 0) throw new StorageError("unavailable", "cleanup_incomplete:" + problems.join(","));
 }

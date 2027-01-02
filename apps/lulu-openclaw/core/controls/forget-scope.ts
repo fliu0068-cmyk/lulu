@@ -223,12 +223,15 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
       feedbackInvalidated: 0, contributionsInvalidated: 0, openingsWithdrawn: 0, researchCleared: 0, experiencesRetired: 0 };
   }
 
-  const feedbackAll = learning && has(db, "interest_feedback")
+  // Load W06 associations for every purpose: reflection-only forget still
+  // needs the target's evidence ids to retire experiences that depend on them.
+  // Whether learning rows themselves are invalidated remains purpose-scoped.
+  const feedbackAll = has(db, "interest_feedback")
     ? db.prepare("SELECT * FROM interest_feedback WHERE state = 'current'").all() as Row[] : [];
-  const contribAll = learning && has(db, "interest_contribution")
+  const contribAll = has(db, "interest_contribution")
     ? db.prepare("SELECT * FROM interest_contribution WHERE state = 'current'").all() as Row[] : [];
-  const forgottenFeedback = feedbackAll.filter((row) => targetSet.has(String(row.target_id)));
-  const forgottenContrib = contribAll.filter((row) => targetSet.has(String(row.topic_id)));
+  const forgottenFeedback = learning ? feedbackAll.filter((row) => targetSet.has(String(row.target_id))) : [];
+  const forgottenContrib = learning ? contribAll.filter((row) => targetSet.has(String(row.topic_id))) : [];
   const forgottenFeedbackIds = new Set(forgottenFeedback.map((row) => String(row.id)));
   const forgottenContribIds = new Set(forgottenContrib.map((row) => String(row.id)));
   const remainingFeedback = feedbackAll.filter((row) => !forgottenFeedbackIds.has(String(row.id)));
@@ -441,6 +444,13 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
   }
   if (learning) {
     for (const target of targets) {
+      // Deleting the topic only hides experiences through the current join;
+      // invalidate them so recreating the deterministic topic on a later
+      // explicit mention cannot expose the forgotten experience ids/dates.
+      if (has(db, "interest_experience")) {
+        db.prepare(`UPDATE interest_experience SET state = 'invalid', merged_into = NULL, updated_at = ?
+          WHERE subject = 'owner' AND topic_id = ?`).run(now, target);
+      }
       if (has(db, "interest_state")) db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
       if (has(db, "interest_topic")) db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
       if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);

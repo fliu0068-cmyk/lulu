@@ -129,6 +129,12 @@ test("F/W12: purpose-scoped forget removes only that purpose; opening forget kee
   assert.equal(store.evidence().find((row) => row.rootId === "root-shared" && row.purpose === "feedback.style")?.state, "current");
   assert.equal(store.evidence().find((row) => row.rootId === "root-photo")?.state, "current");
   runCleanup(store, { now: () => now });
+  const status = cleanupStatus(store);
+  const run = status.runs.find((entry) => entry.kind === "forget");
+  assert.ok(run, "the opening-only forget run exists");
+  assert.equal(run.stepsDone, run.stepsTotal, "cleanup verification does not demand removal of intentionally retained learning rows");
+  assert.ok(!String(run.reason ?? "").startsWith("cleanup_incomplete"),
+    "opening-only cleanup is not blocked by retained learning rows");
   const book = new InterestBook(store, { now: () => now, timeZone: "Asia/Shanghai" });
   assert.deepEqual(book.feedbackSummary().map((row) => row.targetId).sort(), ["watch_7", "watch_8"]);
 });

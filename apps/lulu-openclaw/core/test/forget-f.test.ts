@@ -179,6 +179,54 @@ test("F/W09: experiences and attribution from forgotten feedback refuse immediat
   assert.equal(reflection.attribution("task-f").attribution.length, 0, "the forgotten evidence root never becomes readable again");
 });
 
+test("F/W09 reflection-only: target experiences become unreadable while learning feedback remains", (t) => {
+  const env = newStore(t);
+  const book = new InterestBook(env.store, { now: env.now, timeZone: "Asia/Shanghai" });
+  const reflection = new ReflectionBook(env.store, { now: env.now });
+  const controls = new ControlBook(env.store, { now: env.now });
+  const observed = observe(env, book, {
+    id: "m-reflection-style", text: "摄影器材周报以后请先说结论。",
+    feedback: [{ target: "watch_7", axis: "style", value: "correction", quote: "摄影器材周报以后请先说结论。" }],
+  });
+  assert.equal(observed.result.feedback[0]!.outcome, "applied");
+  const feedbackEvidence = observed.result.feedback[0]!.evidenceId!;
+  const independent = env.store.transaction((tx) => {
+    const result = tx.recordContribution({
+      rootType: "research_source", rootId: "root-reflection-independent", rootVersion: "v1", purpose: "research",
+      subjectId: "Q", factId: "fact-reflection-independent", occurredAt: env.clock.at, expiresAt: env.clock.at + NEVER,
+    });
+    assert.equal(result.outcome, "applied");
+    return result.evidence!;
+  });
+  const base = {
+    goal: "reflect on scope", baselineAction: "read_once", chosenAction: "read_three",
+    actualAction: "read_three", result: { outcome: "improved", verified: true } as const,
+    influence: ["tool_preference"] as const,
+  };
+  const joint = reflection.declareExperience({
+    ...base, experienceId: "exp-reflection-joint", conditions: { domain: "f" },
+    supportGroups: [[feedbackEvidence], [independent.id]], stage: "trial",
+  });
+  const dependent = reflection.declareExperience({
+    ...base, experienceId: "exp-reflection-dependent", conditions: { domain: "f" },
+    supportGroups: [[feedbackEvidence]], stage: "trial",
+  });
+  const unrelated = reflection.declareExperience({
+    ...base, experienceId: "exp-reflection-independent", conditions: { domain: "f" },
+    supportGroups: [[independent.id]], stage: "trial",
+  });
+  assert.equal(joint.outcome, "applied");
+  assert.equal(dependent.outcome, "applied");
+  assert.equal(unrelated.outcome, "applied");
+
+  forget(env, controls, "watch_7", "reflection");
+
+  assert.equal(book.feedbackSummary({ target: "watch_7" }).length, 1, "reflection-only forget retains W06 learning");
+  assert.equal(reflection.experience("exp-reflection-joint"), undefined, "joint experience is retired immediately");
+  assert.equal(reflection.experience("exp-reflection-dependent"), undefined, "dependent experience is retired immediately");
+  assert.ok(reflection.experience("exp-reflection-independent"), "independent experience survives reflection-only forget");
+});
+
 test("F/W03 stop-only: stopping opening keeps the target's W06 learning (contrast with forget)", (t) => {
   const env = newStore(t);
   const book = new InterestBook(env.store, { now: env.now, timeZone: "Asia/Shanghai" });

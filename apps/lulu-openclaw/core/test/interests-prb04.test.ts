@@ -221,6 +221,8 @@ test("PRB-04 W06: unknown experience candidates stay conservative and forget inv
     interests: [{ label: "摄影", signal: "practice", quote: "昨晚拍了月亮", experience: { mode: "new" } }],
   });
   assert.equal(first.result.interests[0]!.outcome, "applied");
+  const oldExperienceId = first.result.interests[0]!.experienceId;
+  assert.ok(oldExperienceId);
   const unknown = observe(env, book, {
     id: "m-unknown-ref", text: "这就是昨天那张",
     interests: [{
@@ -244,4 +246,21 @@ test("PRB-04 W06: unknown experience candidates stay conservative and forget inv
   assert.equal(book.contributions({ subject: "owner", topicId })[0]!.state, "invalid");
   assert.deepEqual(recentInterestExperiences(env.store, { subject: "owner" })
     .filter((row) => row.topicId === topicId), []);
+
+  // A genuinely new explicit statement recreates the deterministic topic. The
+  // old experience rows must stay invalid rather than resurfacing through the
+  // recreated topic join.
+  env.clock.at += 1_000;
+  const relearned = observe(env, book, {
+    id: "m-relearn-exp", text: "还是喜欢摄影。",
+    interests: [{ label: "摄影", signal: "explicit", quote: "还是喜欢摄影。" }],
+  });
+  assert.equal(relearned.result.interests[0]!.outcome, "applied");
+  const recreatedTopic = ownerTopic(book);
+  assert.equal(recreatedTopic, topicId, "the deterministic topic id is recreated by the new statement");
+  const oldExperience = env.store.db.prepare("SELECT state FROM interest_experience WHERE experience_id = ?")
+    .get(oldExperienceId) as { state: string } | undefined;
+  assert.equal(oldExperience?.state, "invalid", "the forgotten W06 experience row stays invalid");
+  assert.equal(recentInterestExperiences(env.store, { subject: "owner" })
+    .some((row) => row.experienceId === oldExperienceId), false, "old experience ids/dates never become visible again");
 });
