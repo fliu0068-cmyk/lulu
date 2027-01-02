@@ -163,6 +163,8 @@ store.close();
 
 The layer-10 tests use synthetic identities, temporary SQLite files, a fixed
 clock and child processes that exit at a declared boundary. They do not
-exercise a real channel, model, phone or personal profile. The store is not
-wired into the plugin yet; W02 and later packages add observation, control,
-budget and publication semantics.
+exercise a real channel, model, phone or personal profile. W02 adds an
+opt-in layer-10 observer (`src/observation/`) that uses this store for
+admission and joint observation; control, budget and publication semantics
+belong to later packages. See
+[src/observation/README.md](../src/observation/README.md).
