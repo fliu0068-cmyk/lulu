@@ -12,6 +12,7 @@
 // and `SourceRuntime` still meters every search/read/recheck and normalizes
 // the returned body into a complete verified `SourceRecord`.
 import type { HostRead, HostReadResult, HostSourceMetadata } from "./host.ts";
+import type { RawSourceClaim } from "./types.ts";
 import { validateSourceUrl } from "./url.ts";
 import { plainText } from "./version.ts";
 
@@ -48,6 +49,25 @@ export interface FullTextFetchResponse {
  */
 export type FullTextFetch = (options: FullTextFetchRequest) => Promise<FullTextFetchResponse>;
 
+/**
+ * Complete-body claim extraction input. The extractor is a host-injected port
+ * (a deterministic scripted extractor in synthetic tests, a governed model or
+ * rules port in a real deployment). It never opens a socket and its text is
+ * untrusted: every returned quote is located in the exact normalized body by
+ * `normalizeSourceArticle`, and a missing/ambiguous quote rejects the read as
+ * `source_error` (`quote_unlocatable`) instead of being accepted.
+ */
+export interface FullTextClaimExtractionInput {
+  readonly url: string;
+  readonly title?: string;
+  readonly contentType: "html" | "text";
+  /** Decoded complete body (only complete bodies reach extraction). */
+  readonly text: string;
+}
+
+/** Host-injected claim extraction port; no I/O in this module. */
+export type FullTextClaimExtractor = (input: FullTextClaimExtractionInput) => readonly RawSourceClaim[];
+
 export interface GuardedFullTextReadOptions {
   readonly fetch: FullTextFetch;
   /** Maximum decoded body bytes. Default 384 KiB, max 8 MiB. */
@@ -59,6 +79,12 @@ export interface GuardedFullTextReadOptions {
   readonly parserVersion?: string;
   /** Optional host registry metadata preserved on the read (identity/role/origin family/time). */
   readonly metadata?: (canonicalUrl: string) => HostSourceMetadata | null;
+  /**
+   * Optional claim extraction over the complete decoded body. Without it the
+   * read still yields a verified full-body version but no claim quotes, so no
+   * W08 evidence/verdict can be derived from it.
+   */
+  readonly extractClaims?: FullTextClaimExtractor;
 }
 
 function positiveInteger(value: number | undefined, fallback: number, name: string, max: number): number {
@@ -193,6 +219,10 @@ export function createGuardedFullTextRead(options: GuardedFullTextReadOptions): 
   }
   const metadataProvider = options.metadata;
   const fetchPort = options.fetch;
+  const extractClaims = options.extractClaims;
+  if (extractClaims !== undefined && typeof extractClaims !== "function") {
+    throw new TypeError("Invalid full-text reader option: extractClaims");
+  }
 
   return async (url, signal) => {
     signal.throwIfAborted();
@@ -271,6 +301,33 @@ export function createGuardedFullTextRead(options: GuardedFullTextReadOptions): 
       const metadata = readMetadata(metadataProvider, checked.url);
       const publishedAt = metadata?.publishedAt ?? extractedPublishedAt ?? null;
       const applicableAt = metadata?.applicableAt ?? metadata?.publishedAt ?? extractedPublishedAt ?? null;
+      let claims: RawSourceClaim[] | undefined;
+      if (extractClaims !== undefined && decoded !== null) {
+        const contentType = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase() === "text/plain"
+          ? "text" : "html";
+        let extracted: readonly RawSourceClaim[];
+        try {
+          extracted = extractClaims({
+            url: checked.url, ...(title !== undefined ? { title } : {}), contentType, text: decoded,
+          });
+        } catch {
+          return { url: checked.url, failureReason: "extraction_failed" };
+        }
+        if (!Array.isArray(extracted) || extracted.length > 32) {
+          return { url: checked.url, failureReason: "extraction_failed" };
+        }
+        const normalizedClaims: RawSourceClaim[] = [];
+        for (const claim of extracted) {
+          if (claim === null || typeof claim !== "object"
+            || typeof claim.id !== "string" || !claim.id.trim() || claim.id.length > 80
+            || typeof claim.text !== "string" || !claim.text.trim() || claim.text.length > 2_000
+            || typeof claim.quote !== "string" || !claim.quote.trim() || claim.quote.length > 2_000) {
+            return { url: checked.url, failureReason: "extraction_failed" };
+          }
+          normalizedClaims.push({ id: claim.id.trim(), text: claim.text.trim(), quote: claim.quote });
+        }
+        claims = normalizedClaims;
+      }
       return {
         url: checked.url,
         ...(title !== undefined ? { title } : {}),
@@ -286,6 +343,7 @@ export function createGuardedFullTextRead(options: GuardedFullTextReadOptions): 
         ...(metadata?.sourceType ? { sourceType: metadata.sourceType } : {}),
         publishedAt,
         applicableAt,
+        ...(claims !== undefined ? { claims } : {}),
       };
     } finally {
       clearTimeout(timer);

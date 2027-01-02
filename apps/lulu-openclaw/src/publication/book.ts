@@ -31,6 +31,11 @@ import {
 } from "../sources/index.ts";
 import { revalidateResearchSource } from "../../core/research/index.ts";
 import { verifyPublication, type PublicationReviewEvidence, type PublicationReviewView } from "../model.ts";
+import { SqliteAttemptStore } from "../wechat/attempt-store.ts";
+import {
+  evaluateLatest, HandoffGuard, type Attempt as GuardAttempt, type LatestState,
+  type StoredAttempt,
+} from "../wechat/guard.ts";
 import { ReferenceBook } from "./reference.ts";
 import { ensurePublicationSchema, PUBLICATION_RULE_VERSION, PUBLICATION_SCHEMA_VERSION } from "./schema.ts";
 import type {
@@ -45,6 +50,10 @@ import type {
   ReferenceResolution, ResolveReferenceInput, PublicationExternalEvidence, PublicationExternalPolicy,
   PublicationDeliveryRecord, PublicationSuppressionResult, RecordSuppressionInput,
   PublicationExternalRecord,
+  PublicationHostRequest,
+  PublicationPreDeliveryGateInput,
+  PublicationPreDeliveryGateResult,
+  OpeningProposal,
 } from "./types.ts";
 import type {
   OpeningExternalDecision, OpeningExternalPolicySnapshot, OpeningExternalSyncResult,
@@ -176,6 +185,8 @@ export class PublicationBook {
   readonly #externalPolicy?: PublicationExternalPolicy;
   readonly #timeZone: string;
   readonly #ruleVersion: "c11@1.0" | "c11@2.0";
+  readonly #owner?: { readonly senderId?: string; readonly channel?: string; readonly accountId?: string };
+  readonly #guard: HandoffGuard;
   readonly references: ReferenceBook;
 
   constructor(options: PublicationOptions) {
@@ -195,6 +206,7 @@ export class PublicationBook {
     this.#externalPolicy = options.externalPolicy;
     this.#timeZone = options.timeZone ?? this.#budget.timeZone ?? "Asia/Shanghai";
     this.#ruleVersion = options.ruleVersion ?? "c11@2.0";
+    this.#owner = options.owner;
     this.references = new ReferenceBook({
       store: options.store, now: this.#now, openings: options.openings,
       ...(options.owner !== undefined ? { owner: options.owner } : {}),
@@ -202,6 +214,14 @@ export class PublicationBook {
       ...(options.onCorrection !== undefined ? { onCorrection: options.onCorrection } : {}),
     });
     this.#store.transaction((tx) => this.#ensure(tx.db, tx.now()));
+    // Persistent guard state lives in the existing attempt/context row. Every
+    // handoff/recovery read goes through SQLite, so attempt identity and the
+    // handed flag survive a restart without a second content copy.
+    this.#guard = new HandoffGuard({
+      store: new SqliteAttemptStore(options.store.db),
+      loadLatest: (attempt) => this.#loadGuardLatest(attempt),
+      now: () => this.#now(),
+    });
   }
 
   #ensure(db: DatabaseSync, at: number): void {
@@ -264,6 +284,523 @@ export class PublicationBook {
     } catch {
       return null;
     }
+  }
+
+  // ---------------------- handoff guard / last-moment revalidation -----------
+  //
+  // W11 owns attempt identity and the persistent context row. The guard never
+  // owns a second content transcript: `content` is left empty in its stored
+  // record and every check uses the frozen attempt metadata + fresh reads of
+  // W03 authorization, W10 binding/route/session/content, the pending input
+  // queue and the injected external policy/now.
+  #authorizationRevision(
+    controlRevision: number, snapshot: OpeningExternalPolicySnapshot | null,
+  ): string {
+    return JSON.stringify([
+      controlRevision,
+      snapshot === null ? null : [
+        snapshot.permission, snapshot.capability, snapshot.eligibility, snapshot.listener,
+        snapshot.inbound, snapshot.outbound, snapshot.availability,
+        snapshot.binding?.bindingEpoch ?? null, snapshot.binding?.routeRef ?? null,
+        snapshot.binding?.routeRevision ?? null, snapshot.binding?.channelBindingRef ?? null,
+        snapshot.pet?.state ?? null, snapshot.muted,
+      ],
+    ]);
+  }
+
+  #guardAttemptFor(
+    attemptId: string, idempotencyKey: string, proposal: OpeningProposal,
+    hostSession: PublicationHostSession, deliver: boolean,
+    policySnapshot: OpeningExternalPolicySnapshot | null,
+  ): GuardAttempt {
+    const context = this.#context(attemptId);
+    const state = this.#store.state();
+    const owner = this.#owner;
+    const bindingEpoch = policySnapshot?.binding?.bindingEpoch ?? state.bindingEpoch;
+    const routeRevision = policySnapshot?.binding?.routeRevision
+      ?? (hostSession.routeRevision !== undefined ? String(hostSession.routeRevision)
+        : (text(context?.route_revision) || "unknown"));
+    return {
+      attemptId,
+      idempotencyKey,
+      contentEventId: proposal.contentEventId,
+      effectiveVersion: proposal.version,
+      scopeRef: text(context?.scope_ref) || this.#store.scopeRef,
+      bindingEpoch,
+      sessionId: text(context?.session_id) || hostSession.sessionId,
+      sessionEpoch: text(context?.session_epoch) || state.sessionEpoch,
+      routeRevision,
+      policyRevision: state.policyRevision,
+      authorizationRevision: this.#authorizationRevision(state.controlRevision, policySnapshot),
+      inputSeq: count(context?.input_seq),
+      dayId: text(context?.day_id),
+      binding: {
+        accountId: hostSession.accountId ?? owner?.accountId ?? "",
+        senderId: owner?.senderId ?? "",
+        epoch: bindingEpoch,
+      },
+      route: {
+        channel: hostSession.channel ?? owner?.channel ?? "",
+        to: owner?.senderId ?? "",
+        accountId: hostSession.accountId ?? owner?.accountId ?? "",
+        revision: routeRevision,
+        routeRef: hostSession.routeRef ?? null,
+      },
+      content: "",
+      deliverRequested: deliver,
+    };
+  }
+
+  /** Fresh latest state for the guard. Any unavailable/unknown read is
+   * returned as `"unknown"` so the guard fails closed instead of guessing. */
+  async #loadGuardLatest(attempt: GuardAttempt): Promise<LatestState> {
+    const now = this.#now();
+    const unknown = (): LatestState => ({
+      authorization: "unknown", binding: "unknown", route: "unknown", session: "unknown",
+      pendingInput: "unknown", content: "unknown", policy: "unknown", now,
+    });
+    try {
+      const state = this.#store.state();
+      const context = this.#context(attempt.attemptId);
+      if (!context) return unknown();
+      const signal = new AbortController().signal;
+      let hostSession: PublicationHostSession | null = null;
+      try { hostSession = await this.#host.current(signal); } catch { hostSession = null; }
+      let snapshot: OpeningExternalPolicySnapshot | null = null;
+      if (this.#externalPolicy) {
+        snapshot = await this.#freshExternalPolicy(text(context.proposal_id), attempt.attemptId, signal);
+        if (!snapshot) return unknown();
+      }
+
+      let requiredGrants: { target: string; purpose: string }[] = [];
+      try { requiredGrants = JSON.parse(text(context.required_grants_json) || "[]") as { target: string; purpose: string }[]; }
+      catch { requiredGrants = []; }
+      let permitted = true;
+      for (const grant of requiredGrants) {
+        const decision = this.#controls.evaluate({
+          target: grant.target, purpose: grant.purpose, contentKey: text(context.content_key), now,
+        });
+        if (!decision.allowed) permitted = false;
+      }
+      if (this.#externalPolicy) {
+        if (snapshot!.permission !== "granted") permitted = false;
+        try {
+          const evaluated = this.#openings.evaluateExternalSync({
+            proposalId: text(context.proposal_id), attemptId: attempt.attemptId,
+            snapshot: snapshot!, at: now, mode: "recovery",
+          });
+          if (evaluated.decision !== "sync") permitted = false;
+        } catch {
+          permitted = false;
+        }
+      }
+      const authorization: LatestState["authorization"] = {
+        permitted,
+        revision: this.#authorizationRevision(state.controlRevision, snapshot),
+      };
+
+      const owner = this.#owner;
+      const binding: LatestState["binding"] = hostSession && owner?.senderId
+        && (hostSession.accountId ?? owner?.accountId)
+        ? {
+          accountId: hostSession.accountId ?? owner.accountId ?? "",
+          senderId: owner.senderId,
+          epoch: snapshot?.binding?.bindingEpoch ?? state.bindingEpoch,
+        }
+        : "unknown";
+      const route: LatestState["route"] = hostSession && hostSession.deliveryApproved
+        && hostSession.routeRef !== null && hostSession.routeRef !== undefined && owner?.senderId
+        ? {
+          channel: hostSession.channel ?? owner.channel ?? attempt.route.channel,
+          to: owner.senderId,
+          accountId: hostSession.accountId ?? owner.accountId ?? attempt.route.accountId,
+          revision: snapshot?.binding?.routeRevision
+            ?? (hostSession.routeRevision !== undefined ? String(hostSession.routeRevision) : "unknown"),
+          routeRef: hostSession.routeRef,
+        }
+        : "unknown";
+      const session: LatestState["session"] = hostSession
+        ? { sessionId: hostSession.sessionId, epoch: state.sessionEpoch } : "unknown";
+
+      let pendingInput: LatestState["pendingInput"] = "unknown";
+      try {
+        const newerInbound = this.#store.db.prepare(
+          "SELECT 1 AS ok FROM inbound_event WHERE received_at > ? LIMIT 1",
+        ).get(count(context.created_at));
+        const mismatched = state.inputSeq !== attempt.inputSeq || state.processedSeq !== attempt.inputSeq;
+        pendingInput = {
+          unverified: mismatched || this.#store.pendingInputCount() > 0 || !!newerInbound,
+          inputSeq: state.inputSeq,
+        };
+      } catch { pendingInput = "unknown"; }
+
+      let content: LatestState["content"] = "unknown";
+      let expiresAt = 0;
+      try {
+        const proposal = this.#openings.proposals()
+          .find((item) => item.proposalId === text(context.proposal_id));
+        const invitation = this.#openings.invitation(attempt.attemptId);
+        if (proposal) {
+          expiresAt = proposal.expiresAt;
+          if (invitation) {
+            const revoked = !!this.#store.db.prepare(
+              "SELECT 1 AS ok FROM replay_mark WHERE key = ? LIMIT 1",
+            ).get(`content:${proposal.contentEventId}:${proposal.version}`);
+            const withdrawn = revoked
+              || (invitation.ineligibleReason !== null && invitation.ineligibleReason !== undefined)
+              || ["withdrawn", "expired", "skipped"].includes(invitation.responseState);
+            content = { eventId: proposal.contentEventId, version: proposal.version, withdrawn };
+          }
+        }
+      } catch { content = "unknown"; }
+
+      let policy: LatestState["policy"] = "unknown";
+      if (snapshot && snapshot.muted === "unknown") policy = "unknown";
+      else {
+        policy = {
+          revision: state.policyRevision,
+          muted: snapshot ? snapshot.muted === true : false,
+          expiresAt,
+        };
+      }
+      return { authorization, binding, route, session, pendingInput, content, policy, now };
+    } catch {
+      return unknown();
+    }
+  }
+
+  #hostRequestFor(
+    attemptId: string, proposal: OpeningProposal, attempt: AttemptRecord, deliver: boolean,
+  ): PublicationHostRequest {
+    const context = this.#context(attemptId);
+    return {
+      attemptId,
+      idempotencyKey: attempt.idempotencyKey,
+      text: proposal.text,
+      notice: {
+        type: "lulu-opening", text: proposal.text,
+        data: {
+          id: attemptId, attemptId, proposalId: text(context?.proposal_id),
+          contentEventId: proposal.contentEventId, effectiveVersion: proposal.version,
+          idempotencyKey: attempt.idempotencyKey, kind: proposal.origin,
+        },
+      },
+      deliver,
+      routeRef: text(context?.route_ref) || null,
+      generationRef: text(context?.generation_ref) || null,
+      sessionId: text(context?.session_id) || null,
+      contentEventId: proposal.contentEventId,
+      effectiveVersion: proposal.version,
+      origin: proposal.origin,
+      target: text(context?.target),
+      recipientRef: text(context?.recipient_ref) || null,
+    };
+  }
+
+  async #consumeHostCall(args: {
+    readonly attemptId: string; readonly proposalId: string; readonly proposal: OpeningProposal;
+    readonly attemptBefore: AttemptRecord; readonly deliverFinal: boolean;
+    readonly receipt: HostPostReceipt | null; readonly thrown: boolean;
+    readonly hostSession: PublicationHostSession;
+    readonly finalExternalDecision: OpeningExternalDecision | null;
+    readonly finalExternalReason: string | null;
+  }): Promise<{ finalAttempt: AttemptRecord; outcome: PublicationOutcome; reason: string | null }> {
+    const {
+      attemptId, proposalId, proposal, attemptBefore, deliverFinal, receipt, thrown, hostSession,
+      finalExternalDecision, finalExternalReason,
+    } = args;
+    let finalAttempt = attemptBefore;
+    let outcome: PublicationOutcome = "unknown";
+    let reason: string | null = thrown ? "host_call_unknown" : null;
+    if (!thrown && receipt) {
+      const next = receiptLayers(receipt, deliverFinal, this.#ruleVersion === "c11@1.0");
+      const routeSignal = !deliverFinal ? "not_requested"
+        : receipt.status === "posted"
+          ? (receipt.delivered === true ? "delivered_true" : receipt.delivered === false ? "delivered_false" : "unknown")
+          : "unknown";
+      const conclusive = receipt.status === "posted" || receipt.status === "skipped" || receipt.status === "failed";
+      const applied = this.#store.transaction((tx) => {
+        this.#ensure(tx.db, tx.now());
+        const layers = this.#applyLayersTx(
+          tx, attemptId, next, "host_receipt", "host_call", conclusive,
+        );
+        this.#setRouteSignalTx(tx, attemptId, routeSignal, "host_receipt", this.#now());
+        return layers;
+      });
+      if (applied.attempt) finalAttempt = applied.attempt;
+      this.#recordReceiptProvenance(attemptId, receipt, hostSession);
+      if (receipt.suppressed === true) {
+        this.recordSuppression({
+          attemptId, trusted: true, evidenceRef: "host_receipt",
+          ...(receipt.suppressionReason !== undefined ? { reason: receipt.suppressionReason } : {}),
+        });
+        const suppressedAttempt = this.#attempt(attemptId);
+        if (suppressedAttempt) finalAttempt = suppressedAttempt;
+      }
+      if (receipt.status === "posted") {
+        outcome = "published";
+        reason = finalExternalDecision === "main_only_fallback" || finalExternalDecision === "not_requested"
+          ? finalExternalReason : null;
+        if (receipt.messageId !== undefined && applied.attempt) {
+          const recorded = this.references.recordReference({
+            attemptId, platformMessageId: receipt.messageId, trusted: true,
+            provenance: "host_notice",
+            ...(hostSession.channel !== undefined ? { channel: hostSession.channel } : {}),
+            ...(hostSession.accountId !== undefined ? { accountId: hostSession.accountId } : {}),
+          });
+          if (recorded.outcome === "applied") {
+            const attributed = this.#store.transaction((tx) => {
+              this.#ensure(tx.db, tx.now());
+              return this.#applyLayersTx(tx, attemptId, { attribution: "exact" }, "host_reference",
+                recorded.reference?.referenceId ?? null, false);
+            });
+            if (attributed.attempt) finalAttempt = attributed.attempt;
+          }
+        }
+      } else if (receipt.status === "skipped") {
+        outcome = "skipped";
+        reason = receipt.reason ?? "session-changed";
+        if (this.#ruleVersion === "c11@1.0") {
+          this.#openings.observeInvitation({ attemptId, observation: "not_visible", windowEnded: true, at: this.#now() });
+        } else {
+          this.#withdrawInvitationFor(attemptId, "skip_once");
+        }
+      } else {
+        outcome = "failed";
+        reason = receipt.stage + (receipt.reason ? ":" + receipt.reason : "");
+      }
+    } else if (!thrown && !receipt) {
+      outcome = "unknown";
+      reason = "host_call_unknown";
+    }
+    if (thrown) {
+      const applied = this.#store.transaction((tx) => {
+        this.#ensure(tx.db, tx.now());
+        const layers = this.#applyLayersTx(tx, attemptId, {
+          hostCall: "unknown", transcript: "unknown", channel: deliverFinal ? "unknown" : "not_requested",
+        }, "host_receipt", "host_call_timeout", false);
+        this.#setRouteSignalTx(tx, attemptId, deliverFinal ? "unknown" : "not_requested", "host_receipt", this.#now());
+        return layers;
+      });
+      if (applied.attempt) finalAttempt = applied.attempt;
+    }
+    return { finalAttempt, outcome, reason };
+  }
+
+  // ---------------------- host queue pre-channel gate ------------------------
+
+  /**
+   * Lulu-owned check called by an isolated host patch immediately before the
+   * real controlled channel call (phase `dispatch`) and before deciding
+   * whether a queued recovery may proceed (phase `recovery`). Fail closed on
+   * any missing/unknown guard or delivery state; never redirects old content.
+   */
+  async preDeliveryGate(input: PublicationPreDeliveryGateInput): Promise<PublicationPreDeliveryGateResult> {
+    const deny = (
+      reason: string, attemptId: string | null, reasons?: readonly string[], claimId: string | null = null,
+    ): PublicationPreDeliveryGateResult => ({
+      allow: false, reason, attemptId, claimId, ...(reasons ? { reasons } : {}),
+    });
+    const prefix = "plugin-notice:lulu:";
+    if (typeof input?.deliveryKey !== "string" || !input.deliveryKey.startsWith(prefix)) {
+      return deny("not_lulu_notice", null);
+    }
+    const idempotencyKey = input.deliveryKey.slice(prefix.length);
+    const record = this.#store.attempts().find((item) => item.idempotencyKey === idempotencyKey);
+    if (!record) return deny("attempt_unknown", null);
+    const attemptId = record.attemptId;
+    const stored = this.#guard.get(attemptId);
+    if (!stored) return deny("guard_attempt_unknown", attemptId);
+    if (stored.handoff === "unknown") return deny("guard_handoff_unknown", attemptId);
+    if (stored.handoff !== "handed") return deny("guard_not_handed", attemptId);
+    if (stored.state === "superseded") return deny("attempt_superseded", attemptId);
+    if (stored.state === "blocked") {
+      return deny("guard_blocked:" + stored.reasons.join(","), attemptId, stored.reasons);
+    }
+
+    const blockGuard = (reasons: readonly string[]): PublicationPreDeliveryGateResult => {
+      const current = this.#guard.get(attemptId);
+      if (current) {
+        current.state = "blocked";
+        current.reasons = [...reasons];
+        current.claim = undefined;
+        current.updatedAt = this.#now();
+        try { this.#guard.store.put(current); } catch { /* the denial still fails closed */ }
+      }
+      return deny("guard:" + reasons.join(","), attemptId, reasons);
+    };
+
+    // Last-moment read of every mutable gate. The queued channel/account must
+    // equal the frozen original route, so old content is never redirected.
+    const latest = await this.#loadGuardLatest(stored.attempt);
+    const evaluation = evaluateLatest(stored.attempt, latest);
+    if (evaluation.decision !== "deliver") return blockGuard(evaluation.reasons);
+    if (input.channel != null && stored.attempt.route.channel !== ""
+      && input.channel !== stored.attempt.route.channel) {
+      return blockGuard(["queued-channel-mismatch"]);
+    }
+    if (input.to != null && stored.attempt.route.to !== "" && input.to !== stored.attempt.route.to) {
+      return blockGuard(["queued-target-mismatch"]);
+    }
+    if (input.accountId != null && stored.attempt.route.accountId !== ""
+      && input.accountId !== stored.attempt.route.accountId) {
+      return blockGuard(["queued-account-mismatch"]);
+    }
+
+    const phase = input.phase === "recovery" ? "recovery" : "dispatch";
+    if (phase === "recovery") {
+      const reviewed = await this.reviewBeforeDelivery(attemptId);
+      if (reviewed.outcome !== "allowed") {
+        return blockGuard([reviewed.reason ?? "review_denied"]);
+      }
+      return { allow: true, reason: null, attemptId, claimId: null };
+    }
+    const claimed = await this.claimPreDelivery(attemptId);
+    if (claimed.outcome !== "allowed") {
+      return blockGuard([claimed.reason ?? "claim_denied"]);
+    }
+    return { allow: true, reason: null, attemptId, claimId: claimed.claimId };
+  }
+
+  /** Guard-visible record for one attempt (used by tests/host diagnostics). */
+  guardRecord(attemptId: string): StoredAttempt | undefined {
+    return this.#guard.get(attemptId);
+  }
+
+  /**
+   * Revalidate and hand a still-unhanded attempt at most once. Only an
+   * attempt that was never given to the host can take this path; a handed or
+   * unknown attempt is reconcile-only and never calls the host again.
+   */
+  async recoverHandoff(
+    attemptId: string, input: { readonly signal?: AbortSignal } = {},
+  ): Promise<PublicationResult> {
+    const signal = input.signal ?? new AbortController().signal;
+    const stored = this.#guard.get(attemptId);
+    const context = this.#context(attemptId);
+    const proposalId = text(context?.proposal_id);
+    if (!stored) return finish(proposalId, { outcome: "blocked", reason: "guard_attempt_unknown", attemptId });
+    if (stored.handoff !== "not_handed") {
+      return finish(proposalId, {
+        outcome: "blocked",
+        reason: stored.handoff === "handed" ? "reconcile_only:already-handed-to-host" : "reconcile_only:handoff-state-unknown",
+        attemptId, attempt: this.#attempt(attemptId) ?? null,
+        layers: this.#attempt(attemptId) ? this.#layers(this.#attempt(attemptId)!) : null,
+      });
+    }
+    if (stored.state === "superseded") {
+      return finish(proposalId, { outcome: "blocked", reason: "reconcile_only:attempt-superseded", attemptId });
+    }
+    const attempt = this.#attempt(attemptId);
+    if (!attempt || !context) {
+      return finish(proposalId, { outcome: "blocked", reason: "attempt_context_unknown", attemptId });
+    }
+    if (attempt.state !== "handed_off") {
+      return finish(proposalId, {
+        outcome: "blocked",
+        reason: attempt.state === "claimed" ? "attempt_not_prepared" : "already_" + attempt.state,
+        attemptId, attempt, layers: this.#layers(attempt),
+      });
+    }
+    if (attempt.hostCall === "posted" || attempt.hostCall === "failed" || attempt.hostCall === "skipped") {
+      return finish(proposalId, {
+        outcome: "blocked", reason: "reconcile_only:already-completed",
+        attemptId, attempt, layers: this.#layers(attempt),
+      });
+    }
+    if (attempt.hostCall === "unknown") {
+      return finish(proposalId, {
+        outcome: "blocked", reason: "reconcile_only:outcome-unknown",
+        attemptId, attempt, layers: this.#layers(attempt),
+      });
+    }
+    const proposal = this.#openings.proposals().find((item) => item.proposalId === proposalId);
+    if (!proposal) {
+      return finish(proposalId, { outcome: "blocked", reason: "content_unavailable", attemptId, attempt });
+    }
+    const request = this.#hostRequestFor(attemptId, proposal, attempt, true);
+    let receipt: HostPostReceipt | null = null;
+    let thrown = false;
+    const decision = await this.#guard.handoff(attemptId, async () => {
+      try {
+        const result = await this.#host.post(request, signal);
+        receipt = result;
+        return result as unknown as import("../wechat/evidence.ts").HostReceipt;
+      } catch (error) {
+        thrown = true;
+        throw error;
+      }
+    });
+    if (decision.kind !== "handed") {
+      return finish(proposalId, {
+        outcome: "blocked", reason: "handoff_blocked:" + decision.reasons.join(","),
+        attemptId, attempt: this.#attempt(attemptId) ?? attempt,
+        layers: this.#layers(this.#attempt(attemptId) ?? attempt),
+        externalRequested: true,
+      });
+    }
+    const hostSession: PublicationHostSession = {
+      sessionId: stored.attempt.sessionId,
+      generationRef: text(context.generation_ref),
+      routeRef: stored.attempt.route.routeRef ?? (text(context.route_ref) || null),
+      deliveryApproved: true,
+      channel: stored.attempt.route.channel || undefined,
+      accountId: stored.attempt.route.accountId || undefined,
+      routeRevision: stored.attempt.routeRevision,
+    };
+    const externalDecision = text(context.external_decision) as OpeningExternalDecision | "" ;
+    const consumed = await this.#consumeHostCall({
+      attemptId, proposalId, proposal, attemptBefore: attempt, deliverFinal: true,
+      receipt, thrown, hostSession,
+      finalExternalDecision: externalDecision === "" ? null : externalDecision,
+      finalExternalReason: text(context.external_reason) || null,
+    });
+    const finalAttempt = consumed.finalAttempt;
+    const finalContext = this.#context(attemptId);
+    return finish(proposalId, {
+      outcome: consumed.outcome, reason: consumed.reason, attemptId, attempt: finalAttempt,
+      receipt, layers: this.#layers(finalAttempt), hostCalls: 1,
+      externalRequested: true,
+      delivered: finalAttempt.channel === "submitted" || finalAttempt.channel === "accepted",
+      externalSubmitted: finalAttempt.channel === "submitted" || finalAttempt.channel === "accepted",
+      routeSignal: finalContext ? text(finalContext.route_signal) || "unknown" : "unknown",
+      visibility: finalContext ? text(finalContext.visibility) || "unknown" : "unknown",
+      externalDecision: externalDecision === "" ? null : externalDecision,
+      externalReason: text(context.external_reason) || null,
+    });
+  }
+
+  /**
+   * Revalidate every still-unhanded external attempt left by a previous
+   * process. Handed/unknown attempts are skipped (reconcile-only); a valid
+   * unhanded attempt is handed at most once through the same guard path.
+   */
+  async recoverPendingHandoffs(
+    input: { readonly signal?: AbortSignal } = {},
+  ): Promise<{ attempted: number; handed: number; blocked: number }> {
+    let attempted = 0;
+    let handed = 0;
+    let blocked = 0;
+    for (const stored of this.#guard.store.list()) {
+      if (stored.handoff !== "not_handed" || stored.state === "superseded") continue;
+      const attempt = this.#attempt(stored.attempt.attemptId);
+      if (!attempt || attempt.state !== "handed_off" || attempt.hostCall !== "pending") continue;
+      const meta = this.#context(stored.attempt.attemptId);
+      if (!meta) continue;
+      const requested = this.#store.db.prepare(
+        "SELECT external_requested FROM publication_attempt_meta WHERE attempt_id = ?",
+      ).get(stored.attempt.attemptId) as Row | undefined;
+      if (count(requested?.external_requested) !== 1) continue;
+      attempted += 1;
+      try {
+        const result = await this.recoverHandoff(stored.attempt.attemptId, input);
+        if (result.outcome === "published") handed += 1;
+        else blocked += 1;
+      } catch {
+        blocked += 1;
+      }
+    }
+    return { attempted, handed, blocked };
   }
 
   #recordExternal(
@@ -898,100 +1435,73 @@ export class PublicationBook {
     const attemptBefore = this.#attempt(attemptId) ?? claimedAttempt;
     let receipt: HostPostReceipt | null = null;
     let thrown = false;
-    try {
-      receipt = await this.#host.post({
-        attemptId, idempotencyKey, text: proposal.text,
-        notice: {
-          type: "lulu-opening", text: proposal.text,
-          data: {
-            id: attemptId, attemptId, proposalId, contentEventId: proposal.contentEventId,
-            effectiveVersion: proposal.version, idempotencyKey, kind: proposal.origin,
-          },
-        },
-        deliver: deliverFinal, routeRef: hostSession.routeRef, generationRef: hostSession.generationRef,
-        sessionId: hostSession.sessionId, contentEventId: proposal.contentEventId,
-        effectiveVersion: proposal.version, origin: proposal.origin, target: candidate.target,
-        recipientRef: candidate.recipientRef,
-      }, signal);
-    } catch {
-      thrown = true;
-    }
-    let finalAttempt = attemptBefore;
-    let outcome: PublicationOutcome = "unknown";
-    let reason: string | null = thrown ? "host_call_unknown" : null;
-    if (!thrown && receipt) {
-      const next = receiptLayers(receipt, deliverFinal, this.#ruleVersion === "c11@1.0");
-      const routeSignal = !deliverFinal ? "not_requested"
-        : receipt.status === "posted"
-          ? (receipt.delivered === true ? "delivered_true" : receipt.delivered === false ? "delivered_false" : "unknown")
-          : "unknown";
-      const conclusive = receipt.status === "posted" || receipt.status === "skipped" || receipt.status === "failed";
-      const applied = this.#store.transaction((tx) => {
-        this.#ensure(tx.db, tx.now());
-        const layers = this.#applyLayersTx(
-          tx, attemptId, next, "host_receipt", "host_call", conclusive,
-        );
-        this.#setRouteSignalTx(tx, attemptId, routeSignal, "host_receipt", this.#now());
-        return layers;
-      });
-      if (applied.attempt) finalAttempt = applied.attempt;
-      this.#recordReceiptProvenance(attemptId, receipt, hostSession);
-      if (receipt.suppressed === true) {
-        this.recordSuppression({
-          attemptId, trusted: true, evidenceRef: "host_receipt",
-          ...(receipt.suppressionReason !== undefined ? { reason: receipt.suppressionReason } : {}),
-        });
-        const suppressedAttempt = this.#attempt(attemptId);
-        if (suppressedAttempt) finalAttempt = suppressedAttempt;
+    let handoffBlocked: string | null = null;
+    const request = this.#hostRequestFor(attemptId, proposal, attemptBefore, deliverFinal);
+    if (deliverFinal) {
+      // Persist the guard's original-attempt identity once, then let the guard
+      // perform the last revalidation and atomically mark the attempt handed
+      // immediately before the real host notification call.
+      if (!this.#guard.get(attemptId)) {
+        try {
+          this.#guard.add(this.#guardAttemptFor(
+            attemptId, idempotencyKey, proposal, hostSession, true, policyEval?.snapshot ?? null,
+          ));
+        } catch { /* an existing record is authoritative; never recreate it */ }
       }
-      if (receipt.status === "posted") {
-        outcome = "published";
-        reason = finalExternalDecision === "main_only_fallback" || finalExternalDecision === "not_requested"
-          ? finalExternalReason : null;
-        if (receipt.messageId !== undefined && applied.attempt) {
-          const recorded = this.references.recordReference({
-            attemptId, platformMessageId: receipt.messageId, trusted: true,
-            provenance: "host_notice",
-            ...(hostSession.channel !== undefined ? { channel: hostSession.channel } : {}),
-            ...(hostSession.accountId !== undefined ? { accountId: hostSession.accountId } : {}),
-          });
-          if (recorded.outcome === "applied") {
-            const attributed = this.#store.transaction((tx) => {
-              this.#ensure(tx.db, tx.now());
-              return this.#applyLayersTx(tx, attemptId, { attribution: "exact" }, "host_reference",
-                recorded.reference?.referenceId ?? null, false);
-            });
-            if (attributed.attempt) finalAttempt = attributed.attempt;
-          }
+      const decision = await this.#guard.handoff(attemptId, async () => {
+        try {
+          const result = await this.#host.post(request, signal);
+          receipt = result;
+          return result as unknown as import("../wechat/evidence.ts").HostReceipt;
+        } catch (error) {
+          thrown = true;
+          throw error;
         }
-      } else if (receipt.status === "skipped") {
-        outcome = "skipped";
-        reason = receipt.reason ?? "session-changed";
-        if (this.#ruleVersion === "c11@1.0") {
-          this.#openings.observeInvitation({ attemptId, observation: "not_visible", windowEnded: true, at: this.#now() });
-        } else {
-          // A skip is not proof that an external channel was never requested;
-          // the invitation is still made ineligible for unanswered counting.
-          this.#withdrawInvitationFor(attemptId, "skip_once");
-        }
-      } else {
-        outcome = "failed";
-        reason = receipt.stage + (receipt.reason ? ":" + receipt.reason : "");
-      }
-    } else if (!thrown && !receipt) {
-      outcome = "unknown";
-      reason = "host_call_unknown";
-    }
-    if (thrown) {
-      const applied = this.#store.transaction((tx) => {
-        this.#ensure(tx.db, tx.now());
-        const layers = this.#applyLayersTx(tx, attemptId, {
-          hostCall: "unknown", transcript: "unknown", channel: deliverFinal ? "unknown" : "not_requested",
-        }, "host_receipt", "host_call_timeout", false);
-        this.#setRouteSignalTx(tx, attemptId, deliverFinal ? "unknown" : "not_requested", "host_receipt", this.#now());
-        return layers;
       });
-      if (applied.attempt) finalAttempt = applied.attempt;
+      if (decision.kind !== "handed") {
+        handoffBlocked = (decision.kind === "block" ? "handoff_blocked:" : "reconcile_only:")
+          + decision.reasons.join(",");
+      }
+    } else {
+      try {
+        receipt = await this.#host.post(request, signal);
+      } catch {
+        thrown = true;
+      }
+    }
+    if (handoffBlocked !== null) {
+      // The host was never called. The W01 attempt stays handed_off/pending
+      // with the guard still not_handed so a later recoverHandoff can
+      // revalidate it; a handed/unknown guard result is reconcile-only.
+      const attempt = this.#attempt(attemptId) ?? attemptBefore;
+      return finish(proposalId, {
+        outcome: "blocked", reason: handoffBlocked, attemptId, attempt,
+        layers: this.#layers(attempt), reads, verifyModelCalls: 1,
+        externalRequested, externalFallback,
+        routeSignal: text(this.#context(attemptId)?.route_signal) || "unknown",
+        visibility: text(this.#context(attemptId)?.visibility) || "unknown",
+        externalDecision: finalExternalDecision, externalReason: finalExternalReason,
+        external: externalEvidence ? {
+          ...externalEvidence, decision: finalExternalDecision ?? externalEvidence.decision,
+          reason: finalExternalReason,
+        } : null,
+      });
+    }
+    const consumed = await this.#consumeHostCall({
+      attemptId, proposalId, proposal, attemptBefore, deliverFinal, receipt, thrown, hostSession,
+      finalExternalDecision, finalExternalReason,
+    });
+    const finalAttempt = consumed.finalAttempt;
+    const outcome = consumed.outcome;
+    const reason = consumed.reason;
+    // The pre-channel host hook reserves the delivery claim immediately before
+    // the real transport call. Once reserved it is never released implicitly:
+    // a later process sees `claimed` and reconciles instead of resending.
+    if (deliverFinal) {
+      const claimContext = this.#context(attemptId);
+      if (text(claimContext?.delivery_claim_state) === "claimed" && text(claimContext?.delivery_claim_id) !== "") {
+        try { this.finishDeliveryClaim(attemptId, text(claimContext?.delivery_claim_id)); } catch { /* conservative */ }
+      }
     }
     const finalContext = this.#context(attemptId);
     return finish(proposalId, {
@@ -1899,8 +2409,12 @@ export class PublicationBook {
       // Persist the recovery decision (also when denied) on W10 and the W11
       // record so host callers can observe why the channel call was blocked.
       const recorded = policySnapshot ? this.#recordExternal(proposalId, attemptId, policySnapshot, true) : null;
-      const effectiveDecision = decision.externalDecision ?? recorded?.decision ?? "deferred_pending_recheck";
-      const effectiveReason = decision.externalReason ?? recorded?.reason ?? "policy_unknown";
+      // A permitted decision has an explicit `reason: null`; null is a real
+      // answer and must not fall through to the unavailable-policy sentinel.
+      const effectiveDecision = decision.externalDecision !== undefined && decision.externalDecision !== null
+        ? decision.externalDecision : (recorded?.decision ?? "deferred_pending_recheck");
+      const effectiveReason = decision.externalReason !== undefined
+        ? decision.externalReason : (recorded ? recorded.reason : "policy_unknown");
       this.#store.transaction((tx) => {
         this.#ensure(tx.db, tx.now());
         this.#setExternalStateTx(

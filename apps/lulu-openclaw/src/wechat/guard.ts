@@ -29,29 +29,33 @@ export type Attempt = {
   attemptId: string;
   idempotencyKey: string;
   contentEventId: string;
-  effectiveVersion: number;
+  effectiveVersion: Revision;
   scopeRef: string;
-  bindingEpoch: number;
+  bindingEpoch: Revision;
   sessionId: string;
-  sessionEpoch: number;
-  routeRevision: number;
+  sessionEpoch: Revision;
+  routeRevision: Revision;
   policyRevision: number;
-  authorizationRevision: number;
+  authorizationRevision: Revision;
   inputSeq: number;
   dayId: string;
-  binding: { accountId: string; senderId: string };
-  route: { channel: string; to: string; accountId: string };
+  binding: { accountId: string; senderId: string; epoch?: Revision };
+  route: { channel: string; to: string; accountId: string; revision?: Revision; routeRef?: string | null };
   content: string;
   deliverRequested: boolean;
 };
 
+/** W01/W10 revisions are opaque strings or numbers; the guard only compares
+ * them for exact equality and never parses or infers a revision. */
+export type Revision = number | string;
+
 export type LatestState = {
-  authorization: { permitted: boolean; revision: number } | "unknown";
-  binding: { accountId: string; senderId: string; epoch: number } | "unknown";
-  route: { channel: string; to: string; accountId: string; revision: number } | "unknown";
-  session: { sessionId: string; epoch: number } | "unknown";
+  authorization: { permitted: boolean; revision: Revision } | "unknown";
+  binding: { accountId: string; senderId: string; epoch: Revision } | "unknown";
+  route: { channel: string; to: string; accountId: string; revision: Revision; routeRef?: string | null } | "unknown";
+  session: { sessionId: string; epoch: Revision } | "unknown";
   pendingInput: { unverified: boolean; inputSeq: number } | "unknown";
-  content: { eventId: string; version: number; withdrawn: boolean } | "unknown";
+  content: { eventId: string; version: Revision; withdrawn: boolean } | "unknown";
   policy: { revision: number; muted: boolean; expiresAt: number } | "unknown";
   now: number;
 };
@@ -75,6 +79,7 @@ export function evaluateLatest(attempt: Attempt, latest: LatestState): Evaluatio
     || latest.route.to !== attempt.route.to
     || latest.route.accountId !== attempt.route.accountId
     || latest.route.revision !== attempt.routeRevision) reasons.push("route-changed");
+  else if ((attempt.route.routeRef ?? null) !== (latest.route.routeRef ?? null)) reasons.push("route-changed");
 
   if (latest.session === "unknown") reasons.push("session-unknown");
   else if (latest.session.sessionId !== attempt.sessionId

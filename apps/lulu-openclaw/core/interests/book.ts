@@ -23,6 +23,9 @@ import {
   type InterestStage, type InterestStatus, type InterestSubject, type InterestSupportView,
   type InterestTopicRecord, type InterestView, type ObservationInterestInput, type ObservationInterestResult,
   type OwnIdeaInput, type OwnIdeaRecord, type PersonalizationMode, type PersonalizationView,
+  type ApprovedOwnCatalogEntry, type ApprovedOwnCatalogInput, type CatalogIdeaOutcome, type CatalogImportResult,
+  type OwnIdeaEvidenceInput, type OwnIdeaEvidenceRecord, type OwnIdeaEvidenceResult, type OwnIdeaMaterialRef,
+  type OwnIdeaProgressKind, type OwnIdeaRevokeResult,
   type RecallTopic, type RecallView, type RecalculateResult, type RecordDelegatedInterestInput,
   type RegisterDelegationInput, type RelationKind, type ResetResult, type SweepResult,
 } from "./types.ts";
@@ -245,7 +248,32 @@ function feedbackFromRow(row: Row): FeedbackContributionRecord {
   };
 }
 
-function ownIdeaFromRow(row: Row): OwnIdeaRecord {
+function ownIdeaEvidenceFromRow(row: Row, at: number): OwnIdeaEvidenceRecord {
+  const evidenceValid = String(row.eu_state) === "current"
+    && Number(row.eu_revision) === Number(row.evidence_revision)
+    && (row.eu_expires_at === null || row.eu_expires_at === undefined || Number(row.eu_expires_at) > at);
+  return {
+    id: String(row.id),
+    ideaId: String(row.idea_id),
+    kind: String(row.kind) as OwnIdeaProgressKind,
+    evidenceId: String(row.evidence_id),
+    evidenceRevision: num(row.evidence_revision),
+    rootType: String(row.root_type),
+    rootId: String(row.root_id),
+    rootVersion: String(row.root_version),
+    purpose: String(row.purpose),
+    factId: String(row.fact_id),
+    signal: String(row.signal ?? ""),
+    detail: text(row.detail),
+    occurredAt: num(row.occurred_at),
+    state: String(row.state) === "current" ? (evidenceValid ? "current" : "invalid") : "invalid",
+    current: String(row.state) === "current" && evidenceValid,
+    createdAt: num(row.created_at),
+  };
+}
+
+function ownIdeaFromRow(row: Row, meta?: Row, evidenceRows: readonly Row[] = [], at = 0): OwnIdeaRecord {
+  const material = meta ? parseJsonArray<OwnIdeaMaterialRef>(meta.material_json) : [];
   return {
     ideaId: String(row.idea_id),
     subject: "lulu",
@@ -257,9 +285,29 @@ function ownIdeaFromRow(row: Row): OwnIdeaRecord {
     state: row.state as OwnIdeaRecord["state"],
     expiresAt: num(row.expires_at),
     version: num(row.version),
+    materialRefs: material,
+    gaps: meta ? parseJsonArray<string>(meta.gaps_json) : [],
+    supportEvidence: evidenceRows.map((evidenceRow) => ownIdeaEvidenceFromRow(evidenceRow, at)),
+    lastProgressAt: meta ? maybeNum(meta.last_progress_at) : null,
+    reviewAt: meta ? maybeNum(meta.review_at) : null,
+    nextReviewCondition: meta ? text(meta.next_review_condition) : null,
+    catalogId: meta ? text(meta.catalog_id) : null,
+    catalogVersion: meta ? text(meta.catalog_version) : null,
+    entryId: meta ? text(meta.entry_id) : null,
+    ruleVersion: meta ? String(meta.rule_version) : "c07@1.0",
     createdAt: num(row.created_at),
     updatedAt: num(row.updated_at),
   };
+}
+
+function parseJsonArray<T>(value: unknown): T[] {
+  try {
+    if (typeof value !== "string" || !value) return [];
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed as T[] : [];
+  } catch {
+    return [];
+  }
 }
 
 function delegationFromRow(row: Row): DelegationRecord {
@@ -1667,56 +1715,393 @@ export class InterestBook {
     });
   }
 
+  #ideaMeta(db: DatabaseSync, ideaId: string): Row | undefined {
+    return db.prepare("SELECT * FROM lulu_idea_meta WHERE idea_id = ?").get(ideaId) as Row | undefined;
+  }
+
+  #ideaStopped(db: DatabaseSync, ideaId: string): boolean {
+    return !!db.prepare("SELECT 1 AS ok FROM lulu_idea_tombstone WHERE idea_id = ?").get(ideaId);
+  }
+
+  #ideaEvidenceRows(db: DatabaseSync, ideaId: string): Row[] {
+    return db.prepare(`SELECT e.*, u.state AS eu_state, u.revision AS eu_revision, u.expires_at AS eu_expires_at
+      FROM lulu_idea_evidence e LEFT JOIN evidence_use u ON u.id = e.evidence_id
+      WHERE e.idea_id = ? ORDER BY e.created_at, e.id`).all(ideaId) as Row[];
+  }
+
+  #ideaPendingRows(db: DatabaseSync, ideaId: string): Row[] {
+    return db.prepare(`SELECT e.*, u.state AS eu_state, u.revision AS eu_revision, u.expires_at AS eu_expires_at
+      FROM lulu_idea_evidence e LEFT JOIN evidence_use u ON u.id = e.evidence_id
+      WHERE e.idea_id = ? AND e.state = 'current' ORDER BY e.created_at, e.id`).all(ideaId) as Row[];
+  }
+
+  #ideaEvidenceValid(row: Row, at: number): boolean {
+    return String(row.eu_state) === "current" && Number(row.eu_revision) === Number(row.evidence_revision)
+      && (row.eu_expires_at === null || row.eu_expires_at === undefined || Number(row.eu_expires_at) > at);
+  }
+
+  #ideaRecord(db: DatabaseSync, row: Row, at: number): OwnIdeaRecord {
+    return ownIdeaFromRow(row, this.#ideaMeta(db, String(row.idea_id)), this.#ideaEvidenceRows(db, String(row.idea_id)), at);
+  }
+
+  /** A cold-start idea with only catalog material stays usable until expiry.
+   *  Once progress evidence was recorded, every recorded basis must still be
+   *  current; an invalidated joint support hides the idea until recalculation
+   *  rebuilds it from remaining independent evidence (or archives it). */
+  #ideaIsCurrent(db: DatabaseSync, row: Row, at: number): boolean {
+    const ideaId = String(row.idea_id);
+    if (String(row.state) !== "active" || num(row.expires_at) <= at) return false;
+    if (this.#ideaStopped(db, ideaId)) return false;
+    const pending = this.#ideaPendingRows(db, ideaId);
+    if (pending.some((entry) => !this.#ideaEvidenceValid(entry, at))) return false;
+    const meta = this.#ideaMeta(db, ideaId);
+    if (pending.length === 0 && meta && meta.last_progress_at !== null && meta.last_progress_at !== undefined) return false;
+    return true;
+  }
+
+  #createOwnIdeaTx(tx: LayerTx, input: OwnIdeaInput & {
+    entryJson?: string; catalogId?: string; catalogVersion?: string; entryId?: string;
+  }, at: number): { outcome: Outcome; reason: string | null; idea: OwnIdeaRecord | null } {
+    ensureInterestsSchema(tx.db);
+    const ctx = this.#ctx(tx);
+    const label = safeLabel(input?.label);
+    const origin = safeId(input?.origin, 80);
+    const novelty = input?.novelty;
+    const expiresAt = input?.expiresAt;
+    if (!label || !origin || typeof novelty !== "number" || !Number.isFinite(novelty)
+      || novelty < 0 || novelty > 1 || !Number.isSafeInteger(expiresAt) || expiresAt! <= at) {
+      return { outcome: "invalid", reason: "invalid_own_idea", idea: null };
+    }
+    const support = uniqueSorted((input.support ?? []).filter((item): item is string => typeof item === "string"));
+    const ideaId = safeId(input.ideaId, 200)
+      ?? sha("lulu-own-idea-v1", tx.scopeRef, tx.bindingEpoch, label, origin, at);
+    if (this.#ideaStopped(tx.db, ideaId)) return { outcome: "invalid", reason: "idea_revoked", idea: null };
+    const existing = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
+    if (existing) return { outcome: "duplicate", reason: "idea_exists", idea: this.#ideaRecord(tx.db, existing, at) };
+    const topic = ensureTopicTx(ctx, "lulu", label, "lulu_own", at);
+    tx.db.prepare(`INSERT INTO lulu_idea(idea_id, subject, topic_id, label, origin, novelty, support,
+      state, expires_at, version, created_at, updated_at)
+      VALUES (?, 'lulu', ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?)`).run(
+      ideaId, topic.topicId, label, origin, novelty, JSON.stringify(support), expiresAt!, at, at,
+    );
+    const refs = (input.materialRefs ?? []).filter((ref) => safeId(ref?.id, 200) && safeId(ref?.version, 200))
+      .map((ref) => ({ id: safeId(ref.id, 200)!, version: safeId(ref.version, 200)! }));
+    const gaps = uniqueSorted((input.gaps ?? []).filter((gap): gap is string => typeof gap === "string" && gap.trim() !== ""));
+    tx.db.prepare(`INSERT OR REPLACE INTO lulu_idea_meta(idea_id, material_json, gaps_json, last_progress_at,
+      review_at, next_review_condition, rule_version, catalog_id, catalog_version, entry_id, entry_json,
+      created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      ideaId, JSON.stringify(refs), JSON.stringify(gaps),
+      Number.isSafeInteger(input.reviewAt) ? input.reviewAt! : null,
+      safeId(input.nextReviewCondition, 200) ?? null, ctx.rules.version,
+      safeId(input.catalogId, 120) ?? null, safeId(input.catalogVersion, 120) ?? null,
+      safeId(input.entryId, 120) ?? null, input.entryJson ?? "{}", at, at,
+    );
+    tx.db.prepare(`UPDATE interest_state SET state = 'active', confirmed = 0, confidence = ?,
+      support_count = ?, support_root_ids = ?, support_dates = '[]', last_independent_at = ?,
+      review_at = ?, rule_version = ?, version = version + 1, updated_at = ?
+      WHERE subject = 'lulu' AND topic_id = ?`).run(
+      novelty, support.length, JSON.stringify(support), at, expiresAt!, ctx.rules.version, at, topic.topicId,
+    );
+    bumpMeta(tx, at, ctx.rules);
+    const row = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row;
+    return { outcome: "applied", reason: null, idea: this.#ideaRecord(tx.db, row, at) };
+  }
+
   recordOwnIdea(input: OwnIdeaInput): { outcome: Outcome; reason: string | null; idea: OwnIdeaRecord | null } {
+    return this.store.transaction((tx) => this.#createOwnIdeaTx(tx, input, this.#now()));
+  }
+
+  /** Import a host-approved public research catalog into Lulu's own idea pool.
+   *  Only public catalog entries (question seed, public terms, allowed
+   *  origins) are accepted; no owner message is copied and no permission or
+   *  question id is derived from an owner scope. Replays keep one stable idea
+   *  id per catalog entry; a stopped/expired idea is never recreated. */
+  importApprovedCatalog(input: ApprovedOwnCatalogInput): CatalogImportResult {
+    return this.store.transaction((tx) => {
+      ensureInterestsSchema(tx.db);
+      const at = this.#now();
+      const catalogId = safeId(input?.catalogId, 80) ?? "";
+      const version = safeId(input?.version, 80) ?? "";
+      if (!catalogId || !version || input?.approved !== true || !Array.isArray(input?.entries)) {
+        return {
+          catalogId, version, revision: metaRevision(tx.db),
+          outcomes: [{ entryId: "-", ideaId: "", outcome: "invalid" as const, reason: "catalog_not_approved", idea: null }],
+        };
+      }
+      const horizon = Number.isSafeInteger(input.maxHorizonMs) && input.maxHorizonMs! > 0 ? input.maxHorizonMs! : 30 * DAY;
+      const outcomes: CatalogIdeaOutcome[] = [];
+      for (const entry of input.entries) {
+        const entryId = safeId(entry?.entryId, 120);
+        const label = safeLabel(entry?.label);
+        if (!entryId || !label) {
+          outcomes.push({ entryId: entryId ?? "-", ideaId: "", outcome: "invalid", reason: "invalid_catalog_entry", idea: null });
+          continue;
+        }
+        const ideaId = "idea-" + sha("lulu-own-catalog-idea-v1", tx.scopeRef, tx.bindingEpoch, catalogId, entryId).slice(0, 32);
+        const existing = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
+        if (existing) {
+          const stopped = this.#ideaStopped(tx.db, ideaId);
+          const inactive = num(existing.expires_at) <= at || String(existing.state) !== "active";
+          outcomes.push({
+            entryId, ideaId,
+            outcome: stopped ? "stopped" : inactive ? "expired" : "duplicate",
+            reason: stopped ? "idea_revoked" : inactive ? "idea_inactive" : "idea_exists",
+            idea: this.#ideaRecord(tx.db, existing, at),
+          });
+          continue;
+        }
+        if (this.#ideaStopped(tx.db, ideaId)) {
+          outcomes.push({ entryId, ideaId, outcome: "stopped", reason: "idea_revoked", idea: null });
+          continue;
+        }
+        const expiresAt = entry.expiresAt;
+        if (!Number.isSafeInteger(expiresAt) || expiresAt <= at) {
+          outcomes.push({ entryId, ideaId, outcome: "expired", reason: "entry_expired", idea: null });
+          continue;
+        }
+        if (expiresAt > at + horizon) {
+          outcomes.push({ entryId, ideaId, outcome: "invalid", reason: "catalog_horizon_exceeded", idea: null });
+          continue;
+        }
+        const hypothesis = safeId(entry.hypothesis ?? label, 2000) ?? label;
+        const claims = (entry.claims ?? []).map((claim: { claimRef?: string; text?: string }) => ({
+          claimRef: safeId(claim?.claimRef, 80) ?? "", text: safeId(claim?.text, 2000) ?? "",
+        })).filter((claim: { claimRef: string; text: string }) => claim.claimRef && claim.text);
+        const publicTerms = uniqueSorted((entry.publicTerms ?? []).filter((term: unknown): term is string => typeof term === "string" && term.trim() !== ""));
+        const origins = uniqueSorted((entry.origins ?? []).filter((origin: unknown): origin is string => typeof origin === "string" && origin.trim() !== ""));
+        const sourceIds = uniqueSorted((entry.sourceIds ?? []).filter((id: unknown): id is string => typeof id === "string" && id.trim() !== ""));
+        const entryJson = JSON.stringify({
+          entryId, label, hypothesis, claims, publicTerms, origins, sourceIds,
+        });
+        const created = this.#createOwnIdeaTx(tx, {
+          ideaId, label, origin: `approved_catalog:${catalogId}`,
+          novelty: typeof entry.novelty === "number" && Number.isFinite(entry.novelty)
+            ? Math.max(0, Math.min(1, entry.novelty)) : 0.5,
+          support: [], expiresAt,
+          materialRefs: [entry.materialRef ?? { id: catalogId, version }],
+          gaps: entry.gaps ?? [],
+          ...(Number.isSafeInteger(entry.reviewAt) ? { reviewAt: entry.reviewAt } : {}),
+          ...(entry.nextReviewCondition ? { nextReviewCondition: entry.nextReviewCondition } : {}),
+          entryJson, catalogId, catalogVersion: version, entryId,
+        }, at);
+        outcomes.push({
+          entryId, ideaId,
+          outcome: created.outcome === "applied" ? "applied" : "invalid",
+          reason: created.reason, idea: created.idea,
+        });
+      }
+      return { catalogId, version, revision: metaRevision(tx.db), outcomes };
+    });
+  }
+
+  /** Add verified research progress to one own idea. Replaying the same
+   *  evidence version is a duplicate and never adds value; adding a new basis
+   *  version never extends the idea's expiry or any permission. A revoked
+   *  evidence root cannot be re-recorded (W01 root replay mark), so late
+   *  revisions cannot resurrect invalidated support. */
+  recordIdeaEvidence(input: OwnIdeaEvidenceInput): OwnIdeaEvidenceResult {
     return this.store.transaction((tx) => {
       ensureInterestsSchema(tx.db);
       const ctx = this.#ctx(tx);
       const at = this.#now();
-      const label = safeLabel(input?.label);
-      const origin = safeId(input?.origin, 80);
-      const novelty = input?.novelty;
-      const expiresAt = input?.expiresAt;
-      if (!label || !origin || typeof novelty !== "number" || !Number.isFinite(novelty)
-        || novelty < 0 || novelty > 1 || !Number.isSafeInteger(expiresAt) || expiresAt! <= at) {
-        return { outcome: "invalid", reason: "invalid_own_idea", idea: null };
+      const ideaId = safeId(input?.ideaId, 200);
+      const evidenceId = safeId(input?.evidenceId, 200);
+      if (!ideaId || !evidenceId) {
+        return { outcome: "invalid", reason: "invalid_idea_evidence", idea: null, evidence: null };
       }
-      const support = uniqueSorted((input.support ?? []).filter((item): item is string => typeof item === "string"));
-      const ideaId = safeId(input.ideaId, 200)
-        ?? sha("lulu-own-idea-v1", tx.scopeRef, tx.bindingEpoch, label, origin, at);
-      const existing = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
+      const row = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
+      if (!row) return { outcome: "invalid", reason: "idea_missing", idea: null, evidence: null };
+      if (this.#ideaStopped(tx.db, ideaId)) return { outcome: "invalid", reason: "idea_revoked", idea: null, evidence: null };
+      if (String(row.state) === "archived" || num(row.expires_at) <= at) {
+        return { outcome: "invalid", reason: "idea_inactive", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const kind = input.kind;
+      if (kind !== "gap_filled" && kind !== "counter_evidence" && kind !== "new_question") {
+        return { outcome: "invalid", reason: "invalid_progress_kind", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const evidenceRow = tx.db.prepare("SELECT * FROM evidence_use WHERE id = ?").get(evidenceId) as Row | undefined;
+      if (!evidenceRow) return { outcome: "invalid", reason: "idea_evidence_missing", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      if (String(evidenceRow.state) !== "current") {
+        return { outcome: "invalid", reason: "idea_evidence_invalid", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      if (String(evidenceRow.root_type).startsWith("reflection_")) {
+        return { outcome: "invalid", reason: "idea_evidence_not_independent", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const evidenceRevision = input.evidenceRevision ?? num(evidenceRow.revision);
+      if (num(evidenceRow.revision) !== evidenceRevision) {
+        return { outcome: "invalid", reason: "idea_evidence_revision", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      if (evidenceRow.expires_at !== null && evidenceRow.expires_at !== undefined && num(evidenceRow.expires_at) <= at) {
+        return { outcome: "invalid", reason: "idea_evidence_expired", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const pending = this.#ideaPendingRows(tx.db, ideaId);
+      if (pending.some((entry) => !this.#ideaEvidenceValid(entry, at))) {
+        return { outcome: "invalid", reason: "idea_basis_invalid", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const existing = tx.db.prepare(`SELECT * FROM lulu_idea_evidence
+        WHERE idea_id = ? AND evidence_id = ? AND evidence_revision = ? AND kind = ?`)
+        .get(ideaId, evidenceId, evidenceRevision, kind) as Row | undefined;
       if (existing) {
-        return { outcome: "duplicate", reason: "idea_exists", idea: ownIdeaFromRow(existing) };
+        const joined = tx.db.prepare(`SELECT e.*, u.state AS eu_state, u.revision AS eu_revision, u.expires_at AS eu_expires_at
+          FROM lulu_idea_evidence e LEFT JOIN evidence_use u ON u.id = e.evidence_id WHERE e.id = ?`).get(String(existing.id)) as Row;
+        return {
+          outcome: "duplicate", reason: "idea_evidence_exists",
+          idea: this.#ideaRecord(tx.db, row, at), evidence: ownIdeaEvidenceFromRow(joined, at),
+        };
       }
-      const topic = ensureTopicTx(ctx, "lulu", label, "lulu_own", at);
-      tx.db.prepare(`INSERT INTO lulu_idea(idea_id, subject, topic_id, label, origin, novelty, support,
-        state, expires_at, version, created_at, updated_at)
-        VALUES (?, 'lulu', ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?)`).run(
-        ideaId, topic.topicId, label, origin, novelty, JSON.stringify(support), expiresAt!, at, at,
+      const other = tx.db.prepare(`SELECT 1 AS ok FROM lulu_idea_evidence
+        WHERE idea_id = ? AND evidence_id = ? AND evidence_revision = ? AND state = 'current'`)
+        .get(ideaId, evidenceId, evidenceRevision);
+      if (other) {
+        return { outcome: "invalid", reason: "evidence_already_counted", idea: this.#ideaRecord(tx.db, row, at), evidence: null };
+      }
+      const id = "ie-" + sha("lulu-idea-evidence-v1", tx.scopeRef, tx.bindingEpoch, ideaId, evidenceId, evidenceRevision, kind).slice(0, 40);
+      tx.db.prepare(`INSERT INTO lulu_idea_evidence
+        (id, idea_id, kind, evidence_id, evidence_revision, root_type, root_id, root_version, purpose,
+         fact_id, signal, detail, occurred_at, state, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', ?)`).run(
+        id, ideaId, kind, evidenceId, evidenceRevision, String(evidenceRow.root_type), String(evidenceRow.root_id),
+        String(evidenceRow.root_version), String(evidenceRow.purpose), String(evidenceRow.fact_id),
+        String(evidenceRow.signal ?? ""), input.detail ?? null, input.occurredAt ?? num(evidenceRow.occurred_at), at,
       );
-      tx.db.prepare(`UPDATE interest_state SET state = 'active', confirmed = 0, confidence = ?,
-        support_count = ?, support_root_ids = ?, support_dates = '[]', last_independent_at = ?,
-        review_at = ?, rule_version = ?, version = version + 1, updated_at = ?
-        WHERE subject = 'lulu' AND topic_id = ?`).run(
-        novelty, support.length, JSON.stringify(support), at, expiresAt!, ctx.rules.version, at, topic.topicId,
-      );
+      tx.db.prepare("UPDATE lulu_idea SET state = 'active', version = version + 1, updated_at = ? WHERE idea_id = ?")
+        .run(at, ideaId);
+      tx.db.prepare("UPDATE lulu_idea_meta SET last_progress_at = ?, updated_at = ?, rule_version = ? WHERE idea_id = ?")
+        .run(input.occurredAt ?? at, at, ctx.rules.version, ideaId);
+      tx.db.prepare(`UPDATE interest_state SET state = 'active', last_independent_at = ?, updated_at = ?,
+        version = version + 1 WHERE subject = 'lulu' AND topic_id = ?`)
+        .run(input.occurredAt ?? at, at, String(row.topic_id ?? ""));
       bumpMeta(tx, at, ctx.rules);
-      const row = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row;
-      return { outcome: "applied", reason: null, idea: ownIdeaFromRow(row) };
+      const updated = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row;
+      const joined = tx.db.prepare(`SELECT e.*, u.state AS eu_state, u.revision AS eu_revision, u.expires_at AS eu_expires_at
+        FROM lulu_idea_evidence e LEFT JOIN evidence_use u ON u.id = e.evidence_id WHERE e.id = ?`).get(id) as Row;
+      return {
+        outcome: "applied", reason: null,
+        idea: this.#ideaRecord(tx.db, updated, at), evidence: ownIdeaEvidenceFromRow(joined, at),
+      };
     });
   }
 
+  /** Withdraw one own idea. A tombstone keeps it from being recreated from a
+   *  catalog replay or extended by late evidence. */
+  revokeOwnIdea(ideaId: string, reason: string): OwnIdeaRevokeResult {
+    return this.store.transaction((tx) => {
+      ensureInterestsSchema(tx.db);
+      const ctx = this.#ctx(tx);
+      const at = this.#now();
+      const id = safeId(ideaId, 200);
+      const why = safeId(reason, 200);
+      if (!id || !why) return { outcome: "invalid", reason: "invalid_idea_revocation", idea: null };
+      const row = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(id) as Row | undefined;
+      if (!row) return { outcome: "invalid", reason: "idea_missing", idea: null };
+      const stopped = this.#ideaStopped(tx.db, id);
+      if (!stopped) {
+        tx.db.prepare("INSERT OR REPLACE INTO lulu_idea_tombstone(idea_id, reason, created_at) VALUES (?, ?, ?)").run(id, why, at);
+      }
+      tx.db.prepare("UPDATE lulu_idea SET state = 'archived', version = version + 1, updated_at = ? WHERE idea_id = ?")
+        .run(at, id);
+      tx.db.prepare("UPDATE lulu_idea_evidence SET state = 'invalid' WHERE idea_id = ? AND state = 'current'").run(id);
+      tx.db.prepare(`UPDATE interest_state SET state = 'archived', confidence = 0, updated_at = ?,
+        version = version + 1 WHERE subject = 'lulu' AND topic_id = ?`).run(at, String(row.topic_id ?? ""));
+      if (!stopped) bumpMeta(tx, at, ctx.rules);
+      const updated = tx.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(id) as Row;
+      return {
+        outcome: stopped ? "duplicate" : "applied",
+        reason: stopped ? "idea_already_revoked" : null,
+        idea: this.#ideaRecord(tx.db, updated, at),
+      };
+    });
+  }
+
+  #recalculateOwnIdeasTx(tx: LayerTx, at: number): number {
+    const ideas = tx.db.prepare("SELECT * FROM lulu_idea ORDER BY idea_id").all() as Row[];
+    let changed = 0;
+    for (const idea of ideas) {
+      if (String(idea.state) === "archived") continue; // never resurrect
+      const pending = this.#ideaPendingRows(tx.db, String(idea.idea_id));
+      const invalid = pending.filter((entry) => !this.#ideaEvidenceValid(entry, at));
+      if (invalid.length === 0) continue;
+      for (const entry of invalid) {
+        tx.db.prepare("UPDATE lulu_idea_evidence SET state = 'invalid' WHERE id = ?").run(String(entry.id));
+      }
+      const remaining = pending.length - invalid.length;
+      if (remaining === 0) {
+        tx.db.prepare("UPDATE lulu_idea SET state = 'archived', version = version + 1, updated_at = ? WHERE idea_id = ?")
+          .run(at, String(idea.idea_id));
+        tx.db.prepare(`UPDATE interest_state SET state = 'archived', confidence = 0, updated_at = ?,
+          version = version + 1 WHERE subject = 'lulu' AND topic_id = ?`).run(at, String(idea.topic_id ?? ""));
+      } else {
+        tx.db.prepare("UPDATE lulu_idea SET version = version + 1, updated_at = ? WHERE idea_id = ?")
+          .run(at, String(idea.idea_id));
+      }
+      changed += 1;
+    }
+    return changed;
+  }
+
+  #readyOwnIdeaRead(db: DatabaseSync): boolean {
+    if (!hasInterestsSchema(db)) return false;
+    if (!hasTable(db, "lulu_idea_meta") || !hasTable(db, "lulu_idea_evidence") || !hasTable(db, "lulu_idea_tombstone")) {
+      try { ensureInterestsSchema(db); } catch { return false; }
+    }
+    return hasTable(db, "lulu_idea_meta") && hasTable(db, "lulu_idea_evidence") && hasTable(db, "lulu_idea_tombstone");
+  }
+
   currentOwnIdeas(input: { now?: number } = {}): OwnIdeaRecord[] {
-    if (!hasInterestsSchema(this.store.db)) return [];
+    if (!this.#readyOwnIdeaRead(this.store.db)) return [];
     const at = this.#now(input.now);
-    const rows = this.store.db.prepare(`SELECT * FROM lulu_idea WHERE subject = 'lulu' AND state = 'active'
+    const db = this.store.db;
+    const rows = db.prepare(`SELECT * FROM lulu_idea WHERE subject = 'lulu' AND state = 'active'
       AND expires_at > ? ORDER BY expires_at, idea_id`).all(at) as Row[];
-    return rows.map(ownIdeaFromRow);
+    const out: OwnIdeaRecord[] = [];
+    for (const row of rows) {
+      if (!this.#ideaIsCurrent(db, row, at)) continue;
+      out.push(this.#ideaRecord(db, row, at));
+    }
+    return out;
+  }
+
+  ownIdea(ideaId: string, input: { now?: number } = {}): OwnIdeaRecord | undefined {
+    if (!this.#readyOwnIdeaRead(this.store.db)) return undefined;
+    const at = this.#now(input.now);
+    const row = this.store.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
+    return row ? this.#ideaRecord(this.store.db, row, at) : undefined;
+  }
+
+  ownIdeas(filter: { catalogId?: string; includeInactive?: boolean; now?: number } = {}): OwnIdeaRecord[] {
+    if (!this.#readyOwnIdeaRead(this.store.db)) return [];
+    const at = this.#now(filter.now);
+    const db = this.store.db;
+    const rows = db.prepare("SELECT * FROM lulu_idea WHERE subject = 'lulu' ORDER BY idea_id").all() as Row[];
+    const out: OwnIdeaRecord[] = [];
+    for (const row of rows) {
+      if (!filter.includeInactive && !this.#ideaIsCurrent(db, row, at)) continue;
+      const record = this.#ideaRecord(db, row, at);
+      if (filter.catalogId !== undefined && record.catalogId !== filter.catalogId) continue;
+      out.push(record);
+    }
+    return out;
+  }
+
+  /** Recompute only Lulu's own ideas: drop invalidated evidence from the
+   *  active basis and archive an idea that has no valid basis left. Never
+   *  resurrects an archived or stopped idea. */
+  recalculateOwnIdeas(now?: number): { at: number; changed: number; revision: number } {
+    return this.store.transaction((tx) => {
+      const at = this.#now(now);
+      if (!hasInterestsSchema(tx.db)) return { at, changed: 0, revision: 0 };
+      const ctx = this.#ctx(tx);
+      const changed = this.#recalculateOwnIdeasTx(tx, at);
+      const revision = changed > 0 ? bumpMeta(tx, at, ctx.rules) : metaRevision(tx.db);
+      return { at, changed, revision };
+    });
   }
 
   #hasValidOwnIdea(topicId: string, at: number): boolean {
     if (!hasInterestsSchema(this.store.db)) return false;
-    return !!this.store.db.prepare(`SELECT 1 AS ok FROM lulu_idea WHERE topic_id = ? AND state = 'active'
-      AND expires_at > ? LIMIT 1`).get(topicId, at);
+    const rows = this.store.db.prepare("SELECT * FROM lulu_idea WHERE topic_id = ? AND state = 'active' AND expires_at > ?")
+      .all(topicId, at) as Row[];
+    return rows.some((row) => this.#ideaIsCurrent(this.store.db, row, at));
   }
 
   readPersonalization(input: { mode?: PersonalizationMode; now?: number } = {}): PersonalizationView {
@@ -1754,8 +2139,10 @@ export class InterestBook {
       for (const row of rows) {
         if (recalcTopic(ctx, "owner", String(row.topic_id), at).changed) changed++;
       }
-      const revision = changed > 0 ? bumpMeta(tx, at, ctx.rules) : metaRevision(tx.db);
-      return { at, recalculated: rows.length, changed, revision };
+      const ideaCount = num((tx.db.prepare("SELECT count(*) AS n FROM lulu_idea").get() as Row).n);
+      const ideasChanged = this.#recalculateOwnIdeasTx(tx, at);
+      const revision = changed + ideasChanged > 0 ? bumpMeta(tx, at, ctx.rules) : metaRevision(tx.db);
+      return { at, recalculated: rows.length + ideaCount, changed: changed + ideasChanged, revision };
     });
   }
 

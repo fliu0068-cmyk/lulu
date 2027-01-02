@@ -1,0 +1,18 @@
+{
+  "name": "lulu-wechat-e-fake-channel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.mjs"],
+    "compat": { "pluginApi": ">=2026.12.23", "minGatewayVersion": "2026.12.23" },
+    "channel": {
+      "id": "openclaw-weixin",
+      "label": "Weixin (synthetic E)",
+      "selectionLabel": "Weixin (synthetic E)",
+      "docsPath": "/channels/openclaw-weixin",
+      "blurb": "Test-only synthetic channel for the E handoff/recovery harness.",
+      "order": 75
+    }
+  }
+}

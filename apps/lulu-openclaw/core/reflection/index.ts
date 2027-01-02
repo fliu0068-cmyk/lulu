@@ -14,6 +14,7 @@ export {
 } from "./schema.ts";
 export {
   canonicalJson, conditionsEqual, deriveGapShapes, isImmediateTrigger, isInfluence, isStrategyKind,
-  mapStrategyKindToResearchDecision, mapStrategyToComputeStage, mapTrialOutcome, sanitizeInfluence,
-  sameConditions, sha, stageAfterRebuild, stageForIndependentCount, triggerPriority,
+  LOW_RISK_TRIAL_INFLUENCES, mapStrategyKindToResearchDecision, mapStrategyToComputeStage, mapTrialOutcome,
+  sanitizeInfluence, sameConditions, sha, SOURCE_ORDERING_GOAL, SOURCE_ORDERING_INFLUENCES,
+  SOURCE_ORDERING_ORIGIN, stageAfterRebuild, stageForIndependentCount, triggerPriority,
 } from "./support.ts";

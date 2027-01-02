@@ -11,3 +11,9 @@ export {
 } from "./schema.ts";
 export type * from "./types.ts";
 export { DEFAULT_INTEREST_RULES } from "./types.ts";
+export {
+  OwnResearchCycleBook, ownResearchQuestionId,
+  type OwnResearchCycle, type OwnResearchCycleOptions, type OwnResearchCycleResult,
+  type OwnResearchCycleStep, type OwnResearchLink, type OwnResearchPort, type OwnResearchQuestion,
+  type OwnResearchStep,
+} from "./own-research.ts";

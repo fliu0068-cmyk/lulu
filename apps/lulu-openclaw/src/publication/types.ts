@@ -527,6 +527,26 @@ export interface PublicationPreDeliveryDecision {
   readonly externalReason?: string | null;
 }
 
+/** Lulu-owned host→Lulu pre-channel check (isolated host queue only). */
+export interface PublicationPreDeliveryGateInput {
+  /** Host delivery key, e.g. `plugin-notice:lulu:<idempotencyKey>`. */
+  readonly deliveryKey: string;
+  /** `recovery` is the pre-dispatch review; `dispatch` atomically claims. */
+  readonly phase?: "dispatch" | "recovery";
+  readonly channel?: string | null;
+  readonly to?: string | null;
+  readonly accountId?: string | null;
+  readonly text?: string | null;
+}
+
+export interface PublicationPreDeliveryGateResult {
+  readonly allow: boolean;
+  readonly reason: string | null;
+  readonly attemptId: string | null;
+  readonly claimId: string | null;
+  readonly reasons?: readonly string[];
+}
+
 export interface RecordSuppressionInput {
   readonly attemptId: string;
   readonly trusted: boolean;

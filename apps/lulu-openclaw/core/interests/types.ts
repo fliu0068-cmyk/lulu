@@ -185,6 +185,16 @@ export interface OwnIdeaRecord {
   state: "active" | "fading" | "archived";
   expiresAt: number;
   version: number;
+  materialRefs: readonly OwnIdeaMaterialRef[];
+  gaps: readonly string[];
+  supportEvidence: readonly OwnIdeaEvidenceRecord[];
+  lastProgressAt: number | null;
+  reviewAt: number | null;
+  nextReviewCondition: string | null;
+  catalogId: string | null;
+  catalogVersion: string | null;
+  entryId: string | null;
+  ruleVersion: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -196,6 +206,102 @@ export interface OwnIdeaInput {
   novelty: number;
   support?: readonly string[];
   expiresAt: number;
+  materialRefs?: readonly OwnIdeaMaterialRef[];
+  gaps?: readonly string[];
+  reviewAt?: number;
+  nextReviewCondition?: string;
+}
+
+export interface OwnIdeaMaterialRef {
+  readonly id: string;
+  readonly version: string;
+}
+
+/** Progress kinds that may extend an own idea's basis. A fresh title, a
+ *  repeated delivery or a mere model call is not progress. */
+export type OwnIdeaProgressKind = "gap_filled" | "counter_evidence" | "new_question";
+
+export interface OwnIdeaEvidenceInput {
+  readonly ideaId: string;
+  readonly kind: OwnIdeaProgressKind;
+  readonly evidenceId: string;
+  readonly evidenceRevision?: number;
+  readonly detail?: string;
+  readonly occurredAt?: number;
+}
+
+export interface OwnIdeaEvidenceRecord {
+  readonly id: string;
+  readonly ideaId: string;
+  readonly kind: OwnIdeaProgressKind;
+  readonly evidenceId: string;
+  readonly evidenceRevision: number;
+  readonly rootType: string;
+  readonly rootId: string;
+  readonly rootVersion: string;
+  readonly purpose: string;
+  readonly factId: string;
+  readonly signal: string;
+  readonly detail: string | null;
+  readonly occurredAt: number;
+  readonly state: "current" | "invalid";
+  readonly current: boolean;
+  readonly createdAt: number;
+}
+
+export interface OwnIdeaEvidenceResult {
+  readonly outcome: Outcome;
+  readonly reason: string | null;
+  readonly idea: OwnIdeaRecord | null;
+  readonly evidence: OwnIdeaEvidenceRecord | null;
+}
+
+export interface OwnIdeaRevokeResult {
+  readonly outcome: Outcome;
+  readonly reason: string | null;
+  readonly idea: OwnIdeaRecord | null;
+}
+
+/** One entry of a host-approved public research catalog. Entries only carry
+ *  public questions/terms and the allowed origins; they never carry owner
+ *  messages, permissions or external addresses. */
+export interface ApprovedOwnCatalogEntry {
+  readonly entryId: string;
+  readonly label: string;
+  readonly hypothesis?: string;
+  readonly claims?: readonly { readonly claimRef: string; readonly text: string }[];
+  readonly publicTerms?: readonly string[];
+  readonly origins?: readonly string[];
+  readonly sourceIds?: readonly string[];
+  readonly novelty?: number;
+  readonly expiresAt: number;
+  readonly reviewAt?: number;
+  readonly gaps?: readonly string[];
+  readonly nextReviewCondition?: string;
+  readonly materialRef?: OwnIdeaMaterialRef;
+}
+
+export interface ApprovedOwnCatalogInput {
+  readonly catalogId: string;
+  readonly version: string;
+  readonly approved: true;
+  readonly entries: readonly ApprovedOwnCatalogEntry[];
+  readonly maxHorizonMs?: number;
+}
+
+export interface CatalogIdeaOutcome {
+  readonly entryId: string;
+  readonly ideaId: string;
+  readonly outcome: "applied" | "duplicate" | "invalid" | "stopped" | "expired";
+  readonly reason: string | null;
+  readonly idea: OwnIdeaRecord | null;
+}
+
+export interface CatalogImportResult {
+  readonly catalogId: string;
+  readonly version: string;
+  readonly revision: number;
+  readonly outcomes: readonly CatalogIdeaOutcome[];
 }
 
 export interface DelegationRecord {

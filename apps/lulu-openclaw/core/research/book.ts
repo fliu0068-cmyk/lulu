@@ -1076,9 +1076,13 @@ export class ResearchBook {
         .run(at, str(event.event_id));
     }
     for (const sourceId of affected) this.#recomputeReputationTx(tx, sourceId, at);
-    // Terminal/paused questions keep their status when a later revocation or
-    // expiry invalidates their evidence; they remain unread and unschedulable.
-    const preserveStatus = question.status === "closed" || question.status === "paused";
+    // A closed/superseded/paused question must not be resurrected into a
+    // schedulable state by losing its authorization. Its current evidence,
+    // claims and findings are invalidated and `grant_state` becomes `revoked`
+    // (so a later sweep does not repeat the invalidation), while its terminal
+    // or paused status is preserved. Open/waiting questions keep the existing
+    // waiting-for-a-new-grant behavior.
+    const preserveStatus = question.status === "closed" || question.status === "superseded" || question.status === "paused";
     this.#setQuestion(tx, questionId, {
       ...(preserveStatus ? {} : {
         status: "waiting", next_trigger: "grant", next_due: at + this.#rules.grantRetryMs,
@@ -2022,9 +2026,12 @@ export class ResearchBook {
   #sweepUnauthorized(now: number): void {
     this.store.transaction((tx) => {
       // Every question that still has a valid grant snapshot is re-authorized,
-      // including closed/paused ones: a later revocation/expiry must invalidate
-      // their current evidence, claims and findings, not only stop new reads.
-      // Once grant_state is revoked the row is not selected again.
+      // including closed/superseded/paused ones: a later stop/revocation/
+      // expiry must invalidate their current evidence, claims and findings,
+      // not just stop new reads. Questions without a valid grant (already
+      // revoked/denied/expired or never authorized) are not selected again, so
+      // a repeated sweep or replay is idempotent. A still-valid closed
+      // question only has its grant revision refreshed when needed.
       const rows = tx.db.prepare("SELECT * FROM research_question WHERE grant_state = 'valid'").all() as Row[];
       for (const row of rows) {
         const question = this.#question(tx, str(row.question_id));

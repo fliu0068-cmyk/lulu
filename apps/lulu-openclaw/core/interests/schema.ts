@@ -157,6 +157,45 @@ CREATE TABLE IF NOT EXISTS lulu_idea (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lulu_idea_valid ON lulu_idea(subject, state, expires_at);
+CREATE TABLE IF NOT EXISTS lulu_idea_meta (
+  idea_id TEXT PRIMARY KEY,
+  material_json TEXT NOT NULL DEFAULT '[]',
+  gaps_json TEXT NOT NULL DEFAULT '[]',
+  last_progress_at INTEGER,
+  review_at INTEGER,
+  next_review_condition TEXT,
+  rule_version TEXT NOT NULL,
+  catalog_id TEXT,
+  catalog_version TEXT,
+  entry_id TEXT,
+  entry_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lulu_idea_evidence (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('gap_filled','counter_evidence','new_question')),
+  evidence_id TEXT NOT NULL,
+  evidence_revision INTEGER NOT NULL,
+  root_type TEXT NOT NULL,
+  root_id TEXT NOT NULL,
+  root_version TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  fact_id TEXT NOT NULL,
+  signal TEXT NOT NULL DEFAULT '',
+  detail TEXT,
+  occurred_at INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'current' CHECK(state IN ('current','invalid')),
+  created_at INTEGER NOT NULL,
+  UNIQUE(idea_id, evidence_id, evidence_revision, kind)
+);
+CREATE INDEX IF NOT EXISTS lulu_idea_evidence_idea ON lulu_idea_evidence(idea_id, state);
+CREATE TABLE IF NOT EXISTS lulu_idea_tombstone (
+  idea_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export const INTEREST_EVIDENCE_PURPOSES = [
