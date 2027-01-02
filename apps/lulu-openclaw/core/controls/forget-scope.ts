@@ -79,6 +79,12 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
       "UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE id = ? AND state = 'current'",
     ).run(input.now, String(row.id)).changes);
   }
+  if (hasTable(db, "interest_experience")) {
+    for (const target of targets) {
+      db.prepare(`UPDATE interest_experience SET state = 'invalid', merged_into = NULL, updated_at = ?
+        WHERE subject = 'owner' AND topic_id = ?`).run(input.now, target);
+    }
+  }
   if (hasTable(db, "replay_mark")) {
     const seqRow = db.prepare("SELECT revocation_seq AS s FROM scope_state WHERE id = 1").get() as Row | undefined;
     const seq = Number(seqRow?.s ?? 0);

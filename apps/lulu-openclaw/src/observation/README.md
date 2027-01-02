@@ -117,6 +117,13 @@ shared limit is invented here.
 - Exactly one item per expected event id, each id once, no other id; at most 3
   items and eight entries per array (`controls`, `interests`, `feedback`,
   `amends`, `unresolved`).
+- An interest entry may carry optional `experience: {mode, ref?, corrects?}`.
+  The program supplies a bounded, same-owner `interestCandidates` list in the
+  prompt (`id`, label/date/merge state); `continue` requires one candidate
+  `ref`; `merge`/`split` require distinct `ref` and `corrects` candidates;
+  `new` carries no reference. Unknown or model-invented candidate ids are
+  dropped with a reason. Candidate ids are opaque W06 experience ids, never
+  inferred from keywords or accepted from model-invented ids.
 - Every item must contain all five arrays. Every quote must be a unique,
   verbatim owner span of that event, at most 400 characters and outside
   quotations/code (`ownerSpan`).
