@@ -305,7 +305,6 @@ export class Layer10Observer {
     const store = this.#ensureOpen();
     if (!store) return;
     try {
-      this.#ensureSession(store, input.sessionId);
       const digest = sha256(input.text);
       const existingRun = this.#runs.get(input.runId);
       if (existingRun) {
@@ -313,8 +312,21 @@ export class Layer10Observer {
         this.#host.log("layer10-ambiguous-run");
         return;
       }
+      const namespace = this.#namespace(input.source);
+      const existing = store.inboundEvents().find((event) =>
+        event.sourceNamespace === namespace && event.sourceMessageId === input.messageId);
+      if (existing?.contentFingerprint === digest) {
+        // A pure replay is identified by its source key and content before any
+        // host-session state can change. An old-session replay must not switch
+        // the epoch or interrupt work in the current session.
+        this.#counts.duplicates++;
+        return;
+      }
+      // A conflicting source key must still reach the store's conflict
+      // isolation, but it cannot switch the current session either.
+      if (!existing) this.#ensureSession(store, input.sessionId);
       const result = store.registerInbound({
-        sourceNamespace: this.#namespace(input.source), sourceMessageId: input.messageId,
+        sourceNamespace: namespace, sourceMessageId: input.messageId,
         contentFingerprint: digest, receivedAt: this.#host.now(),
         hostLocator: JSON.stringify({ sessionId: input.sessionId, runId: input.runId, source: input.source }),
       });
