@@ -1649,10 +1649,10 @@ export class InterestBook {
           AND e.state = 'current'`).all(delegationId) as Row[];
       let revokedEvidence = 0;
       for (const evidence of evidenceRows) {
-        // Invalidate through W01 so derived objects that depend on this
-        // delegated use follow the support graph and cleanup/recompute work is
-        // recorded. The independent inferred use of the same root has its own
-        // evidence row and is untouched.
+        // Invalidate through W01 so dependents built on this delegated use
+        // (derived objects / reflection experience) follow the support graph
+        // and W12 receives cleanup/recompute tasks. The independent inferred
+        // use of the same root has its own evidence row and is untouched.
         const result = tx.revoke({ targetType: "evidence", targetId: String(evidence.evidence_id), reason: "delegation_revoked" });
         revokedEvidence += result.invalidatedEvidence;
       }
@@ -1909,9 +1909,13 @@ function applySessionResetTx(tx: LayerTx, options: {
   const marks = INTEREST_EVIDENCE_PURPOSES.map(() => "?").join(",");
   // Select exactly the evidence rows the reset used to UPDATE directly, then
   // revoke each one through W01 in this same transaction. Target "evidence"
-  // (not "evidence_root") is deliberate: one root can also carry a confirmed
-  // interest, another purpose, W02 evidence or feedback that must remain
-  // usable. W01 invalidates dependent derived objects and queues work.
+  // (not "evidence_root") is deliberate: one root can also carry
+  // confirmed-interest evidence, the other purpose of a shared interest, W02
+  // observation evidence or feedback, each with its own lifetime/whitelist
+  // semantics. Revoking the root would erase evidence D01 keeps readable.
+  // tx.revoke marks the row invalid, writes the replay mark, invalidates
+  // dependent derived objects through support groups and enqueues
+  // cleanup/recompute tasks for W12.
   const contributionEvidence = tx.db.prepare(`SELECT DISTINCT c.evidence_id FROM interest_contribution AS c
     JOIN evidence_use AS e ON e.id = c.evidence_id
     WHERE ${scopeFor("c.")} AND c.evidence_id IS NOT NULL

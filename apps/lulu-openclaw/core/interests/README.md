@@ -124,12 +124,17 @@ runs `beginSession` and the reset in one W01 transaction. It:
 
 - archives unconfirmed owner topics and invalidates their contributions,
   clues, raw feedback and active delegations;
-- invalidates those interest/feedback `evidence_use` rows through W01
-  `tx.revoke({ targetType: "evidence", ... })` in the same transaction,
-  one evidence row at a time (not the whole `evidence_root`). The independent
-  inferred use of a shared root, a confirmed interest or unrelated feedback
-  with its own lifetime remains current; dependent derived objects become
-  immediately invalid and W01 records cleanup/recompute work;
+- invalidates the interest/feedback `evidence_use` rows through the W01
+  `tx.revoke({targetType:"evidence", ...})` API in the same transaction, not
+  with a direct UPDATE. Each evidence row is targeted individually rather than
+  its `evidence_root`, because one root can also carry confirmed-interest
+  evidence, the other purpose of a shared interest, W02 observation evidence
+  or feedback with its own lifetime/whitelist semantics. W01 therefore
+  invalidates derived objects that depend on those rows (for example W09
+  reflection experiences) through the support graph, records the revocation
+  replay mark, and enqueues cleanup/recompute `pending_task` rows for W12.
+  `revokeDelegation` uses the same W01 path for the delegated evidence row and
+  leaves the independent inferred use of the shared root current;
 - keeps confirmed interests, Lulu growth/own ideas, and all non-personal
   W03 controls (stop/pause restrictions, holds, questions, skip/anti-repeat
   markers and replay marks);
