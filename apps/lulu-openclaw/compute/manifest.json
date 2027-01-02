@@ -1,0 +1,60 @@
+{
+  "manifest_version": 1,
+  "protocol": "lulu.compute.v1",
+  "protocol_major": 1,
+  "module": {
+    "id": "lulu.compute.worker",
+    "version": "1.0.0"
+  },
+  "python": {
+    "implementation": "cpython",
+    "version": "3.12.16",
+    "major": 3,
+    "minor": 12,
+    "micro": 16,
+    "stdlib_only": true,
+    "runtime_install": false,
+    "interpreter_resolution": [
+      "LULU_PYTHON (explicit override, no fallback)",
+      "python3.12 on PATH",
+      "/opt/homebrew/bin/python3.12"
+    ]
+  },
+  "entry": "worker.py",
+  "launch": {
+    "arguments": ["-I", "-S", "-B", "-u", "worker.py"],
+    "environment_allowlist": ["LANG", "LC_ALL", "HOME", "TMPDIR"],
+    "shell": false,
+    "listening_port": false,
+    "network_capability": false,
+    "database_access": false,
+    "delivery_credentials": false
+  },
+  "dependencies": {
+    "third_party": [],
+    "stdlib_modules": ["json", "os", "re", "sys", "time"]
+  },
+  "operations": [
+    "interest.reduce",
+    "research.plan",
+    "evidence.review",
+    "experience.reduce",
+    "timing.features"
+  ],
+  "limits": {
+    "max_frame_bytes": 262144,
+    "handshake_timeout_ms": 5000,
+    "task_timeout_ms": 2000,
+    "idle_exit_ms": 300000
+  },
+  "source": {
+    "origin": "Original clean-room implementation written for Lulu W05 from the public C06 contract and W05 handoff.",
+    "license": "No separate license file exists at the repository root. This worker is original project code; no third-party code is vendored. Python standard library modules are used under the PSF License and are not redistributed in this repository.",
+    "upstream_crops": [],
+    "cut_boundary": "No Hermes, LIA, LDR, OpenBiliClaw, Solvi SourceTrust, Muse or other upstream service, vector database or rule engine is shipped. Only standalone stdlib reference functions for the five C06 operations are present; model calls, networking, database access, delivery and scheduling are excluded by construction and by the in-process audit guard.",
+    "source_attribution": "Clean-room; no upstream source or prompt template copied."
+  },
+  "checksums": {
+    "worker.py": "44c0ab28693d26118ff36c2698977f98af01cb6e7befb3a5d8f408d7465d133d"
+  }
+}
