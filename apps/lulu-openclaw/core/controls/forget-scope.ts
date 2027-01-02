@@ -4,6 +4,7 @@
 // revoked wholesale: only the target's own evidence rows are revoked, so the
 // remaining target's body and feedback stay usable.
 import type { LayerTx } from "../store/index.ts";
+import { reputationScore } from "../research/support.ts";
 
 type Row = Record<string, unknown>;
 
@@ -139,6 +140,38 @@ function clearResearchQuestion(db: LayerTx["db"], questionId: string, now: numbe
       .run(questionId, questionId);
   }
   if (has(db, "research_grant")) db.prepare("UPDATE research_grant SET state = 'revoked', reason = 'owner_forget', version = version + 1 WHERE question_id = ?").run(questionId);
+  if (has(db, "research_reputation_event") && has(db, "research_source_reputation")) {
+    const events = db.prepare("SELECT event_id, source_id FROM research_reputation_event WHERE question_id = ? AND state = 'current'")
+      .all(questionId) as Row[];
+    const affected = new Set<string>();
+    for (const event of events) {
+      affected.add(String(event.source_id));
+      db.prepare("UPDATE research_reputation_event SET state = 'invalid', updated_at = ?, version = version + 1 WHERE event_id = ?")
+        .run(now, String(event.event_id));
+    }
+    for (const sourceId of affected) {
+      const rows = db.prepare("SELECT weight, origin_family FROM research_reputation_event WHERE source_id = ? AND state = 'current'")
+        .all(sourceId) as Row[];
+      const weights = rows.map((row) => Number(row.weight));
+      const score = reputationScore(weights);
+      const positive = weights.filter((weight) => weight > 0).length;
+      const negative = weights.filter((weight) => weight < 0).length;
+      const originFamily = rows.length > 0 && rows[0]!.origin_family !== null && rows[0]!.origin_family !== undefined
+        ? String(rows[0]!.origin_family) : null;
+      const milli = score === null ? null : Math.round(score * 1000);
+      const existing = db.prepare("SELECT 1 AS ok FROM research_source_reputation WHERE source_id = ?").get(sourceId);
+      if (existing) {
+        db.prepare(`UPDATE research_source_reputation SET origin_family = ?, score_milli = ?, events = ?,
+          positive = ?, negative = ?, updated_at = ?, version = version + 1 WHERE source_id = ?`)
+          .run(originFamily, milli, weights.length, positive, negative, now, sourceId);
+      } else {
+        db.prepare(`INSERT INTO research_source_reputation(source_id, origin_family, score_milli, events, positive,
+          negative, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`).run(
+          sourceId, originFamily, milli, weights.length, positive, negative, now,
+        );
+      }
+    }
+  }
 }
 
 function withdrawInvitationsForAttempts(db: LayerTx["db"], attemptIds: readonly string[], now: number): number {

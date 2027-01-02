@@ -321,6 +321,42 @@ test("F/W03 batch: forget followed by a new research delegation keeps the later 
   assert.equal(payload?.reason, "owner_control_forget");
 });
 
+test("F/W03 backups: a safety-journal failure aborts the forget commit instead of accepting an unjournaled deletion", async (t) => {
+  const invalidJournal = mkdtempSync(join(tmpdir(), "lulu-f-invalid-journal-"));
+  t.after(() => rmSync(invalidJournal, { recursive: true, force: true }));
+  const r = rig(t, { layer10: { journalFile: invalidJournal } });
+  const feedbackText = "摄影器材周报以后请先说结论。";
+  const forgetText = "忘记关于摄影器材周报的全部记录";
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v2" as const,
+      items: request.events.map((event) => itemFor(event, event.text === feedbackText
+        ? { feedback: [{ target: "watch_7", axis: "style", value: "correction", quote: event.text }] }
+        : { controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: event.text }] })),
+    };
+  });
+  const send = async (id: string, text: string) => {
+    const run = r.prepareTurn(id, text);
+    r.finishTurn(run.ctx);
+    r.advance(2_500);
+    await r.runDue();
+  };
+  await send("m-journal-feedback", feedbackText);
+  const before = read(r);
+  assert.deepEqual(before.feedback.map((row) => row[0]), ["watch_7"]);
+  await send("m-journal-forget-failure", forgetText);
+  const after = read(r);
+  assert.deepEqual(after.feedback.map((row) => row[0]), ["watch_7"],
+    "the journal write-ahead failure rolls back the W03 forget so learning remains current");
+  const state = r.inspect((store) => ({
+    forgetLogs: Number((store.db.prepare("SELECT count(*) AS n FROM control_log WHERE action = 'forget'").get() as { n: number }).n),
+    forgetRuns: Number((store.db.prepare("SELECT count(*) AS n FROM w12_cleanup_run WHERE kind = 'forget'").get() as { n: number }).n),
+  }));
+  assert.equal(state.forgetLogs, 0, "no forget control log was committed without the journal record");
+  assert.equal(state.forgetRuns, 0, "no cleanup run was committed without the journal record");
+});
+
 test("F/W03 delegation evidence: forgetting the target revokes the delegation request quote", async (t) => {
   const r = rig(t, { config: { layer10: {
     ...(base.layer10 as Record<string, unknown>), research: true,

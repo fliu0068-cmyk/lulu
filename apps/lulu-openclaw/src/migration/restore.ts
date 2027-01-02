@@ -9,6 +9,7 @@ import { OPENINGS_SCHEMA } from "../../core/openings/schema.ts";
 import { ensurePublicationSchema } from "../publication/schema.ts";
 import type { LayerTx } from "../../core/store/tx.ts";
 import { applyForgetTx, applyWholeTargetControlForgetTx, runExpiryCleanup, type ForgetSelectors } from "./cleanup.ts";
+import { applyTargetForgetTx } from "../../core/controls/forget-scope.ts";
 import { appendIncrement, latestIncrementSeq, readIncrements, type Increment } from "./journal.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
 
@@ -69,6 +70,13 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
       ...(typeof payload.targetId === "string" ? [payload.targetId] : []),
     ].filter((value) => value.length > 0))];
     if (targets.length > 0) {
+      // Resolve the complete expanded target set in ONE attribution pass.
+      // Replaying alias targets separately would clear the first target's
+      // control log before the second target can attribute a shared root.
+      applyTargetForgetTx(tx, {
+        targets, purpose: selectors.purpose ?? "all", now,
+        ...(selectors.evidenceRoots ? { extraRoots: selectors.evidenceRoots } : {}),
+      });
       for (const targetId of targets) applyForgetTx(tx, { ...selectors, targetId }, now);
       if (payload.wholeTargetControl === true) applyWholeTargetControlForgetTx(tx, targets, now);
     } else {

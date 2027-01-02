@@ -480,6 +480,10 @@ interface SingleContext {
   catalog?: ControlCatalog;
   contentKey?: string;
   contentInstance?: (target: string, purpose: string) => string | undefined;
+  beforeForgetCommit?: (forget: {
+    readonly target: string; readonly purpose: string;
+    readonly revokedRootIds: readonly string[]; readonly forgetTargets: readonly string[];
+  }) => void;
 }
 
 function linkTarget(tx: LayerTx, target: string, ctx: SingleContext): void {
@@ -909,6 +913,11 @@ function applySingleControl(
       action: control.kind, targetId: target === "*" ? null : null, sourceTarget: null, purpose,
       effectiveVersion: version, result: "applied", reason: "forgotten", forgotten: true,
     });
+    // Write-ahead: the host safety-journal record must succeed before this
+    // transaction can commit. A journal failure rolls back the live forget.
+    ctx.beforeForgetCommit?.({
+      target, purpose, revokedRootIds: [...scoped.revokedRootIds], forgetTargets: [...targets],
+    });
     return { ...record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version),
       revokedRootIds: [...scoped.revokedRootIds], forgetTargets: [...targets] };
   }
@@ -1138,6 +1147,7 @@ function applyObservationControlsTx(
     incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq,
     receivedAt: input.receivedAt, now: at, ordinal: 0, text: input.text, catalog: input.catalog,
     contentKey: input.contentKey, contentInstance: input.contentInstance,
+    ...(input.beforeForgetCommit ? { beforeForgetCommit: input.beforeForgetCommit } : {}),
   };
   const controls = input.controls ?? [];
   const groups = new Map<string, ControlProposalInput[]>();

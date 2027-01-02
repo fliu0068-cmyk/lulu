@@ -28,7 +28,7 @@ import {
   CapabilityBoard, type CapabilityReadiness, type ReadinessCheck, type ReadinessFacts,
 } from "./readiness.ts";
 import {
-  cleanupStatus, requestAppliedForgetCleanup, requestForget, runCleanup, runExpiryCleanup,
+  appendIncrement, cleanupStatus, requestAppliedForgetCleanup, requestForget, runCleanup, runExpiryCleanup,
   type CleanupRunOutcome, type CleanupStatus, type ForgetResult,
 } from "./migration/index.ts";
 import {
@@ -408,6 +408,17 @@ export class Service {
         // idempotent; if this callback is lost to a crash, startup
         // maintenance still clears invalid W01/W06/W09 rows.
         onForget: (forgets) => { this.#forgetAppliedControls(forgets); },
+        // Durable write-ahead safety journal: a journal failure aborts the W03
+        // commit, and a crash after commit cannot lose the deletion record.
+        ...(this.#backupJournalFile ? {
+          beforeForgetCommit: (forget) => {
+            appendIncrement(this.#backupJournalFile!, "deletion", {
+              targetId: forget.target, purpose: forget.purpose, targets: forget.forgetTargets,
+              wholeTargetControl: true, evidenceRoots: forget.revokedRootIds,
+              reason: "owner_control_forget",
+            }, this.#port.now());
+          },
+        } : {}),
       });
       if (this.#formal) this.#startLayer10(port);
     }
@@ -1460,7 +1471,6 @@ export class Service {
           store: handle.store, now: this.#port.now(), targetId: forget.target, purpose: forget.purpose,
           targets: forget.forgetTargets ?? [forget.target], wholeTargetControl: true,
           ...(forget.revokedRootIds?.length ? { evidenceRoots: forget.revokedRootIds } : {}),
-          ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
           reason: "owner_control_forget",
         });
       }

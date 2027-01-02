@@ -452,11 +452,11 @@ export function requestForget(options: ForgetOptions): ForgetResult {
       ? { ...selectors, evidenceRoots: [...result.revokedRootIds] }
       : selectors;
     insertForgetCleanupRun(tx, runId, now, options.targetId ?? null, effective, options.reason ?? "owner_forget");
+    if (options.journalFile) {
+      appendIncrement(options.journalFile, "deletion", { ...selectors, runId, reason: options.reason ?? "owner_forget" }, now);
+    }
     return result;
   });
-  if (options.journalFile) {
-    appendIncrement(options.journalFile, "deletion", { ...selectors, runId, reason: options.reason ?? "owner_forget" }, now);
-  }
   return {
     runId, state: "clearing", revokedRoots: outcome.revokedRoots,
     invalidatedEvidence: outcome.invalidatedEvidence, invalidatedDerived: outcome.invalidatedDerived,
@@ -503,20 +503,18 @@ export function requestAppliedForgetCleanup(options: AppliedForgetCleanupOptions
   options.store.transaction((tx) => {
     ensureW12(tx.db);
     insertForgetCleanupRun(tx, runId, now, options.targetId, selectors, reason);
+    if (options.journalFile) {
+      const targets = [...new Set((options.targets ?? []).map(String).filter((value) => value.length > 0))];
+      appendIncrement(options.journalFile, "deletion", {
+        targetId: options.targetId,
+        ...(options.purpose ? { purpose: options.purpose } : {}),
+        ...(targets.length > 0 ? { targets } : {}),
+        ...(options.wholeTargetControl === true ? { wholeTargetControl: true } : {}),
+        ...(evidenceRoots.length > 0 ? { evidenceRoots } : {}),
+        runId, reason,
+      }, now);
+    }
   });
-  // The live transaction already applied the refusal, but a restored backup
-  // still needs this deletion increment to replay the same target and purpose.
-  if (options.journalFile) {
-    const targets = [...new Set((options.targets ?? []).map(String).filter((value) => value.length > 0))];
-    appendIncrement(options.journalFile, "deletion", {
-      targetId: options.targetId,
-      ...(options.purpose ? { purpose: options.purpose } : {}),
-      ...(targets.length > 0 ? { targets } : {}),
-      ...(options.wholeTargetControl === true ? { wholeTargetControl: true } : {}),
-      ...(evidenceRoots.length > 0 ? { evidenceRoots } : {}),
-      runId, reason,
-    }, now);
-  }
   return { runId, state: "clearing", copiedSteps: CLEANUP_FORGET_STEPS };
 }
 

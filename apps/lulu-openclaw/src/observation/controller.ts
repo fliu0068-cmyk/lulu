@@ -47,6 +47,11 @@ export interface Layer10Options {
   busyTimeoutMs?: number;
   /** W12 safety journal used for deletion increments when backups are enabled. */
   journalFile?: string;
+  /** W03→W12 write-ahead hook for applied forgets (runs inside commit). */
+  beforeForgetCommit?: (forget: {
+    readonly target: string; readonly purpose: string;
+    readonly revokedRootIds: readonly string[]; readonly forgetTargets: readonly string[];
+  }) => void;
   /**
    * W13: when the formal configuration keeps `learning` off while
    * `observation` is on, the W06 ingest in the B transaction must not run.
@@ -1305,6 +1310,7 @@ export class Layer10Observer {
               closing: ambiguity?.closing,
               materialImpact: ambiguity?.materialImpact,
               naturalReminder: ambiguity?.naturalReminder,
+              ...(this.#options.beforeForgetCommit ? { beforeForgetCommit: this.#options.beforeForgetCommit } : {}),
             });
             for (const applied of appliedControls) {
               if (applied.kind === "forget" && applied.result === "applied" && applied.target) {

@@ -109,6 +109,13 @@ export interface ObservationControlInput {
   closing?: boolean;
   materialImpact?: boolean;
   naturalReminder?: boolean;
+  /** W03→W12 write-ahead hook: called inside the forget transaction with the
+   *  resolved scope before the commit can make the forget visible. Throwing
+   *  aborts the whole observation commit. */
+  beforeForgetCommit?: (forget: {
+    readonly target: string; readonly purpose: string;
+    readonly revokedRootIds: readonly string[]; readonly forgetTargets: readonly string[];
+  }) => void;
 }
 
 export interface AppliedControlRecord {

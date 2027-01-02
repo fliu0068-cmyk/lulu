@@ -203,6 +203,69 @@ test("F/W12: restore replays a purpose-scoped deletion increment without erasing
     "the retained independent interest survives restoration");
 });
 
+test("F/W12: restore replays expanded alias targets as one attribution scope for a shared control root", (t) => {
+  const { dir, file, store, now } = fixture(t);
+  store.transaction((tx) => {
+    tx.db.exec(controlsSchema);
+    tx.db.prepare(`INSERT INTO control_target_map(from_target, to_target, kind, state, created_at, updated_at)
+      VALUES (?,?,?,?,?,?)`).run("A", "B", "alias", "active", now, now);
+    const recorded = tx.recordContribution({
+      rootType: "inbound", rootId: "root-shared-alias", rootVersion: "1", purpose: "observation.control",
+      subjectId: "owner", factId: "w02:shared-alias-stop", signal: "stop",
+      quoteSpan: "先别推 A 和 B", occurredAt: now,
+    });
+    assert.ok(recorded.evidence);
+    for (const target of ["A", "B"]) {
+      tx.db.prepare(`INSERT INTO control_log(incident_id, event_id, input_seq, ordinal, action, target_id,
+        source_target, purpose, effective_version, result, reason, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        "inc-shared-alias", "root-shared-alias", 0, 0, "stop", target, target, "opening", 1, "applied", null, now,
+      );
+      tx.db.prepare("INSERT INTO control_evidence_link(target_id, root_id, purpose, created_at) VALUES (?,?,?,?)")
+        .run(target, "root-shared-alias", "control", now);
+    }
+  });
+  const journal = join(dir, "shared-alias-journal.sqlite");
+  const backup = join(dir, "shared-alias-backup.sqlite");
+  markBackupCheckpoint(store, journal, now);
+  copyFileSync(file, backup);
+  chmodSync(backup, 0o600);
+  const controls = new ControlBook(store, { now: () => now });
+  const text = "忘记 A 的全部记录";
+  const observed = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "alias-shared-forget", contentFingerprint: "fp:alias-shared-forget",
+    receivedAt: now, text, incidentId: "alias-shared-forget",
+    controls: [{ kind: "forget", target: "A", purpose: "all", quote: text }],
+    catalog: { targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [] },
+  });
+  assert.equal(observed.outcome, "applied");
+  const record = observed.results.find((entry) => entry.kind === "forget")!;
+  assert.equal(record.result, "applied");
+  assert.deepEqual([...(record.forgetTargets ?? [])].sort(), ["A", "B"]);
+  assert.ok((record.revokedRootIds ?? []).includes("root-shared-alias"),
+    "live W03 forget revokes the control root shared by both expanded alias targets");
+  const liveRoot = () => store.evidence().find((row) => row.rootId === "root-shared-alias" && row.signal === "stop");
+  assert.notEqual(liveRoot()?.state, "current");
+  requestAppliedForgetCleanup({
+    store, now: now + 1_000, targetId: "A", purpose: "all", targets: record.forgetTargets,
+    wholeTargetControl: true, evidenceRoots: record.revokedRootIds, journalFile: journal,
+    reason: "owner_control_forget",
+  });
+  store.close();
+  const restoredFile = join(dir, "restored-shared-alias.sqlite");
+  const restored = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: latestIncrementSeq(journal), now: () => now + 2_000,
+  });
+  assert.equal(restored.state, "complete", JSON.stringify(restored));
+  assert.equal(restored.usable, true);
+  const copy = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, readOnly: true });
+  t.after(() => { try { copy.close(); } catch { /* closed */ } });
+  const restoredRoot = copy.evidence().find((row) => row.rootId === "root-shared-alias" && row.signal === "stop");
+  assert.notEqual(restoredRoot?.state, "current",
+    "restore resolves both alias targets together so the captured shared root stays revoked");
+});
+
 test("F/W12: target forget resolves question research evidence and invalidates dependent experiences", (t) => {
   const { store, now } = fixture(t);
   const evidence = store.transaction((tx) => {
@@ -242,6 +305,24 @@ test("F/W12: target forget resolves question research evidence and invalidates d
       items_json: JSON.stringify([{ text: "PRIVATE-RESEARCH-ITEM" }]),
       candidates_json: JSON.stringify([{ text: "PRIVATE-RESEARCH-CANDIDATE" }]),
       started_at: now, finished_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_reputation_event", {
+      event_id: "rep-forget-research", source_id: "source-forget-research", origin_family: "fam-forget",
+      result_id: "result-forget", kind: "confirmation", observed_at: now, weight: 1, state: "current",
+      question_id: "q-forget-research", created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_source_reputation", {
+      source_id: "source-forget-research", origin_family: "fam-forget", score_milli: 600,
+      events: 1, positive: 1, negative: 0, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_reputation_event", {
+      event_id: "rep-unrelated-source", source_id: "source-unrelated", origin_family: "fam-unrelated",
+      result_id: "result-unrelated", kind: "confirmation", observed_at: now, weight: 1, state: "current",
+      question_id: "q-unrelated", created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_source_reputation", {
+      source_id: "source-unrelated", origin_family: "fam-unrelated", score_milli: 600,
+      events: 1, positive: 1, negative: 0, updated_at: now, version: 1,
     });
     insertSynthetic(tx.db, "research_evidence_link", {
       question_id: "q-forget-research", claim_ref: "c1", canonical_url: "https://alpha.example/updates/alpha",
@@ -291,6 +372,16 @@ test("F/W12: target forget resolves question research evidence and invalidates d
   const savedRound = research.rounds("q-forget-research")[0]!;
   assert.equal(JSON.stringify(savedRound).includes("PRIVATE-RESEARCH"), false,
     "W08 round reads expose no owner-derived subject, cursor, plan, items or candidates");
+  assert.equal(Number((store.db.prepare(
+    "SELECT count(*) AS n FROM research_reputation_event WHERE event_id = 'rep-forget-research' AND state = 'current'"
+  ).get() as { n: number }).n), 0, "the forgotten question's reputation event is invalid");
+  const forgottenReputation = research.reputation("source-forget-research");
+  assert.equal(forgottenReputation?.events, 0, "the affected source reputation is recomputed");
+  assert.equal(forgottenReputation?.score, null);
+  assert.equal(forgottenReputation?.positive, 0);
+  const unrelatedReputation = research.reputation("source-unrelated");
+  assert.equal(unrelatedReputation?.events, 1, "an unrelated question's reputation event survives");
+  assert.equal(unrelatedReputation?.score, 0.6);
 
   runCleanup(store, { now: () => now });
   const run = cleanupStatus(store).runs.find((entry) => entry.kind === "forget");
