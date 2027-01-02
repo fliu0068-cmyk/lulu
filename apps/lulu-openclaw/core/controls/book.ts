@@ -783,6 +783,33 @@ function applySingleControl(
     const previousSubscriptions = tx.db.prepare(
       "SELECT * FROM control_subscription WHERE target_id = ? AND state = 'active'",
     ).all(previous) as Row[];
+    const copyPurposeFor = (itemPurpose: string): string | null =>
+      purpose === "all" ? itemPurpose
+        : itemPurpose === purpose || itemPurpose === "all" ? purpose : null;
+    const stillValid = (expiresAt: number | null): boolean =>
+      expiresAt === null || expiresAt > at;
+    const grantCopies = new Map<string, GrantRecord>();
+    for (const row of previousGrants) {
+      const item = grantRow(row);
+      const copyPurpose = copyPurposeFor(item.purpose);
+      if (!copyPurpose || !stillValid(item.expiresAt)) continue;
+      const selected = grantCopies.get(copyPurpose);
+      if (!selected || (item.expiresAt ?? Number.POSITIVE_INFINITY) > (selected.expiresAt ?? Number.POSITIVE_INFINITY)) {
+        grantCopies.set(copyPurpose, item);
+      }
+    }
+    const subscriptionCopies = new Map<string, { purpose: string; item: SubscriptionRecord }>();
+    for (const row of previousSubscriptions) {
+      const item = subscriptionRow(row);
+      const copyPurpose = copyPurposeFor(item.purpose);
+      if (!copyPurpose || !stillValid(item.expiresAt)) continue;
+      const key = item.kind + "\n" + copyPurpose;
+      const selected = subscriptionCopies.get(key);
+      if (!selected || (item.expiresAt ?? Number.POSITIVE_INFINITY)
+        > (selected.item.expiresAt ?? Number.POSITIVE_INFINITY)) {
+        subscriptionCopies.set(key, { purpose: copyPurpose, item });
+      }
+    }
     // Reversible explicit replacement mapping: old restrictions continue to
     // apply to the corrected target; old grants are re-issued only when the
     // owner explicitly corrected the target and they were still valid.
@@ -790,44 +817,44 @@ function applySingleControl(
       VALUES (?, ?, 'replace', 'active', ?, ?)
       ON CONFLICT(from_target, to_target, kind) DO UPDATE SET state = 'active', updated_at = excluded.updated_at`)
       .run(previous, target, at, at);
+    // A correction carries only its stated purpose (an old "all" grant is
+    // narrowed to that purpose), never an unrelated or already-expired
+    // authority. Existing independent target grants/subscriptions keep their
+    // own evidence, version and expiry instead of being overwritten.
+    for (const [copyPurpose, item] of grantCopies) {
+      const existing = tx.db.prepare("SELECT 1 AS ok FROM control_grant WHERE target_id = ? AND purpose = ? LIMIT 1")
+        .get(target, copyPurpose);
+      const coveringAll = tx.db.prepare(`SELECT 1 AS ok FROM control_grant
+        WHERE target_id = ? AND purpose = 'all' AND state = 'active'
+          AND (expires_at IS NULL OR expires_at > ?) LIMIT 1`).get(target, at);
+      if (existing || coveringAll) continue;
+      tx.db.prepare(`INSERT INTO control_grant
+        (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
+         granted_at, expires_at, created_at, updated_at)
+         VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, copyPurpose), target, copyPurpose,
+        ctx.incidentId, ctx.eventId, null, item.quoteSpan, at, item.expiresAt, at, at,
+      );
+    }
     for (const row of previousGrants) {
-      const item = grantRow(row);
-      const existing = tx.db.prepare("SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?")
-        .get(target, item.purpose) as Row | undefined;
-      if (existing) {
-        tx.db.prepare(`UPDATE control_grant SET state = 'active', version = version + 1, event_id = ?, quote_span = ?,
-          granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL, updated_at = ? WHERE id = ?`)
-          .run(ctx.eventId, item.quoteSpan, at, item.expiresAt, at, String(existing.id));
-      } else {
-        tx.db.prepare(`INSERT INTO control_grant
-          (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
-           granted_at, expires_at, created_at, updated_at)
-          VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, item.purpose), target, item.purpose,
-          ctx.incidentId, ctx.eventId, null, item.quoteSpan, at, item.expiresAt, at, at,
-        );
-      }
       tx.db.prepare("UPDATE control_grant SET state = 'revoked', version = version + 1, revoked_at = ?, revoked_reason = 'corrected', updated_at = ? WHERE id = ?")
         .run(at, at, String(row.id));
     }
-    for (const row of previousSubscriptions) {
-      const item = subscriptionRow(row);
+    for (const { purpose: copyPurpose, item } of subscriptionCopies.values()) {
       const existing = tx.db.prepare(
-        "SELECT * FROM control_subscription WHERE target_id = ? AND kind = ? AND purpose = ?",
-      ).get(target, item.kind, item.purpose) as Row | undefined;
-      if (existing) {
-        tx.db.prepare(`UPDATE control_subscription SET state = 'active', version = version + 1, event_id = ?, updated_at = ? WHERE id = ?`)
-          .run(ctx.eventId, at, String(existing.id));
-      } else {
-        tx.db.prepare(`INSERT INTO control_subscription
-          (id, target_id, purpose, kind, state, label, slot, event_id, incident_id, quote_span, version, expires_at, created_at, updated_at)
-          VALUES (?,?,?,?, 'active', ?, NULL, ?, ?, ?, 1, ?, ?, ?)`).run(
-          digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, item.kind, item.purpose),
-          target, item.purpose, item.kind, item.label, ctx.eventId, ctx.incidentId, control.quote, item.expiresAt, at, at,
-        );
-      }
+        "SELECT 1 AS ok FROM control_subscription WHERE target_id = ? AND kind = ? AND (purpose = ? OR purpose = 'all') LIMIT 1",
+      ).get(target, item.kind, copyPurpose);
+      if (existing) continue;
+      tx.db.prepare(`INSERT INTO control_subscription
+        (id, target_id, purpose, kind, state, label, slot, event_id, incident_id, quote_span, version, expires_at, created_at, updated_at)
+        VALUES (?,?,?,?, 'active', ?, NULL, ?, ?, ?, 1, ?, ?, ?)`).run(
+        digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, item.kind, copyPurpose),
+        target, copyPurpose, item.kind, item.label, ctx.eventId, ctx.incidentId, control.quote, item.expiresAt, at, at,
+      );
+    }
+    for (const row of previousSubscriptions) {
       tx.db.prepare("UPDATE control_subscription SET state = 'superseded', version = version + 1, updated_at = ? WHERE target_id = ? AND kind = ? AND purpose = ?")
-        .run(at, previous, item.kind, item.purpose);
+        .run(at, previous, String(row.kind), String(row.purpose));
     }
     invalidateContent(tx, previous, purpose, at, "correct:" + ctx.incidentId);
     // Old derived results that depend exclusively on the old target's root

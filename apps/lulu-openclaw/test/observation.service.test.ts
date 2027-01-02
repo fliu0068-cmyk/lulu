@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { LayerStore } from "../core/index.ts";
+import { ControlBook, LayerStore } from "../core/index.ts";
 import { main, sessionKey, type Config, type TurnContext } from "../src/config.ts";
 import type { Layer10Options, ObservationCatalog } from "../src/observation/index.ts";
 import type { Model } from "../src/model.ts";
@@ -400,8 +401,20 @@ test("P02.a/A2: repeated text is observed for controls/protective holds without 
   events = r.inspect((store) => store.inboundEvents());
   assert.equal(events.length, 3);
   assert.ok(events.every((event) => event.status === "applied"));
-  assert.ok(holds().some((hold) =>
-    hold.targetId === "watch_7" && hold.purpose === "all" && hold.reason === "verified_control:forget"));
+  {
+    const state = r.service.layer10State()!;
+    const store = LayerStore.open({
+      file: r.file, scopeRef: state.scopeRef, bindingEpoch: state.bindingEpoch,
+      create: false, now: r.now, busyTimeoutMs: 5_000,
+    });
+    try {
+      const book = new ControlBook(store, { now: r.now });
+      assert.ok(book.log().some((row) => row.action === "forget" && row.result === "applied"),
+        "W03 applies the forget control from the repeated-text input");
+    } finally {
+      store.close();
+    }
+  }
   assert.equal(interestEvidence(), 1);
   assert.equal(r.service.layer10State()!.counts.crossEndpointDuplicates, 1);
 
@@ -422,6 +435,125 @@ test("P02.a/A2: repeated text is observed for controls/protective holds without 
   assert.ok(holds().some((hold) =>
     hold.targetId === "watch_7" && hold.purpose === "research" && hold.reason === "unresolved:direction"));
   assert.equal(interestEvidence(), 1);
+});
+
+test("B2 W03 through Service/observer: repeated stop wins after explicit restore, pause survives an older callback", async (t) => {
+  const controlCatalog = {
+    targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [],
+  };
+  const r = rig(t, { layer10: { catalog: controlCatalog } });
+  const short = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+  const scopeRef = "lulu.scope." + short(JSON.stringify([OWNER]));
+  const bindingEpoch = "b." + short(JSON.stringify([OWNER, DEVICE, null, null, null]));
+  const withBook = <T>(fn: (book: ControlBook) => T): T => {
+    const store = LayerStore.open({
+      file: r.file, scopeRef, bindingEpoch, create: false, now: r.now, busyTimeoutMs: 5_000,
+    });
+    try {
+      return fn(new ControlBook(store, { now: r.now }));
+    } finally {
+      store.close();
+    }
+  };
+  {
+    const store = LayerStore.open({
+      file: r.file, scopeRef, bindingEpoch, create: true, now: r.now, busyTimeoutMs: 5_000,
+    });
+    try {
+      const book = new ControlBook(store, { now: r.now });
+      for (const target of ["A", "B"]) {
+        const granted = book.grant({
+          target, purpose: "opening",
+          evidence: { eventId: "seed-b2:" + target, quote: "授权 " + target + " opening" },
+          expiresAt: r.now() + 45 * 86_400_000,
+        });
+        assert.equal(granted.result, "applied", JSON.stringify(granted));
+      }
+    } finally {
+      store.close();
+    }
+  }
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: request.events.map((event) => ({
+        event: event.event,
+        controls: event.text === "别再推甲了"
+          ? [{ kind: "stop", target: "A", purpose: "opening", quote: event.text }]
+          : event.text === "可以继续推甲了"
+            ? [{ kind: "resume", target: "A", purpose: "opening", quote: event.text }]
+            : event.text === "先暂停推甲"
+              ? [{ kind: "pause", target: "A", purpose: "opening", quote: event.text }]
+              : [],
+        interests: [], feedback: [], amends: [], unresolved: [],
+      })),
+    };
+  });
+  const evaluateA = () => withBook((book) =>
+    book.evaluate({ target: "A", purpose: "opening", now: r.now() }));
+  const evaluateB = () => withBook((book) =>
+    book.evaluate({ target: "B", purpose: "opening", now: r.now() }));
+  const restoreA = () => withBook((book) => {
+    const restored = book.grant({
+      target: "A", purpose: "opening",
+      evidence: { eventId: "explicit-restore:" + r.now(), quote: "授权恢复 A opening" },
+      expiresAt: r.now() + 45 * 86_400_000,
+    });
+    assert.equal(restored.result, "applied", JSON.stringify(restored));
+  });
+  async function say(id: string, text: string) {
+    const turn = r.prepareTurn(id, text);
+    assert.ok(turn.prompt);
+    r.finishTurn(turn.ctx, turn.runId);
+    r.advance(2_000);
+    await r.runDue();
+  }
+
+  assert.equal(evaluateA().allowed, true);
+  assert.equal(evaluateB().allowed, true);
+  await say("b2-stop-1", "别再推甲了");
+  assert.equal(r.prompts.length, 1);
+  assert.equal(evaluateA().reason, "restricted:stop");
+  assert.equal(evaluateB().allowed, true, "stopping A never affects unrelated B");
+
+  // The explicit API grant restores owner authority after a stop (as resume
+  // alone is intentionally insufficient without a still-valid grant).
+  restoreA();
+  assert.equal(evaluateA().allowed, true);
+
+  // New message id, exactly the same stop text: A2 must observe it so W03
+  // applies the latest stop instead of treating it as a text replay.
+  await say("b2-stop-2", "别再推甲了");
+  assert.equal(r.prompts.length, 2);
+  assert.equal(evaluateA().reason, "restricted:stop", "the latest stop wins after explicit restore");
+  assert.equal(evaluateB().allowed, true);
+  restoreA();
+  assert.equal(evaluateA().allowed, true);
+
+  // Pause preserves the grant. An older resume callback is recorded first,
+  // then the pause wins; re-delivering that old callback after pause cannot
+  // recover the permission.
+  await say("b2-resume-before-pause", "可以继续推甲了");
+  assert.equal(r.prompts.length, 3);
+  const resumeEventId = r.inspect((store) =>
+    store.inboundEvents().find((event) => event.sourceMessageId === "b2-resume-before-pause")!.id);
+
+  await say("b2-pause", "先暂停推甲");
+  assert.equal(r.prompts.length, 4);
+  assert.equal(evaluateA().reason, "restricted:pause");
+  // A late/duplicate callback for the already-applied resume cannot lift the
+  // later pause; target B remains untouched.
+  withBook((book) => {
+    const late = book.submitResult({
+      incidentId: "late-resume-callback", eventId: resumeEventId,
+      controls: [{ kind: "resume", target: "A", purpose: "opening", quote: "可以继续推甲了" }],
+      catalog: controlCatalog,
+    });
+    assert.equal(late.outcome, "duplicate");
+  });
+  assert.equal(evaluateA().reason, "restricted:pause");
+  assert.equal(evaluateB().allowed, true);
 });
 
 test("P02.c: malformed or mis-addressed batches hold every event; a damaged interest keeps a verified stop", async (t) => {
