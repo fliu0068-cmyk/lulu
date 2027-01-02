@@ -104,7 +104,7 @@ node "$PROFILE_CLI" run "$PROFILE" "$OC" --previous-receiver-stopped
 
 默认不启用，原有预览路径、存储和分类器均不变。**普通发行宿主不读取 `LULU_LAYER10*` 临时环境变量，也不会因目录或 provision 残留而打开、创建或写入新账本；这些残留只应作为旧配置清理，不是开关。** 目前在隔离嵌入/测试中只能通过显式的 `ServiceOptions.layer10` 注入使用内部观察模块；不注入时没有第 10 层账本或联合观察任务。正式的能力配置与接线由 W12 承担，本批不提前接入。
 
-每个已核实档案/绑定对应一个 `lulu.layer10.v1` 账本。显式注入启用后，成功回答只登记待核对输入，按 1.5 秒静默、累计 3 条或首条后 5 秒合批，经现有模型路径调用一次 `observation.v1` 联合观察；结果只写成待核对提案/证据或保护性挂起，不直接写授权。控制语义、预算、Python、兴趣和真实发表仍属 W03/W04/W05/W06/W11。缺账本、身份/绑定或来源不符时拒绝或保留待核对，前台对话和原提醒路径继续。细节、精确写入范围和已知缺口见 [src/observation/README.md](src/observation/README.md)。
+每个已核实档案/绑定对应一个 `lulu.layer10.v1` 账本。显式注入启用后，成功回答只登记待核对输入，按 1.5 秒静默、累计 3 条或首条后 5 秒合批，经现有模型路径调用一次 `observation.v1` 联合观察；结果先写成待核对提案/证据或保护性挂起，并在同一 W01 事务内由 `core/controls` 按本人输入顺序应用为限定用途的许可/限制、局部暂缓和一次澄清（W03）。模型输出仍不能直接写授权；预算、Python、兴趣、候选与真实发表属 W04/W05/W06/W10/W11。缺账本、身份/绑定或来源不符时拒绝或保留待核对，前台对话和原提醒路径继续。细节、精确写入范围和已知缺口见 [src/observation/README.md](src/observation/README.md) 与 [core/controls/README.md](core/controls/README.md)。
 
 ## 可复现检查
 

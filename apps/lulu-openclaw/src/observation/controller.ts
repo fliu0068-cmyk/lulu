@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import { LayerStore, StorageError } from "../../core/index.ts";
+import { LayerStore, StorageError, applyObservationControls } from "../../core/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
 import type { Model } from "../model.ts";
@@ -35,6 +35,24 @@ export interface Layer10Options {
   /** Observation lease; should exceed the existing 20 s model timeout. */
   leaseMs?: number;
   busyTimeoutMs?: number;
+  /** W03: current content instance for a skip-once control (W10/W11 supply it). */
+  contentInstance?: (target: string, purpose: string) => string | undefined;
+  /** W03: context for ambiguities so a scoped hold/question can be created. */
+  ambiguity?: (context: {
+    incidentId: string; eventId: string; target: string; purpose: string; reason: string;
+  }) => {
+    question?: {
+      action: "close" | "skip" | "clarify";
+      yesMeaning?: "apply" | "keep" | "clarify";
+      noMeaning?: "apply" | "keep" | "clarify";
+      contentKey?: string;
+      expiresAt?: number;
+      questionVersion?: number;
+    };
+    closing?: boolean;
+    materialImpact?: boolean;
+    naturalReminder?: boolean;
+  } | undefined;
 }
 
 export interface Layer10Host {
@@ -831,10 +849,14 @@ export class Layer10Observer {
               }
             }
             // Protective placeholders only. W03 owns concrete control semantics.
+            const scopeCatalog = this.#catalog();
+            const scopeTarget = (target: string): string =>
+              target === "*" || scopeCatalog.globalTargets.includes(target) ? "*" : target;
             const groups = new Map<string, { target: string; purpose: string; kinds: Set<string> }>();
             for (const control of recorded.controls) {
-              const key = control.target + "\n" + control.purpose;
-              const group = groups.get(key) ?? { target: control.target, purpose: control.purpose, kinds: new Set<string>() };
+              const target = scopeTarget(control.target);
+              const key = target + "\n" + control.purpose;
+              const group = groups.get(key) ?? { target, purpose: control.purpose, kinds: new Set<string>() };
               group.kinds.add(control.kind);
               groups.set(key, group);
             }
@@ -849,14 +871,35 @@ export class Layer10Observer {
               }
             }
             for (const amend of recorded.amends) {
-              tx.putHold({ incidentId, targetId: amend.target, purpose: "all", reason: "verified_control:amend" });
+              tx.putHold({ incidentId, targetId: scopeTarget(amend.target), purpose: "all", reason: "verified_control:amend" });
             }
             for (const unresolved of recorded.unresolved) {
               const targets = unresolved.targets.length ? unresolved.targets : [UNBOUNDED_TARGET];
               for (const target of targets) {
-                tx.putHold({ incidentId, targetId: target, purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
+                tx.putHold({ incidentId, targetId: scopeTarget(target), purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
               }
             }
+            // W03: apply the verified controls, holds and clarification
+            // eligibility in this same B transaction. W02's inert evidence,
+            // derived proposals and protective placeholders above remain for
+            // audit; W03's tables are authoritative for purpose checks.
+            const firstUnresolved = recorded.unresolved[0];
+            const ambiguity = firstUnresolved && this.#options.ambiguity
+              ? this.#options.ambiguity({
+                incidentId, eventId: event.id, target: firstUnresolved.targets[0] ?? UNBOUNDED_TARGET,
+                purpose: firstUnresolved.purpose, reason: firstUnresolved.reason,
+              })
+              : undefined;
+            applyObservationControls(tx, {
+              incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
+              text: this.#texts.get(event.id), catalog: scopeCatalog,
+              controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
+              contentInstance: this.#options.contentInstance,
+              question: ambiguity?.question,
+              closing: ambiguity?.closing,
+              materialImpact: ambiguity?.materialImpact,
+              naturalReminder: ambiguity?.naturalReminder,
+            });
           }
         },
       });
