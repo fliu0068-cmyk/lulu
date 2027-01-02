@@ -174,6 +174,13 @@ function readStoredReport(plan: MigrationPlan): MigrationReport | undefined {
 
 // ---------------------------------------------------------------- copy ----
 
+function sameDayTotals(actual: Readonly<Record<string, number>>, expected: Readonly<Record<string, number>>): boolean {
+  const left = Object.keys(actual).sort();
+  const right = Object.keys(expected).sort();
+  return left.length === right.length && left.every((day, index) => day === right[index]
+    && Number(actual[day]) === Number(expected[day]));
+}
+
 function verifyPreviewCopied(plan: MigrationPlan): string[] {
   const issues: string[] = [];
   const db = new DatabaseSync(plan.targetFile, { readOnly: true, timeout: 100 });
@@ -203,7 +210,7 @@ function verifyPreviewCopied(plan: MigrationPlan): string[] {
     for (const row of db.prepare("SELECT localDay, count(*) AS n FROM legacy_preview_attempt GROUP BY localDay").all() as Row[]) {
       days[String(row.localDay)] = Number(row.n);
     }
-    if (JSON.stringify(days) !== JSON.stringify(plan.dayTotals)) issues.push("day_totals");
+    if (!sameDayTotals(days, plan.dayTotals)) issues.push("day_totals");
   } finally {
     db.close();
   }
@@ -258,7 +265,7 @@ function verifyLayerCopied(plan: MigrationPlan, quarantined: readonly Quarantine
         for (const row of db.prepare("SELECT day_id, count(*) AS n FROM opening_attempt GROUP BY day_id").all() as Row[]) {
           days[String(row.day_id)] = Number(row.n);
         }
-        if (JSON.stringify(days) !== JSON.stringify(plan.dayTotals)) issues.push("day_totals");
+        if (!sameDayTotals(days, plan.dayTotals)) issues.push("day_totals");
       }
       if (names.has("job")) {
         const jobs = new Set((db.prepare("SELECT job_id, step_id, meter FROM job").all() as Row[])
@@ -466,13 +473,20 @@ function freezePhase(options: MigrationOptions, plan: MigrationPlan, now: () => 
   return frozen;
 }
 
-function targetScope(targetFile: string): { ledgerRevision: number; inputSeq: number; revocationSeq: number } {
+function targetScope(targetFile: string): {
+  ledgerRevision: number; inputSeq: number; revocationSeq: number; budgetRevision: number;
+} {
   const db = new DatabaseSync(targetFile, { readOnly: true, timeout: 100 });
   try {
     const row = db.prepare("SELECT ledger_revision, input_seq, revocation_seq FROM scope_state WHERE id = 1").get() as Row | undefined;
     if (!row) throw new StorageError("invalid", "Target scope state is missing");
+    const names = tableNames(db);
+    const budget = names.has("budget_meta")
+      ? db.prepare("SELECT revision FROM budget_meta WHERE id = 1").get() as Row | undefined
+      : undefined;
     return {
       ledgerRevision: Number(row.ledger_revision), inputSeq: Number(row.input_seq), revocationSeq: Number(row.revocation_seq),
+      budgetRevision: Number(budget?.revision ?? 0),
     };
   } finally {
     db.close();
@@ -519,6 +533,7 @@ function cutoverPhase(options: MigrationRunOptions, plan: MigrationPlan, now: ()
   const at = now();
   const cutover: MigrationPlan = {
     ...plan, phase: "cutover", cutoverGeneration: generation, cutoverRevision: scope.ledgerRevision,
+    cutoverBudgetRevision: scope.budgetRevision,
     recoveryLogPosition: scope.inputSeq, updatedAt: at,
   };
   writePlan(planFileOf(options), cutover);

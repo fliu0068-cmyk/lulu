@@ -175,7 +175,7 @@ function usageView(db: DatabaseSync, now: number): OwnerUsageView {
   const date = localDate(timeZone, now);
   const open = db.prepare("SELECT day_id FROM budget_day WHERE state = 'open' ORDER BY starts_at DESC LIMIT 1").get() as Row | undefined;
   const dayId = open ? String(open.day_id) : date;
-  const entries = rows(db, "SELECT meter, state, count(*) AS n FROM budget_entry WHERE day_id = ? GROUP BY meter, state", [dayId]);
+  const entries = rows(db, "SELECT meter, state, SUM(count) AS n FROM budget_entry WHERE day_id = ? GROUP BY meter, state", [dayId]);
   const bucket = new Map<string, { reserved: number; started: number; settled: number; unknown: number; released: number }>();
   for (const meter of METERS) bucket.set(meter, { reserved: 0, started: 0, settled: 0, unknown: 0, released: 0 });
   for (const row of entries) {

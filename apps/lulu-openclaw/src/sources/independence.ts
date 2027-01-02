@@ -43,6 +43,31 @@ export function roleApplies(record: Pick<SourceRecord, "role" | "roleScope">, do
   return record.roleScope.some((scope) => scope.trim().toLowerCase() === wanted);
 }
 
+/**
+ * Identity/qualification evidence required before a record can contribute an
+ * independent support. Missing or defaulted identity metadata (an unknown
+ * publisher/role, no origin family, unknown lineage or an official role with
+ * no declared duty scope) is never assumed verified. A known origin family
+ * alone, even when it is just the host domain, does not create independence.
+ */
+export function isSourceIdentityQualified(record: Pick<SourceRecord,
+  "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage">): boolean {
+  const publisher = record.publisher.trim();
+  if (!record.sourceId.trim() || !publisher || publisher.toLowerCase() === "unknown") return false;
+  if (record.role === "unknown") return false;
+  if (record.role === "official" && !record.roleScope.some((scope) => scope.trim() !== "")) return false;
+  const family = record.originFamily;
+  if (family === null || family.trim() === "") return false;
+  if (record.lineage === "unknown") return false;
+  return true;
+}
+
+/** A qualified source with a known origin family can add one independent vote. */
+export function isIndependentSource(record: Pick<SourceRecord,
+  "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage">): boolean {
+  return isSourceIdentityQualified(record);
+}
+
 export function summarizeIndependence(
   records: readonly SourceRecord[],
   context: SourceSupportContext = {},
@@ -52,9 +77,9 @@ export function summarizeIndependence(
   const entries: SourceSupportEntry[] = [];
   for (const record of records) {
     const family = record.originFamily;
-    const independent = family !== null && record.lineage !== "unknown";
+    const independent = isIndependentSource(record);
     if (independent) {
-      if (!families.includes(family)) families.push(family);
+      if (family !== null && !families.includes(family)) families.push(family);
     } else {
       unknownOriginCount += 1;
     }

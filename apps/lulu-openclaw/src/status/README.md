@@ -14,7 +14,9 @@ submits, pending/unverified input, and the allowed corrections/next steps.
 - The function only issues `SELECT` statements. It never re-reads a source,
   sends, retries, extends or clears a limit, releases a hold/restriction or
   grants a permission. Budget usage is computed from `budget_*` rows without
-  advancing the W04 calendar.
+  advancing the W04 calendar. Meter totals sum each entry's `count` units
+  (`SUM(count)` per meter/state), so a multi-unit reservation is reported as
+  that many used units rather than one row.
 - Distinct reasons are kept for pending confirmation, unverified input,
   scoped holds, stop/pause restrictions, exhausted quotas, source failure,
   unknown submits and per-capability readiness. `explanations` records that

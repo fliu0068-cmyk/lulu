@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS reflection_attribution (
   conditions_json TEXT NOT NULL,
   member_actions_json TEXT NOT NULL,
   summary_actions_json TEXT NOT NULL,
+  provisional INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   UNIQUE (task_id, gap_id)
 );
@@ -126,6 +127,7 @@ CREATE TABLE IF NOT EXISTS reflection_strategy_suggestion (
   target TEXT NOT NULL,
   question_id TEXT,
   experience_id TEXT,
+  experience_revision INTEGER,
   trigger TEXT NOT NULL,
   input_versions_digest TEXT NOT NULL,
   kind TEXT NOT NULL,
