@@ -3,7 +3,8 @@ import { mkdirSync, lstatSync, readdirSync, unlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  Initiative, type Opening, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
+  Initiative, type Opening, type OpeningBook, type OpeningCompareResult, type Receipt, type ResearchBook,
+  type ResearchCycleResult, type Turn,
 } from "../core/index.ts";
 import { main, sessionKey, ownerSource, weixinMessageId, type Config, type TurnContext } from "./config.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
@@ -47,6 +48,17 @@ export interface ServiceResearchOptions {
   intervalMinutes?: number;
 }
 
+export interface ServiceOpeningsOptions {
+  /**
+   * Explicitly constructed layer-10 opening competition (W10). It never
+   * publishes: each wake returns at most one disposable proposal for W11 and
+   * must be wired to a publisher separately.
+   */
+  scheduler: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+  /** Optional opening wake period; defaults to 30 minutes. */
+  intervalMinutes?: number;
+}
+
 export interface ServiceOptions {
   /**
    * Explicit opt-in for the layer-10 joint observation capability. When it is
@@ -61,6 +73,12 @@ export interface ServiceOptions {
    * the preview behavior is unchanged.
    */
   research?: ServiceResearchOptions;
+  /**
+   * Explicit opt-in for layer-10 opening competition. It is independent from
+   * preview `review()` and from research scheduling. When omitted the preview
+   * behavior is unchanged.
+   */
+  openings?: ServiceOpeningsOptions;
 }
 
 function fingerprint(values: unknown[]) {
@@ -111,7 +129,9 @@ export class Service {
   #inboxError = false;
   #review?: AbortController;
   #researchRun?: AbortController;
+  #openingsRun?: AbortController;
   readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  readonly #openings?: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   readonly #layer10?: Layer10Observer;
@@ -133,6 +153,13 @@ export class Service {
       const period = (options.research.intervalMinutes ?? 30) * 60_000;
       // Research is scheduled even when preview openings are disabled.
       port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+    }
+    if (options.openings) {
+      this.#openings = options.openings.scheduler;
+      const period = (options.openings.intervalMinutes ?? 30) * 60_000;
+      // W10 competition is scheduled independently; it only produces
+      // disposable proposals and never publishes by itself.
+      port.schedule({ id: "lulu-openings", delayMs: period, everyMs: period, run: () => this.openings() });
     }
     if (c.proactive) {
       if (c.weixin) {
@@ -245,6 +272,8 @@ export class Service {
     // so the next wake re-authorizes and invalidates old derived evidence.
     this.#researchRun?.abort();
     this.#research?.sessionReset();
+    this.#openingsRun?.abort();
+    this.#openings?.sessionReset();
   }
 
   close() {
@@ -253,6 +282,8 @@ export class Service {
     this.#layer10?.shutdown();
     this.#researchRun?.abort();
     this.#research?.abort();
+    this.#openingsRun?.abort();
+    this.#openings?.abort();
   }
 
   /**
@@ -275,6 +306,30 @@ export class Service {
       return;
     } finally {
       if (this.#researchRun === controller) this.#researchRun = undefined;
+    }
+  }
+
+  /**
+   * Explicit opt-in opening competition wake (W10). It never publishes; the
+   * returned proposal is disposable and must be verified/claimed by W11.
+   */
+  async openings(): Promise<OpeningCompareResult | undefined> {
+    const port = this.#port;
+    const scheduler = this.#openings;
+    if (!scheduler || this.#closed || this.#openingsRun || port.signal.aborted) return;
+    const controller = new AbortController();
+    this.#openingsRun = controller;
+    try {
+      const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
+      if (result.outcome === "say" || result.outcome === "defer" || result.outcome === "skip") {
+        port.log("openings-" + result.outcome);
+      }
+      return result;
+    } catch {
+      port.log("openings-unavailable");
+      return;
+    } finally {
+      if (this.#openingsRun === controller) this.#openingsRun = undefined;
     }
   }
 

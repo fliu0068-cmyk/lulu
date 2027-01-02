@@ -1,5 +1,6 @@
 import { Ledger, type Work } from "./ledger.ts";
 import type { ResearchCycleResult, ResearchBook } from "./research/index.ts";
+import type { OpeningBook, OpeningCompareResult } from "./openings/index.ts";
 import { digest, original, policy, safeText, time } from "./policy.ts";
 import type {
   Change, CycleResult, Host, InitiativeOptions, Opening, Original, Persona, Receipt, Turn, View,
@@ -37,14 +38,25 @@ export interface InitiativeResearchOptions {
   readonly research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
 }
 
+/**
+ * Explicit opt-in for the layer-10 unified opening competition. When
+ * `openings` is omitted the preview selector and `cycle` path are unchanged,
+ * and no opening candidate store or model compare is touched.
+ */
+export interface InitiativeOpeningsOptions {
+  readonly openings?: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+}
+
 export class Initiative {
   readonly #ledger: Ledger;
   readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  readonly #openings?: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
   #running: { controller: AbortController; work: Work } | undefined;
 
-  constructor(options: InitiativeOptions & InitiativeResearchOptions) {
+  constructor(options: InitiativeOptions & InitiativeResearchOptions & InitiativeOpeningsOptions) {
     this.#ledger = new Ledger(options, policy(options.policy));
     this.#research = options.research;
+    this.#openings = options.openings;
   }
 
   /** Withhold publication immediately, even while the foreground reply is streaming. */
@@ -79,8 +91,10 @@ export class Initiative {
     try {
       if (active) this.#ledger.release(active.work);
     } finally {
-      // The research hook is opt-in and separate from opening work.
+      // The research and openings hooks are opt-in and separate from the
+      // preview opening selector.
       this.#research?.abort();
+      this.#openings?.abort();
       db.close();
     }
   }
@@ -95,6 +109,18 @@ export class Initiative {
     if (!this.#research) return { wake: "idle", steps: [], reasons: ["disabled"] };
     if (signal?.aborted) return { wake: "cancelled", steps: [], reasons: ["aborted"] };
     return this.#research.cycle(signal);
+  }
+
+  /**
+   * Explicit opt-in layer-10 opening wake. It compares the unified candidate
+   * pool and returns at most one disposable proposal for W11; it never
+   * publishes, never claims a W01 attempt and never touches preview `cycle`.
+   * Without an injected opening book this is a no-op.
+   */
+  async openingsCycle(signal?: AbortSignal): Promise<OpeningCompareResult | undefined> {
+    if (!this.#openings) return undefined;
+    if (signal?.aborted) return undefined;
+    return this.#openings.cycle(signal);
   }
 
   /** One wake considers at most one topic. The host owns the timer and reminders. */
