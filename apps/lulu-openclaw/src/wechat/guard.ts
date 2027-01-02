@@ -236,6 +236,9 @@ export class HandoffGuard {
     const latest = await this.#loadLatest(structuredClone(before.attempt));
     const record = this.#store.get(attemptId);
     if (!record) return { kind: "block", attemptId, reasons: ["attempt-disappeared"] };
+    if (record.state === "superseded") {
+      return { kind: "reconcile-only", attemptId, reasons: ["attempt-superseded"] };
+    }
     if (record.handoff !== "not_handed") {
       record.state = "reconciling";
       record.updatedAt = this.#now();

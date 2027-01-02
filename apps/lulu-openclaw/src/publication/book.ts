@@ -812,11 +812,11 @@ export class PublicationBook {
         if (!timing.allowed) reason = timing.reason ?? "timing_denied";
       }
       let downgraded = false;
-      if (reason === null && deliver) {
-        if (this.#externalPolicy) {
-          if (!finalPolicyEval) {
-            reason = "external_policy_unknown";
-          } else if (finalPolicyEval.decision === "sync") {
+      if (reason === null && this.#externalPolicy) {
+        if (!finalPolicyEval) {
+          reason = "external_policy_unknown";
+        } else if (deliver) {
+          if (finalPolicyEval.decision === "sync") {
             finalExternalDecision = "sync";
             finalExternalReason = finalPolicyEval.reason;
           } else if (finalPolicyEval.decision === "main_only_fallback") {
@@ -831,6 +831,17 @@ export class PublicationBook {
             reason = "external_" + finalPolicyEval.decision
               + (finalPolicyEval.reason ? ":" + finalPolicyEval.reason : "");
           }
+        } else if (finalPolicyEval.decision === "main_only_fallback"
+          || finalPolicyEval.decision === "not_requested") {
+          // A main-only/not_requested attempt can remain main-only; this never
+          // upgrades it to external delivery.
+          finalExternalDecision = finalPolicyEval.decision;
+          finalExternalReason = finalPolicyEval.reason;
+        } else if (finalPolicyEval.decision !== "sync") {
+          // Fresh blocking/deferral decisions also stop an already-planned
+          // main-session call (for example pet went offline or mute enabled).
+          reason = "external_" + finalPolicyEval.decision
+            + (finalPolicyEval.reason ? ":" + finalPolicyEval.reason : "");
         }
       }
       if (reason) {
