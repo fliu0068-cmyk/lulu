@@ -790,7 +790,7 @@ test("P01.b: foreground failure or observation failure never replays the foregro
   assert.equal(pythonless.service.layer10State()!.pending, 0);
 });
 
-test("a verified staged input invalidates open drafts without persisting the body", async (t) => {
+test("A3 webchat stage has no persistent draft effect until paired-device admission", async (t) => {
   const r = rig(t);
   const state = r.service.layer10State()!;
   const store = LayerStore.open({
@@ -802,11 +802,33 @@ test("a verified staged input invalidates open drafts without persisting the bod
 
   const raw = { sessionKey, messageId: "m-draft", senderId: "client", channel: "webchat", content: "新消息", isGroup: false };
   r.service.stage(raw, { ...raw, channelId: "webchat" });
-  const after = r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
-  assert.equal(after.drafts[0]!.state, "invalidated");
-  assert.equal(after.drafts[0]!.reason, "staged_input");
+  const snapshot = () => r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
+  let after = snapshot();
+  assert.equal(after.drafts[0]!.state, "open", "unverified webchat staging has no persistent effect");
   assert.equal(after.events.length, 0, "stage keeps only source metadata; prepare registers the event");
-  assert.ok(r.logs.includes("layer10-draft-invalidated"));
+  assert.equal(r.logs.includes("layer10-draft-invalidated"), false);
+  const baseCtx = {
+    ...main, trigger: "user", sessionId: "session", channel: "webchat", senderId: "client",
+  };
+  assert.equal(r.service.prepare({}, { ...baseCtx, requesterDeviceId: "not-paired", runId: "run-wrong" }), undefined);
+  after = snapshot();
+  assert.equal(after.drafts[0]!.state, "open", "a non-owner webchat request cannot invalidate the draft");
+  assert.equal(after.events.length, 0);
+  assert.equal(r.service.prepare({}, { ...baseCtx, runId: "run-missing-device" }), undefined);
+  after = snapshot();
+  assert.equal(after.drafts[0]!.state, "open", "missing device identity cannot invalidate the draft");
+  assert.equal(after.events.length, 0);
+
+  const verified = { ...baseCtx, requesterDeviceId: DEVICE, runId: "run-verified" };
+  assert.ok(r.service.prepare({ currentUserMessageId: "m-draft" }, verified));
+  after = snapshot();
+  assert.equal(after.drafts[0]!.state, "invalidated");
+  assert.ok(["new_input", "session_changed"].includes(after.drafts[0]!.reason!),
+    "verified admission invalidates the draft, with new_input or the first-session reason");
+  assert.equal(after.events.length, 1);
+  assert.equal(after.events[0]!.sourceMessageId, "m-draft");
+  assert.equal(JSON.stringify(after.events).includes("新消息"), false, "the staged body is never persisted");
+  assert.equal(r.logs.includes("layer10-draft-invalidated"), false);
 
   // Reset changes the session generation and leaves the stored input protected.
   const run = r.prepareTurn("m1", "重置前的话");
@@ -815,7 +837,141 @@ test("a verified staged input invalidates open drafts without persisting the bod
   r.service.reset();
   const reset = r.service.layer10State()!;
   assert.notEqual(reset.sessionEpoch, before);
-  assert.equal(r.inspect((store) => store.inboundEvents().length), 1);
+  assert.equal(r.inspect((store) => store.inboundEvents().length), 2);
+});
+
+test("A3 webchat same-id conflict cannot invalidate open drafts", async (t) => {
+  const r = rig(t);
+  const state = r.service.layer10State()!;
+  const store = LayerStore.open({
+    file: state.file, scopeRef: state.scopeRef, bindingEpoch: state.bindingEpoch, create: false,
+  });
+  store.createDraft({ contentEventId: "content-conflict", effectiveVersion: "v1" });
+  store.close();
+  const raw = { sessionKey, messageId: "m-conflict", senderId: "client", channel: "webchat", content: "第一版", isGroup: false };
+  const transport = { ...raw, channelId: "webchat" };
+  r.service.stage(raw, transport);
+  r.service.stage({ ...raw, content: "冲突版本" }, transport);
+  let after = r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
+  assert.equal(after.drafts[0]!.state, "open");
+  assert.equal(after.events.length, 0);
+  r.service.prepare({ currentUserMessageId: "m-conflict" }, {
+    ...main, requesterDeviceId: DEVICE, trigger: "user", runId: "run-conflict",
+    sessionId: "session", channel: "webchat", senderId: "client",
+  });
+  after = r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
+  assert.equal(after.drafts[0]!.state, "open");
+  assert.equal(after.events.length, 0);
+});
+
+test("A3 trusted weixin staging still invalidates early; wrong sender or group is refused", async (t) => {
+  const r = rig(t, { config: { weixin: w } });
+  const state = r.service.layer10State()!;
+  const store = LayerStore.open({
+    file: state.file, scopeRef: state.scopeRef, bindingEpoch: state.bindingEpoch, create: false,
+  });
+  store.createDraft({ contentEventId: "content-weixin", effectiveVersion: "v1" });
+  store.close();
+  const badSender = {
+    sessionKey, messageId: "wx-bad", senderId: "other", channel: w.channel, content: "微信消息", isGroup: false,
+  };
+  r.service.stage(badSender, {
+    ...badSender, channelId: w.channel, accountId: w.accountId, conversationId: badSender.senderId,
+  });
+  const badAccount = {
+    sessionKey, messageId: "wx-wrong-account", senderId: w.senderId, channel: w.channel,
+    content: "微信消息", isGroup: false,
+  };
+  r.service.stage(badAccount, {
+    ...badAccount, channelId: w.channel, accountId: "other-account", conversationId: w.senderId,
+  });
+  const group = {
+    sessionKey, messageId: "wx-group", senderId: w.senderId, channel: w.channel, content: "微信消息", isGroup: true,
+  };
+  r.service.stage(group, {
+    ...group, channelId: w.channel, accountId: w.accountId, conversationId: group.senderId,
+  });
+  let after = r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
+  assert.equal(after.drafts[0]!.state, "open");
+  assert.equal(after.events.length, 0);
+  r.stageWeixin("wx-staged", "微信新消息");
+  after = r.inspect((store) => ({ drafts: store.drafts(), events: store.inboundEvents() }));
+  assert.equal(after.drafts[0]!.state, "invalidated");
+  assert.equal(after.drafts[0]!.reason, "staged_input");
+  assert.equal(after.events.length, 0);
+});
+
+test("A3 old-session replay/conflict cannot switch epoch or interrupt a newer in-flight observation", async (t) => {
+  const r = rig(t);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    if (request.events.some((event) => event.text === "第二条")) {
+      started.resolve();
+      await release.promise;
+    }
+    return { format: "observation.v1", items: request.events.map((event) => itemFor(event)) };
+  });
+  const firstCtx = { ...main, requesterDeviceId: DEVICE, trigger: "user", runId: "run-s1", sessionId: "session-1" };
+  assert.ok(r.service.prepare({ currentUserMessage: "第一条", currentUserMessageId: "m1" }, firstCtx));
+  r.service.finish(success, { ...firstCtx, completedTurn: { sessionId: "session-1", entryId: "entry-s1" } });
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.inspect((store) => store.inboundEvents()[0]!.status), "applied");
+
+  const secondCtx = { ...main, requesterDeviceId: DEVICE, trigger: "user", runId: "run-s2", sessionId: "session-2" };
+  assert.ok(r.service.prepare({ currentUserMessage: "第二条", currentUserMessageId: "m2" }, secondCtx));
+  r.service.finish(success, { ...secondCtx, completedTurn: { sessionId: "session-2", entryId: "entry-s2" } });
+  r.advance(2_000);
+  const running = r.runDue();
+  await started.promise;
+
+  const replayCtx = { ...firstCtx, runId: "run-s1-replay" };
+  assert.ok(r.service.prepare({ currentUserMessage: "第一条", currentUserMessageId: "m1" }, replayCtx));
+  r.service.finish(success, {
+    ...replayCtx, completedTurn: { sessionId: "session-1", entryId: "entry-s1-replay" },
+  });
+  assert.ok(r.service.prepare({ currentUserMessage: "完全不同的旧内容", currentUserMessageId: "m1" }, {
+    ...firstCtx, runId: "run-s1-conflict",
+  }));
+  release.resolve();
+  await running;
+
+  let state = r.service.layer10State()!;
+  assert.equal(state.batches.at(-1)!.outcome, "applied");
+  assert.equal(state.counts.unverified, 0);
+  assert.equal(state.counts.duplicates, 1);
+  assert.equal(state.counts.conflicts, 1);
+  let events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.find((event) => event.sourceMessageId === "m2")!.status, "applied");
+  assert.equal(events.filter((event) => event.sourceMessageId === "m1").length, 1,
+    "the conflicting old id is isolated and creates no new event");
+
+  r.restart();
+  r.advance(1_000);
+  assert.ok(r.service.prepare({ currentUserMessage: "第一条", currentUserMessageId: "m1" }, {
+    ...firstCtx, runId: "run-s1-restart",
+  }));
+  r.advance(2_000);
+  await r.runDue();
+  state = r.service.layer10State()!;
+  assert.equal(state.counts.duplicates, 1);
+  assert.equal(state.counts.observationCalls, 0);
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 2);
+  assert.ok(events.every((event) => event.status === "applied"));
+
+  // A real new session with a new id still changes the host generation and is
+  // observed (including same text as an old applied event).
+  const thirdCtx = { ...firstCtx, runId: "run-s3", sessionId: "session-3" };
+  assert.ok(r.service.prepare({ currentUserMessage: "第一条", currentUserMessageId: "m3" }, thirdCtx));
+  r.service.finish(success, { ...thirdCtx, completedTurn: { sessionId: "session-3", entryId: "entry-s3" } });
+  r.advance(2_000);
+  await r.runDue();
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 3);
+  assert.equal(events.find((event) => event.sourceMessageId === "m3")!.status, "applied");
 });
 
 test("conflicting controls and unresolved targets become protective holds, never authority", async (t) => {

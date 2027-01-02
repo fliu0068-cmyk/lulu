@@ -56,8 +56,8 @@ busy store cannot hold the foreground hook for long.
 
 | Hook / entry | Layer-10 action |
 | --- | --- |
-| `before_dispatch` → `Service.stage` | After the existing owner/source checks, a new (not already present) source key calls `LayerStore.invalidateDrafts("staged_input")`. The staged body is **not** persisted. |
-| `before_prompt_build` → `Service.prepare` | Authenticated owner input calls `registerInbound` (dedupe, `input_seq`, `session_epoch`, `registered` status, draft invalidation in one W01 A transaction). A changed host session calls `beginSession`. Missing source id/text or an oversized input leaves a protective hold instead of forging an event. No model, network or Python is awaited. |
+| `before_dispatch` → `Service.stage` | Trusted configured-Weixin staging that passes account/sender/group checks may call `invalidateDrafts("staged_input")` for a new source key. Webchat staging carries no verified device identity, so it only keeps an in-memory join candidate and **never** changes persistent drafts or the store. The staged body is not persisted. |
+| `before_prompt_build` → `Service.prepare` | Authenticated owner input calls `registerInbound` (dedupe, `input_seq`, `session_epoch`, `registered` status, draft invalidation in one W01 A transaction); verified webchat drafts are invalidated here as `new_input`. A new source key in a changed host session calls `beginSession`. An existing source key is checked for pure replay/conflict before any session epoch change, so an old-session replay cannot interrupt current work. Missing source id/text or an oversized input leaves a protective hold instead of forging an event. No model, network or Python is awaited. |
 | `agent_end` → `Service.finish` | After the existing successful-completion/anchor checks, the event becomes `ready` and its completion anchor is recorded. Failed or incomplete turns leave it `registered` (protected). No automatic foreground replay. |
 | `before_reset` → `Service.reset` | Aborts the in-flight observation, calls `beginSession` with a new generation and holds ready inputs from the old generation as `unverified` (`session_reset`). |
 | service `stop` → `Service.close` | Aborts in-flight work and closes the store. The store is not bumped on shutdown; a same-session restart keeps the parent-free session state. |
@@ -143,9 +143,12 @@ shared limit is invented here.
 All layer-10 writes go through the W01 `LayerStore`; `core/store` is unchanged.
 The observer writes only:
 
-1. `invalidateDrafts("staged_input")` at stage for a new source key.
-2. `registerInbound` at prepare, `beginSession` on a host session change, and
-   `setInboundStatus(..., "ready")` plus `recordContribution` at finish.
+1. `invalidateDrafts("staged_input")` at trusted Weixin stage for a new source
+   key; unverified webchat stage never writes. A verified webchat new input
+   invalidates through `registerInbound` at prepare (`new_input`).
+2. `registerInbound` at prepare; `beginSession` only for a new source key when
+   the host session changes; pure replay/conflict does not switch the epoch.
+   Then `setInboundStatus(..., "ready")` plus `recordContribution` at finish.
 3. `recordContribution` for the completion anchor:
    `rootType: "inbound"`, `rootId: <event>`, purpose `observation.completion`,
    subject `host`, signal `completion_anchor`, no quote/excerpt.
