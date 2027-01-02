@@ -97,6 +97,164 @@
         "minLength": 1,
         "maxLength": 1500
       },
+      "layer10": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1
+          },
+          "observation": {
+            "type": "boolean"
+          },
+          "learning": {
+            "type": "boolean"
+          },
+          "research": {
+            "type": "boolean"
+          },
+          "reflection": {
+            "type": "boolean"
+          },
+          "opening": {
+            "type": "boolean"
+          },
+          "weixin_delivery": {
+            "type": "boolean"
+          },
+          "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "plannedModelTotal": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "researchModel": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 60
+              },
+              "openingModel": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 40
+              },
+              "externalRead": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 12
+              },
+              "openingAttempt": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  2,
+                  10
+                ]
+              },
+              "observationModel": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 100000
+              }
+            }
+          },
+          "query": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "publicScope": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                }
+              },
+              "timeWindows": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "startHour",
+                    "endHour"
+                  ],
+                  "properties": {
+                    "startHour": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 23
+                    },
+                    "endHour": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 23
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "retention": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "interestExcerptDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "feedbackDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "researchExcerptDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "draftDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "suggestionDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              }
+            }
+          },
+          "store": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "root": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "provision": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
       "publicSources": {
         "type": "array",
         "maxItems": 24,

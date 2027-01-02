@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPairable, checkWeixin, prepareWeixin, weixinChannelMatches } from "./weixin.mjs";
 import { calendar, policy } from "../../apps/lulu-openclaw/core/policy.ts";
+import { layer10Policy } from "../../apps/lulu-openclaw/src/config.ts";
 
 export const hostVersion = "2026.12.23";
 export const weixinVersion = "2.4.10";
@@ -58,7 +59,8 @@ function extension(dir, name, version, id) {
 
 function settings(input) {
   ownFields(input, ["ownerId", "deviceId", "macNodeId", "port", "model", "proactive",
-    "policy", "publicSources", "intervalMinutes", "persona", "weixin", "deliver", "weixinPlugin", "searchPlugin"]);
+    "policy", "publicSources", "intervalMinutes", "persona", "weixin", "deliver", "weixinPlugin", "searchPlugin",
+    "layer10"]);
   check(typeof input.ownerId === "string" && textId.test(input.ownerId), "Choose a stable owner ID.");
   check(typeof input.deviceId === "string" && devicePattern.test(input.deviceId),
     "Choose the operator device ID from the pet.");
@@ -82,6 +84,10 @@ function settings(input) {
     check(input.policy && Object.getPrototypeOf(input.policy) === Object.prototype, "Invalid initiative policy.");
     calendar(policy(input.policy));
   }
+  // The generator, manifest, parser and effective policy share one
+  // validation path: new capabilities default off, the preview dailyLimit
+  // must stay 0..10, and the planned model total (max 100) is separate.
+  layer10Policy({ layer10: input.layer10, policy: input.policy });
   if (input.searchPlugin !== undefined) extension(input.searchPlugin, "@openclaw/duckduckgo-plugin", hostVersion, "duckduckgo");
   check(input.publicSources === undefined || (Array.isArray(input.publicSources) &&
     (input.publicSources.length === 0 || input.searchPlugin)), "Public research needs a configured search provider.");

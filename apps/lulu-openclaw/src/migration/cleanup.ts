@@ -1,0 +1,705 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { StorageError } from "../../core/store/errors.ts";
+import type { LayerStore } from "../../core/store/store.ts";
+import type { LayerTx } from "../../core/store/tx.ts";
+import { appendIncrement } from "./journal.ts";
+import {
+  CLEANUP_COPY_CATEGORIES, CLEANUP_EXPIRY_STEPS, CLEANUP_FORGET_STEPS, MIGRATION_SCHEMA,
+  type CleanupCopyCategory, type CleanupCopyState,
+} from "./schema.ts";
+
+type Row = Record<string, unknown>;
+
+export type CleanupState = "disabled" | "clearing" | "partial" | "complete";
+
+export interface CleanupRetention {
+  readonly interestExcerptDays?: number;
+  readonly researchDays?: number;
+  readonly draftDays?: number;
+  readonly suggestionDays?: number;
+  readonly feedbackDays?: number;
+}
+
+export interface ForgetOptions {
+  readonly store: LayerStore;
+  readonly now?: number;
+  readonly targetId?: string;
+  readonly evidenceRoots?: readonly string[];
+  readonly experienceIds?: readonly string[];
+  readonly attemptIds?: readonly string[];
+  readonly contentKeys?: readonly string[];
+  readonly reason?: string;
+  /** Append a deletion increment to this safety journal (separate file). */
+  readonly journalFile?: string;
+}
+
+export interface ForgetResult {
+  readonly runId: string;
+  readonly state: CleanupState;
+  readonly revokedRoots: number;
+  readonly invalidatedEvidence: number;
+  readonly invalidatedDerived: number;
+  readonly copiedSteps: readonly string[];
+}
+
+export interface CleanupRunOptions {
+  readonly now?: () => number;
+  readonly retention?: CleanupRetention;
+  /** Stop after this many steps; progress is committed step by step. */
+  readonly haltAfter?: number;
+}
+
+export interface CleanupRunOutcome {
+  readonly state: CleanupState;
+  readonly processed: number;
+  readonly halted: boolean;
+  readonly runs: readonly CleanupRunStatus[];
+}
+
+export interface CleanupRunStatus {
+  readonly runId: string;
+  readonly kind: string;
+  readonly state: CleanupState;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+  readonly cursor: number;
+  readonly reason: string | null;
+}
+
+export interface CleanupStatus {
+  readonly state: CleanupState;
+  readonly runs: readonly CleanupRunStatus[];
+  readonly copies: readonly { category: string; state: CleanupCopyState; note: string | null }[];
+  readonly unverifiedCopies: readonly string[];
+  readonly notes: readonly string[];
+}
+
+const DAY_MS = 86_400_000;
+
+function has(db: DatabaseSync, table: string): boolean {
+  return !!db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table);
+}
+
+function ensureW12(db: DatabaseSync): void {
+  db.exec(MIGRATION_SCHEMA);
+}
+
+function placeholders(values: readonly unknown[]): string {
+  return values.map(() => "?").join(",");
+}
+
+// ------------------------------------------------------------- forget -----
+
+export interface ForgetSelectors {
+  readonly targetId?: string;
+  readonly evidenceRoots?: readonly string[];
+  readonly experienceIds?: readonly string[];
+  readonly attemptIds?: readonly string[];
+  readonly contentKeys?: readonly string[];
+}
+
+/** Logical invalidation for a whole-item forget. Everything here is inside
+ * the caller's single writable transaction; physical removal is a later,
+ * restartable cleanup step. */
+export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: number): {
+  revokedRoots: number; invalidatedEvidence: number; invalidatedDerived: number;
+} {
+  const db = tx.db;
+  ensureW12(db);
+  const roots = [...new Set(selectors.evidenceRoots ?? [])];
+  const target = selectors.targetId;
+  const experienceIds = [...new Set(selectors.experienceIds ?? [])];
+  const attemptIds = [...new Set(selectors.attemptIds ?? [])];
+  const contentKeys = [...new Set(selectors.contentKeys ?? [])];
+  let invalidatedEvidence = 0;
+  let invalidatedDerived = 0;
+  for (const root of roots) {
+    const evidence = has(db, "evidence_use")
+      ? Number((db.prepare("SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND state = 'current'").get(root) as Row).n) : 0;
+    if (evidence > 0 || (has(db, "derived_object") && db.prepare("SELECT 1 AS ok FROM derived_object WHERE id = ? LIMIT 1").get(root))) {
+      try {
+        const result = tx.revoke({ targetType: "evidence_root", targetId: root, reason: "owner_forget" });
+        invalidatedEvidence += result.invalidatedEvidence;
+        invalidatedDerived += result.invalidatedDerived;
+        continue;
+      } catch { /* fall through to a direct invalidation for a legacy root */ }
+    }
+    if (has(db, "evidence_use")) {
+      invalidatedEvidence += Number(db.prepare("UPDATE evidence_use SET state = 'invalid', invalidated_at = ? WHERE root_id = ? AND state = 'current'")
+        .run(now, root).changes);
+    }
+    if (has(db, "derived_object")) {
+      invalidatedDerived += Number(db.prepare("UPDATE derived_object SET state = 'invalid', invalidated_at = ? WHERE state = 'current' AND (payload LIKE ? OR id = ?)")
+        .run(now, `%${root}%`, root).changes);
+    }
+    if (has(db, "replay_mark")) {
+      db.prepare("INSERT OR IGNORE INTO replay_mark(key, first_at, seq, reason) VALUES (?, ?, ?, 'owner_forget')")
+        .run(`evidence_root:${root}`, now, Number((db.prepare("SELECT revocation_seq AS s FROM scope_state WHERE id = 1").get() as Row).s));
+    }
+  }
+  if (target !== undefined) {
+    if (has(db, "control_question")) db.prepare("DELETE FROM control_question WHERE target_id = ?").run(target);
+    if (has(db, "control_subscription")) db.prepare("DELETE FROM control_subscription WHERE target_id = ?").run(target);
+    if (has(db, "control_skip")) db.prepare("DELETE FROM control_skip WHERE target_id = ?").run(target);
+    if (has(db, "control_content")) db.prepare("DELETE FROM control_content WHERE target_id = ?").run(target);
+    if (has(db, "control_grant")) db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(target);
+    if (has(db, "control_restriction")) db.prepare("DELETE FROM control_restriction WHERE target_id = ?").run(target);
+    if (has(db, "control_evidence_link")) db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
+    if (has(db, "control_target_map")) db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(target, target);
+    if (has(db, "control_log")) {
+      db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, reason = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
+        .run(target, target);
+    }
+    if (has(db, "opening_candidate")) {
+      db.prepare("UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ? WHERE target = ?")
+        .run(now, target);
+    }
+    if (has(db, "opening_proposal")) {
+      db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
+        WHERE candidate_id IN (SELECT candidate_id FROM opening_candidate WHERE target = ?)`).run(now, target);
+    }
+    if (has(db, "interest_state")) db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
+    if (has(db, "interest_topic")) db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
+    if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);
+    if (has(db, "lulu_idea")) db.prepare("DELETE FROM lulu_idea WHERE topic_id = ?").run(target);
+    // Target-scoped learning data must not depend on the caller also naming
+    // evidence roots: a whole-item forget removes the topic's contributions
+    // (including their quoted owner text) and feedback by target alone.
+    if (has(db, "interest_contribution")) db.prepare("DELETE FROM interest_contribution WHERE topic_id = ?").run(target);
+    if (has(db, "interest_feedback")) db.prepare("DELETE FROM interest_feedback WHERE target_id = ?").run(target);
+  }
+  if (roots.length > 0) {
+    const ph = placeholders(roots);
+    if (has(db, "interest_contribution")) db.prepare(`DELETE FROM interest_contribution WHERE root_id IN (${ph})`).run(...roots);
+    if (has(db, "interest_feedback")) db.prepare(`DELETE FROM interest_feedback WHERE root_id IN (${ph})`).run(...roots);
+    const affected = has(db, "research_question")
+      ? (db.prepare(`SELECT question_id FROM research_question WHERE grant_target IN (${ph}) OR subject_id IN
+          (SELECT subject_id FROM research_subject WHERE ref IN (${ph}))`).all(...roots, ...roots) as Row[]).map((row) => String(row.question_id))
+      : [];
+    for (const questionId of affected) clearResearchQuestion(db, questionId, now);
+    if (has(db, "reflection_experience")) {
+      for (const root of roots) {
+        const ids = (db.prepare("SELECT DISTINCT experience_id FROM reflection_experience WHERE support_groups_json LIKE ?")
+          .all(`%${root}%`) as Row[]).map((row) => String(row.experience_id));
+        for (const id of ids) if (!experienceIds.includes(id)) experienceIds.push(id);
+      }
+    }
+    if (has(db, "reflection_root")) db.prepare(`DELETE FROM reflection_root WHERE root_id IN (${ph})`).run(...roots);
+  }
+  const forgottenExperienceIds = new Set(experienceIds);
+  for (const id of [...forgottenExperienceIds]) {
+    if (has(db, "reflection_experience")) {
+      db.prepare("UPDATE reflection_experience SET status = 'retired', status_reason = 'owner_forget', support_groups_json = '[]', updated_at = ? WHERE experience_id = ?")
+        .run(now, id);
+    }
+    if (has(db, "reflection_trial")) db.prepare("DELETE FROM reflection_trial WHERE experience_id = ?").run(id);
+    if (has(db, "reflection_negative_result")) db.prepare("DELETE FROM reflection_negative_result WHERE experience_id = ?").run(id);
+    if (has(db, "reflection_strategy_suggestion")) db.prepare("DELETE FROM reflection_strategy_suggestion WHERE experience_id = ?").run(id);
+  }
+  if (has(db, "opening_candidate") && (contentKeys.length > 0 || target !== undefined)) {
+    const keys = new Set(contentKeys);
+    if (target !== undefined) {
+      for (const row of db.prepare("SELECT content_key FROM opening_candidate WHERE target = ?").all(target) as Row[]) {
+        keys.add(String(row.content_key));
+      }
+    }
+    if (keys.size > 0) {
+      const list = [...keys];
+      const ph = placeholders(list);
+      db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
+        WHERE content_key IN (${ph})`).run(now, ...list);
+      if (has(db, "opening_proposal")) {
+        db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
+          WHERE content_key IN (${ph})`).run(now, ...list);
+      }
+      if (has(db, "opening_decision")) {
+        db.prepare(`UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]'
+          WHERE content_key IN (${ph})`).run(...list);
+      }
+    }
+  }
+  if (attemptIds.length > 0) {
+    const ph = placeholders(attemptIds);
+    if (has(db, "publication_reference")) db.prepare(`DELETE FROM publication_reference WHERE attempt_id IN (${ph})`).run(...attemptIds);
+    if (has(db, "publication_correction")) db.prepare(`DELETE FROM publication_correction WHERE attempt_id IN (${ph})`).run(...attemptIds);
+    if (has(db, "publication_attempt_meta")) db.prepare(`DELETE FROM publication_attempt_meta WHERE attempt_id IN (${ph})`).run(...attemptIds);
+  }
+  if (has(db, "pending_task")) {
+    const targetId = target ?? roots[0] ?? experienceIds[0] ?? attemptIds[0] ?? "forget";
+    db.prepare(`INSERT OR IGNORE INTO pending_task(id, kind, target_type, target_id, target_revision, reason, state, created_at, updated_at, attempts)
+      VALUES (?, 'cleanup', 'forget', ?, 0, 'owner_forget', 'pending', ?, ?, 0)`).run("cleanup:" + targetId, targetId, now, now);
+  }
+  return { revokedRoots: roots.length, invalidatedEvidence, invalidatedDerived };
+}
+
+function clearResearchQuestion(db: DatabaseSync, questionId: string, now: number): void {
+  if (has(db, "research_question")) {
+    db.prepare("UPDATE research_question SET status = 'closed', hypothesis = '', grant_state = 'revoked', closed_at = COALESCE(closed_at, ?), grant_revision = 'revoked', updated_at = ?, version = version + 1 WHERE question_id = ?")
+      .run(now, now, questionId);
+  }
+  if (has(db, "research_document")) {
+    db.prepare("UPDATE research_document SET record_json = '{}', state = 'invalid', updated_at = ?, row_version = row_version + 1 WHERE question_id = ?")
+      .run(now, questionId);
+  }
+  if (has(db, "research_finding")) {
+    db.prepare("UPDATE research_finding SET summary = '', state = 'invalid', updated_at = ?, version = version + 1 WHERE question_id = ?")
+      .run(now, questionId);
+  }
+  if (has(db, "research_round")) {
+    db.prepare("UPDATE research_round SET items_json = '[]', plan_json = NULL, candidates_json = '[]', version = version + 1 WHERE question_id = ?")
+      .run(questionId);
+  }
+  if (has(db, "research_claim")) db.prepare("UPDATE research_claim SET text = '', updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_gap")) db.prepare("UPDATE research_gap SET reason = NULL, target = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_evidence_link")) db.prepare("UPDATE research_evidence_link SET quote = NULL, updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_source_plan")) db.prepare("UPDATE research_source_plan SET terms_json = '[]', origins_json = '[]', targets_json = '[]', source_ids_json = '[]', updated_at = ? WHERE question_id = ?").run(now, questionId);
+  if (has(db, "research_strategy_review")) db.prepare("UPDATE research_strategy_review SET finding = NULL, remaining_gap = NULL WHERE question_id = ?").run(questionId);
+  if (has(db, "research_grant")) db.prepare("UPDATE research_grant SET state = 'revoked', reason = 'owner_forget', version = version + 1 WHERE question_id = ?").run(questionId);
+}
+
+export function requestForget(options: ForgetOptions): ForgetResult {
+  if (!options.targetId && !(options.evidenceRoots?.length) && !(options.experienceIds?.length)
+    && !(options.attemptIds?.length) && !(options.contentKeys?.length)) {
+    throw new StorageError("invalid", "A forget request needs a target, root, experience or attempt");
+  }
+  const now = options.now ?? Date.now();
+  const runId = "forget:" + randomUUID();
+  const selectors: ForgetSelectors = {
+    ...(options.targetId !== undefined ? { targetId: options.targetId } : {}),
+    ...(options.evidenceRoots ? { evidenceRoots: options.evidenceRoots } : {}),
+    ...(options.experienceIds ? { experienceIds: options.experienceIds } : {}),
+    ...(options.attemptIds ? { attemptIds: options.attemptIds } : {}),
+    ...(options.contentKeys ? { contentKeys: options.contentKeys } : {}),
+  };
+  const outcome = options.store.transaction((tx) => {
+    ensureW12(tx.db);
+    const result = applyForgetTx(tx, selectors, now);
+    const db = tx.db;
+    db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, target, cursor, steps_json, selectors_json, deleted_json, notes_json, reason)
+      VALUES (?, 'forget', 'clearing', ?, ?, ?, 0, ?, ?, '{}', '[]', ?)`).run(
+      runId, now, now, options.targetId ?? null, JSON.stringify(CLEANUP_FORGET_STEPS), JSON.stringify({ selectors, reason: options.reason ?? "owner_forget" }),
+      options.reason ?? "owner_forget",
+    );
+    for (const step of CLEANUP_FORGET_STEPS) {
+      db.prepare("INSERT INTO w12_cleanup_step(run_id, step, state, updated_at) VALUES (?, ?, 'pending', ?)").run(runId, step, now);
+    }
+    for (const category of CLEANUP_COPY_CATEGORIES) {
+      if (category === "host_chat" || category === "host_notes") {
+        db.prepare("INSERT OR IGNORE INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'not_managed', 'host-controlled', ?)")
+          .run(category, now);
+      } else {
+        db.prepare(`INSERT INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'unverified', ?, ?)
+          ON CONFLICT(category) DO UPDATE SET state = 'unverified', note = excluded.note, updated_at = excluded.updated_at`)
+          .run(category, "forget:" + runId, now);
+      }
+    }
+    return result;
+  });
+  if (options.journalFile) {
+    appendIncrement(options.journalFile, "deletion", { ...selectors, runId, reason: options.reason ?? "owner_forget" }, now);
+  }
+  return {
+    runId, state: "clearing", revokedRoots: outcome.revokedRoots,
+    invalidatedEvidence: outcome.invalidatedEvidence, invalidatedDerived: outcome.invalidatedDerived,
+    copiedSteps: CLEANUP_FORGET_STEPS,
+  };
+}
+
+// ------------------------------------------------------ physical cleanup --
+
+function countChanges(db: DatabaseSync, sql: string, params: readonly (string | number | null)[]): number {
+  return Number(db.prepare(sql).run(...params).changes);
+}
+
+function w01Invalidated(tx: LayerTx, now: number): number {
+  const db = tx.db;
+  let deleted = 0;
+  if (has(db, "evidence_use")) {
+    const expired = db.prepare("SELECT id FROM evidence_use WHERE state = 'current' AND expires_at IS NOT NULL AND expires_at <= ?").all(now) as Row[];
+    for (const row of expired) {
+      try { tx.revoke({ targetType: "evidence", targetId: String(row.id), reason: "expired" }); } catch { /* continue cleanup */ }
+    }
+    deleted += countChanges(db, "DELETE FROM evidence_use WHERE state != 'current'", []);
+  }
+  if (has(db, "derived_object")) {
+    deleted += countChanges(db, "DELETE FROM derived_object WHERE state != 'current'", []);
+  }
+  if (has(db, "support_member")) {
+    db.exec(`DELETE FROM support_member WHERE (member_type = 'evidence' AND NOT EXISTS (SELECT 1 FROM evidence_use e WHERE e.id = support_member.member_id AND e.revision = support_member.member_revision))
+      OR (member_type = 'derived' AND NOT EXISTS (SELECT 1 FROM derived_object d WHERE d.id = support_member.member_id AND d.revision = support_member.member_revision))`);
+  }
+  if (has(db, "support_group")) {
+    db.exec(`DELETE FROM support_group WHERE NOT EXISTS (SELECT 1 FROM derived_object d WHERE d.type = support_group.owner_type
+      AND d.id = support_group.owner_id AND d.revision = support_group.owner_revision)`);
+    if (has(db, "support_member")) db.exec("DELETE FROM support_member WHERE group_id NOT IN (SELECT id FROM support_group)");
+  }
+  if (has(db, "derived_dependency")) {
+    db.exec(`DELETE FROM derived_dependency WHERE NOT EXISTS (SELECT 1 FROM derived_object d WHERE d.type = derived_dependency.owner_type
+      AND d.id = derived_dependency.owner_id AND d.revision = derived_dependency.owner_revision)`);
+  }
+  if (has(db, "draft")) {
+    deleted += countChanges(db, "DELETE FROM draft WHERE state = 'invalidated' AND updated_at <= ?", [now - 30 * DAY_MS]);
+  }
+  return deleted;
+}
+
+function w01Tasks(tx: LayerTx, now: number): number {
+  const db = tx.db;
+  if (!has(db, "pending_task")) return 0;
+  return countChanges(db, "UPDATE pending_task SET state = 'done', attempts = attempts + 1, updated_at = ?, note = 'w12_cleanup' WHERE kind = 'cleanup' AND state IN ('pending','running')", [now]);
+}
+
+function w06Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): number {
+  const db = tx.db;
+  let deleted = 0;
+  const excerptCutoff = now - (retention.interestExcerptDays ?? 7) * DAY_MS;
+  const feedbackCutoff = now - (retention.feedbackDays ?? 30) * DAY_MS;
+  if (has(db, "interest_contribution")) {
+    deleted += countChanges(db, `DELETE FROM interest_contribution WHERE state != 'current' OR evidence_expires_at <= ? OR stat_expires_at <= ?`, [now, now]);
+    deleted += countChanges(db, `UPDATE interest_contribution SET quote_span = NULL
+      WHERE quote_span IS NOT NULL AND (occurred_at <= ? OR evidence_expires_at <= ?)`, [excerptCutoff, now]);
+  }
+  if (has(db, "interest_feedback")) {
+    deleted += countChanges(db, `DELETE FROM interest_feedback
+      WHERE state != 'current' OR evidence_expires_at <= ? OR stat_expires_at <= ? OR occurred_at <= ?`,
+      [now, now, feedbackCutoff]);
+  }
+  if (has(db, "lulu_idea")) {
+    deleted += countChanges(db, "DELETE FROM lulu_idea WHERE expires_at <= ?", [now]);
+  }
+  return deleted;
+}
+
+function w08Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): number {
+  const db = tx.db;
+  let deleted = 0;
+  const days = retention.researchDays ?? 30;
+  const cutoff = now - days * DAY_MS;
+  const closed = has(db, "research_question")
+    ? (db.prepare("SELECT question_id FROM research_question WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at <= ?").all(cutoff) as Row[])
+      .map((row) => String(row.question_id))
+    : [];
+  if (has(db, "research_document")) {
+    deleted += countChanges(db, "UPDATE research_document SET record_json = '{}', state = CASE WHEN state = 'current' THEN 'expired' ELSE state END, updated_at = ?, row_version = row_version + 1 WHERE state != 'current' OR question_id IN (SELECT question_id FROM research_question WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at <= ?)", [now, cutoff]);
+  }
+  if (closed.length > 0) {
+    const ph = placeholders(closed);
+    if (has(db, "research_finding")) db.prepare(`UPDATE research_finding SET summary = '', updated_at = ? WHERE question_id IN (${ph})`).run(now, ...closed);
+    if (has(db, "research_round")) {
+      db.prepare(`UPDATE research_round SET items_json = '[]', plan_json = NULL, candidates_json = '[]' WHERE question_id IN (${ph})`)
+        .run(...closed);
+    }
+    if (has(db, "research_claim")) db.prepare(`UPDATE research_claim SET text = '', updated_at = ? WHERE question_id IN (${ph})`).run(now, ...closed);
+    if (has(db, "research_evidence_link")) db.prepare(`UPDATE research_evidence_link SET quote = NULL, updated_at = ? WHERE question_id IN (${ph})`).run(now, ...closed);
+  }
+  return deleted;
+}
+
+function w09Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): number {
+  const db = tx.db;
+  let deleted = 0;
+  if (!has(db, "reflection_experience")) return 0;
+  const retired = (db.prepare("SELECT DISTINCT experience_id FROM reflection_experience WHERE status IN ('retired','forgotten') OR (expires_at IS NOT NULL AND expires_at <= ?)")
+    .all(now) as Row[]).map((row) => String(row.experience_id));
+  if (has(db, "reflection_trial") && retired.length > 0) {
+    deleted += countChanges(db, `DELETE FROM reflection_trial WHERE experience_id IN (${placeholders(retired)})`, retired);
+  }
+  if (has(db, "reflection_negative_result") && retired.length > 0) {
+    deleted += countChanges(db, `DELETE FROM reflection_negative_result WHERE experience_id IN (${placeholders(retired)})`, retired);
+  }
+  if (has(db, "reflection_attribution") && retired.length > 0) {
+    deleted += countChanges(db, `DELETE FROM reflection_attribution WHERE experience_id IN (${placeholders(retired)})`, retired);
+  }
+  if (has(db, "reflection_strategy_suggestion")) {
+    const cutoff = now - (retention.suggestionDays ?? 30) * DAY_MS;
+    deleted += countChanges(db, "DELETE FROM reflection_strategy_suggestion WHERE status != 'proposed' OR created_at <= ?", [cutoff]);
+    if (retired.length > 0) {
+      deleted += countChanges(db, `DELETE FROM reflection_strategy_suggestion WHERE experience_id IN (${placeholders(retired)})`, retired);
+    }
+  }
+  deleted += countChanges(db, "UPDATE reflection_experience SET support_groups_json = '[]', owner_instruction_json = NULL WHERE status IN ('retired','forgotten')", []);
+  return deleted;
+}
+
+function w10Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): number {
+  const db = tx.db;
+  let deleted = 0;
+  if (has(db, "opening_candidate")) {
+    db.prepare("UPDATE opening_candidate SET title = NULL, body = NULL, support_groups = '[]', updated_at = ? WHERE state != 'current' OR valid_until <= ?").run(now, now);
+  }
+  if (has(db, "opening_proposal")) {
+    deleted += countChanges(db, "DELETE FROM opening_proposal WHERE state != 'proposed' OR expires_at <= ?", [now]);
+  }
+  if (has(db, "opening_decision")) {
+    db.prepare("UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]' WHERE at <= ?").run(now - (retention.draftDays ?? 30) * DAY_MS);
+  }
+  // W11 gap: a pre-call cancellation may leave a W10 invitation pending.
+  // Reconcile it to `unknown` here without modifying W10.
+  if (has(db, "opening_invitation") && has(db, "opening_attempt")) {
+    deleted += countChanges(db, `UPDATE opening_invitation SET response_state = 'unknown', updated_at = ?
+      WHERE response_state = 'pending' AND attempt_id IN (SELECT attempt_id FROM opening_attempt WHERE state = 'cancelled_before_call')`, [now]);
+  }
+  return deleted;
+}
+
+function w11Cleanup(tx: LayerTx, now: number): number {
+  const db = tx.db;
+  if (!has(db, "publication_reference")) return 0;
+  return countChanges(db, "DELETE FROM publication_reference WHERE expires_at <= ? OR revoked_at IS NOT NULL", [now]);
+}
+
+function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
+  const db = tx.db;
+  const roots = selectors.evidenceRoots ?? [];
+  const problems: string[] = [];
+  if (roots.length > 0) {
+    const ph = placeholders(roots);
+    if (has(db, "evidence_use")) {
+      const n = Number((db.prepare(`SELECT count(*) AS n FROM evidence_use WHERE root_id IN (${ph})`).get(...roots) as Row).n);
+      if (n > 0) problems.push(`evidence:${n}`);
+    }
+    if (has(db, "derived_object")) {
+      for (const root of roots) {
+        const n = Number((db.prepare("SELECT count(*) AS n FROM derived_object WHERE payload LIKE ? OR id = ?").get(`%${root}%`, root) as Row).n);
+        if (n > 0) problems.push(`derived:${root}`);
+      }
+    }
+    if (has(db, "interest_contribution")) {
+      const n = Number((db.prepare(`SELECT count(*) AS n FROM interest_contribution WHERE root_id IN (${ph})`).get(...roots) as Row).n);
+      if (n > 0) problems.push(`interest:${n}`);
+    }
+  }
+  if (selectors.targetId && has(db, "control_grant")) {
+    const n = Number((db.prepare("SELECT count(*) AS n FROM control_grant WHERE target_id = ?").get(selectors.targetId) as Row).n);
+    if (n > 0) problems.push(`grant:${n}`);
+  }
+  if (selectors.targetId) {
+    if (has(db, "interest_contribution")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ?").get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`interest_target:${n}`);
+    }
+    if (has(db, "interest_feedback")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = ?").get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`feedback_target:${n}`);
+    }
+  }
+  if (problems.length > 0) throw new StorageError("unavailable", "cleanup_incomplete:" + problems.join(","));
+}
+
+function runStep(tx: LayerTx, step: string, now: number, retention: CleanupRetention, run: Row): void {
+  const db = tx.db;
+  const selectors = run.selectors_json ? JSON.parse(String(run.selectors_json)).selectors as ForgetSelectors : {};
+  const deletedJson = run.deleted_json ? JSON.parse(String(run.deleted_json)) as Record<string, number> : {};
+  let deleted = 0;
+  if (step === "w01_invalidated") deleted = w01Invalidated(tx, now);
+  else if (step === "w01_tasks") deleted = w01Tasks(tx, now);
+  else if (step === "w06_cleanup") deleted = w06Cleanup(tx, now, retention);
+  else if (step === "w08_cleanup") deleted = w08Cleanup(tx, now, retention);
+  else if (step === "w09_cleanup") deleted = w09Cleanup(tx, now, retention);
+  else if (step === "w10_cleanup") deleted = w10Cleanup(tx, now, retention);
+  else if (step === "w11_cleanup") deleted = w11Cleanup(tx, now);
+  else if (step === "verify") verifyForgetRun(tx, selectors);
+  else if (step === "expiry") {
+    deleted += w01Invalidated(tx, now);
+    deleted += w01Tasks(tx, now);
+    deleted += w06Cleanup(tx, now, retention);
+    deleted += w08Cleanup(tx, now, retention);
+    deleted += w09Cleanup(tx, now, retention);
+    deleted += w10Cleanup(tx, now, retention);
+    deleted += w11Cleanup(tx, now);
+  } else {
+    throw new StorageError("invalid", "Unknown cleanup step");
+  }
+  deletedJson[step] = (deletedJson[step] ?? 0) + deleted;
+  db.prepare("UPDATE w12_cleanup_step SET state = 'done', detail = ?, updated_at = ? WHERE run_id = ? AND step = ?")
+    .run(`deleted=${deleted}`, now, String(run.run_id), step);
+  void selectors;
+  syncRunDeleted(tx, String(run.run_id), deletedJson, now);
+}
+
+function syncRunDeleted(tx: LayerTx, runId: string, deleted: Record<string, number>, now: number): void {
+  const db = tx.db;
+  const row = db.prepare("SELECT deleted_json FROM w12_cleanup_run WHERE run_id = ?").get(runId) as Row | undefined;
+  const merged = { ...(row?.deleted_json ? JSON.parse(String(row.deleted_json)) as Record<string, number> : {}), ...deleted };
+  db.prepare("UPDATE w12_cleanup_run SET deleted_json = ?, updated_at = ? WHERE run_id = ?").run(JSON.stringify(merged), now, runId);
+}
+
+function stepList(row: Row): string[] {
+  try {
+    return JSON.parse(String(row.steps_json)) as string[];
+  } catch {
+    return [];
+  }
+}
+
+function stepDone(db: DatabaseSync, runId: string, step: string): boolean {
+  const row = db.prepare("SELECT state FROM w12_cleanup_step WHERE run_id = ? AND step = ?").get(runId, step) as Row | undefined;
+  return row?.state === "done";
+}
+
+function copiesOutstanding(db: DatabaseSync): string[] {
+  if (!has(db, "w12_cleanup_copy")) return [];
+  return (db.prepare("SELECT category FROM w12_cleanup_copy WHERE state = 'unverified' ORDER BY category").all() as Row[])
+    .map((row) => String(row.category));
+}
+
+function finalState(db: DatabaseSync): CleanupState {
+  const runs = (db.prepare("SELECT state, cursor, steps_json FROM w12_cleanup_run").all() as Row[]);
+  if (has(db, "w12_cleanup_step")) {
+    const blocked = Number((db.prepare("SELECT count(*) AS n FROM w12_cleanup_step WHERE state = 'blocked'").get() as Row).n);
+    if (blocked > 0) return "partial";
+  }
+  if (runs.some((row) => Number(row.cursor) < stepList(row).length)) return "clearing";
+  const copies = has(db, "w12_cleanup_copy") ? Number((db.prepare("SELECT count(*) AS n FROM w12_cleanup_copy").get() as Row).n) : 0;
+  if (runs.length === 0 && copies === 0) return "disabled";
+  return copiesOutstanding(db).length > 0 ? "partial" : "complete";
+}
+
+function refreshRunStates(db: DatabaseSync, now: number): void {
+  const runs = db.prepare("SELECT run_id, state, cursor, steps_json FROM w12_cleanup_run").all() as Row[];
+  for (const run of runs) {
+    const steps = stepList(run);
+    if (Number(run.cursor) >= steps.length && String(run.state) === "clearing") {
+      const state = String(run.state) === "partial" ? "partial" : finalState(db);
+      db.prepare("UPDATE w12_cleanup_run SET state = ?, updated_at = ? WHERE run_id = ?").run(state === "complete" ? "complete" : "partial", now, String(run.run_id));
+    }
+  }
+}
+
+export function runCleanup(store: LayerStore, options: CleanupRunOptions = {}): CleanupRunOutcome {
+  const now = options.now ?? Date.now;
+  const retention = options.retention ?? {};
+  let processed = 0;
+  let halted = false;
+  store.transaction((tx) => { ensureW12(tx.db); });
+  for (;;) {
+    const run = store.db.prepare("SELECT * FROM w12_cleanup_run WHERE state = 'clearing' AND cursor >= 0 ORDER BY requested_at, run_id").get() as Row | undefined;
+    if (!run) break;
+    const steps = stepList(run);
+    let cursor = Number(run.cursor);
+    if (cursor >= steps.length) {
+      store.transaction((tx) => {
+        tx.db.prepare("UPDATE w12_cleanup_run SET state = 'partial', updated_at = ? WHERE run_id = ?").run(now(), String(run.run_id));
+      });
+      continue;
+    }
+    while (cursor < steps.length) {
+      if (options.haltAfter !== undefined && processed >= options.haltAfter) {
+        halted = true;
+        store.transaction((tx) => {
+          tx.db.prepare("UPDATE w12_cleanup_run SET cursor = ?, updated_at = ? WHERE run_id = ?").run(cursor, now(), String(run.run_id));
+        });
+        return cleanupOutcome(store, processed, halted);
+      }
+      const step = steps[cursor]!;
+      try {
+        store.transaction((tx) => {
+          const fresh = tx.db.prepare("SELECT * FROM w12_cleanup_run WHERE run_id = ?").get(String(run.run_id)) as Row;
+          runStep(tx, step, now(), retention, fresh);
+          const next = cursor + 1;
+          tx.db.prepare("UPDATE w12_cleanup_run SET cursor = ?, updated_at = ? WHERE run_id = ?").run(next, now(), String(run.run_id));
+          if (next >= steps.length) {
+            const state = finalState(tx.db);
+            tx.db.prepare("UPDATE w12_cleanup_run SET state = ?, updated_at = ? WHERE run_id = ?")
+              .run(state === "complete" ? "complete" : "partial", now(), String(run.run_id));
+          }
+        });
+        processed++;
+        cursor++;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 200) : "cleanup_step_failed";
+        store.transaction((tx) => {
+          tx.db.prepare("UPDATE w12_cleanup_step SET state = 'blocked', detail = ?, updated_at = ? WHERE run_id = ? AND step = ?")
+            .run(reason, now(), String(run.run_id), step);
+          tx.db.prepare("UPDATE w12_cleanup_run SET state = 'partial', cursor = ?, reason = ?, updated_at = ? WHERE run_id = ?")
+            .run(cursor, reason, now(), String(run.run_id));
+        });
+        return cleanupOutcome(store, processed, halted);
+      }
+    }
+    if (cursor >= steps.length) break;
+  }
+  return cleanupOutcome(store, processed, halted);
+}
+
+function cleanupOutcome(store: LayerStore, processed: number, halted: boolean): CleanupRunOutcome {
+  const status = cleanupStatus(store);
+  return { state: status.state, processed, halted, runs: status.runs };
+}
+
+/** Startup/readiness expiry cleanup. Expired evidence and every derived/
+ * interest/research/reflection/draft copy are processed in one transaction
+ * before a capability opens for reads. */
+export function runExpiryCleanup(store: LayerStore, options: CleanupRunOptions = {}): { state: CleanupState; deleted: number } {
+  const now = options.now ?? Date.now;
+  const retention = options.retention ?? {};
+  const at = now();
+  let deleted = 0;
+  store.transaction((tx) => {
+    ensureW12(tx.db);
+    const runId = "expiry";
+    tx.db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, cursor, steps_json, selectors_json, deleted_json, notes_json)
+      VALUES (? || ':' || strftime('%s','now') || ':' || abs(random() % 100000), 'expiry', 'clearing', ?, ?, 0, ?, '{}', '{}', '[]')`)
+      .run(runId, at, at, JSON.stringify(CLEANUP_EXPIRY_STEPS));
+    const row = tx.db.prepare("SELECT * FROM w12_cleanup_run WHERE kind = 'expiry' ORDER BY requested_at DESC, run_id DESC LIMIT 1").get() as Row;
+    deleted += w01Invalidated(tx, at);
+    deleted += w01Tasks(tx, at);
+    deleted += w06Cleanup(tx, at, retention);
+    deleted += w08Cleanup(tx, at, retention);
+    deleted += w09Cleanup(tx, at, retention);
+    deleted += w10Cleanup(tx, at, retention);
+    deleted += w11Cleanup(tx, at);
+    tx.db.prepare("INSERT INTO w12_cleanup_step(run_id, step, state, detail, updated_at) VALUES (?, 'expiry', 'done', ?, ?)")
+      .run(String(row.run_id), `deleted=${deleted}`, at);
+    tx.db.prepare("UPDATE w12_cleanup_run SET cursor = 1, deleted_json = ?, updated_at = ? WHERE run_id = ?")
+      .run(JSON.stringify({ expiry: deleted }), at, String(row.run_id));
+    const copiesDone = tx.db.prepare("SELECT count(*) AS n FROM w12_cleanup_copy WHERE state = 'unverified'").get() as Row;
+    const state = Number(copiesDone.n) > 0 ? "partial" : "complete";
+    tx.db.prepare("UPDATE w12_cleanup_run SET state = ? WHERE run_id = ?").run(state, String(row.run_id));
+  });
+  return { state: cleanupStatus(store).state, deleted };
+}
+
+export function cleanupStatus(store: LayerStore): CleanupStatus {
+  const db = store.db;
+  if (!has(db, "w12_cleanup_run")) {
+    return { state: "disabled", runs: [], copies: [], unverifiedCopies: [], notes: [] };
+  }
+  const runs = (db.prepare("SELECT * FROM w12_cleanup_run ORDER BY requested_at, run_id").all() as Row[]).map((row) => {
+    const steps = stepList(row);
+    return {
+      runId: String(row.run_id), kind: String(row.kind), state: String(row.state) as CleanupState,
+      stepsDone: steps.filter((step) => stepDone(db, String(row.run_id), step)).length,
+      stepsTotal: steps.length, cursor: Number(row.cursor), reason: row.reason === null || row.reason === undefined ? null : String(row.reason),
+    };
+  });
+  const copies = has(db, "w12_cleanup_copy")
+    ? (db.prepare("SELECT category, state, note FROM w12_cleanup_copy ORDER BY category").all() as Row[]).map((row) => ({
+      category: String(row.category), state: String(row.state) as CleanupCopyState,
+      note: row.note === null || row.note === undefined ? null : String(row.note),
+    })) : [];
+  const unverifiedCopies = copies.filter((copy) => copy.state === "unverified").map((copy) => copy.category);
+  const state: CleanupState = finalState(db);
+  const notes: string[] = [];
+  if (unverifiedCopies.length > 0) notes.push("unverified_copies:" + unverifiedCopies.join(","));
+  for (const run of runs) if (run.reason) notes.push(`${run.runId}:${run.reason}`);
+  return { state, runs, copies, unverifiedCopies, notes };
+}
+
+/** Host/operator evidence that a copy was cleared or purged. Never inferred
+ * from database success alone. */
+export function markCleanupCopy(
+  store: LayerStore, category: CleanupCopyCategory, state: CleanupCopyState, note?: string, now = Date.now(),
+): CleanupStatus {
+  if (!CLEANUP_COPY_CATEGORIES.includes(category)) throw new StorageError("invalid", "Unknown cleanup copy category");
+  if (!["unverified", "cleared", "purged", "not_managed"].includes(state)) throw new StorageError("invalid", "Unknown cleanup copy state");
+  store.transaction((tx) => {
+    ensureW12(tx.db);
+    tx.db.prepare(`INSERT INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(category) DO UPDATE SET state = excluded.state, note = excluded.note, updated_at = excluded.updated_at`)
+      .run(category, state, note ?? null, now);
+    refreshRunStates(tx.db, now);
+  });
+  return cleanupStatus(store);
+}
