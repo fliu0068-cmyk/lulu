@@ -152,8 +152,8 @@ function openingScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose
   const columns = tableColumns(db, "opening_candidate");
   const purposeFilter = purpose === "all" ? "" : " AND (purpose = ? OR purpose = 'all')";
   const args = purpose === "all" ? [...targets] : [...targets, purpose];
-  const rows = db.prepare(`SELECT candidate_id, content_key FROM opening_candidate WHERE target IN (${ph})${purposeFilter}`)
-    .all(...args) as Row[];
+  const rows = db.prepare(`SELECT candidate_id, content_key, target, purpose, binding_epoch, session_epoch
+    FROM opening_candidate WHERE target IN (${ph})${purposeFilter}`).all(...args) as Row[];
   if (rows.length === 0) return 0;
   const candidateIds = unique(rows.map((row) => String(row.candidate_id)));
   const keys = unique(rows.map((row) => String(row.content_key)));
@@ -166,8 +166,21 @@ function openingScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose
   changed += Number(db.prepare(`UPDATE opening_candidate SET state = 'withdrawn', title = NULL, body = NULL, support_groups = '[]', updated_at = ?
     WHERE candidate_id IN (${placeholders(candidateIds)})${columns.has("state") ? "" : ""}`).run(now, ...candidateIds).changes);
   if (has(db, "opening_proposal")) {
-    changed += Number(db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = '{}', updated_at = ?
-      WHERE candidate_id IN (${placeholders(candidateIds)})`).run(now, ...candidateIds).changes);
+    for (const row of rows) {
+      // Keep only non-owner routing metadata (ids/target/purpose/epochs) so
+      // W11 can still map a surviving attempt to its target/purpose while the
+      // already-withdrawn proposal awaits physical cleanup. No candidate body,
+      // title, support groups or owner snapshot content is retained.
+      const safeSnapshot = JSON.stringify({
+        candidate: {
+          candidateId: String(row.candidate_id), purpose: String(row.purpose),
+          target: String(row.target), bindingEpoch: String(row.binding_epoch),
+          sessionEpoch: String(row.session_epoch),
+        },
+      });
+      changed += Number(db.prepare(`UPDATE opening_proposal SET state = 'withdrawn', text = '', snapshot_json = ?, updated_at = ?
+        WHERE candidate_id = ?`).run(safeSnapshot, now, String(row.candidate_id)).changes);
+    }
   }
   if (has(db, "opening_decision") && keys.length > 0) {
     db.prepare(`UPDATE opening_decision SET text = NULL, result_json = '{}', ranking_json = '[]' WHERE content_key IN (${placeholders(keys)})`).run(...keys);
@@ -361,6 +374,21 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
         && !targetSet.has(String(c.target_id)));
       const allowed = mine.filter((c) => inScope(text(c.purpose), purpose) || purpose === "all");
       if (allowed.length === 0 || others.length > 0) return { attributable: false, inScope: false };
+      return { attributable: true, inScope: true };
+    }
+    if (storedPurpose === "observation.request" && text(row.signal) === "delegate" && has(db, "control_decision")) {
+      const quote = text(row.quote_span);
+      const decisions = db.prepare(`SELECT target_id, purpose, quote_span FROM control_decision
+        WHERE event_id = ? AND action = 'delegate'`).all(root) as Row[];
+      const mine = decisions.filter((decision) => targetSet.has(String(decision.target_id))
+        && text(decision.quote_span) === quote
+        && (purpose === "all" || inScope(text(decision.purpose), purpose)));
+      const others = decisions.filter((decision) => !targetSet.has(String(decision.target_id))
+        && text(decision.quote_span) === quote);
+      // Attribute only the request quote backed by this target's W03
+      // delegation decision. If the same quote also authorized another
+      // target, keep it shared and conservative.
+      if (mine.length === 0 || others.length > 0) return { attributable: false, inScope: false };
       return { attributable: true, inScope: true };
     }
     // An explicit root (or a control-linked exclusive root) may carry

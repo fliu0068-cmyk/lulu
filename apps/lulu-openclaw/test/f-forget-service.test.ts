@@ -315,6 +315,51 @@ test("F/W03 batch: forget followed by a new research delegation keeps the later 
   assert.equal(payload?.reason, "owner_control_forget");
 });
 
+test("F/W03 delegation evidence: forgetting the target revokes the delegation request quote", async (t) => {
+  const r = rig(t, { config: { layer10: {
+    ...(base.layer10 as Record<string, unknown>), research: true,
+    query: { publicScope: ["watch_7"], timeWindows: [] },
+  } as any } });
+  const delegateText = "帮我查摄影器材周报的公开更新";
+  const forgetText = "忘记关于摄影器材周报的全部记录";
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v2" as const,
+      items: request.events.map((event) => itemFor(event, event.text === delegateText
+        ? { requests: [{ kind: "delegate", target: "watch_7", purpose: "research", quote: delegateText, term: "short" }] }
+        : { controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: forgetText }] })),
+    };
+  });
+  const delegated = r.prepareTurn("m-delegate-evidence", delegateText);
+  r.finishTurn(delegated.ctx);
+  r.advance(2_500);
+  await r.runDue();
+  const before = r.inspect((store) => store.evidence().filter((row) =>
+    row.purpose === "observation.request" && row.quoteSpan === delegateText));
+  assert.equal(before.length, 1, "the delegation request records owner quote evidence");
+  assert.equal(before[0]!.state, "current");
+  const rootId = String(before[0]!.rootId);
+  const ignored = r.prepareTurn("m-forget-evidence", forgetText);
+  r.finishTurn(ignored.ctx);
+  r.advance(2_500);
+  await r.runDue();
+  const after = r.inspect((store) => ({
+    current: Number((store.db.prepare(
+      "SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND purpose = 'observation.request' AND state = 'current'"
+    ).get(rootId) as { n: number }).n),
+    quote: Number((store.db.prepare(
+      "SELECT count(*) AS n FROM evidence_use WHERE root_id = ? AND quote_span = ? AND state = 'current'"
+    ).get(rootId, delegateText) as { n: number }).n),
+    links: Number((store.db.prepare(
+      "SELECT count(*) AS n FROM control_evidence_link WHERE target_id = 'watch_7'"
+    ).get() as { n: number }).n),
+  }));
+  assert.equal(after.current, 0, "forgetting the target revokes the delegation request evidence");
+  assert.equal(after.quote, 0, "the owner's delegation quote is no longer current");
+  assert.equal(after.links, 0, "the target's control evidence link is removed");
+});
+
 test("stop-only contrast: stopping a push preserves both feedbacks and creates no forget run", async (t) => {
   const { r, batch } = await harness(t);
   await batch("control", "以后别主动推摄影器材周报了。", (event) => ({

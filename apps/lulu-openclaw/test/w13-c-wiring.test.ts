@@ -9,8 +9,9 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  ControlBook, InterestBook, LayerStore, ResearchBook, type ControlCatalog,
+  ControlBook, InterestBook, LayerStore, OpeningBook, ResearchBook, type ControlCatalog,
 } from "../core/index.ts";
+import { OPENINGS_SCHEMA } from "../core/openings/schema.ts";
 import { ensureBudget } from "../core/budget/index.ts";
 import { fixedClock, newStore } from "../core/test/store-support.ts";
 import { main, sessionKey, type Config, type TurnContext } from "../src/config.ts";
@@ -259,4 +260,148 @@ test("X16 host wiring: an owner stop withdraws the stale W10 proposal through W1
   assert.equal(withdrawals.length, 2);
   assert.equal((withdrawals[1] as { attemptId?: string }).attemptId, "att-1");
   assert.equal((withdrawals[1] as { reason?: string }).reason, "skip_once");
+});
+
+test("X16 host wiring: natural forget withdraws a linked W11 attempt before cleanup removes its W10 proposal mapping", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "lulu-w13-c-forget-withdraw-"));
+  const root = join(directory, "layer10");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+  const owner = "owner-forget-withdraw";
+  const device = "device-forget-withdraw";
+  const scopeRef = "lulu.scope." + sha([owner]);
+  const bindingEpoch = "b." + sha([owner, device, null, null, null]);
+  const file = join(root, bindingEpoch + ".db");
+  const at = 1_700_000_000_000;
+  const DAY = 86_400_000;
+  const seed = LayerStore.open({ file, scopeRef, bindingEpoch, create: true, now: () => at, timeZone: "Asia/Shanghai" });
+  try {
+    const controls = new ControlBook(seed, { now: () => at });
+    assert.equal(controls.grant({
+      target: "B", purpose: "opening", evidence: { eventId: "seed-grant:B", quote: "授权 B" },
+      expiresAt: at + 45 * DAY,
+    }).result, "applied");
+    assert.equal(controls.observe({
+      sourceNamespace: "pet", sourceMessageId: "seed-watch:B",
+      contentFingerprint: createHash("sha256").update("seed-watch:B").digest("hex"),
+      receivedAt: at, text: "关注 B", incidentId: "seed-watch:B",
+      controls: [{ kind: "watch", target: "B", purpose: "opening", quote: "关注 B" }],
+      catalog: { targets: [{ id: "B", label: "公开项目 B" }], globalTargets: ["*"], newSlots: [] },
+    }).outcome, "applied");
+    seed.transaction((tx) => {
+      tx.db.exec(OPENINGS_SCHEMA);
+      tx.db.prepare(`INSERT INTO opening_candidate
+        (candidate_id, version, content_event_id, content_key, origin, purpose, target, class_id,
+         valid_until, source_versions, support_groups, required_grants, required_reads, value,
+         binding_epoch, session_epoch, registered_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        "cand-B", "v1", "ce:B", "ck:B", "owner_update", "opening", "B", "owner_update",
+        at + 5 * DAY, "[]", "[]", "[]", "[]", "1", bindingEpoch, "s1", at, at,
+      );
+      const snapshot = JSON.stringify({
+        candidate: { candidateId: "cand-B", purpose: "opening", target: "B", bindingEpoch, sessionEpoch: "s1" },
+      });
+      tx.db.prepare(`INSERT INTO opening_proposal
+        (proposal_id, decision_id, candidate_id, content_event_id, version, content_key, origin,
+         class_id, text, created_at, expires_at, state, revision, snapshot_json, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        "prop-B", "dec-B", "cand-B", "ce:B", "v1", "ck:B", "owner_update",
+        "owner_update", "内容 B", at, at + 5 * 60_000, "proposed", 1, snapshot, at,
+      );
+      tx.db.prepare(`INSERT INTO opening_attempt_link
+        (attempt_id, proposal_id, candidate_id, content_event_id, version, content_key, class_id,
+         origin, social, attempted_at, day_id, state, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        "att-B", "prop-B", "cand-B", "ce:B", "v1", "ck:B", "owner_update",
+        "owner_update", 0, at, "2023-11-14", "claimed", at, at,
+      );
+    });
+  } finally {
+    seed.close();
+  }
+
+  const after: { now: number } = { now: at };
+  const jobs = new Map<string, { job: Parameters<PluginServiceSchedulerV1["schedule"]>[0]; dueAt: number }>();
+  const withdrawals: unknown[] = [];
+  let handler: Model = async () => ({ format: "observation.v2", items: [] });
+  const port: Port = {
+    directory, signal: new AbortController().signal, now: () => after.now,
+    log: () => {},
+    schedule: (job) => {
+      const delay = "delayMs" in job ? job.delayMs : Math.max(0, job.atMs - after.now);
+      jobs.set(job.id, { job, dueAt: after.now + delay });
+    },
+    capture: async () => ({ ...main, storePath: "fixture", sessionId: "session", lifecycleRevision: null }),
+    session: async () => ({ sessionId: "session", updatedAt: after.now }),
+    post: async () => ({ status: "posted", delivered: false }),
+    model: async (prompt, signal) => { return handler(prompt, signal); },
+  };
+  const base: Config = {
+    enabled: true, ownerId: owner, deviceId: device, sessionKey, proactive: true,
+    policy: { social: true, quietStart: 0, quietEnd: 0, idleMs: 0, cooldownMs: 0 },
+    layer10: { observation: true, learning: false, opening: true, store: { root, provision: true } },
+  };
+  let openingBook: OpeningBook | undefined;
+  const publisher = {
+    publish: async () => ({ outcome: "blocked", reason: "test" }),
+    reconcile: async () => undefined,
+    resolveReference: () => ({ tier: "none", attributable: false, attemptId: null }),
+    withdraw: (input: { contentEventId?: string }) => {
+      withdrawals.push({ ...input, at: after.now });
+      return { outcome: "applied", reason: null, cancelled: 1, invitationsWithdrawn: 0, referencesRevoked: 0 };
+    },
+    abort: () => {},
+  };
+  const service = new Service(base, port, {
+    layer10: { root, create: true, observationFormat: "v2" },
+    publication: {
+      intervalMinutes: 30,
+      create: (env) => {
+        openingBook = new OpeningBook({
+          store: env.store, now: env.now, controls: env.controls,
+          rules: { timeZone: "Asia/Shanghai" },
+        });
+        return { openings: openingBook as never, publisher: publisher as never };
+      },
+    },
+  });
+  t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
+
+  async function runDue() {
+    for (let guard = 0; guard < 40; guard++) {
+      let next: [string, { job: Parameters<PluginServiceSchedulerV1["schedule"]>[0]; dueAt: number }] | undefined;
+      for (const entry of jobs) {
+        if (entry[1].dueAt <= after.now && (!next || entry[1].dueAt < next[1].dueAt)) next = entry;
+      }
+      if (!next) return;
+      jobs.delete(next[0]);
+      await next[1].job.run();
+    }
+    throw Error("runDue did not settle");
+  }
+  handler = async (prompt) => {
+    const request = JSON.parse(prompt.split("\n").at(-1)!) as { events: { event: string }[] };
+    return {
+      format: "observation.v2",
+      items: request.events.map((event) => ({
+        event: event.event, controls: [{ kind: "forget", target: "B", purpose: "all", quote: "忘记 B" }],
+        interests: [], feedback: [], amends: [], unresolved: [], requests: [],
+      })),
+    };
+  };
+  const ctx: TurnContext & { runId: string } = {
+    ...main, requesterDeviceId: device, trigger: "user", runId: "run-forget", sessionId: "session",
+  };
+  service.prepare({ currentUserMessage: "忘记 B", currentUserMessageId: "m-forget" }, ctx);
+  service.finish({ success: true, messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }] },
+    { ...ctx, completedTurn: { sessionId: "session", entryId: "entry-run-forget" } });
+  after.now += 5_000;
+  await runDue();
+
+  assert.equal(withdrawals.length, 1, "forget triggers one W11 withdrawal before cleanup deletes the proposal mapping");
+  assert.equal((withdrawals[0] as { contentEventId?: string }).contentEventId, "ce:B");
+  assert.equal((withdrawals[0] as { reason?: string }).reason, "withdrawn");
+  assert.ok(openingBook, "the real OpeningBook was constructed");
+  assert.equal(openingBook!.proposals().length, 0, "W12 cleanup still physically removes the withdrawn proposal");
+  assert.equal(openingBook!.attempts().length, 1, "the attempt link survives for cancellation/reconciliation");
 });

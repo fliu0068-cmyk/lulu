@@ -1463,6 +1463,11 @@ export class Service {
           reason: "owner_control_forget",
         });
       }
+      // W11 withdrawal needs the withdrawn W10 proposal row to map an existing
+      // attempt to its target/purpose. Cleanup physically deletes that row, so
+      // ask the publisher to withdraw claimed attempts first; onApplied later
+      // repeats the idempotent check for non-forget controls.
+      this.#enforceWithdrawals();
       this.#maintain(this.#port);
     } catch {
       this.#port.log("layer10-forget-unavailable");
@@ -1485,6 +1490,7 @@ export class Service {
         store: handle.store, now: this.#port.now(), ...input,
         ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
       });
+      this.#enforceWithdrawals();
       this.#maintain(this.#port);
       return result;
     } catch {
