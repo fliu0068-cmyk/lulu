@@ -1140,3 +1140,82 @@ test("conflicting controls and unresolved targets become protective holds, never
   assert.equal(after.policy, before.policy);
   assert.equal(r.inspect((store) => store.attempts().length), 0);
 });
+
+test("PRB-03 P1 through Service/observer: a conflicting global proposal holds the wildcard scope", async (t) => {
+  const controlCatalog: ObservationCatalog = {
+    targets: [{ id: "A" }, { id: "B" }],
+    globalTargets: ["global_all"],
+    newSlots: [],
+  };
+  const r = rig(t, { layer10: { catalog: controlCatalog } });
+  const short = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+  const scopeRef = "lulu.scope." + short(JSON.stringify([OWNER]));
+  const bindingEpoch = "b." + short(JSON.stringify([OWNER, DEVICE, null, null, null]));
+  const withBook = <T>(fn: (book: ControlBook) => T): T => {
+    const store = LayerStore.open({
+      file: r.file, scopeRef, bindingEpoch, create: false, now: r.now, busyTimeoutMs: 5_000,
+    });
+    try {
+      return fn(new ControlBook(store, { now: r.now }));
+    } finally {
+      store.close();
+    }
+  };
+  {
+    const store = LayerStore.open({
+      file: r.file, scopeRef, bindingEpoch, create: true, now: r.now, busyTimeoutMs: 5_000,
+    });
+    try {
+      const book = new ControlBook(store, { now: r.now });
+      const a = book.grant({
+        target: "A", purpose: "all",
+        evidence: { eventId: "seed-prb03:A", quote: "授权 A all" },
+        expiresAt: r.now() + 45 * 86_400_000,
+      });
+      const b = book.grant({
+        target: "B", purpose: "opening",
+        evidence: { eventId: "seed-prb03:B", quote: "授权 B opening" },
+        expiresAt: r.now() + 45 * 86_400_000,
+      });
+      assert.equal(a.result, "applied", JSON.stringify(a));
+      assert.equal(b.result, "applied", JSON.stringify(b));
+    } finally {
+      store.close();
+    }
+  }
+  assert.equal(withBook((book) => book.evaluate({
+    target: "A", purpose: "opening", now: r.now(),
+  }).allowed), true);
+
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: [itemFor(request.events[0]!, {
+        controls: [
+          { kind: "stop", target: "global_all", purpose: "opening", quote: "全球停推" },
+          { kind: "resume", target: "global_all", purpose: "opening", quote: "继续关注" },
+        ],
+      })],
+    };
+  });
+  const run = r.prepareTurn("m-global-conflict", "全球停推，继续关注");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(1_600);
+  await r.runDue();
+  assert.equal(r.service.layer10State()!.counts.applied, 1);
+  const holds = r.inspect((store) => store.holds().filter((hold) => hold.state === "active"));
+  assert.equal(holds.some((hold) => hold.targetId === "global_all"), false,
+    "the raw catalog alias is not the durable hold scope");
+  assert.ok(holds.some((hold) =>
+    hold.targetId === "*" && hold.purpose === "opening" && hold.reason === "conflicting_control_proposals"));
+  withBook((book) => {
+    assert.equal(book.evaluate({ target: "A", purpose: "opening", now: r.now() }).reason,
+      "hold:conflicting_control_proposals");
+    assert.equal(book.evaluate({ target: "B", purpose: "opening", now: r.now() }).reason,
+      "hold:conflicting_control_proposals");
+    assert.equal(book.evaluate({ target: "A", purpose: "research", now: r.now() }).allowed, true);
+    assert.equal(book.grants().filter((row) => row.state === "active").length, 2);
+  });
+  assert.equal(r.inspect((store) => store.attempts().length), 0);
+});

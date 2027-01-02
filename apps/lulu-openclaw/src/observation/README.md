@@ -173,7 +173,9 @@ The observer writes only:
      their `(target, purpose)`; `conflicting_control_proposals` when the same
      target and purpose have more than one kind; `verified_control:amend` on
      `(target, "all")`; `unresolved:<reason>` on each target, or on target `*`
-     when the scope is unbounded.
+     when the scope is unbounded. A valid `globalTargets` alias is normalized
+     to the same `*` hold scope as the literal wildcard; the raw alias is kept
+     only as the proposal/log source target.
    - W03 `applyObservationControls(tx, ...)` with the validated controls,
      unresolved items, amends and verified owner text (and optional
      `contentInstance` / `ambiguity` context from `Layer10Options`). W03
