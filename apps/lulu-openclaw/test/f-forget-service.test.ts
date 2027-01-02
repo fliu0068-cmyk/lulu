@@ -262,6 +262,47 @@ test("R11 shared-root extra evidenceRoot is target-scoped:乙 survives", async (
   assert.equal(afterRead.feedbackInExpression, 1);
 });
 
+test("F/W03 batch: forget followed by a new research delegation keeps the later authority", async (t) => {
+  const r = rig(t, { config: { layer10: {
+    ...(base.layer10 as Record<string, unknown>), research: true,
+    query: { publicScope: ["watch_7"], timeWindows: [] },
+  } as any } });
+  const forgetText = "忘记关于摄影器材周报的记录";
+  const delegateText = "重新帮我查摄影器材周报的公开更新";
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v2" as const,
+      items: request.events.map((event) => itemFor(event, event.text === forgetText
+        ? { controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: forgetText }] }
+        : { requests: [{ kind: "delegate", target: "watch_7", purpose: "research", quote: delegateText, term: "short" }] })),
+    };
+  });
+  const first = r.prepareTurn("m-forget-batch", forgetText);
+  r.finishTurn(first.ctx);
+  r.advance(100);
+  const second = r.prepareTurn("m-delegate-batch", delegateText);
+  r.finishTurn(second.ctx);
+  r.advance(2_500);
+  await r.runDue();
+
+  assert.equal(r.prompts.length, 1, "both events are observed in one batch");
+  assert.equal(r.request(r.prompts[0]!).events.length, 2);
+  assert.equal(r.service.layer10State()!.batches.at(-1)?.outcome, "applied");
+  const log = r.inspect((store) => (store.db.prepare(
+    "SELECT action, result, target_id FROM control_log ORDER BY id").all() as { action: string; result: string; target_id: string | null }[]));
+  const forget = log.find((row) => row.action === "forget");
+  const delegate = log.find((row) => row.action === "delegate");
+  assert.equal(forget?.result, "applied");
+  assert.equal(delegate?.result, "applied");
+  const grant = r.inspect((store) => store.db.prepare(
+    "SELECT state FROM control_grant WHERE target_id = 'watch_7' AND purpose = 'research'").get() as { state: string } | undefined);
+  assert.equal(grant?.state, "active", "the newer delegation in the same batch survives post-commit cleanup");
+  assert.equal(r.inspect((store) => Number((store.db.prepare(
+    "SELECT count(*) AS n FROM w12_cleanup_run WHERE kind = 'forget'").get() as { n: number }).n)), 1,
+  "the applied forget still starts one durable W12 cleanup run");
+});
+
 test("stop-only contrast: stopping a push preserves both feedbacks and creates no forget run", async (t) => {
   const { r, batch } = await harness(t);
   await batch("control", "以后别主动推摄影器材周报了。", (event) => ({

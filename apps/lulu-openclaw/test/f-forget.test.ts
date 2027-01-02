@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { chmodSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { InterestBook, LayerStore } from "../core/index.ts";
+import { InterestBook, LayerStore, ReflectionBook } from "../core/index.ts";
 import { controlsSchema } from "../core/controls/schema.ts";
 import { interestsSchema } from "../core/interests/schema.ts";
+import { RESEARCH_SCHEMA } from "../core/research/schema.ts";
 import {
   cleanupStatus, latestIncrementSeq, markBackupCheckpoint, requestForget, restoreBackup, runCleanup,
 } from "../src/migration/index.ts";
@@ -174,6 +175,63 @@ test("F/W12: purpose-scoped forget removes only that purpose; opening forget kee
   assert.deepEqual(retained(), { grant: 1, decision: 1, registration: 1, slot: 1 });
   const book = new InterestBook(store, { now: () => now, timeZone: "Asia/Shanghai" });
   assert.deepEqual(book.feedbackSummary().map((row) => row.targetId).sort(), ["watch_7", "watch_8"]);
+});
+
+test("F/W12: target forget resolves question research evidence and invalidates dependent experiences", (t) => {
+  const { store, now } = fixture(t);
+  const evidence = store.transaction((tx) => {
+    tx.db.exec(RESEARCH_SCHEMA);
+    const recorded = tx.recordContribution({
+      rootType: "research_source", rootId: "research:q-forget-research", rootVersion: "v1", purpose: "research",
+      subjectId: "q-forget-research", factId: "c1", signal: "supports",
+      quoteSpan: "FORGOTTEN-RESEARCH-QUOTE", occurredAt: now, expiresAt: now + 7 * DAY,
+    });
+    assert.ok(recorded.evidence);
+    insertSynthetic(tx.db, "research_question", {
+      question_id: "q-forget-research", subject_id: "q-forget-research",
+      hypothesis: "old hypothesis", domain: "release-notes", importance: 1, single_source_ok: 0,
+      status: "open", claims_json: "[]", excluded_json: "[]", next_due: now,
+      priority_value: 1, grant_target: "watch_7", grant_revision: "1", grant_state: "granted",
+      created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_evidence_link", {
+      question_id: "q-forget-research", claim_ref: "c1", canonical_url: "https://alpha.example/updates/alpha",
+      source_id: "source-forget", origin_family: "fam-forget", lineage: "original", role: "official",
+      role_applicable: 1, independent: 1, version: "v1", quote: "FORGOTTEN-RESEARCH-QUOTE",
+      verdict: "supports", evidence_id: recorded.evidence.id, evidence_revision: recorded.evidence.revision,
+      state: "current", created_at: now, updated_at: now, row_version: 1,
+    });
+    return recorded.evidence;
+  });
+  const reflection = new ReflectionBook(store, { now: () => now });
+  const experience = reflection.declareExperience({
+    goal: "verify release", baselineAction: "read_once", chosenAction: "read_three",
+    actualAction: "read_three", result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    experienceId: "exp-research-forget", conditions: { domain: "release-notes" },
+    supportGroups: [[evidence.id]], stage: "trial",
+  });
+  assert.equal(experience.outcome, "applied");
+  assert.ok(reflection.experience("exp-research-forget"));
+
+  const forget = requestForget({ store, now, targetId: "watch_7", purpose: "all" });
+  assert.equal(forget.state, "clearing");
+  const evidenceState = (store.db.prepare("SELECT state FROM evidence_use WHERE id = ?").get(evidence.id) as { state: string } | undefined)?.state;
+  assert.equal(evidenceState, "invalid", "the question's W01 research evidence is revoked immediately");
+  assert.equal(reflection.experience("exp-research-forget"), undefined,
+    "an experience supported solely by the forgotten research evidence is unreadable immediately");
+  const question = store.db.prepare("SELECT status, hypothesis, grant_state FROM research_question WHERE question_id = ?")
+    .get("q-forget-research") as { status: string; hypothesis: string; grant_state: string };
+  assert.equal(question.status, "closed");
+  assert.equal(question.hypothesis, "");
+  assert.equal(question.grant_state, "revoked");
+  const link = store.db.prepare("SELECT quote FROM research_evidence_link WHERE question_id = ?").get("q-forget-research") as { quote: string | null };
+  assert.equal(link.quote, null, "the research evidence link no longer exposes the forgotten quote");
+
+  runCleanup(store, { now: () => now });
+  const run = cleanupStatus(store).runs.find((entry) => entry.kind === "forget");
+  assert.ok(run && run.stepsDone === run.stepsTotal, "the research-target forget cleanup completes");
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM evidence_use WHERE id = ?").get(evidence.id) as { n: number }).n), 0,
+    "the invalid research evidence row is physically removed by W12");
 });
 
 test("F/W12: a colon-containing target id replays only its own forget marks", (t) => {

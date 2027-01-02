@@ -400,6 +400,31 @@ function clearResearchQuestion(db: DatabaseSync, questionId: string, now: number
   if (has(db, "research_grant")) db.prepare("UPDATE research_grant SET state = 'revoked', reason = 'owner_forget', version = version + 1 WHERE question_id = ?").run(questionId);
 }
 
+function insertForgetCleanupRun(
+  tx: LayerTx, runId: string, now: number, targetId: string | null,
+  selectors: ForgetSelectors, reason: string,
+): void {
+  const db = tx.db;
+  db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, target, cursor, steps_json, selectors_json, deleted_json, notes_json, reason)
+    VALUES (?, 'forget', 'clearing', ?, ?, ?, 0, ?, ?, '{}', '[]', ?)`).run(
+    runId, now, now, targetId, JSON.stringify(CLEANUP_FORGET_STEPS), JSON.stringify({ selectors, reason }),
+    reason,
+  );
+  for (const step of CLEANUP_FORGET_STEPS) {
+    db.prepare("INSERT INTO w12_cleanup_step(run_id, step, state, updated_at) VALUES (?, ?, 'pending', ?)").run(runId, step, now);
+  }
+  for (const category of CLEANUP_COPY_CATEGORIES) {
+    if (category === "host_chat" || category === "host_notes") {
+      db.prepare("INSERT OR IGNORE INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'not_managed', 'host-controlled', ?)")
+        .run(category, now);
+    } else {
+      db.prepare(`INSERT INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'unverified', ?, ?)
+        ON CONFLICT(category) DO UPDATE SET state = 'unverified', note = excluded.note, updated_at = excluded.updated_at`)
+        .run(category, "forget:" + runId, now);
+    }
+  }
+}
+
 export function requestForget(options: ForgetOptions): ForgetResult {
   if (!options.targetId && !(options.evidenceRoots?.length) && !(options.experienceIds?.length)
     && !(options.attemptIds?.length) && !(options.contentKeys?.length)) {
@@ -418,31 +443,13 @@ export function requestForget(options: ForgetOptions): ForgetResult {
   const outcome = options.store.transaction((tx) => {
     ensureW12(tx.db);
     const result = applyForgetTx(tx, selectors, now);
-    const db = tx.db;
     // Verify only the roots actually revoked wholesale. A shared explicit
     // root stays readable for the other target and must not make the run
     // report an incomplete cleanup forever.
     const effective: ForgetSelectors = options.targetId !== undefined
       ? { ...selectors, evidenceRoots: [...result.revokedRootIds] }
       : selectors;
-    db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, target, cursor, steps_json, selectors_json, deleted_json, notes_json, reason)
-      VALUES (?, 'forget', 'clearing', ?, ?, ?, 0, ?, ?, '{}', '[]', ?)`).run(
-      runId, now, now, options.targetId ?? null, JSON.stringify(CLEANUP_FORGET_STEPS), JSON.stringify({ selectors: effective, reason: options.reason ?? "owner_forget" }),
-      options.reason ?? "owner_forget",
-    );
-    for (const step of CLEANUP_FORGET_STEPS) {
-      db.prepare("INSERT INTO w12_cleanup_step(run_id, step, state, updated_at) VALUES (?, ?, 'pending', ?)").run(runId, step, now);
-    }
-    for (const category of CLEANUP_COPY_CATEGORIES) {
-      if (category === "host_chat" || category === "host_notes") {
-        db.prepare("INSERT OR IGNORE INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'not_managed', 'host-controlled', ?)")
-          .run(category, now);
-      } else {
-        db.prepare(`INSERT INTO w12_cleanup_copy(category, state, note, updated_at) VALUES (?, 'unverified', ?, ?)
-          ON CONFLICT(category) DO UPDATE SET state = 'unverified', note = excluded.note, updated_at = excluded.updated_at`)
-          .run(category, "forget:" + runId, now);
-      }
-    }
+    insertForgetCleanupRun(tx, runId, now, options.targetId ?? null, effective, options.reason ?? "owner_forget");
     return result;
   });
   if (options.journalFile) {
@@ -453,6 +460,40 @@ export function requestForget(options: ForgetOptions): ForgetResult {
     invalidatedEvidence: outcome.invalidatedEvidence, invalidatedDerived: outcome.invalidatedDerived,
     copiedSteps: CLEANUP_FORGET_STEPS,
   };
+}
+
+export interface AppliedForgetCleanupOptions {
+  readonly store: LayerStore;
+  readonly now?: number;
+  readonly targetId: string;
+  /** W01 evidence roots the already-committed forget revoked wholesale. */
+  readonly evidenceRoots?: readonly string[];
+  readonly reason?: string;
+}
+
+export interface AppliedForgetCleanupResult {
+  readonly runId: string;
+  readonly state: CleanupState;
+  readonly copiedSteps: readonly string[];
+}
+
+/**
+ * Start W12 cleanup for a forget that W03 already applied atomically in the
+ * observation commit. It never repeats target invalidation: a later event in
+ * the same batch may legitimately have re-authorized the target. Only the
+ * captured wholesale-revoked evidence roots are verified; the generic W12
+ * steps still physically remove every invalid row for all affected scopes.
+ */
+export function requestAppliedForgetCleanup(options: AppliedForgetCleanupOptions): AppliedForgetCleanupResult {
+  const now = options.now ?? Date.now();
+  const runId = "forget:" + randomUUID();
+  const evidenceRoots = [...new Set((options.evidenceRoots ?? []).filter((root) => root.length > 0))];
+  const selectors: ForgetSelectors = evidenceRoots.length > 0 ? { evidenceRoots } : {};
+  options.store.transaction((tx) => {
+    ensureW12(tx.db);
+    insertForgetCleanupRun(tx, runId, now, options.targetId, selectors, options.reason ?? "owner_control_forget");
+  });
+  return { runId, state: "clearing", copiedSteps: CLEANUP_FORGET_STEPS };
 }
 
 // ------------------------------------------------------ physical cleanup --

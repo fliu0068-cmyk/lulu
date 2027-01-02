@@ -124,6 +124,8 @@ export interface AppliedControlRecord {
   expiresAt?: number | null;
   nextReviewAt?: number | null;
   affected?: AffectedScopeCounts;
+  /** For an applied forget: W01 evidence roots revoked wholesale at commit. */
+  revokedRootIds?: readonly string[];
 }
 
 export interface GrantInput {

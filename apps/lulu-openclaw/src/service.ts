@@ -28,7 +28,7 @@ import {
   CapabilityBoard, type CapabilityReadiness, type ReadinessCheck, type ReadinessFacts,
 } from "./readiness.ts";
 import {
-  cleanupStatus, requestForget, runCleanup, runExpiryCleanup,
+  cleanupStatus, requestAppliedForgetCleanup, requestForget, runCleanup, runExpiryCleanup,
   type CleanupRunOutcome, type CleanupStatus, type ForgetResult,
 } from "./migration/index.ts";
 import {
@@ -1444,14 +1444,20 @@ export class Service {
   /** W03 observation forget → W12 run: targets are already scoped and
    *  immediately refused in the commit transaction; this records the durable
    *  run and drives the ordered cleanup. */
-  #forgetAppliedControls(forgets: readonly { target: string; purpose: string }[]) {
+  #forgetAppliedControls(forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[] }[]) {
     const handle = this.#layer10?.storeHandle();
     if (!handle || !this.#formal || this.#closed || forgets.length === 0) return;
     try {
       for (const forget of forgets) {
-        requestForget({
-          store: handle.store, now: this.#port.now(),
-          targetId: forget.target, purpose: forget.purpose, reason: "owner_control_forget",
+        // W03 already applied the target/purpose-scoped refusal inside the
+        // observation commit. Re-running requestForget here would evaluate the
+        // final batch state again and erase a later delegation in the same
+        // batch; start the durable W12 run from the captured revoked roots
+        // and let its generic steps remove only rows already invalid.
+        requestAppliedForgetCleanup({
+          store: handle.store, now: this.#port.now(), targetId: forget.target,
+          ...(forget.revokedRootIds?.length ? { evidenceRoots: forget.revokedRootIds } : {}),
+          reason: "owner_control_forget",
         });
       }
       this.#maintain(this.#port);

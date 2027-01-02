@@ -895,7 +895,8 @@ function applySingleControl(
       action: control.kind, targetId: target === "*" ? null : null, sourceTarget: null, purpose,
       effectiveVersion: version, result: "applied", reason: "forgotten", forgotten: true,
     });
-    return record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version);
+    return { ...record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version),
+      revokedRootIds: [...scoped.revokedRootIds] };
   }
 
   if (control.kind === "correct") {

@@ -175,8 +175,9 @@ function openingScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose
   return changed;
 }
 
-function researchScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpose: string, now: number): number {
+function researchScope(tx: LayerTx, targetSet: ReadonlySet<string>, purpose: string, now: number): number {
   if (purpose !== "all" && purpose !== "research") return 0;
+  const db = tx.db;
   if (!has(db, "research_question")) return 0;
   const targets = [...targetSet];
   if (targets.length === 0) return 0;
@@ -192,6 +193,26 @@ function researchScope(db: LayerTx["db"], targetSet: ReadonlySet<string>, purpos
   if (subjectIds.length > 0) {
     for (const row of db.prepare(`SELECT question_id FROM research_question WHERE subject_id IN (${placeholders(subjectIds)})`).all(...subjectIds) as Row[]) {
       questionIds.add(String(row.question_id));
+    }
+  }
+  // A forgotten question's research evidence is recorded with subjectId =
+  // questionId and per-question source roots, not W06/control links. Resolve
+  // those W01 evidence ids explicitly and revoke them before clearing the
+  // research rows so dependent derived objects (including reflection
+  // experiences) become unreadable immediately.
+  if (questionIds.size > 0 && has(db, "research_evidence_link") && has(db, "evidence_use")) {
+    const evidenceIds = new Set<string>();
+    for (const questionId of questionIds) {
+      const rows = db.prepare(`SELECT DISTINCT evidence_id FROM research_evidence_link
+        WHERE question_id = ? AND evidence_id IS NOT NULL`).all(questionId) as Row[];
+      for (const row of rows) evidenceIds.add(String(row.evidence_id));
+    }
+    for (const evidenceId of evidenceIds) {
+      const row = db.prepare("SELECT state FROM evidence_use WHERE id = ?").get(evidenceId) as Row | undefined;
+      if (!row || row.state !== "current") continue;
+      try {
+        tx.revoke({ targetType: "evidence", targetId: evidenceId, reason: "owner_forget" });
+      } catch { /* already invalid or raced by another row-level invalidation */ }
     }
   }
   for (const questionId of questionIds) clearResearchQuestion(db, questionId, now);
@@ -459,7 +480,7 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
   }
 
   const openingsWithdrawn = openingScope(db, targetSet, purpose, now);
-  const researchCleared = researchScope(db, targetSet, purpose, now);
+  const researchCleared = researchScope(tx, targetSet, purpose, now);
 
   // Reflection-only forget retires experiences attributable to the target's
   // evidence. Learning/all forget relies on W01 dependency invalidation and

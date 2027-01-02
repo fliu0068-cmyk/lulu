@@ -5,10 +5,10 @@ export type { MigrationRunOptions, CutoverInspection } from "./full.ts";
 export { planMigration, inspectSource, planFileOf, pointerFileOf } from "./plan.ts";
 export { rollbackMigration, newFactsSince } from "./rollback.ts";
 export type { RollbackOptions, RollbackResult, RollbackAction, IncrementSet, NewFacts } from "./rollback.ts";
-export { requestForget, runCleanup, runExpiryCleanup, cleanupStatus, markCleanupCopy } from "./cleanup.ts";
+export { requestForget, requestAppliedForgetCleanup, runCleanup, runExpiryCleanup, cleanupStatus, markCleanupCopy } from "./cleanup.ts";
 export type {
   CleanupState, CleanupStatus, CleanupRunStatus, CleanupRunOptions, CleanupRunOutcome, CleanupRetention,
-  ForgetOptions, ForgetResult,
+  ForgetOptions, ForgetResult, AppliedForgetCleanupOptions, AppliedForgetCleanupResult,
 } from "./cleanup.ts";
 export {
   restoreBackup, markBackupCheckpoint, journalRestriction, journalAttempt, journalBudgetUsage,
