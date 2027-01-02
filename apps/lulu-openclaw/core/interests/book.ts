@@ -2039,8 +2039,16 @@ export class InterestBook {
     return changed;
   }
 
+  #readyOwnIdeaRead(db: DatabaseSync): boolean {
+    if (!hasInterestsSchema(db)) return false;
+    if (!hasTable(db, "lulu_idea_meta") || !hasTable(db, "lulu_idea_evidence") || !hasTable(db, "lulu_idea_tombstone")) {
+      try { ensureInterestsSchema(db); } catch { return false; }
+    }
+    return hasTable(db, "lulu_idea_meta") && hasTable(db, "lulu_idea_evidence") && hasTable(db, "lulu_idea_tombstone");
+  }
+
   currentOwnIdeas(input: { now?: number } = {}): OwnIdeaRecord[] {
-    if (!hasInterestsSchema(this.store.db)) return [];
+    if (!this.#readyOwnIdeaRead(this.store.db)) return [];
     const at = this.#now(input.now);
     const db = this.store.db;
     const rows = db.prepare(`SELECT * FROM lulu_idea WHERE subject = 'lulu' AND state = 'active'
@@ -2054,14 +2062,14 @@ export class InterestBook {
   }
 
   ownIdea(ideaId: string, input: { now?: number } = {}): OwnIdeaRecord | undefined {
-    if (!hasInterestsSchema(this.store.db)) return undefined;
+    if (!this.#readyOwnIdeaRead(this.store.db)) return undefined;
     const at = this.#now(input.now);
     const row = this.store.db.prepare("SELECT * FROM lulu_idea WHERE idea_id = ?").get(ideaId) as Row | undefined;
     return row ? this.#ideaRecord(this.store.db, row, at) : undefined;
   }
 
   ownIdeas(filter: { catalogId?: string; includeInactive?: boolean; now?: number } = {}): OwnIdeaRecord[] {
-    if (!hasInterestsSchema(this.store.db)) return [];
+    if (!this.#readyOwnIdeaRead(this.store.db)) return [];
     const at = this.#now(filter.now);
     const db = this.store.db;
     const rows = db.prepare("SELECT * FROM lulu_idea WHERE subject = 'lulu' ORDER BY idea_id").all() as Row[];

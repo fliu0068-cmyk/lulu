@@ -123,7 +123,7 @@ test("W13 E experience: absent/closed approved catalog runs the ordinary cycle a
   });
   t.after(() => { service.close(); rmSync(r.directory, { recursive: true, force: true }); });
   await service.research();
-  assert.equal(ownRuns, 0, "no approved catalog → own cycle is not run");
+  assert.equal(ownRuns, 1, "lifecycle runs even without approved catalog so managed ideas are withdrawn");
   assert.equal(s.calls.cycle, 1, "the ordinary owner-authorized research cycle runs once");
 });
 

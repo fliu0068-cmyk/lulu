@@ -370,8 +370,10 @@ export class ReflectionBook {
     const sampleKey = input.sampleKey?.trim() ?? "";
     const sampleIdentity = sampleKey
       ? sha("lulu-reflection-sample-v1", tx.scopeRef, tx.bindingEpoch, "trajectory", sampleKey) : null;
-    const sampleRepeat = sampleIdentity
-      ? !!tx.db.prepare("SELECT 1 AS ok FROM reflection_sample WHERE sample_key = ?").get(sampleIdentity) : false;
+    const sampleOwner = sampleIdentity
+      ? tx.db.prepare("SELECT task_id FROM reflection_sample WHERE sample_key = ?").get(sampleIdentity) as Row | undefined
+      : undefined;
+    const sampleRepeat = !!sampleOwner && str(sampleOwner.task_id) !== input.taskId;
     const provisional = existingRows.some((row) => bool(row.provisional));
     const existingIndependent = existingRows.some((row) => bool(row.independent_sample));
     // A resumed research round carries the same task id. Its first incomplete
@@ -381,6 +383,7 @@ export class ReflectionBook {
     if (finalize) {
       tx.db.prepare("DELETE FROM reflection_attribution WHERE task_id = ?").run(input.taskId);
       tx.db.prepare("DELETE FROM reflection_tool_attribution WHERE task_id = ?").run(input.taskId);
+      tx.db.prepare("DELETE FROM reflection_attribution_root WHERE task_id = ?").run(input.taskId);
     }
     const gapResults: GapAttribution[] = [];
     const toolAttributions: ToolAttribution[] = [];
@@ -436,7 +439,7 @@ export class ReflectionBook {
           step.derivedFrom ?? null, credit, at,
         );
       }
-      if (!duplicate && step.evidenceRoot) {
+      if ((!duplicate || finalize) && step.evidenceRoot) {
         const rootRow = tx.db.prepare("SELECT revision FROM evidence_use WHERE id = ?").get(step.evidenceRoot) as Row | undefined;
         tx.db.prepare(`INSERT OR IGNORE INTO reflection_attribution_root
           (task_id, action_id, gap_id, evidence_id, evidence_revision, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
@@ -649,7 +652,7 @@ export class ReflectionBook {
       const inputFingerprint = sha("lulu-reflection-trial-input-v1", canonicalJson({
         baseline, chosen, actual, conditions: trialConditions, toolVersion: trialToolVersion ?? null,
         result: input.result, trajectory: input.trajectory ?? null, suggestionRevision, sampleKey,
-        controlId: input.controlId ?? null,
+        controlId: input.controlId ?? null, supportRoots: input.supportRoots ?? null,
       }));
       // A repeated delivery of the same version is a duplicate. A later valid
       // revision may replace a non-qualifying/incomplete state, but never a

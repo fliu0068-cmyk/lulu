@@ -993,10 +993,11 @@ export class Service {
     try {
       const signal = AbortSignal.any([port.signal, controller.signal]);
       let result: ResearchCycleResult;
-      if (this.#ownResearch && this.#ownResearchAvailable?.()) {
-        // E step 3: the own-question cycle calls the same W08 `cycle()` itself
-        // when it has tracked own questions. Exactly one W08 cycle per wake:
-        // when it did not consume it, the ordinary cycle below runs once.
+      if (this.#ownResearch) {
+        // E step 3: always run the own-question lifecycle so a removed catalog
+        // withdraws previously managed ideas; the ordinary scheduler still runs
+        // when the own cycle did not consume the wake.
+        const available = this.#ownResearchAvailable?.() ?? false;
         const cycles = this.#ownResearchCycles;
         if (cycles) cycles.calls = 0;
         const own = await this.#ownResearch.run(signal);
@@ -1005,7 +1006,7 @@ export class Service {
           port.log("own-research:ideas=" + own.ideasCreated + ":questions=" + own.questionsRegistered
             + ":evidence=" + own.evidenceUpdates + ":revoked=" + own.revoked);
         }
-        if (cycles && cycles.calls > 0) {
+        if (available && cycles && cycles.calls > 0) {
           result = {
             wake: own.wake === "processed" ? "processed" : own.wake === "cancelled" ? "cancelled" : "idle",
             steps: [],

@@ -1010,7 +1010,32 @@ class SourceOrderingExperience implements SourceOrderingExperienceHost {
       afterRound: (input) => adapter.afterRound(input),
       suggestion: (questionId): ResearchReflectionSuggestion | null => {
         const base = adapter.suggestion(questionId);
-        if (base) return base;
+        if (base) {
+          // The base adapter starts returning the configured experience once it
+          // reaches trial stage. Keep registering that use so afterCycle can
+          // observe fresh treatment evidence and collect the next independent
+          // trial needed for stable promotion.
+          if (this.#book.experienceMode !== "disabled"
+            && this.#questionDomain(questionId) === this.#profile.domain
+            && base.reason?.startsWith(`experience:${this.#profile.experienceId}@`)) {
+            const revision = Number(base.reason.slice(`experience:${this.#profile.experienceId}@`.length));
+            let stage;
+            try { stage = this.#book.experience(this.#profile.experienceId)?.stage; } catch { stage = undefined; }
+            if (Number.isSafeInteger(revision) && revision > 0 && (stage === "proposed" || stage === "trial")) {
+              const priorReviewRowId = this.#latestReviewRowId(questionId);
+              const key = questionId + ":" + priorReviewRowId;
+              if (!this.#pending.has(key)) {
+                this.#pending.set(key, {
+                  key, questionId, experienceId: this.#profile.experienceId,
+                  revision, chosenAction: base.decision, baselineAction: this.#profile.baselineAction,
+                  beforeEvidenceIds: new Set(this.#currentEvidence(questionId).map((link) => link.evidenceId)),
+                  priorReviewRowId, done: false,
+                });
+              }
+            }
+          }
+          return base;
+        }
         if (this.#book.experienceMode === "disabled") return null;
         if (this.#questionDomain(questionId) !== this.#profile.domain) return null;
         let candidates;
