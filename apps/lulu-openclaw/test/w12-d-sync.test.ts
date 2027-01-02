@@ -165,7 +165,7 @@ test("W12 D: failure versions and notification de-duplication are visible withou
   assert.equal(group!.latestVersion, "v2");
   assert.equal(group!.deduplicated, true);
   assert.equal(group!.urgentPending, 1);
-  assert.equal(group!.versions.find((item) => item.failureVersion === "v1")?.noticeState, "state_only");
+  assert.equal(group!.versions.find((item) => item.failureVersion === "v1")?.noticeState, "superseded");
   const standalone = notificationDedupeQuery(rigged.env.store);
   assert.deepEqual(standalone, query.notifications);
   // Reading the view did not claim or send any notice; both urgent states are

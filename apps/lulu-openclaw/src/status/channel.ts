@@ -319,10 +319,10 @@ export function notificationDedupeQuery(store: LayerStore): NotificationDedupe {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([failureKey, versions]) => {
       const sorted = [...versions].sort((a, b) => b.updatedAt - a.updatedAt || a.failureVersion.localeCompare(b.failureVersion));
-      // A newer version supersedes an older pending notice (the older row's
-      // updated_at is bumped to the superseding time), so the current version
-      // is the newest row that is not explicitly `state_only`/`recovered`.
-      const current = sorted.find((item) => item.noticeState !== "state_only" && item.noticeState !== "recovered")
+      // A newer version marks older pending/waiting rows `superseded` (and may
+      // bump their updated_at), so the current version is the newest row that
+      // is not explicitly superseded/state_only/recovered.
+      const current = sorted.find((item) => !["superseded", "state_only", "recovered"].includes(item.noticeState))
         ?? sorted[0]!;
       return {
         failureKey,
