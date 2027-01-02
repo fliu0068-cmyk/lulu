@@ -122,6 +122,16 @@ control revision; W01 `control_revision` is bumped with real state changes),
 - A `skip` ambiguity is held on the content key being shown (from the question
   or observation), while the question still records the target/purpose. The
   claim, evaluation and answer therefore share the same hold identity.
+- The displayed question, not the reply, binds the answered content. A skip
+  `apply` uses `question.contentKey`; a different `contentKey` supplied on the
+  answer is ignored (and a missing displayed key stays held). A successful
+  `keep`/`apply` releases only active holds for that question's own
+  `incidentId`, at its original target and exact hold target, whose reason is
+  `clarification_pending` or the question's own reason. This releases both
+  W02's target placeholder and W03's skip content hold for an observation
+  question, while preserving another incident's hold on the same target, a
+  global/unverified hold, or any later protection. Ambiguous, expired,
+  invalid, denied or unknown-question answers release nothing.
 - No fixed-wait timeout releases a hold. `expires_at` on a pause/stop is
   re-evaluated when that restriction is checked; it does not act on holds.
 
