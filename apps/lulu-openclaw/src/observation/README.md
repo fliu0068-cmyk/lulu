@@ -100,9 +100,12 @@ parser in `src/model.ts` are a separate version and are not mixed with it.
 `uncertain` and unknown outer fields are rejected. Before calling the model the
 observer claims and starts a W01 `job` (`stepId: "observe"`, `meter:
 "observation"`, 30 s lease), so a crash cannot cause a second automatic call.
-There is no classifier call for an empty queue, a pure platform duplicate, or
-an identical-text cross-endpoint input whose canonical event is already
-applied.
+There is no classifier call for an empty queue or a pure platform duplicate
+(same source key, message id and text), including a replay after a failed
+observation or a restart. Identical text under a new source id, or from another
+endpoint without a trusted mapping, is a new input: it is observed so its new
+controls, amends and unresolved protective holds are not swallowed, but its
+interests/feedback do not become a second independent learning basis.
 
 Observation counters are reported separately and are not charged against the
 planned research/opening quotas. W04 budget accounting is not implemented; no
@@ -173,11 +176,15 @@ The observer writes only:
    `owner_input_too_large`, `ambiguous_owner_admission`, `admission_overflow`).
 
 Events with identical text (same content fingerprint) are isolated by source
-key at admission. The earliest event in the store is their canonical root:
-later identical-text events are applied but cannot add new evidence/proposals
-(a cross-endpoint duplicate whose canonical event is already applied is
-resolved without another model call). One message, its summaries and a replay
-therefore never become independent support.
+key at admission. A pure replay under the same source key and message id is
+deduplicated before observation, never remembers its text again, and cannot
+change a previously failed/unverified event. New ids (same endpoint) and
+identical cross-endpoint text without a trusted mapping are observed as new
+inputs: their controls, amends and unresolved protections are applied, while
+only the earliest identical-text event supplies interest/feedback evidence.
+One message, its summaries and a replay therefore never become a second
+independent learning basis, and identical text alone is not a trusted
+cross-endpoint correlation.
 
 The observer **never** writes control/grant/suppression rows, policy or
 control revisions (except the W01 `beginSession` bump), opening attempts,

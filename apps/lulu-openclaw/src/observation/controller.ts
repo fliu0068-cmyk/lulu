@@ -309,8 +309,13 @@ export class Layer10Observer {
         this.#host.log("layer10-admission-" + result.outcome);
         return;
       }
-      if (result.outcome === "duplicate") this.#counts.duplicates++;
-      else this.#counts.admitted++;
+      if (result.outcome === "duplicate") {
+        // A pure platform replay is not a new owner letter: do not remember
+        // its text, re-open a failed/unverified input or start another turn.
+        this.#counts.duplicates++;
+        return;
+      }
+      this.#counts.admitted++;
       const event = result.event;
       this.#runs.set(input.runId, {
         eventId: event.id, sessionId: input.sessionId, source: input.source, messageId: input.messageId,
@@ -542,26 +547,6 @@ export class Layer10Observer {
         this.#host.log("layer10-input-too-large");
         return;
       }
-      // Identical text from a different source with an already applied canonical
-      // event is admitted as its own input, but never observed again or counted
-      // as independent support.
-      const canonical = events.find((event) => event.inputSeq < head.inputSeq && event.status === "applied"
-        && event.contentFingerprint === head.contentFingerprint && event.sourceNamespace !== head.sourceNamespace);
-      if (canonical) {
-        const outcome = store.commitObservation({
-          incidentId: "incident.cross." + short(JSON.stringify([this.#scopeRef, head.id, canonical.id]), 40),
-          inboundIds: [head.id],
-        });
-        if (outcome.outcome === "applied") {
-          this.#counts.crossEndpointDuplicates++;
-          this.#counts.applied++;
-          this.#texts.delete(head.id);
-          this.#host.log("layer10-cross-endpoint-duplicate");
-        } else {
-          this.#markUnverified(store, head, "cross_endpoint_" + outcome.outcome);
-        }
-        return;
-      }
       const now = this.#host.now();
       const run = readyRun(events, head);
       const eligibleAt = eligibilityAt(run.map((event) => ({
@@ -701,6 +686,7 @@ export class Layer10Observer {
             if (prefixResult.outcome === "applied") {
               appliedPrefix = prefix.length;
               this.#counts.applied += prefix.length;
+              this.#counts.crossEndpointDuplicates += prefixResult.crossEndpointDuplicates;
               for (const event of prefix) this.#texts.delete(event.id);
             } else {
               this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
@@ -722,6 +708,7 @@ export class Layer10Observer {
         if (committed.outcome === "applied") {
           record.outcome = "applied";
           this.#counts.applied += current.length;
+          this.#counts.crossEndpointDuplicates += committed.crossEndpointDuplicates;
           for (const event of current) this.#texts.delete(event.id);
           this.#settle(store, claim.job.jobId, claimEpoch, "applied");
           this.#host.log("layer10-observation-applied");
@@ -749,8 +736,9 @@ export class Layer10Observer {
   #commit(
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
     parsedById: ReadonlyMap<string, ParsedItem>, latest: readonly InboundEvent[],
-  ): { outcome: string; reason: string | null } {
+  ): { outcome: string; reason: string | null; crossEndpointDuplicates: number } {
     try {
+      let crossEndpointDuplicates = 0;
       const result = store.commitObservation({
         incidentId,
         inboundIds: events.map((event) => event.id),
@@ -758,11 +746,18 @@ export class Layer10Observer {
           for (const event of events) {
             const item = parsedById.get(event.id);
             if (!item || item.fatal) continue;
-            const canonical = latest.filter((candidate) => candidate.contentFingerprint === event.contentFingerprint)
-              .sort((a, b) => a.inputSeq - b.inputSeq)[0];
-            if (canonical && canonical.id !== event.id) {
-              this.#host.log("layer10-cross-endpoint-correlated");
-              continue;
+            // Same text is never a trusted cross-endpoint correlation by itself.
+            // A new input is still observed so new controls, amends and
+            // unresolved protections apply; only interests/feedback are kept
+            // out of the independent learning basis for repeated text.
+            const earlierSameText = latest.filter((candidate) =>
+              candidate.id !== event.id && candidate.inputSeq < event.inputSeq
+              && candidate.contentFingerprint === event.contentFingerprint);
+            if (earlierSameText.length) {
+              this.#host.log("layer10-repeated-text-controls-only");
+              if (earlierSameText.some((candidate) => candidate.sourceNamespace !== event.sourceNamespace)) {
+                crossEndpointDuplicates++;
+              }
             }
             const evidence = new Map<string, DerivedMemberInput>();
             const recorded = {
@@ -791,12 +786,14 @@ export class Layer10Observer {
               }
             }
             for (const interest of item.interests) {
-              if (recordEvidence("observation.interest", JSON.stringify(interest), interest.signal, interest.quote, expiresAt)) {
+              if (!earlierSameText.length
+                && recordEvidence("observation.interest", JSON.stringify(interest), interest.signal, interest.quote, expiresAt)) {
                 recorded.interests.push(interest);
               }
             }
             for (const feedback of item.feedback) {
-              if (recordEvidence("observation.feedback", JSON.stringify(feedback), feedback.axis + ":" + feedback.value,
+              if (!earlierSameText.length
+                && recordEvidence("observation.feedback", JSON.stringify(feedback), feedback.axis + ":" + feedback.value,
                 feedback.quote, expiresAt)) recorded.feedback.push(feedback);
             }
             for (const amend of item.amends) {
@@ -851,10 +848,10 @@ export class Layer10Observer {
           }
         },
       });
-      return { outcome: result.outcome, reason: result.reason };
+      return { outcome: result.outcome, reason: result.reason, crossEndpointDuplicates };
     } catch (error) {
       this.#fail(error);
-      return { outcome: "unavailable", reason: "storage_error" };
+      return { outcome: "unavailable", reason: "storage_error", crossEndpointDuplicates: 0 };
     }
   }
 

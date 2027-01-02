@@ -69,8 +69,14 @@ function rig(t: TestContext, options: {
   };
   const config: Config = { ...base, ...(options.config ?? {}) };
   const layer10: Layer10Options = { file, create: options.create ?? true, catalog, ...(options.layer10 ?? {}) };
-  const service = new Service(config, port, { layer10 });
+  let service = new Service(config, port, { layer10 });
   t.after(() => { service.close(); rmSync(directory, { recursive: true, force: true }); });
+
+  function restart() {
+    service.close();
+    jobs.clear();
+    service = new Service(config, port, { layer10 });
+  }
 
   async function runDue() {
     for (let guard = 0; guard < 40; guard++) {
@@ -134,12 +140,13 @@ function rig(t: TestContext, options: {
   }
 
   return {
-    service, port, file, directory, jobs, logs, prompts, calls, config,
+    get service() { return service; },
+    port, file, directory, jobs, logs, prompts, calls, config,
     advance: (ms: number) => { now += ms; },
     now: () => now,
     runDue, dueOf: (id: string) => jobs.get(id)?.dueAt,
     setModel: (next: Model) => { handler = next; },
-    prepareTurn, finishTurn, petCtx, weixinCtx, stageWeixin, prepareWeixin,
+    prepareTurn, finishTurn, petCtx, weixinCtx, stageWeixin, prepareWeixin, restart,
     request: requestOf, inspect,
   };
 }
@@ -264,14 +271,15 @@ test("P02.a: a replay is idempotent, same-id different text is isolated and cros
   assert.equal(events[0]!.status, "applied");
   assert.equal(r.service.layer10State()!.counts.conflicts, 1);
 
-  // Identical text from another endpoint without a trusted mapping is admitted
-  // as its own input, but is not observed again and adds no independent support.
+  // Identical text from another endpoint without a trusted mapping is a new
+  // input: it is observed (so its controls must not be swallowed) but adds no
+  // second independent learning evidence.
   r.advance(1_000);
   const x = r.prepareWeixin("wx-1", text);
   r.finishTurn(x.ctx, x.runId);
   r.advance(3_000);
   await r.runDue();
-  assert.equal(r.prompts.length, 1, "cross-endpoint identical text does not trigger another observation");
+  assert.equal(r.prompts.length, 2, "untrusted cross-endpoint text is still observed for controls");
   const state = r.service.layer10State()!;
   assert.equal(state.counts.crossEndpointDuplicates, 1);
   assert.equal(state.counts.applied, 2);
@@ -279,6 +287,141 @@ test("P02.a: a replay is idempotent, same-id different text is isolated and cros
   assert.equal(events.length, 2);
   assert.ok(events.every((event) => event.status === "applied"));
   assert.equal(r.inspect((store) => store.evidence().filter((entry) => entry.purpose === "observation.interest").length), 1);
+});
+
+test("P02.a/A2: a pure platform replay never re-observes or clears an unverified failure", async (t) => {
+  const r = rig(t, { config: { weixin: w } });
+  r.setModel(async () => { throw Error("provider 503"); });
+  const first = r.prepareTurn("m1", "以后别发器材周报了");
+  r.finishTurn(first.ctx, first.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 1);
+  let state = r.service.layer10State()!;
+  assert.equal(state.counts.observationCalls, 1);
+  assert.equal(state.counts.modelFailures, 1);
+  assert.equal(state.unverifiedPending, 1);
+  let events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.status, "unverified");
+  assert.equal(events[0]!.failureReason, "observation_failed");
+
+  // Same source key, message id and text is a pure platform replay. It must
+  // not remember text or make the failed input ready/observed again.
+  r.advance(600);
+  const replay = r.prepareTurn("m1", "以后别发器材周报了", "run-replay-failed");
+  r.finishTurn(replay.ctx, replay.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 1);
+  state = r.service.layer10State()!;
+  assert.equal(state.counts.observationCalls, 1);
+  assert.equal(state.counts.duplicates, 1);
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.status, "unverified");
+  assert.equal(events[0]!.failureReason, "observation_failed");
+
+  // Restart loses the in-memory text cache; the persisted unverified input
+  // still must not be revived by the same platform replay.
+  r.restart();
+  r.advance(600);
+  const afterRestart = r.prepareTurn("m1", "以后别发器材周报了", "run-replay-restart");
+  r.finishTurn(afterRestart.ctx, afterRestart.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 1);
+  assert.equal(r.service.layer10State()!.counts.observationCalls, 0);
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.status, "unverified");
+  assert.equal(events[0]!.failureReason, "observation_failed");
+});
+
+test("P02.a/A2: repeated text is observed for controls/protective holds without adding learning support", async (t) => {
+  const r = rig(t, { config: { weixin: w } });
+  const text = "以后别再推器材周报了";
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: request.events.map((event) => {
+        const interests = [{ label: "摄影", signal: "practice", quote: event.text }];
+        if (event.seq === 1) return itemFor(event, { interests });
+        if (event.seq === 2) return itemFor(event, {
+          interests,
+          controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: event.text }],
+          unresolved: [{ targets: ["watch_7"], purpose: "research", quote: event.text, reason: "direction" }],
+        });
+        if (event.seq === 3) return itemFor(event, {
+          interests,
+          controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: event.text }],
+        });
+        return itemFor(event, {
+          interests,
+          controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: event.text }],
+          unresolved: [{ targets: ["watch_7"], purpose: "research", quote: event.text, reason: "direction" }],
+        });
+      }),
+    };
+  });
+  const interestEvidence = () => r.inspect((store) =>
+    store.evidence().filter((entry) => entry.purpose === "observation.interest").length);
+  const holds = () => r.inspect((store) => store.holds().filter((hold) => hold.state === "active"));
+
+  // Two new inputs with the same text in one batch: the second one's stop and
+  // unresolved protections are applied, while only the first adds interest support.
+  const a = r.prepareTurn("m1", text);
+  r.finishTurn(a.ctx, a.runId);
+  r.advance(100);
+  const b = r.prepareTurn("m2", text);
+  r.finishTurn(b.ctx, b.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 1);
+  assert.equal(r.request(r.prompts[0]!).events.length, 2);
+  let events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 2);
+  assert.ok(events.every((event) => event.status === "applied"));
+  assert.ok(holds().some((hold) =>
+    hold.targetId === "watch_7" && hold.purpose === "opening" && hold.reason === "verified_control:stop"));
+  assert.ok(holds().some((hold) =>
+    hold.targetId === "watch_7" && hold.purpose === "research" && hold.reason === "unresolved:direction"));
+  assert.equal(interestEvidence(), 1);
+
+  // Split batch across endpoints without a trusted mapping: the new input is
+  // observed and its forget protection is kept; learning evidence stays one.
+  r.advance(1_000);
+  const cross = r.prepareWeixin("wx-1", text);
+  r.finishTurn(cross.ctx, cross.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 2);
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 3);
+  assert.ok(events.every((event) => event.status === "applied"));
+  assert.ok(holds().some((hold) =>
+    hold.targetId === "watch_7" && hold.purpose === "all" && hold.reason === "verified_control:forget"));
+  assert.equal(interestEvidence(), 1);
+  assert.equal(r.service.layer10State()!.counts.crossEndpointDuplicates, 1);
+
+  // Restart, then another same-endpoint new id with identical text: the
+  // persisted canonical earlier event still suppresses only the learning claim.
+  r.restart();
+  r.advance(1_000);
+  const afterRestart = r.prepareTurn("m3", text);
+  r.finishTurn(afterRestart.ctx, afterRestart.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.prompts.length, 3);
+  events = r.inspect((store) => store.inboundEvents());
+  assert.equal(events.length, 4);
+  assert.ok(events.every((event) => event.status === "applied"));
+  assert.ok(holds().some((hold) =>
+    hold.targetId === "watch_7" && hold.purpose === "opening" && hold.reason === "verified_control:stop"));
+  assert.ok(holds().some((hold) =>
+    hold.targetId === "watch_7" && hold.purpose === "research" && hold.reason === "unresolved:direction"));
+  assert.equal(interestEvidence(), 1);
 });
 
 test("P02.c: malformed or mis-addressed batches hold every event; a damaged interest keeps a verified stop", async (t) => {
