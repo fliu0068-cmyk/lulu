@@ -385,7 +385,7 @@ function startTestControl(
           return;
         }
         if (request.method === "POST" && (url === "/set" || url === "/advance" || url === "/run" || url === "/run-due"
-          || url === "/channel-policy" || url === "/source-variant")) {
+          || url === "/channel-policy" || url === "/source-variant" || url === "/source-metadata")) {
           const data = await body(request);
           if (url === "/source-variant") {
             if (!testSourceFixture()) throw Error("source_fixture_disabled");
@@ -393,6 +393,60 @@ function startTestControl(
               || data.variant < 0 || data.variant > 99) throw Error("bad_variant");
             syntheticSourceVariant = data.variant;
             reply(response, 200, { variant: syntheticSourceVariant });
+            return;
+          } else if (url === "/source-metadata") {
+            if (!testSourceFixture()) throw Error("source_fixture_disabled");
+            if (data.canonicalUrl !== undefined) {
+              if (data.canonicalUrl === null) {
+                syntheticPublicationCanonicalUrl = null;
+              } else if (typeof data.canonicalUrl === "string" && /^https:\/\//u.test(data.canonicalUrl)) {
+                syntheticPublicationCanonicalUrl = data.canonicalUrl;
+              } else {
+                throw Error("bad_canonicalUrl");
+              }
+            }
+            if (data.metadata === null) {
+              syntheticPublicationMetadata = null;
+            } else if (data.metadata !== undefined) {
+              const value = data.metadata;
+              if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("bad_metadata");
+              const input = value as Record<string, unknown>;
+              const metadata: Record<string, unknown> = {};
+              for (const key of ["sourceId", "publisher", "originalUrl"] as const) {
+                if (input[key] !== undefined) {
+                  if (typeof input[key] !== "string" && !(key === "originalUrl" && input[key] === null)) throw Error("bad_" + key);
+                  metadata[key] = input[key];
+                }
+              }
+              if (input.role !== undefined) {
+                if (!["publisher", "official", "repost", "unknown"].includes(String(input.role))) throw Error("bad_role");
+                metadata.role = input.role;
+              }
+              if (input.roleScope !== undefined) {
+                if (!Array.isArray(input.roleScope) || input.roleScope.some((item) => typeof item !== "string")) throw Error("bad_roleScope");
+                metadata.roleScope = [...input.roleScope];
+              }
+              if (input.originFamily !== undefined) {
+                if (typeof input.originFamily !== "string" && input.originFamily !== null) throw Error("bad_originFamily");
+                metadata.originFamily = input.originFamily;
+              }
+              if (input.lineage !== undefined) {
+                if (!["original", "repost", "unknown"].includes(String(input.lineage))) throw Error("bad_lineage");
+                metadata.lineage = input.lineage;
+              }
+              if (input.identityVerified !== undefined) {
+                if (typeof input.identityVerified !== "boolean") throw Error("bad_identityVerified");
+                metadata.identityVerified = input.identityVerified;
+              }
+              if (input.sourceType !== undefined) {
+                if (!["page", "release", "paper", "subscription"].includes(String(input.sourceType))) throw Error("bad_sourceType");
+                metadata.sourceType = input.sourceType;
+              }
+              syntheticPublicationMetadata = metadata as HostSourceMetadata;
+            }
+            reply(response, 200, {
+              metadata: syntheticPublicationMetadata, canonicalUrl: syntheticPublicationCanonicalUrl,
+            });
             return;
           } else if (url === "/channel-policy") {
             if (!channelSeam) throw Error("channel_seam_disabled");
@@ -485,6 +539,15 @@ function testSourceFixture(): boolean {
 // full-text change (X08). Only the loopback test control endpoint can move
 // this while the source fixture is explicitly enabled.
 let syntheticSourceVariant = 0;
+// Test-only source-qualification metadata override for the synthetic
+// publication re-read mirror. It is only writable through the loopback test
+// control endpoint while LULU_TEST_SOURCE_FIXTURE=1; production never sets it.
+let syntheticPublicationMetadata: HostSourceMetadata | null = null;
+// Test-only canonical-URL override for the synthetic publication re-read
+// mirror. It simulates a redirect/final-address change while the synthetic
+// body stays identical. Writable only through the loopback test control
+// endpoint while LULU_TEST_SOURCE_FIXTURE=1; production never sets it.
+let syntheticPublicationCanonicalUrl: string | null = null;
 
 /** Public sentence carried by the synthetic full-text pages. It is only a
  *  fixture; a test-only scripted extractor may return it as a claim quote. */
@@ -648,6 +711,9 @@ export function syntheticPublicationRecheck(options: {
   readonly now: () => number;
   readonly origins: readonly string[];
   readonly terms: readonly string[];
+  readonly metadata?: (canonicalUrl: string) => HostSourceMetadata | null;
+  /** Test-only final-address override; absent leaves the requested URL in place. */
+  readonly canonicalUrl?: () => string | null;
 }): PublicationRecheck {
   const adapter: SourceAdapter = {
     id: "lulu-openclaw-publication-read-synthetic",
@@ -661,14 +727,30 @@ export function syntheticPublicationRecheck(options: {
       } catch {
         return { ok: false, reason: "not_readable" };
       }
+      const metadata = options.metadata?.(request.canonicalUrl) ?? null;
+      const html = syntheticSourceHtml(url);
+      const supportClaims = process.env[TEST_CLAIM_EXTRACTOR_ENV] === "1"
+        ? syntheticClaimExtractor({ text: html } as Parameters<FullTextClaimExtractor>[0])
+        : undefined;
       return {
         ok: true,
         value: {
-          canonicalUrl: request.canonicalUrl,
-          sourceId: request.sourceId ?? undefined,
-          sourceType: request.sourceType,
+          canonicalUrl: options.canonicalUrl?.() ?? request.canonicalUrl,
+          ...(metadata?.sourceId ?? request.sourceId
+            ? { sourceId: metadata?.sourceId ?? request.sourceId ?? undefined } : {}),
+          ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),
+          ...(metadata?.role ? { role: metadata.role } : {}),
+          ...(metadata?.roleScope ? { roleScope: [...metadata.roleScope] } : {}),
+          ...(metadata && metadata.originFamily !== undefined ? { originFamily: metadata.originFamily } : {}),
+          ...(metadata?.lineage ? { lineage: metadata.lineage } : {}),
+          ...(metadata && metadata.originalUrl !== undefined ? { originalUrl: metadata.originalUrl } : {}),
+          ...(metadata && metadata.publishedAt !== undefined ? { publishedAt: metadata.publishedAt } : {}),
+          ...(metadata && metadata.applicableAt !== undefined ? { applicableAt: metadata.applicableAt } : {}),
+          ...(metadata && metadata.identityVerified !== undefined ? { identityVerified: metadata.identityVerified } : {}),
+          sourceType: metadata?.sourceType ?? request.sourceType,
           parserVersion: SOURCE_PARSER_VERSION,
-          html: syntheticSourceHtml(url),
+          html,
+          ...(supportClaims ? { claims: supportClaims } : {}),
         },
       };
     },
@@ -1599,9 +1681,12 @@ export function register(api: OpenClawPluginApi) {
                     store: env.store, controls: env.controls, now: env.now,
                     origins: hostRegistry.origins,
                     terms: [...new Set(sources.map((source) => source.query ?? source.topic).filter((term) => term.trim()))],
+                    metadata: (canonicalUrl) => syntheticPublicationMetadata ?? hostRegistry.metadata(canonicalUrl),
+                    canonicalUrl: () => syntheticPublicationCanonicalUrl,
                   })
                   : publicationRecheck({
                     store: env.store, controls: env.controls, now: env.now, sources,
+                    metadata: hostRegistry.metadata,
                   }),
                 resolveSource: researchSourceResolver(env.store),
                 timing: bindings.timing,

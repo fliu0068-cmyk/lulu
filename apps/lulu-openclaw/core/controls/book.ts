@@ -480,6 +480,10 @@ interface SingleContext {
   catalog?: ControlCatalog;
   contentKey?: string;
   contentInstance?: (target: string, purpose: string) => string | undefined;
+  beforeForgetCommit?: (forget: {
+    readonly target: string; readonly purpose: string;
+    readonly revokedRootIds: readonly string[]; readonly forgetTargets: readonly string[];
+  }) => void;
 }
 
 function linkTarget(tx: LayerTx, target: string, ctx: SingleContext): void {
@@ -851,12 +855,18 @@ function applySingleControl(
       return record(control.kind, null, purpose, "held", reason);
     }
     const targets = expandTargets(tx, target);
-    // W06 learning/feedback inside this same W01 transaction: revoke only
-    // this target's feedback/interest evidence (never a shared root) and
-    // leave a durable marker against old queued observations. purpose
-    // "opening"/"research" does not erase learning feedback.
-    applyTargetForgetTx(tx, { targets, purpose, now: at });
-    revokeRootsForTargets(tx, targets, "forget:" + target);
+    // Target/purpose-scoped W01/W06/W08/W09/W10 invalidation happens in the
+    // same transaction that accepts the owner's forget. Whole roots are never
+    // a generic solution: shared roots only lose this target's evidence.
+    const scoped = applyTargetForgetTx(tx, {
+      targets, purpose, now: at,
+      currentControl: { eventId: ctx.eventId, action: control.kind, target, purpose },
+    });
+    if (scoped.revokedRoots > 0 || scoped.invalidatedDerived > 0) {
+      tx.enqueueTask("recompute", "control_target", targets[0]!, 0, "forget:" + target);
+    }
+    // Control surface is removed for the whole target regardless of the
+    // data-domain purpose; W06/W08/W09/W10 data remains purpose-scoped.
     for (const item of targets) {
       const loggedEvents = targetEvents(tx, item);
       tx.db.prepare("DELETE FROM control_grant WHERE target_id = ?").run(item);
@@ -866,14 +876,34 @@ function applySingleControl(
       tx.db.prepare("DELETE FROM control_question WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_content WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      // Decisions also carry the quote attribution for delegation-request
+      // evidence. On a scoped forget retain out-of-scope decisions as
+      // tombstones until their purpose is forgotten; active authority (grants,
+      // subscriptions, registrations) is still removed for the whole target.
+      if (purpose === "all") {
+        tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      } else {
+        tx.db.prepare("DELETE FROM control_decision WHERE target_id = ? AND (purpose = ? OR purpose = 'all')")
+          .run(item, purpose);
+      }
       // Event-local slots may contain the owner's plaintext label. A target
       // forget removes those rows too, not only the subscription/decision.
       tx.db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
-      tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      // Evidence links carry a generic "control" purpose, not the control's
+      // data domain. Keep them for scoped forgets as tombstone attribution so
+      // a later forget of another purpose can still rediscover the inbound
+      // root; only whole-target forget removes the links.
+      if (purpose === "all") {
+        tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      }
       tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
-      tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      if (purpose === "all") {
+        tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      } else {
+        tx.db.prepare(`UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1
+          WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')`).run(item, item, purpose);
+      }
       for (const itemEvent of loggedEvents) {
         tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
           .run("control:forget:" + digest(item, itemEvent), at, currentRevision(tx), "forget");
@@ -881,7 +911,7 @@ function applySingleControl(
       tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
         .run("control:forget-target:" + digest(item), at, currentRevision(tx), "forget");
     }
-    if (target === "*") {
+    if (target === "*" && purpose === "all") {
       tx.db.prepare("DELETE FROM control_registration").run();
       tx.db.prepare("DELETE FROM control_decision").run();
     }
@@ -892,7 +922,13 @@ function applySingleControl(
       action: control.kind, targetId: target === "*" ? null : null, sourceTarget: null, purpose,
       effectiveVersion: version, result: "applied", reason: "forgotten", forgotten: true,
     });
-    return record(control.kind, null, purpose, "applied", "forgotten", version);
+    // Write-ahead: the host safety-journal record must succeed before this
+    // transaction can commit. A journal failure rolls back the live forget.
+    ctx.beforeForgetCommit?.({
+      target, purpose, revokedRootIds: [...scoped.revokedRootIds], forgetTargets: [...targets],
+    });
+    return { ...record(control.kind, target === "*" ? null : target, purpose, "applied", "forgotten", version),
+      revokedRootIds: [...scoped.revokedRootIds], forgetTargets: [...targets] };
   }
 
   if (control.kind === "correct") {
@@ -1120,6 +1156,7 @@ function applyObservationControlsTx(
     incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq,
     receivedAt: input.receivedAt, now: at, ordinal: 0, text: input.text, catalog: input.catalog,
     contentKey: input.contentKey, contentInstance: input.contentInstance,
+    ...(input.beforeForgetCommit ? { beforeForgetCommit: input.beforeForgetCommit } : {}),
   };
   const controls = input.controls ?? [];
   const groups = new Map<string, ControlProposalInput[]>();

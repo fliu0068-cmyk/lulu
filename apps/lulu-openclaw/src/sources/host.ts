@@ -330,7 +330,7 @@ export class HostSourceAdapter implements SourceAdapter {
       const candidate: SourceSearchCandidate = {
         canonicalUrl: url.url,
         sourceType,
-        identityVerified: Boolean(metadata?.identityVerified !== false && metadata?.sourceId),
+        identityVerified: metadata?.identityVerified === true && Boolean(metadata.sourceId),
         ...(title !== undefined ? { title } : {}),
         ...(metadata?.sourceId ? { sourceId: metadata.sourceId } : {}),
         ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),

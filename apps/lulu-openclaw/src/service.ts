@@ -28,7 +28,7 @@ import {
   CapabilityBoard, type CapabilityReadiness, type ReadinessCheck, type ReadinessFacts,
 } from "./readiness.ts";
 import {
-  cleanupStatus, requestForget, runCleanup, runExpiryCleanup,
+  appendIncrement, cleanupStatus, requestAppliedForgetCleanup, requestForget, runCleanup, runExpiryCleanup,
   type CleanupRunOutcome, type CleanupStatus, type ForgetResult,
 } from "./migration/index.ts";
 import {
@@ -360,6 +360,7 @@ export class Service {
   #latest?: string;
   #hold = false;
   #closed = false;
+  #backupJournalFile?: string;
 
   constructor(c: Config, port: Port, options: ServiceOptions = {}) {
     this.#c = c;
@@ -369,6 +370,7 @@ export class Service {
     this.#capabilities = this.#effective.capabilities;
     this.#recomputeInterval = options.recomputeIntervalMinutes ?? 30;
     this.#computeHealth = options.computeHealth;
+    this.#backupJournalFile = options.layer10?.journalFile;
     if (options.layer10) {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
@@ -401,6 +403,22 @@ export class Service {
         // are reconciled, never re-sent; this is a no-op when opening/
         // publication is not wired.
         onApplied: () => { this.#enforceWithdrawals(); },
+        // W03 → W12: an inbound forget that committed its immediate refusal
+        // starts the restartable forget run right away. The run's cleanup is
+        // idempotent; if this callback is lost to a crash, startup
+        // maintenance still clears invalid W01/W06/W09 rows.
+        onForget: (forgets) => { this.#forgetAppliedControls(forgets); },
+        // Durable write-ahead safety journal: a journal failure aborts the W03
+        // commit, and a crash after commit cannot lose the deletion record.
+        ...(this.#backupJournalFile ? {
+          beforeForgetCommit: (forget) => {
+            appendIncrement(this.#backupJournalFile!, "deletion", {
+              targetId: forget.target, purpose: forget.purpose, targets: forget.forgetTargets,
+              wholeTargetControl: true, evidenceRoots: forget.revokedRootIds,
+              reason: "owner_control_forget",
+            }, this.#port.now());
+          },
+        } : {}),
       });
       if (this.#formal) this.#startLayer10(port);
     }
@@ -1436,18 +1454,54 @@ export class Service {
     }
   }
 
+  /** W03 observation forget → W12 run: targets are already scoped and
+   *  immediately refused in the commit transaction; this records the durable
+   *  run and drives the ordered cleanup. */
+  #forgetAppliedControls(forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[]) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || !this.#formal || this.#closed || forgets.length === 0) return;
+    try {
+      for (const forget of forgets) {
+        // W03 already applied the target/purpose-scoped refusal inside the
+        // observation commit. Re-running requestForget here would evaluate the
+        // final batch state again and erase a later delegation in the same
+        // batch; start the durable W12 run from the captured revoked roots
+        // and let its generic steps remove only rows already invalid.
+        requestAppliedForgetCleanup({
+          store: handle.store, now: this.#port.now(), targetId: forget.target, purpose: forget.purpose,
+          targets: forget.forgetTargets ?? [forget.target], wholeTargetControl: true,
+          ...(forget.revokedRootIds?.length ? { evidenceRoots: forget.revokedRootIds } : {}),
+          reason: "owner_control_forget",
+        });
+      }
+      // W11 withdrawal needs the withdrawn W10 proposal row to map an existing
+      // attempt to its target/purpose. Cleanup physically deletes that row, so
+      // ask the publisher to withdraw claimed attempts first; onApplied later
+      // repeats the idempotent check for non-forget controls.
+      this.#enforceWithdrawals();
+      this.#maintain(this.#port);
+    } catch {
+      this.#port.log("layer10-forget-unavailable");
+    }
+  }
+
   /**
-   * W12 C12 forget entry. Selectors are the same bounded ids W12 owns; the
-   * block→reconcile→cleanup maintenance runs immediately afterwards.
+   * W12 C12 forget entry. Selectors are the same bounded ids W12 owns; a
+   * target-only call resolves the target's W06/W01/W09/W08/W10 rows by
+   * scope. The block→reconcile→cleanup maintenance runs immediately.
    */
   forget(input: {
-    targetId?: string; evidenceRoots?: readonly string[]; experienceIds?: readonly string[];
+    targetId?: string; purpose?: string; evidenceRoots?: readonly string[]; experienceIds?: readonly string[];
     attemptIds?: readonly string[]; contentKeys?: readonly string[]; reason?: string;
   } = {}): ForgetResult | undefined {
     const handle = this.#layer10?.storeHandle();
     if (!handle || !this.#formal || this.#closed) return undefined;
     try {
-      const result = requestForget({ store: handle.store, now: this.#port.now(), ...input });
+      const result = requestForget({
+        store: handle.store, now: this.#port.now(), ...input,
+        ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
+      });
+      this.#enforceWithdrawals();
       this.#maintain(this.#port);
       return result;
     } catch {

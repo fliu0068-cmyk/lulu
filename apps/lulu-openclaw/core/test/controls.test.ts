@@ -309,6 +309,12 @@ test("P03.b: forgetting H preserves a shared input root and revokes H's exclusiv
     occurredAt: env.clock.at,
   });
   assert.ok(sharedEvidence.evidence && soloEvidence.evidence);
+  const sharedZEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: shared.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "Z", factId: "shared-z", signal: "practice", quoteSpan: "关注 H 和 Z 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  assert.ok(sharedZEvidence.evidence);
   const sharedDerived = env.store.addDerived({
     type: "lulu.test.derived.v1", id: "shared-root-derived",
     groups: [[{ kind: "evidence", id: sharedEvidence.evidence.id, revision: sharedEvidence.evidence.revision }]],
@@ -324,16 +330,19 @@ test("P03.b: forgetting H preserves a shared input root and revokes H's exclusiv
     { kind: "forget", target: "H", purpose: "all", quote: "忘记 H 这项" },
   ]);
   assert.equal(forgotten.results[0]!.result, "applied");
-  assert.equal(env.store.evidence().find((row) => row.id === sharedEvidence.evidence!.id)?.state, "current",
-    "a root shared with Z is not revoked by forgetting H");
-  assert.equal(env.store.currentDerived("shared-root-derived")?.state, "current");
+  assert.equal(env.store.evidence().find((row) => row.id === sharedEvidence.evidence!.id)?.state, "invalid",
+    "H's own evidence on the shared root is revoked by its whole-item forget");
+  assert.equal(env.store.evidence().find((row) => row.id === sharedZEvidence.evidence!.id)?.state, "current",
+    "Z's evidence on the shared root survives");
   assert.equal(env.store.evidence().find((row) => row.id === soloEvidence.evidence!.id)?.state, "invalid",
     "H's exclusive root is still revoked");
   assert.equal(env.store.currentDerived("solo-root-derived"), undefined);
+  assert.equal(env.store.currentDerived("shared-root-derived"), undefined,
+    "derived data built from H's invalidated evidence is unreadable");
   assert.ok(env.store.tasks().some((task) =>
     task.kind === "recompute" && task.targetType === "control_target" && task.targetId === "H"
-    && task.reason === "forget:H_shared_root"),
-  "shared root queues recompute instead of revoking");
+    && task.reason === "forget:H"),
+  "target-scoped forgetting queues recompute while preserving Z's shared root evidence");
   assert.equal(env.open("H", "research").allowed, false);
   assert.equal(env.open("Z", "research").allowed, true, "Z's independent permission and shared root survive");
 });

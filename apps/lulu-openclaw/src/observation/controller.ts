@@ -45,6 +45,13 @@ export interface Layer10Options {
   /** Observation lease; should exceed the existing 20 s model timeout. */
   leaseMs?: number;
   busyTimeoutMs?: number;
+  /** W12 safety journal used for deletion increments when backups are enabled. */
+  journalFile?: string;
+  /** W03→W12 write-ahead hook for applied forgets (runs inside commit). */
+  beforeForgetCommit?: (forget: {
+    readonly target: string; readonly purpose: string;
+    readonly revokedRootIds: readonly string[]; readonly forgetTargets: readonly string[];
+  }) => void;
   /**
    * W13: when the formal configuration keeps `learning` off while
    * `observation` is on, the W06 ingest in the B transaction must not run.
@@ -83,6 +90,12 @@ export interface Layer10Options {
    * Runs outside the store transaction.
    */
   onApplied?: () => void;
+  /**
+   * W03/W12: called after an applied forget control has been committed in
+   * the same W01 transaction. The host starts the restartable W12 forget run
+   * and maintenance; immediate refusal already happened in the transaction.
+   */
+  onForget?: (forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[]) => void;
   /**
    * W02 C01/C02: whether the current formal configuration authorizes a new
    * explicit owner delegation for this purpose. W03 still computes the final
@@ -1081,6 +1094,7 @@ export class Layer10Observer {
               this.#counts.applied += prefix.length;
               this.#counts.crossEndpointDuplicates += prefixResult.crossEndpointDuplicates;
               for (const event of prefix) this.#texts.delete(event.id);
+              try { this.#options.onForget?.(prefixResult.forgets); } catch { /* W12 startup recovery remains safe */ }
               try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
             } else {
               this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
@@ -1104,6 +1118,7 @@ export class Layer10Observer {
           this.#counts.applied += current.length;
           this.#counts.crossEndpointDuplicates += committed.crossEndpointDuplicates;
           for (const event of current) this.#texts.delete(event.id);
+          try { this.#options.onForget?.(committed.forgets); } catch { /* W12 startup recovery remains safe */ }
           try { this.#options.onApplied?.(); } catch { /* host withdrawal is retried on the next wake */ }
           this.#settle(store, claim.job.jobId, claimEpoch, "applied");
           this.#host.log("layer10-observation-applied");
@@ -1131,7 +1146,9 @@ export class Layer10Observer {
   #commit(
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
     parsedById: ReadonlyMap<string, ParsedItemV2>, latest: readonly InboundEvent[],
-  ): { outcome: string; reason: string | null; crossEndpointDuplicates: number } {
+  ): { outcome: string; reason: string | null; crossEndpointDuplicates: number;
+    forgets: readonly { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[] } {
+    const forgets: { target: string; purpose: string; revokedRootIds?: readonly string[]; forgetTargets?: readonly string[] }[] = [];
     try {
       let crossEndpointDuplicates = 0;
       const result = store.commitObservation({
@@ -1283,7 +1300,7 @@ export class Layer10Observer {
                 });
               }
             }
-            applyObservationControls(tx, {
+            const appliedControls = applyObservationControls(tx, {
               incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
               text: this.#texts.get(event.id), catalog: scopeCatalog,
               controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
@@ -1293,7 +1310,17 @@ export class Layer10Observer {
               closing: ambiguity?.closing,
               materialImpact: ambiguity?.materialImpact,
               naturalReminder: ambiguity?.naturalReminder,
+              ...(this.#options.beforeForgetCommit ? { beforeForgetCommit: this.#options.beforeForgetCommit } : {}),
             });
+            for (const applied of appliedControls) {
+              if (applied.kind === "forget" && applied.result === "applied" && applied.target) {
+                forgets.push({
+                  target: applied.target, purpose: applied.purpose ?? "all",
+                  ...(applied.revokedRootIds ? { revokedRootIds: [...applied.revokedRootIds] } : {}),
+                  ...(applied.forgetTargets ? { forgetTargets: [...applied.forgetTargets] } : {}),
+                });
+              }
+            }
             // W06: turn the already verified interest/feedback proposals into
             // deduplicated, subject-scoped learning in this same B transaction.
             // Control authority stays with W03; W06 only writes its own tables
@@ -1310,10 +1337,10 @@ export class Layer10Observer {
           }
         },
       });
-      return { outcome: result.outcome, reason: result.reason, crossEndpointDuplicates };
+      return { outcome: result.outcome, reason: result.reason, crossEndpointDuplicates, forgets };
     } catch (error) {
       this.#fail(error);
-      return { outcome: "unavailable", reason: "storage_error", crossEndpointDuplicates: 0 };
+      return { outcome: "unavailable", reason: "storage_error", crossEndpointDuplicates: 0, forgets: [] };
     }
   }
 

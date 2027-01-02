@@ -467,8 +467,16 @@ test("E2 J2 continuous (real host): day1 last external read refused for the seco
       done = new Map();
       await pair(host, "operator");
       client = await connect(host, "operator", false, listen);
-      const forgetCalls = await send("公开项目甲先别查了，忘掉这项研究", undefined, [{
-        controls: [{ kind: "forget", target, purpose: "research", quote: "忘掉这项研究" }],
+      // F's accepted forget now starts W12 maintenance immediately. Inject
+      // the cleanup interruption before the forget so the first physical
+      // cleanup (during the observation commit/maintain path) is the one that
+      // fails; immediate refusal must remain in force across that rollback.
+      const escapedRoot = ownerRoot.replaceAll("'", "''");
+      rawDb(file, (raw) => raw.exec(
+        "CREATE TRIGGER j2_interrupt BEFORE DELETE ON evidence_use WHEN old.root_id = '" + escapedRoot + "' "
+        + "BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;"));
+      const forgetCalls = await send("公开项目甲先别查了，忘掉关于它的全部记录", undefined, [{
+        controls: [{ kind: "forget", target, purpose: "all", quote: "忘掉关于它的全部记录" }],
       }]);
       assert.ok(forgetCalls.some((call) => call.kind === "LAYER10_OBSERVE"),
         "the owner's forget went through the real observation path");
@@ -490,10 +498,12 @@ test("E2 J2 continuous (real host): day1 last external read refused for the seco
       assert.equal(Number(attemptCtx.delivery_requested), 0);
       assert.equal(Number(attemptCtx.external_requested), 0);
       // Content is unreadable immediately, before any physical cleanup.
-      assert.equal(db.all(
-        "SELECT state, invalidated_by_seq FROM evidence_use WHERE root_id IN (" + revokedRoots.map(() => "?").join(",") + ")",
-        ...revokedRoots).some((row) => row.state === "current"), false,
-      "revoked evidence is not current after forget");
+      const currentRevoked = db.all(
+        "SELECT id, root_id, purpose, signal, state FROM evidence_use WHERE root_id IN (" + revokedRoots.map(() => "?").join(",") +
+        ") AND state = 'current'",
+        ...revokedRoots);
+      assert.equal(currentRevoked.length, 0,
+        "revoked evidence is not current after forget: " + JSON.stringify(currentRevoked));
       {
         const store = LayerStore.open({
           file, scopeRef, bindingEpoch, create: false, now: () => day2Now,
@@ -506,11 +516,7 @@ test("E2 J2 continuous (real host): day1 last external read refused for the seco
         } finally { store.close(); }
       }
 
-      // ---------- interrupt the real host cleanup with a SQLite trigger ----------
-      const escapedRoot = ownerRoot.replaceAll("'", "''");
-      rawDb(file, (raw) => raw.exec(
-        "CREATE TRIGGER j2_interrupt BEFORE DELETE ON evidence_use WHEN old.root_id = '" + escapedRoot + "' "
-        + "BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;"));
+      // ---------- the real host cleanup is already interrupted by the SQLite trigger ----------
       const cleanupLogBefore = host.getLog().length;
       await controlTest(controlPort, "POST", "/run", { id: "lulu-cleanup" });
       let cleanupSegment = host.getLog().slice(cleanupLogBefore);

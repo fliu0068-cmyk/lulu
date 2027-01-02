@@ -475,19 +475,41 @@ export class ReflectionBook {
       const roots = hasReflectionSchema(tx.db)
         ? tx.db.prepare("SELECT * FROM reflection_attribution_root WHERE task_id = ? ORDER BY action_id").all(taskId) as Row[]
         : [];
+      const at = tx.now();
+      // Whole-item forget must not leave a readable attribution/experience
+      // through the old support chain. A row is readable only when its
+      // experience is still usable and every referenced evidence root is
+      // current (the forgotten evidence is invalid before any cleanup).
+      const evidenceCurrent = (id: string): boolean => {
+        if (!tx.db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = 'evidence_use'").get()) return false;
+        const evidence = tx.db.prepare("SELECT state FROM evidence_use WHERE id = ?").get(id) as Row | undefined;
+        return !!evidence && str(evidence.state) === "current";
+      };
+      const kept: { row: Row; gapRoots: Row[] }[] = [];
+      for (const row of rows) {
+        const experienceId = nullableStr(row.experience_id);
+        if (experienceId) {
+          const experience = this.#currentExperienceRow(tx, experienceId, at, true);
+          if (!experience) continue;
+        }
+        const gapRoots = roots.filter((root) => str(root.gap_id) === str(row.gap_id));
+        if (gapRoots.some((root) => !evidenceCurrent(str(root.evidence_id)))) continue;
+        kept.push({ row, gapRoots });
+      }
+      const keptResults = new Set(kept.map((entry) => str(entry.row.result_id)));
       return {
-        attribution: rows.map((row) => ({
+        attribution: kept.map(({ row, gapRoots }) => ({
           resultId: str(row.result_id), taskId: str(row.task_id), experienceId: nullableStr(row.experience_id),
           gapId: str(row.gap_id), status: str(row.status), progress: bool(row.progress),
           independentSample: bool(row.independent_sample), toolVersions: parseJson<string[]>(row.tool_versions_json, []),
           memberActions: parseJson<unknown[]>(row.member_actions_json, []),
           provisional: bool(row.provisional), createdAt: num(row.created_at),
-          evidenceRoots: roots.filter((root) => str(root.gap_id) === str(row.gap_id)).map((root) => ({
+          evidenceRoots: gapRoots.map((root) => ({
             actionId: str(root.action_id), evidenceId: str(root.evidence_id),
             evidenceRevision: nullableNum(root.evidence_revision),
           })),
         })),
-        tools: tools.map((row) => ({
+        tools: tools.filter((row) => keptResults.has(str(row.result_id))).map((row) => ({
           taskId: str(row.task_id), actionId: str(row.action_id), gapId: str(row.gap_id),
           resultId: str(row.result_id), tool: str(row.tool), toolVersion: nullableStr(row.tool_version),
           role: nullableStr(row.role), status: str(row.status), changed: bool(row.changed),
