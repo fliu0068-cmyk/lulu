@@ -78,7 +78,9 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
         ...(selectors.evidenceRoots ? { extraRoots: selectors.evidenceRoots } : {}),
       });
       for (const targetId of targets) applyForgetTx(tx, { ...selectors, targetId }, now);
-      if (payload.wholeTargetControl === true) applyWholeTargetControlForgetTx(tx, targets, now);
+      if (payload.wholeTargetControl === true) {
+        applyWholeTargetControlForgetTx(tx, targets, now, selectors.purpose ?? "all");
+      }
     } else {
       applyForgetTx(tx, selectors, now);
     }

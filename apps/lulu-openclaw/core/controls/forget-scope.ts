@@ -525,6 +525,20 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
       const domains = domainsOf(storedPurpose);
       if (domains.length > 0 && !domains.includes("learning") && !domains.includes("control")
         && (purpose === "all" || domains.includes(purpose))) {
+        if (!explicitRoots.has(root) && storedPurpose !== null
+          && (storedPurpose === "research" || storedPurpose.startsWith("research."))) {
+          const subject = text(row.subject_id);
+          if (subject !== null && subject.length > 0 && subject !== "owner" && !targetSet.has(subject)) {
+            const questionOwned = has(db, "research_question")
+              && !!db.prepare(`SELECT 1 AS ok FROM research_question WHERE question_id = ? AND grant_target IN (${placeholders(targets)}) LIMIT 1`)
+                .get(subject, ...targets);
+            const subjectOwned = has(db, "research_subject")
+              && !!db.prepare(`SELECT 1 AS ok FROM research_subject WHERE subject_id = ?
+                  AND (subject_id IN (${placeholders(targets)}) OR ref IN (${placeholders(targets)})) LIMIT 1`)
+                .get(subject, ...targets, ...targets);
+            if (!questionOwned && !subjectOwned) return { attributable: false, inScope: false };
+          }
+        }
         return { attributable: true, inScope: true };
       }
     }

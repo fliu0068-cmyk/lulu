@@ -266,6 +266,122 @@ test("F/W12: restore replays expanded alias targets as one attribution scope for
     "restore resolves both alias targets together so the captured shared root stays revoked");
 });
 
+test("F/W12: research evidence for another subject on a control-linked root keeps the root shared", (t) => {
+  const { store, now } = fixture(t);
+  const ids = store.transaction((tx) => {
+    tx.db.exec(controlsSchema);
+    const a = tx.recordContribution({
+      rootType: "inbound", rootId: "root-research-shared", rootVersion: "1", purpose: "research",
+      subjectId: "A", factId: "fact-shared-A", signal: "supports", quoteSpan: "QUOTE-A", occurredAt: now,
+    });
+    const b = tx.recordContribution({
+      rootType: "inbound", rootId: "root-research-shared", rootVersion: "1", purpose: "research",
+      subjectId: "B", factId: "fact-shared-B", signal: "supports", quoteSpan: "QUOTE-B", occurredAt: now,
+    });
+    assert.ok(a.evidence && b.evidence);
+    tx.db.prepare("INSERT INTO control_evidence_link(target_id, root_id, purpose, created_at) VALUES (?,?,?,?)")
+      .run("A", "root-research-shared", "control", now);
+    return { a: a.evidence.id, b: b.evidence.id };
+  });
+  const forget = requestForget({ store, now, targetId: "A", purpose: "research" });
+  assert.equal(forget.state, "clearing");
+  const state = (id: string) => (store.db.prepare("SELECT state FROM evidence_use WHERE id = ?").get(id) as { state: string } | undefined)?.state;
+  assert.notEqual(state(ids.a), "current");
+  assert.equal(state(ids.b), "current", "evidence for another explicit subject makes the root shared and survives");
+  runCleanup(store, { now: () => now });
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM evidence_use WHERE id = ? AND state = 'current'").get(ids.b) as { n: number }).n), 1);
+});
+
+test("F/W12: scoped whole-control replay preserves out-of-scope delegation tombstones", (t) => {
+  const { dir, file, store, now } = fixture(t);
+  const controls = new ControlBook(store, { now: () => now });
+  assert.equal(controls.grant({
+    target: "watch_7", purpose: "research", evidence: { eventId: "seed-grant:watch_7", quote: "授权 watch_7" },
+    expiresAt: now + 30 * DAY,
+  }).result, "applied");
+  const delegateText = "帮我查 watch_7 的公开更新";
+  const evidenceId = store.transaction((tx) => {
+    tx.db.prepare(`INSERT INTO control_decision(decision_id, decision_key, scope_ref, binding_epoch, event_id,
+      incident_id, input_seq, target_id, purpose, action, quote_span, meaning_fingerprint, result,
+      received_at, effective_version, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "dec-restore", "key-restore", scopeRef, bindingEpoch, "root-deleg-restore", "inc-restore", 1,
+      "watch_7", "research", "delegate", delegateText, "fp-restore", "applied", now, 1, now, now,
+    );
+    tx.db.prepare(`INSERT INTO control_log(incident_id, event_id, input_seq, ordinal, action, target_id,
+      source_target, purpose, effective_version, result, reason, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "inc-restore", "root-deleg-restore", 1, 0, "delegate", "watch_7", "watch_7", "research", 1, "applied", null, now,
+    );
+    tx.db.prepare("INSERT INTO control_evidence_link(target_id, root_id, purpose, created_at) VALUES (?,?,?,?)")
+      .run("watch_7", "root-deleg-restore", "research", now);
+    const recorded = tx.recordContribution({
+      rootType: "inbound", rootId: "root-deleg-restore", rootVersion: "1", purpose: "observation.request",
+      subjectId: "owner", factId: "w02:deleg-restore", signal: "delegate", quoteSpan: delegateText, occurredAt: now,
+    });
+    assert.ok(recorded.evidence);
+    return recorded.evidence.id;
+  });
+  const journal = join(dir, "tombstone-journal.sqlite");
+  const backup = join(dir, "tombstone-backup.sqlite");
+  markBackupCheckpoint(store, journal, now);
+  copyFileSync(file, backup);
+  chmodSync(backup, 0o600);
+  const forgetOpening = "忘记 watch_7 的开场资料";
+  const opening = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "tombstone-opening", contentFingerprint: "fp:tombstone-opening",
+    receivedAt: now, text: forgetOpening, incidentId: "tombstone-opening",
+    controls: [{ kind: "forget", target: "watch_7", purpose: "opening", quote: forgetOpening }],
+    catalog: { targets: [{ id: "watch_7" }, { id: "watch_8" }], globalTargets: [], newSlots: [] },
+  });
+  assert.equal(opening.outcome, "applied");
+  const record = opening.results.find((entry) => entry.kind === "forget")!;
+  assert.equal(Number((store.db.prepare(
+    "SELECT count(*) AS n FROM control_grant WHERE target_id = 'watch_7'").get() as { n: number }).n), 0,
+  "live opening-only forget removes active authority");
+  assert.equal(store.evidence().find((row) => row.id === evidenceId)?.state, "current");
+  requestAppliedForgetCleanup({
+    store, now: now + 1_000, targetId: "watch_7", purpose: "opening",
+    targets: record.forgetTargets, wholeTargetControl: true, evidenceRoots: record.revokedRootIds,
+    journalFile: journal, reason: "owner_control_forget",
+  });
+  store.close();
+  const restoredFile = join(dir, "restored-tombstone.sqlite");
+  const restored = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: latestIncrementSeq(journal), now: () => now + 2_000,
+  });
+  assert.equal(restored.state, "complete", JSON.stringify(restored));
+  assert.equal(restored.usable, true);
+  const copy = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, now: () => now + 2_000 });
+  t.after(() => { try { copy.close(); } catch { /* closed */ } });
+  assert.equal(Number((copy.db.prepare(
+    "SELECT count(*) AS n FROM control_grant WHERE target_id = 'watch_7'").get() as { n: number }).n), 0,
+  "restore still removes the whole target's active authority");
+  assert.equal(Number((copy.db.prepare(
+    "SELECT count(*) AS n FROM control_decision WHERE target_id = 'watch_7' AND purpose = 'research'"
+  ).get() as { n: number }).n), 1, "out-of-scope research decision tombstone survives restore");
+  assert.equal(Number((copy.db.prepare(
+    "SELECT count(*) AS n FROM control_evidence_link WHERE target_id = 'watch_7' AND root_id = 'root-deleg-restore'"
+  ).get() as { n: number }).n), 1, "the generic evidence link survives restore");
+  const restoredLog = copy.db.prepare(
+    "SELECT target_id FROM control_log WHERE event_id = 'root-deleg-restore' AND action = 'delegate'"
+  ).get() as { target_id: string | null } | undefined;
+  assert.equal(restoredLog?.target_id, "watch_7", "out-of-scope delegation log attribution survives restore");
+  assert.equal(copy.evidence().find((row) => row.id === evidenceId)?.state, "current");
+  const recovered = new ControlBook(copy, { now: () => now + 2_000 });
+  const forgetAll = "忘记 watch_7 的全部资料";
+  const all = recovered.observe({
+    sourceNamespace: "pet", sourceMessageId: "tombstone-all", contentFingerprint: "fp:tombstone-all",
+    receivedAt: now + 2_000, text: forgetAll, incidentId: "tombstone-all",
+    controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: forgetAll }],
+    catalog: { targets: [{ id: "watch_7" }, { id: "watch_8" }], globalTargets: [], newSlots: [] },
+  });
+  assert.equal(all.results?.[0]?.result, "applied");
+  assert.notEqual(copy.evidence().find((row) => row.id === evidenceId)?.state, "current",
+    "the later all-purpose forget can still revoke the retained delegation quote after restore");
+});
+
 test("F/W12: target forget resolves question research evidence and invalidates dependent experiences", (t) => {
   const { store, now } = fixture(t);
   const evidence = store.transaction((tx) => {

@@ -526,16 +526,29 @@ export function requestAppliedForgetCleanup(options: AppliedForgetCleanupOptions
  * uses both: applyForgetTx for data purpose, then this helper for the control
  * surface recorded as already applied by W03.
  */
-export function applyWholeTargetControlForgetTx(tx: LayerTx, targets: readonly string[], now: number): void {
+export function applyWholeTargetControlForgetTx(
+  tx: LayerTx, targets: readonly string[], now: number, purpose: string = "all",
+): void {
   const db = tx.db;
   const items = [...new Set(targets.map(String).filter((value) => value.length > 0))];
   for (const item of items) {
     for (const table of [
       "control_grant", "control_restriction", "control_subscription", "control_skip",
-      "control_question", "control_content", "control_registration", "control_decision",
-      "control_event_slot", "control_evidence_link",
+      "control_question", "control_content", "control_registration",
+      "control_event_slot",
     ]) {
       if (has(db, table)) db.prepare(`DELETE FROM ${table} WHERE target_id = ?`).run(item);
+    }
+    // Decisions and logs also carry delegation-quote attribution. On a scoped
+    // forget retain out-of-scope tombstones (all-purpose forget removes all),
+    // while active authority above is still removed for the whole target.
+    if (has(db, "control_decision")) {
+      if (purpose === "all") db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      else db.prepare(`DELETE FROM control_decision WHERE target_id = ? AND (purpose = ? OR purpose = 'all')`)
+        .run(item, purpose);
+    }
+    if (has(db, "control_evidence_link") && purpose === "all") {
+      db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
     }
     if (has(db, "control_target_map")) {
       db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
@@ -544,8 +557,13 @@ export function applyWholeTargetControlForgetTx(tx: LayerTx, targets: readonly s
       db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(now, item);
     }
     if (has(db, "control_log")) {
-      db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
-        .run(item, item);
+      if (purpose === "all") {
+        db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?")
+          .run(item, item);
+      } else {
+        db.prepare(`UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1
+          WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')`).run(item, item, purpose);
+      }
     }
   }
   if (has(db, "grant_term_v2")) {
