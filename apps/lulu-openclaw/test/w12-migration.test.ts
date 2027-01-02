@@ -8,8 +8,9 @@ import { Initiative, LayerStore } from "../core/index.ts";
 import { digest } from "../core/policy.ts";
 import { fixedClock, privateDir, startAt } from "../core/test/store-support.ts";
 import {
-  migrate, planMigration, readPlan, readPointer, rollbackMigration, defaultPointerFile,
+  migrate, planMigration, readPlan, readPointer, rollbackMigration, newFactsSince, defaultPointerFile,
 } from "../src/migration/index.ts";
+import { reserve } from "../core/budget/index.ts";
 import { defaultPlanFile, defaultLockFile } from "../src/migration/pointer.ts";
 import { OWNER_TABLES } from "../src/migration/tables.ts";
 import { OPENING_TABLES } from "../core/openings/schema.ts";
@@ -428,4 +429,123 @@ test("P10.b fixture covers all owned tables except W12 metadata", () => {
   assert.ok(tables.includes("opening_invitation"));
   void RESEARCH_SCHEMA;
   void REFLECTION_SCHEMA;
+});
+
+test("W12 review: full migration copies W10 invitation evidence and verifies its preservation", (t) => {
+  const { dir, file, counts } = layerSource(t);
+  assert.equal(counts.opening_invitation_evidence, 1, "fixture includes invitation evidence");
+  const options = baseOptions(dir, file, "target-invitation-evidence.sqlite", { migrationId: "mig-invitation-evidence" });
+  const migrated = migrate(options);
+  assert.equal(migrated.outcome, "applied");
+  assert.equal(migrated.plan.reasons.length, 0);
+  const source = new DatabaseSync(file, { readOnly: true });
+  const target = new DatabaseSync(options.targetFile, { readOnly: true });
+  try {
+    const count = (db: DatabaseSync) => Number((db.prepare("SELECT count(*) AS n FROM opening_invitation_evidence").get() as { n: number }).n);
+    assert.equal(count(source), 1);
+    assert.equal(count(target), 1, "invitation evidence is not silently dropped");
+    const select = (db: DatabaseSync) => db.prepare("SELECT evidence_id, attempt_id, invitation_id, disposition FROM opening_invitation_evidence")
+      .get() as Record<string, unknown>;
+    const expected = select(source);
+    const copied = select(target);
+    assert.deepEqual(copied, expected, "the exact invitation evidence row is preserved");
+  } finally {
+    source.close();
+    target.close();
+  }
+});
+
+test("W12 review: W04 budget activity after cutover blocks rollback and forward-fix preserves it", (t) => {
+  const { dir, file } = layerSource(t);
+  const options = baseOptions(dir, file, "target-rollback-budget.sqlite", { migrationId: "mig-rollback-budget" });
+  const migrated = migrate(options);
+  assert.equal(migrated.outcome, "applied");
+  const target = LayerStore.open({ file: options.targetFile, scopeRef, bindingEpoch, now: () => startAt });
+  try {
+    const reserved = target.transaction((tx) => reserve(tx, {
+      jobId: "job:rollback-budget", stepId: "plan", meter: "research_model", count: 1, kind: "model",
+    }));
+    assert.equal(reserved.outcome, "applied");
+  } finally {
+    target.close();
+  }
+  const facts = newFactsSince(migrated.plan);
+  assert.equal(facts.budgetChanged, true);
+  assert.equal(facts.changed, true);
+  const denied = rollbackMigration(options);
+  assert.equal(denied.outcome, "denied");
+  assert.equal(denied.reason, "new_facts_after_cutover");
+  const notRepresentable = rollbackMigration({ ...options, increments: { inputs: [], revocations: [], attempts: [] } });
+  assert.equal(notRepresentable.outcome, "denied");
+  assert.equal(notRepresentable.reason, "budget_changed_after_cutover");
+  const pointer = readPointer(pointerFileOfTest(dir, options.targetFile))!;
+  assert.equal(pointer.profile, "target", "budget activity keeps the target as the sole writer");
+  const fixed = rollbackMigration({ ...options, forwardFix: true });
+  assert.equal(fixed.outcome, "applied");
+  assert.equal(fixed.action, "forward_fix");
+  const kept = LayerStore.open({ file: options.targetFile, scopeRef, bindingEpoch, readOnly: true });
+  try {
+    assert.equal(Number((kept.db.prepare("SELECT count(*) AS n FROM budget_entry WHERE job_id = ?").get("job:rollback-budget") as { n: number }).n), 1);
+  } finally {
+    kept.close();
+  }
+});
+
+test("W12 review: rollback copies two late inputs and their observation without a parameter-count failure", (t) => {
+  const { dir, file } = layerSource(t);
+  const options = baseOptions(dir, file, "target-two-inputs.sqlite", { migrationId: "mig-two-inputs" });
+  assert.equal(migrate(options).outcome, "applied");
+  const target = LayerStore.open({ file: options.targetFile, scopeRef, bindingEpoch, now: () => startAt });
+  let firstId = "";
+  let secondId = "";
+  try {
+    const first = target.registerInbound({ sourceNamespace: "wechat", sourceMessageId: "late-two-a", contentFingerprint: "fp-two-a", receivedAt: startAt + 1_000 });
+    const second = target.registerInbound({ sourceNamespace: "wechat", sourceMessageId: "late-two-b", contentFingerprint: "fp-two-b", receivedAt: startAt + 2_000 });
+    assert.equal(first.outcome, "applied");
+    assert.equal(second.outcome, "applied");
+    firstId = first.event!.id;
+    secondId = second.event!.id;
+    target.db.prepare(`INSERT INTO observation(incident_id, inbound_ids, min_seq, max_seq, applied_at, ledger_revision)
+      VALUES (?, ?, ?, ?, ?, ?)`).run("incident-two-late", JSON.stringify([firstId, secondId]),
+      first.event!.inputSeq, second.event!.inputSeq, startAt, target.state().ledgerRevision);
+  } finally {
+    target.close();
+  }
+  const rolled = rollbackMigration({ ...options, increments: { inputs: [firstId, secondId], revocations: [], attempts: [] } });
+  assert.equal(rolled.outcome, "applied");
+  assert.equal(rolled.action, "rollback");
+  const source = LayerStore.open({ file, scopeRef, bindingEpoch, readOnly: true });
+  try {
+    const ids = new Set(source.inboundEvents().map((event) => event.id));
+    assert.equal(ids.has(firstId), true);
+    assert.equal(ids.has(secondId), true);
+    const observed = Number((source.db.prepare("SELECT count(*) AS n FROM observation WHERE inbound_ids LIKE ? OR inbound_ids LIKE ?")
+      .get(`%${firstId}%`, `%${secondId}%`) as { n: number }).n);
+    assert.ok(observed >= 1, "the observation naming both late inputs is copied too");
+  } finally {
+    source.close();
+  }
+});
+
+test("W12 review: preview day totals compare by key/value independent of attempt id order", (t) => {
+  const dir = privateDir(t, "lulu-w12-dayorder-");
+  const source = join(dir, "preview.sqlite");
+  const engine = new Initiative({ file: source, owner, sessionKey, now: () => startAt });
+  engine.close();
+  const db = new DatabaseSync(source);
+  try {
+    const insert = db.prepare("INSERT INTO attempts(id, kind, at, localDay, receipt) VALUES (?, 'update', ?, ?, 'unknown')");
+    insert.run("attempt-0-later", startAt + 86_400_000, "2027-01-05");
+    insert.run("attempt-z-earlier", startAt, "2027-01-04");
+  } finally {
+    db.close();
+  }
+  chmodSync(source, 0o600);
+  const options = baseOptions(dir, source, "target-dayorder.sqlite", {
+    migrationId: "mig-dayorder", scopeRef, bindingEpoch, expectedPreviewScope: previewScope,
+  });
+  const applied = migrate(options);
+  assert.equal(applied.outcome, "applied");
+  assert.equal(applied.plan.reasons.length, 0, "no day_totals verification issue for reordered attempt ids");
+  assert.deepEqual(applied.report?.dayTotals, { "2027-01-04": 1, "2027-01-05": 1 });
 });

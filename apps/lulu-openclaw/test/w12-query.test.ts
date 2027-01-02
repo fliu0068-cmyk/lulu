@@ -214,3 +214,21 @@ test("P12.c redacted diagnostics export only ids, enums, counts and durations", 
   assert.throws(() => assertRedacted({ leaked: "owner secret sentence" }), /non-redacted/);
   assert.throws(() => assertRedacted({ leaked: MARKER }, [MARKER]), /forbidden/);
 });
+
+test("W12 review: owner usage sums reserved units rather than budget-entry rows", (t) => {
+  const { store, now, capabilities } = fixture(t);
+  store.transaction((tx) => {
+    configureBudget(tx, { limits: { externalRead: 12 } });
+    const reserved = reserve(tx, { jobId: "job:three-units", stepId: "read", meter: "external_read", count: 3, kind: "source_read" });
+    assert.equal(reserved.outcome, "applied");
+    assert.equal(reserved.usage?.used, 3);
+  });
+  const result = ownerQuery({
+    store, now, ownerVerified: true, bindingEpoch, currentBindingEpoch: bindingEpoch, capabilities,
+  });
+  assert.equal(result.outcome, "applied");
+  const meter = result.view?.usage.meters.find((entry) => entry.meter === "external_read");
+  assert.equal(meter?.used, 3, "used is units, not row count");
+  assert.equal(meter?.reserved, 3);
+  assert.equal(meter?.remaining, 9, "remaining reflects the three reserved units");
+});

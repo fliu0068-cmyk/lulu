@@ -33,8 +33,7 @@ export const OWNER_TABLES: Readonly<Record<string, readonly string[]>> = Object.
   ],
   w10: [
     "opening_meta", "opening_candidate", "opening_decision", "opening_proposal", "opening_attempt_link",
-    "opening_invitation", "opening_invitation_evidence", "opening_feedback", "opening_activity",
-    "opening_cooldown",
+    "opening_invitation", "opening_invitation_evidence", "opening_feedback", "opening_activity", "opening_cooldown",
   ],
   w11: ["publication_meta", "publication_attempt_meta", "publication_receipt", "publication_reference", "publication_correction"],
 });

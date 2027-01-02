@@ -192,6 +192,8 @@ export interface TrajectoryInput {
   readonly conditions?: Conditions;
   readonly toolVersion?: string;
   readonly occurredAt?: number;
+  /** An incomplete round may resume under the same round id; a later final notification replaces this provisional attribution. */
+  readonly provisional?: boolean;
 }
 
 export interface GapAttribution {
@@ -309,6 +311,7 @@ export interface StrategySuggestionRecord {
   readonly target: string;
   readonly questionId: string | null;
   readonly experienceId: string | null;
+  readonly experienceRevision: number | null;
   readonly trigger: ReflectionTrigger;
   readonly inputVersionsDigest: string;
   readonly kind: StrategyKind;

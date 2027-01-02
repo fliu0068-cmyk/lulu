@@ -25,7 +25,11 @@ import type { LayerTx } from "../../core/store/index.ts";
 import type { ControlBook } from "../../core/controls/index.ts";
 import type { OpeningBook } from "../../core/openings/index.ts";
 import type { AttemptRecord, RecheckResult } from "../../core/store/index.ts";
-import type { SourceRecheckResult, SourceRecord } from "../sources/index.ts";
+import {
+  isSourceIdentityQualified, sourceQualificationChanges,
+  type SourceRecheckResult, type SourceRecord,
+} from "../sources/index.ts";
+import { revalidateResearchSource } from "../../core/research/index.ts";
 import { verifyPublication, type PublicationReviewEvidence, type PublicationReviewView } from "../model.ts";
 import { ReferenceBook } from "./reference.ts";
 import { ensurePublicationSchema, PUBLICATION_RULE_VERSION, PUBLICATION_SCHEMA_VERSION } from "./schema.ts";
@@ -121,6 +125,7 @@ export class PublicationBook {
   readonly #model: PublicationOptions["model"];
   readonly #recheck: PublicationOptions["recheck"];
   readonly #resolveSource: PublicationOptions["resolveSource"];
+  readonly #revalidateSource: PublicationOptions["revalidateSource"];
   readonly #requiredQuotes: PublicationOptions["requiredQuotes"];
   readonly #timing: PublicationOptions["timing"];
   readonly #budget: BudgetConfig;
@@ -137,6 +142,7 @@ export class PublicationBook {
     this.#model = options.model;
     this.#recheck = options.recheck;
     this.#resolveSource = options.resolveSource;
+    this.#revalidateSource = options.revalidateSource;
     this.#requiredQuotes = options.requiredQuotes;
     this.#timing = options.timing;
     this.#budget = options.budget ?? {};
@@ -263,11 +269,32 @@ export class PublicationBook {
           this.#discard(proposalId, "cancelled_before_claim");
           return finish(proposalId, { outcome: "cancelled_before_call", reason: "cancelled_before_claim", reads, externalRequested });
         }
+        // A fresh record can carry a changed publisher, official duty/scope,
+        // origin family or lineage while its body version stays equal. Feed
+        // that current qualification back to W08 so claims, findings and
+        // evidence are recomputed instead of retaining the old affirmative.
+        const freshRecord = result.record;
+        const qualificationChanges = freshRecord ? sourceQualificationChanges(known, freshRecord) : [];
+        if (freshRecord && (freshRecord.version !== known.version || qualificationChanges.length > 0)) {
+          this.#applyFreshSource(freshRecord, known);
+        }
         if (!result.usable || result.decision !== "verified" || result.record?.version !== read.version) {
           const why = result.reason ?? result.decision;
           this.#discard(proposalId, "recheck_" + (result.invalidatesDraft ? "invalidated" : result.decision));
           return finish(proposalId, {
             outcome: "discarded", reason: "recheck:" + why, reads, externalRequested,
+          });
+        }
+        if (qualificationChanges.length > 0) {
+          this.#discard(proposalId, "recheck_invalidated");
+          return finish(proposalId, {
+            outcome: "discarded", reason: "recheck:source_qualification_changed", reads, externalRequested,
+          });
+        }
+        if (!isSourceIdentityQualified(result.record)) {
+          this.#discard(proposalId, "recheck_identity_missing");
+          return finish(proposalId, {
+            outcome: "discarded", reason: "recheck:source_identity_missing", reads, externalRequested,
           });
         }
         verifiedRecords.push({ sourceId: read.sourceId, version: read.version, record: result.record });
@@ -622,6 +649,16 @@ export class PublicationBook {
     try {
       this.#openings.withdrawProposal(proposalId, reason);
     } catch { /* the proposal state is advisory; a retry still hits claim uniqueness */ }
+  }
+
+  #applyFreshSource(record: SourceRecord, previous: SourceRecord): void {
+    try {
+      if (this.#revalidateSource) this.#revalidateSource(record, previous);
+      else revalidateResearchSource(this.#store, record, { now: this.#now() });
+    } catch {
+      // Recompute is best-effort here; this publication attempt is already
+      // rejected by the qualification/version check below.
+    }
   }
 
   #discardOn(reason: string): boolean {

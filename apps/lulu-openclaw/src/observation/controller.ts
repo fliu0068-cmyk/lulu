@@ -7,8 +7,12 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  LayerStore, StorageError, applyObservationControls, ingestInterestObservation, resetInterestSession,
+  LayerStore, StorageError, applyObservationControls, ingestInterestObservation,
+  recentInterestExperiences, resetInterestSession,
 } from "../../core/index.ts";
+import {
+  release as releaseBudget, reserve as reserveBudget, settle as settleBudget, start as startBudget,
+} from "../../core/budget/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
 import type { Model } from "../model.ts";
@@ -371,7 +375,6 @@ export class Layer10Observer {
     const store = this.#ensureOpen();
     if (!store) return;
     try {
-      this.#ensureSession(store, input.sessionId);
       const digest = sha256(input.text);
       const existingRun = this.#runs.get(input.runId);
       if (existingRun) {
@@ -379,8 +382,21 @@ export class Layer10Observer {
         this.#host.log("layer10-ambiguous-run");
         return;
       }
+      const namespace = this.#namespace(input.source);
+      const existing = store.inboundEvents().find((event) =>
+        event.sourceNamespace === namespace && event.sourceMessageId === input.messageId);
+      if (existing?.contentFingerprint === digest) {
+        // A pure replay is identified by its source key and content before any
+        // host-session state can change. An old-session replay must not switch
+        // the epoch or interrupt work in the current session.
+        this.#counts.duplicates++;
+        return;
+      }
+      // A conflicting source key must still reach the store's conflict
+      // isolation, but it cannot switch the current session either.
+      if (!existing) this.#ensureSession(store, input.sessionId);
       const result = store.registerInbound({
-        sourceNamespace: this.#namespace(input.source), sourceMessageId: input.messageId,
+        sourceNamespace: namespace, sourceMessageId: input.messageId,
         contentFingerprint: digest, receivedAt: this.#host.now(),
         hostLocator: JSON.stringify({ sessionId: input.sessionId, runId: input.runId, source: input.source }),
       });
@@ -393,8 +409,13 @@ export class Layer10Observer {
         this.#host.log("layer10-admission-" + result.outcome);
         return;
       }
-      if (result.outcome === "duplicate") this.#counts.duplicates++;
-      else this.#counts.admitted++;
+      if (result.outcome === "duplicate") {
+        // A pure platform replay is not a new owner letter: do not remember
+        // its text, re-open a failed/unverified input or start another turn.
+        this.#counts.duplicates++;
+        return;
+      }
+      this.#counts.admitted++;
       const event = result.event;
       this.#runs.set(input.runId, {
         eventId: event.id, sessionId: input.sessionId, source: input.source, messageId: input.messageId,
@@ -595,6 +616,40 @@ export class Layer10Observer {
     }
   }
 
+  /** Reserve and start the W04 observation model unit before a model call. */
+  #reserveBudget(store: LayerStore, jobId: string): { ok: true } | { ok: false; reason: string } {
+    try {
+      return store.transaction((tx) => {
+        const key = { jobId, stepId: "observe", meter: "observation_model" as const };
+        const reserved = reserveBudget(tx, { ...key, kind: "observation_batch" });
+        if (reserved.outcome !== "applied") {
+          return { ok: false as const, reason: reserved.reason ?? reserved.outcome };
+        }
+        const started = startBudget(tx, key);
+        if (started.outcome !== "applied") {
+          releaseBudget(tx, { ...key, reason: "observation_budget_start_failed" });
+          return { ok: false as const, reason: started.reason ?? started.outcome };
+        }
+        return { ok: true as const };
+      });
+    } catch {
+      return { ok: false, reason: "budget_unavailable" };
+    }
+  }
+
+  #settleBudget(store: LayerStore, jobId: string, outcome: "accepted" | "failed", reason?: string): void {
+    try {
+      store.transaction((tx) => {
+        settleBudget(tx, {
+          jobId, stepId: "observe", meter: "observation_model", outcome,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      });
+    } catch {
+      this.#host.log("layer10-observation-budget-settle-failed");
+    }
+  }
+
   #scheduleNext(): void {
     if (this.#closed || this.#inFlight) return;
     const store = this.#store;
@@ -645,26 +700,6 @@ export class Layer10Observer {
         this.#markUnverified(store, head, "input_too_large");
         this.#counts.inputTooLarge++;
         this.#host.log("layer10-input-too-large");
-        return;
-      }
-      // Identical text from a different source with an already applied canonical
-      // event is admitted as its own input, but never observed again or counted
-      // as independent support.
-      const canonical = events.find((event) => event.inputSeq < head.inputSeq && event.status === "applied"
-        && event.contentFingerprint === head.contentFingerprint && event.sourceNamespace !== head.sourceNamespace);
-      if (canonical) {
-        const outcome = store.commitObservation({
-          incidentId: "incident.cross." + short(JSON.stringify([this.#scopeRef, head.id, canonical.id]), 40),
-          inboundIds: [head.id],
-        });
-        if (outcome.outcome === "applied") {
-          this.#counts.crossEndpointDuplicates++;
-          this.#counts.applied++;
-          this.#texts.delete(head.id);
-          this.#host.log("layer10-cross-endpoint-duplicate");
-        } else {
-          this.#markUnverified(store, head, "cross_endpoint_" + outcome.outcome);
-        }
         return;
       }
       const now = this.#host.now();
@@ -734,14 +769,27 @@ export class Layer10Observer {
           this.#markManyUnverified(store, batchEvents, "observation_not_started");
           return;
         }
+        const budget = this.#reserveBudget(store, claim.job.jobId);
+        if (!budget.ok) {
+          record.outcome = "budget_" + budget.reason;
+          record.reason = budget.reason;
+          this.#settle(store, claim.job.jobId, claimEpoch, "released");
+          this.#markManyUnverified(store, batchEvents, "observation_budget_" + budget.reason);
+          this.#host.log("layer10-observation-budget-" + budget.reason);
+          return;
+        }
         record.modelCalls = 1;
         this.#counts.observationCalls++;
         const catalog = this.#catalog();
+        const interestCandidates = recentInterestExperiences(store, { subject: "owner", limit: 8 }).map((entry) => ({
+          id: entry.experienceId, label: entry.label, date: entry.basisDate,
+          state: entry.state, merged_into: entry.mergedInto,
+        }));
         const prompt = observationPromptV1({
           events: selected.map(({ event, text }) => ({ id: event.id, seq: event.inputSeq, text })),
           priorEvents: events.filter((event) => event.inputSeq < head.inputSeq && event.sessionEpoch === head.sessionEpoch)
             .slice(-8).map((event) => ({ id: event.id, seq: event.inputSeq })),
-          catalog, now,
+          catalog, now, interestCandidates,
         });
         const controller = this.#controller;
         const signal = AbortSignal.any([this.#host.signal, controller.signal]);
@@ -749,6 +797,7 @@ export class Layer10Observer {
         try {
           raw = await this.#host.model(prompt, signal);
         } catch {
+          this.#settleBudget(store, claim.job.jobId, "failed", "model_failed");
           this.#counts.modelFailures++;
           this.#settle(store, claim.job.jobId, claimEpoch, "failed");
           record.outcome = "model_failed";
@@ -759,6 +808,9 @@ export class Layer10Observer {
           }
           return;
         }
+        // The provider returned: the W04 observation unit is consumed even if
+        // its payload is later rejected as invalid or the session changes.
+        this.#settleBudget(store, claim.job.jobId, "accepted");
         if (this.#closed) return;
         if (signal.aborted || store.state().sessionEpoch !== head.sessionEpoch) {
           this.#settle(store, claim.job.jobId, claimEpoch, "unknown");
@@ -776,6 +828,7 @@ export class Layer10Observer {
               id: event.id, seq: event.inputSeq, text, sessionEpoch: event.sessionEpoch, receivedAt: event.receivedAt,
             })),
             catalog,
+            interestCandidates,
             earlierEvent: (prior, eventId) => {
               const before = currentById.get(prior);
               const current = currentById.get(eventId);
@@ -806,6 +859,7 @@ export class Layer10Observer {
             if (prefixResult.outcome === "applied") {
               appliedPrefix = prefix.length;
               this.#counts.applied += prefix.length;
+              this.#counts.crossEndpointDuplicates += prefixResult.crossEndpointDuplicates;
               for (const event of prefix) this.#texts.delete(event.id);
             } else {
               this.#markManyUnverified(store, prefix, "observation_commit_" + prefixResult.outcome);
@@ -827,6 +881,7 @@ export class Layer10Observer {
         if (committed.outcome === "applied") {
           record.outcome = "applied";
           this.#counts.applied += current.length;
+          this.#counts.crossEndpointDuplicates += committed.crossEndpointDuplicates;
           for (const event of current) this.#texts.delete(event.id);
           this.#settle(store, claim.job.jobId, claimEpoch, "applied");
           this.#host.log("layer10-observation-applied");
@@ -854,8 +909,9 @@ export class Layer10Observer {
   #commit(
     store: LayerStore, incidentId: string, events: readonly InboundEvent[],
     parsedById: ReadonlyMap<string, ParsedItem>, latest: readonly InboundEvent[],
-  ): { outcome: string; reason: string | null } {
+  ): { outcome: string; reason: string | null; crossEndpointDuplicates: number } {
     try {
+      let crossEndpointDuplicates = 0;
       const result = store.commitObservation({
         incidentId,
         inboundIds: events.map((event) => event.id),
@@ -863,15 +919,18 @@ export class Layer10Observer {
           for (const event of events) {
             const item = parsedById.get(event.id);
             if (!item || item.fatal) continue;
-            const canonical = latest.filter((candidate) => candidate.contentFingerprint === event.contentFingerprint)
-              .sort((a, b) => a.inputSeq - b.inputSeq)[0];
-            if (canonical && canonical.id !== event.id) {
-              this.#host.log("layer10-cross-endpoint-correlated");
-              applyObservationControls(tx, {
-                incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
-                catalog: this.#catalog(), controls: [], unresolved: [], amends: [],
-              });
-              continue;
+            // Same text is never a trusted cross-endpoint correlation by itself.
+            // A new input is still observed so new controls, amends and
+            // unresolved protections apply; only interests/feedback are kept
+            // out of the independent learning basis for repeated text.
+            const earlierSameText = latest.filter((candidate) =>
+              candidate.id !== event.id && candidate.inputSeq < event.inputSeq
+              && candidate.contentFingerprint === event.contentFingerprint);
+            if (earlierSameText.length) {
+              this.#host.log("layer10-repeated-text-controls-only");
+              if (earlierSameText.some((candidate) => candidate.sourceNamespace !== event.sourceNamespace)) {
+                crossEndpointDuplicates++;
+              }
             }
             const evidence = new Map<string, DerivedMemberInput>();
             const recorded = {
@@ -900,12 +959,14 @@ export class Layer10Observer {
               }
             }
             for (const interest of item.interests) {
-              if (recordEvidence("observation.interest", JSON.stringify(interest), interest.signal, interest.quote, expiresAt)) {
+              if (!earlierSameText.length
+                && recordEvidence("observation.interest", JSON.stringify(interest), interest.signal, interest.quote, expiresAt)) {
                 recorded.interests.push(interest);
               }
             }
             for (const feedback of item.feedback) {
-              if (recordEvidence("observation.feedback", JSON.stringify(feedback), feedback.axis + ":" + feedback.value,
+              if (!earlierSameText.length
+                && recordEvidence("observation.feedback", JSON.stringify(feedback), feedback.axis + ":" + feedback.value,
                 feedback.quote, expiresAt)) recorded.feedback.push(feedback);
             }
             for (const amend of item.amends) {
@@ -931,10 +992,14 @@ export class Layer10Observer {
               }
             }
             // Protective placeholders only. W03 owns concrete control semantics.
+            const scopeCatalog = this.#catalog();
+            const scopeTarget = (target: string): string =>
+              target === "*" || scopeCatalog.globalTargets.includes(target) ? "*" : target;
             const groups = new Map<string, { target: string; purpose: string; kinds: Set<string> }>();
             for (const control of recorded.controls) {
-              const key = control.target + "\n" + control.purpose;
-              const group = groups.get(key) ?? { target: control.target, purpose: control.purpose, kinds: new Set<string>() };
+              const target = scopeTarget(control.target);
+              const key = target + "\n" + control.purpose;
+              const group = groups.get(key) ?? { target, purpose: control.purpose, kinds: new Set<string>() };
               group.kinds.add(control.kind);
               groups.set(key, group);
             }
@@ -949,12 +1014,12 @@ export class Layer10Observer {
               }
             }
             for (const amend of recorded.amends) {
-              tx.putHold({ incidentId, targetId: amend.target, purpose: "all", reason: "verified_control:amend" });
+              tx.putHold({ incidentId, targetId: scopeTarget(amend.target), purpose: "all", reason: "verified_control:amend" });
             }
             for (const unresolved of recorded.unresolved) {
               const targets = unresolved.targets.length ? unresolved.targets : [UNBOUNDED_TARGET];
               for (const target of targets) {
-                tx.putHold({ incidentId, targetId: target, purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
+                tx.putHold({ incidentId, targetId: scopeTarget(target), purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
               }
             }
             // W03: apply the verified controls, holds and clarification
@@ -970,7 +1035,7 @@ export class Layer10Observer {
               : undefined;
             applyObservationControls(tx, {
               incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
-              text: this.#texts.get(event.id), catalog: this.#catalog(),
+              text: this.#texts.get(event.id), catalog: scopeCatalog,
               controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
               contentInstance: this.#options.contentInstance,
               question: ambiguity?.question,
@@ -994,10 +1059,10 @@ export class Layer10Observer {
           }
         },
       });
-      return { outcome: result.outcome, reason: result.reason };
+      return { outcome: result.outcome, reason: result.reason, crossEndpointDuplicates };
     } catch (error) {
       this.#fail(error);
-      return { outcome: "unavailable", reason: "storage_error" };
+      return { outcome: "unavailable", reason: "storage_error", crossEndpointDuplicates: 0 };
     }
   }
 

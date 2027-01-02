@@ -90,7 +90,22 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
   }
   if (increment.kind === "input") {
     const row = payload.row as Row | undefined;
-    if (row) upsertRow(db, "inbound_event", row);
+    if (row) {
+      upsertRow(db, "inbound_event", row);
+      const seq = Number(row.input_seq);
+      if (Number.isSafeInteger(seq) && seq > 0) {
+        db.prepare("UPDATE scope_state SET input_seq = max(input_seq, ?) WHERE id = 1").run(seq);
+      }
+      // Keep processed_seq inside the restored input range. The new input
+      // itself is admitted but not yet observed/processed.
+      db.prepare("UPDATE scope_state SET processed_seq = min(processed_seq, input_seq) WHERE id = 1").run();
+      // A post-backup input invalidates drafts that were open in the restored
+      // snapshot, exactly like a normal W01 admission barrier, and advances
+      // the ledger revision so readers cannot treat the old view as current.
+      db.prepare(`UPDATE draft SET state = 'invalidated', reason = 'new_input',
+        revision = revision + 1, updated_at = ? WHERE state = 'open'`).run(now);
+      db.prepare("UPDATE scope_state SET ledger_revision = ledger_revision + 1 WHERE id = 1").run();
+    }
     return;
   }
   if (increment.kind === "hold") {
