@@ -424,7 +424,8 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
       });
       return { attributable: !shared, inScope: inScope(storedPurpose, purpose) };
     }
-    if (storedPurpose === "observation.control") {
+    if (storedPurpose === "observation.control" || storedPurpose === "observation.unresolved"
+      || storedPurpose === "observation.amend") {
       const action = text(row.signal);
       const mine = controlRows.filter((c) => String(c.event_id) === root && String(c.action) === action
         && targetSet.has(String(c.target_id)));

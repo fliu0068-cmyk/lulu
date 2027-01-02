@@ -260,9 +260,11 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     }
     if (has(db, "control_grant")) scopedPurpose("control_grant");
     if (has(db, "control_restriction")) scopedPurpose("control_restriction");
-    if (has(db, "control_evidence_link")) {
-      if (purpose === "all") db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
-      else db.prepare("DELETE FROM control_evidence_link WHERE target_id = ? AND (purpose = ? OR purpose = 'all' OR purpose = 'control')").run(target, purpose);
+    if (has(db, "control_evidence_link") && purpose === "all") {
+      // Links are generic "control" attribution, not the target's data
+      // domain. Scoped forgets keep them as tombstones so later forgets of
+      // another purpose can still discover the same inbound roots.
+      db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(target);
     }
     if (has(db, "control_target_map") && purpose === "all") {
       db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(target, target);

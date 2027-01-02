@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import {
-  ControlBook, InterestBook, ReflectionBook,
+  ControlBook, InterestBook, ReflectionBook, applyObservationControls,
   type FeedbackProposalInput, type InterestProposalInput, type ObservationInterestResult,
 } from "../index.ts";
 import { newStore } from "./store-support.ts";
@@ -225,6 +225,67 @@ test("F/W09 reflection-only: target experiences become unreadable while learning
   assert.equal(reflection.experience("exp-reflection-joint"), undefined, "joint experience is retired immediately");
   assert.equal(reflection.experience("exp-reflection-dependent"), undefined, "dependent experience is retired immediately");
   assert.ok(reflection.experience("exp-reflection-independent"), "independent experience survives reflection-only forget");
+});
+
+test("F/W03 scoped forgets: out-of-scope control evidence keeps tombstone attribution for a later forget", (t) => {
+  const env = newStore(t);
+  const store = env.store;
+  const observeControl = (
+    id: string, text: string, kind: "stop" | "forget",
+    purpose: "opening" | "research" | "learning" | "reflection" | "all", quote: string,
+  ): string => {
+    const registered = store.registerInbound({
+      sourceNamespace: "pet", sourceMessageId: id, contentFingerprint: sha(text), receivedAt: env.clock.at,
+    });
+    assert.ok(registered.event);
+    let event = registered.event;
+    if (event.status === "registered") {
+      const ready = store.setInboundStatus(event.id, event.revision, "ready");
+      assert.ok(ready.event);
+      event = ready.event;
+    }
+    let result: string | undefined;
+    const committed = store.commitObservation({
+      incidentId: "incident." + id, inboundIds: [event.id],
+      apply: (tx) => {
+        const evidence = tx.recordContribution({
+          rootType: "inbound", rootId: event.id, rootVersion: String(event.revision),
+          purpose: "observation.control", subjectId: "owner", factId: "w02:" + id,
+          signal: kind, quoteSpan: quote, occurredAt: env.clock.at,
+        });
+        assert.equal(evidence.outcome, "applied");
+        assert.ok(evidence.evidence);
+        const applied = applyObservationControls(tx, {
+          incidentId: "incident." + id, eventId: event.id, inputSeq: event.inputSeq,
+          receivedAt: env.clock.at, text, catalog: CATALOG,
+          controls: [{ kind, target: "watch_7", purpose, quote }],
+        });
+        result = applied[0]?.result;
+      },
+    });
+    assert.equal(committed.outcome, "applied");
+    assert.equal(result, "applied");
+    return event.id;
+  };
+  const stopText = "先别推 watch_7";
+  const stopRoot = observeControl("m-stop-scoped", stopText, "stop", "opening", stopText);
+  const stopEvidence = () => store.evidence().find((row) => row.rootId === stopRoot && row.signal === "stop");
+  assert.equal(stopEvidence()?.state, "current");
+
+  const forgetResearch = "忘记 watch_7 的研究记录";
+  observeControl("m-forget-research-scoped", forgetResearch, "forget", "research", forgetResearch);
+  assert.equal(stopEvidence()?.state, "current", "research forget does not revoke opening-control evidence");
+  const link = store.db.prepare("SELECT purpose FROM control_evidence_link WHERE target_id = 'watch_7' AND root_id = ?")
+    .get(stopRoot) as { purpose: string } | undefined;
+  assert.equal(link?.purpose, "control", "the generic control link remains as tombstone attribution");
+  const log = store.db.prepare("SELECT target_id, purpose FROM control_log WHERE event_id = ? AND action = 'stop'")
+    .get(stopRoot) as { target_id: string | null; purpose: string } | undefined;
+  assert.equal(log?.target_id, "watch_7", "out-of-scope control log attribution is retained");
+  assert.equal(log?.purpose, "opening");
+
+  const forgetOpening = "忘记 watch_7 的开场记录";
+  observeControl("m-forget-opening-scoped", forgetOpening, "forget", "opening", forgetOpening);
+  assert.notEqual(stopEvidence()?.state, "current", "the later opening forget rediscovers and revokes opening-control evidence");
 });
 
 test("F/W03 stop-only: stopping opening keeps the target's W06 learning (contrast with forget)", (t) => {

@@ -877,9 +877,20 @@ function applySingleControl(
       // forget removes those rows too, not only the subscription/decision.
       tx.db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
-      tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      // Evidence links carry a generic "control" purpose, not the control's
+      // data domain. Keep them for scoped forgets as tombstone attribution so
+      // a later forget of another purpose can still rediscover the inbound
+      // root; only whole-target forget removes the links.
+      if (purpose === "all") {
+        tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
+      }
       tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
-      tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      if (purpose === "all") {
+        tx.db.prepare("UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1 WHERE target_id = ? OR source_target = ?").run(item, item);
+      } else {
+        tx.db.prepare(`UPDATE control_log SET target_id = NULL, source_target = NULL, forgotten = 1
+          WHERE (target_id = ? OR source_target = ?) AND (purpose = ? OR purpose = 'all')`).run(item, item, purpose);
+      }
       for (const itemEvent of loggedEvents) {
         tx.db.prepare(`INSERT OR IGNORE INTO control_replay(key, first_at, seq, reason) VALUES (?, ?, ?, ?)`)
           .run("control:forget:" + digest(item, itemEvent), at, currentRevision(tx), "forget");
