@@ -1,6 +1,6 @@
 export {
   InterestBook, applyInterestSessionReset, ensureInterestsSchema, hasInterestsSchema, ingestInterestObservation,
-  localDateInZone,
+  localDateInZone, recentInterestExperiences,
   resetInterestSession,
   type DelegationRevokeResult, type EnsureTopicInput, type EnsureTopicResult, type InterestBookOptions,
   type RelationInput, type RelationResult, type SplitResult,

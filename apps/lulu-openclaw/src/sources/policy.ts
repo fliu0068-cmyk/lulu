@@ -257,7 +257,9 @@ export class SourcePolicy {
       if (time === null) return { verified: false, reason: "time_unverified" };
       if (!insideWindow(this.#applicableWindow, time)) return { verified: false, reason: "out_of_time_scope" };
     }
-    if (candidate.identityVerified === false) return { verified: false, reason: "source_unverified" };
+    // Missing identity evidence is not verified identity: only an explicit
+    // true from verified adapter metadata admits a candidate.
+    if (candidate.identityVerified !== true) return { verified: false, reason: "source_unverified" };
     const sourceId = (candidate.sourceId ?? "").trim();
     if (!sourceId) return { verified: false, reason: "source_unverified" };
     if (this.#allowedSourceIds.length > 0 && !this.#allowedSourceIds.includes(sourceId)) {

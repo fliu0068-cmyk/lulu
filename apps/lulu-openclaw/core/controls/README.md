@@ -49,13 +49,13 @@ It is safe on a read-only connection and never changes permissions.
 | Control | Effect | Does not do |
 |---|---|---|
 | `grant` (API, not a model control) | Current grant for one target/purpose with owner evidence and a required retention/expiry deadline. Releasing an exact older restriction for the same target/purpose is permitted; wildcard or `all`-purpose restrictions remain. | Never grants a whole scope or reminders; a `*` target or missing retention is rejected. |
-| `watch` / `followup` | Owner-literal subscription for the named target and purpose. A new slot requires `new_label` and gets a stable mapped target. | Creates no C03 grant and never enables research or opening. |
+| `watch` / `followup` | Owner-literal subscription for the named target and purpose. A new slot requires `new_label` and gets a stable mapped target. | Creates no C03 grant and never enables research or opening. Only a still-active, unexpired restriction stops a new/refreshed subscription; a timed pause/stop that has passed its `expires_at` does not. |
 | `stop` | Active restriction (timed if `until` is present, otherwise indefinite) and, unless timed/global-to-a-purpose-only, revokes the matching grant. Scoped draft/content invalidation and a recompute task. | One purpose never revokes another; independent research grants survive stopping a push. A `*` request stays wildcard and is never narrowed to the latest item. |
-| `pause` | Timed or indefinite restriction; grant is preserved. Drafts for the target are invalidated so a missed draft is never replayed. | After expiry a new content instance is evaluated fresh; expiry never creates a research or opening grant. |
+| `pause` | Timed or indefinite restriction; grant is preserved. Matching content and drafts are invalidated so a missed item/draft is never replayed; a purpose `all` or wildcard target invalidates the correspondingly broad matching content. | After expiry a new content instance is evaluated fresh; expiry never creates a research or opening grant. A narrower purpose does not invalidate unrelated content. |
 | `resume` | Releases active restrictions for exactly the named target/purpose (including inherited alias/replace restrictions when a current grant still exists). | Cannot lift a restriction without a still-valid original grant; never creates or extends a grant; a later input-order decision wins. |
 | `skip_once` | Suppresses only the given `contentKey` (or the registered current content instance) for that target/purpose. | Not a long-term stop; unknown content instance becomes a scoped hold. |
-| `forget` | Deletes W03 grants/restrictions/subscriptions/skips/questions/content/aliases for the target, revokes exclusively linked W01 evidence roots (W01 `revoke` creates the replay marks and invalidates dependent derived objects), scrubs target-bearing log rows and keeps non-content replay keys. | Does not revoke roots shared with another task (it enqueues a recompute instead) and never touches reminders, host notes or unrelated roots. |
-| `correct` | Adds a reversible `replace` mapping `previous -> target`, copies still-valid grants/subscriptions, revokes old authority, invalidates old content/drafts and old derived results through W01 roots, and enqueues recompute work. | Old restrictions follow the corrected target; a late old result cannot overwrite the replacement. |
+| `forget` | For an explicitly named target, deletes W03 grants/restrictions/subscriptions/skips/questions/content/aliases for the target, revokes exclusively linked W01 evidence roots (W01 `revoke` creates the replay marks and invalidates dependent derived objects), scrubs target-bearing log rows and keeps non-content replay keys. In the learning/all scope it also invalidates only that target's W06 feedback/interest rows and their evidence through W01, leaving shared independent uses current and writing target forget replay marks. | Does not revoke roots shared with another task or a current W06 use (it enqueues a recompute instead), does not erase W06 learning on opening-only forget or stop-only, and never touches reminders, host notes or unrelated roots. An unbounded/global wildcard forget is not a bulk erase: it records a `*` hold (`forget_global_requires_explicit_targets`) and preserves the existing restrictions, grants and data until the owner names targets. |
+| `correct` | Adds a reversible `replace` mapping `previous -> target`; copies only still-valid grants/subscriptions for the corrected purpose (an old `all` grant/subscription is narrowed to that purpose), revokes old authority, invalidates old content/drafts and old derived results through W01 roots, and enqueues recompute work. | Other purposes are not copied or extended; an expired old grant/subscription is not revived; existing independent target grants/subscriptions keep their own evidence, version and expiry. Old restrictions follow the corrected target; a late old result cannot overwrite the replacement. |
 | `unresolved` | Creates a scoped hold on the verified risk targets/purpose (or `*` for the stated purpose when the scope is unbounded) and a pending clarification question. | Does not grant anything or create a global wait when a scope is known. |
 
 Aliases are explicit and reversible (`addAlias` / `removeAlias`): synonym
@@ -73,6 +73,13 @@ none of that group. Every event gets one `control_applied_event` row; a
 replayed event is a duplicate and an event whose `input_seq` is older than an
 already-applied event is rejected as stale, so a late older observation cannot
 overturn a newer decision.
+
+Catalog global aliases (for example `global_all`) and the literal wildcard are
+one scope for protective holds. Conflicts, unverified-quote holds, unresolved
+targets and amendment holds normalize that scope to `*`; the raw catalog id is
+kept only as the source target in the log. A conflict or ambiguity therefore
+protects all targets for the affected purpose without blocking an unrelated
+purpose. A scoped `*` hold remains in force until explicitly resolved.
 
 `ControlBook.submitResult` is the buffer for results that complete out of
 order: a later result waits in `control_pending_result` until every earlier
@@ -99,6 +106,10 @@ control revision; W01 `control_revision` is bumped with real state changes),
   a new question version or a restart cannot reset the claim. A request while
   the owner is closing the conversation is denied (`owner_closing`); asking
   for an immaterial ambiguity is denied (`not_material`).
+- If an earlier question for the stable ambiguity already expired or closed, a
+  re-mention reuses that stored row instead of inserting the same primary key.
+  The stale question is returned as `question_closed` and is never reopened;
+  the hold and original permission state remain unchanged.
 - A question has an `action` (`close`, `skip` or `clarify`) and `yes`/`no`
   meanings (`apply`, `keep` or `clarify`). `ControlBook.openQuestion` records a
   question Lulu is about to ask (placing its scoped hold and claiming the W01
@@ -108,6 +119,19 @@ control revision; W01 `control_revision` is bumped with real state changes),
   the local hold and applies nothing. Missing context, an unknown question, an
   invalid/expired choice or a non-literal quote apply nothing. Question expiry
   closes only the reply entry: the hold and all permission state remain.
+- A `skip` ambiguity is held on the content key being shown (from the question
+  or observation), while the question still records the target/purpose. The
+  claim, evaluation and answer therefore share the same hold identity.
+- The displayed question, not the reply, binds the answered content. A skip
+  `apply` uses `question.contentKey`; a different `contentKey` supplied on the
+  answer is ignored (and a missing displayed key stays held). A successful
+  `keep`/`apply` releases only active holds for that question's own
+  `incidentId`, at its original target and exact hold target, whose reason is
+  `clarification_pending` or the question's own reason. This releases both
+  W02's target placeholder and W03's skip content hold for an observation
+  question, while preserving another incident's hold on the same target, a
+  global/unverified hold, or any later protection. Ambiguous, expired,
+  invalid, denied or unknown-question answers release nothing.
 - No fixed-wait timeout releases a hold. `expires_at` on a pause/stop is
   re-evaluated when that restriction is checked; it does not act on holds.
 
@@ -127,6 +151,10 @@ global `*`/`all` risk hold for a lost original. Unrelated replies, ordinary
 `releaseHold` without `scopeShown`, question expiry and ordinary observation
 cannot clear an unverified/global-risk hold. `ControlBook.status()` exposes
 unverified events, active holds and pending input counts.
+Before any mutation, `resolveLostOriginal` checks that the event is the oldest
+unapplied input. Repairing a later event while an earlier input is unresolved
+returns `stale`/`earlier_unprocessed`; the later event stays `unverified` and
+retryable, and active grants, subscriptions and holds are untouched.
 
 ## Integration with W02
 

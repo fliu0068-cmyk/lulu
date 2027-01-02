@@ -25,18 +25,15 @@ const service = new Service(config, port, {
 `Service.layer10State()` exposes counts, batch boundaries, scheduler delay and
 store health for tests and diagnostics; it never returns owner text.
 
-**Plugin entry (temporary operator opt-in).** The plugin configuration schema
-is out of W02's write scope, so `index.ts` reads these environment variables
-until W12 adds a real configuration field:
-
-| Variable | Effect |
-| --- | --- |
-| `LULU_LAYER10=1` | Enable the capability with the default private directory `<stateDir>/lulu/layer10`. |
-| `LULU_LAYER10_STORE_DIR=/private/path` | Enable it with an explicit private directory. |
-| `LULU_LAYER10_PROVISION=1` | Also allow creating the store for a binding that has none. Leave unset on normal startup. |
-
-If neither enabling variable is set, no layer-10 store is opened and no
-layer-10 job is scheduled.
+**Ordinary plugin entry is deliberately not wired yet.** `index.ts` does not
+read `LULU_LAYER10*` environment variables and does not pass a `layer10`
+option to `Service`. A stray `LULU_LAYER10=0` value, a pre-created store
+directory, or a residual provisioning flag therefore cannot select the new
+observer, open/create its store, or suppress the preview classifier. W12 owns
+the formal capability configuration and host wiring; until then only explicit
+`ServiceOptions.layer10` injection in an embedder or test enables W02. Without
+that explicit option no layer-10 store is opened and no layer-10 job is
+scheduled.
 
 ## Store identity and open rules
 
@@ -59,8 +56,8 @@ busy store cannot hold the foreground hook for long.
 
 | Hook / entry | Layer-10 action |
 | --- | --- |
-| `before_dispatch` → `Service.stage` | After the existing owner/source checks, a new (not already present) source key calls `LayerStore.invalidateDrafts("staged_input")`. The staged body is **not** persisted. |
-| `before_prompt_build` → `Service.prepare` | Authenticated owner input calls `registerInbound` (dedupe, `input_seq`, `session_epoch`, `registered` status, draft invalidation in one W01 A transaction). A changed host session calls `beginSession`. Missing source id/text or an oversized input leaves a protective hold instead of forging an event. No model, network or Python is awaited. |
+| `before_dispatch` → `Service.stage` | Trusted configured-Weixin staging that passes account/sender/group checks may call `invalidateDrafts("staged_input")` for a new source key. Webchat staging carries no verified device identity, so it only keeps an in-memory join candidate and **never** changes persistent drafts or the store. The staged body is not persisted. |
+| `before_prompt_build` → `Service.prepare` | Authenticated owner input calls `registerInbound` (dedupe, `input_seq`, `session_epoch`, `registered` status, draft invalidation in one W01 A transaction); verified webchat drafts are invalidated here as `new_input`. A new source key in a changed host session calls `beginSession`. An existing source key is checked for pure replay/conflict before any session epoch change, so an old-session replay cannot interrupt current work. Missing source id/text or an oversized input leaves a protective hold instead of forging an event. No model, network or Python is awaited. |
 | `agent_end` → `Service.finish` | After the existing successful-completion/anchor checks, the event becomes `ready` and its completion anchor is recorded. Failed or incomplete turns leave it `registered` (protected). No automatic foreground replay. |
 | `before_reset` → `Service.reset` | Aborts the in-flight observation, calls `beginSession` with a new generation and holds ready inputs from the old generation as `unverified` (`session_reset`). |
 | service `stop` → `Service.close` | Aborts in-flight work and closes the store. The store is not bumped on shutdown; a same-session restart keeps the parent-free session state. |
@@ -103,9 +100,12 @@ parser in `src/model.ts` are a separate version and are not mixed with it.
 `uncertain` and unknown outer fields are rejected. Before calling the model the
 observer claims and starts a W01 `job` (`stepId: "observe"`, `meter:
 "observation"`, 30 s lease), so a crash cannot cause a second automatic call.
-There is no classifier call for an empty queue, a pure platform duplicate, or
-an identical-text cross-endpoint input whose canonical event is already
-applied.
+There is no classifier call for an empty queue or a pure platform duplicate
+(same source key, message id and text), including a replay after a failed
+observation or a restart. Identical text under a new source id, or from another
+endpoint without a trusted mapping, is a new input: it is observed so its new
+controls, amends and unresolved protective holds are not swallowed, but its
+interests/feedback do not become a second independent learning basis.
 
 Observation counters are reported separately and are not charged against the
 planned research/opening quotas. W04 budget accounting is not implemented; no
@@ -117,6 +117,13 @@ shared limit is invented here.
 - Exactly one item per expected event id, each id once, no other id; at most 3
   items and eight entries per array (`controls`, `interests`, `feedback`,
   `amends`, `unresolved`).
+- An interest entry may carry optional `experience: {mode, ref?, corrects?}`.
+  The program supplies a bounded, same-owner `interestCandidates` list in the
+  prompt (`id`, label/date/merge state); `continue` requires one candidate
+  `ref`; `merge`/`split` require distinct `ref` and `corrects` candidates;
+  `new` carries no reference. Unknown or model-invented candidate ids are
+  dropped with a reason. Candidate ids are opaque W06 experience ids, never
+  inferred from keywords or accepted from model-invented ids.
 - Every item must contain all five arrays. Every quote must be a unique,
   verbatim owner span of that event, at most 400 characters and outside
   quotations/code (`ownerSpan`).
@@ -143,9 +150,12 @@ shared limit is invented here.
 All layer-10 writes go through the W01 `LayerStore`; `core/store` is unchanged.
 The observer writes only:
 
-1. `invalidateDrafts("staged_input")` at stage for a new source key.
-2. `registerInbound` at prepare, `beginSession` on a host session change, and
-   `setInboundStatus(..., "ready")` plus `recordContribution` at finish.
+1. `invalidateDrafts("staged_input")` at trusted Weixin stage for a new source
+   key; unverified webchat stage never writes. A verified webchat new input
+   invalidates through `registerInbound` at prepare (`new_input`).
+2. `registerInbound` at prepare; `beginSession` only for a new source key when
+   the host session changes; pure replay/conflict does not switch the epoch.
+   Then `setInboundStatus(..., "ready")` plus `recordContribution` at finish.
 3. `recordContribution` for the completion anchor:
    `rootType: "inbound"`, `rootId: <event>`, purpose `observation.completion`,
    subject `host`, signal `completion_anchor`, no quote/excerpt.
@@ -170,10 +180,15 @@ The observer writes only:
      their `(target, purpose)`; `conflicting_control_proposals` when the same
      target and purpose have more than one kind; `verified_control:amend` on
      `(target, "all")`; `unresolved:<reason>` on each target, or on target `*`
-     when the scope is unbounded.
+     when the scope is unbounded. A valid `globalTargets` alias is normalized
+     to the same `*` hold scope as the literal wildcard; the raw alias is kept
+     only as the proposal/log source target.
    - W03 `applyObservationControls(tx, ...)` with the validated controls,
      unresolved items, amends and verified owner text (and optional
-     `contentInstance` / `ambiguity` context from `Layer10Options`). W03
+     `contentInstance` / `ambiguity` context from `Layer10Options`). The
+     ambiguity question/content context belongs to the first unresolved target;
+     a later target or unresolved item gets its own pending question and an
+     unresolved hold, never the first target's skip content key. W03
      lazily creates its own `control_*` tables on the same W01 connection,
      writes real purpose grants/restrictions/holds/questions and bumps
      `control_revision` only for real control state changes. The W02 evidence,
@@ -186,11 +201,15 @@ The observer writes only:
    `owner_input_too_large`, `ambiguous_owner_admission`, `admission_overflow`).
 
 Events with identical text (same content fingerprint) are isolated by source
-key at admission. The earliest event in the store is their canonical root:
-later identical-text events are applied but cannot add new evidence/proposals
-(a cross-endpoint duplicate whose canonical event is already applied is
-resolved without another model call). One message, its summaries and a replay
-therefore never become independent support.
+key at admission. A pure replay under the same source key and message id is
+deduplicated before observation, never remembers its text again, and cannot
+change a previously failed/unverified event. New ids (same endpoint) and
+identical cross-endpoint text without a trusted mapping are observed as new
+inputs: their controls, amends and unresolved protections are applied, while
+only the earliest identical-text event supplies interest/feedback evidence.
+One message, its summaries and a replay therefore never become a second
+independent learning basis, and identical text alone is not a trusted
+cross-endpoint correlation.
 
 The observer itself never decides or writes authority from model output. It
 passes only parsed, owner-literal verified proposals to W03 inside the same
@@ -214,8 +233,9 @@ opens, researches, publishes or touches explicit reminders.
 - W11: layer-10 publication checks/attempt receipts; `postSessionNotice`
   stays on the preview path. W10/W11 must call `ControlBook.evaluate`
   (opening/publish purposes) before acting.
-- W12: real configuration surface (the environment variables above are
-  temporary), full retention/deletion and recovery from the host transcript.
+- W12: real capability configuration surface and ordinary-host wiring (the
+  host remains deliberately unwired until then), full retention/deletion and
+  recovery from the host transcript.
 - The program-issued candidate catalog defaults to empty, so in production
   without a catalog a model cannot name a concrete control target; the
   placeholder `urgent` predicate default is false. W03/W07 should supply both.
