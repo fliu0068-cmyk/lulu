@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { StorageError } from "../../core/store/errors.ts";
 import { LayerStore } from "../../core/store/store.ts";
+import { LAYER_SCHEMA_VERSION } from "../../core/store/schema.ts";
 import { readPlan, readPointer, writePlan, writePointer } from "./pointer.ts";
 import { planFileOf, pointerFileOf, verifySourceUnchanged } from "./plan.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
@@ -19,6 +20,8 @@ export interface NewFacts {
   readonly revocations: readonly number[];
   readonly attempts: readonly string[];
   readonly ledgerRevision: number;
+  readonly budgetRevision: number;
+  readonly budgetChanged: boolean;
   readonly changed: boolean;
 }
 
@@ -53,10 +56,15 @@ export function newFactsSince(plan: MigrationPlan): NewFacts {
     const knownAttempts = new Set(plan.attemptKeys);
     const attempts = (db.prepare("SELECT attempt_id FROM opening_attempt").all() as Row[])
       .map((row) => String(row.attempt_id)).filter((id) => !knownAttempts.has(id));
+    const budgetMeta = db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = 'budget_meta'").get()
+      ? db.prepare("SELECT revision FROM budget_meta WHERE id = 1").get() as Row | undefined
+      : undefined;
+    const budgetRevision = Number(budgetMeta?.revision ?? 0);
+    const budgetChanged = budgetRevision > Number(plan.cutoverBudgetRevision ?? 0);
     return {
-      inputs, revocations, attempts, ledgerRevision,
+      inputs, revocations, attempts, ledgerRevision, budgetRevision, budgetChanged,
       changed: inputs.length > 0 || revocations.length > 0 || attempts.length > 0
-        || inputSeq > plan.lastInboundSeq || ledgerRevision > plan.cutoverRevision,
+        || inputSeq > plan.lastInboundSeq || ledgerRevision > plan.cutoverRevision || budgetChanged,
     };
   } finally {
     db.close();
@@ -141,8 +149,8 @@ function applyIncrements(options: RollbackOptions, plan: MigrationPlan, incremen
           const ids = [...inputs];
           const placeholders = ids.map(() => "?").join(",");
           copyRows(db, target, "inbound_event", `id IN (${placeholders})`, ids);
-          copyRows(db, target, "observation", `inbound_ids LIKE '%' || ? || '%'`, ids);
-          for (const id of ids) copyRows(db, target, "inbound_event", "id = ?", [id]);
+          const observationPredicate = ids.map(() => `inbound_ids LIKE '%' || ? || '%'`).join(" OR ");
+          copyRows(db, target, "observation", observationPredicate, ids);
           const state = target.prepare("SELECT input_seq, processed_seq FROM scope_state WHERE id = 1").get() as Row | undefined;
           if (state) {
             db.prepare("UPDATE scope_state SET input_seq = max(input_seq, ?) WHERE id = 1").run(Number(state.input_seq));
@@ -243,9 +251,15 @@ export function rollbackMigration(options: RollbackOptions): RollbackResult {
     if (!options.increments) {
       return { outcome: "denied", reason: "new_facts_after_cutover", action: null, plan };
     }
+    if (facts.budgetChanged) {
+      return { outcome: "denied", reason: "budget_changed_after_cutover", action: null, plan };
+    }
     if (!sameSet(facts.inputs, options.increments.inputs ?? []) || !sameSet(facts.attempts, options.increments.attempts ?? [])
       || !sameSet(facts.revocations.map(String), (options.increments.revocations ?? []).map(String))) {
       return { outcome: "denied", reason: "incomplete_increments", action: null, plan };
+    }
+    if (plan.source.kind === "layer" && plan.source.version !== LAYER_SCHEMA_VERSION) {
+      return { outcome: "denied", reason: "legacy_source_increments_require_forward_fix", action: "forward_fix", plan };
     }
     try {
       applyIncrements(options, plan, options.increments);

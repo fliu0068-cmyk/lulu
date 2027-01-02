@@ -14,6 +14,7 @@ the W03/W04/W05 tables.
 | `interest_relation` | Reversible `synonym`, `parent`, `child` and `sibling` relations. A split marks the row `revoked` and keeps the original mapping. |
 | `interest_state` | Current `tentative`, `active`, `fading` or `archived` stage, `confirmed`, confidence, distinct-date support count, support root ids and dates, last independent time, review time, rule version and row version. |
 | `interest_contribution` | One row per `(root_type, root_id, purpose, subject, fact_id)`. It points at the W01 `evidence_use` row, records `owner` or `clue` attribution, the signal, the local date, the evidence expiry and the trial-statistic expiry. |
+| `interest_experience` | Reversible experience groups for structured owner associations: stable experience id, topic, basis root/date, `current`/`merged`/`invalid` state and optional merge target. Candidate reads expose only opaque ids, label, date and merge state. |
 | `interest_delegation` | Explicit delegated retention: id, subject, purpose, `end_at`, state (`active`, `ended`, `revoked`). |
 | `interest_feedback` | One row per root, subject, target and axis (`content`, `style`, `timing`, `frequency`, `accuracy`), with the value and separate evidence/statistic expiries. |
 | `lulu_idea` | Lulu's own ideas: `origin`, `novelty`, `support`, `expires_at`, state. Never an owner fact. |
@@ -27,17 +28,30 @@ the W03/W04/W05 tables.
   `interest.*` or `feedback.*` purpose. W02's inert `observation.*` evidence
   and derived proposals stay untouched for audit.
 - Contribution identity includes the root event, purpose, subject and fact.
-  Repeated delivery, a second proposal in the same message, an assistant
-  restatement or a quoted friend never adds a second contribution. Unknown or
-  assistant roots are rejected.
+  Unstructured legacy inputs keep one contribution per event/topic. A
+  structured owner proposal may specify `experience` with `mode` `new`,
+  `continue`, `merge` or `split`. `new` gets a deterministic experience id and
+  its own fact id, so one message may report two different same-topic
+  practices. `continue` joins only a program-supplied candidate that belongs
+  to the same owner/topic and still has usable support, and inherits that
+  experience's basis date. Unknown/model-invented refs are held with no
+  counted contribution. `merge`/`split` are explicit corrections of two
+  candidate experiences: merge re-dates the mistaken group to the target's
+  basis date and preserves the merged row for a later split; split restores
+  the original basis date and recalculates the topic. A quoted friend or
+  assistant remains a clue and never creates/joins the owner's experience.
 - A clue is kept in `interest_contribution` with `attribution='clue'` and
   `counted=0`; it is readable through `clues()` but is never owner support.
   Third-party and assistant markers in the quoted owner span produce clues.
   A clue is only returned while its own excerpt is still valid; it never
   becomes a count even before expiry.
-- Support count and promotion use **distinct local dates** of counted
-  contributions, not turn or message count. One deep conversation and
-  same-day repeated questions are one experience. Inferred promotion needs
+- Experience independence is decided before dates. Support count and promotion
+  use **distinct local dates of independent experiences**, not turn or message
+  count. A continuation/supplement shares the original experience's basis
+  date even when it arrives after midnight; a new practice or separate
+  learning goal gets a new experience/date. One deep conversation, same-day
+  repeated questions and two same-day practices still contribute only one
+  promotion date. Inferred promotion needs
   two distinct dates inside the trial window and at least one qualifying
   re-mention, practice or explicit statement. The defaults are a 30-day trial
   window and a 30-day feedback window.
@@ -48,6 +62,9 @@ the W03/W04/W05 tables.
   active topic that falls below the promotion threshold while it still has a
   valid contribution is `fading`. Neither `fading` nor `archived` is returned
   by the default current-interest read.
+- Revocation/forgetting or session reset invalidates the affected W06
+  contributions and experiences; evaluation and the candidate read use what
+  remains current, so old basis/merged rows are not revived by replay.
 
 ## Retention (D02)
 
@@ -186,8 +203,17 @@ unchanged.
   categories only; W08/W09 must expose their own still-valid conclusions and
   stable experience.
 - W06 does not physically delete rows. W12 owns cleanup and backup handling.
-- W06 reset/revocation writes W01 cleanup and recompute `pending_task` rows;
-  W12 still owns the worker that claims/completes them and reconciles W09.
+- W06 reset and delegation revocation write W01 cleanup/recompute pending
+  tasks; W12 still owns the worker that claims/completes them and reconciles
+  future W09 state.
+- W03 whole-item `forget` in the `all` or `learning` scope invalidates only
+  that target's current W06 feedback/interest rows and their evidence through
+  W01; a shared root is not revoked while another target or independent W06
+  fact still uses it. Durable `forget:feedback:<target>` and
+  `forget:interest:<topicId>` replay marks stop an old queued observation
+  (received before the forget) from recreating that evidence after a restart;
+  a genuinely newer explicit statement remains learnable. Opening-only forget
+  leaves learning feedback, and stop-only controls never erase W06 learning.
 - W03 positive grants are revoked by the reset helper through its public
   table state because W03 currently has no reset API. The W03 files were not
   modified. If W03 later adds its own reset semantics, the two must stay

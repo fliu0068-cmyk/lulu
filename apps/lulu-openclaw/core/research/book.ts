@@ -22,7 +22,7 @@ import { ensureResearchSchema, hasResearchSchema, RESEARCH_RULE_VERSION } from "
 import {
   canonicalPlanKey, compareDue, isIndependentSource, isReputationEligibleLaterResult, matchClaimVerdict,
   mergeCompatiblePlans, normalizeKey, planNarrowingError, priorityValue as computePriority, researchDigest,
-  reputationScore, reputationWeight, roleApplies, type ResearchPlanShape,
+  reputationScore, reputationWeight, roleApplies, sameSourceQualification, type ResearchPlanShape,
 } from "./support.ts";
 import {
   DEFAULT_RESEARCH_RULES,
@@ -1174,6 +1174,17 @@ export class ResearchBook {
     );
   }
 
+  #recordFitsPlan(record: ResearchSourceRecord, plan: ResearchSourcePlanRecord): boolean {
+    if (!plan.origins.includes(record.origin)) return false;
+    if (plan.sourceIds.length > 0 && !plan.sourceIds.includes(record.sourceId)) return false;
+    if (!plan.sourceTypes.includes(record.sourceType)) return false;
+    if (plan.applicableWindow !== null) {
+      const stamp = record.applicableAt ?? record.publishedAt;
+      if (stamp === null || stamp < plan.applicableWindow.from || stamp > plan.applicableWindow.to) return false;
+    }
+    return true;
+  }
+
   /** Copy already-current source records/evidence into a derived/merged
    *  question and recompute its claim support under its own W01 subject. */
   #transferEvidenceTx(tx: LayerTx, target: ResearchQuestionRecord, sourceQuestionIds: readonly string[], at: number): void {
@@ -1188,11 +1199,28 @@ export class ResearchBook {
         if (!existing || num(row.updated_at) > num(existing.updated_at)) docs.set(url, row);
       }
     }
+    // Reconcile any links the destination already held before its plan was
+    // narrowed/merged. Evidence outside the destination scope is revoked and
+    // its link invalidated so an old parent finding cannot survive a split.
+    const existingLinks = tx.db.prepare(`SELECT * FROM research_evidence_link
+      WHERE question_id = ? AND state = 'current'`).all(target.questionId) as Row[];
+    for (const row of existingLinks) {
+      const link = this.#linkFromRow(row);
+      const doc = tx.db.prepare("SELECT record_json FROM research_document WHERE question_id = ? AND canonical_url = ?")
+        .get(target.questionId, link.canonicalUrl) as Row | undefined;
+      const docRecord = doc ? parseJson<ResearchSourceRecord | null>(doc.record_json, null) : null;
+      if (docRecord && this.#recordFitsPlan(docRecord, target.sourcePlan)) continue;
+      this.#revokeLinkEvidenceTx(tx, link, at);
+      tx.db.prepare(`UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1
+        WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?`)
+        .run(at, target.questionId, link.claimRef, link.canonicalUrl);
+    }
     const records: ResearchSourceRecord[] = [];
     const items: ResearchSourceItem[] = [];
     for (const row of docs.values()) {
       const record = parseJson<ResearchSourceRecord | null>(row.record_json, null);
       if (!record || !record.canonicalUrl) continue;
+      if (!this.#recordFitsPlan(record, target.sourcePlan)) continue;
       records.push(record);
       items.push({
         state: "found", canonicalUrl: record.canonicalUrl, sourceId: record.sourceId,
@@ -1592,6 +1620,7 @@ export class ResearchBook {
         const reason = input.reason?.trim();
         if (!reason) return { outcome: "invalid", reason: "change_reason_required", questionIds: [] };
         let claims = question.claims;
+        const hadClaims = input.claims !== undefined;
         if (input.claims) {
           claims = input.claims.map((claim) => ({
             claimRef: String(claim.claimRef ?? "").trim(), text: String(claim.text ?? "").trim(),
@@ -1632,6 +1661,31 @@ export class ResearchBook {
           updated_at: now,
         });
         if (input.sourcePlan) this.#replacePlanTx(tx, questionId, plan, now);
+        const updatedQuestion = this.#question(tx, questionId)!;
+        if (hadClaims) {
+          const retained = new Set(claims.map((claim) => claim.claimRef));
+          const removed = question.claims.filter((claim) => !retained.has(claim.claimRef));
+          for (const claim of removed) {
+            const links = tx.db.prepare(`SELECT * FROM research_evidence_link
+              WHERE question_id = ? AND claim_ref = ? AND state = 'current'`).all(questionId, claim.claimRef) as Row[];
+            for (const row of links) {
+              const link = this.#linkFromRow(row);
+              this.#revokeLinkEvidenceTx(tx, link, now);
+              tx.db.prepare(`UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1
+                WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?`)
+                .run(now, questionId, claim.claimRef, link.canonicalUrl);
+            }
+            tx.db.prepare("DELETE FROM research_claim WHERE question_id = ? AND claim_ref = ?").run(questionId, claim.claimRef);
+            tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = 'claim_removed', updated_at = ?,
+              closed_at = COALESCE(closed_at, ?), version = version + 1
+              WHERE question_id = ? AND claim_ref = ? AND state = 'open'`).run(now, now, questionId, claim.claimRef);
+          }
+          // Rebuild each retained claim and the current finding from only the
+          // remaining support links so no removed content stays in the summary.
+          for (const claim of updatedQuestion.claims) this.#rebuildClaimTx(tx, updatedQuestion, claim, now);
+          const liveClaims = updatedQuestion.claims.map((claim) => this.#claimView(tx, updatedQuestion, claim));
+          this.#upsertFindingTx(tx, questionId, updatedQuestion.openRoundId ?? null, liveClaims, now, true);
+        }
         this.#refreshGapSummary(tx, questionId, now);
         this.#evolutionTx(tx, {
           rootQuestionId: question.rootQuestionId, questionId, action: "revise", parentId: question.parentId,
@@ -1730,6 +1784,55 @@ export class ResearchBook {
       const reopened = this.#recordLaterResultsTx(tx, records, options.questionId ?? null, tx.now());
       const after = (tx.db.prepare("SELECT count(*) AS n FROM research_reputation_event").get() as Row | undefined);
       return { outcome: "applied", events: num(after?.n) - num(before?.n), reopened };
+    });
+  }
+
+  /**
+   * Apply a fresh source record obtained by a recheck to every question that
+   * currently holds a document for this canonical URL. Claims, support links,
+   * W01 evidence and the current finding are recomputed from the fresh
+   * qualification; an old affirmative finding is never silently retained.
+   * No new access, reputation or publisher admission is created here.
+   */
+  revalidateSource(record: ResearchSourceRecord, options: { questionIds?: readonly string[]; now?: number } = {}): {
+    outcome: "applied" | "invalid"; reason: string | null; questionIds: string[];
+  } {
+    if (!record || !record.canonicalUrl || !record.version || !record.sourceId) {
+      return { outcome: "invalid", reason: "invalid_source_record", questionIds: [] };
+    }
+    return this.store.transaction((tx) => {
+      this.#ensure(tx);
+      const now = options.now ?? tx.now();
+      const ids = options.questionIds
+        ? [...new Set(options.questionIds)]
+        : (tx.db.prepare(
+          "SELECT DISTINCT question_id FROM research_document WHERE state = 'current' AND canonical_url = ?",
+        ).all(record.canonicalUrl) as Row[]).map((row) => str(row.question_id));
+      const affected: string[] = [];
+      for (const questionId of ids) {
+        const question = this.#question(tx, questionId);
+        if (!question) continue;
+        const doc = tx.db.prepare(
+          "SELECT record_json FROM research_document WHERE question_id = ? AND canonical_url = ? AND state = 'current'",
+        ).get(questionId, record.canonicalUrl) as { readonly record_json?: unknown } | undefined;
+        if (!doc || typeof doc.record_json !== "string") continue;
+        const previous = parseJson<ResearchSourceRecord | null>(doc.record_json, null);
+        const qualificationChanged = previous === null || !sameSourceQualification(previous, record);
+        const item: ResearchSourceItem = {
+          state: "found", canonicalUrl: record.canonicalUrl, sourceId: record.sourceId,
+          originFamily: record.originFamily, sourceType: record.sourceType, record,
+          reason: qualificationChanged ? "source_qualification_changed" : "source_changed", cursor: null,
+          verifiedVersion: record.version, previousVersion: previous?.version ?? null,
+          comparison: "changed", usable: true, invalidatesDraft: true,
+        };
+        this.#acceptRecordsTx(tx, question, null, [record], [item], now);
+        const views = question.claims.map((claim) => this.#claimView(tx, question, claim));
+        this.#upsertFindingTx(tx, questionId, null, views, now, true);
+        affected.push(questionId);
+      }
+      return affected.length > 0
+        ? { outcome: "applied" as const, reason: null, questionIds: affected }
+        : { outcome: "invalid" as const, reason: "no_matching_source", questionIds: [] };
     });
   }
 
@@ -2496,8 +2599,8 @@ export class ResearchBook {
           });
         }
         const claimViews = current.claims.map((claim) => this.#claimView(tx, current, claim));
-        if (claimViews.some((claim) => claim.status !== "unknown")) {
-          this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, at);
+        if (changes.qualificationChanged || claimViews.some((claim) => claim.status !== "unknown")) {
+          this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, at, changes.qualificationChanged);
         }
         for (const item of group.items) {
           if (item.state === "source_error") {
@@ -2639,8 +2742,8 @@ export class ResearchBook {
       });
       tx.db.prepare("DELETE FROM research_cursor WHERE question_id = ?").run(current.questionId);
       this.#refreshGapSummary(tx, current.questionId, now);
-      if (claimViews.some((claim) => claim.status !== "unknown")) {
-        this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, now);
+      if (changes.qualificationChanged || claimViews.some((claim) => claim.status !== "unknown")) {
+        this.#upsertFindingTx(tx, current.questionId, roundId, claimViews, now, changes.qualificationChanged);
       }
       if (allResolved) {
         const finalReason = changes.counterEvidence ? "refuted" : "supported";
@@ -2678,7 +2781,10 @@ export class ResearchBook {
     };
   }
 
-  #upsertFindingTx(tx: LayerTx, questionId: string, roundId: string | null, claims: readonly ResearchClaimRecord[], now: number): void {
+  #upsertFindingTx(
+    tx: LayerTx, questionId: string, roundId: string | null, claims: readonly ResearchClaimRecord[], now: number,
+    forceVersion = false,
+  ): void {
     const statuses = claims.map((claim) => ({ claimRef: claim.claimRef, status: claim.status }));
     const summary = claims.map((claim) => `${claim.claimRef} ${claim.status}: ${claim.text}`).join(" | ");
     const findingId = "finding-" + researchDigest(tx.scopeRef, tx.bindingEpoch, questionId).slice(0, 32);
@@ -2692,7 +2798,7 @@ export class ResearchBook {
     }
     const same = str(existing.summary) === summary && str(existing.claim_statuses_json) === json(statuses)
       && str(existing.state) === "current";
-    if (same) {
+    if (same && !forceVersion) {
       tx.db.prepare("UPDATE research_finding SET round_id = ?, updated_at = ? WHERE finding_id = ?").run(roundId, now, findingId);
       return;
     }
@@ -2717,7 +2823,7 @@ export class ResearchBook {
   #acceptRecordsTx(
     tx: LayerTx, question: ResearchQuestionRecord, roundId: string | null, records: readonly ResearchSourceRecord[],
     items: readonly ResearchSourceItem[], now: number,
-  ): { progress: boolean; counterEvidence: boolean } {
+  ): { progress: boolean; counterEvidence: boolean; qualificationChanged: boolean } {
     const before = new Map<string, number>();
     for (const claim of question.claims) {
       const families = new Set<string>();
@@ -2726,13 +2832,33 @@ export class ResearchBook {
       }
       before.set(claim.claimRef, families.size);
     }
-    // Upsert documents for accepted/known items (found and unchanged).
+    // Upsert documents for accepted/known items (found and unchanged). A
+    // provider can return an `unchanged` body with a fresh qualification (for
+    // example an official duty/scope or provenance change). That record must
+    // still flow through claim/evidence recomputation below even though the
+    // W07 item state stayed `unchanged`.
+    let qualificationChanged = false;
+    const qualificationRecords: ResearchSourceRecord[] = [];
     for (const item of items) {
       if ((item.state === "found" || item.state === "unchanged") && item.usable && item.record && item.canonicalUrl) {
-        this.#upsertDocumentTx(tx, question.questionId, item.record, now);
+        const record = item.record;
+        const existingDoc = tx.db.prepare(
+          "SELECT record_json FROM research_document WHERE question_id = ? AND canonical_url = ? AND state = 'current'",
+        ).get(question.questionId, item.canonicalUrl) as { readonly record_json?: unknown } | undefined;
+        if (existingDoc && typeof existingDoc.record_json === "string") {
+          const oldRecord = parseJson<ResearchSourceRecord | null>(existingDoc.record_json, null);
+          if (oldRecord && !sameSourceQualification(oldRecord, record)) {
+            qualificationChanged = true;
+            qualificationRecords.push(record);
+          }
+        }
+        this.#upsertDocumentTx(tx, question.questionId, record, now);
       }
     }
-    for (const record of records) {
+    const processRecords = new Map<string, ResearchSourceRecord>();
+    for (const record of records) processRecords.set(record.canonicalUrl, record);
+    for (const record of qualificationRecords) processRecords.set(record.canonicalUrl, record);
+    for (const record of processRecords.values()) {
       const independent = isIndependentSource(record) && roleApplies(record, question.domain);
       const rootId = this.#rootId(question.questionId, record.canonicalUrl);
       for (const claim of question.claims) {
@@ -2813,7 +2939,7 @@ export class ResearchBook {
         }, roundId, now);
       }
     }
-    return { progress, counterEvidence };
+    return { progress, counterEvidence, qualificationChanged };
   }
 
   #upsertDocumentTx(tx: LayerTx, questionId: string, record: ResearchSourceRecord, now: number): void {
@@ -3232,3 +3358,24 @@ export type ResearchModelAdviceEvidence = {
   claimRef: string; sourceId: string; canonicalUrl: string; version: string; quote: string;
   originFamily: string | null; role: string;
 };
+
+/**
+ * Store-level W08 revalidation entry for recheck consumers. It is a no-op when
+ * the research schema has not been created (a store used only for non-research
+ * candidates). A missing schema never throws.
+ */
+export function revalidateResearchSource(
+  store: LayerStore, record: ResearchSourceRecord,
+  options: { questionIds?: readonly string[]; now?: number } = {},
+): { outcome: "applied" | "invalid"; reason: string | null; questionIds: string[] } {
+  if (!hasResearchSchema(store.db)) {
+    return { outcome: "invalid", reason: "research_schema_missing", questionIds: [] };
+  }
+  const at = options.now;
+  const book = new ResearchBook(store, {
+    ...(at !== undefined ? { now: () => at } : {}),
+    // Revalidation never performs source I/O; the port is intentionally inert.
+    sources: () => { throw new Error("revalidate_source_has_no_source_io"); },
+  });
+  return book.revalidateSource(record, options);
+}

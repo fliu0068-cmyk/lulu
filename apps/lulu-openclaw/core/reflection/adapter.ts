@@ -75,6 +75,7 @@ export class ResearchReflectionAdapter implements ResearchReflectionPort {
     this.#book.recordTrajectory({
       taskId, gapId: undefined, steps,
       sampleKey: `research:${input.questionId}`,
+      provisional: input.outcome === "incomplete",
       ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
     });
   }

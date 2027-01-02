@@ -84,6 +84,9 @@ book.resumeQuestion("Q");                  // only after current permission re-c
 book.finishQuestion("Q", { reason: "owner_done" });
 book.reviseQuestion("Q", { reason: "review_new_evidence", hypothesis: "…" });
 book.evolution("Q");
+
+book.revalidateSource(freshRecord); // recheck hook: recompute from fresh identity/qualification
+revalidateResearchSource(store, freshRecord); // store-level no-op when no research schema
 book.abort(); book.sessionReset();
 ```
 
@@ -312,7 +315,8 @@ Every step, model call and re-check asks the host's current state:
 
 - `cycle` first recovers interrupted `started` rounds as `interrupted` (no
   replay), sweeps questions whose previously valid permission is now denied
-  (invalidating old evidence), then considers due questions. It never starts a
+  (invalidating old evidence, including closed/paused questions while
+  preserving their status), then considers due questions. It never starts a
   round for an unauthorized or not-due question.
 - A question gets **one bounded step per wake** (`maxQuestionsPerWake`
   default 8). Local planning prefers a feasible public search, then pending
@@ -370,6 +374,14 @@ Every step, model call and re-check asks the host's current state:
   longer matches a claim revokes the old evidence; a changed/removed cited
   quote makes the old draft evidence unusable. `unchanged` adds no new
   evidence.
+- Missing identity evidence fails closed: a record needs a non-empty source id,
+  a known publisher and role, a non-empty origin family and non-unknown
+  lineage; an `official` role also needs a non-empty duty scope. A fresh
+  recheck with the same body version but a changed publisher/role/scope,
+  origin family, lineage or provenance is still revalidated. `revalidateSource`
+  recomputes affected claims, links, W01 evidence and the current finding
+  (including a non-assertive `unknown` finding) instead of retaining old
+  affirmative support.
 - Claim status is recomputed from **current** W01 evidence: `refute` if any
   independent refute, `support` if independent families ≥ threshold (default
   2, or 1 when `singleSourceOk`), `partial` with one, otherwise `unknown`.
@@ -437,6 +449,11 @@ transaction re-authorizes under the current clock. Then:
    is never replayed. Reputation events tied to the question are invalidated
    and recomputed. The question stays waiting for a future fresh
    authorization; no old cursor is resumed under a new grant revision.
+- A closed or paused question is not resurrected by the sweep: it keeps its
+  status, but a still-valid grant snapshot that is later revoked/expired
+  invalidates its current evidence, claims and finding and records
+  `grant_state = revoked`. A still-valid closed question is left untouched;
+  subsequent sweeps/replays do not repeat the invalidation.
 
 ## Integration map
 
@@ -514,6 +531,11 @@ provider/channel calls):
   unchanged daily budget; X05 fixed expiry, ongoing review/downgrade,
   cancellation and unchanged inferred-retention expiry.
 
+`core/test/research-prb03.test.ts` adds the PRB-03 W08 protections: closed
+question revocation/expiry invalidation with preserved status and idempotent
+replay, same-body official-duty/provenance revalidation through W07
+`unchanged` records, direct `revalidateSource`, and missing-identity rejection.
+
 ## Known boundaries / E2 pending (W13)
 
 - Only E1 synthetic evidence is implemented here. Real source adapters,
@@ -527,6 +549,14 @@ provider/channel calls):
 - W04 budget metering is cooperative for source I/O: the host provider must
   use `budgetSourceMeter`/`SourceRuntime`; bypassing W07 can bypass it.
   Strategy model calls use W04 directly and do settle on failure/revocation.
+- This PRB-03 candidate includes the W08 side of the later F-source fix
+  (`revalidateResearchSource`, qualification recomputation and fail-closed
+  identity checks). It does not include the later W07 source-version/W11
+  publication changes from that branch: the current W07 adapter still
+  classifies a same-body qualification change as `unchanged` (W08 detects and
+  revalidates it from the returned fresh record), and W11 publication is still
+  outside this batch. Wiring W11's pre-send recheck to
+  `revalidateResearchSource` remains a specific follow-up gap.
 - A crashed `started` round is marked `interrupted` and never replayed; the
   host still owns W04 `recoverStarted` reconciliation of started budget
   entries at startup.

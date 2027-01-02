@@ -7,7 +7,7 @@ import { ControlBook, LayerStore } from "../core/index.ts";
 import { configureBudget, ensureBudget, reserve } from "../core/budget/index.ts";
 import { controlsSchema } from "../core/controls/schema.ts";
 import {
-  journalAttempt, journalBudgetUsage, journalRestriction, markBackupCheckpoint, requestForget, restoreBackup,
+  appendIncrement, journalAttempt, journalBudgetUsage, journalRestriction, markBackupCheckpoint, requestForget, restoreBackup,
 } from "../src/migration/index.ts";
 import { privateDir, startAt } from "../core/test/store-support.ts";
 
@@ -175,4 +175,51 @@ test("P10.c an old snapshot restored with complete increments applies newer dele
   // The live store was never replaced by any restore.
   assert.equal(store.currentDerived("h"), undefined);
   assert.equal(store.currentDerived("z")?.id, "z");
+});
+
+test("W12 review: restoring an input increment advances the sequence, invalidates restored drafts and admits the next input", (t) => {
+  const dir = privateDir(t, "lulu-w12-restore-input-");
+  const file = join(dir, "live.sqlite");
+  const journal = join(dir, "safety-journal.sqlite");
+  const backup = join(dir, "backup.sqlite");
+  const store = LayerStore.open({
+    file, scopeRef, bindingEpoch, sessionEpoch: "s1", timeZone: "Asia/Shanghai", create: true, now: () => startAt,
+  });
+  t.after(() => { try { store.close(); } catch { /* closed */ } });
+  const draft = store.createDraft({ id: "draft-open", contentEventId: "content-open", effectiveVersion: "v1" });
+  assert.equal(draft.outcome, "applied");
+  assert.equal(store.state().inputSeq, 0);
+  assert.equal(markBackupCheckpoint(store, journal, startAt), 0);
+  copyFileSync(file, backup);
+  chmodSync(backup, 0o600);
+  const input = store.registerInbound({
+    sourceNamespace: "wechat", sourceMessageId: "late-input-1", contentFingerprint: "fp-late-input-1", receivedAt: startAt + 1_000,
+  });
+  assert.equal(input.outcome, "applied");
+  const row = store.db.prepare("SELECT * FROM inbound_event WHERE id = ?").get(input.event!.id) as Record<string, unknown>;
+  const seq = appendIncrement(journal, "input", { row }, startAt + 1_000);
+  assert.equal(seq, 1);
+  const restoredFile = join(dir, "restored-input.sqlite");
+  const restoredResult = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: seq, now: () => startAt + 2_000,
+  });
+  assert.equal(restoredResult.state, "complete");
+  assert.equal(restoredResult.usable, true);
+  const restored = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, now: () => startAt + 2_000 });
+  try {
+    assert.equal(restored.state().inputSeq, Number(row.input_seq), "restored high-water includes the post-backup input");
+    assert.equal(restored.state().processedSeq <= restored.state().inputSeq, true);
+    const restoredDraft = restored.drafts().find((item) => item.id === "draft-open");
+    assert.equal(restoredDraft?.state, "invalidated", "restored open draft is blocked by the new input");
+    assert.equal(restoredDraft?.reason, "new_input");
+    assert.ok(restored.inboundEvents().some((event) => event.id === input.event!.id));
+    const next = restored.registerInbound({
+      sourceNamespace: "wechat", sourceMessageId: "next-input", contentFingerprint: "fp-next-input", receivedAt: startAt + 3_000,
+    });
+    assert.equal(next.outcome, "applied", "the next admission does not collide with the restored sequence");
+    assert.equal(next.event!.inputSeq, Number(row.input_seq) + 1);
+  } finally {
+    restored.close();
+  }
 });

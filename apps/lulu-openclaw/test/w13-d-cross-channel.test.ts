@@ -438,7 +438,7 @@ test("W12 host wiring: ownerStatus/diagnostics expose channel state read-only an
   const groups = service.notificationDedupe()!.groups.find((group) => group.failureKey === "reminder:deadline");
   assert.ok(groups, "notification group is visible read-only");
   assert.equal(groups!.versionCount, 2, "superseded version is retained read-only");
-  assert.equal(groups!.versions.find((version) => version.failureVersion === "f1")?.noticeState, "state_only");
+  assert.equal(groups!.versions.find((version) => version.failureVersion === "f1")?.noticeState, "superseded");
   assert.equal(groups!.versions.find((version) => version.failureVersion === "f2")?.noticeState, "recovered");
   assert.equal(groups!.deduplicated, true);
 

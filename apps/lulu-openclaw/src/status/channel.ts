@@ -319,10 +319,10 @@ export function notificationDedupeQuery(store: LayerStore): NotificationDedupe {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([failureKey, versions]) => {
       const sorted = [...versions].sort((a, b) => b.updatedAt - a.updatedAt || a.failureVersion.localeCompare(b.failureVersion));
-      // A newer version supersedes an older pending notice (the older row's
-      // updated_at is bumped to the superseding time), so the current version
-      // is the newest row that is not explicitly `state_only`/`recovered`.
-      const current = sorted.find((item) => item.noticeState !== "state_only" && item.noticeState !== "recovered")
+      // A newer version marks older pending/waiting rows `superseded` (and may
+      // bump their updated_at), so the current version is the newest row that
+      // is not explicitly superseded/state_only/recovered.
+      const current = sorted.find((item) => !["superseded", "state_only", "recovered"].includes(item.noticeState))
         ?? sorted[0]!;
       return {
         failureKey,
@@ -368,14 +368,19 @@ export function channelStatusQuery(
   const db = store.db;
   const tables = tableNames(db);
   const decisions = collectDecisions(db, tables, decisionLimit);
-  const latest = decisions.find((item) => item.snapshot !== null) ?? decisions[0] ?? null;
+  const newest = decisions[0] ?? null;
+  // The newest decision is authoritative even when its snapshot is absent
+  // (for example deferred_pending_recheck/policy_unknown). Readiness may use
+  // the newest decision that still carries a historical snapshot separately.
+  const snapshotDecision = newest?.snapshot !== null && newest?.snapshot !== undefined
+    ? newest : (decisions.find((item) => item.snapshot !== null) ?? null);
   const failures = failureNotices(store).slice(0, failureLimit);
   return {
     schema: CHANNEL_STATUS_SCHEMA,
     now,
     readOnly: true,
-    readiness: latest ? readinessOf(latest.snapshot, now, maxAgeMs, petFreshnessMs) : null,
-    lastDecision: latest ? latest.view : null,
+    readiness: snapshotDecision ? readinessOf(snapshotDecision.snapshot, now, maxAgeMs, petFreshnessMs) : null,
+    lastDecision: newest ? newest.view : null,
     decisions: decisions.map((item) => item.view),
     failures,
     notifications: notificationDedupeQuery(store),

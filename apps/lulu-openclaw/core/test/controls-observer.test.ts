@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ControlBook, LayerStore } from "../index.ts";
+import { configureBudget, ensureBudget } from "../budget/index.ts";
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
@@ -104,6 +105,13 @@ test("IR-05.b end-to-end in the opt-in observer: m11 creates only A's scoped hol
     });
     assert.equal(grant.result, "applied");
   }
+  // This test advances the virtual clock by 30 days across an observer
+  // restart. Observation now reserves a W04 observation_model unit, so the
+  // W04 clock-trust threshold must cover that deliberate test jump.
+  store.transaction((tx) => {
+    ensureBudget(tx, { timeZone: "Asia/Shanghai" });
+    configureBudget(tx, { maxClockAdvanceMs: 31 * DAY });
+  });
   store.close();
 
   const reminders = [{ id: "R", dueAt: clock.at + 5 * MINUTE, delivered: 0 }];

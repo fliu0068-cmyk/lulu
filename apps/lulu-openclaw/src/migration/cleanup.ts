@@ -16,6 +16,7 @@ type Row = Record<string, unknown>;
 export type CleanupState = "disabled" | "clearing" | "partial" | "complete";
 
 export interface CleanupRetention {
+  readonly interestExcerptDays?: number;
   readonly researchDays?: number;
   readonly draftDays?: number;
   readonly suggestionDays?: number;
@@ -262,15 +263,16 @@ export function applyForgetTx(tx: LayerTx, selectors: ForgetSelectors, now: numb
     if (has(db, "interest_topic")) db.prepare("DELETE FROM interest_topic WHERE topic_id = ?").run(target);
     if (has(db, "interest_relation")) db.prepare("DELETE FROM interest_relation WHERE from_topic = ? OR to_topic = ?").run(target, target);
     if (has(db, "lulu_idea")) db.prepare("DELETE FROM lulu_idea WHERE topic_id = ?").run(target);
+    // Target-scoped learning data must not depend on the caller also naming
+    // evidence roots: a whole-item forget removes the topic's contributions
+    // (including their quoted owner text) and feedback by target alone.
+    if (has(db, "interest_contribution")) db.prepare("DELETE FROM interest_contribution WHERE topic_id = ?").run(target);
+    if (has(db, "interest_feedback")) db.prepare("DELETE FROM interest_feedback WHERE target_id = ?").run(target);
   }
   if (roots.length > 0) {
     const ph = placeholders(roots);
     if (has(db, "interest_contribution")) db.prepare(`DELETE FROM interest_contribution WHERE root_id IN (${ph})`).run(...roots);
     if (has(db, "interest_feedback")) db.prepare(`DELETE FROM interest_feedback WHERE root_id IN (${ph})`).run(...roots);
-    if (target !== undefined) {
-      if (has(db, "interest_contribution")) db.prepare("DELETE FROM interest_contribution WHERE topic_id = ?").run(target);
-      if (has(db, "interest_feedback")) db.prepare("DELETE FROM interest_feedback WHERE target_id = ?").run(target);
-    }
     const affected = has(db, "research_question")
       ? (db.prepare(`SELECT question_id FROM research_question WHERE grant_target IN (${ph}) OR subject_id IN
           (SELECT subject_id FROM research_subject WHERE ref IN (${ph}))`).all(...roots, ...roots) as Row[]).map((row) => String(row.question_id))
@@ -455,15 +457,20 @@ function w01Tasks(tx: LayerTx, now: number): number {
   return countChanges(db, "UPDATE pending_task SET state = 'done', attempts = attempts + 1, updated_at = ?, note = 'w12_cleanup' WHERE kind = 'cleanup' AND state IN ('pending','running')", [now]);
 }
 
-function w06Cleanup(tx: LayerTx, now: number, _retention: CleanupRetention): number {
+function w06Cleanup(tx: LayerTx, now: number, retention: CleanupRetention): number {
   const db = tx.db;
   let deleted = 0;
+  const excerptCutoff = now - (retention.interestExcerptDays ?? 7) * DAY_MS;
+  const feedbackCutoff = now - (retention.feedbackDays ?? 30) * DAY_MS;
   if (has(db, "interest_contribution")) {
     deleted += countChanges(db, `DELETE FROM interest_contribution WHERE state != 'current' OR evidence_expires_at <= ? OR stat_expires_at <= ?`, [now, now]);
-    deleted += countChanges(db, "UPDATE interest_contribution SET quote_span = NULL WHERE quote_span IS NOT NULL AND evidence_expires_at <= ?", [now]);
+    deleted += countChanges(db, `UPDATE interest_contribution SET quote_span = NULL
+      WHERE quote_span IS NOT NULL AND (occurred_at <= ? OR evidence_expires_at <= ?)`, [excerptCutoff, now]);
   }
   if (has(db, "interest_feedback")) {
-    deleted += countChanges(db, `DELETE FROM interest_feedback WHERE state != 'current' OR evidence_expires_at <= ? OR stat_expires_at <= ?`, [now, now]);
+    deleted += countChanges(db, `DELETE FROM interest_feedback
+      WHERE state != 'current' OR evidence_expires_at <= ? OR stat_expires_at <= ? OR occurred_at <= ?`,
+      [now, now, feedbackCutoff]);
   }
   if (has(db, "lulu_idea")) {
     deleted += countChanges(db, "DELETE FROM lulu_idea WHERE expires_at <= ?", [now]);
@@ -569,20 +576,20 @@ function blockInvalidTx(tx: LayerTx, now: number): number {
     ? (db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[])
       .map((row) => String(row.key).slice("evidence_root:".length))
     : [];
-  const pending: { kind: "evidence" | "derived"; id: string }[] = [];
+  const pending: { kind: "evidence" | "derived"; id: string; revision: number }[] = [];
   for (const root of roots) {
     if (has(db, "evidence_use")) {
       changed += Number(db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
         WHERE root_id = ? AND state = 'current'`).run(now, root).changes);
-      for (const row of db.prepare("SELECT id FROM evidence_use WHERE root_id = ?").all(root) as Row[]) {
-        pending.push({ kind: "evidence", id: String(row.id) });
+      for (const row of db.prepare("SELECT id, revision FROM evidence_use WHERE root_id = ?").all(root) as Row[]) {
+        pending.push({ kind: "evidence", id: String(row.id), revision: Number(row.revision) });
       }
     }
     if (has(db, "derived_object")) {
       changed += Number(db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
         WHERE state = 'current' AND (payload LIKE ? OR id = ?)`).run(now, `%${root}%`, root).changes);
-      for (const row of db.prepare("SELECT id FROM derived_object WHERE payload LIKE ? OR id = ?").all(`%${root}%`, root) as Row[]) {
-        pending.push({ kind: "derived", id: String(row.id) });
+      for (const row of db.prepare("SELECT id, revision FROM derived_object WHERE payload LIKE ? OR id = ?").all(`%${root}%`, root) as Row[]) {
+        pending.push({ kind: "derived", id: String(row.id), revision: Number(row.revision) });
       }
     }
   }
@@ -594,22 +601,24 @@ function blockInvalidTx(tx: LayerTx, now: number): number {
     const seen = new Set<string>();
     while (pending.length > 0) {
       const item = pending.shift()!;
-      const marker = `${item.kind}:${item.id}`;
+      const marker = `${item.kind}:${item.id}@${item.revision}`;
       if (seen.has(marker)) continue;
       seen.add(marker);
-      const dependents = db.prepare(`SELECT DISTINCT g.owner_type AS type, g.owner_id AS id
+      const dependents = db.prepare(`SELECT DISTINCT g.owner_type AS type, g.owner_id AS id, g.owner_revision AS revision
         FROM support_member m
         JOIN support_group g ON g.id = m.group_id
         JOIN derived_object d ON d.type = g.owner_type AND d.id = g.owner_id AND d.revision = g.owner_revision
-        WHERE m.member_type = ? AND m.member_id = ? AND d.state = 'current'`)
-        .all(item.kind, item.id) as Row[];
+        WHERE m.member_type = ? AND m.member_id = ? AND m.member_revision = ? AND d.state = 'current'`)
+        .all(item.kind, item.id, item.revision) as Row[];
       for (const dependent of dependents) {
+        const revision = Number(dependent.revision);
         const updated = db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
-          WHERE type = ? AND id = ? AND state = 'current'`).run(now, String(dependent.type), String(dependent.id));
+          WHERE type = ? AND id = ? AND revision = ? AND state = 'current'`)
+          .run(now, String(dependent.type), String(dependent.id), revision);
         const count = Number(updated.changes);
         if (count > 0) {
           changed += count;
-          pending.push({ kind: "derived", id: String(dependent.id) });
+          pending.push({ kind: "derived", id: String(dependent.id), revision });
         }
       }
     }
@@ -708,6 +717,14 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
       if (!cols.has("target_id")) continue;
       const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`).get(selectors.targetId) as Row).n);
       if (n > 0) problems.push(`${table}:${n}`);
+    }
+    if (has(db, "interest_contribution")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ?").get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`interest_target:${n}`);
+    }
+    if (has(db, "interest_feedback")) {
+      const n = Number((db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = ?").get(selectors.targetId) as Row).n);
+      if (n > 0) problems.push(`feedback_target:${n}`);
     }
   }
   if (problems.length > 0) throw new StorageError("unavailable", "cleanup_incomplete:" + problems.join(","));
