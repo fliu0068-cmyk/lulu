@@ -1530,3 +1530,53 @@ test("PRB-04 W06 through Service: the observer receives program experience candi
   assert.equal(stored.experiences, 1);
   assert.equal(stored.contributions, 2);
 });
+
+test("W12 review: the formal learning switch gates W06 ingest while preserving observation and protective controls", async (t) => {
+  const r = rig(t, { config: { layer10: { observation: true, learning: false } } });
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: [itemFor(request.events[0]!, {
+        controls: [{ kind: "stop", target: "watch_7", purpose: "opening", quote: "以后别发器材周报了" }],
+        interests: [{ label: "摄影", signal: "practice", quote: "我最近在学摄影" }],
+      })],
+    };
+  });
+  const run = r.prepareTurn("m-learning-off", "以后别发器材周报了，我最近在学摄影");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(2_000);
+  await r.runDue();
+  const state = r.service.layer10State()!;
+  assert.equal(state.counts.applied, 1, "joint observation still commits protective controls");
+  const stored = r.inspect((store) => {
+    const exists = (table: string) => !!store.db.prepare("SELECT 1 AS ok FROM sqlite_schema WHERE type='table' AND name=?").get(table);
+    const count = (table: string) => exists(table)
+      ? Number((store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n) : 0;
+    return {
+      holds: store.holds().filter((hold) => hold.state === "active").length,
+      proposed: store.derivedObjects().filter((entry) => entry.state === "current").length,
+      topics: count("interest_topic"), contributions: count("interest_contribution"), feedback: count("interest_feedback"),
+    };
+  });
+  assert.equal(stored.holds, 1, "protective control is still applied");
+  assert.equal(stored.proposed, 1, "the inert observation proposal is still recorded");
+  assert.equal(stored.topics, 0, "learning off creates no topic");
+  assert.equal(stored.contributions, 0, "learning off creates no interest contribution");
+  assert.equal(stored.feedback, 0, "learning off creates no feedback");
+});
+
+test("W12 review: observation_model budget 0 blocks the model call before the provider is invoked", async (t) => {
+  const r = rig(t, { config: { layer10: { observation: true, budget: { observationModel: 0 } } } });
+  const run = r.prepareTurn("m-observation-budget", "你好");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(2_000);
+  await r.runDue();
+  assert.equal(r.calls.length, 0, "zero observation budget makes no provider call");
+  const state = r.service.layer10State()!;
+  assert.equal(state.counts.observationCalls, 0);
+  assert.equal(state.counts.modelFailures, 0);
+  assert.equal(r.logs.some((entry) => entry.startsWith("layer10-observation-budget-")), true);
+  const unverified = r.inspect((store) => store.inboundEvents().filter((event) => event.status === "unverified").length);
+  assert.equal(unverified, 1, "blocked input waits for explicit reconciliation instead of looping");
+});

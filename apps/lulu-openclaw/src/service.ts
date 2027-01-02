@@ -242,7 +242,12 @@ export class Service {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
         schedule: (job) => port.schedule(job), model: port.model,
-      }, options.layer10);
+      }, {
+        ...options.layer10,
+        // The formal learning switch is independent from joint observation;
+        // when off, the observer must not ingest W06 learning.
+        ...(this.#formal ? { learning: this.#capabilities.learning } : {}),
+      });
       if (this.#formal) this.#startLayer10(port);
     }
     if (options.research) {
@@ -323,7 +328,22 @@ export class Service {
   #obs(): Layer10Observer | undefined {
     if (!this.#layer10) return undefined;
     if (this.#formal && !this.#capabilities.observation) return undefined;
+    if (!this.#executionReady("observation")) return undefined;
     return this.#layer10;
+  }
+
+  /** Optional capabilities must not execute while their readiness is blocked.
+   * A host-evaluated board state and the live local store/cleanup/migration
+   * facts are both authoritative; an unfinished store never runs work. */
+  #executionReady(capability: Layer10Capability): boolean {
+    if (!this.#formal) return true;
+    if (!this.#capabilities[capability]) return false;
+    const board = this.#readinessBoard.status().find((item) => item.capability === capability);
+    if (board && board.state !== "ready" && board.state !== "degraded") return false;
+    const facts = this.layer10Facts();
+    if (!facts.store?.ok || !facts.cleanup?.ok || !facts.migration?.ok) return false;
+    if (capability === "learning" && !this.#capabilities.observation) return false;
+    return true;
   }
 
   // Formal layer-10 startup: configure the W04 budget from parsed config and
@@ -347,6 +367,7 @@ export class Service {
     }
     try {
       const retention = {
+        interestExcerptDays: effective.retention.interestExcerptDays,
         researchDays: effective.retention.researchExcerptDays,
         draftDays: effective.retention.draftDays,
         suggestionDays: effective.retention.suggestionDays,
@@ -475,7 +496,7 @@ export class Service {
    */
   async research(): Promise<ResearchCycleResult | undefined> {
     const port = this.#port;
-    if (this.#formal && !this.#capabilities.research) return;
+    if (!this.#executionReady("research")) return;
     const scheduler = this.#research;
     if (!scheduler || this.#closed || this.#researchRun || port.signal.aborted) return;
     const controller = new AbortController();
@@ -498,7 +519,7 @@ export class Service {
    */
   async openings(): Promise<OpeningCompareResult | undefined> {
     const port = this.#port;
-    if (this.#formal && !this.#capabilities.opening) return;
+    if (!this.#executionReady("opening")) return;
     const scheduler = this.#openings;
     if (!scheduler || this.#closed || this.#openingsRun || port.signal.aborted) return;
     const controller = new AbortController();
@@ -533,7 +554,7 @@ export class Service {
    */
   async publication(): Promise<void> {
     const port = this.#port;
-    if (this.#formal && !this.#capabilities.opening) return;
+    if (!this.#executionReady("opening")) return;
     const publisher = this.#publication;
     if (!publisher?.reconcile || this.#closed || this.#publicationRun || port.signal.aborted) return;
     const controller = new AbortController();

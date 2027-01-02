@@ -100,6 +100,12 @@ parser in `src/model.ts` are a separate version and are not mixed with it.
 `uncertain` and unknown outer fields are rejected. Before calling the model the
 observer claims and starts a W01 `job` (`stepId: "observe"`, `meter:
 "observation"`, 30 s lease), so a crash cannot cause a second automatic call.
+It then reserves and starts one W04 `observation_model` unit
+(`stepId: "observe"`, kind `observation_batch`). If that meter is disabled or
+at its limit (`observationModel: 0` or finite), the inputs become `unverified`
+and the provider is never called. A failed provider call settles the W04 unit
+as `failed`; a returned response settles it as `accepted` before parsing, so a
+rejected payload is not silently refunded.
 There is no classifier call for an empty queue or a pure platform duplicate
 (same source key, message id and text), including a replay after a failed
 observation or a restart. Identical text under a new source id, or from another
@@ -107,9 +113,13 @@ endpoint without a trusted mapping, is a new input: it is observed so its new
 controls, amends and unresolved protective holds are not swallowed, but its
 interests/feedback do not become a second independent learning basis.
 
-Observation counters are reported separately and are not charged against the
-planned research/opening quotas. W04 budget accounting is not implemented; no
-shared limit is invented here.
+Observation counters are reported separately and are never charged against the
+planned research/opening quotas. W04 `observation_model` usage is tracked in
+its own meter/day and, when configured to a finite limit, enforced before the
+call. In formal configuration the independent `learning` switch also gates
+the W06 ingest: with `observation: true, learning: false` the protective
+controls and inert observation proposal still commit, while interests,
+contributions and feedback are not written.
 
 ## Strict `observation.v1` rules
 
@@ -225,7 +235,8 @@ opens, researches, publishes or touches explicit reminders.
   aliases and unverified repair). Its `contentInstance` and `ambiguity`
   callbacks are opt-in `Layer10Options`; W10/W11 must supply real content
   instances and W12 must expose the formal configuration surface.
-- W04: budget reservation/settlement; no shared quota is consumed here.
+- W04: observation budget tracking/limits are enforced on `observation_model`;
+  no planned research/opening quota is consumed here.
 - W05: Python is not required or called. Unresolved risk is still held.
 - W06: interest/feedback interpretation, retention and independent-support
   counting; W02 only records quote evidence and derived proposals (with a

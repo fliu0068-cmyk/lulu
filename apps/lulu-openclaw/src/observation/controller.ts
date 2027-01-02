@@ -10,6 +10,9 @@ import {
   LayerStore, StorageError, applyObservationControls, ingestInterestObservation,
   recentInterestExperiences, resetInterestSession,
 } from "../../core/index.ts";
+import {
+  release as releaseBudget, reserve as reserveBudget, settle as settleBudget, start as startBudget,
+} from "../../core/budget/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
 import type { Model } from "../model.ts";
@@ -38,6 +41,12 @@ export interface Layer10Options {
   /** Observation lease; should exceed the existing 20 s model timeout. */
   leaseMs?: number;
   busyTimeoutMs?: number;
+  /**
+   * W13: when the formal configuration keeps `learning` off while
+   * `observation` is on, the W06 ingest in the B transaction must not run.
+   * Omitted means enabled, so injected/E1 observation tests are unchanged.
+   */
+  learning?: boolean;
   /** W03: current content instance for a skip-once control (W10/W11 supply it). */
   contentInstance?: (target: string, purpose: string) => string | undefined;
   /**
@@ -607,6 +616,40 @@ export class Layer10Observer {
     }
   }
 
+  /** Reserve and start the W04 observation model unit before a model call. */
+  #reserveBudget(store: LayerStore, jobId: string): { ok: true } | { ok: false; reason: string } {
+    try {
+      return store.transaction((tx) => {
+        const key = { jobId, stepId: "observe", meter: "observation_model" as const };
+        const reserved = reserveBudget(tx, { ...key, kind: "observation_batch" });
+        if (reserved.outcome !== "applied") {
+          return { ok: false as const, reason: reserved.reason ?? reserved.outcome };
+        }
+        const started = startBudget(tx, key);
+        if (started.outcome !== "applied") {
+          releaseBudget(tx, { ...key, reason: "observation_budget_start_failed" });
+          return { ok: false as const, reason: started.reason ?? started.outcome };
+        }
+        return { ok: true as const };
+      });
+    } catch {
+      return { ok: false, reason: "budget_unavailable" };
+    }
+  }
+
+  #settleBudget(store: LayerStore, jobId: string, outcome: "accepted" | "failed", reason?: string): void {
+    try {
+      store.transaction((tx) => {
+        settleBudget(tx, {
+          jobId, stepId: "observe", meter: "observation_model", outcome,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      });
+    } catch {
+      this.#host.log("layer10-observation-budget-settle-failed");
+    }
+  }
+
   #scheduleNext(): void {
     if (this.#closed || this.#inFlight) return;
     const store = this.#store;
@@ -726,6 +769,15 @@ export class Layer10Observer {
           this.#markManyUnverified(store, batchEvents, "observation_not_started");
           return;
         }
+        const budget = this.#reserveBudget(store, claim.job.jobId);
+        if (!budget.ok) {
+          record.outcome = "budget_" + budget.reason;
+          record.reason = budget.reason;
+          this.#settle(store, claim.job.jobId, claimEpoch, "released");
+          this.#markManyUnverified(store, batchEvents, "observation_budget_" + budget.reason);
+          this.#host.log("layer10-observation-budget-" + budget.reason);
+          return;
+        }
         record.modelCalls = 1;
         this.#counts.observationCalls++;
         const catalog = this.#catalog();
@@ -745,6 +797,7 @@ export class Layer10Observer {
         try {
           raw = await this.#host.model(prompt, signal);
         } catch {
+          this.#settleBudget(store, claim.job.jobId, "failed", "model_failed");
           this.#counts.modelFailures++;
           this.#settle(store, claim.job.jobId, claimEpoch, "failed");
           record.outcome = "model_failed";
@@ -755,6 +808,9 @@ export class Layer10Observer {
           }
           return;
         }
+        // The provider returned: the W04 observation unit is consumed even if
+        // its payload is later rejected as invalid or the session changes.
+        this.#settleBudget(store, claim.job.jobId, "accepted");
         if (this.#closed) return;
         if (signal.aborted || store.state().sessionEpoch !== head.sessionEpoch) {
           this.#settle(store, claim.job.jobId, claimEpoch, "unknown");
@@ -990,11 +1046,16 @@ export class Layer10Observer {
             // W06: turn the already verified interest/feedback proposals into
             // deduplicated, subject-scoped learning in this same B transaction.
             // Control authority stays with W03; W06 only writes its own tables
-            // and its own W01 evidence contributions.
-            ingestInterestObservation(tx, {
-              incidentId, eventId: event.id, text: this.#texts.get(event.id) ?? "",
-              interests: recorded.interests, feedback: recorded.feedback,
-            });
+            // and its own W01 evidence contributions. W13: the formal
+            // `learning` capability is independent from joint observation, so
+            // an explicitly disabled learning switch skips the ingest. The
+            // observation evidence/proposal above is still recorded inertly.
+            if (this.#options.learning !== false) {
+              ingestInterestObservation(tx, {
+                incidentId, eventId: event.id, text: this.#texts.get(event.id) ?? "",
+                interests: recorded.interests, feedback: recorded.feedback,
+              });
+            }
           }
         },
       });
