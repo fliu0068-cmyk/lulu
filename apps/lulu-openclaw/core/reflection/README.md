@@ -82,12 +82,15 @@ for the same task is a duplicate and adds no sample.
 
 ## Withdrawal and recompute (IR-05.d, P07.c)
 
-Only current W01 derived revisions are readable/appliable. `reconcile`:
+Only current W01 derived revisions whose support chain is still valid are
+readable/appliable. `reconcile`:
 
 1. retires an experience when its derived object was explicitly revoked
    (`derived:<id>` replay mark, e.g. `forgetExperience`) - never rebuilds;
 2. validates each stored support group against current W01 evidence, root
-   independence metadata and the experience tool/conditions;
+   independence metadata and the experience tool/conditions (each member
+   evidence row must be `current`, unexpired at `now`, and at the stored
+   revision);
 3. when a complete, independent, comparable group remains, builds a new W01
    derived version from **only** the remaining valid roots (the old version is
    already invalid, and a stable experience with one group left downgrades to
@@ -100,6 +103,25 @@ Only current W01 derived revisions are readable/appliable. `reconcile`:
 `withdrawRoot` revokes an evidence root and reconciles; `forgetExperience`
 revokes the whole derived experience and retires it permanently. Expired
 experience retires during reconcile and is never returned by reads.
+
+Reads (`experience`, `currentExperiences`, `applyExperience`,
+`strategySuggestions`, `reduceExperience`) re-validate every stored support
+group on each call. A current derived row alone is not sufficient: evidence can
+expire or be marked superseded without propagating invalidation, and an
+independent root can be re-marked as a summary/tool-incomparable. While any
+required group is invalid the experience is unavailable
+(`experience`/`currentExperiences` omit it, `applyExperience` returns
+`applied: false, reason: "not_applicable"`); `reconcile` then deterministically
+rebuilds from a remaining independent complete group or suspends/retires it.
+`trials()` likewise omits trials whose support evidence is no longer
+current/unexpired (non-qualifying audit rows without support stay visible);
+pass `{ includeInvalidSupport: true }` for the raw audit list, and `{ now }` to
+evaluate expiry at a specific time. None of these reads grants authority.
+
+`reconcile` is not called anywhere in S7 production code. W12 owns driving it,
+including in response to W01 `pending_task` `recompute` rows
+(`target_type = 'derived'`) created when revocations invalidate a derived
+object that still has an independent complete group.
 
 ## W10 read/apply API and disabled mode
 
@@ -198,4 +220,8 @@ actions, local synthetic source adapter, zero real network/model/channel):
   by the host trajectory; semantic verification quality is E3/W14.
 - W05 compute advice is deliberately not authoritative; a host must still call
   `reconcile`/`reduce` and re-check current grants and versions.
+- W12 must consume W01 `pending_task` cleanup/recompute rows and call
+  `ReflectionBook.reconcile()`; W01 currently exposes task listing/enqueueing
+  (`LayerStore.tasks()` / `LayerTx.enqueueTask`) but no public claim/settle
+  API for pending tasks, so that interop is documented rather than wired.
 - No independent review has been performed for W09; this is a self-check.

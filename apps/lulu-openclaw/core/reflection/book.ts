@@ -202,6 +202,12 @@ export class ReflectionBook {
       const current = tx.currentDerived(experienceId);
       if (!current || current.revision !== data.revision) return null;
     }
+    // A current derived row is necessary but not sufficient: evidence can
+    // expire or be marked superseded without invalidating dependents. Never
+    // return or apply an experience whose support chain is no longer
+    // current/unexpired. W09 reconcile (driven by W12) rebuilds from any
+    // independent complete group and otherwise suspends/retires it.
+    if (!this.#supportCurrent(tx, data, now)) return null;
     return row;
   }
 
@@ -254,6 +260,8 @@ export class ReflectionBook {
       if (str(evidenceRow.state) !== "current") return { usable: false, reason: "root_invalid", members: [] };
       const revision = typeof ref === "string" ? num(evidenceRow.revision) : (ref.revision ?? num(evidenceRow.revision));
       if (revision !== num(evidenceRow.revision)) return { usable: false, reason: "root_revision_mismatch", members: [] };
+      const expiresAt = nullableNum(evidenceRow.expires_at);
+      if (expiresAt !== null && at >= expiresAt) return { usable: false, reason: "root_expired", members: [] };
       if (typeof ref !== "string") {
         this.#storeRootMeta(tx, evidenceRow, {
           independent: ref.independent,
@@ -281,7 +289,25 @@ export class ReflectionBook {
     return { usable: true, reason: null, members };
   }
 
-  #validateStoredGroup(tx: LayerTx, exp: { toolVersion: string | null; conditions: Conditions }, group: readonly ExperienceSupportMember[]): {
+  #evidenceCurrent(tx: LayerTx, evidenceId: string, revision: number | null, at: number): boolean {
+    const row = tx.db.prepare("SELECT state, revision, expires_at FROM evidence_use WHERE id = ?")
+      .get(evidenceId) as Row | undefined;
+    if (!row || str(row.state) !== "current") return false;
+    if (revision !== null && num(row.revision) !== revision) return false;
+    const expiresAt = nullableNum(row.expires_at);
+    return expiresAt === null || at < expiresAt;
+  }
+
+  #supportCurrent(tx: LayerTx, exp: {
+    toolVersion: string | null; conditions: Conditions;
+    supportGroups: readonly (readonly ExperienceSupportMember[])[];
+  }, at: number): boolean {
+    if (exp.supportGroups.length === 0) return true;
+    const info = { toolVersion: exp.toolVersion, conditions: exp.conditions };
+    return exp.supportGroups.every((group) => this.#validateStoredGroup(tx, info, group, at).valid);
+  }
+
+  #validateStoredGroup(tx: LayerTx, exp: { toolVersion: string | null; conditions: Conditions }, group: readonly ExperienceSupportMember[], at: number): {
     valid: boolean;
     summary: boolean;
     incomparable: boolean;
@@ -292,8 +318,7 @@ export class ReflectionBook {
     let comparable = true;
     const members: ExperienceSupportMember[] = [];
     for (const member of group) {
-      const evidenceRow = tx.db.prepare("SELECT * FROM evidence_use WHERE id = ?").get(member.id) as Row | undefined;
-      if (!evidenceRow || str(evidenceRow.state) !== "current" || num(evidenceRow.revision) !== member.revision) {
+      if (!this.#evidenceCurrent(tx, member.id, member.revision, at)) {
         return { valid: false, summary: false, incomparable: false, members: [] };
       }
       const meta = this.#rootMeta(tx, member.id);
@@ -727,14 +752,39 @@ export class ReflectionBook {
     };
   }
 
-  trials(experienceId?: string): ReflectionTrialRecord[] {
+  trials(experienceId?: string, options: { now?: number; includeInvalidSupport?: boolean } = {}): ReflectionTrialRecord[] {
     if (!hasReflectionSchema(this.store.db)) return [];
     return this.store.transaction((tx) => {
+      const at = options.now ?? tx.now();
       const rows = experienceId
         ? tx.db.prepare("SELECT * FROM reflection_trial WHERE experience_id = ? ORDER BY created_at, trial_id").all(experienceId) as Row[]
         : tx.db.prepare("SELECT * FROM reflection_trial ORDER BY created_at, trial_id").all() as Row[];
-      return rows.map((row) => this.#trialFromRow(row));
+      // A trial whose support evidence is no longer current/unexpired must not
+      // be returned as a valid sample. Non-qualifying trials carry no support
+      // and remain visible as audit. `includeInvalidSupport` exists for audits
+      // that explicitly want the stale rows.
+      const visible = options.includeInvalidSupport === true
+        ? rows
+        : rows.filter((row) => this.#trialSupportCurrent(tx, row, at));
+      return visible.map((row) => this.#trialFromRow(row));
     });
+  }
+
+  #trialSupportCurrent(tx: LayerTx, row: Row, at: number): boolean {
+    const supportEvidenceId = nullableStr(row.support_evidence_id);
+    const rootList = nullableStr(row.support_root);
+    if (supportEvidenceId === null && rootList === null) return true;
+    const ids = [...new Set([
+      ...(rootList ? rootList.split(",").filter((id) => id.length > 0) : []),
+      ...(supportEvidenceId ? [supportEvidenceId] : []),
+    ])];
+    if (ids.length === 0) return true;
+    const firstRevision = nullableNum(row.support_evidence_revision);
+    for (const id of ids) {
+      const revision = id === supportEvidenceId ? firstRevision : null;
+      if (!this.#evidenceCurrent(tx, id, revision, at)) return false;
+    }
+    return true;
   }
 
   /** Record or update what a W01 evidence root is. Marking a root as a
@@ -938,7 +988,7 @@ export class ReflectionBook {
     let sawIncomparable = false;
     const dropped: string[] = [];
     for (const group of latest.supportGroups) {
-      const validation = this.#validateStoredGroup(tx, expInfo, group);
+      const validation = this.#validateStoredGroup(tx, expInfo, group, at);
       if (validation.valid) {
         validGroups.push(validation.members);
       } else {

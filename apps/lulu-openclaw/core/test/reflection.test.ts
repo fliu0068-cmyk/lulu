@@ -48,13 +48,13 @@ function reflectionRig(t: TestContext, options: {
 }
 
 function addRoot(store: LayerStore, rootId: string, options: {
-  rootType?: string; purpose?: string; subjectId?: string; factId?: string; rootVersion?: string;
+  rootType?: string; purpose?: string; subjectId?: string; factId?: string; rootVersion?: string; expiresAt?: number;
 } = {}) {
   return store.transaction((tx) => {
     const result = tx.recordContribution({
       rootType: options.rootType ?? "research_source", rootId, rootVersion: options.rootVersion ?? "v1",
       purpose: options.purpose ?? "research", subjectId: options.subjectId ?? "Q",
-      factId: options.factId ?? "c1", occurredAt: FI, expiresAt: FI + 60 * DAY_MS,
+      factId: options.factId ?? "c1", occurredAt: FI, expiresAt: options.expiresAt ?? FI + 60 * DAY_MS,
     });
     assert.equal(result.outcome, "applied", JSON.stringify(result));
     return result.evidence!;
@@ -905,4 +905,213 @@ test("reflection state survives a restart without duplicating trials or samples"
   });
   assert.equal(second.experience!.stage, "stable");
   assert.equal(second.experience!.revision, 2);
+});
+
+// ---- support-chain validation (S7 F2/F3) -------------------------------
+
+test("W09 support validation: expired, superseded or revoked support evidence makes experiences unavailable before reconcile; only independent complete groups rebuild", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const baseExperience = {
+    goal: "verify the total", baselineAction: "read_once", chosenAction: "read_three",
+    actualAction: "read_three", result: { outcome: "improved", verified: true } as const,
+    influence: ["tool_preference"] as const,
+  };
+  const short = addRoot(store, "f3-short", { expiresAt: FI + DAY_MS });
+  const independent = addRoot(store, "f3-independent");
+  const revoked1 = addRoot(store, "f3-revoked-1");
+  const revoked2 = addRoot(store, "f3-revoked-2");
+  const unrelated = addRoot(store, "f3-unrelated");
+  const superseded = addRoot(store, "f3-superseded");
+
+  const expExpiry = book.declareExperience({
+    ...baseExperience, experienceId: "exp-expiry", conditions: { domain: "f3" },
+    supportGroups: [[short.id], [independent.id]], stage: "trial",
+  });
+  assert.equal(expExpiry.experience!.revision, 1);
+  const expOnly = book.declareExperience({
+    ...baseExperience, experienceId: "exp-only", conditions: { domain: "f3" },
+    supportGroups: [[short.id]], stage: "trial",
+  });
+  assert.equal(expOnly.experience!.revision, 1);
+  const expRevoked = book.declareExperience({
+    ...baseExperience, experienceId: "exp-revoked", conditions: { domain: "f3" },
+    supportGroups: [[revoked1.id], [revoked2.id]], stage: "trial",
+  });
+  assert.equal(expRevoked.experience!.revision, 1);
+  const expUnrelated = book.declareExperience({
+    ...baseExperience, experienceId: "exp-unrelated", conditions: { domain: "f3" },
+    supportGroups: [[unrelated.id]], stage: "trial",
+  });
+  assert.equal(expUnrelated.experience!.revision, 1);
+  const expSuperseded = book.declareExperience({
+    ...baseExperience, experienceId: "exp-superseded", conditions: { domain: "f3" },
+    supportGroups: [[superseded.id]], stage: "trial",
+  });
+  assert.equal(expSuperseded.experience!.revision, 1);
+
+  const beforeExpiry = FI + DAY_MS - 1;
+  const boundary = FI + DAY_MS;
+  assert.equal(book.experience("exp-expiry", { now: beforeExpiry })!.revision, 1);
+  assert.equal(book.applyExperience({ experienceId: "exp-expiry", now: beforeExpiry }).applied, true);
+  assert.equal(book.experience("exp-only", { now: beforeExpiry })!.revision, 1);
+
+  // Evidence is still marked current (no sweep/revoke) and the derived object
+  // is still current, but expires_at has been reached: reads/apply must reject.
+  assert.equal(evidenceState(store, short.id)!.state, "current");
+  assert.equal(currentDerivedRevision(store, "exp-expiry"), 1);
+  assert.equal(book.experience("exp-expiry", { now: boundary }), undefined);
+  assert.equal(book.applyExperience({ experienceId: "exp-expiry", now: boundary }).applied, false);
+  assert.equal(book.applyExperience({ experienceId: "exp-expiry", now: boundary }).reason, "not_applicable");
+  assert.equal(book.experience("exp-only", { now: boundary }), undefined);
+  assert.deepEqual(
+    book.currentExperiences({ now: boundary }).map((item) => item.experienceId).sort(),
+    ["exp-revoked", "exp-superseded", "exp-unrelated"],
+  );
+  assert.equal(book.applyExperience({ experienceId: "exp-unrelated", now: boundary }).applied, true);
+
+  // Root revocation invalidates the derived object immediately.
+  const revoked = store.transaction((tx) => tx.revoke({
+    targetType: "evidence_root", targetId: "f3-revoked-1", reason: "owner_forget",
+  }));
+  assert.equal(revoked.outcome, "applied");
+  assert.equal(book.experience("exp-revoked", { now: boundary }), undefined);
+  assert.equal(book.applyExperience({ experienceId: "exp-revoked", now: boundary }).applied, false);
+  assert.equal(currentDerivedRevision(store, "exp-revoked"), undefined);
+
+  // Superseding the evidence (new revision) leaves the old derived object
+  // current, yet the stored revision no longer matches: the experience is
+  // unavailable to reads/apply until reconcile.
+  const next = store.transaction((tx) => tx.recordContribution({
+    rootType: "research_source", rootId: "f3-superseded", rootVersion: "v1", purpose: "research",
+    subjectId: "Q", factId: "c1", occurredAt: FI, expiresAt: FI + 60 * DAY_MS,
+    excerpt: "new statement", expectedRevision: 1,
+  }));
+  assert.equal(next.outcome, "applied");
+  assert.equal(next.evidence!.revision, 2);
+  assert.equal(evidenceState(store, superseded.id)!.state, "superseded");
+  assert.equal(currentDerivedRevision(store, "exp-superseded"), undefined,
+    "current main W01 invalidates dependent derived objects immediately when evidence is superseded");
+  assert.equal(book.experience("exp-superseded", { now: boundary }), undefined);
+  assert.equal(book.applyExperience({ experienceId: "exp-superseded", now: boundary }).applied, false);
+
+  // Reconcile rebuilds only from independent complete surviving groups and
+  // retires experiences whose support is entirely gone.
+  const reconciled = book.reconcile(boundary);
+  assert.equal(reconciled.rebuilt, 2);
+  assert.equal(reconciled.retired, 2);
+  assert.equal(reconciled.unchanged, 1);
+  const expiryNext = book.experience("exp-expiry", { now: boundary })!;
+  assert.equal(expiryNext.revision, 2);
+  assert.equal(expiryNext.stage, "trial");
+  assert.deepEqual(expiryNext.supportGroups, [[{ id: independent.id, revision: independent.revision }]]);
+  assert.equal(book.applyExperience({ experienceId: "exp-expiry", now: boundary }).applied, true);
+  const revokedNext = book.experience("exp-revoked", { now: boundary })!;
+  assert.equal(revokedNext.revision, 2);
+  assert.deepEqual(revokedNext.supportGroups, [[{ id: revoked2.id, revision: revoked2.revision }]]);
+  assert.equal(book.applyExperience({ experienceId: "exp-revoked", now: boundary }).applied, true);
+  for (const id of ["exp-only", "exp-superseded"]) {
+    assert.equal(book.experience(id, { now: boundary }), undefined);
+    const row = latestExperienceRow(store, id)!;
+    assert.equal(row.stage, "retired", id);
+    assert.equal(row.status, "retired", id);
+    assert.equal(row.status_reason, "basis_revoked", id);
+  }
+  assert.equal(book.experience("exp-unrelated", { now: boundary })!.revision, 1);
+  assert.equal(book.applyExperience({ experienceId: "exp-unrelated", now: boundary }).applied, true);
+  assert.deepEqual(
+    book.currentExperiences({ now: boundary }).map((item) => item.experienceId).sort(),
+    ["exp-expiry", "exp-revoked", "exp-unrelated"],
+  );
+  // Unrelated roots (and the surviving independent groups) stay current.
+  for (const root of [independent, revoked2, unrelated]) {
+    assert.equal(evidenceState(store, root.id)!.state, "current");
+  }
+});
+
+test("W09 trial reads hide trials whose support evidence expired or was revoked while keeping audit rows available on request", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const base = addRoot(store, "w09-trial-base");
+  const trialRoot = addRoot(store, "w09-trial-root", { expiresAt: FI + DAY_MS });
+  const writeRoot = addRoot(store, "w09-write-root", { expiresAt: FI + DAY_MS + hour });
+  book.declareExperience({
+    experienceId: "exp-trial-read", goal: "verify the total", conditions: { domain: "trial-read" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    supportGroups: [[base.id]], stage: "trial",
+  });
+  book.declareExperience({
+    experienceId: "exp-late-trial", goal: "verify the total", conditions: { domain: "trial-read" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    supportGroups: [[base.id]], stage: "trial",
+  });
+  // A non-qualifying trial carries no support evidence and stays as audit.
+  const rejected = book.recordTrial({
+    experienceId: "exp-trial-read", taskId: "task-rejected", baselineAction: null,
+    chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "trial-read" },
+    result: { outcome: "improved", verified: true },
+  });
+  assert.equal(rejected.trial!.qualifies, false);
+  assert.equal(rejected.trial!.supportEvidenceId, null);
+  // A qualifying trial backed by its own support evidence root.
+  const qualified = book.recordTrial({
+    experienceId: "exp-trial-read", taskId: "task-qualified", baselineAction: "read_once",
+    chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "trial-read" },
+    result: { outcome: "improved", verified: true }, supportRoots: [trialRoot.id],
+    trajectory: [{ actionId: "act-1", tool: "reader", gapId: "g1", status: "complete", changed: true }],
+  });
+  assert.equal(qualified.trial!.qualifies, true);
+  assert.equal(qualified.trial!.supportEvidenceId, trialRoot.id);
+  assert.equal(book.trials("exp-trial-read").length, 2);
+  assert.equal(book.trials("exp-trial-read").filter((row) => row.qualifies).length, 1);
+
+  const beforeExpiry = FI + DAY_MS - 1;
+  const boundary = FI + DAY_MS;
+  assert.equal(book.trials("exp-trial-read", { now: beforeExpiry }).filter((row) => row.qualifies).length, 1);
+  // Evidence is still marked current (no sweep/revoke) but is past expires_at.
+  assert.equal(evidenceState(store, trialRoot.id)!.state, "current");
+  assert.equal(book.trials("exp-trial-read", { now: boundary }).some((row) => row.taskId === "task-qualified"), false);
+  assert.equal(book.trials("exp-trial-read", { now: boundary }).some((row) => row.taskId === "task-rejected"), true);
+  assert.equal(book.trials("exp-trial-read", { now: boundary }).length, 1);
+  const audit = book.trials("exp-trial-read", { now: boundary, includeInvalidSupport: true });
+  assert.equal(audit.length, 2);
+  assert.equal(audit.find((row) => row.taskId === "task-qualified")!.supportEvidenceId, trialRoot.id);
+  // The qualifying trial added its root as a support group, so the experience
+  // itself is unavailable at the boundary too; unrelated reads still work.
+  assert.equal(book.experience("exp-trial-read", { now: boundary }), undefined);
+  assert.equal(book.applyExperience({ experienceId: "exp-trial-read", now: boundary }).applied, false);
+  assert.equal(book.trials("exp-trial-read", { now: beforeExpiry }).length, 2);
+
+  // Revoking the root hides the trial immediately as well.
+  rig.clock.at = beforeExpiry;
+  const revoked = store.transaction((tx) => tx.revoke({
+    targetType: "evidence_root", targetId: "w09-trial-root", reason: "owner_forget",
+  }));
+  assert.equal(revoked.outcome, "applied");
+  assert.equal(book.trials("exp-trial-read", { now: beforeExpiry }).some((row) => row.taskId === "task-qualified"), false);
+  assert.equal(book.trials("exp-trial-read", { now: beforeExpiry, includeInvalidSupport: true }).length, 2);
+
+  // Evidence past expires_at is not accepted as new support or a new trial
+  // root even while its state is still 'current' (no sweep has run).
+  rig.clock.at = FI + DAY_MS + hour;
+  assert.equal(evidenceState(store, writeRoot.id)!.state, "current");
+  const lateDeclared = book.declareExperience({
+    experienceId: "exp-late", goal: "verify the total", conditions: { domain: "late" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    supportGroups: [[writeRoot.id]], stage: "trial",
+  });
+  assert.equal(lateDeclared.outcome, "applied");
+  assert.equal(lateDeclared.reason, "support_groups_incomplete");
+  assert.equal(lateDeclared.revision, 0);
+  const lateTrial = book.recordTrial({
+    experienceId: "exp-late-trial", taskId: "task-late", baselineAction: "read_once",
+    chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "trial-read" },
+    result: { outcome: "improved", verified: true }, supportRoots: [writeRoot.id],
+    trajectory: [{ actionId: "act-late", tool: "reader", gapId: "g2", status: "complete", changed: true }],
+  });
+  assert.equal(lateTrial.trial!.qualifies, false);
+  assert.equal(lateTrial.trial!.reason, "root_expired");
 });
