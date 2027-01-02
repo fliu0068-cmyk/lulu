@@ -1,4 +1,5 @@
 import { Ledger, type Work } from "./ledger.ts";
+import type { ResearchCycleResult, ResearchBook } from "./research/index.ts";
 import { digest, original, policy, safeText, time } from "./policy.ts";
 import type {
   Change, CycleResult, Host, InitiativeOptions, Opening, Original, Persona, Receipt, Turn, View,
@@ -27,12 +28,23 @@ function matches(before: Original, after: Original | null): after is Original {
     before.title === after.title && before.excerpt === after.excerpt;
 }
 
+/**
+ * Explicit opt-in for the layer-10 research scheduler. When `research` is
+ * omitted the preview `Initiative`/`Ledger` behavior is unchanged and no
+ * research store or round is touched.
+ */
+export interface InitiativeResearchOptions {
+  readonly research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+}
+
 export class Initiative {
   readonly #ledger: Ledger;
+  readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
   #running: { controller: AbortController; work: Work } | undefined;
 
-  constructor(options: InitiativeOptions) {
+  constructor(options: InitiativeOptions & InitiativeResearchOptions) {
     this.#ledger = new Ledger(options, policy(options.policy));
+    this.#research = options.research;
   }
 
   /** Withhold publication immediately, even while the foreground reply is streaming. */
@@ -66,7 +78,23 @@ export class Initiative {
     active?.controller.abort();
     try {
       if (active) this.#ledger.release(active.work);
-    } finally { db.close(); }
+    } finally {
+      // The research hook is opt-in and separate from opening work.
+      this.#research?.abort();
+      db.close();
+    }
+  }
+
+  /**
+   * Explicit opt-in layer-10 research wake. It is deliberately separate from
+   * `cycle`: opening attention, quiet hours, busy state and the opening
+   * allowance never decide whether authorized research may use sources or
+   * budget. Without an injected research scheduler this is a no-op.
+   */
+  async researchCycle(signal?: AbortSignal): Promise<ResearchCycleResult> {
+    if (!this.#research) return { wake: "idle", steps: [], reasons: ["disabled"] };
+    if (signal?.aborted) return { wake: "cancelled", steps: [], reasons: ["aborted"] };
+    return this.#research.cycle(signal);
   }
 
   /** One wake considers at most one topic. The host owns the timer and reminders. */
