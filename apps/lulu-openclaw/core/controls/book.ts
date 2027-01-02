@@ -479,6 +479,28 @@ function releaseHoldsFor(
   }
 }
 
+/**
+ * Release only the protective holds belonging to the answered question's own
+ * observation: its original target placeholder (for an observation-generated
+ * skip question W02 writes the ambiguity there), its exact hold target
+ * (content key for skip) and no other event's hold on the same target.
+ */
+function releaseQuestionHolds(tx: LayerTx, question: QuestionRecord, at: number): void {
+  const targets = new Set<string>([question.targetId]);
+  if (question.contentKey) targets.add(question.contentKey);
+  const rows = tx.db.prepare(
+    "SELECT * FROM hold WHERE state = 'active' AND incident_id = ?",
+  ).all(question.incidentId) as Row[];
+  for (const row of rows) {
+    if (!targets.has(String(row.target_id))) continue;
+    if (String(row.purpose) !== question.purpose && String(row.purpose) !== "all") continue;
+    const reason = String(row.reason);
+    if (reason !== "clarification_pending" && reason !== question.reason) continue;
+    tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?")
+      .run(at, String(row.id));
+  }
+}
+
 function upsertRestriction(
   tx: LayerTx, ctx: SingleContext & { target: string; purpose: string; kind: "stop" | "pause"; reason: string; expiresAt?: number },
 ): { outcome: "applied" | "duplicate"; version: number } {
@@ -1020,6 +1042,7 @@ function applyObservationControlsTx(
     const outcome = applySingleControl(tx, { ...base, ordinal }, control, control.target);
     results.push(outcome);
   }
+  let contextualUnresolvedTarget = true;
   for (const unresolved of input.unresolved ?? []) {
     const targets = unresolved.targets.length ? unresolved.targets : ["*"];
     const purpose = isManagedPurpose(unresolved.purpose) ? unresolved.purpose : "all";
@@ -1028,12 +1051,17 @@ function applyObservationControlsTx(
       if (rawTarget === "*" || (input.catalog && input.catalog.globalTargets.includes(rawTarget))) mapped = "*";
       else if (input.catalog && !input.catalog.targets.some((entry) => entry.id === rawTarget)) mapped = "*";
       const reason = "unresolved:" + String(unresolved.reason);
+      // The host's ambiguity question context is issued for the first
+      // unresolved target only. A skip content key or other question context
+      // must not be copied to another target/item in the same observation.
+      const question = contextualUnresolvedTarget ? input.question : undefined;
+      const contentKey = contextualUnresolvedTarget ? input.contentKey : undefined;
       results.push(holdForAmbiguity(tx, {
         incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq,
-        ordinal: ++ordinal, at, target: mapped, purpose, reason, question: input.question,
-        contentKey: input.contentKey,
+        ordinal: ++ordinal, at, target: mapped, purpose, reason, question, contentKey,
       }));
       linkTarget(tx, mapped, { ...base, ordinal });
+      contextualUnresolvedTarget = false;
     }
   }
   for (const amend of input.amends ?? []) {
@@ -1280,11 +1308,10 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     return record("answer", question.targetId, question.purpose, "held", "ambiguous_direction");
   }
   const meaning = input.choice === "yes" ? question.yesMeaning : question.noMeaning;
-  const holdTarget = question.action === "skip" ? (question.contentKey ?? question.targetId) : question.targetId;
   if (meaning === "keep") {
     tx.db.prepare(`UPDATE control_question SET state = 'answered', choice = ?, owner_event_id = ?, owner_quote = ?, updated_at = ? WHERE id = ?`)
       .run(input.choice, input.ownerEventId, input.quote, at, question.id);
-    releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
+    releaseQuestionHolds(tx, question, at);
     bumpRevision(tx);
     insertLog(tx, at, {
       incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
@@ -1309,7 +1336,9 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
       kind: "stop", target: question.targetId, purpose: question.purpose as ControlPurpose, quote: input.quote,
     }, question.targetId);
   } else if (question.action === "skip") {
-    const contentKey = input.contentKey ?? question.contentKey;
+    // The shown question is the authority for what is skipped. A reply-side
+    // content key cannot redirect the decision to another issue.
+    const contentKey = question.contentKey;
     if (!contentKey) {
       insertLog(tx, at, {
         incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
@@ -1333,8 +1362,7 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
   }
   tx.db.prepare(`UPDATE control_question SET state = 'answered', choice = ?, owner_event_id = ?, owner_quote = ?, updated_at = ? WHERE id = ?`)
     .run(input.choice, input.ownerEventId, input.quote, at, question.id);
-  releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
-  releaseHoldsFor(tx, question.targetId, question.purpose, at, "verified_control:");
+  releaseQuestionHolds(tx, question, at);
   insertLog(tx, at, {
     incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
     targetId: question.targetId, purpose: question.purpose, result: result.result, reason: result.reason,

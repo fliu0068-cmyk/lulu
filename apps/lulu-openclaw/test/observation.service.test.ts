@@ -1219,3 +1219,261 @@ test("PRB-03 P1 through Service/observer: a conflicting global proposal holds th
   });
   assert.equal(r.inspect((store) => store.attempts().length), 0);
 });
+
+function b5Scope() {
+  const short = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+  return {
+    scopeRef: "lulu.scope." + short(JSON.stringify([OWNER])),
+    bindingEpoch: "b." + short(JSON.stringify([OWNER, DEVICE, null, null, null])),
+  };
+}
+
+function b5Store<T>(r: ReturnType<typeof rig>, fn: (book: ControlBook) => T): T {
+  const scope = b5Scope();
+  const store = LayerStore.open({
+    file: r.file, ...scope, create: false, now: r.now, busyTimeoutMs: 5_000,
+  });
+  try {
+    return fn(new ControlBook(store, { now: r.now }));
+  } finally {
+    store.close();
+  }
+}
+
+function b5Seed(r: ReturnType<typeof rig>) {
+  const scope = b5Scope();
+  const store = LayerStore.open({ file: r.file, ...scope, create: true, now: r.now, busyTimeoutMs: 5_000 });
+  try {
+    const book = new ControlBook(store, { now: r.now });
+    for (const [target, purpose] of [["A", "all"], ["B", "opening"]] as const) {
+      const granted = book.grant({
+        target, purpose,
+        evidence: { eventId: "seed-b5:" + target, quote: "授权 " + target + " " + purpose },
+        expiresAt: r.now() + 45 * 86_400_000,
+      });
+      assert.equal(granted.result, "applied", JSON.stringify(granted));
+    }
+    const registered = book.registerContent({ target: "A", purpose: "opening", contentKey: "A:issue-1" });
+    assert.equal(registered.result, "applied", JSON.stringify(registered));
+  } finally {
+    store.close();
+  }
+}
+
+test("PRB-04 B5 through Service: an auto-claimed skip answer after restart affects only the shown issue", async (t) => {
+  const controlCatalog: ObservationCatalog = {
+    targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [],
+  };
+  const r = rig(t, {
+    layer10: {
+      catalog: controlCatalog,
+      ambiguity: () => ({
+        question: {
+          action: "skip", yesMeaning: "keep", noMeaning: "apply", contentKey: "A:issue-1",
+        },
+        materialImpact: true,
+      }),
+    },
+  });
+  b5Seed(r);
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: [itemFor(request.events[0]!, {
+        unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期跳过吗", reason: "direction" }],
+      })],
+    };
+  });
+  const run = r.prepareTurn("m-skip", "这期跳过吗");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(1_600);
+  await r.runDue();
+  const question = b5Store(r, (book) => {
+    const row = book.questions()[0]!;
+    assert.equal(row.state, "asked");
+    assert.equal(row.targetId, "A");
+    assert.equal(row.contentKey, "A:issue-1");
+    return row;
+  });
+
+  r.restart();
+  const answer = b5Store(r, (book) => book.answerQuestion({
+    questionId: question.id, choice: "no", ownerEventId: "m-skip-answer",
+    quote: "跳过", ownerText: "这期跳过", contentKey: "A:issue-2", now: r.now(),
+  }));
+  assert.equal(answer.result, "applied", JSON.stringify(answer));
+  const after = b5Store(r, (book) => ({
+    skips: book.skips().map((row) => [row.targetId, row.purpose, row.contentKey]),
+    holds: book.status().activeHolds,
+    state: book.questions()[0]!.state,
+    issue1: book.evaluate({
+      target: "A", purpose: "opening", contentKey: "A:issue-1", now: r.now(),
+    }),
+    issue2: book.evaluate({
+      target: "A", purpose: "opening", contentKey: "A:issue-2", now: r.now(),
+    }),
+    research: book.evaluate({ target: "A", purpose: "research", now: r.now() }),
+    b: book.evaluate({ target: "B", purpose: "opening", now: r.now() }),
+  }));
+  assert.deepEqual(after.skips, [["A", "opening", "A:issue-1"]],
+    "the reply-supplied A:issue-2 was ignored");
+  assert.equal(after.state, "answered");
+  assert.equal(after.issue1.reason, "skipped_once");
+  assert.equal(after.issue1.allowed, false);
+  assert.equal(after.issue2.allowed, true, "the next issue is unaffected");
+  assert.equal(after.research.allowed, true, "an independent research purpose is unaffected");
+  assert.equal(after.b.allowed, true, "another target is unaffected");
+  assert.equal(after.holds.some((row) => row.incidentId === question.incidentId), false,
+    "both the W02 placeholder and the W03 skip hold are released");
+
+  const duplicate = b5Store(r, (book) => book.answerQuestion({
+    questionId: question.id, choice: "no", ownerEventId: "m-skip-answer-late",
+    quote: "跳过", ownerText: "这期跳过", contentKey: "A:issue-2", now: r.now(),
+  }));
+  assert.equal(duplicate.result, "duplicate");
+  assert.equal(duplicate.reason, "already_answered");
+  const afterDuplicate = b5Store(r, (book) => ({
+    skips: book.skips().map((row) => row.contentKey),
+    holds: book.status().activeHolds.length,
+    state: book.questions()[0]!.state,
+  }));
+  assert.deepEqual(afterDuplicate, { skips: ["A:issue-1"], holds: 0, state: "answered" });
+});
+
+test("PRB-04 B5 through Service: explicit clarification and keep answer release only the answered holds", async (t) => {
+  const controlCatalog: ObservationCatalog = {
+    targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [],
+  };
+  const r = rig(t, {
+    layer10: {
+      catalog: controlCatalog,
+      ambiguity: () => ({
+        question: {
+          action: "skip", yesMeaning: "keep", noMeaning: "apply", contentKey: "A:issue-1",
+        },
+        materialImpact: false,
+      }),
+    },
+  });
+  b5Seed(r);
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: [itemFor(request.events[0]!, {
+        unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期保留吗", reason: "direction" }],
+      })],
+    };
+  });
+  const run = r.prepareTurn("m-keep", "这期保留吗");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(1_600);
+  await r.runDue();
+  const question = b5Store(r, (book) => {
+    const row = book.questions()[0]!;
+    assert.equal(row.state, "pending");
+    const asked = book.requestClarification({
+      incidentId: row.incidentId, targetId: "A", purpose: "opening", materialImpact: true,
+    });
+    assert.equal(asked.result, "applied", JSON.stringify(asked));
+    assert.equal(book.questions()[0]!.state, "asked");
+    return book.questions()[0]!;
+  });
+
+  r.restart();
+  const ambiguous = b5Store(r, (book) => book.answerQuestion({
+    questionId: question.id, choice: "ambiguous", ownerEventId: "m-keep-ambiguous",
+    quote: "再看看", ownerText: "再看看", now: r.now(),
+  }));
+  assert.equal(ambiguous.result, "held");
+  assert.equal(ambiguous.reason, "ambiguous_direction");
+  assert.equal(b5Store(r, (book) => book.questions()[0]!.state), "asked");
+  assert.equal(b5Store(r, (book) => book.status().activeHolds
+    .some((row) => row.incidentId === question.incidentId)), true,
+  "an ambiguous reply does not release the unresolved protection");
+
+  const answer = b5Store(r, (book) => book.answerQuestion({
+    questionId: question.id, choice: "yes", ownerEventId: "m-keep-answer",
+    quote: "保留", ownerText: "这期保留", contentKey: "A:issue-2", now: r.now(),
+  }));
+  assert.equal(answer.result, "applied", JSON.stringify(answer));
+  assert.equal(answer.reason, "keep");
+  const after = b5Store(r, (book) => ({
+    skips: book.skips().length,
+    holds: book.status().activeHolds.length,
+    state: book.questions()[0]!.state,
+    issue1: book.evaluate({
+      target: "A", purpose: "opening", contentKey: "A:issue-1", now: r.now(),
+    }),
+    issue2: book.evaluate({
+      target: "A", purpose: "opening", contentKey: "A:issue-2", now: r.now(),
+    }),
+    research: book.evaluate({ target: "A", purpose: "research", now: r.now() }),
+    b: book.evaluate({ target: "B", purpose: "opening", now: r.now() }),
+  }));
+  assert.deepEqual(after, {
+    skips: 0,
+    holds: 0,
+    state: "answered",
+    issue1: { ...after.issue1, allowed: true },
+    issue2: { ...after.issue2, allowed: true },
+    research: { ...after.research, allowed: true },
+    b: { ...after.b, allowed: true },
+  });
+});
+
+test("PRB-04 B5 through Service: an expired question keeps its unresolved protections", async (t) => {
+  const controlCatalog: ObservationCatalog = {
+    targets: [{ id: "A" }, { id: "B" }], globalTargets: [], newSlots: [],
+  };
+  const r = rig(t, {
+    layer10: {
+      catalog: controlCatalog,
+      ambiguity: () => ({
+        question: {
+          action: "skip", yesMeaning: "keep", noMeaning: "apply",
+          contentKey: "A:issue-1", expiresAt: EPOCH + 5_000,
+        },
+        materialImpact: true,
+      }),
+    },
+  });
+  b5Seed(r);
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    return {
+      format: "observation.v1",
+      items: [itemFor(request.events[0]!, {
+        unresolved: [{ targets: ["A"], purpose: "opening", quote: "这期要跳过吗", reason: "duration" }],
+      })],
+    };
+  });
+  const run = r.prepareTurn("m-expired", "这期要跳过吗");
+  r.finishTurn(run.ctx, run.runId);
+  r.advance(1_600);
+  await r.runDue();
+  const question = b5Store(r, (book) => book.questions()[0]!);
+  assert.equal(question.state, "asked");
+  r.advance(6_000);
+  const answer = b5Store(r, (book) => book.answerQuestion({
+    questionId: question.id, choice: "no", ownerEventId: "m-expired-answer",
+    quote: "跳过", ownerText: "这期跳过", contentKey: "A:issue-2", now: r.now(),
+  }));
+  assert.equal(answer.result, "denied");
+  assert.equal(answer.reason, "question_expired");
+  const after = b5Store(r, (book) => ({
+    state: book.questions()[0]!.state,
+    skips: book.skips().length,
+    holds: book.status().activeHolds.filter((row) => row.incidentId === question.incidentId),
+    decision: book.evaluate({
+      target: "A", purpose: "opening", contentKey: "A:issue-1", now: r.now(),
+    }),
+  }));
+  assert.equal(after.state, "expired");
+  assert.equal(after.skips, 0);
+  assert.equal(after.holds.some((row) => row.targetId === "A"), true);
+  assert.equal(after.holds.some((row) => row.targetId === "A:issue-1"), true);
+  assert.equal(after.decision.allowed, false);
+  assert.equal(after.decision.reason, "hold:unresolved:duration");
+});
