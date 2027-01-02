@@ -582,4 +582,35 @@ export interface ResearchBookOptions {
   readonly compute?: ResearchComputePort;
   readonly budget?: BudgetConfig;
   readonly rules?: Partial<ResearchRules>;
+  /** Optional W09 reflection port. It receives each round's outcome as a
+   *  trajectory and may propose a strategy decision during review. Advice
+   *  only: every next read still re-checks the current grant and budget. */
+  readonly reflection?: ResearchReflectionPort;
+}
+
+/** W09 reflection receives each bounded round's outcome (advice-only port). */
+export interface ResearchRoundReflectionInput {
+  readonly questionId: string;
+  readonly subjectRef: string;
+  readonly roundId: string | null;
+  readonly outcome: ResearchRoundOutcome | null;
+  readonly reason: string | null;
+  readonly trigger: ResearchTrigger | null;
+  readonly progress: boolean;
+  readonly counterEvidence?: boolean;
+  readonly stallCount?: number;
+  readonly grantRevision?: string | null;
+  readonly occurredAt?: number;
+}
+
+/** Strategy advice from W09, consumed only when feasible and authorized. */
+export interface ResearchReflectionSuggestion {
+  readonly decision: ResearchDecision;
+  readonly reason?: string | null;
+  readonly nextQuestion?: string | null;
+}
+
+export interface ResearchReflectionPort {
+  readonly afterRound?: (input: ResearchRoundReflectionInput) => void;
+  readonly suggestion?: (questionId: string) => ResearchReflectionSuggestion | null;
 }
