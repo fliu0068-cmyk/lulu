@@ -1076,9 +1076,14 @@ export class PublicationBook {
     const segmentSeq = input.segmentSeq ?? null;
     return this.#store.transaction((tx) => {
       this.#ensure(tx.db, tx.now());
-      const existing = tx.db.prepare(
-        "SELECT * FROM publication_provenance WHERE kind = ? AND value = ? AND COALESCE(segment_seq, -1) = ?",
-      ).get(input.kind, value, segmentSeq ?? -1) as Row | undefined;
+      const sharedIdentity = ["account_ref", "peer_ref", "route_ref"].includes(input.kind);
+      const existing = (sharedIdentity
+        ? tx.db.prepare(`SELECT * FROM publication_provenance WHERE attempt_id = ? AND kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.attemptId, input.kind, value, segmentSeq ?? -1)
+        : tx.db.prepare(`SELECT * FROM publication_provenance WHERE kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.kind, value, segmentSeq ?? -1)) as Row | undefined;
       const quarantine = (reason: string, existingAttempt: string | null): PublicationProvenanceResult => {
         tx.db.prepare(`INSERT INTO publication_provenance_quarantine
           (attempt_id, kind, value, segment_seq, existing_attempt_id, reason, source, recorded_at)
@@ -1109,9 +1114,13 @@ export class PublicationBook {
         VALUES (?,?,?,?,?,?,?,?)`).run(
         input.attemptId, input.kind, value, segmentSeq, source, 1, input.evidenceRef ?? null, at,
       );
-      const row = tx.db.prepare(
-        "SELECT * FROM publication_provenance WHERE kind = ? AND value = ? AND COALESCE(segment_seq, -1) = ?",
-      ).get(input.kind, value, segmentSeq ?? -1) as Row;
+      const row = (sharedIdentity
+        ? tx.db.prepare(`SELECT * FROM publication_provenance WHERE attempt_id = ? AND kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.attemptId, input.kind, value, segmentSeq ?? -1)
+        : tx.db.prepare(`SELECT * FROM publication_provenance WHERE kind = ? AND value = ?
+            AND COALESCE(segment_seq, -1) = ?`)
+          .get(input.kind, value, segmentSeq ?? -1)) as Row;
       return { outcome: "applied" as const, reason: null, provenance: this.#provenanceFromRow(row) };
     });
   }
@@ -1235,12 +1244,14 @@ export class PublicationBook {
       const rows = tx.db.prepare("SELECT state FROM publication_segment WHERE attempt_id = ? ORDER BY segment_seq")
         .all(input.attemptId) as Row[];
       const states = rows.map((row) => text(row.state));
+      // Incremental evidence does not declare the total segment count, so an
+      // all-rejected prefix is not proof that every segment failed. Keep it
+      // non-terminal so a later accepted segment can still advance the channel.
       const aggregate = states.includes("accepted") ? "accepted"
-        : states.length > 0 && states.every((state) => state === "rejected") ? "failed"
-          : states.includes("submitted") ? "submitted" : "unknown";
+        : states.includes("submitted") ? "submitted" : "unknown";
       const applied = this.#applyLayersTx(
         tx, input.attemptId, { channel: aggregate }, source, input.evidenceRef ?? null,
-        aggregate === "accepted" || aggregate === "failed", at,
+        aggregate === "accepted", at,
       );
       const updated = tx.db.prepare("SELECT * FROM publication_segment WHERE attempt_id = ? AND segment_seq = ?")
         .get(input.attemptId, input.segmentSeq) as Row;

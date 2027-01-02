@@ -1588,6 +1588,7 @@ export class ResearchBook {
         const reason = input.reason?.trim();
         if (!reason) return { outcome: "invalid", reason: "change_reason_required", questionIds: [] };
         let claims = question.claims;
+        const hadClaims = input.claims !== undefined;
         if (input.claims) {
           claims = input.claims.map((claim) => ({
             claimRef: String(claim.claimRef ?? "").trim(), text: String(claim.text ?? "").trim(),
@@ -1628,6 +1629,31 @@ export class ResearchBook {
           updated_at: now,
         });
         if (input.sourcePlan) this.#replacePlanTx(tx, questionId, plan, now);
+        const updatedQuestion = this.#question(tx, questionId)!;
+        if (hadClaims) {
+          const retained = new Set(claims.map((claim) => claim.claimRef));
+          const removed = question.claims.filter((claim) => !retained.has(claim.claimRef));
+          for (const claim of removed) {
+            const links = tx.db.prepare(`SELECT * FROM research_evidence_link
+              WHERE question_id = ? AND claim_ref = ? AND state = 'current'`).all(questionId, claim.claimRef) as Row[];
+            for (const row of links) {
+              const link = this.#linkFromRow(row);
+              this.#revokeLinkEvidenceTx(tx, link, now);
+              tx.db.prepare(`UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1
+                WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?`)
+                .run(now, questionId, claim.claimRef, link.canonicalUrl);
+            }
+            tx.db.prepare("DELETE FROM research_claim WHERE question_id = ? AND claim_ref = ?").run(questionId, claim.claimRef);
+            tx.db.prepare(`UPDATE research_gap SET state = 'closed', reason = 'claim_removed', updated_at = ?,
+              closed_at = COALESCE(closed_at, ?), version = version + 1
+              WHERE question_id = ? AND claim_ref = ? AND state = 'open'`).run(now, now, questionId, claim.claimRef);
+          }
+          // Rebuild each retained claim and the current finding from only the
+          // remaining support links so no removed content stays in the summary.
+          for (const claim of updatedQuestion.claims) this.#rebuildClaimTx(tx, updatedQuestion, claim, now);
+          const liveClaims = updatedQuestion.claims.map((claim) => this.#claimView(tx, updatedQuestion, claim));
+          this.#upsertFindingTx(tx, questionId, updatedQuestion.openRoundId ?? null, liveClaims, now, true);
+        }
         this.#refreshGapSummary(tx, questionId, now);
         this.#evolutionTx(tx, {
           rootQuestionId: question.rootQuestionId, questionId, action: "revise", parentId: question.parentId,

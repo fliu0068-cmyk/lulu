@@ -867,6 +867,9 @@ function applySingleControl(
       tx.db.prepare("DELETE FROM control_content WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      // Event-local slots may contain the owner's plaintext label. A target
+      // forget removes those rows too, not only the subscription/decision.
+      tx.db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_target_map WHERE from_target = ? OR to_target = ?").run(item, item);
       tx.db.prepare("DELETE FROM control_evidence_link WHERE target_id = ?").run(item);
       tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE state = 'active' AND target_id = ?").run(at, item);
@@ -989,9 +992,24 @@ function applySingleControl(
     for (const row of tx.db.prepare(
       "SELECT * FROM control_grant WHERE target_id = ? AND state = 'active' AND purpose IN ('research','all')",
     ).all(target) as Row[]) {
-      const item = grantRow(row);
+      const item = grantRowWithTerm(tx.db, row);
+      const decisionId = "correct." + ctx.eventId;
+      const existingDecision = tx.db.prepare("SELECT 1 AS ok FROM control_decision WHERE decision_id = ?")
+        .get(decisionId);
+      if (!existingDecision) {
+        insertDelegationDecision(tx, {
+          decisionId, decisionKey: "correct:" + ctx.eventId,
+          eventId: ctx.eventId, incidentId: ctx.incidentId, inputSeq: ctx.inputSeq,
+          target, purpose: "research", termKind: item.termKind ?? null, termSource: item.termSource ?? null,
+          timeQuote: null, sourceQuote: null, quote: control.quote, expiresAt: item.expiresAt,
+          nextReviewAt: item.nextReviewAt ?? null, basis: item.basis ?? null, meaning: "owner_correction",
+          result: "applied", reason: "correct:" + previous, grantId: String(row.id),
+          grantRevision: item.version, registrationId: null, receivedAt: ctx.receivedAt,
+          effectiveVersion: tx.state().ledgerRevision, at,
+        });
+      }
       upsertResearchRegistration(tx, {
-        target, decisionId: "correct." + ctx.eventId, grantVersion: item.version,
+        target, decisionId, grantVersion: item.version,
         planRevision: undefined, now: at, nextDue: at,
       });
     }

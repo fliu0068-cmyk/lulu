@@ -17,7 +17,7 @@ type Row = Record<string, unknown>;
 export type FailureUrgency = "ordinary" | "urgent";
 export type DeadlineRisk = "none" | "at_risk" | "missed" | "impact";
 export type FailureNoticeState =
-  "none" | "natural_chat" | "urgent_pending" | "urgent_noticing" | "urgent_noticed" | "state_only" | "recovered";
+  "none" | "natural_chat" | "urgent_pending" | "urgent_noticing" | "urgent_noticed" | "state_only" | "reconcile_only" | "recovered";
 export type FailureHandoff = "none" | "unknown" | "known";
 
 export interface FailureClassification {
@@ -50,7 +50,7 @@ export function classifyFailure(input: ClassifyFailureInput): FailureClassificat
   // An unknown external handoff is reconcile-only: no retry and no fresh
   // proactive notice that could be mistaken for a local failure.
   const noticeState: FailureNoticeState = input.externalHandoff === "unknown"
-    ? "state_only"
+    ? "reconcile_only"
     : urgent
       ? (input.authorizedEntryAvailable === false ? "state_only" : "urgent_pending")
       : "natural_chat";
@@ -304,6 +304,11 @@ export function claimFailureNotice(
     }
     if (failure.noticeState === "natural_chat") {
       return { outcome: "denied" as const, reason: "ordinary_failure_only_natural_chat", notice: null, failure };
+    }
+    if (failure.noticeState === "reconcile_only") {
+      return {
+        outcome: "state_only" as const, reason: "external_handoff_unknown_reconcile_only", notice: null, failure,
+      };
     }
     if (failure.noticeState !== "urgent_pending" && failure.noticeState !== "state_only") {
       return { outcome: "denied" as const, reason: "no_notice_due", notice: null, failure };

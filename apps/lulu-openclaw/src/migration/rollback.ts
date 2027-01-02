@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { StorageError } from "../../core/store/errors.ts";
 import { LayerStore } from "../../core/store/store.ts";
+import { LAYER_SCHEMA_VERSION } from "../../core/store/schema.ts";
 import { readPlan, readPointer, writePlan, writePointer } from "./pointer.ts";
 import { planFileOf, pointerFileOf, verifySourceUnchanged } from "./plan.ts";
 import { MIGRATION_SCHEMA } from "./schema.ts";
@@ -256,6 +257,9 @@ export function rollbackMigration(options: RollbackOptions): RollbackResult {
     if (!sameSet(facts.inputs, options.increments.inputs ?? []) || !sameSet(facts.attempts, options.increments.attempts ?? [])
       || !sameSet(facts.revocations.map(String), (options.increments.revocations ?? []).map(String))) {
       return { outcome: "denied", reason: "incomplete_increments", action: null, plan };
+    }
+    if (plan.source.kind === "layer" && plan.source.version !== LAYER_SCHEMA_VERSION) {
+      return { outcome: "denied", reason: "legacy_source_increments_require_forward_fix", action: "forward_fix", plan };
     }
     try {
       applyIncrements(options, plan, options.increments);
