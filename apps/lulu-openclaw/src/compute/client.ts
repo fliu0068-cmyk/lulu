@@ -183,6 +183,7 @@ export class ComputeClient {
   readonly #queue: PendingRequest[] = [];
   #worker: ManagedPythonWorker | undefined;
   #retiring: Promise<void> | undefined;
+  #closing: Promise<void> | undefined;
   #workerStart: Promise<WorkerStartResult> | undefined;
   #bundle: ComputeBundle | undefined;
   #interpreter: string | undefined;
@@ -302,6 +303,16 @@ export class ComputeClient {
       this.#rejected++;
       return Promise.resolve({ ...base, status: "invalid", reason: payloadReason } as ComputeResult<Op>);
     }
+    // The caller may retain and mutate the payload object while this request
+    // waits behind the in-flight task. Send an owned snapshot of the validated
+    // input, never the caller's object.
+    let payloadSnapshot: unknown;
+    try {
+      payloadSnapshot = structuredClone(request.payload);
+    } catch {
+      this.#rejected++;
+      return Promise.resolve({ ...base, status: "invalid", reason: "invalid_payload" } as ComputeResult<Op>);
+    }
     if (this.#now() >= request.deadline) {
       this.#timeouts++;
       return Promise.resolve({ ...base, status: "timed_out", reason: "deadline_exceeded" } as ComputeResult<Op>);
@@ -323,7 +334,7 @@ export class ComputeClient {
       const pending: PendingRequest = {
         ...base,
         deadline: request.deadline,
-        payload: request.payload,
+        payload: payloadSnapshot,
         ...(request.guard ? { guard: request.guard } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
         settle: (result) => resolve(result as ComputeResult<Op>),
@@ -356,13 +367,16 @@ export class ComputeClient {
 
   /** Stop accepting work, reject queued/in-flight requests and reap the child. */
   close(): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    // Every caller shares one shutdown promise, so a second close cannot
+    // return while the first is still stopping/reaping the child.
+    if (this.#closing) return this.#closing;
     this.#closed = true;
     this.#clearIdle();
     for (const pending of this.#queue.splice(0)) {
       this.#settle(pending, this.#failure(pending, "unavailable", "shutting_down"));
     }
-    return this.#shutdown();
+    this.#closing = this.#shutdown();
+    return this.#closing;
   }
 
   async #shutdown(): Promise<void> {
