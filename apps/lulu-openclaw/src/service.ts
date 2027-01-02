@@ -360,6 +360,7 @@ export class Service {
   #latest?: string;
   #hold = false;
   #closed = false;
+  #backupJournalFile?: string;
 
   constructor(c: Config, port: Port, options: ServiceOptions = {}) {
     this.#c = c;
@@ -369,6 +370,7 @@ export class Service {
     this.#capabilities = this.#effective.capabilities;
     this.#recomputeInterval = options.recomputeIntervalMinutes ?? 30;
     this.#computeHealth = options.computeHealth;
+    this.#backupJournalFile = options.layer10?.journalFile;
     if (options.layer10) {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
@@ -1455,8 +1457,9 @@ export class Service {
         // batch; start the durable W12 run from the captured revoked roots
         // and let its generic steps remove only rows already invalid.
         requestAppliedForgetCleanup({
-          store: handle.store, now: this.#port.now(), targetId: forget.target,
+          store: handle.store, now: this.#port.now(), targetId: forget.target, purpose: forget.purpose,
           ...(forget.revokedRootIds?.length ? { evidenceRoots: forget.revokedRootIds } : {}),
+          ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
           reason: "owner_control_forget",
         });
       }
@@ -1478,7 +1481,10 @@ export class Service {
     const handle = this.#layer10?.storeHandle();
     if (!handle || !this.#formal || this.#closed) return undefined;
     try {
-      const result = requestForget({ store: handle.store, now: this.#port.now(), ...input });
+      const result = requestForget({
+        store: handle.store, now: this.#port.now(), ...input,
+        ...(this.#backupJournalFile ? { journalFile: this.#backupJournalFile } : {}),
+      });
       this.#maintain(this.#port);
       return result;
     } catch {

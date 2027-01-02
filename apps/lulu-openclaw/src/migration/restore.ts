@@ -59,6 +59,7 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
   if (increment.kind === "deletion") {
     const selectors: ForgetSelectors = {
       ...(typeof payload.targetId === "string" ? { targetId: payload.targetId } : {}),
+      ...(typeof payload.purpose === "string" ? { purpose: payload.purpose } : {}),
       ...(Array.isArray(payload.evidenceRoots) ? { evidenceRoots: payload.evidenceRoots.map(String) } : {}),
       ...(Array.isArray(payload.experienceIds) ? { experienceIds: payload.experienceIds.map(String) } : {}),
       ...(Array.isArray(payload.attemptIds) ? { attemptIds: payload.attemptIds.map(String) } : {}),

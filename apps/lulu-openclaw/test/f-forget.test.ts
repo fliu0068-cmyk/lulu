@@ -177,6 +177,31 @@ test("F/W12: purpose-scoped forget removes only that purpose; opening forget kee
   assert.deepEqual(book.feedbackSummary().map((row) => row.targetId).sort(), ["watch_7", "watch_8"]);
 });
 
+test("F/W12: restore replays a purpose-scoped deletion increment without erasing retained learning", (t) => {
+  const { dir, store, now, backup, journal } = fixture(t, { backup: true });
+  const forget = requestForget({
+    store, now: now + 1_000, targetId: "watch_7", purpose: "opening", journalFile: journal,
+  });
+  assert.equal(forget.state, "clearing");
+  assert.equal(feedbackRows(store).find((row) => row.id === "fb-jia")?.state, "current",
+    "opening-only live forget retains learning feedback");
+  runCleanup(store, { now: () => now + 1_000 });
+  store.close();
+  const restoredFile = join(dir, "restored-opening.sqlite");
+  const restored = restoreBackup({
+    backupFile: backup, targetFile: restoredFile, scopeRef, bindingEpoch, journalFile: journal,
+    requiredSeq: latestIncrementSeq(journal), now: () => now + 2_000,
+  });
+  assert.equal(restored.state, "complete");
+  assert.equal(restored.usable, true);
+  const copy = LayerStore.open({ file: restoredFile, scopeRef, bindingEpoch, readOnly: true });
+  t.after(() => { try { copy.close(); } catch { /* closed */ } });
+  assert.equal(feedbackRows(copy).find((row) => row.id === "fb-jia")?.state, "current",
+    "the restored backup replays purpose=opening and never deletes retained learning as all");
+  assert.equal(Number((copy.db.prepare("SELECT count(*) AS n FROM interest_topic WHERE topic_id = 'topic-photo'").get() as { n: number }).n), 1,
+    "the retained independent interest survives restoration");
+});
+
 test("F/W12: target forget resolves question research evidence and invalidates dependent experiences", (t) => {
   const { store, now } = fixture(t);
   const evidence = store.transaction((tx) => {

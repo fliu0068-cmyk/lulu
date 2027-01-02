@@ -45,6 +45,8 @@ export interface Layer10Options {
   /** Observation lease; should exceed the existing 20 s model timeout. */
   leaseMs?: number;
   busyTimeoutMs?: number;
+  /** W12 safety journal used for deletion increments when backups are enabled. */
+  journalFile?: string;
   /**
    * W13: when the formal configuration keeps `learning` off while
    * `observation` is on, the W06 ingest in the B transaction must not run.

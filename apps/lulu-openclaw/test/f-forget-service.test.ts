@@ -8,6 +8,7 @@ import { main, sessionKey, type Config, type TurnContext } from "../src/config.t
 import type { Layer10Options, ObservationCatalog } from "../src/observation/index.ts";
 import type { Model } from "../src/model.ts";
 import { Service, type Port } from "../src/service.ts";
+import { readIncrements } from "../src/migration/index.ts";
 
 const EPOCH = Date.parse("2027-01-05T02:00:00.000Z");
 const DEVICE = "pet-device";
@@ -263,10 +264,16 @@ test("R11 shared-root extra evidenceRoot is target-scoped:乙 survives", async (
 });
 
 test("F/W03 batch: forget followed by a new research delegation keeps the later authority", async (t) => {
-  const r = rig(t, { config: { layer10: {
-    ...(base.layer10 as Record<string, unknown>), research: true,
-    query: { publicScope: ["watch_7"], timeWindows: [] },
-  } as any } });
+  const journalDir = mkdtempSync(join(tmpdir(), "lulu-f-safety-journal-"));
+  const journalFile = join(journalDir, "journal.sqlite");
+  t.after(() => rmSync(journalDir, { recursive: true, force: true }));
+  const r = rig(t, {
+    config: { layer10: {
+      ...(base.layer10 as Record<string, unknown>), research: true,
+      query: { publicScope: ["watch_7"], timeWindows: [] },
+    } as any },
+    layer10: { journalFile },
+  });
   const forgetText = "忘记关于摄影器材周报的记录";
   const delegateText = "重新帮我查摄影器材周报的公开更新";
   r.setModel(async (prompt) => {
@@ -301,6 +308,11 @@ test("F/W03 batch: forget followed by a new research delegation keeps the later 
   assert.equal(r.inspect((store) => Number((store.db.prepare(
     "SELECT count(*) AS n FROM w12_cleanup_run WHERE kind = 'forget'").get() as { n: number }).n)), 1,
   "the applied forget still starts one durable W12 cleanup run");
+  const deletion = readIncrements(journalFile).find((increment) => increment.kind === "deletion");
+  const payload = deletion?.payload as { targetId?: string; purpose?: string; reason?: string } | undefined;
+  assert.equal(payload?.targetId, "watch_7", "the safety journal records the natural-chat forget target");
+  assert.equal(payload?.purpose, "all", "the safety journal preserves the applied forget purpose");
+  assert.equal(payload?.reason, "owner_control_forget");
 });
 
 test("stop-only contrast: stopping a push preserves both feedbacks and creates no forget run", async (t) => {

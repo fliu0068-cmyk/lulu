@@ -466,9 +466,13 @@ export interface AppliedForgetCleanupOptions {
   readonly store: LayerStore;
   readonly now?: number;
   readonly targetId: string;
+  /** Purpose already applied by W03; replayed by backup restore. */
+  readonly purpose?: string;
   /** W01 evidence roots the already-committed forget revoked wholesale. */
   readonly evidenceRoots?: readonly string[];
   readonly reason?: string;
+  /** Append a deletion increment to this safety journal (separate file). */
+  readonly journalFile?: string;
 }
 
 export interface AppliedForgetCleanupResult {
@@ -489,10 +493,21 @@ export function requestAppliedForgetCleanup(options: AppliedForgetCleanupOptions
   const runId = "forget:" + randomUUID();
   const evidenceRoots = [...new Set((options.evidenceRoots ?? []).filter((root) => root.length > 0))];
   const selectors: ForgetSelectors = evidenceRoots.length > 0 ? { evidenceRoots } : {};
+  const reason = options.reason ?? "owner_control_forget";
   options.store.transaction((tx) => {
     ensureW12(tx.db);
-    insertForgetCleanupRun(tx, runId, now, options.targetId, selectors, options.reason ?? "owner_control_forget");
+    insertForgetCleanupRun(tx, runId, now, options.targetId, selectors, reason);
   });
+  // The live transaction already applied the refusal, but a restored backup
+  // still needs this deletion increment to replay the same target and purpose.
+  if (options.journalFile) {
+    appendIncrement(options.journalFile, "deletion", {
+      targetId: options.targetId,
+      ...(options.purpose ? { purpose: options.purpose } : {}),
+      ...(evidenceRoots.length > 0 ? { evidenceRoots } : {}),
+      runId, reason,
+    }, now);
+  }
   return { runId, state: "clearing", copiedSteps: CLEANUP_FORGET_STEPS };
 }
 
