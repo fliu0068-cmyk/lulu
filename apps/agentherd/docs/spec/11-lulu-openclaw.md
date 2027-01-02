@@ -70,6 +70,58 @@ to one session. After a crash or missing acknowledgment, do not repeat an
 uncertain message. A reply must be able to refer to the opening. Display in
 a transcript is insufficient if the next turn cannot use the reference.
 
+## Research and reflection
+
+[ADR 0183](../adr/0183-separate-research-from-openings.md) extends the design for the
+next iteration. The [source preview](../../plans/027-lulu-openclaw.md)
+still runs a combined cycle. The following requirements await implementation
+and [separate evidence](07-delivery.md#lulu-research-and-openings).
+
+### Interests and authority
+
+- Keep an explicit owner watch tied to its original instruction, revisions
+  and deadline. An inferred interest can cite independent owner statements
+  across days. Repeated delivery, quotations, assistant messages and feedback
+  about style supply no extra support. Weak evidence can expire.
+- Keep Lulu's own questions and reflections separate from owner facts.
+  A public subject may enter a research round only under an applicable
+  opt-in grant. A grant for owner watches does not cover Lulu's curiosity.
+  Without a matching grant, keep the idea private and make no external call.
+- Before a read, a write or publication, check the current scope. Stop or
+  correction cancels stale work. Forgetting removes the relevant evidence,
+  dependent findings, suggestions and derived associations. Preserve enough
+  non-content replay state to reject old work. This leaves previously sent
+  messages and separately managed owner memory under their own controls.
+
+### Independent work
+
+| Activity | Reads and records | Completion |
+| --- | --- | --- |
+| Observation | After a verified owner turn, keep the minimum evidence and its revision. | Apply in input order or hold unresolved evidence. Native chat never waits for classification. |
+| Research | Use only allowed public terms and sources. Check original versions within a bounded round. | Save what changed, what remains unknown and the reason for a next check. A known article does not exhaust the remaining search budget. |
+| Reflection | Review accrued evidence, earlier gaps and feedback. | Propose a next question, revise Lulu's own view or retire a stale lead. No direct send, new owner commitment or implicit grant. |
+| Opening | Select a current finding, unfinished topic or optional social question. | Recheck relevance, freshness, consent, activity, quiet hours, frequency and recipient. Skip, defer or publish one assistant message. |
+
+A completed research round can produce zero openings. Saving a finding
+uses no opening allowance. Check the research grant and budget before
+each provider call. An empty queue needs no model call. A disabled source
+or exhausted research budget must never borrow foreground permissions.
+Once sending is eligible, re-read a cited original
+and compare its version before publishing. If the source changed, invalidate
+the draft and return it for review. If the owner is busy, leave the finding
+available until it expires. Never flush a backlog just because quiet hours end.
+
+### Recovery
+
+A failure to read a source is distinct from finding no change. Record the
+gap and release the round so another eligible subject can advance. Surface
+unresolved input and retain the affected hold across restart. If a potential
+withdrawal cannot be scoped, suspend all work it might affect until the
+original has been reconciled. A later unrelated reply cannot clear it.
+A research checkpoint and a publication attempt have different identities.
+An unknown submission stays visible for reconciliation and is never replayed
+automatically. Neither hold consumes or cancels an explicit reminder.
+
 ## Failures and rollback
 
 Track model failure, unavailable tool, rejected operation, local publication,
