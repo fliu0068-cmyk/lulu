@@ -117,6 +117,13 @@ shared limit is invented here.
 - Exactly one item per expected event id, each id once, no other id; at most 3
   items and eight entries per array (`controls`, `interests`, `feedback`,
   `amends`, `unresolved`).
+- An interest entry may carry optional `experience: {mode, ref?, corrects?}`.
+  The program supplies a bounded, same-owner `interestCandidates` list in the
+  prompt (`id`, label/date/merge state); `continue` requires one candidate
+  `ref`; `merge`/`split` require distinct `ref` and `corrects` candidates;
+  `new` carries no reference. Unknown or model-invented candidate ids are
+  dropped with a reason. Candidate ids are opaque W06 experience ids, never
+  inferred from keywords or accepted from model-invented ids.
 - Every item must contain all five arrays. Every quote must be a unique,
   verbatim owner span of that event, at most 400 characters and outside
   quotations/code (`ownerSpan`).
@@ -178,7 +185,10 @@ The observer writes only:
      only as the proposal/log source target.
    - W03 `applyObservationControls(tx, ...)` with the validated controls,
      unresolved items, amends and verified owner text (and optional
-     `contentInstance` / `ambiguity` context from `Layer10Options`). W03
+     `contentInstance` / `ambiguity` context from `Layer10Options`). The
+     ambiguity question/content context belongs to the first unresolved target;
+     a later target or unresolved item gets its own pending question and an
+     unresolved hold, never the first target's skip content key. W03
      lazily creates its own `control_*` tables on the same W01 connection,
      writes real purpose grants/restrictions/holds/questions and bumps
      `control_revision` only for real control state changes. The W02 evidence,

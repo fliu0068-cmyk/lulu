@@ -90,6 +90,20 @@ CREATE INDEX IF NOT EXISTS interest_contribution_topic
 CREATE INDEX IF NOT EXISTS interest_contribution_root
   ON interest_contribution(root_type, root_id);
 
+CREATE TABLE IF NOT EXISTS interest_experience (
+  experience_id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL CHECK(subject IN ('owner','lulu')),
+  topic_id TEXT NOT NULL,
+  basis_root_id TEXT NOT NULL,
+  basis_date TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('current','merged','invalid')),
+  merged_into TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS interest_experience_topic
+  ON interest_experience(subject, topic_id, state);
+
 CREATE TABLE IF NOT EXISTS interest_delegation (
   delegation_id TEXT PRIMARY KEY,
   subject TEXT NOT NULL CHECK(subject IN ('owner','lulu')),

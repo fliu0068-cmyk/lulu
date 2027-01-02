@@ -7,7 +7,8 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  LayerStore, StorageError, applyObservationControls, ingestInterestObservation, resetInterestSession,
+  LayerStore, StorageError, applyObservationControls, ingestInterestObservation,
+  recentInterestExperiences, resetInterestSession,
 } from "../../core/index.ts";
 import type { DerivedMemberInput, InboundEvent } from "../../core/store/types.ts";
 import type { Config } from "../config.ts";
@@ -649,11 +650,15 @@ export class Layer10Observer {
         record.modelCalls = 1;
         this.#counts.observationCalls++;
         const catalog = this.#catalog();
+        const interestCandidates = recentInterestExperiences(store, { subject: "owner", limit: 8 }).map((entry) => ({
+          id: entry.experienceId, label: entry.label, date: entry.basisDate,
+          state: entry.state, merged_into: entry.mergedInto,
+        }));
         const prompt = observationPromptV1({
           events: selected.map(({ event, text }) => ({ id: event.id, seq: event.inputSeq, text })),
           priorEvents: events.filter((event) => event.inputSeq < head.inputSeq && event.sessionEpoch === head.sessionEpoch)
             .slice(-8).map((event) => ({ id: event.id, seq: event.inputSeq })),
-          catalog, now,
+          catalog, now, interestCandidates,
         });
         const controller = this.#controller;
         const signal = AbortSignal.any([this.#host.signal, controller.signal]);
@@ -688,6 +693,7 @@ export class Layer10Observer {
               id: event.id, seq: event.inputSeq, text, sessionEpoch: event.sessionEpoch, receivedAt: event.receivedAt,
             })),
             catalog,
+            interestCandidates,
             earlierEvent: (prior, eventId) => {
               const before = currentById.get(prior);
               const current = currentById.get(eventId);
