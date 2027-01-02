@@ -107,6 +107,8 @@ export interface InterestContributionRecord {
   rootVersion: string;
   purpose: string;
   factId: string;
+  /** Structured experience group; null for legacy single-contribution inputs. */
+  experienceId: string | null;
   signal: string;
   attribution: Attribution;
   counted: boolean;
@@ -227,6 +229,27 @@ export interface InterestProposalInput {
   label: string;
   signal: InterestSignal;
   quote: string;
+  /** Optional W02-verified experience association. Missing = legacy input. */
+  experience?: InterestExperienceInput;
+}
+
+export type InterestExperienceMode = "new" | "continue" | "merge" | "split";
+
+export interface InterestExperienceInput {
+  readonly mode: InterestExperienceMode;
+  /** Candidate experience id supplied by the program for continue/merge/split. */
+  readonly ref?: string;
+  /** Existing experience to merge/split for an explicit correction. */
+  readonly corrects?: string;
+}
+
+export interface InterestExperienceCandidate {
+  readonly experienceId: string;
+  readonly topicId: string;
+  readonly label: string;
+  readonly basisDate: string;
+  readonly state: "current" | "merged";
+  readonly mergedInto: string | null;
 }
 
 export interface FeedbackProposalInput {
@@ -258,6 +281,8 @@ export interface IngestOutcome {
   counted?: boolean;
   attribution?: Attribution;
   contributionId?: string;
+  experienceId?: string | null;
+  experienceMode?: InterestExperienceMode;
   evidenceId?: string;
   evidenceExpiresAt?: number;
   statExpiresAt?: number;

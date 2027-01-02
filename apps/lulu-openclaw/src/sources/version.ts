@@ -244,13 +244,77 @@ export function isSelfConsistentRecord(record: SourceRecord): boolean {
 
 export type VersionComparison =
   | { readonly kind: "same" }
-  | { readonly kind: "changed"; readonly reason: "substantive_change" | "quote_removed"; readonly missingQuotes: readonly string[] }
+  | {
+    readonly kind: "changed";
+    readonly reason: "substantive_change" | "quote_removed" | "source_qualification_changed";
+    readonly missingQuotes: readonly string[];
+  }
   | { readonly kind: "incomparable"; readonly reason: "parser_incomparable" | "known_version_unverifiable" | "next_version_unverifiable" | "quote_unlocatable" };
+
+function canonicalScope(scope: readonly string[]): string[] {
+  return [...new Set(scope.map((entry) => entry.normalize("NFKC").toLowerCase().trim()).filter(Boolean))].sort();
+}
+
+function canonicalOptional(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Source identity/role qualification attached to a record. The body version
+ * covers only text; publisher, official duty, scope and provenance are
+ * separate facts that can change while the text stays equal.
+ */
+export function sourceQualification(record: Pick<SourceRecord,
+  "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">): {
+  readonly sourceId: string;
+  readonly publisher: string;
+  readonly role: SourceRole;
+  readonly roleScope: readonly string[];
+  readonly originFamily: string | null;
+  readonly lineage: SourceLineage;
+  readonly originalUrl: string | null;
+  readonly sourceType: SourceRecord["sourceType"];
+} {
+  return {
+    sourceId: record.sourceId.trim(),
+    publisher: record.publisher.trim(),
+    role: record.role,
+    roleScope: canonicalScope(record.roleScope),
+    originFamily: canonicalOptional(record.originFamily),
+    lineage: record.lineage,
+    originalUrl: canonicalOptional(record.originalUrl),
+    sourceType: record.sourceType,
+  };
+}
+
+/** Qualification fields that changed between the known and fresh record. */
+export function sourceQualificationChanges(
+  known: Pick<SourceRecord,
+    "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">,
+  next: Pick<SourceRecord,
+    "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">,
+): string[] {
+  const left = sourceQualification(known);
+  const right = sourceQualification(next);
+  const changes: string[] = [];
+  if (left.sourceId !== right.sourceId) changes.push("sourceId");
+  if (left.publisher !== right.publisher) changes.push("publisher");
+  if (left.role !== right.role) changes.push("role");
+  if (JSON.stringify(left.roleScope) !== JSON.stringify(right.roleScope)) changes.push("roleScope");
+  if (left.originFamily !== right.originFamily) changes.push("originFamily");
+  if (left.lineage !== right.lineage) changes.push("lineage");
+  if (left.originalUrl !== right.originalUrl) changes.push("originalUrl");
+  if (left.sourceType !== right.sourceType) changes.push("sourceType");
+  return changes;
+}
 
 /**
  * Compare the full normalized body of a complete, verified read against a
  * known version. A parser-version change is incomparable even when the text
- * happens to match, because the old draft cannot be assumed equivalent.
+ * happens to match, because the old draft cannot be assumed equivalent. A
+ * publisher/duty/provenance change is `changed` even when the text is equal:
+ * the old claim qualification cannot be reused without recomputation.
  */
 export function compareSourceVersions(
   known: SourceRecord,
@@ -260,7 +324,11 @@ export function compareSourceVersions(
   if (!isSelfConsistentRecord(known)) return { kind: "incomparable", reason: "known_version_unverifiable" };
   if (!isSelfConsistentRecord(next)) return { kind: "incomparable", reason: "next_version_unverifiable" };
   if (known.parserVersion !== next.parserVersion) return { kind: "incomparable", reason: "parser_incomparable" };
-  if (known.contentFingerprint === next.contentFingerprint) return { kind: "same" };
+  if (known.contentFingerprint === next.contentFingerprint) {
+    return sourceQualificationChanges(known, next).length > 0
+      ? { kind: "changed", reason: "source_qualification_changed", missingQuotes: [] }
+      : { kind: "same" };
+  }
 
   const quotes = new Set<string>();
   for (const quote of known.quotes) quotes.add(quote.text);
