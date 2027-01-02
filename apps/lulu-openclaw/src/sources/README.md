@@ -128,7 +128,12 @@ const policy = new SourcePolicy({
   `quote_removed`; otherwise a changed body yields `substantive_change`. Both
   set `invalidatesDraft:true` on `found`. Parser incomparability / inconsistent
   known version yields `source_error` with `comparison:"incomparable"`,
-  `record:null`, `usable:false`, `invalidatesDraft:true`.
+  `record:null`, `usable:false`, `invalidatesDraft:true`. An equal body is
+  `same` only when `sourceQualification` also matches: publisher, role,
+  canonical role-scope set, origin family, lineage, original URL, source id
+  and source type are separate from the text version. Any change yields
+  `source_qualification_changed` with `invalidatesDraft:true`; role-scope order
+  and duplicate casing alone is not a change.
 
 ## W08 and W11 entry points
 
@@ -179,10 +184,12 @@ the meter, not re-implemented here.
 ## Origin and independence
 
 `summarizeIndependence(records, { domain })` collapses records by known
-`originFamily` (reposts under one family count once), excludes unknown origins
-(`originFamily:null` or `lineage:"unknown"`) from independent support, and
-reports whether an `official` role applies only inside its declared
-`roleScope` (no cross-domain privilege). `verifiedLaterResults(records)`
+`originFamily` (reposts under one family count once), excludes unknown or
+unqualified identity (missing/`unknown` publisher or role, an official role
+with no declared duty, no origin family, or unknown lineage) from independent
+support, and reports whether an `official` role applies only inside its declared
+`roleScope` (no cross-domain privilege). A domain-like origin family alone is
+not identity qualification. `verifiedLaterResults(records)`
 returns only explicitly `verified` evidence-like later results; preferences,
 no-reply/silence, reposts/popularity and unverified results are excluded.
 These helpers preserve metadata for W08/W09; they do not calculate the
@@ -198,6 +205,10 @@ reputation formula and no preference/repost count is treated as fact.
 - `LocalSourceAdapter` is a deterministic E1 fixture adapter. Real subscription,
   release, paper or web adapters must implement `SourceAdapter` and preserve all
   policy/meter/re-read invariants; no real network adapter is included here.
+  The local fixture supplies `identityVerified:true` only for its already-declared
+  synthetic candidates when the fixture omits the flag; explicit `false` stays
+  unverified. `SourcePolicy` itself requires an explicit `true` from the adapter
+  and rejects a candidate with missing verification before any read.
 - The issue's "WAL" mention has no source-layer definition in the design package;
   SQLite WAL/journal handling belongs to W01/W04 storage. Source fixtures handle
   encoding, HTML-to-text, boilerplate, truncation and failure injection

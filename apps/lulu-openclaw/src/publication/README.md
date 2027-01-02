@@ -52,7 +52,8 @@ resolveSource, requiredQuotes, timing, externalDelivery, owner, budget }).publis
    timing/expiry, W04 remaining opening_model/external_read/opening_attempt).
    Timing/attention refusals keep the draft; authority, expiry, budget and
    source refusals withdraw it.
-2. **Re-read every necessary original.** Each `candidate.requiredReads` entry is
+2. **Re-read every necessary original.** Each unique `(sourceId, version)` in
+   `candidate.requiredReads` (matching W10's `externalReadUnits` count) is
    resolved to the exact known W07 `SourceRecord` (same source id and version;
    an inconsistent/missing record discards the draft). `recheck` is called with
    the configured required quotes and consumes a fresh W04 `external_read`. A
@@ -64,7 +65,15 @@ resolveSource, requiredQuotes, timing, externalDelivery, owner, budget }).publis
    port. The verdict must be `{"grounded":true}` with no other fields.
    Insufficient budget, malformed output or a negative verdict withdraws the
    draft. A valid call is settled once under the same step.
-4. **E boundary.** In one short outer W01 transaction
+4. **Post-review recheck.** Fresh host timing is read again after the review
+   (missing/failing/aborted timing fails closed with `attention_unknown` and
+   keeps the draft, no claim). `checkVerification` runs with the explicit
+   `consumed` snapshot for the `opening_model` and `external_read` units this
+   attempt already started, so the remaining-quota check does not demand them
+   a second time; state, grants, `opening_attempt` and daily limits stay
+   strict. A caller-supplied `publish({ timing })` snapshot covers only the
+   initial pre-check and is never reused here.
+5. **E boundary.** In one short outer W01 transaction
    `claimBudgetedAttempt` reserves/consumes one `opening_attempt` and
    `claimAttempt` inserts the unique attempt/idempotency key, then rechecks
    inside the transaction: binding, proposal session epoch, pinned input
@@ -75,16 +84,21 @@ resolveSource, requiredQuotes, timing, externalDelivery, owner, budget }).publis
    attempt in the same outer transaction; a link failure rolls back the claim
    and the charge. A duplicate claim (same content/version, same substance, or
    same idempotency key) never charges and discards the edited draft.
-5. **Final pre-call check.** After the claim, host session/generation/route are
-   read again. A new input, pending input, stop signal, hold, grant change,
-   session/route change or rolled quota day calls
+6. **Final pre-call check.** After the claim, host session/generation/route and
+   fresh host timing are read again immediately before the handoff
+   transaction. `OpeningBook.checkPreCallTiming` re-evaluates attention,
+   owner activity/idle, quiet hours, avoid windows, busy pattern, global/class
+   cooldowns and pending input against that fresh snapshot; missing fresh
+   timing cancels closed with `attention_unknown`. A new input, pending input,
+   stop signal, hold, grant change, session/route change, timing refusal or
+   rolled quota day calls
    `cancelAttemptBeforeCall`; the placeholder and the consumed attempt count
    stay (conservative counting). Only a clean check marks the attempt
    `handed_off`.
-6. **At most one host call.** `host.post` is called once with the deterministic
+7. **At most one host call.** `host.post` is called once with the deterministic
    idempotency key. It is never called again for that attempt, including under
    a new proposal id, new version, edited text or restart.
-7. **Layered receipts.** The host receipt advances only the layers it actually
+8. **Layered receipts.** The host receipt advances only the layers it actually
    proves; unknown stays unknown.
 
 Attempt identity: `attemptId` and `idempotencyKey` are hashes of scope,
@@ -191,6 +205,7 @@ even then W11 cannot prove the fixed host queue will not redeliver later.
   public source origins and checks the W03 research grant for the candidate
   target.
 - **W10:** `proposal`, `proposals`, `candidates`, `checkVerification`,
+  `checkPreCallTiming`,
   `recordAttempt`, `withdrawProposal`, `sweepExpired`, `observeInvitation`,
   `recordFeedback`, `feedback`, `timing` are the only methods used.
 - **W01:** `claimBudgetedAttempt`/`claimAttempt`, `cancelAttemptBeforeCall`,
@@ -215,6 +230,15 @@ synthetic W07 adapter/`LocalSourceAdapter`, a scripted model, and
 (`skipped`, posted delivered true/false, failed delivery/transcript, connection
 timeout, route change, revoked grant, busy attention).
 
+`test/publication-budget.test.ts` adds S7 F1/F5 regressions: exact-fit
+`externalRead=1`, `openingModel=2` (and combined `openingAttempt=1` with a
+duplicate read reference) publish once; insufficient quota still denies before
+any read/review/host call; the W10 `consumed` option stays strict when omitted
+and cannot hide the unspent `opening_attempt`; attention/quiet/owner-active
+changes after the review block before claim, changes between claim and the
+final check cancel before the host call, and missing/failing fresh timing
+fails closed. All still synthetic E1.
+
 Not verified here (E2/E4, owned by W13/W15):
 
 - Real locked OpenClaw/plugin/gateway queue ordering, persistence, redelivery
@@ -235,4 +259,9 @@ Not verified here (E2/E4, owned by W13/W15):
   the proposal/candidate are consumed/processed. W13/W12 should reconcile that
   W10 row; W11 did not modify W10.
 - W10 comparison host prompt (above) and real model quality/expense (W14).
+- Fresh timing: the `timing` port is required for publication. A caller-supplied
+  `publish({ timing })` snapshot is only the initial pre-check; without the
+  port the post-review and final gates fail closed. Real host timing freshness
+  and the residual TOCTOU window between the last timing read and the host
+  call need E2/W13 verification.
 - Phone confirmation and real-device acceptance (W15).

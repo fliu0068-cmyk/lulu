@@ -6,12 +6,25 @@ import {
   ControlBook, Initiative, type LayerStore, type Opening, type OpeningBook, type OpeningCompareResult,
   type OpeningProposal, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
 } from "../core/index.ts";
-import { main, sessionKey, ownerSource, weixinMessageId, type Config, type TurnContext } from "./config.ts";
+import {
+  layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
+  type Config, type Layer10Capability, type Layer10Effective, type TurnContext,
+} from "./config.ts";
+import { configureBudget, ensureBudget } from "../core/budget/index.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { Layer10Observer, type Layer10Options } from "./observation/index.ts";
 import { guardedRead, type research } from "./research.ts";
 import { reminderGuidance } from "./reminder.ts";
+import {
+  CapabilityBoard, type CapabilityReadiness, type ReadinessCheck, type ReadinessFacts,
+} from "./readiness.ts";
+import {
+  cleanupStatus, runCleanup, runExpiryCleanup, type CleanupStatus,
+} from "./migration/index.ts";
+import {
+  ownerQuery, redactedDiagnostics, type OwnerQueryResult, type RedactedDiagnostics,
+} from "./status/index.ts";
 
 type Runtime = OpenClawPluginApi["runtime"];
 type System = Runtime["system"];
@@ -209,6 +222,12 @@ export class Service {
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   readonly #layer10?: Layer10Observer;
+  readonly #effective: Layer10Effective;
+  readonly #formal: boolean;
+  readonly #capabilities: Readonly<Record<Layer10Capability, boolean>>;
+  readonly #readinessBoard = new CapabilityBoard();
+  #cleanup?: CleanupStatus;
+  #cleanupFailed = false;
   #latest?: string;
   #hold = false;
   #closed = false;
@@ -216,11 +235,20 @@ export class Service {
   constructor(c: Config, port: Port, options: ServiceOptions = {}) {
     this.#c = c;
     this.#port = port;
+    this.#effective = layer10Policy(c);
+    this.#formal = this.#effective.enabled;
+    this.#capabilities = this.#effective.capabilities;
     if (options.layer10) {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
         schedule: (job) => port.schedule(job), model: port.model,
-      }, options.layer10);
+      }, {
+        ...options.layer10,
+        // The formal learning switch is independent from joint observation;
+        // when off, the observer must not ingest W06 learning.
+        ...(this.#formal ? { learning: this.#capabilities.learning } : {}),
+      });
+      if (this.#formal) this.#startLayer10(port);
     }
     if (options.research) {
       this.#research = options.research.scheduler;
@@ -292,6 +320,66 @@ export class Service {
 
   #current() {
     if (this.#closed || this.#port.signal.aborted) throw Error("Lulu service stopped");
+  }
+
+  // The observation capability owns the per-turn layer-10 admission. The
+  // observer may still exist to own the store for opening/publication; when
+  // the formal config has observation off its turn hooks are not called.
+  #obs(): Layer10Observer | undefined {
+    if (!this.#layer10) return undefined;
+    if (this.#formal && !this.#capabilities.observation) return undefined;
+    if (!this.#executionReady("observation")) return undefined;
+    return this.#layer10;
+  }
+
+  /** Optional capabilities must not execute while their readiness is blocked.
+   * A host-evaluated board state and the live local store/cleanup/migration
+   * facts are both authoritative; an unfinished store never runs work. */
+  #executionReady(capability: Layer10Capability): boolean {
+    if (!this.#formal) return true;
+    if (!this.#capabilities[capability]) return false;
+    const board = this.#readinessBoard.status().find((item) => item.capability === capability);
+    if (board && board.state !== "ready" && board.state !== "degraded") return false;
+    const facts = this.layer10Facts();
+    if (!facts.store?.ok || !facts.cleanup?.ok || !facts.migration?.ok) return false;
+    if (capability === "learning" && !this.#capabilities.observation) return false;
+    return true;
+  }
+
+  // Formal layer-10 startup: configure the W04 budget from parsed config and
+  // run expiry/revocation cleanup before any capability is reported ready.
+  // Tests that inject `options.layer10` without a formal config keep the
+  // preview behavior and do not run this maintenance.
+  #startLayer10(port: Port) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    const effective = this.#effective;
+    try {
+      handle.store.transaction((tx) => {
+        ensureBudget(tx, { timeZone: effective.timeZone ?? handle.store.state().timeZone });
+        configureBudget(tx, {
+          limits: layer10BudgetLimits(effective),
+          timeZone: effective.timeZone ?? handle.store.state().timeZone,
+        });
+      });
+    } catch {
+      port.log("layer10-budget-unavailable");
+    }
+    try {
+      const retention = {
+        interestExcerptDays: effective.retention.interestExcerptDays,
+        researchDays: effective.retention.researchExcerptDays,
+        draftDays: effective.retention.draftDays,
+        suggestionDays: effective.retention.suggestionDays,
+        feedbackDays: effective.retention.feedbackDays,
+      };
+      runExpiryCleanup(handle.store, { now: port.now, retention });
+      runCleanup(handle.store, { now: port.now, retention });
+      this.#cleanup = cleanupStatus(handle.store);
+    } catch {
+      this.#cleanupFailed = true;
+      port.log("layer10-cleanup-unavailable");
+    }
   }
 
   // The channel has authenticated a direct message, but OpenClaw has not yet
@@ -408,6 +496,7 @@ export class Service {
    */
   async research(): Promise<ResearchCycleResult | undefined> {
     const port = this.#port;
+    if (!this.#executionReady("research")) return;
     const scheduler = this.#research;
     if (!scheduler || this.#closed || this.#researchRun || port.signal.aborted) return;
     const controller = new AbortController();
@@ -430,6 +519,7 @@ export class Service {
    */
   async openings(): Promise<OpeningCompareResult | undefined> {
     const port = this.#port;
+    if (!this.#executionReady("opening")) return;
     const scheduler = this.#openings;
     if (!scheduler || this.#closed || this.#openingsRun || port.signal.aborted) return;
     const controller = new AbortController();
@@ -464,6 +554,7 @@ export class Service {
    */
   async publication(): Promise<void> {
     const port = this.#port;
+    if (!this.#executionReady("opening")) return;
     const publisher = this.#publication;
     if (!publisher?.reconcile || this.#closed || this.#publicationRun || port.signal.aborted) return;
     const controller = new AbortController();
@@ -480,6 +571,79 @@ export class Service {
   /** Test/diagnostic view of the opt-in layer-10 path. Never exposes owner text. */
   layer10State() {
     return this.#layer10?.snapshot();
+  }
+
+  /** Facts derived from the live layer-10 store for per-capability readiness. */
+  layer10Facts(): Pick<ReadinessFacts, "store" | "cleanup" | "migration"> {
+    const handle = this.#layer10?.storeHandle();
+    const cleanup = this.#cleanup?.state ?? "disabled";
+    let migration: ReadinessCheck & { state?: "none" | "ok" | "pending" | "failed" } = { ok: true, state: "ok" };
+    if (handle) {
+      try {
+        const names = new Set((handle.store.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[])
+          .map((row) => row.name));
+        if (names.has("w12_migration")) {
+          const phases = (handle.store.db.prepare("SELECT phase FROM w12_migration").all() as { phase: string }[]).map((row) => row.phase);
+          if (phases.some((phase) => !["verified", "rolled_back", "forward_fix"].includes(phase))) {
+            migration = { ok: false, state: "pending", reason: "migration_incomplete" };
+          }
+        }
+      } catch {
+        migration = { ok: false, state: "failed", reason: "migration_incomplete" };
+      }
+    }
+    return {
+      store: handle ? { ok: true } : { ok: false, reason: "store_unavailable" },
+      cleanup: this.#cleanupFailed
+        ? { ok: false, state: "partial", reason: "cleanup_incomplete" }
+        : {
+          ok: cleanup !== "clearing" && cleanup !== "partial",
+          state: cleanup,
+          ...(cleanup === "clearing" || cleanup === "partial" ? { reason: "cleanup_incomplete" } : {}),
+        },
+      migration,
+    };
+  }
+
+  /** Evaluate per-capability readiness with the host-supplied facts. */
+  capabilityReadiness(facts: Omit<ReadinessFacts, "now">): CapabilityReadiness[] {
+    return this.#readinessBoard.evaluate(this.#c, {
+      ...this.layer10Facts(), ...facts, now: this.#port.now(),
+    });
+  }
+
+  capabilityStatus(): CapabilityReadiness[] {
+    return this.#readinessBoard.status();
+  }
+
+  cleanup(): CleanupStatus | undefined {
+    return this.#cleanup;
+  }
+
+  /** Owner-only, read-only status view. Nothing is returned unless the host
+   * authenticated the current owner and binding for this exact store. */
+  ownerStatus(input: {
+    ownerVerified: boolean;
+    scopeRef?: string;
+    bindingEpoch?: string;
+    currentBindingEpoch?: string;
+  }): OwnerQueryResult {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return { outcome: "denied", reason: "store_unavailable", view: null };
+    return ownerQuery({
+      store: handle.store, now: this.#port.now(), ownerVerified: input.ownerVerified,
+      ...(input.scopeRef !== undefined ? { scopeRef: input.scopeRef } : {}),
+      ...(input.bindingEpoch !== undefined ? { bindingEpoch: input.bindingEpoch } : {}),
+      ...(input.currentBindingEpoch !== undefined ? { currentBindingEpoch: input.currentBindingEpoch } : {}),
+      capabilities: this.#readinessBoard.status(),
+    });
+  }
+
+  /** Redacted diagnostics: ids/enums/counts only, never content or paths. */
+  diagnostics(): RedactedDiagnostics | undefined {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return undefined;
+    return redactedDiagnostics(handle.store, this.#readinessBoard.status());
   }
 
   allowed = (runId: string, sessionId: string) => {
@@ -509,9 +673,11 @@ export class Service {
     this.#review?.abort();
     const marker = weixin ? this.#stageWeixin(id, event.content) : undefined;
     if (!id || !event.content?.trim() || Buffer.byteLength(event.content) > 128 * 1024) return;
-    // Layer-10 only: a new, non-duplicate verified input invalidates open
-    // drafts. The staged body itself is not persisted in the layer store.
-    this.#layer10?.stage({ source: weixin ? "weixin" : "pet", messageId: id, text: event.content });
+    // The webchat dispatch carries no verified device identity. Its draft
+    // invalidation happens only after ownerSource() accepts the paired device
+    // in prepare()/registerInbound(). The trusted Weixin channel marker may
+    // still invalidate before admission; no staged body is persisted.
+    if (weixin) this.#obs()?.stage({ source: "weixin", messageId: id, text: event.content });
     const at = this.#port.now();
     for (const [key, item] of this.#staged) if (at - item.at > 120_000) this.#staged.delete(key);
     if (this.#staged.size >= 64) this.#staged.delete(this.#staged.keys().next().value!);
@@ -538,7 +704,7 @@ export class Service {
         + "只有工具明确报告超时时才说超时。零条结果只表示本次没有可解析的结果。",
       this.#c.proactive ? "关注和撤回在答复后核对，不能提前声称已生效。" : "主动关注和开场已关闭。",
     ].join("\n") };
-    if (this.#layer10) {
+    if (this.#obs()) {
       prompt.appendSystemContext += "\n回答完成后由后台联合核对本人输入；未核实前不要声称关注、停推或遗忘已经生效。";
     }
     try {
@@ -557,7 +723,7 @@ export class Service {
       const replyTo = candidate?.reply ?? replyOf(event as ReplyMetadata, ctx as ReplyMetadata);
       if (!id || !text?.trim() || Buffer.byteLength(text) > 128 * 1024) {
         if (!id || !text?.trim()) {
-          this.#layer10?.admit({
+          this.#obs()?.admit({
             source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text,
             ...(replyTo !== undefined ? { replyTo } : {}),
             ...(ctx.senderId !== undefined ? { senderId: ctx.senderId } : {}),
@@ -565,7 +731,7 @@ export class Service {
             ...(ctx.accountId !== undefined ? { accountId: ctx.accountId } : {}),
           });
         } else {
-          this.#layer10?.protectGap("owner_input_too_large", { sessionId: ctx.sessionId, runId: ctx.runId });
+          this.#obs()?.protectGap("owner_input_too_large", { sessionId: ctx.sessionId, runId: ctx.runId });
         }
         this.#suspend(ctx.sessionId);
         this.#port.log("missing-owner-admission");
@@ -574,7 +740,7 @@ export class Service {
       // The W01 A boundary performs dedupe, assigns input_seq, records pending
       // protection and invalidates open drafts in one transaction. Only after
       // it succeeds does the host hand off its own staged marker.
-      this.#layer10?.admit({
+      this.#obs()?.admit({
         source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text,
         ...(replyTo !== undefined ? { replyTo } : {}),
         ...(ctx.senderId !== undefined ? { senderId: ctx.senderId } : {}),
@@ -584,14 +750,14 @@ export class Service {
       const key = fingerprint([source, id]);
       if (active && (active.turn.id !== key || active.turn.text !== text || active.sessionId !== ctx.sessionId)) {
         this.#active.delete(ctx.runId);
-        this.#layer10?.protectGap("ambiguous_owner_admission", { sessionId: ctx.sessionId, runId: ctx.runId });
+        this.#obs()?.protectGap("ambiguous_owner_admission", { sessionId: ctx.sessionId, runId: ctx.runId });
         this.#suspend(ctx.sessionId);
         this.#port.log("ambiguous-owner-admission");
         return prompt;
       }
       if (!active && this.#state && this.#state.id !== ctx.sessionId) this.#resetPreview();
       if (this.#active.size >= 64 && !active) {
-        this.#layer10?.protectGap("admission_overflow", { sessionId: ctx.sessionId, runId: ctx.runId });
+        this.#obs()?.protectGap("admission_overflow", { sessionId: ctx.sessionId, runId: ctx.runId });
         this.#suspend(ctx.sessionId);
         this.#port.log("admission-overflow");
         return prompt;
@@ -649,10 +815,10 @@ export class Service {
     if (!runId) return;
     const admission = this.#active.get(runId);
     this.#active.delete(runId);
-    const layerRun = this.#layer10?.currentRun(runId);
+    const layerRun = this.#obs()?.currentRun(runId);
     // Layer-10 owns the per-turn observation while it is enabled. The preview
     // classifier is not scheduled, so a turn produces at most one observation.
-    const previewWanted = !!admission?.observing && this.#c.proactive && !this.#closed && !this.#layer10;
+    const previewWanted = !!admission?.observing && this.#c.proactive && !this.#closed && !this.#obs();
     if (!previewWanted && !layerRun) return;
     const sessionId = admission?.sessionId ?? layerRun?.sessionId;
     const source = admission?.source ?? layerRun?.source;
@@ -669,10 +835,10 @@ export class Service {
       && (!layerRun || source !== "weixin" || weixinMessageId(ctx) === layerRun.messageId);
     if (!complete) {
       this.#port.log("owner-turn-incomplete");
-      this.#layer10?.incomplete(runId);
+      this.#obs()?.incomplete(runId);
       return;
     }
-    if (layerRun) this.#layer10?.complete(runId, { sessionId: sessionId!, entryId: through!.entryId });
+    if (layerRun) this.#obs()?.complete(runId, { sessionId: sessionId!, entryId: through!.entryId });
     if (!previewWanted || !admission?.observing || !this.#c.proactive || this.#closed) return;
     const { turn } = admission;
     if (this.#prompts.has(turn.id)) return;

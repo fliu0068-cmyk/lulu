@@ -18,6 +18,7 @@ import {
   type Attribution, type ClueView, type DelegationRecord, type ExcerptResult,
   type FeedbackAggregate, type FeedbackAxis, type FeedbackContributionRecord, type FeedbackProposalInput,
   type FeedbackValue, type IngestOutcome, type InterestContributionRecord, type InterestDetailView,
+  type InterestExperienceCandidate, type InterestExperienceMode,
   type InterestProposalInput, type InterestRelationRecord, type InterestRules, type InterestSignal,
   type InterestStage, type InterestStatus, type InterestSubject, type InterestSupportView,
   type InterestTopicRecord, type InterestView, type ObservationInterestInput, type ObservationInterestResult,
@@ -201,6 +202,7 @@ function contributionFromRow(row: Row): InterestContributionRecord {
     rootVersion: String(row.root_version),
     purpose: String(row.purpose),
     factId: String(row.fact_id),
+    experienceId: experienceIdFromFactId(String(row.topic_id), String(row.fact_id)),
     signal: String(row.signal),
     attribution: row.attribution as Attribution,
     counted: num(row.counted) === 1,
@@ -398,6 +400,7 @@ function contributionEvidence(db: DatabaseSync, subject: InterestSubject, topicI
       CASE WHEN EXISTS (
         SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || c.root_id
           OR r.key = 'evidence:' || COALESCE(c.evidence_id, '')
+          OR (r.key = 'forget:interest:' || c.topic_id AND c.occurred_at <= r.first_at)
       ) THEN 1 ELSE 0 END AS evidence_revoked
     FROM interest_contribution c LEFT JOIN evidence_use e ON e.id = c.evidence_id
     WHERE c.subject = ? AND c.topic_id = ? AND c.state = 'current'
@@ -608,6 +611,151 @@ function topicOriginForSignal(signal: InterestSignal): string {
   return signal === "explicit" ? "owner_explicit" : "owner_inferred";
 }
 
+function experienceFactId(topicId: string, experienceId: string): string {
+  return "topic:" + topicId + ":exp:" + experienceId;
+}
+
+function experienceIdFromFactId(topicId: string, factId: string): string | null {
+  const prefix = experienceFactId(topicId, "");
+  return factId.startsWith(prefix) && factId.length > prefix.length ? factId.slice(prefix.length) : null;
+}
+
+function getExperience(db: DatabaseSync, experienceId: string): Row | undefined {
+  if (!safeId(experienceId, 200)) return undefined;
+  return db.prepare("SELECT * FROM interest_experience WHERE experience_id = ?")
+    .get(experienceId) as Row | undefined;
+}
+
+function resolveExperienceRoot(db: DatabaseSync, experienceId: string): Row | undefined {
+  let current = getExperience(db, experienceId);
+  const seen = new Set<string>();
+  while (current && current.state === "merged" && current.merged_into) {
+    const id = String(current.experience_id);
+    if (seen.has(id)) return undefined;
+    seen.add(id);
+    current = getExperience(db, String(current.merged_into));
+  }
+  return current && current.state === "current" ? current : undefined;
+}
+
+function experienceTreeIds(db: DatabaseSync, experienceId: string): string[] {
+  const ids: string[] = [experienceId];
+  const seen = new Set<string>(ids);
+  for (let index = 0; index < ids.length && index < 32; index += 1) {
+    const rows = db.prepare("SELECT experience_id FROM interest_experience WHERE subject = 'owner' AND merged_into = ?")
+      .all(ids[index]!) as Row[];
+    for (const row of rows) {
+      const id = String(row.experience_id);
+      if (!seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function ensureExperienceRow(
+  ctx: Ctx, topicId: string, eventId: string, experienceId: string, basisDate: string, at: number,
+): void {
+  if (getExperience(ctx.tx.db, experienceId)) return;
+  ctx.tx.db.prepare(`INSERT INTO interest_experience
+    (experience_id, subject, topic_id, basis_root_id, basis_date, state, merged_into, created_at, updated_at)
+    VALUES (?, 'owner', ?, ?, ?, 'current', NULL, ?, ?)`).run(
+    experienceId, topicId, eventId, basisDate, at, at,
+  );
+}
+
+function setExperienceContributionDates(
+  ctx: Ctx, topicId: string, experienceIds: readonly string[], date: string, at: number,
+): void {
+  for (const experienceId of experienceIds) {
+    ctx.tx.db.prepare(`UPDATE interest_contribution SET local_date = ?, updated_at = ?
+      WHERE subject = 'owner' AND topic_id = ? AND fact_id = ?`).run(
+      date, at, topicId, experienceFactId(topicId, experienceId),
+    );
+  }
+}
+
+function experienceHasUsableSupport(
+  db: DatabaseSync, topicId: string, experienceId: string, at: number,
+): boolean {
+  const factId = experienceFactId(topicId, experienceId);
+  const rows = contributionEvidence(db, "owner", topicId).filter((row) => String(row.fact_id) === factId);
+  return rows.some((row) =>
+    num(row.counted) === 1 && row.attribution === "owner" && evidenceStatsUsable(row)
+    && num(row.stat_expires_at) > at);
+}
+
+function applyExperienceCorrection(
+  ctx: Ctx, topic: InterestTopicRecord, proposal: InterestProposalInput, at: number,
+): { ok: boolean; reason: string | null; duplicate?: boolean; experienceId?: string } {
+  const experience = proposal.experience;
+  if (!experience || (experience.mode !== "merge" && experience.mode !== "split")
+    || typeof experience.ref !== "string" || !experience.ref.trim()
+    || typeof experience.corrects !== "string" || !experience.corrects.trim()) {
+    return { ok: false, reason: "invalid_experience_reference" };
+  }
+  const refRoot = resolveExperienceRoot(ctx.tx.db, experience.ref);
+  const source = getExperience(ctx.tx.db, experience.corrects);
+  if (!refRoot || !source || refRoot.subject !== "owner" || source.subject !== "owner"
+    || refRoot.topic_id !== topic.topicId || source.topic_id !== topic.topicId) {
+    return { ok: false, reason: "experience_ref_unknown" };
+  }
+  const sourceId = String(source.experience_id);
+  const rootId = String(refRoot.experience_id);
+  if (experience.mode === "merge") {
+    if (sourceId === rootId) return { ok: false, reason: "experience_ref_unknown" };
+    if (source.state === "merged") {
+      const existingRoot = resolveExperienceRoot(ctx.tx.db, sourceId);
+      return existingRoot && String(existingRoot.experience_id) === rootId
+        ? { ok: true, reason: null, duplicate: true, experienceId: rootId }
+        : { ok: false, reason: "experience_ref_unknown" };
+    }
+    if (source.state !== "current") return { ok: false, reason: "experience_ref_unknown" };
+    const ids = experienceTreeIds(ctx.tx.db, sourceId);
+    ctx.tx.db.prepare(`UPDATE interest_experience SET state = 'merged', merged_into = ?, updated_at = ?
+      WHERE experience_id = ?`).run(rootId, at, sourceId);
+    setExperienceContributionDates(ctx, topic.topicId, ids, String(refRoot.basis_date), at);
+    return { ok: true, reason: null, experienceId: rootId };
+  }
+  if (source.state === "current") return { ok: true, reason: null, duplicate: true, experienceId: sourceId };
+  if (source.state !== "merged" || !source.merged_into) return { ok: false, reason: "experience_ref_unknown" };
+  const existingRoot = resolveExperienceRoot(ctx.tx.db, sourceId);
+  if (!existingRoot || String(existingRoot.experience_id) !== rootId) {
+    return { ok: false, reason: "experience_ref_unknown" };
+  }
+  const ids = experienceTreeIds(ctx.tx.db, sourceId);
+  ctx.tx.db.prepare(`UPDATE interest_experience SET state = 'current', merged_into = NULL, updated_at = ?
+    WHERE experience_id = ?`).run(at, sourceId);
+  setExperienceContributionDates(ctx, topic.topicId, ids, String(source.basis_date), at);
+  return { ok: true, reason: null, experienceId: sourceId };
+}
+
+/** Recent owner experience candidates the program may show the observer. */
+export function recentInterestExperiences(
+  store: LayerStore, options: { subject?: InterestSubject; limit?: number } = {},
+): InterestExperienceCandidate[] {
+  if (!hasInterestsSchema(store.db)) return [];
+  const exists = store.db.prepare(
+    "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'interest_experience'",
+  ).get();
+  if (!exists) return [];
+  const subject = options.subject ?? "owner";
+  if (!INTEREST_SUBJECTS.includes(subject)) return [];
+  const limit = Math.min(Math.max(options.limit ?? 8, 1), 32);
+  const rows = store.db.prepare(`SELECT e.*, t.label FROM interest_experience e
+    JOIN interest_topic t ON t.topic_id = e.topic_id
+    WHERE e.subject = ? AND e.state IN ('current','merged')
+    ORDER BY e.updated_at DESC, e.experience_id LIMIT ?`).all(subject, limit) as Row[];
+  return rows.map((row) => ({
+    experienceId: String(row.experience_id), topicId: String(row.topic_id),
+    label: String(row.label), basisDate: String(row.basis_date),
+    state: row.state as "current" | "merged",
+    mergedInto: row.merged_into === null || row.merged_into === undefined ? null : String(row.merged_into),
+  }));
+}
+
 function makeContributionId(
   ctx: Ctx, subject: InterestSubject, topicId: string, rootType: string, rootId: string,
   purpose: string, factId: string,
@@ -629,11 +777,91 @@ function recordObservedInterest(
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // A deterministic topic-id check blocks an old queued observation from
+  // recreating a forgotten interest topic even after a restart.
+  const topicIdCandidate = sha("lulu-interest-topic-v1", ctx.tx.scopeRef, ctx.tx.bindingEpoch,
+    "owner", normalizeLabel(label).toLowerCase());
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:interest:" + topicIdCandidate) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "interest", subject: "owner", outcome: "invalid", reason: "target_forgotten", label };
+    }
+  }
   const topic = ensureTopicTx(ctx, "owner", label, topicOriginForSignal(proposal.signal), ctx.tx.now());
   const attribution: Attribution = thirdPartyAttribution(proposal.quote) ? "clue" : "owner";
   const counted = attribution === "owner";
   const purpose = "interest.observed";
-  const factId = "topic:" + topic.topicId;
+  const now = ctx.tx.now();
+  let localDate = localDateInZone(at, ctx.timeZone);
+  let factId = "topic:" + topic.topicId;
+  let experienceId: string | null = null;
+  let experienceMode: InterestExperienceMode | undefined;
+  const experienceInput = proposal.experience;
+  if (experienceInput) {
+    const mode = experienceInput.mode;
+    if (mode !== "new" && mode !== "continue" && mode !== "merge" && mode !== "split") {
+      return {
+        kind: "interest", subject: "owner", outcome: "held", reason: "invalid_experience_reference",
+        topicId: topic.topicId, label, signal: proposal.signal, attribution,
+      };
+    }
+    experienceMode = mode;
+    if (attribution === "clue") {
+      // A quoted friend/assistant never creates or joins the owner's
+      // experience, even when the same message also has an owner practice.
+      factId = "topic:" + topic.topicId + ":clue:"
+        + sha("lulu-interest-clue-v1", ctx.tx.scopeRef, ctx.tx.bindingEpoch, topic.topicId, eventId, proposal.quote);
+    } else if (mode === "merge" || mode === "split") {
+      const corrected = applyExperienceCorrection(ctx, topic, proposal, now);
+      if (!corrected.ok) {
+        return {
+          kind: "interest", subject: "owner", outcome: "held", reason: corrected.reason,
+          topicId: topic.topicId, label, signal: proposal.signal, attribution,
+          experienceId: null, experienceMode: mode,
+        };
+      }
+      if (corrected.duplicate) {
+        return {
+          kind: "interest", subject: "owner", outcome: "duplicate", reason: "experience_correction_exists",
+          topicId: topic.topicId, label, signal: proposal.signal, counted: false, attribution,
+          experienceId: corrected.experienceId ?? null, experienceMode: mode,
+        };
+      }
+      bumpMeta(ctx.tx, now, ctx.rules);
+      return {
+        kind: "interest", subject: "owner", outcome: "applied",
+        reason: mode === "merge" ? "experience_merged" : "experience_split",
+        topicId: topic.topicId, label, signal: proposal.signal, counted: false, attribution,
+        experienceId: corrected.experienceId ?? null, experienceMode: mode,
+      };
+    } else if (mode === "new") {
+      experienceId = sha("lulu-interest-experience-v1", ctx.tx.scopeRef, ctx.tx.bindingEpoch,
+        "owner", topic.topicId, eventId, proposal.quote);
+      ensureExperienceRow(ctx, topic.topicId, eventId, experienceId, localDate, now);
+      factId = experienceFactId(topic.topicId, experienceId);
+    } else {
+      const ref = safeId(experienceInput.ref, 200);
+      const root = ref ? resolveExperienceRoot(ctx.tx.db, ref) : undefined;
+      if (!root || root.subject !== "owner" || root.topic_id !== topic.topicId) {
+        return {
+          kind: "interest", subject: "owner", outcome: "held", reason: "experience_ref_unknown",
+          topicId: topic.topicId, label, signal: proposal.signal, attribution,
+          experienceId: null, experienceMode: mode,
+        };
+      }
+      if (!experienceHasUsableSupport(ctx.tx.db, topic.topicId, String(root.experience_id), now)) {
+        return {
+          kind: "interest", subject: "owner", outcome: "held", reason: "experience_support_missing",
+          topicId: topic.topicId, label, signal: proposal.signal, attribution,
+          experienceId: null, experienceMode: mode,
+        };
+      }
+      experienceId = String(root.experience_id);
+      localDate = String(root.basis_date);
+      factId = experienceFactId(topic.topicId, experienceId);
+    }
+  }
   const existing = ctx.tx.db.prepare(`SELECT * FROM interest_contribution
     WHERE root_type = 'inbound' AND root_id = ? AND purpose = ? AND subject = 'owner' AND fact_id = ?`)
     .get(eventId, purpose, factId) as Row | undefined;
@@ -644,6 +872,7 @@ function recordObservedInterest(
       topicId: topic.topicId, label, signal: proposal.signal, counted: current.counted,
       attribution: current.attribution, contributionId: current.id, evidenceId: current.evidenceId ?? undefined,
       evidenceExpiresAt: current.evidenceExpiresAt, statExpiresAt: current.statExpiresAt,
+      experienceId: current.experienceId, experienceMode,
     };
   }
   const evidenceExpires = at + ctx.rules.evidenceRetentionMs;
@@ -660,7 +889,6 @@ function recordObservedInterest(
   }
   const statExpires = at + ctx.rules.trialWindowMs;
   const id = makeContributionId(ctx, "owner", topic.topicId, "inbound", eventId, purpose, factId);
-  const now = ctx.tx.now();
   ctx.tx.db.prepare(`INSERT INTO interest_contribution
     (id, subject, topic_id, root_type, root_id, root_version, purpose, fact_id, signal, attribution, counted,
      quote_span, evidence_id, evidence_revision, occurred_at, local_date, evidence_expires_at,
@@ -668,7 +896,7 @@ function recordObservedInterest(
     VALUES (?, 'owner', ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'current', ?, ?)`)
     .run(id, topic.topicId, eventId, String(revision), purpose, factId, proposal.signal, attribution,
       counted ? 1 : 0, proposal.quote, contribution.evidence.id, contribution.evidence.revision,
-      at, localDateInZone(at, ctx.timeZone), evidenceExpires, statExpires,
+      at, localDate, evidenceExpires, statExpires,
       ctx.rules.version, now, now);
   if (counted && proposal.signal === "explicit" && longTermOwnerStatement(proposal.quote)) {
     ctx.tx.db.prepare("UPDATE interest_state SET confirmed = 1 WHERE subject = 'owner' AND topic_id = ?")
@@ -679,6 +907,7 @@ function recordObservedInterest(
     kind: "interest", subject: "owner", outcome: "applied", reason: null, topicId: topic.topicId,
     label, signal: proposal.signal, counted, attribution, contributionId: id,
     evidenceId: contribution.evidence.id, evidenceExpiresAt: evidenceExpires, statExpiresAt: statExpires,
+    experienceId, experienceMode,
   };
 }
 
@@ -694,6 +923,16 @@ function recordObservedFeedback(ctx: Ctx, event: Row, textValue: string, proposa
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // A target-level forget marker blocks an old queued/backup observation
+  // whose received time predates the forget. A genuinely new explicit
+  // statement after the forget remains learnable.
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:feedback:" + target) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "feedback", subject: "owner", outcome: "invalid", reason: "target_forgotten", targetId: target };
+    }
+  }
   const existing = ctx.tx.db.prepare(`SELECT * FROM interest_feedback
     WHERE root_type = 'inbound' AND root_id = ? AND subject = 'owner' AND target_id = ? AND axis = ?`)
     .get(eventId, target, proposal.axis) as Row | undefined;
@@ -1211,8 +1450,9 @@ export class InterestBook {
     const rows = this.store.db.prepare(`SELECT f.*, e.state AS evidence_state, e.expires_at AS evidence_expires,
         e.excerpt AS evidence_excerpt, e.quote_span AS evidence_quote,
         CASE WHEN EXISTS (
-          SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || f.root_id
-            OR r.key = 'evidence:' || COALESCE(f.evidence_id, '')
+        SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || f.root_id
+          OR r.key = 'evidence:' || COALESCE(f.evidence_id, '')
+          OR (r.key = 'forget:feedback:' || f.target_id AND f.occurred_at <= r.first_at)
         ) THEN 1 ELSE 0 END AS evidence_revoked
       FROM interest_feedback f LEFT JOIN evidence_use e ON e.id = f.evidence_id
       WHERE f.subject = ? AND f.state = 'current' AND f.stat_expires_at > ?
@@ -1704,9 +1944,12 @@ function applySessionResetTx(tx: LayerTx, options: {
     support_count = 0, support_root_ids = '[]', support_dates = '[]', last_independent_at = NULL,
     review_at = NULL, version = version + 1, updated_at = ?
     WHERE subject = 'owner' AND confirmed = 0`).run(at);
+  const experienceUpdate = tx.db.prepare(`UPDATE interest_experience SET state = 'invalid', merged_into = NULL, updated_at = ?
+    WHERE subject = 'owner' AND topic_id IN (
+      SELECT topic_id FROM interest_state WHERE subject = 'owner' AND confirmed = 0)`).run(at);
   anyW06Change = archivedTopics + invalidatedEvidence + Number(contributionUpdate.changes)
     + Number(feedbackUpdate.changes) + Number(delegationUpdate.changes)
-    + Number(stateUpdate.changes) > 0;
+    + Number(stateUpdate.changes) + Number(experienceUpdate.changes) > 0;
   if (anyW06Change) revision = bumpMeta(tx, at, rules);
 
   let revokedGrants = 0;
