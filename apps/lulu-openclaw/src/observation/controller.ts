@@ -40,6 +40,12 @@ export interface Layer10Options {
   busyTimeoutMs?: number;
   /** W03: current content instance for a skip-once control (W10/W11 supply it). */
   contentInstance?: (target: string, purpose: string) => string | undefined;
+  /**
+   * W11: called after an authenticated owner input is registered (fresh or
+   * duplicate) with any host-verified reply metadata. Reference resolution and
+   * attribution stay in W11; the controller never guesses from text.
+   */
+  reference?: (input: Layer10InboundReference) => void;
   /** W03: context for ambiguities so a scoped hold/question can be created. */
   ambiguity?: (context: {
     incidentId: string; eventId: string; target: string; purpose: string; reason: string;
@@ -56,6 +62,33 @@ export interface Layer10Options {
     materialImpact?: boolean;
     naturalReminder?: boolean;
   } | undefined;
+}
+
+export interface Layer10InboundReference {
+  readonly source: "pet" | "weixin";
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly messageId: string;
+  readonly eventId: string;
+  readonly textDigest: string;
+  /** Opaque host quote/reply metadata; never inferred from message text. */
+  readonly replyTo?: {
+    readonly quotedMessageId?: unknown;
+    readonly quotedSenderId?: unknown;
+    readonly explicitAttemptId?: unknown;
+    readonly explicitMessageId?: unknown;
+  };
+  /** Authenticated sender/channel identity when the host supplies it. */
+  readonly senderId?: string;
+  readonly channel?: string;
+  readonly accountId?: string;
+}
+
+export interface Layer10StoreHandle {
+  readonly store: LayerStore;
+  readonly scopeRef: string;
+  readonly bindingEpoch: string;
+  readonly sessionEpoch: string;
 }
 
 export interface Layer10Host {
@@ -116,6 +149,12 @@ export interface Layer10Snapshot {
   activeHolds: number;
   evidence: number;
   derived: number;
+  publication: {
+    attempts: number;
+    unknownAttempts: number;
+    references: number;
+    corrections: number;
+  };
 }
 
 interface RunAdmission {
@@ -167,6 +206,7 @@ export class Layer10Observer {
     inputTooLarge: 0, ready: 0,
   };
   #controller = new AbortController();
+  #reference?: Layer10Options["reference"];
   #closed = false;
   #inFlight = false;
   #hostSessionId?: string;
@@ -198,6 +238,20 @@ export class Layer10Observer {
 
   get active(): boolean {
     return !this.#closed;
+  }
+
+  /**
+   * W11: the shared W01 single-writer store owned by this observer. Callers
+   * must write only inside `LayerStore.transaction`; the observer keeps the
+   * close/shutdown ownership.
+   */
+  storeHandle(): Layer10StoreHandle | undefined {
+    const store = this.#ensureOpen();
+    if (!store) return undefined;
+    return {
+      store, scopeRef: this.#scopeRef, bindingEpoch: this.#bindingEpoch,
+      sessionEpoch: store.state().sessionEpoch,
+    };
   }
 
   #ensureOpen(): LayerStore | undefined {
@@ -295,7 +349,11 @@ export class Layer10Observer {
    * draft invalidation commit in the W01 A boundary. Without identity or
    * source metadata no owner event is invented; a protective hold is left.
    */
-  admit(input: { source: "pet" | "weixin"; sessionId: string; runId: string; messageId?: string; text?: string }): void {
+  admit(input: {
+    source: "pet" | "weixin"; sessionId: string; runId: string; messageId?: string; text?: string;
+    replyTo?: Layer10InboundReference["replyTo"];
+    senderId?: string; channel?: string; accountId?: string;
+  }): void {
     if (this.#closed) return;
     if (!input.messageId) {
       this.protectGap("owner_input_missing_source_id", { sessionId: input.sessionId, runId: input.runId });
@@ -354,6 +412,21 @@ export class Layer10Observer {
         eventId: event.id, sessionId: input.sessionId, source: input.source, messageId: input.messageId,
         textDigest: digest, sessionEpoch: event.sessionEpoch,
       });
+      const reference = this.#reference ?? this.#options.reference;
+      if (reference) {
+        try {
+          reference({
+            source: input.source, sessionId: input.sessionId, runId: input.runId,
+            messageId: input.messageId, eventId: event.id, textDigest: digest,
+            ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+            ...(input.senderId !== undefined ? { senderId: input.senderId } : {}),
+            ...(input.channel !== undefined ? { channel: input.channel } : {}),
+            ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+          });
+        } catch {
+          this.#host.log("layer10-reference-unavailable");
+        }
+      }
       if (event.status === "registered" || event.status === "ready" || event.status === "unverified") {
         this.#rememberText(event.id, input.text);
         if (this.#options.urgent?.({ source: input.source, messageId: input.messageId, text: input.text })) {
@@ -364,6 +437,12 @@ export class Layer10Observer {
       this.#fail(error);
     }
   }
+
+  /** W11: install the reference/attribution hook after the publisher exists. */
+  setReference(hook: Layer10Options["reference"]): void {
+    this.#reference = hook;
+  }
+
 
   /** Leave a durable protective hold when a verified input lacks usable metadata. */
   protectGap(reason: string, context: { sessionId?: string; runId?: string } = {}): void {
@@ -926,12 +1005,36 @@ export class Layer10Observer {
     }
   }
 
+  #publicationCounts(store: LayerStore): Layer10Snapshot["publication"] {
+    try {
+      return store.transaction((tx) => {
+        const attempts = tx.attempts();
+        const count = (table: string, sql: string) => {
+          const exists = tx.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+          return exists ? Number((tx.db.prepare(sql).get() as { n: number }).n) : 0;
+        };
+        return {
+          attempts: attempts.length,
+          unknownAttempts: attempts.filter((attempt) => attempt.state !== "cancelled_before_call"
+            && (["pending", "unknown"].includes(attempt.hostCall)
+              || ["pending", "unknown"].includes(attempt.transcript)
+              || ["pending", "unknown"].includes(attempt.channel))).length,
+          references: count("publication_reference", "SELECT count(*) AS n FROM publication_reference WHERE revoked_at IS NULL"),
+          corrections: count("publication_correction", "SELECT count(*) AS n FROM publication_correction"),
+        };
+      });
+    } catch {
+      return { attempts: 0, unknownAttempts: 0, references: 0, corrections: 0 };
+    }
+  }
+
   snapshot(): Layer10Snapshot {
     const base: Layer10Snapshot = {
       enabled: true, available: !!this.#store, file: this.#file, scopeRef: this.#scopeRef,
       bindingEpoch: this.#bindingEpoch, sessionEpoch: null, counts: { ...this.#counts },
       batches: [...this.#batches], pending: 0, readyPending: 0, unverifiedPending: 0,
       activeHolds: 0, evidence: 0, derived: 0,
+      publication: { attempts: 0, unknownAttempts: 0, references: 0, corrections: 0 },
     };
     const store = this.#store;
     if (!store) return base;
@@ -948,6 +1051,7 @@ export class Layer10Observer {
         activeHolds: recovery.activeHolds,
         evidence: store.evidence().length,
         derived: store.derivedObjects().length,
+        publication: this.#publicationCounts(store),
       };
     } catch {
       return base;

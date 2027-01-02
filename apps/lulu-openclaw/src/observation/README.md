@@ -230,12 +230,15 @@ opens, researches, publishes or touches explicit reminders.
 - W06: interest/feedback interpretation, retention and independent-support
   counting; W02 only records quote evidence and derived proposals (with a
   7-day cap on inferred interest/feedback quotes).
-- W11: layer-10 publication checks/attempt receipts; `postSessionNotice`
-  stays on the preview path. W10/W11 must call `ControlBook.evaluate`
-  (opening/publish purposes) before acting.
-- W12: real capability configuration surface and ordinary-host wiring (the
-  host remains deliberately unwired until then), full retention/deletion and
-  recovery from the host transcript.
+- W11: implemented in `src/publication/` (`PublicationBook`, layered
+  receipts, trusted references). The observer exposes the shared W01 store via
+  `storeHandle()`, forwards host-verified reply metadata to the W11 reference
+  hook and reports publication counts in its snapshot. `postSessionNotice`
+  stays on the preview path for the preview; the opt-in W11 publisher reuses
+  the same host port with its own attempt/idempotency key. External WeChat
+  delivery stays closed; real host queue/receipt proof is W13, phone is W15.
+- W12: real configuration surface (the environment variables above are
+  temporary), full retention/deletion and recovery from the host transcript.
 - The program-issued candidate catalog defaults to empty, so in production
   without a catalog a model cannot name a concrete control target; the
   placeholder `urgent` predicate default is false. W03/W07 should supply both.

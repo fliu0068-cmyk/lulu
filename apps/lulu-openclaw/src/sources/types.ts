@@ -113,6 +113,21 @@ export interface RawSourceArticle {
   readonly laterResults?: readonly LaterResult[];
 }
 
+/** Host-verified metadata for one public source. Missing identity fields stay missing; this type never implies verification. */
+export interface HostSourceMetadata {
+  readonly sourceId?: string;
+  readonly publisher?: string;
+  readonly role?: SourceRole;
+  readonly roleScope?: readonly string[];
+  readonly originFamily?: string | null;
+  readonly lineage?: SourceLineage;
+  readonly originalUrl?: string | null;
+  readonly sourceType?: SourceType;
+  readonly publishedAt?: number | null;
+  readonly applicableAt?: number | null;
+  readonly identityVerified?: boolean;
+}
+
 export interface SourceSearchCandidate {
   readonly canonicalUrl: string;
   readonly sourceId?: string;

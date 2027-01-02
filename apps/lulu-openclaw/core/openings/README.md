@@ -137,13 +137,26 @@ Budget and timing:
   expiry is the earlier of the candidate `valid_until` and
   `now + proposalTtlMs` (default 5 minutes). `withdrawProposal` and
   `sweepExpired` maintain disposable state.
-- `checkVerification(proposalId, at?, timing?)` is the W11 pre-placeholder
-  check: it re-reads the proposal state/expiry, binding/session epoch, current
-  W03 grants, W04 remaining units and (when a host timing snapshot is supplied)
-  quiet/busy/idle/interval/cooldown/class/social limits; it refuses
-  `limit_opening_model`, `limit_external_read` or `limit_opening_attempt`
-  without skipping verification. It never reserves or claims anything; W11
-  reserves/consumes its own verification and E placeholder.
+- `checkVerification(proposalId, at?, timing?, options?)` is the W11
+  pre-placeholder check: it re-reads the proposal state/expiry,
+  binding/session epoch, current W03 grants, W04 remaining units and (when a
+  host timing snapshot is supplied) quiet/busy/idle/interval/cooldown/
+  class/social limits; it refuses `limit_opening_model`, `limit_external_read`
+  or `limit_opening_attempt` without skipping verification. It never reserves
+  or claims anything; W11 reserves/consumes its own verification and E
+  placeholder. The optional `OpeningVerificationOptions.consumed` snapshot
+  (`openingModelUnits`, `externalReadUnits`) is only for rechecking the same
+  attempt after W11 spent those plan units: it deducts at most the plan's own
+  requirement so already-spent units are not demanded twice, while the
+  `opening_attempt` demand and every other check stay strict. Callers that
+  have not spent must omit it; invalid or negative declarations count as zero.
+- `checkPreCallTiming(proposalId, at?, timing?)` is the W11 final timing gate
+  after the E claim: it re-evaluates attention, owner activity/idle, quiet
+  hours, avoid windows, busy pattern, global/class cooldowns, pending/
+  unverified input and the session epoch against a fresh host snapshot. It
+  deliberately does not re-check proposal state, grants, budget or the
+  self-counting daily/interval/social allowances (those were already enforced
+  atomically with the claim). Missing timing denies `attention_unknown`.
 - W11 handoff: `proposal.snapshot` carries the frozen candidate (content,
   versions, support groups, required grants/reads), timing snapshot, route,
   experience mode/applied experiences, comparison budget step
@@ -248,7 +261,8 @@ Timing learning and feedback:
   `reserve`/`start`/`settle` for `opening_model` comparison. Daily limit and
   day id come from W04; `opening_attempt` is consumed by W11 through
   `claimBudgetedAttempt`, not here. `checkVerification` re-reads remaining
-  units before W11's placeholder.
+  units before W11's placeholder; its optional `consumed` snapshot only
+  offsets the model/re-read units W11 already started for that proposal.
 - **W06:** `currentOwnIdeas` supplies `lulu_finding` candidates and
   `feedbackSummary` supplies bounded recent same-target feedback advice for
   ranking. W10 never writes interests/persona; an unanswered streak lowers

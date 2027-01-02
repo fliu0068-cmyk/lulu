@@ -3,8 +3,8 @@ import { mkdirSync, lstatSync, readdirSync, unlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  Initiative, type Opening, type OpeningBook, type OpeningCompareResult, type Receipt, type ResearchBook,
-  type ResearchCycleResult, type Turn,
+  ControlBook, Initiative, type LayerStore, type Opening, type OpeningBook, type OpeningCompareResult,
+  type OpeningProposal, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
 } from "../core/index.ts";
 import { main, sessionKey, ownerSource, weixinMessageId, type Config, type TurnContext } from "./config.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
@@ -21,8 +21,35 @@ type Session = Awaited<ReturnType<ReadSession>>;
 type Job = Parameters<PluginServiceSchedulerV1["schedule"]>[0];
 type Admission = { turn: Turn; sessionId: string; source: "pet" | "weixin"; observing: boolean };
 type HookInput = { currentUserMessage?: string; currentUserMessageId?: string };
-type Message = { messageId?: string; senderId?: string; sessionKey?: string };
-type Candidate = { at: number; text: string; senderId: string; channel: string; accountId?: string; marker?: string };
+type ReplyMetadata = {
+  quotedMessageId?: unknown; quotedSenderId?: unknown;
+  explicitAttemptId?: unknown; explicitMessageId?: unknown;
+};
+// The fixed Tencent bridge may expose a quoted/replied message through one of
+// these host fields; absent or differently named fields stay unmapped.
+type Message = ReplyMetadata & {
+  messageId?: string; senderId?: string; sessionKey?: string;
+  replyToId?: unknown; replyToMessageId?: unknown; replyToSenderId?: unknown;
+};
+type Candidate = {
+  at: number; text: string; senderId: string; channel: string; accountId?: string; marker?: string;
+  reply?: ReplyMetadata;
+};
+
+function replyOf(...sources: readonly (ReplyMetadata & { replyToId?: unknown; replyToMessageId?: unknown; replyToSenderId?: unknown } | undefined)[]): ReplyMetadata | undefined {
+  for (const source of sources) {
+    if (!source) continue;
+    const quoted = source.quotedMessageId ?? source.replyToId ?? source.replyToMessageId;
+    const sender = source.quotedSenderId ?? source.replyToSenderId;
+    const reply: ReplyMetadata = {};
+    if (quoted !== undefined) reply.quotedMessageId = quoted;
+    if (sender !== undefined) reply.quotedSenderId = sender;
+    if (source.explicitAttemptId !== undefined) reply.explicitAttemptId = source.explicitAttemptId;
+    if (source.explicitMessageId !== undefined) reply.explicitMessageId = source.explicitMessageId;
+    if (Object.keys(reply).length > 0) return reply;
+  }
+  return undefined;
+}
 
 export interface Port {
   directory: string;
@@ -59,6 +86,46 @@ export interface ServiceOpeningsOptions {
   intervalMinutes?: number;
 }
 
+/**
+ * W11 publication scheduler. The concrete `PublicationBook` implements this
+ * shape; the service only hands it a verified W10 proposal and schedules
+ * reconciliation of unknown attempts.
+ */
+export interface PublicationScheduler {
+  publish(
+    proposal: OpeningProposal, input?: { readonly signal?: AbortSignal },
+  ): Promise<{ readonly outcome: string; readonly reason?: string | null }>;
+  reconcile?(signal?: AbortSignal): Promise<unknown>;
+  /** Resolve trusted inbound reply metadata to the exact original opening. */
+  resolveReference?(input: ReplyMetadata & {
+    readonly source?: "pet" | "weixin";
+    readonly senderId?: string; readonly channel?: string; readonly accountId?: string;
+  }): { readonly tier: string; readonly attributable: boolean; readonly attemptId: string | null };
+  abort?(): void;
+}
+
+export interface ServicePublicationOptions {
+  /**
+   * Explicit opt-in W11 factory. It receives the shared W01 store owned by the
+   * layer-10 observer so W10 proposals, W11 E claims and receipts use one
+   * single-writer connection. When the factory is absent the preview and W10
+   * paths are unchanged.
+   */
+  create: (env: {
+    readonly store: LayerStore;
+    readonly now: () => number;
+    readonly model: Model;
+    readonly controls: ControlBook;
+    readonly signal: AbortSignal;
+    readonly log: (event: string) => void;
+  }) => {
+    readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+    readonly publisher: PublicationScheduler;
+  };
+  /** Optional scheduled unknown-attempt reconciliation period; defaults to 30 minutes. */
+  intervalMinutes?: number;
+}
+
 export interface ServiceOptions {
   /**
    * Explicit opt-in for the layer-10 joint observation capability. When it is
@@ -79,6 +146,11 @@ export interface ServiceOptions {
    * behavior is unchanged.
    */
   openings?: ServiceOpeningsOptions;
+  /**
+   * Explicit opt-in for W11 publication. It supplies both the W10 opening
+   * scheduler and the W11 publisher over the shared layer-10 store.
+   */
+  publication?: ServicePublicationOptions;
 }
 
 function fingerprint(values: unknown[]) {
@@ -130,8 +202,10 @@ export class Service {
   #review?: AbortController;
   #researchRun?: AbortController;
   #openingsRun?: AbortController;
+  #publicationRun?: AbortController;
   readonly #research?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
   readonly #openings?: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+  readonly #publication?: PublicationScheduler;
   readonly #prompts = new Set<string>();
   #state?: { id: string; core: Initiative };
   readonly #layer10?: Layer10Observer;
@@ -160,6 +234,43 @@ export class Service {
       // W10 competition is scheduled independently; it only produces
       // disposable proposals and never publishes by itself.
       port.schedule({ id: "lulu-openings", delayMs: period, everyMs: period, run: () => this.openings() });
+    }
+    if (options.publication) {
+      const handle = this.#layer10?.storeHandle();
+      if (this.#openings) {
+        port.log("publication-openings-conflict");
+      } else if (!handle) {
+        port.log("publication-store-unavailable");
+      } else {
+        try {
+          const built = options.publication.create({
+            store: handle.store, now: port.now, model: port.model,
+            controls: new ControlBook(handle.store, { now: port.now }),
+            signal: port.signal, log: port.log,
+          });
+          this.#openings = built.openings;
+          this.#publication = built.publisher;
+          const resolver = built.publisher.resolveReference;
+          if (resolver) {
+            this.#layer10?.setReference((input) => {
+              if (!input.replyTo) return;
+              resolver({
+                ...input.replyTo, source: input.source,
+                ...(input.senderId !== undefined ? { senderId: input.senderId } : {}),
+                ...(input.channel !== undefined ? { channel: input.channel } : {}),
+                ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+              });
+            });
+          }
+          const period = (options.publication.intervalMinutes ?? 30) * 60_000;
+          port.schedule({ id: "lulu-openings", delayMs: period, everyMs: period, run: () => this.openings() });
+          if (built.publisher.reconcile) {
+            port.schedule({ id: "lulu-publication", delayMs: period, everyMs: period, run: () => this.publication() });
+          }
+        } catch {
+          port.log("publication-unavailable");
+        }
+      }
     }
     if (c.proactive) {
       if (c.weixin) {
@@ -274,6 +385,8 @@ export class Service {
     this.#research?.sessionReset();
     this.#openingsRun?.abort();
     this.#openings?.sessionReset();
+    this.#publicationRun?.abort();
+    this.#publication?.abort?.();
   }
 
   close() {
@@ -284,6 +397,8 @@ export class Service {
     this.#research?.abort();
     this.#openingsRun?.abort();
     this.#openings?.abort();
+    this.#publicationRun?.abort();
+    this.#publication?.abort?.();
   }
 
   /**
@@ -324,12 +439,41 @@ export class Service {
       if (result.outcome === "say" || result.outcome === "defer" || result.outcome === "skip") {
         port.log("openings-" + result.outcome);
       }
+      if (result.outcome === "say" && result.proposal && this.#publication) {
+        try {
+          const published = await this.#publication.publish(result.proposal, {
+            signal: AbortSignal.any([port.signal, controller.signal]),
+          });
+          port.log("publication-" + published.outcome);
+        } catch {
+          port.log("publication-unavailable");
+        }
+      }
       return result;
     } catch {
       port.log("openings-unavailable");
       return;
     } finally {
       if (this.#openingsRun === controller) this.#openingsRun = undefined;
+    }
+  }
+
+  /**
+   * Explicit opt-in W11 reconciliation wake. It asks trusted host probes for
+   * the exact original attempt; it never calls the host publication port.
+   */
+  async publication(): Promise<void> {
+    const port = this.#port;
+    const publisher = this.#publication;
+    if (!publisher?.reconcile || this.#closed || this.#publicationRun || port.signal.aborted) return;
+    const controller = new AbortController();
+    this.#publicationRun = controller;
+    try {
+      await publisher.reconcile(AbortSignal.any([port.signal, controller.signal]));
+    } catch {
+      port.log("publication-reconcile-unavailable");
+    } finally {
+      if (this.#publicationRun === controller) this.#publicationRun = undefined;
     }
   }
 
@@ -377,7 +521,11 @@ export class Service {
     const previous = this.#staged.get(key);
     const conflict = previous && (previous.text !== event.content || previous.senderId !== senderId
       || previous.channel !== channel || previous.accountId !== accountId);
-    this.#staged.set(key, { at, text: conflict ? "" : event.content, senderId, channel, accountId, marker });
+    const reply = replyOf(event, ctx);
+    this.#staged.set(key, {
+      at, text: conflict ? "" : event.content, senderId, channel, accountId, marker,
+      ...(reply !== undefined ? { reply } : {}),
+    });
   }
 
   prepare(event: HookInput, ctx: TurnContext) {
@@ -408,9 +556,16 @@ export class Service {
         && this.#port.now() - candidate.at <= 120_000;
       const text = source === "pet" && event.currentUserMessageId && event.currentUserMessage
         ? event.currentUserMessage : matched ? candidate.text : active?.turn.text;
+      const replyTo = candidate?.reply ?? replyOf(event as ReplyMetadata, ctx as ReplyMetadata);
       if (!id || !text?.trim() || Buffer.byteLength(text) > 128 * 1024) {
         if (!id || !text?.trim()) {
-          this.#layer10?.admit({ source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text });
+          this.#layer10?.admit({
+            source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text,
+            ...(replyTo !== undefined ? { replyTo } : {}),
+            ...(ctx.senderId !== undefined ? { senderId: ctx.senderId } : {}),
+            ...(ctx.channel !== undefined ? { channel: ctx.channel } : {}),
+            ...(ctx.accountId !== undefined ? { accountId: ctx.accountId } : {}),
+          });
         } else {
           this.#layer10?.protectGap("owner_input_too_large", { sessionId: ctx.sessionId, runId: ctx.runId });
         }
@@ -421,7 +576,13 @@ export class Service {
       // The W01 A boundary performs dedupe, assigns input_seq, records pending
       // protection and invalidates open drafts in one transaction. Only after
       // it succeeds does the host hand off its own staged marker.
-      this.#layer10?.admit({ source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text });
+      this.#layer10?.admit({
+        source, sessionId: ctx.sessionId, runId: ctx.runId, messageId: id, text,
+        ...(replyTo !== undefined ? { replyTo } : {}),
+        ...(ctx.senderId !== undefined ? { senderId: ctx.senderId } : {}),
+        ...(ctx.channel !== undefined ? { channel: ctx.channel } : {}),
+        ...(ctx.accountId !== undefined ? { accountId: ctx.accountId } : {}),
+      });
       const key = fingerprint([source, id]);
       if (active && (active.turn.id !== key || active.turn.text !== text || active.sessionId !== ctx.sessionId)) {
         this.#active.delete(ctx.runId);
