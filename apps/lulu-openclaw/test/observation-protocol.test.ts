@@ -49,6 +49,50 @@ test("observation.v1 accepts the joint control, interest, feedback, amend and un
   assert.deepEqual(feedback.items[0]!.unresolved[0]!.targets, []);
 });
 
+test("observation.v1 interest experience links use only program-supplied candidates", () => {
+  const candidates = [
+    { id: "exp-a", label: "摄影", date: "2027-01-04", state: "current" as const, merged_into: null },
+    { id: "exp-b", label: "摄影", date: "2027-01-05", state: "merged" as const, merged_into: "exp-a" },
+  ];
+  const withCandidates = { ...options, interestCandidates: candidates };
+  const parsed = parseObservationV1(valid({
+    interests: [
+      { label: "摄影", signal: "practice", quote: "我最近在学摄影", experience: { mode: "new" } },
+      { label: "摄影", signal: "mention", quote: "我最近在学摄影", experience: { mode: "continue", ref: "exp-a" } },
+      { label: "摄影", signal: "mention", quote: "我最近在学摄影", experience: { mode: "merge", ref: "exp-a", corrects: "exp-b" } },
+      { label: "摄影", signal: "mention", quote: "我最近在学摄影", experience: { mode: "split", ref: "exp-a", corrects: "exp-b" } },
+    ],
+  }), withCandidates);
+  assert.deepEqual(parsed.items[0]!.interests.map((entry) => entry.experience), [
+    { mode: "new" },
+    { mode: "continue", ref: "exp-a" },
+    { mode: "merge", ref: "exp-a", corrects: "exp-b" },
+    { mode: "split", ref: "exp-a", corrects: "exp-b" },
+  ]);
+
+  const invented = parseObservationV1(valid({
+    interests: [{ label: "摄影", signal: "mention", quote: "我最近在学摄影", experience: { mode: "continue", ref: "invented" } }],
+  }), withCandidates);
+  assert.equal(invented.items[0]!.interests.length, 0);
+  assert.deepEqual(invented.items[0]!.dropped.map((entry) => entry.reason), ["unknown_interest_experience_ref"]);
+  const badNew = parseObservationV1(valid({
+    interests: [{ label: "摄影", signal: "practice", quote: "我最近在学摄影", experience: { mode: "new", ref: "exp-a" } }],
+  }), withCandidates);
+  assert.equal(badNew.items[0]!.interests.length, 0);
+  assert.deepEqual(badNew.items[0]!.dropped.map((entry) => entry.reason), ["unexpected_interest_experience_ref"]);
+
+  const prompt = observationPromptV1({
+    events: [{ id: "e1", seq: 11, text: event.text }], priorEvents: [], catalog, now: EPOCH,
+    interestCandidates: candidates,
+  });
+  const data = JSON.parse(prompt.split("\n").at(-1)!) as {
+    interestCandidates: { id: string; label: string; state: string }[];
+  };
+  assert.deepEqual(data.interestCandidates.map((entry) => [entry.id, entry.label, entry.state]), [
+    ["exp-a", "摄影", "current"], ["exp-b", "摄影", "merged"],
+  ]);
+});
+
 test("observation.v1 rejects wrong outer shapes, unknown outer fields and legacy/uncertain payloads", () => {
   assert.throws(() => parseObservationV1({ changes: [] }, options), formatError("unknown_outer_field"));
   assert.throws(() => parseObservationV1({ ...valid(), uncertain: true }, options), formatError("unknown_outer_field"));

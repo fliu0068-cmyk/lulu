@@ -11,6 +11,7 @@ import { ownerSpan } from "../owner-span.ts";
 import type { LayerStore, LayerTx } from "../store/index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { controlsSchema } from "./schema.ts";
+import { applyTargetForgetTx, rootHasCurrentW06Data } from "./forget-scope.ts";
 import {
   CONTROL_PURPOSES, REMINDER_PURPOSE,
   type ControlAliasRecord, type ControlCatalog, type ControlLogRecord,
@@ -566,7 +567,7 @@ function revokeRootsForTargets(tx: LayerTx, targets: string[], reason: string): 
     const touches = linked.some((target) => target === "*" || targetSet.has(target));
     if (!touches) continue;
     const shared = linked.some((target) => target !== "*" && !targetSet.has(target));
-    if (shared) {
+    if (shared || rootHasCurrentW06Data(tx.db, root)) {
       tx.enqueueTask("recompute", "control_target", targets[0]!, 0, reason + "_shared_root");
       continue;
     }
@@ -786,6 +787,11 @@ function applySingleControl(
       return record(control.kind, null, purpose, "held", reason);
     }
     const targets = expandTargets(tx, target);
+    // W06 learning/feedback inside this same W01 transaction: revoke only
+    // this target's feedback/interest evidence (never a shared root) and
+    // leave a durable marker against old queued observations. purpose
+    // "opening"/"research" does not erase learning feedback.
+    applyTargetForgetTx(tx, { targets, purpose, now: at });
     revokeRootsForTargets(tx, targets, "forget:" + target);
     for (const item of targets) {
       const loggedEvents = targetEvents(tx, item);

@@ -1477,3 +1477,56 @@ test("PRB-04 B5 through Service: an expired question keeps its unresolved protec
   assert.equal(after.decision.allowed, false);
   assert.equal(after.decision.reason, "hold:unresolved:duration");
 });
+
+test("PRB-04 W06 through Service: the observer receives program experience candidates and a continuation adds no date", async (t) => {
+  const r = rig(t);
+  let candidateCount = 0;
+  r.setModel(async (prompt) => {
+    const request = r.request(prompt);
+    const candidates = (request as typeof request & {
+      interestCandidates?: { id: string; label: string; date: string }[];
+    }).interestCandidates ?? [];
+    candidateCount = candidates.length;
+    const event = request.events[0]!;
+    return {
+      format: "observation.v1",
+      items: [itemFor(event, {
+        interests: event.text === "昨晚拍了月亮"
+          ? [{ label: "摄影", signal: "practice", quote: "昨晚拍了月亮", experience: { mode: "new" } }]
+          : [{
+            label: "摄影", signal: "mention", quote: "这就是昨天那张",
+            experience: { mode: "continue", ref: candidates[0]!.id },
+          }],
+      })],
+    };
+  });
+  const first = r.prepareTurn("m-exp-1", "昨晚拍了月亮");
+  r.finishTurn(first.ctx, first.runId);
+  r.advance(1_600);
+  await r.runDue();
+  assert.equal(candidateCount, 0, "there is no prior owner experience before the first practice");
+  r.advance(86_400_000);
+  const second = r.prepareTurn("m-exp-2", "这就是昨天那张");
+  r.finishTurn(second.ctx, second.runId);
+  r.advance(1_600);
+  await r.runDue();
+  assert.equal(candidateCount, 1, "the second observation is given the program-owned experience id");
+  const stored = r.inspect((store) => {
+    const topic = store.db.prepare("SELECT topic_id FROM interest_topic WHERE label = '摄影'").get() as { topic_id: string };
+    return {
+      state: store.db.prepare("SELECT state, support_count, support_dates FROM interest_state WHERE topic_id = ?")
+        .get(topic.topic_id) as { state: string; support_count: number; support_dates: string },
+      experiences: Number((store.db.prepare(
+        "SELECT count(*) AS n FROM interest_experience WHERE topic_id = ? AND state = 'current'",
+      ).get(topic.topic_id) as { n: number }).n),
+      contributions: Number((store.db.prepare(
+        "SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ? AND state = 'current'",
+      ).get(topic.topic_id) as { n: number }).n),
+    };
+  });
+  assert.equal(stored.state.state, "tentative");
+  assert.equal(stored.state.support_count, 1);
+  assert.equal(JSON.parse(stored.state.support_dates).length, 1);
+  assert.equal(stored.experiences, 1);
+  assert.equal(stored.contributions, 2);
+});
