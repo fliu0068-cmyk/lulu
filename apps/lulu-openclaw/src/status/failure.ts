@@ -17,7 +17,7 @@ type Row = Record<string, unknown>;
 export type FailureUrgency = "ordinary" | "urgent";
 export type DeadlineRisk = "none" | "at_risk" | "missed" | "impact";
 export type FailureNoticeState =
-  "none" | "natural_chat" | "urgent_pending" | "urgent_noticing" | "urgent_noticed" | "state_only" | "reconcile_only" | "recovered";
+  "none" | "natural_chat" | "urgent_pending" | "urgent_noticing" | "urgent_noticed" | "state_only" | "reconcile_only" | "superseded" | "recovered";
 export type FailureHandoff = "none" | "unknown" | "known";
 
 export interface FailureClassification {
@@ -122,8 +122,8 @@ export function registerFailure(input: RegisterFailureInput): RegisterFailureRes
     );
     // A new failure version supersedes an older pending notice for the same
     // key: the older version can no longer be claimed.
-    tx.db.prepare(`UPDATE w12_failure_notice SET notice_state = 'state_only', updated_at = ?
-      WHERE failure_key = ? AND failure_version != ? AND notice_state = 'urgent_pending'`)
+    tx.db.prepare(`UPDATE w12_failure_notice SET notice_state = 'superseded', updated_at = ?
+      WHERE failure_key = ? AND failure_version != ? AND notice_state IN ('urgent_pending', 'state_only')`)
       .run(now, input.failureKey, input.failureVersion);
     const row = tx.db.prepare(
       "SELECT * FROM w12_failure_notice WHERE failure_key = ? AND failure_version = ?",
@@ -309,6 +309,9 @@ export function claimFailureNotice(
       return {
         outcome: "state_only" as const, reason: "external_handoff_unknown_reconcile_only", notice: null, failure,
       };
+    }
+    if (failure.noticeState === "superseded") {
+      return { outcome: "denied" as const, reason: "superseded_failure_version", notice: null, failure };
     }
     if (failure.noticeState !== "urgent_pending" && failure.noticeState !== "state_only") {
       return { outcome: "denied" as const, reason: "no_notice_due", notice: null, failure };

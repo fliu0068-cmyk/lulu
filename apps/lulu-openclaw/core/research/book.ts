@@ -1170,6 +1170,17 @@ export class ResearchBook {
     );
   }
 
+  #recordFitsPlan(record: ResearchSourceRecord, plan: ResearchSourcePlanRecord): boolean {
+    if (!plan.origins.includes(record.origin)) return false;
+    if (plan.sourceIds.length > 0 && !plan.sourceIds.includes(record.sourceId)) return false;
+    if (!plan.sourceTypes.includes(record.sourceType)) return false;
+    if (plan.applicableWindow !== null) {
+      const stamp = record.applicableAt ?? record.publishedAt;
+      if (stamp === null || stamp < plan.applicableWindow.from || stamp > plan.applicableWindow.to) return false;
+    }
+    return true;
+  }
+
   /** Copy already-current source records/evidence into a derived/merged
    *  question and recompute its claim support under its own W01 subject. */
   #transferEvidenceTx(tx: LayerTx, target: ResearchQuestionRecord, sourceQuestionIds: readonly string[], at: number): void {
@@ -1184,11 +1195,28 @@ export class ResearchBook {
         if (!existing || num(row.updated_at) > num(existing.updated_at)) docs.set(url, row);
       }
     }
+    // Reconcile any links the destination already held before its plan was
+    // narrowed/merged. Evidence outside the destination scope is revoked and
+    // its link invalidated so an old parent finding cannot survive a split.
+    const existingLinks = tx.db.prepare(`SELECT * FROM research_evidence_link
+      WHERE question_id = ? AND state = 'current'`).all(target.questionId) as Row[];
+    for (const row of existingLinks) {
+      const link = this.#linkFromRow(row);
+      const doc = tx.db.prepare("SELECT record_json FROM research_document WHERE question_id = ? AND canonical_url = ?")
+        .get(target.questionId, link.canonicalUrl) as Row | undefined;
+      const docRecord = doc ? parseJson<ResearchSourceRecord | null>(doc.record_json, null) : null;
+      if (docRecord && this.#recordFitsPlan(docRecord, target.sourcePlan)) continue;
+      this.#revokeLinkEvidenceTx(tx, link, at);
+      tx.db.prepare(`UPDATE research_evidence_link SET state = 'invalid', updated_at = ?, row_version = row_version + 1
+        WHERE question_id = ? AND claim_ref = ? AND canonical_url = ?`)
+        .run(at, target.questionId, link.claimRef, link.canonicalUrl);
+    }
     const records: ResearchSourceRecord[] = [];
     const items: ResearchSourceItem[] = [];
     for (const row of docs.values()) {
       const record = parseJson<ResearchSourceRecord | null>(row.record_json, null);
       if (!record || !record.canonicalUrl) continue;
+      if (!this.#recordFitsPlan(record, target.sourcePlan)) continue;
       records.push(record);
       items.push({
         state: "found", canonicalUrl: record.canonicalUrl, sourceId: record.sourceId,

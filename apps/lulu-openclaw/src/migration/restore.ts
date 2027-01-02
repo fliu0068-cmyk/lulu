@@ -111,9 +111,10 @@ function applyJournalIncrement(tx: LayerTx, increment: Increment, now: number): 
       db.exec("CREATE TABLE IF NOT EXISTS grant_term_v2 (grant_id TEXT PRIMARY KEY, term_kind TEXT NOT NULL, term_source TEXT NOT NULL, expires_at INTEGER, next_review_at INTEGER, received_at INTEGER, version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
       upsertRow(db, "grant_term_v2", payload.term as Row);
     }
-    if (payload.controlTerm) {
+    if (payload.controlTerm || payload.grant) {
       db.exec(controlsSchema);
-      upsertRow(db, "control_grant_term", payload.controlTerm as Row);
+      if (payload.grant) upsertRow(db, "control_grant", payload.grant as Row);
+      if (payload.controlTerm) upsertRow(db, "control_grant_term", payload.controlTerm as Row);
     }
     return;
   }
@@ -316,9 +317,11 @@ export function journalGrantTerm(store: LayerStore, grantId: string, journalFile
     ? rowOrUndefined(store.db, "SELECT * FROM grant_term_v2 WHERE grant_id = ?", grantId) : undefined;
   const controlTerm = has(store.db, "control_grant_term")
     ? rowOrUndefined(store.db, "SELECT * FROM control_grant_term WHERE grant_id = ?", grantId) : undefined;
-  if (!term && !controlTerm) return null;
+  const grant = has(store.db, "control_grant")
+    ? rowOrUndefined(store.db, "SELECT * FROM control_grant WHERE id = ?", grantId) : undefined;
+  if (!term && !controlTerm && !grant) return null;
   return appendIncrement(journalFile, "term", {
-    ...(term ? { term } : {}), ...(controlTerm ? { controlTerm } : {}),
+    ...(term ? { term } : {}), ...(controlTerm ? { controlTerm } : {}), ...(grant ? { grant } : {}),
   }, now);
 }
 
