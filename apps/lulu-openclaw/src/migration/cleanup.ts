@@ -572,18 +572,55 @@ function w11Cleanup(tx: LayerTx, now: number): number {
 function blockInvalidTx(tx: LayerTx, now: number): number {
   const db = tx.db;
   let changed = 0;
-  if (has(db, "replay_mark") && has(db, "evidence_use")) {
-    for (const row of db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[]) {
-      const root = String(row.key).slice("evidence_root:".length);
+  const roots = has(db, "replay_mark")
+    ? (db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[])
+      .map((row) => String(row.key).slice("evidence_root:".length))
+    : [];
+  const pending: { kind: "evidence" | "derived"; id: string; revision: number }[] = [];
+  for (const root of roots) {
+    if (has(db, "evidence_use")) {
       changed += Number(db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
         WHERE root_id = ? AND state = 'current'`).run(now, root).changes);
+      for (const row of db.prepare("SELECT id, revision FROM evidence_use WHERE root_id = ?").all(root) as Row[]) {
+        pending.push({ kind: "evidence", id: String(row.id), revision: Number(row.revision) });
+      }
     }
-  }
-  if (has(db, "replay_mark") && has(db, "derived_object")) {
-    for (const row of db.prepare("SELECT key FROM replay_mark WHERE key LIKE 'evidence_root:%'").all() as Row[]) {
-      const root = String(row.key).slice("evidence_root:".length);
+    if (has(db, "derived_object")) {
       changed += Number(db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
         WHERE state = 'current' AND (payload LIKE ? OR id = ?)`).run(now, `%${root}%`, root).changes);
+      for (const row of db.prepare("SELECT id, revision FROM derived_object WHERE payload LIKE ? OR id = ?").all(`%${root}%`, root) as Row[]) {
+        pending.push({ kind: "derived", id: String(row.id), revision: Number(row.revision) });
+      }
+    }
+  }
+  // A late/restored dependent may name only the evidence id in its payload
+  // while the replay mark is keyed by root. Follow the recorded support graph
+  // so an invalid basis cannot leave a current dependent readable before W09
+  // reconciles it (and before W12 physically cleans anything).
+  if (pending.length > 0 && has(db, "derived_object") && has(db, "support_member") && has(db, "support_group")) {
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const item = pending.shift()!;
+      const marker = `${item.kind}:${item.id}@${item.revision}`;
+      if (seen.has(marker)) continue;
+      seen.add(marker);
+      const dependents = db.prepare(`SELECT DISTINCT g.owner_type AS type, g.owner_id AS id, g.owner_revision AS revision
+        FROM support_member m
+        JOIN support_group g ON g.id = m.group_id
+        JOIN derived_object d ON d.type = g.owner_type AND d.id = g.owner_id AND d.revision = g.owner_revision
+        WHERE m.member_type = ? AND m.member_id = ? AND m.member_revision = ? AND d.state = 'current'`)
+        .all(item.kind, item.id, item.revision) as Row[];
+      for (const dependent of dependents) {
+        const revision = Number(dependent.revision);
+        const updated = db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_at = COALESCE(invalidated_at, ?)
+          WHERE type = ? AND id = ? AND revision = ? AND state = 'current'`)
+          .run(now, String(dependent.type), String(dependent.id), revision);
+        const count = Number(updated.changes);
+        if (count > 0) {
+          changed += count;
+          pending.push({ kind: "derived", id: String(dependent.id), revision });
+        }
+      }
     }
   }
   if (has(db, "opening_invitation") && has(db, "opening_attempt")) {
@@ -851,19 +888,30 @@ function cleanupOutcome(store: LayerStore, processed: number, halted: boolean): 
 
 /** Startup/readiness expiry cleanup. Expired evidence and every derived/
  * interest/research/reflection/draft copy are processed in one transaction
- * before a capability opens for reads. */
+ * before a capability opens for reads. The 2.1 order is self-contained so a
+ * standalone, startup, periodic or post-restore caller cannot delete an old
+ * basis before invalid content is blocked and W09 has reconciled/recomputed
+ * against what remains: block -> W09 reconcile -> W12 physical cleanup. */
 export function runExpiryCleanup(store: LayerStore, options: CleanupRunOptions = {}): { state: CleanupState; deleted: number } {
   const now = options.now ?? Date.now;
   const retention = options.retention ?? {};
   const at = now();
+  // Explicit run id: two runs at the same fixed clock tick must not select or
+  // update each other through ORDER BY requested_at/run_id.
+  const runId = "expiry:" + randomUUID();
   let deleted = 0;
   store.transaction((tx) => {
     ensureW12(tx.db);
-    const runId = "expiry";
     tx.db.prepare(`INSERT INTO w12_cleanup_run(run_id, kind, state, requested_at, updated_at, cursor, steps_json, selectors_json, deleted_json, notes_json)
-      VALUES (? || ':' || strftime('%s','now') || ':' || abs(random() % 100000), 'expiry', 'clearing', ?, ?, 0, ?, '{}', '{}', '[]')`)
+      VALUES (?, 'expiry', 'clearing', ?, ?, 0, ?, '{}', '{}', '[]')`)
       .run(runId, at, at, JSON.stringify(CLEANUP_EXPIRY_STEPS));
-    const row = tx.db.prepare("SELECT * FROM w12_cleanup_run WHERE kind = 'expiry' ORDER BY requested_at DESC, run_id DESC LIMIT 1").get() as Row;
+    // Refuse reads of revoked/withdrawn/superseded content first, including
+    // late data that arrived with a replay mark (old backup or racing writer).
+    const blocked = blockInvalidTx(tx, at);
+    // W09 reconciles/recomputes from remaining independent support while the
+    // old (invalid) basis still exists; nothing here may revive invalid rows.
+    const reconciled = w09Reconcile(store, at);
+    deleted += blocked;
     deleted += w01Invalidated(tx, at);
     deleted += w01Tasks(tx, at);
     deleted += w06Cleanup(tx, at, retention);
@@ -872,12 +920,12 @@ export function runExpiryCleanup(store: LayerStore, options: CleanupRunOptions =
     deleted += w10Cleanup(tx, at, retention);
     deleted += w11Cleanup(tx, at);
     tx.db.prepare("INSERT INTO w12_cleanup_step(run_id, step, state, detail, updated_at) VALUES (?, 'expiry', 'done', ?, ?)")
-      .run(String(row.run_id), `deleted=${deleted}`, at);
+      .run(runId, `blocked=${blocked};w09_reconcile=${reconciled.tasks}/${reconciled.rebuilt}/${reconciled.suspended}/${reconciled.retired};deleted=${deleted};phase_order=block_invalid>w09_reconcile>w12_cleanup`, at);
     tx.db.prepare("UPDATE w12_cleanup_run SET cursor = 1, deleted_json = ?, updated_at = ? WHERE run_id = ?")
-      .run(JSON.stringify({ expiry: deleted }), at, String(row.run_id));
+      .run(JSON.stringify({ expiry: deleted }), at, runId);
     const copiesDone = tx.db.prepare("SELECT count(*) AS n FROM w12_cleanup_copy WHERE state = 'unverified'").get() as Row;
     const state = Number(copiesDone.n) > 0 ? "partial" : "complete";
-    tx.db.prepare("UPDATE w12_cleanup_run SET state = ? WHERE run_id = ?").run(state, String(row.run_id));
+    tx.db.prepare("UPDATE w12_cleanup_run SET state = ? WHERE run_id = ?").run(state, runId);
   });
   return { state: cleanupStatus(store).state, deleted };
 }

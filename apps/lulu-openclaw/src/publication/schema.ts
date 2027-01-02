@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS publication_attempt_context (
   effective_version TEXT,
   target TEXT,
   content_key TEXT,
+  recipient_ref TEXT,
   required_grants_json TEXT,
   route_signal TEXT NOT NULL DEFAULT 'unknown',
   visibility TEXT NOT NULL DEFAULT 'unknown',
@@ -79,6 +80,13 @@ CREATE TABLE IF NOT EXISTS publication_attempt_context (
   delivery_claimed_at INTEGER,
   delivery_claim_state TEXT,
   delivery_aborted_reason TEXT,
+  external_decision TEXT,
+  external_reason TEXT,
+  external_snapshot_json TEXT,
+  external_checked_at INTEGER,
+  external_recovery INTEGER NOT NULL DEFAULT 0,
+  suppressed INTEGER,
+  suppression_reason TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -169,5 +177,11 @@ CREATE TABLE IF NOT EXISTS publication_correction (
     ["policy_revision", "INTEGER"], ["session_epoch", "TEXT"], ["input_seq", "INTEGER"],
     ["day_id", "TEXT"], ["content_event_id", "TEXT"], ["effective_version", "TEXT"],
     ["visibility", "TEXT NOT NULL DEFAULT 'unknown'"], ["route_signal", "TEXT NOT NULL DEFAULT 'unknown'"],
+  ]);
+  ensureColumns(db, "publication_attempt_context", [
+    ["recipient_ref", "TEXT"], ["external_decision", "TEXT"], ["external_reason", "TEXT"],
+    ["external_snapshot_json", "TEXT"], ["external_checked_at", "INTEGER"],
+    ["external_recovery", "INTEGER NOT NULL DEFAULT 0"], ["suppressed", "INTEGER"],
+    ["suppression_reason", "TEXT"],
   ]);
 }

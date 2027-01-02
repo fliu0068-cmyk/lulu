@@ -7,7 +7,9 @@ import {
   type OpeningProposal, type Receipt, type ReflectionRecomputeReport, type ResearchBook,
   type ResearchCycleResult, type Turn, ReflectionBook, runReflectionRecompute,
   type ResearchBookOptions, type RegistrationRecord, type DelegationDecisionRecord,
-  type ResearchRegistrationPlan,
+  type ResearchRegistrationPlan, type OpeningExternalSyncResult, type OpeningExternalSyncState,
+  type ResearchSplitInput, type ResearchMergeInput, type ResearchReviseInput,
+  type ResearchEvolutionResult, type ResearchQuestionRecord, type ResearchResumeOptions,
 } from "../core/index.ts";
 import {
   layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
@@ -30,7 +32,14 @@ import {
 } from "./migration/index.ts";
 import {
   ownerQuery, redactedDiagnostics, type OwnerQueryResult, type RedactedDiagnostics,
+  channelStatusQuery, notificationDedupeQuery, type ChannelStatusSnapshot, type NotificationDedupe,
+  registerFailure, recoverFailure, claimFailureNotice, confirmFailureNotice, releaseFailureNotice,
+  type FailureHandoff, type DeadlineRisk, type FailureNoticeState, type FailureRecord,
+  type NoticeClaimResult, type RegisterFailureResult, type FailureUrgency,
 } from "./status/index.ts";
+import type {
+  PublicationDeliveryRecord, PublicationPreDeliveryDecision, PublicationPreDeliveryInput,
+} from "./publication/index.ts";
 
 type Runtime = OpenClawPluginApi["runtime"];
 type System = Runtime["system"];
@@ -90,10 +99,21 @@ export interface Port {
 export type ResearchSchedulerLike = Pick<ResearchBook, "cycle" | "abort" | "sessionReset"> & {
   processRegistrations?: ResearchBook["processRegistrations"];
   registrationPlan?: NonNullable<ResearchBookOptions["registrationPlan"]>;
+  /** W08 question-evolution host path (optional so old injected schedulers
+   *  keep working unchanged). */
+  questions?: ResearchBook["questions"];
+  splitQuestion?: ResearchBook["splitQuestion"];
+  mergeQuestions?: ResearchBook["mergeQuestions"];
+  pauseQuestion?: ResearchBook["pauseQuestion"];
+  resumeQuestion?: ResearchBook["resumeQuestion"];
+  finishQuestion?: ResearchBook["finishQuestion"];
+  reviseQuestion?: ResearchBook["reviseQuestion"];
+  evolution?: ResearchBook["evolution"];
 };
 
 export type OpeningSchedulerLike = Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
-  & Partial<Pick<OpeningBook, "proposals" | "attempts">>;
+  & Partial<Pick<OpeningBook,
+    "proposals" | "attempts" | "refreshExternalSync" | "externalSyncState" | "externalSyncStates">>;
 
 export interface ServiceResearchOptions {
   /**
@@ -156,6 +176,13 @@ export interface PublicationScheduler {
     readonly referencesRevoked?: number; readonly attempts?: readonly string[];
   };
   attempts?(): unknown[];
+  /** W11 pre-delivery gate for a host queue with a real pre-channel hook. */
+  reviewBeforeDelivery?(attemptId: string, input?: PublicationPreDeliveryInput): Promise<PublicationPreDeliveryDecision>;
+  claimPreDelivery?(attemptId: string, input?: PublicationPreDeliveryInput): Promise<PublicationPreDeliveryDecision>;
+  releaseDeliveryClaim?(attemptId: string, claimId: string, reason?: string): PublicationPreDeliveryDecision;
+  finishDeliveryClaim?(attemptId: string, claimId: string): PublicationPreDeliveryDecision;
+  deliveryRecord?(attemptId: string): PublicationDeliveryRecord | null;
+  deliveryRecords?(): PublicationDeliveryRecord[];
   abort?(): void;
 }
 
@@ -358,6 +385,9 @@ export class Service {
         const period = (options.research.intervalMinutes ?? 30) * 60_000;
         // Research is scheduled even when preview openings are disabled.
         port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+        // W08: startup question-evolution review (authorization loss closes
+        // the question; no background renewal or new handoff).
+        this.#evolveResearch(port);
       }
     }
     if (options.openings) {
@@ -875,6 +905,9 @@ export class Service {
     try {
       const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
       if (result.wake !== "idle") port.log("research-" + result.wake);
+      // W08 review path: an authority loss closes the question before late
+      // results can be handed off. Ordinary rounds never auto-renew a term.
+      this.#evolveResearch(port);
       return result;
     } catch {
       port.log("research-unavailable");
@@ -882,6 +915,85 @@ export class Service {
     } finally {
       if (this.#researchRun === controller) this.#researchRun = undefined;
     }
+  }
+
+  /**
+   * W08 question-evolution review through the real research scheduler. The
+   * only automatic action is finishing a question whose W03 grant was
+   * revoked/expired or restricted: that blocks old to-dos and late results
+   * without creating or renewing any authorization. Split/merge/revise/resume
+   * remain explicit host calls (see the methods below) and are never inferred
+   * from a background cycle.
+   */
+  #evolveResearch(port: Port): number {
+    const scheduler = this.#research;
+    if (!scheduler?.questions || !scheduler.finishQuestion) return 0;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return 0;
+    let finished = 0;
+    try {
+      const book = new ControlBook(handle.store, { now: port.now });
+      const questions = scheduler.questions();
+      for (const question of questions) {
+        if (question.status !== "open" && question.status !== "waiting") continue;
+        const target = question.grantTarget;
+        if (!target || target === "*") continue;
+        let lost: string | null = null;
+        try {
+          const decision = book.evaluate({ target, purpose: "research" });
+          if (!decision.allowed) {
+            const reason = decision.reason ?? "";
+            if (reason === "grant_expired" || reason === "grant_revoked" || reason === "grant_missing"
+              || reason === "identity_mismatch" || reason.startsWith("restricted:")) lost = reason;
+          }
+        } catch {
+          continue;
+        }
+        if (lost === null) continue;
+        try {
+          const result = scheduler.finishQuestion(question.questionId, { reason: "host:" + lost });
+          if (result.outcome === "applied") {
+            finished += 1;
+            port.log("research-evolution-finish:" + lost);
+          }
+        } catch {
+          // The next startup/cycle retries the idempotent finish.
+        }
+      }
+    } catch {
+      port.log("research-evolution-unavailable");
+    }
+    return finished;
+  }
+
+  /** Explicit host entries for W08 question evolution. Every result is
+   *  re-authorized by W08 against the current W03 grant and budget. */
+  splitResearchQuestion(questionId: string, input: ResearchSplitInput): ResearchEvolutionResult | undefined {
+    return this.#research?.splitQuestion?.(questionId, input);
+  }
+
+  mergeResearchQuestions(primaryQuestionId: string, input: ResearchMergeInput): ResearchEvolutionResult | undefined {
+    return this.#research?.mergeQuestions?.(primaryQuestionId, input);
+  }
+
+  pauseResearchQuestion(questionId: string, reason: string): boolean | undefined {
+    return this.#research?.pauseQuestion?.(questionId, reason);
+  }
+
+  resumeResearchQuestion(questionId: string, options: ResearchResumeOptions = {}) {
+    return this.#research?.resumeQuestion?.(questionId, options);
+  }
+
+  finishResearchQuestion(questionId: string, input: { reason?: string; now?: number } = {}): ResearchEvolutionResult | undefined {
+    return this.#research?.finishQuestion?.(questionId, input);
+  }
+
+  reviseResearchQuestion(questionId: string, input: ResearchReviseInput): ResearchEvolutionResult | undefined {
+    return this.#research?.reviseQuestion?.(questionId, input);
+  }
+
+  researchQuestions(): ResearchQuestionRecord[] {
+    return this.#research?.questions?.() ?? [];
   }
 
   /**
@@ -893,9 +1005,10 @@ export class Service {
     if (!this.#executionReady("opening")) return;
     const scheduler = this.#openings;
     if (!scheduler || this.#closed || this.#openingsRun || port.signal.aborted) return;
-    // W03 → W10/W11: withdraw stale proposals/invitations after a stop/revoke
-    // before competing or reconciling.
-    this.#enforceWithdrawals();
+    // Recovery order before any re-evaluation: expiry/cleanup and stop/revoke
+    // withdrawal first. Rebind/route/expiry/mute are also checked from the
+    // fresh host policy snapshot by W10/W11.
+    this.#recoverBeforeChannel();
     const controller = new AbortController();
     this.#openingsRun = controller;
     try {
@@ -903,8 +1016,25 @@ export class Service {
       if (["say", "defer", "skip", "blocked", "silent"].includes(result.outcome)) {
         port.log("openings-" + result.outcome + (result.reason ? ":" + result.reason : ""));
       }
+      // If a host policy provider is installed, record the W10 decisions-08/09
+      // state for the selected proposal even when W11 later blocks. No
+      // external delivery is requested by this read-only evaluation.
+      if (result.outcome === "say" && result.proposal && scheduler.refreshExternalSync) {
+        try {
+          const external = await scheduler.refreshExternalSync({
+            proposalId: result.proposal.proposalId,
+            signal: AbortSignal.any([port.signal, controller.signal]),
+          });
+          port.log("openings-external-" + external.decision
+            + (external.reason ? ":" + external.reason : ""));
+        } catch {
+          port.log("openings-external-unavailable");
+        }
+      }
       if (result.outcome === "say" && result.proposal && this.#publication) {
         try {
+          // Last-moment withdrawal/expiry before the irreversible host call.
+          this.#enforceWithdrawals();
           const published = await this.#publication.publish(result.proposal, {
             signal: AbortSignal.any([port.signal, controller.signal]),
           });
@@ -931,7 +1061,7 @@ export class Service {
     if (!this.#executionReady("opening")) return;
     const publisher = this.#publication;
     if (!publisher?.reconcile || this.#closed || this.#publicationRun || port.signal.aborted) return;
-    this.#enforceWithdrawals();
+    this.#recoverBeforeChannel();
     const controller = new AbortController();
     this.#publicationRun = controller;
     try {
@@ -950,6 +1080,13 @@ export class Service {
    * re-sends; handed-off attempts keep their reconciliation evidence. Holds
    * (temporary ambiguity/pending verification) are not withdrawals.
    */
+  #recoverBeforeChannel(): void {
+    // W12 expiry/cleanup first, then W03 stop/revoke withdrawal. Both are
+    // idempotent and run before W10/W11 re-evaluate a candidate or attempt.
+    this.#maintain(this.#port);
+    this.#enforceWithdrawals();
+  }
+
   #enforceWithdrawals(): number {
     if (this.#withdrawing || this.#closed) return 0;
     const publisher = this.#publication;
@@ -1020,6 +1157,143 @@ export class Service {
       return result;
     } catch {
       return { outcome: "unavailable", reason: "withdraw_failed", cancelled: 0, invitationsWithdrawn: 0, referencesRevoked: 0 };
+    }
+  }
+
+  // ---- W11 pre-delivery gate (host queue hook) -----------------------------
+  //
+  // The locked OpenClaw postSessionNotice queue has no pre-channel callback,
+  // so product WeChat delivery stays closed. These entries expose the
+  // revalidated claim for a host/fake queue that does have one. They never
+  // call the channel and never retry an unknown handoff.
+  #preDeliveryUnavailable(attemptId: string): PublicationPreDeliveryDecision {
+    return {
+      outcome: "invalid", reason: "pre_delivery_unavailable", attemptId, checks: { gate: "unavailable" },
+      claimId: null, requiredCall: null, externalDecision: null, externalReason: null,
+    };
+  }
+
+  async reviewBeforeDelivery(
+    attemptId: string, input: PublicationPreDeliveryInput = {},
+  ): Promise<PublicationPreDeliveryDecision> {
+    const publisher = this.#publication;
+    if (!publisher?.reviewBeforeDelivery) return this.#preDeliveryUnavailable(attemptId);
+    try {
+      return await publisher.reviewBeforeDelivery(attemptId, input);
+    } catch {
+      return { ...this.#preDeliveryUnavailable(attemptId), reason: "pre_delivery_review_failed" };
+    }
+  }
+
+  async claimPreDelivery(
+    attemptId: string, input: PublicationPreDeliveryInput = {},
+  ): Promise<PublicationPreDeliveryDecision> {
+    const publisher = this.#publication;
+    if (!publisher?.claimPreDelivery) return this.#preDeliveryUnavailable(attemptId);
+    try {
+      return await publisher.claimPreDelivery(attemptId, input);
+    } catch {
+      return { ...this.#preDeliveryUnavailable(attemptId), reason: "pre_delivery_claim_failed" };
+    }
+  }
+
+  releaseDeliveryClaim(attemptId: string, claimId: string, reason = "before_call_abandoned"): PublicationPreDeliveryDecision {
+    const publisher = this.#publication;
+    if (!publisher?.releaseDeliveryClaim) return this.#preDeliveryUnavailable(attemptId);
+    try {
+      return publisher.releaseDeliveryClaim(attemptId, claimId, reason);
+    } catch {
+      return { ...this.#preDeliveryUnavailable(attemptId), reason: "pre_delivery_release_failed" };
+    }
+  }
+
+  finishDeliveryClaim(attemptId: string, claimId: string): PublicationPreDeliveryDecision {
+    const publisher = this.#publication;
+    if (!publisher?.finishDeliveryClaim) return this.#preDeliveryUnavailable(attemptId);
+    try {
+      return publisher.finishDeliveryClaim(attemptId, claimId);
+    } catch {
+      return { ...this.#preDeliveryUnavailable(attemptId), reason: "pre_delivery_finish_failed" };
+    }
+  }
+
+  deliveryRecord(attemptId: string): PublicationDeliveryRecord | null {
+    try {
+      return this.#publication?.deliveryRecord?.(attemptId) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  deliveryRecords(): PublicationDeliveryRecord[] {
+    try {
+      return this.#publication?.deliveryRecords?.() ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  // ---- W12 failure state / notice gate (host entry) ------------------------
+
+  /** Record a failure through the host Service. Ordinary failures stay in
+   *  natural chat; urgent ones may be claimed once on an already-authorized
+   *  available entry. Never opens a channel by itself. */
+  registerFailure(input: {
+    failureKey: string; failureVersion: string; reason: string; nextCondition?: string | null;
+    explicitDeadline?: number | null; highImpact?: boolean; deadlineRisk?: DeadlineRisk;
+    externalHandoff?: FailureHandoff; authorizedEntryAvailable?: boolean;
+  }): RegisterFailureResult | undefined {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || this.#closed) return undefined;
+    try {
+      return registerFailure({ store: handle.store, now: this.#port.now(), ...input });
+    } catch {
+      return undefined;
+    }
+  }
+
+  recoverFailure(failureKey: string, failureVersion: string): FailureRecord | null {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || this.#closed) return null;
+    try {
+      return recoverFailure(handle.store, failureKey, failureVersion, this.#port.now()).failure;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Claim at most one urgent notice. `available` and `authorized` are host
+   *  facts: unknown/absent entry authority yields owner-visible status only. */
+  claimFailureNotice(input: {
+    failureKey: string; failureVersion: string;
+    entry: { available: boolean; authorized: boolean; endpoint?: string };
+  }): NoticeClaimResult | undefined {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || this.#closed) return undefined;
+    try {
+      return claimFailureNotice(handle.store, input.failureKey, input.failureVersion, input.entry, this.#port.now());
+    } catch {
+      return undefined;
+    }
+  }
+
+  confirmFailureNotice(failureKey: string, failureVersion: string, endpoint: string) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || this.#closed) return undefined;
+    try {
+      return confirmFailureNotice(handle.store, failureKey, failureVersion, endpoint, this.#port.now());
+    } catch {
+      return undefined;
+    }
+  }
+
+  releaseFailureNotice(failureKey: string, failureVersion: string) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle || this.#closed) return undefined;
+    try {
+      return releaseFailureNotice(handle.store, failureKey, failureVersion, this.#port.now());
+    } catch {
+      return undefined;
     }
   }
 
@@ -1095,6 +1369,31 @@ export class Service {
     return this.#cleanup;
   }
 
+  /**
+   * W12 read-only channel readiness/failure/delivery view and notification
+   * de-duplication. Every statement is a SELECT; this never enables WeChat,
+   * claims a notice, reconciles or sends anything.
+   */
+  channelStatus(): ChannelStatusSnapshot | null {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return null;
+    try {
+      return channelStatusQuery(handle.store, { now: this.#port.now() });
+    } catch {
+      return null;
+    }
+  }
+
+  notificationDedupe(): NotificationDedupe | null {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return null;
+    try {
+      return notificationDedupeQuery(handle.store);
+    } catch {
+      return null;
+    }
+  }
+
   /** Owner-only, read-only status view. Nothing is returned unless the host
    * authenticated the current owner and binding for this exact store. */
   ownerStatus(input: {
@@ -1102,16 +1401,22 @@ export class Service {
     scopeRef?: string;
     bindingEpoch?: string;
     currentBindingEpoch?: string;
-  }): OwnerQueryResult {
+  }): OwnerQueryResult & { channel: ChannelStatusSnapshot | null; notifications: NotificationDedupe | null } {
     const handle = this.#layer10?.storeHandle();
-    if (!handle) return { outcome: "denied", reason: "store_unavailable", view: null };
-    return ownerQuery({
+    if (!handle) {
+      return { outcome: "denied", reason: "store_unavailable", view: null, channel: null, notifications: null };
+    }
+    const base = ownerQuery({
       store: handle.store, now: this.#port.now(), ownerVerified: input.ownerVerified,
       ...(input.scopeRef !== undefined ? { scopeRef: input.scopeRef } : {}),
       ...(input.bindingEpoch !== undefined ? { bindingEpoch: input.bindingEpoch } : {}),
       ...(input.currentBindingEpoch !== undefined ? { currentBindingEpoch: input.currentBindingEpoch } : {}),
       capabilities: this.#readinessBoard.status(),
     });
+    // The W12 channel read-out is owner-visible only after the same owner and
+    // binding checks; a denied query gets no channel facts.
+    if (base.outcome !== "applied") return { ...base, channel: null, notifications: null };
+    return { ...base, channel: this.channelStatus(), notifications: this.notificationDedupe() };
   }
 
   /**
@@ -1176,7 +1481,12 @@ export class Service {
         || status.view.grants.some((item) => item.target === target)
         || status.view.holds.some((item) => item.target === target)
         || status.view.restrictions.some((item) => item.target === target);
-      if (!known) return { outcome: "applied", reason: null, target, known: false, view: null };
+      if (!known) {
+        return {
+          outcome: "applied", reason: null, target, known: false, view: null,
+          channel: status.channel, notifications: status.notifications,
+        };
+      }
       const purposes = [...new Set([
         ...trace.grants.map((item) => item.purpose),
         ...trace.subscriptions.map((item) => item.purpose),
@@ -1200,7 +1510,7 @@ export class Service {
       });
       return {
         outcome: "applied", reason: null, target, known: true, view: status.view,
-        trace, states,
+        trace, states, channel: status.channel, notifications: status.notifications,
       };
     } catch {
       return { outcome: "denied", reason: "status_unavailable", view: null };
@@ -1208,10 +1518,40 @@ export class Service {
   }
 
   /** Redacted diagnostics: ids/enums/counts only, never content or paths. */
-  diagnostics(): RedactedDiagnostics | undefined {
+  diagnostics(): (RedactedDiagnostics & { readonly channel: Record<string, unknown> | null }) | undefined {
     const handle = this.#layer10?.storeHandle();
     if (!handle) return undefined;
-    return redactedDiagnostics(handle.store, this.#readinessBoard.status());
+    const base = redactedDiagnostics(handle.store, this.#readinessBoard.status());
+    let channel: Record<string, unknown> | null = null;
+    try {
+      const status = channelStatusQuery(handle.store, { now: this.#port.now() });
+      const notifications = notificationDedupeQuery(handle.store);
+      const readiness = status.readiness;
+      const decision = status.lastDecision;
+      channel = {
+        readOnly: true,
+        readiness: readiness ? {
+          observedAt: readiness.observedAt, fresh: readiness.fresh,
+          permission: readiness.permission, capability: readiness.capability,
+          eligibility: readiness.eligibility, availability: readiness.availability,
+          listener: readiness.listener, inbound: readiness.inbound, outbound: readiness.outbound,
+          muted: readiness.muted, petState: readiness.petState,
+          petObservedAt: readiness.petObservedAt, petFresh: readiness.petFresh,
+        } : null,
+        lastDecision: decision ? {
+          decision: decision.decision, reason: decision.reason,
+          source: decision.source, recovery: decision.recovery,
+        } : null,
+        decisionCount: status.decisions.length,
+        failureCount: status.failures.length,
+        urgentPending: notifications.urgentPending,
+        notificationGroups: notifications.groups.length,
+        deliveryCount: status.deliveries.length,
+      };
+    } catch {
+      channel = null;
+    }
+    return { ...base, channel };
   }
 
   allowed = (runId: string, sessionId: string) => {

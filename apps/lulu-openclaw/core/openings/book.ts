@@ -20,7 +20,9 @@ import {
 import { digest, safeText, time } from "../policy.ts";
 import {
   OPENINGS_SCHEMA, OPENINGS_RULE_VERSION, OPENINGS_SCHEMA_VERSION, OPENING_INVITATION_COLUMN_MIGRATIONS,
+  OPENING_EXTERNAL_COLUMN_MIGRATIONS,
 } from "./schema.ts";
+import { evaluateOpeningExternalSync } from "./external.ts";
 import {
   DEFAULT_CANDIDATE_VALUE, DEFAULT_OPENING_RULES, OPENING_ORIGINS,
   OPENING_VISIBILITY_EVIDENCE_SOURCES, OPENING_VISIBILITY_EVIDENCE_TRUSTS, openingRules,
@@ -32,6 +34,9 @@ import {
   type OpeningCooldownReport,
   type OpeningCompareInput, type OpeningCompareResult, type OpeningComparisonView,
   type OpeningDeferResult, type OpeningEligibilityExclusion, type OpeningExperienceMode,
+  type OpeningExternalDecision, type OpeningExternalPolicySnapshot, type OpeningExternalPolicyPort,
+  type OpeningExternalRefreshInput, type OpeningExternalSyncInput, type OpeningExternalSyncResult,
+  type OpeningExternalSyncState,
   type OpeningFeedbackInput, type OpeningFeedbackOutcome, type OpeningFeedbackRecord,
   type OpeningHostPorts, type OpeningImportOutcome, type OpeningImportResult,
   type OpeningInvitationDiagnostic, type OpeningInvitationEvidenceDisposition,
@@ -63,6 +68,10 @@ const str = (value: unknown): string => (value === null || value === undefined ?
 const nstr = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 const nnum = (value: unknown): number | null =>
   (value === null || value === undefined ? null : Number(value));
+
+function wholeMs(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string") return fallback;
@@ -202,6 +211,15 @@ export interface OpeningsOptions {
   readonly socialEnabled?: boolean;
   readonly experienceMode?: OpeningExperienceMode;
   readonly host?: OpeningHostPorts;
+  /**
+   * Explicit host/test policy port. Absent => no external-sync evaluation is
+   * requested by W10 and nothing is queued for WeChat. There is no live switch.
+   */
+  readonly externalPolicy?: OpeningExternalPolicyPort;
+  /** Freshness limit for a policy snapshot (default 60 s). */
+  readonly externalPolicyMaxAgeMs?: number;
+  /** Freshness limit for the trusted pet online/offline observation (default 60 s). */
+  readonly petFreshnessMs?: number;
 }
 
 // ------------------------------- internal shapes ----------------------------
@@ -326,6 +344,9 @@ export class OpeningBook {
   readonly #rules: Readonly<OpeningRules>;
   readonly #experienceMode: OpeningExperienceMode;
   readonly #host?: OpeningHostPorts;
+  readonly #externalPolicy?: OpeningExternalPolicyPort;
+  readonly #externalPolicyMaxAgeMs: number;
+  readonly #petFreshnessMs: number;
 
   constructor(options: OpeningsOptions) {
     this.#store = options.store;
@@ -336,6 +357,9 @@ export class OpeningBook {
     this.#reflection = options.reflection;
     this.#experienceMode = options.experienceMode ?? "enabled";
     this.#host = options.host;
+    this.#externalPolicy = options.externalPolicy;
+    this.#externalPolicyMaxAgeMs = wholeMs(options.externalPolicyMaxAgeMs, 60_000);
+    this.#petFreshnessMs = wholeMs(options.petFreshnessMs, 60_000);
     const state = options.store.state();
     const base = openingRules(options.rules);
     this.#rules = Object.freeze({
@@ -378,6 +402,14 @@ export class OpeningBook {
     if (addedBaseState) {
       // Old rows created from an unknown receipt keep their base state.
       tx.db.prepare("UPDATE opening_invitation SET base_state = 'unknown' WHERE response_state = 'unknown'").run();
+    }
+    for (const [table, migrations] of Object.entries(OPENING_EXTERNAL_COLUMN_MIGRATIONS)) {
+      const existing = new Set(
+        (tx.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((row) => str(row.name)),
+      );
+      for (const [name, ddl] of Object.entries(migrations)) {
+        if (!existing.has(name)) tx.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
+      }
     }
   }
 
@@ -487,6 +519,8 @@ export class OpeningBook {
       dayId: str(row.day_id),
       budgetRef: nstr(row.budget_ref),
       routeRef: nstr(row.route_ref),
+      routeRevision: nstr(row.route_revision),
+      channelBindingRef: nstr(row.channel_binding_ref),
       state: str(row.state),
       createdAt: num(row.created_at),
       updatedAt: num(row.updated_at),
@@ -2138,6 +2172,186 @@ export class OpeningBook {
     });
   }
 
+  // ---------------- external sync (decisions 08 / 09, C10@2.0) ---------------
+
+  /**
+   * Pure evaluation of the external-sync state machine against a host-proven
+   * policy snapshot. It reads current W10/W01 state only and never claims,
+   * counts, calls a channel or changes any row.
+   *
+   * The recovery order is explicit in `checks`: withdrawal, pending/
+   * unverified input, rebind, route/version, expiry, mute, then permission,
+   * capability, eligibility, unique listener, inbound/outbound health,
+   * availability and pet freshness.
+   */
+  evaluateExternalSync(input: OpeningExternalSyncInput): OpeningExternalSyncResult {
+    const at = input.at ?? this.#now();
+    const snapshot = input.snapshot ?? null;
+    const recovery = input.mode === "recovery";
+    const base = (decision: OpeningExternalDecision, reason: string | null, checks: Record<string, string>): OpeningExternalSyncResult => ({
+      decision, reason, proposalId: input.proposalId, attemptId: input.attemptId ?? null,
+      evaluatedAt: at, observedAt: snapshot && typeof snapshot.observedAt === "number" ? snapshot.observedAt : null,
+      recovery, checks, snapshot,
+    });
+    try {
+      if (!this.#hasSchema()) return base("blocked", "store_unavailable", { store: "missing" });
+      const row = this.#proposalRow(input.proposalId);
+      if (!row) return base("blocked", "proposal_missing", { proposal: "missing" });
+      const proposal = this.#proposalFromRow(row);
+      let attempt: { routeRevision: string | null; channelBindingRef: string | null } | null = null;
+      if (input.attemptId !== undefined) {
+        const link = this.#store.db.prepare("SELECT * FROM opening_attempt_link WHERE attempt_id = ?")
+          .get(input.attemptId) as Row | undefined;
+        if (!link) return base("blocked", "attempt_missing", { attempt: "missing" });
+        attempt = {
+          routeRevision: nstr(link.route_revision),
+          channelBindingRef: nstr(link.channel_binding_ref),
+        };
+      }
+      const invitationRow = input.attemptId !== undefined
+        ? this.#store.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?").get(input.attemptId) as Row | undefined
+        : undefined;
+      const invitation = invitationRow ? this.#invitationFromRow(invitationRow) : null;
+      const pendingInputs = this.#store.pendingInputCount();
+      const unverifiedInputs = this.#store.inboundEvents().filter((event) => event.status === "unverified").length;
+      if (!snapshot) return base("deferred_pending_recheck", "policy_unknown", { policy: "missing" });
+      const evaluated = evaluateOpeningExternalSync({
+        proposal, attempt, invitation, state: this.#store.state(), pendingInputs, unverifiedInputs,
+        snapshot, at, maxAgeMs: this.#externalPolicyMaxAgeMs, petMaxAgeMs: this.#petFreshnessMs,
+      });
+      return base(evaluated.decision, evaluated.reason, { ...evaluated.checks });
+    } catch {
+      return base("blocked", "store_unavailable", { store: "unavailable" });
+    }
+  }
+
+  /**
+   * Evaluate and persist the latest external-sync decision on the proposal
+   * (and, when claimed, the attempt link) so host callers and W12 can observe
+   * the final state. It never creates an attempt, placeholder or count.
+   */
+  recordExternalSync(input: OpeningExternalSyncInput): OpeningExternalSyncResult {
+    const at = input.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      const result = this.evaluateExternalSync({ ...input, at });
+      if (["proposal_missing", "attempt_missing", "store_unavailable"].includes(result.reason ?? "")) return result;
+      const snapshotJson = result.snapshot ? json(result.snapshot) : null;
+      const checksJson = json(result.checks);
+      const mode = input.mode ?? "initial";
+      tx.db.prepare(`UPDATE opening_proposal SET external_decision = ?, external_reason = ?,
+        external_evaluated_at = ?, external_mode = ?, external_snapshot_json = ?, external_checks_json = ?,
+        updated_at = ? WHERE proposal_id = ?`).run(
+        result.decision, result.reason, result.evaluatedAt, mode, snapshotJson, checksJson, at, input.proposalId,
+      );
+      if (input.attemptId !== undefined) {
+        tx.db.prepare(`UPDATE opening_attempt_link SET external_decision = ?, external_reason = ?,
+          external_evaluated_at = ?, external_mode = ?, external_snapshot_json = ?, external_checks_json = ?,
+          updated_at = ? WHERE attempt_id = ?`).run(
+          result.decision, result.reason, result.evaluatedAt, mode, snapshotJson, checksJson, at, input.attemptId,
+        );
+      }
+      return result;
+    });
+  }
+
+  /**
+   * Pull a fresh snapshot from the explicitly injected policy port, evaluate
+   * and persist it. Without a port (the production default) the result is a
+   * conservative deferral: nothing is queued, published or switched on.
+   */
+  async refreshExternalSync(input: OpeningExternalRefreshInput): Promise<OpeningExternalSyncResult> {
+    const at = input.at ?? this.#now();
+    const blocked = (decision: OpeningExternalDecision, reason: string): OpeningExternalSyncResult => ({
+      decision, reason, proposalId: input.proposalId, attemptId: input.attemptId ?? null,
+      evaluatedAt: at, observedAt: null, recovery: input.mode === "recovery", checks: { policy: "unavailable" },
+      snapshot: null,
+    });
+    if (!this.#externalPolicy) return blocked("deferred_pending_recheck", "policy_port_unavailable");
+    let snapshot: OpeningExternalPolicySnapshot | null = null;
+    try {
+      snapshot = await this.#externalPolicy({
+        proposalId: input.proposalId, attemptId: input.attemptId ?? null,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+    } catch {
+      snapshot = null;
+    }
+    if (!snapshot) return blocked("deferred_pending_recheck", "policy_unknown");
+    return this.recordExternalSync({
+      proposalId: input.proposalId, ...(input.attemptId !== undefined ? { attemptId: input.attemptId } : {}),
+      snapshot, at, mode: input.mode ?? "initial",
+    });
+  }
+
+  #externalStateFromRow(
+    row: Row | undefined, proposalId: string | null, attemptId: string | null,
+  ): OpeningExternalSyncState | null {
+    if (!row || str(row.external_decision) === "") return null;
+    const decision = str(row.external_decision) as OpeningExternalDecision;
+    if (!["not_requested", "sync", "main_only_fallback", "deferred_pending_recheck", "blocked"].includes(decision)) return null;
+    const snapshot = parseJson<OpeningExternalPolicySnapshot | null>(row.external_snapshot_json, null);
+    const checks = parseJson<Record<string, string>>(row.external_checks_json, {});
+    return {
+      proposalId: proposalId ?? str(row.proposal_id), attemptId,
+      decision, reason: nstr(row.external_reason), evaluatedAt: num(row.external_evaluated_at),
+      observedAt: snapshot && typeof snapshot.observedAt === "number" ? snapshot.observedAt : null,
+      recovery: str(row.external_mode) === "recovery", checks, snapshot,
+    };
+  }
+
+  /** Latest persisted external-sync state for one proposal or attempt. */
+  externalSyncState(input: { readonly proposalId?: string; readonly attemptId?: string }): OpeningExternalSyncState | null {
+    try {
+      if (!this.#hasSchema()) return null;
+      if (input.attemptId !== undefined) {
+        const link = this.#store.db.prepare("SELECT * FROM opening_attempt_link WHERE attempt_id = ?")
+          .get(input.attemptId) as Row | undefined;
+        const state = this.#externalStateFromRow(link, link ? str(link.proposal_id) : null, input.attemptId);
+        if (state) return state;
+        if (link) {
+          const proposal = this.#proposalRow(str(link.proposal_id));
+          return this.#externalStateFromRow(proposal, str(link.proposal_id), null);
+        }
+        return null;
+      }
+      if (input.proposalId !== undefined) {
+        return this.#externalStateFromRow(this.#proposalRow(input.proposalId), input.proposalId, null);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Recent persisted states, attempt rows first (most recently evaluated). */
+  externalSyncStates(limit = 50): OpeningExternalSyncState[] {
+    const max = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 50;
+    try {
+      if (!this.#hasSchema()) return [];
+      const links = this.#store.db.prepare(`SELECT * FROM opening_attempt_link
+        WHERE external_decision IS NOT NULL ORDER BY external_evaluated_at DESC, attempt_id LIMIT ?`)
+        .all(max) as Row[];
+      const out: OpeningExternalSyncState[] = [];
+      for (const link of links) {
+        const state = this.#externalStateFromRow(link, str(link.proposal_id), str(link.attempt_id));
+        if (state) out.push(state);
+      }
+      if (out.length < max) {
+        const proposals = this.#store.db.prepare(`SELECT * FROM opening_proposal
+          WHERE external_decision IS NOT NULL ORDER BY external_evaluated_at DESC, proposal_id LIMIT ?`)
+          .all(max) as Row[];
+        for (const row of proposals) {
+          const state = this.#externalStateFromRow(row, str(row.proposal_id), null);
+          if (state) out.push(state);
+        }
+      }
+      return out.slice(0, max);
+    } catch {
+      return [];
+    }
+  }
+
   // ------------------------------ attempts / invitations ---------------------
 
   recordAttempt(input: OpeningAttemptInput): OpeningAttemptOutcome {
@@ -2174,11 +2388,12 @@ export class OpeningBook {
       const dayId = localDateInZone(this.#rules.timeZone, at);
       tx.db.prepare(`INSERT INTO opening_attempt_link
         (attempt_id, proposal_id, candidate_id, content_event_id, version, content_key, class_id, origin, social,
-         attempted_at, day_id, budget_ref, route_ref, state, created_at, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+         attempted_at, day_id, budget_ref, route_ref, route_revision, channel_binding_ref, state, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         input.attemptId, input.proposalId, proposal.candidateId, proposal.contentEventId, proposal.version,
         proposal.contentKey, proposal.classId, proposal.origin, proposal.snapshot.candidate.social ? 1 : 0,
-        at, dayId, input.budgetRef ?? null, proposal.snapshot.route?.routeRef ?? null, state, at, at,
+        at, dayId, input.budgetRef ?? null, proposal.snapshot.route?.routeRef ?? null,
+        input.routeRevision ?? null, input.channelBindingRef ?? null, state, at, at,
       );
       tx.db.prepare("UPDATE opening_proposal SET state = 'consumed', revision = revision + 1, updated_at = ? WHERE proposal_id = ?")
         .run(at, input.proposalId);

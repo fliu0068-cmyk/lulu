@@ -370,3 +370,60 @@ channel or personal data):
   replaceable trial defaults in `DEFAULT_OPENING_RULES`; they are not claimed
   to be long-term calibrated values.
 - No independent review has been performed for W10; this is a self-check.
+
+## C10@2.0 external sync (decisions 08 / 09)
+
+`OpeningBook` adds a pure and persisted external-sync state machine. It never
+opens a channel, claims a placeholder or counts an opening; W11 remains the
+sole publisher and production external delivery stays closed by default.
+
+- **Injected policy port.** `new OpeningBook({ externalPolicy, externalPolicyMaxAgeMs?, petFreshnessMs? })`
+  or the per-call `evaluateExternalSync` / `recordExternalSync` /
+  `refreshExternalSync` APIs take an `OpeningExternalPolicySnapshot`.
+  The snapshot carries independent WeChat `permission`, at-time `eligibility`,
+  channel `capability`, unique `listener`, separate `inbound` / `outbound`
+  health, explicit `availability`, `binding` (`bindingEpoch`, `routeRef`,
+  `routeRevision`, optional `channelBindingRef`), `pet` (`state` + `observedAt`)
+  and `muted`. Missing/stale facts are unknown, never success. There is no live
+  product switch in W10.
+- **Decisions.** `sync` = all conditions qualify (main and WeChat for the same
+  selected opening). `not_requested` = no independent permission, capability
+  not ready or at-time ineligible; main may publish and external is
+  `not_requested` (never queued/backfilled). `main_only_fallback` = WeChat
+  confirmed unavailable and a fresh online pet: main only, never backfilled.
+  `deferred_pending_recheck` = confirmed unavailable with offline/unknown pet,
+  unknown availability/listener/health, stale policy, pending/unverified input
+  or mute-unknown: keep the selection re-evaluable, no placeholder/count.
+  `blocked` = withdrawn, rebound, route-changed, expired, muted or invalid
+  route version.
+- **Main-session-first ordering.** Withdrawal, pending/unverified input,
+  expiry, mute and policy freshness are checked first. Independent permission
+  (`not_requested`/`revoked`/`unverified`), capability not ready and at-time
+  ineligible return `not_requested` **before** any WeChat binding, route,
+  listener, health or pet check, so a conservative policy snapshot with no
+  WeChat binding/route never blocks the main session. Confirmed unavailable
+  with a fresh online pet returns `main_only_fallback` without requiring a
+  WeChat binding/route; confirmed unavailable with offline/unknown/stale pet
+  defers. Only the final `sync` branch requires valid binding,
+  route/routeRevision, channel binding, unique listener, healthy inbound/
+  outbound and fresh policy; unknown capability/eligibility/availability/
+  listener/health or stale policy still defers (never guessed). When WeChat is
+  available the pet state is irrelevant to sync.
+- **Recovery order.** Every evaluation checks, in order, withdrawal, pending/
+  unverified input, rebind, route/version, expiry, mute, then permission,
+  capability, eligibility, unique listener, inbound/outbound health,
+  availability and pet freshness. A stale route or binding never redirects old
+  content to a new account.
+- **Observability.** The latest decision is persisted on `opening_proposal`
+  and, once claimed, `opening_attempt_link` (additive nullable columns, lazy
+  ALTER; no new table and no W01 schema change). Read it with
+  `externalSyncState({ proposalId?, attemptId? })` and
+  `externalSyncStates(limit?)`. `status().revision` is not bumped by an
+  external evaluation: selection, placeholder and count stay exactly once.
+- **Reminders/default chat stay independent.** The evaluator is not wired into
+  the explicit-reminder or ordinary reply paths.
+
+`core/test/openings-d.test.ts` and `core/test/initiative-d.test.ts` cover the
+permission/capability/eligibility/listener/health/pet matrix, freshness,
+binding/route versions, mute, the recovery order, observability and the
+re-evaluable offline deferral.

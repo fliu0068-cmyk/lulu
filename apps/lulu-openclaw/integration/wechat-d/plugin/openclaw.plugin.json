@@ -1,0 +1,13 @@
+{
+  "id": "lulu",
+  "version": "1.0.0",
+  "channels": ["wechat-d-fake"],
+  "channelConfigs": {
+    "wechat-d-fake": {
+      "schema": { "type": "object", "additionalProperties": true },
+      "label": "WeChat D fake",
+      "description": "Test-only synthetic channel; never a real WeChat endpoint."
+    }
+  },
+  "configSchema": { "type": "object", "additionalProperties": true }
+}

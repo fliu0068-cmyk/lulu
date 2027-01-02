@@ -311,3 +311,62 @@ unknown, never guessed):
   withdrawn invitation or changed condition is denied; there is **no**
   automatic retry. The fixed OpenClaw host still needs wiring to call these
   from its persistent queue before the channel invocation (W13/E2).
+
+## C10@2.0 external sync and safe delivery records (L10-1231-D)
+
+- **Injected policy port (no live switch).**
+  `new PublicationBook({ externalPolicy })` accepts
+  `(input: { proposalId, attemptId, signal? }) => OpeningExternalPolicySnapshot`.
+  When present, `publish` evaluates W10 decisions 08/09 before any read,
+  review, placeholder or count and again immediately before the irreversible
+  handoff; `reviewBeforeDelivery` / `claimPreDelivery` evaluate the same
+  original attempt against the latest snapshot at recovery. Without the port
+  the legacy `external: true` path is unchanged. `externalDelivery` still
+  defaults to `"closed"`: a sync decision from the port is downgraded to
+  `main_only_fallback` (`external_delivery_closed` / `host_delivery_unproven`)
+  rather than queued for later. Only a policy decision of `sync` can request
+  `deliver: true`; the W11 result exposes `externalDecision`, `externalReason`
+  and the full `external` evidence.
+- **Fresh last look.** Decisions are recorded on `publication_attempt_context`
+  (`external_decision/reason/snapshot/checked_at/recovery`) and on the W10
+  proposal/attempt. A fresh `main_only_fallback` while a sync handoff is still
+  unclaimed keeps the same attempt and flips it to main-only; a newly
+  unavailable/offline, revoked, withdrawn, rebound, expired or muted state
+  cancels before the host call. Recovery `claimPreDelivery` denies anything
+  except `sync` when the attempt requested external delivery, so old content
+  is never redirected to a new account.
+- **Recipient/route identity.** Attempt context stores the candidate
+  `recipientRef` plus frozen binding/session/generation/route/route-revision/
+  policy/input/day fields; `publicationChannelBindingRef(channel, accountId)`
+  provides the opaque channel binding used for recovery binding checks.
+- **Suppression and missing values.** `recordSuppression({attemptId, trusted,
+  reason?, evidenceRef?, at?})` and `HostPostReceipt.suppressed` /
+  `HostInspection.suppressed` record an explicit suppression fact. Suppression
+  is never inferred from `delivered`, client ids, server ids, equal text/time
+  or a bare success; absence stays `null` (unknown). A conflicting provenance/
+  segment mapping remains quarantined and is never overwritten.
+- **Lulu-visible record.** `deliveryRecord(attemptId)` and
+  `deliveryRecords()` return attempt/idempotency identity, recipient/route,
+  independent layers (`hostCall/transcript/channel/phone/visibility/
+  attribution`), route signal, external decision/reason, suppression,
+  provenance with explicit `unknown` kinds, quarantined conflicts, receipts,
+  delivery claim state and the provable `normalPath` (`first_send`,
+  `revalidated_recovery`, `reconcile_only` or `none`). Unknown/handed-off
+  attempts are reconcile-only; `reconcile()` never calls `host.post` or the
+  channel and never backfills a transcript via a second notification.
+- **Tests.** `test/publication-d.test.ts` covers the decision matrix, single
+  selection/attempt/count, all-or-nothing sync, main-only no-backfill, defer/
+  re-evaluate, last-look recovery (permission, pet, binding, route/revision,
+  input, withdrawal, expiry, mute, unknown), suppression, provider/callback
+  limits and unknown reconciliation.
+- **Main-session preservation (D fix).** With an injected policy port,
+  `not_requested` and `main_only_fallback` publish the main session without
+  requiring `externalDelivery`, a WeChat binding or a host route; `sync` still
+  requires all of them (closed policy or unproven route degrades to
+  `main_only_fallback`; a proven different route is `route_changed`), while
+  `deferred_pending_recheck`/`blocked` keep blocking. `publication_attempt_meta.external_requested`
+  now means an external channel send was actually requested (`deliver`), not
+  merely that the policy considered WeChat; recovery denies such non-external
+  attempts with `not_external_request` instead of treating them as queued
+  channel sends. The final WeChat route/revision look is enforced only for an
+  actual external sync (legacy no-policy behavior is unchanged).
