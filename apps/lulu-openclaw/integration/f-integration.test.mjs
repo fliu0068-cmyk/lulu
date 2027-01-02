@@ -124,27 +124,30 @@ test("E2 P04.a/X03 host: restart and explicit session reset keep only confirmed 
 
       // Add one Lulu own idea and one real W04 cost row to the same store
       // through their real APIs (synthetic fixture data, not a product entry).
+      // Main's monotonic budget clock means manual work continues at the host's
+      // current logical time rather than rolling back to T0.
+      const manualNow = host.now;
       await host.close();
       host = undefined;
       {
         const store = LayerStore.open({
           file: seeded.file, scopeRef: seeded.scopeRef, bindingEpoch: seeded.bindingEpoch,
-          create: false, now: () => T0, busyTimeoutMs: 5_000, timeZone: "Asia/Shanghai",
+          create: false, now: () => manualNow, busyTimeoutMs: 5_000, timeZone: "Asia/Shanghai",
         });
         try {
-          const interests = new InterestBook(store, { now: () => T0, timeZone: "Asia/Shanghai" });
+          const interests = new InterestBook(store, { now: () => manualNow, timeZone: "Asia/Shanghai" });
           const idea = interests.recordOwnIdea({
             label: "天文", origin: "lulu.curiosity", novelty: 0.9,
             support: ["growth-root"], expiresAt: T0 + 20 * DAY,
           });
           assert.equal(idea.outcome, "applied", JSON.stringify(idea));
-          const controls = new ControlBook(store, { now: () => T0 });
+          const controls = new ControlBook(store, { now: () => manualNow });
           assert.equal(controls.registerContent({
             target: "watch_7", purpose: "opening", contentKey: "ck:p04a", contentEventId: "ce:p04a",
           }).result, "applied", "one current content instance exists for a real skip_once control");
           const skipped = controls.observe({
             sourceNamespace: "pet", sourceMessageId: "seed-skip:p04a", contentFingerprint: "fp:skip:p04a",
-            receivedAt: T0, text: SKIP_TEXT, incidentId: "seed-skip:p04a", contentKey: "ck:p04a",
+            receivedAt: manualNow, text: SKIP_TEXT, incidentId: "seed-skip:p04a", contentKey: "ck:p04a",
             controls: [{ kind: "skip_once", target: "watch_7", purpose: "opening", quote: SKIP_TEXT }],
             catalog: { targets: [{ id: "watch_7" }, { id: "watch_8" }], globalTargets: ["*"], newSlots: [] },
           });
@@ -168,6 +171,7 @@ test("E2 P04.a/X03 host: restart and explicit session reset keep only confirmed 
       // Restart the real host on the same store: valid learning/controls/cost
       // survive the process boundary.
       host = await startPluginHost(options);
+      host.setNow(manualNow);
       db = await host.db();
       assert.deepEqual(interestRows(db).map((row) => [row.label, row.confirmed, row.state]),
         [["摄影", 1, "active"], ["跑步", 0, "tentative"]], "restart kept confirmed and tentative interests");
@@ -221,10 +225,10 @@ test("E2 P04.a/X03 host: restart and explicit session reset keep only confirmed 
       {
         const store = LayerStore.open({
           file: seeded.file, scopeRef: seeded.scopeRef, bindingEpoch: seeded.bindingEpoch,
-          create: false, now: () => T0, busyTimeoutMs: 5_000, timeZone: "Asia/Shanghai",
+          create: false, now: () => manualNow, busyTimeoutMs: 5_000, timeZone: "Asia/Shanghai",
         });
         try {
-          const interests = new InterestBook(store, { now: () => T0, timeZone: "Asia/Shanghai" });
+          const interests = new InterestBook(store, { now: () => manualNow, timeZone: "Asia/Shanghai" });
           const resetView = interests.readPersonalization({ mode: "reset" });
           assert.deepEqual(resetView.categories, ["confirmed_interests", "lulu_growth"]);
           assert.deepEqual(resetView.interests.map((item) => item.label), ["摄影"]);

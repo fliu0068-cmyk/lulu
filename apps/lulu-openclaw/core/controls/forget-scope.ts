@@ -476,3 +476,18 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
     feedbackInvalidated, contributionsInvalidated, openingsWithdrawn, researchCleared, experiencesRetired,
   };
 }
+
+/** A root with another current W06 use must not be revoked as control-only. */
+export function rootHasCurrentW06Data(db: LayerTx["db"], rootId: string): boolean {
+  if (has(db, "interest_feedback")) {
+    const found = db.prepare(`SELECT 1 AS ok FROM interest_feedback
+      WHERE root_id = ? AND state = 'current' LIMIT 1`).get(rootId);
+    if (found) return true;
+  }
+  if (has(db, "interest_contribution")) {
+    const found = db.prepare(`SELECT 1 AS ok FROM interest_contribution
+      WHERE root_id = ? AND state = 'current' LIMIT 1`).get(rootId);
+    if (found) return true;
+  }
+  return false;
+}

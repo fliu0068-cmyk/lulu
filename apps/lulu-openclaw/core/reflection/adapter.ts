@@ -75,6 +75,7 @@ export class ResearchReflectionAdapter implements ResearchReflectionPort {
     this.#book.recordTrajectory({
       taskId, gapId: undefined, steps,
       sampleKey: `research:${input.questionId}`,
+      provisional: input.outcome === "incomplete",
       ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
     });
   }
@@ -194,6 +195,9 @@ export class ResearchReflectionAdapter implements ResearchReflectionPort {
     const filter = { goal, ...(domain ? { domain } : {}) };
     for (const experience of this.#book.currentExperiences(filter)) {
       if (!experience.influence.includes("order")) continue;
+      // A missing question domain is unknown, not a wildcard. Never apply a
+      // domain-scoped experience to an unclassified question.
+      if (!domain && (experience.applicability.domain ?? experience.applicability.conditions?.domain)) continue;
       const applied = this.#book.applyExperience({
         experienceId: experience.experienceId, goal, ...(domain ? { domain } : {}),
         requestedInfluence: "order",

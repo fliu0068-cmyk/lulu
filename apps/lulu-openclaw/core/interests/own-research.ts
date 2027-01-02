@@ -128,8 +128,11 @@ export class OwnResearchCycleBook {
     if (signal?.aborted) return { wake: "cancelled", ...base, steps };
     const catalog = this.#options.catalog();
     if (!catalog || catalog.approved !== true || !Array.isArray(catalog.entries)) {
+      // Losing the approved catalog is a withdrawal of managed authority: run
+      // the lifecycle before returning, never leave persisted ideas runnable.
+      const revoked = this.#withdrawManaged("own_research_catalog_unavailable", steps);
       steps.push({ kind: "skipped", outcome: "idle", reason: "catalog_unavailable" });
-      return { wake: "idle", ...base, steps };
+      return { wake: revoked > 0 ? "processed" : "idle", ...base, steps, revoked };
     }
     const catalogId = String(catalog.catalogId);
     const imported = this.#options.interests.importApprovedCatalog(catalog);

@@ -267,7 +267,7 @@ export class SourcePolicy {
       if (!insideWindow(this.#applicableWindow, time)) return { verified: false, reason: "out_of_time_scope" };
     }
     // Missing identity evidence is not verified identity: only an explicit
-    // true from the adapter's host-verified metadata admits a candidate.
+    // true from verified adapter metadata admits a candidate.
     if (candidate.identityVerified !== true) return { verified: false, reason: "source_unverified" };
     const sourceId = (candidate.sourceId ?? "").trim();
     if (!sourceId) return { verified: false, reason: "source_unverified" };

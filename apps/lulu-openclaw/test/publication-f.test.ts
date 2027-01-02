@@ -110,7 +110,6 @@ function makeRig(t: TestContext) {
     externalDelivery: "closed",
     budget: { timeZone: "Asia/Shanghai" },
     owner: { senderId: "owner-dm", channel: "openclaw-weixin", accountId: "bot" },
-    ruleVersion: "c11@1.0",
   });
   const publisher = build(runtimeRecheck);
   const budget = () => env.store.transaction((tx) => usage(tx, {}, { timeZone: "Asia/Shanghai" }));

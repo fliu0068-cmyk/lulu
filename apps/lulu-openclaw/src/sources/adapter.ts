@@ -161,10 +161,10 @@ export class LocalSourceAdapter implements SourceAdapter {
       })
       .map(({ matchTerms: _matchTerms, ...candidate }) => ({
         ...candidate,
-        // The local fixture adapter represents already-declared synthetic
+        // This local fixture adapter represents already-declared synthetic
         // sources. An unspecified flag therefore keeps the historical fixture
-        // behaviour; a real adapter and the policy still require an explicit
-        // true, and explicit false remains unverified.
+        // behaviour; the policy itself still requires an explicit true and
+        // real adapters must provide it, while explicit false stays unverified.
         identityVerified: candidate.identityVerified === undefined ? true : candidate.identityVerified,
       }));
     const payload: SourceSearchPayload = { candidates };

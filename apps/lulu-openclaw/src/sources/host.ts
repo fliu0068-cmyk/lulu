@@ -322,14 +322,14 @@ export class HostSourceAdapter implements SourceAdapter {
           metadata = null;
         }
       }
-      const sourceType = metadata?.sourceType && query.sourceTypes.includes(metadata.sourceType)
-        ? metadata.sourceType
-        : (query.sourceTypes[0] ?? "page");
+      // Preserve host-declared identity metadata even when its type is not
+      // allowed by this query. Relabeling it to the first allowed type would
+      // let SourcePolicy accept a candidate that should be refused as
+      // unsupported_source_type. Only candidates without metadata fall back.
+      const sourceType = metadata?.sourceType ?? (query.sourceTypes[0] ?? "page");
       const candidate: SourceSearchCandidate = {
         canonicalUrl: url.url,
         sourceType,
-        // Only explicit host verification counts; an omitted flag is missing
-        // identity evidence, not an implied pass.
         identityVerified: metadata?.identityVerified === true && Boolean(metadata.sourceId),
         ...(title !== undefined ? { title } : {}),
         ...(metadata?.sourceId ? { sourceId: metadata.sourceId } : {}),

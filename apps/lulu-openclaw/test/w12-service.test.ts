@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { config } from "../src/config.ts";
 import { assertRedacted } from "../src/status/diagnostics.ts";
@@ -111,4 +112,35 @@ test("W12 service readiness gates capabilities, keeps tests injectable and expos
   assert.ok(diagnostics?.readOnly);
   assertRedacted(diagnostics, [file, "owner-a", device, "synthetic"]);
   assert.equal(JSON.stringify(diagnostics).includes(file), false, "diagnostics never expose a path");
+});
+
+test("W12 review: an evaluated blocked readiness state stops research and opening execution", async (t) => {
+  const { service, count } = rig(t, { observation: true, learning: true, research: true, opening: true });
+  const ok = { ok: true };
+  const statuses = service.capabilityReadiness({
+    host: ok, node: ok, manifest: ok, licenses: ok, lock: ok, model: ok, search: ok, python: ok,
+    openingHost: ok, channel: ok, externalDelivery: ok,
+    cleanup: { ok: false, state: "partial", reason: "cleanup_incomplete" },
+  });
+  assert.equal(statuses.find((item) => item.capability === "research")?.state, "blocked");
+  assert.equal(statuses.find((item) => item.capability === "opening")?.state, "blocked");
+  assert.equal(await service.research(), undefined);
+  assert.equal(await service.openings(), undefined);
+  assert.deepEqual(count(), { researchCalls: 0, openingCalls: 0 });
+});
+
+test("W12 review: an unfinished migration blocks optional execution before a host evaluates readiness", async (t) => {
+  const { file, service, count } = rig(t, { observation: true, research: true, opening: true });
+  const db = new DatabaseSync(file);
+  try {
+    db.prepare(`INSERT INTO w12_migration
+      (migration_id, source_fingerprint, source_version, target_version, phase, plan_json, created_at, updated_at)
+      VALUES ('mig-review', 'fingerprint', 'source', 'target', 'cutover', '{}', ?, ?)`).run(startAt, startAt);
+  } finally {
+    db.close();
+  }
+  assert.equal(service.layer10Facts().migration?.ok, false);
+  assert.equal(await service.research(), undefined);
+  assert.equal(await service.openings(), undefined);
+  assert.deepEqual(count(), { researchCalls: 0, openingCalls: 0 });
 });

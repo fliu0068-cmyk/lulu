@@ -298,6 +298,12 @@ export async function startPluginHost({
     }
     return result.details;
   }
+  async function runJob(id) {
+    const entry = jobs.get(id);
+    if (!entry) throw Error("scheduled job " + id + " does not exist");
+    await entry.job.run();
+    return entry;
+  }
   async function dueObservationJobs() {
     for (let guard = 0; guard < 30; guard++) {
       const due = [...jobs].filter(([id, entry]) =>
@@ -322,12 +328,6 @@ export async function startPluginHost({
     now += 2_500;
     await dueObservationJobs();
     plan.layer10Items = undefined;
-  }
-  async function runJob(id) {
-    const entry = jobs.get(id);
-    if (!entry) throw Error("scheduled job " + id + " does not exist");
-    await entry.job.run();
-    return entry;
   }
   return {
     dir, stateDir, layer10Root, logs, jobs, tools, hooks, pluginConfig, service, plan,

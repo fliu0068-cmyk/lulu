@@ -107,7 +107,7 @@ function nonEmpty(value: unknown): value is string {
 
 function partsOf(result: NonNullable<DirectChannelEvidence["result"]>): ChannelSegment[] | null {
   const parts = result.receipt?.parts;
-  if (!Array.isArray(parts)) return null;
+  if (!Array.isArray(parts) || parts.length === 0) return null;
   return parts.map((part, index) => ({
     index: Number.isInteger(part.index) ? Number(part.index) : index,
     platformMessageId: nonEmpty(part.platformMessageId) ? part.platformMessageId : null,

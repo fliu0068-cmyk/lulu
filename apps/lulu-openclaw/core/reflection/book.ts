@@ -370,18 +370,31 @@ export class ReflectionBook {
     const sampleKey = input.sampleKey?.trim() ?? "";
     const sampleIdentity = sampleKey
       ? sha("lulu-reflection-sample-v1", tx.scopeRef, tx.bindingEpoch, "trajectory", sampleKey) : null;
-    const sampleRepeat = sampleIdentity
-      ? !!tx.db.prepare("SELECT 1 AS ok FROM reflection_sample WHERE sample_key = ?").get(sampleIdentity) : false;
+    const sampleOwner = sampleIdentity
+      ? tx.db.prepare("SELECT task_id FROM reflection_sample WHERE sample_key = ?").get(sampleIdentity) as Row | undefined
+      : undefined;
+    const sampleRepeat = !!sampleOwner && str(sampleOwner.task_id) !== input.taskId;
+    const provisional = existingRows.some((row) => bool(row.provisional));
+    const existingIndependent = existingRows.some((row) => bool(row.independent_sample));
+    // A resumed research round carries the same task id. Its first incomplete
+    // notification is provisional; the final notification replaces that
+    // attribution instead of being rejected as a duplicate.
+    const finalize = duplicate && provisional && input.provisional !== true;
+    if (finalize) {
+      tx.db.prepare("DELETE FROM reflection_attribution WHERE task_id = ?").run(input.taskId);
+      tx.db.prepare("DELETE FROM reflection_tool_attribution WHERE task_id = ?").run(input.taskId);
+      tx.db.prepare("DELETE FROM reflection_attribution_root WHERE task_id = ?").run(input.taskId);
+    }
     const gapResults: GapAttribution[] = [];
     const toolAttributions: ToolAttribution[] = [];
     for (const shape of shapes) {
       const resultId = sha("lulu-reflection-result-v1", tx.scopeRef, tx.bindingEpoch, input.taskId, shape.gapId);
       const versions = [...new Set(shape.members.map((step) => step.toolVersion ?? input.toolVersion ?? "").filter((value) => value !== ""))];
-      if (!duplicate) {
+      if (!duplicate || finalize) {
         tx.db.prepare(`INSERT OR IGNORE INTO reflection_attribution
           (result_id, task_id, experience_id, gap_id, status, progress, independent_sample, tool_versions_json,
-           conditions_json, member_actions_json, summary_actions_json, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+           conditions_json, member_actions_json, summary_actions_json, provisional, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           resultId, input.taskId, input.experienceId ?? null, shape.gapId, shape.status,
           shape.progress ? 1 : 0, shape.independentSample && !sampleRepeat ? 1 : 0, json(versions),
           json(input.conditions ?? {}),
@@ -390,7 +403,7 @@ export class ReflectionBook {
             role: step.role ?? null, dependsOn: step.dependsOn ?? [], status: step.status,
             changed: step.changed !== false, derived: false,
           }))),
-          json({ count: shape.summaryCount }), at,
+          json({ count: shape.summaryCount }), input.provisional === true ? 1 : 0, at,
         );
       }
       gapResults.push({
@@ -417,7 +430,7 @@ export class ReflectionBook {
         toolVersion: step.toolVersion ?? null, role: step.role ?? null, status: step.status,
         changed: step.changed !== false, derivedFrom: step.derivedFrom ?? null, credit,
       });
-      if (!duplicate) {
+      if (!duplicate || finalize) {
         tx.db.prepare(`INSERT OR IGNORE INTO reflection_tool_attribution
           (task_id, action_id, gap_id, result_id, tool, tool_version, role, depends_on_json, status, changed,
            derived_from, credit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -426,7 +439,7 @@ export class ReflectionBook {
           step.derivedFrom ?? null, credit, at,
         );
       }
-      if (!duplicate && step.evidenceRoot) {
+      if ((!duplicate || finalize) && step.evidenceRoot) {
         const rootRow = tx.db.prepare("SELECT revision FROM evidence_use WHERE id = ?").get(step.evidenceRoot) as Row | undefined;
         tx.db.prepare(`INSERT OR IGNORE INTO reflection_attribution_root
           (task_id, action_id, gap_id, evidence_id, evidence_revision, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
@@ -435,14 +448,14 @@ export class ReflectionBook {
       }
     }
     const progress = shapes.some((shape) => shape.progress);
-    if (!duplicate && progress && sampleIdentity && !sampleRepeat) {
+    if ((!duplicate || finalize) && progress && sampleIdentity && !sampleRepeat) {
       tx.db.prepare("INSERT OR IGNORE INTO reflection_sample(sample_key, sample_type, owner_id, task_id, created_at) VALUES (?, 'trajectory', ?, ?, ?)")
         .run(sampleIdentity, input.experienceId ?? input.gapId ?? "-", input.taskId, at);
     }
-    const samplesAdded = duplicate ? 0 : (progress && !sampleRepeat ? 1 : 0);
+    const samplesAdded = duplicate && !finalize ? 0 : (progress && !existingIndependent && !sampleRepeat ? 1 : 0);
     const summaryOnly = input.steps.length > 0 && shapes.length > 0 && shapes.every((shape) => shape.status === "summary");
     return {
-      outcome: duplicate ? "duplicate" : "applied", taskId: input.taskId, gapResults, toolAttributions,
+      outcome: duplicate && !finalize ? "duplicate" : "applied", taskId: input.taskId, gapResults, toolAttributions,
       samplesAdded, progress, summaryOnly, modelCalls: 0,
     };
   }
@@ -489,7 +502,8 @@ export class ReflectionBook {
           resultId: str(row.result_id), taskId: str(row.task_id), experienceId: nullableStr(row.experience_id),
           gapId: str(row.gap_id), status: str(row.status), progress: bool(row.progress),
           independentSample: bool(row.independent_sample), toolVersions: parseJson<string[]>(row.tool_versions_json, []),
-          memberActions: parseJson<unknown[]>(row.member_actions_json, []), createdAt: num(row.created_at),
+          memberActions: parseJson<unknown[]>(row.member_actions_json, []),
+          provisional: bool(row.provisional), createdAt: num(row.created_at),
           evidenceRoots: gapRoots.map((root) => ({
             actionId: str(root.action_id), evidenceId: str(root.evidence_id),
             evidenceRevision: nullableNum(root.evidence_revision),
@@ -560,9 +574,17 @@ export class ReflectionBook {
         createdAt: input.occurredAt ?? at, updatedAt: at,
       };
       const usableGroups: ExperienceSupportMember[][] = [];
+      const seenGroups = new Set<string>();
+      const usedRoots = new Set<string>();
       for (const group of input.supportGroups ?? []) {
         const resolved = this.#resolveGroup(tx, { toolVersion: base.toolVersion, conditions }, group, at);
-        if (resolved.usable) usableGroups.push(resolved.members);
+        if (!resolved.usable) continue;
+        const signature = resolved.members.map((member) => `${member.id}@${member.revision}`).sort().join("|");
+        if (seenGroups.has(signature)) continue;
+        if (resolved.members.some((member) => usedRoots.has(member.id))) continue;
+        seenGroups.add(signature);
+        for (const member of resolved.members) usedRoots.add(member.id);
+        usableGroups.push(resolved.members);
       }
       if (usableGroups.length === 0) {
         this.#insertExperience(tx, base);
@@ -598,10 +620,13 @@ export class ReflectionBook {
         this.#bump(tx, at);
         return { outcome: add.outcome === "held" ? "held" : "invalid", reason: add.reason ?? "derived_rejected", revision: 0, experience: this.#viewOf(base) };
       }
-      const stage = input.stage ?? stageForIndependentCount(usableGroups.length, this.#rules.stableThreshold);
+      const allowedStage = stageForIndependentCount(usableGroups.length, this.#rules.stableThreshold);
+      const stageRank: Record<"proposed" | "trial" | "stable", number> = { proposed: 0, trial: 1, stable: 2 };
+      const requestedStage = input.stage ?? allowedStage;
+      const stage = stageRank[requestedStage] <= stageRank[allowedStage] ? requestedStage : allowedStage;
       const data: StoredExperience = {
         ...base, revision: add.object.revision, supportGroups: usableGroups,
-        stage: stage === "proposed" ? "trial" : stage, updatedAt: at,
+        stage, updatedAt: at,
       };
       this.#insertExperience(tx, data);
       if (input.ownerInstruction) this.#saveOwnerInstruction(tx, input.experienceId, input.ownerInstruction, at);
@@ -649,7 +674,7 @@ export class ReflectionBook {
       const inputFingerprint = sha("lulu-reflection-trial-input-v1", canonicalJson({
         baseline, chosen, actual, conditions: trialConditions, toolVersion: trialToolVersion ?? null,
         result: input.result, trajectory: input.trajectory ?? null, suggestionRevision, sampleKey,
-        controlId: input.controlId ?? null,
+        controlId: input.controlId ?? null, supportRoots: input.supportRoots ?? null,
       }));
       // A repeated delivery of the same version is a duplicate. A later valid
       // revision may replace a non-qualifying/incomplete state, but never a
@@ -1305,10 +1330,13 @@ export class ReflectionBook {
         const row = this.#currentExperienceRow(tx, id, at, false);
         if (!row) continue;
         const data = this.#rowData(row);
-        if (filter.goal !== undefined && data.goal !== filter.goal) continue;
-        if (filter.conditions !== undefined && !conditionsEqual(data.conditions, filter.conditions)) continue;
+        const applicableGoal = data.applicability.goal ?? data.goal;
+        const applicableConditions = data.applicability.conditions ?? data.conditions;
+        const applicableToolVersion = data.applicability.toolVersion ?? data.toolVersion;
+        if (filter.goal !== undefined && applicableGoal !== filter.goal) continue;
+        if (filter.conditions !== undefined && !conditionsEqual(applicableConditions, filter.conditions)) continue;
         if (filter.domain !== undefined && (data.applicability.domain ?? null) !== filter.domain) continue;
-        if (filter.toolVersion !== undefined && data.toolVersion !== null && data.toolVersion !== filter.toolVersion) continue;
+        if (filter.toolVersion !== undefined && applicableToolVersion !== null && applicableToolVersion !== filter.toolVersion) continue;
         out.push(this.#viewOf(data));
       }
       out.sort((left, right) => right.updatedAt - left.updatedAt || left.experienceId.localeCompare(right.experienceId));
@@ -1330,16 +1358,19 @@ export class ReflectionBook {
       if (!row) return { applied: false, reason: "not_applicable", influence: [], experience: null, ownerInstruction: null };
       const data = this.#rowData(row);
       const view = this.#viewOf(data);
-      if (input.goal !== undefined && data.goal !== input.goal) {
+      const applicableGoal = data.applicability.goal ?? data.goal;
+      const applicableConditions = data.applicability.conditions ?? data.conditions;
+      const applicableToolVersion = data.applicability.toolVersion ?? data.toolVersion;
+      if (input.goal !== undefined && applicableGoal !== input.goal) {
         return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
       }
-      if (input.conditions !== undefined && !conditionsEqual(data.conditions, input.conditions)) {
+      if (input.conditions !== undefined && !conditionsEqual(applicableConditions, input.conditions)) {
         return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
       }
       if (input.domain !== undefined && (data.applicability.domain ?? null) !== input.domain) {
         return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
       }
-      if (input.toolVersion !== undefined && data.toolVersion !== null && data.toolVersion !== input.toolVersion) {
+      if (input.toolVersion !== undefined && applicableToolVersion !== null && applicableToolVersion !== input.toolVersion) {
         return { applied: false, reason: "not_applicable", influence: [], experience: view, ownerInstruction: null };
       }
       const ownerInstruction = input.ownerInstruction ?? data.ownerInstruction ?? this.#activeOwnerInstruction(tx, input.experienceId);
@@ -1430,12 +1461,21 @@ export class ReflectionBook {
     }
     const expInfo = { toolVersion: latest.toolVersion, conditions: latest.conditions };
     const validGroups: ExperienceSupportMember[][] = [];
+    const seenGroups = new Set<string>();
+    const usedRoots = new Set<string>();
     let sawSummary = false;
     let sawIncomparable = false;
     const dropped: string[] = [];
     for (const group of latest.supportGroups) {
       const validation = this.#validateStoredGroup(tx, expInfo, group, at);
       if (validation.valid) {
+        const signature = validation.members.map((member) => `${member.id}@${member.revision}`).sort().join("|");
+        if (seenGroups.has(signature) || validation.members.some((member) => usedRoots.has(member.id))) {
+          for (const member of group) if (!dropped.includes(member.id)) dropped.push(member.id);
+          continue;
+        }
+        seenGroups.add(signature);
+        for (const member of validation.members) usedRoots.add(member.id);
         validGroups.push(validation.members);
       } else {
         if (validation.summary) sawSummary = true;
@@ -1461,13 +1501,20 @@ export class ReflectionBook {
         payload: { experienceId, goal: latest.goal, conditions: latest.conditions, groups: validGroups, rebuilt: true },
       });
       if (add.outcome === "applied" && add.object) {
-        const stage = stageAfterRebuild(latest.stage, validGroups.length, this.#rules.stableThreshold) ?? "suspended";
+        const counterSuspended = latest.status === "suspended" && latest.statusReason === "counter_evidence";
+        const stage = counterSuspended
+          ? "suspended"
+          : (stageAfterRebuild(latest.stage, validGroups.length, this.#rules.stableThreshold) ?? "suspended");
         const data: StoredExperience = {
           ...latest, revision: add.object.revision, supportGroups: validGroups, stage,
-          status: "active", statusReason: "rebuilt_from_remaining_roots", createdAt: at, updatedAt: at,
+          status: counterSuspended ? "suspended" : "active",
+          statusReason: counterSuspended ? (latest.statusReason ?? "counter_evidence") : "rebuilt_from_remaining_roots",
+          createdAt: at, updatedAt: at,
         };
         this.#insertExperience(tx, data);
-        this.#logRecompute(tx, experienceId, latest.revision, add.object.revision, "rebuilt", "remaining_independent_groups", validGroups.length, dropped, at);
+        this.#logRecompute(tx, experienceId, latest.revision, add.object.revision, "rebuilt",
+          counterSuspended ? "counter_evidence_retained" : "remaining_independent_groups",
+          validGroups.length, dropped, at);
         return "rebuilt";
       }
       return "unchanged";
@@ -1607,6 +1654,7 @@ export class ReflectionBook {
     return {
       suggestionId: str(row.suggestion_id), target: str(row.target),
       questionId: nullableStr(row.question_id), experienceId: nullableStr(row.experience_id),
+      experienceRevision: nullableNum(row.experience_revision),
       trigger: str(row.trigger) as StrategySuggestionRecord["trigger"],
       inputVersionsDigest: str(row.input_versions_digest), kind: str(row.kind) as StrategyKind,
       reason: nullableStr(row.reason), payload: parseJson<Readonly<Record<string, unknown>> | null>(row.payload_json, null),
@@ -1620,6 +1668,7 @@ export class ReflectionBook {
       this.#ensure(tx);
       const at = input.now ?? tx.now();
       const targetId = input.questionId ?? input.experienceId ?? "-";
+      let inputExperienceRevision: number | null = null;
       if (input.experienceId) {
         const expRow = this.#currentExperienceRow(tx, input.experienceId, at, true);
         if (!expRow) {
@@ -1631,6 +1680,7 @@ export class ReflectionBook {
           );
           return { reviewed: false, due: false, reason: "experience_unavailable", reviewId, accepted: [], rejected: [] };
         }
+        inputExperienceRevision = num(expRow.revision);
       }
       const check = this.#reviewCheckTx(tx, input.target, targetId, input.trigger, input.inputVersions, input.ownerRequested === true);
       const digest = this.#versionDigest(input.inputVersions);
@@ -1656,12 +1706,25 @@ export class ReflectionBook {
         const suggestionId = sha("lulu-reflection-suggestion-v1", tx.scopeRef, tx.bindingEpoch, reviewId, kind, index);
         const questionId = proposal.questionId ?? input.questionId ?? null;
         const experienceId = proposal.experienceId ?? input.experienceId ?? null;
+        let experienceRevision: number | null = null;
+        if (experienceId) {
+          if (experienceId === input.experienceId) {
+            experienceRevision = inputExperienceRevision;
+          } else {
+            const expRow = this.#currentExperienceRow(tx, experienceId, at, true);
+            if (!expRow) {
+              rejected.push({ kind, reason: "experience_unavailable" });
+              continue;
+            }
+            experienceRevision = num(expRow.revision);
+          }
+        }
         const payload = proposal.payload ?? null;
         tx.db.prepare(`INSERT OR IGNORE INTO reflection_strategy_suggestion
-          (suggestion_id, target, question_id, experience_id, trigger, input_versions_digest, kind, reason,
-           payload_json, priority, owner_requested, status, review_id, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`).run(
-          suggestionId, input.target, questionId, experienceId, input.trigger, digest, kind,
+          (suggestion_id, target, question_id, experience_id, experience_revision, trigger, input_versions_digest,
+           kind, reason, payload_json, priority, owner_requested, status, review_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`).run(
+          suggestionId, input.target, questionId, experienceId, experienceRevision, input.trigger, digest, kind,
           proposal.reason ?? null, payload ? json(payload) : null, check.priority,
           input.ownerRequested === true || input.trigger === "owner_request" ? 1 : 0, reviewId, at,
         );
@@ -1695,6 +1758,8 @@ export class ReflectionBook {
         if (experienceId && !filter.includeInactiveExperience) {
           const expRow = this.#currentExperienceRow(tx, experienceId, at, true);
           if (!expRow) continue;
+          const suggestionRevision = nullableNum(row.experience_revision);
+          if (suggestionRevision === null || suggestionRevision !== num(expRow.revision)) continue;
         }
         out.push(this.#suggestionFromRow(row));
       }
@@ -1777,15 +1842,21 @@ export class ReflectionBook {
     if (!this.#compute || !this.#compute.available("experience.reduce")) {
       return { applied: false, reason: "compute_unavailable", advice: null, suggestedStage: null };
     }
-    const trials = this.trials(experienceId);
+    const now = this.#now();
+    const cutoff = now - this.#rules.trialWindowMs;
+    const trials = this.trials(experienceId)
+      .filter((trial) => trial.occurredAt >= cutoff)
+      .sort((left, right) => right.occurredAt - left.occurredAt
+        || right.createdAt - left.createdAt
+        || right.trialId.localeCompare(left.trialId));
+    const selectedTrials = trials.slice(0, 16);
     const roots = [...new Set([
       ...view.supportGroups.flat().map((member) => member.id),
-      ...trials.map((trial) => trial.supportEvidenceId).filter((id): id is string => id !== null),
+      ...selectedTrials.map((trial) => trial.supportEvidenceId).filter((id): id is string => id !== null),
     ])];
-    const now = this.#now();
     // C06 opaque ids: never send raw task/goal text to the worker.
     const safe = (prefix: string, value: string): string => prefix + sha("lulu-reflection-compute-v1", value).slice(0, 16);
-    const comparisons = trials.slice(0, 16).map((trial) => ({
+    const comparisons = selectedTrials.map((trial) => ({
       task_ref: safe("t_", trial.taskId),
       comparable: trial.comparable,
       baseline_ref: trial.baselinePresent ? safe("b_", trial.baselineAction ?? "none") : null,
@@ -1903,6 +1974,7 @@ export interface ReflectionAttributionRow {
   readonly independentSample: boolean;
   readonly toolVersions: readonly string[];
   readonly memberActions: readonly unknown[];
+  readonly provisional: boolean;
   readonly createdAt: number;
   readonly evidenceRoots?: readonly {
     readonly actionId: string;

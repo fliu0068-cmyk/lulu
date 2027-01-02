@@ -476,10 +476,19 @@ export class LayerTx {
       if (row.state !== "active") {
         return { outcome: "invalid", reason: "hold_closed", currentRevision: this.state().ledgerRevision, hold: hold(row) };
       }
+      const nextQuestionVersion = input.questionVersion ?? num(row.question_version);
+      const nextExpiresAt = input.expiresAt ?? maybeNum(row.expires_at);
+      const changed = String(row.reason) !== input.reason
+        || num(row.question_version) !== nextQuestionVersion
+        || maybeNum(row.expires_at) !== nextExpiresAt;
+      if (!changed) {
+        return { outcome: "duplicate", reason: null, currentRevision: this.state().ledgerRevision, hold: hold(row) };
+      }
       this.db.prepare(`UPDATE hold SET reason = ?, question_version = ?, expires_at = ?, updated_at = ? WHERE id = ?`)
-        .run(input.reason, input.questionVersion ?? num(row.question_version), input.expiresAt ?? maybeNum(row.expires_at), at, String(row.id));
+        .run(input.reason, nextQuestionVersion, nextExpiresAt, at, String(row.id));
+      this.touch();
       const updated = this.db.prepare("SELECT * FROM hold WHERE id = ?").get(String(row.id)) as Row;
-      return { outcome: "duplicate", reason: null, currentRevision: this.state().ledgerRevision, hold: hold(updated) };
+      return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, hold: hold(updated) };
     }
     const id = digest("lulu-hold-v1", this.scopeRef, this.bindingEpoch, input.incidentId, input.targetId, input.purpose);
     this.db.prepare(`INSERT INTO hold(id, incident_id, target_id, purpose, state, reason,
@@ -520,6 +529,16 @@ export class LayerTx {
     return !!this.db.prepare("SELECT 1 FROM replay_mark WHERE key = ?").get(key);
   }
 
+  private historicalEvidenceRevoked(
+    rootType: string, rootId: string, purpose: string, subjectId: string, factId: string,
+  ): boolean {
+    const rows = this.db.prepare(`SELECT id FROM evidence_use
+      WHERE root_type = ? AND root_id = ? AND purpose = ? AND subject_id = ? AND fact_id = ?`).all(
+      rootType, rootId, purpose, subjectId, factId,
+    ) as Row[];
+    return rows.some((row) => this.revoked(`evidence:${String(row.id)}`));
+  }
+
   recordContribution(input: EvidenceInput): { outcome: CommandResult["outcome"]; reason: string | null; currentRevision: number; evidence: EvidenceRecord | null } {
     for (const [key, value] of [
       ["rootType", input.rootType], ["rootId", input.rootId], ["rootVersion", input.rootVersion],
@@ -532,6 +551,9 @@ export class LayerTx {
     if (this.revoked(`evidence_root:${input.rootId}`)) {
       return { outcome: "invalid", reason: "root_revoked", currentRevision: this.state().ledgerRevision, evidence: null };
     }
+    if (this.historicalEvidenceRevoked(input.rootType, input.rootId, input.purpose, input.subjectId, input.factId)) {
+      return { outcome: "invalid", reason: "evidence_revoked", currentRevision: this.state().ledgerRevision, evidence: null };
+    }
     if (input.expiresAt !== undefined && input.expiresAt <= at) {
       return { outcome: "invalid", reason: "already_expired", currentRevision: this.state().ledgerRevision, evidence: null };
     }
@@ -540,6 +562,7 @@ export class LayerTx {
     ]));
     const current = this.currentEvidenceByKey(input.rootType, input.rootId, input.purpose, input.subjectId, input.factId);
     let nextRevision: number;
+    let superseded: EvidenceRecord | undefined;
     if (current) {
       if (current.factFingerprint === factFingerprint) {
         return { outcome: "duplicate", reason: null, currentRevision: this.state().ledgerRevision, evidence: current };
@@ -548,6 +571,7 @@ export class LayerTx {
         return { outcome: "stale", reason: "evidence_revision", currentRevision: this.state().ledgerRevision, evidence: current };
       }
       this.db.prepare("UPDATE evidence_use SET state = 'superseded' WHERE id = ?").run(current.id);
+      superseded = current;
       nextRevision = current.revision + 1;
     } else {
       const maxRow = this.db.prepare(`SELECT max(revision) AS n FROM evidence_use
@@ -570,6 +594,16 @@ export class LayerTx {
       input.occurredAt, input.expiresAt ?? null, this.state().sessionEpoch, at,
     );
     this.touch();
+    if (superseded) {
+      const dependent = this.invalidateDependents(
+        [{ kind: "evidence", id: superseded.id, revision: superseded.revision }], null, at,
+      );
+      for (const object of dependent) {
+        if (this.supportGroups(object.type, object.id, object.revision).some((id) => this.groupComplete(id))) {
+          this.enqueueTask("recompute", "derived", object.id, object.revision, `evidence_superseded:${superseded.id}`);
+        }
+      }
+    }
     const created = this.db.prepare("SELECT * FROM evidence_use WHERE id = ?").get(id) as Row;
     return { outcome: "applied", reason: null, currentRevision: this.state().ledgerRevision, evidence: evidence(created) };
   }
@@ -578,8 +612,11 @@ export class LayerTx {
 
   private memberComplete(member: DerivedMemberInput): boolean {
     if (member.kind === "evidence") {
-      const row = this.db.prepare("SELECT state, revision FROM evidence_use WHERE id = ?").get(member.id) as Row | undefined;
-      return !!row && row.state === "current" && num(row.revision) === member.revision;
+      const row = this.db.prepare("SELECT state, revision, expires_at FROM evidence_use WHERE id = ?")
+        .get(member.id) as Row | undefined;
+      if (!row || row.state !== "current" || num(row.revision) !== member.revision) return false;
+      const expires = maybeNum(row.expires_at);
+      return expires === null || expires > this.now();
     }
     const row = this.db.prepare("SELECT state, revision FROM derived_object WHERE id = ? AND revision = ?")
       .get(member.id, member.revision) as Row | undefined;
@@ -605,19 +642,54 @@ export class LayerTx {
     ).all(ownerType, ownerId, ownerRevision)).map((row) => String(row.id));
   }
 
+  // Invalidate current derived owners reachable through support members. The
+  // caller decides whether this is a revocation (numeric seq) or a superseded
+  // input revision (null seq); independent groups remain stored for recompute.
+  private invalidateDependents(
+    initial: readonly DerivedMemberInput[], seq: number | null, at: number,
+  ): DerivedRecord[] {
+    const invalidated: DerivedRecord[] = [];
+    const queue = initial.map((member) => ({ ...member }));
+    while (queue.length) {
+      const member = queue.shift()!;
+      const groups = this.db.prepare(`SELECT g.* FROM support_member AS m JOIN support_group AS g ON g.id = m.group_id
+        WHERE m.member_type = ? AND m.member_id = ? AND m.member_revision = ?`)
+        .all(member.kind, member.id, member.revision) as Row[];
+      for (const group of groups) {
+        const row = this.db.prepare(`SELECT * FROM derived_object WHERE type = ? AND id = ? AND revision = ? AND state = 'current'`)
+          .get(String(group.owner_type), String(group.owner_id), num(group.owner_revision)) as Row | undefined;
+        if (!row) continue;
+        this.db.prepare(`UPDATE derived_object SET state = 'invalid', invalidated_by_seq = ?, invalidated_at = ?
+          WHERE type = ? AND id = ? AND revision = ?`).run(seq, at, String(row.type), String(row.id), num(row.revision));
+        invalidated.push(derived({ ...row, state: "invalid", invalidated_by_seq: seq, invalidated_at: at }));
+        queue.push({ kind: "derived", id: String(row.id), revision: num(row.revision) });
+      }
+    }
+    return invalidated;
+  }
+
   // The dependency graph is directed owner -> member. A new owner edge to a
-  // member is a cycle when the owner is reachable from that member.
-  private cycle(ownerId: string, memberId: string): boolean {
+  // member is a cycle when the owner is reachable from that member's exact
+  // revision, following only active dependency rows from current revisions.
+  private cycle(ownerId: string, memberId: string, memberRevision: number): boolean {
     if (ownerId === memberId) return true;
     const seen = new Set<string>();
-    const queue = [memberId];
+    const queue: { id: string; revision: number }[] = [{ id: memberId, revision: memberRevision }];
     while (queue.length) {
-      const id = queue.shift()!;
-      if (id === ownerId) return true;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const next = this.db.prepare("SELECT member_id FROM derived_dependency WHERE owner_id = ?").all(id) as Row[];
-      for (const row of next) queue.push(String(row.member_id));
+      const node = queue.shift()!;
+      const key = `${node.id}\u0000${node.revision}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const current = this.db.prepare("SELECT 1 AS ok FROM derived_object WHERE id = ? AND revision = ? AND state = 'current'")
+        .get(node.id, node.revision) as Row | undefined;
+      if (!current) continue;
+      const next = this.db.prepare(`SELECT member_id, member_revision FROM derived_dependency
+        WHERE owner_id = ? AND owner_revision = ?`).all(node.id, node.revision) as Row[];
+      for (const row of next) {
+        const nextId = String(row.member_id);
+        if (nextId === ownerId) return true;
+        queue.push({ id: nextId, revision: num(row.member_revision) });
+      }
     }
     return false;
   }
@@ -670,7 +742,7 @@ export class LayerTx {
         if (!this.memberComplete(member)) {
           return { outcome: "held", reason: "support_group_incomplete", currentRevision: this.state().ledgerRevision, object: null };
         }
-        if (member.kind === "derived" && this.cycle(input.id, member.id)) {
+        if (member.kind === "derived" && this.cycle(input.id, member.id, member.revision)) {
           return { outcome: "invalid", reason: "dependency_cycle", currentRevision: this.state().ledgerRevision, object: null };
         }
       }
@@ -683,6 +755,7 @@ export class LayerTx {
       input.type, input.id, nextRevision, input.fingerprint ?? null,
       input.payload === undefined ? null : JSON.stringify(input.payload), this.state().sessionEpoch, at,
     );
+    const dependencyEdges = new Set<string>();
     groups.forEach((group, index) => {
       const groupId = digest("lulu-group-v1", this.scopeRef, this.bindingEpoch, input.type, input.id, nextRevision, index);
       this.db.prepare("INSERT INTO support_group(id, owner_type, owner_id, owner_revision, group_index, created_at) VALUES (?,?,?,?,?,?)")
@@ -691,8 +764,12 @@ export class LayerTx {
         this.db.prepare("INSERT INTO support_member(group_id, member_type, member_id, member_revision) VALUES (?,?,?,?)")
           .run(groupId, member.kind, member.id, member.revision);
         if (member.kind === "derived") {
-          this.db.prepare(`INSERT INTO derived_dependency(owner_type, owner_id, owner_revision, member_type, member_id, member_revision)
-            VALUES (?, ?, ?, 'derived', ?, ?)`).run(input.type, input.id, nextRevision, member.id, member.revision);
+          const edge = `${member.id}\u0000${member.revision}`;
+          if (!dependencyEdges.has(edge)) {
+            dependencyEdges.add(edge);
+            this.db.prepare(`INSERT INTO derived_dependency(owner_type, owner_id, owner_revision, member_type, member_id, member_revision)
+              VALUES (?, ?, ?, 'derived', ?, ?)`).run(input.type, input.id, nextRevision, member.id, member.revision);
+          }
         }
       }
     });
@@ -1165,6 +1242,12 @@ export class LayerTx {
       return { outcome: "invalid", reason: "state_regression", currentRevision: this.state().ledgerRevision, attempt: attempt(row) };
     }
     if (row.state === "cancelled_before_call" && state !== "cancelled_before_call") {
+      return { outcome: "invalid", reason: "state_regression", currentRevision: this.state().ledgerRevision, attempt: attempt(row) };
+    }
+    if (row.state === "handed_off" && (state !== "handed_off" && state !== "recorded")) {
+      return { outcome: "invalid", reason: "state_regression", currentRevision: this.state().ledgerRevision, attempt: attempt(row) };
+    }
+    if (row.state === "handed_off" && input.hostCall === "pending") {
       return { outcome: "invalid", reason: "state_regression", currentRevision: this.state().ledgerRevision, attempt: attempt(row) };
     }
     const next = {

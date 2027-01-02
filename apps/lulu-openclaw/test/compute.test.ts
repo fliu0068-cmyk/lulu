@@ -743,6 +743,54 @@ test("P09.a: host shutdown rejects in-flight work, reaps the child and accepts n
   assert.equal(reasonOf(after), "closed");
 });
 
+test("P09.b: a second close waits for the same shutdown and child reap", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+  const { client } = fakeClient(t, python, "slow", { client: { taskTimeoutMs: 2_000 } });
+  const pending = client.submit(requestOf("interest.reduce", interestInput(), { deadline: Date.now() + 3_000 }));
+  await waitFor(() => client.health().inFlight, "slow task in flight");
+  const pid = client.health().pid;
+  assert.notEqual(pid, null);
+  if (pid === null) return;
+  const order: string[] = [];
+  const first = client.close().then(() => { order.push("first"); });
+  const second = client.close().then(() => { order.push("second"); });
+  const result = await Promise.all([first, second, pending]);
+  assert.deepEqual(order, ["first", "second"],
+    "the second close must await the first shutdown, not resolve before the child exits");
+  assert.equal(result[2]!.status, "unavailable");
+  assert.equal(reasonOf(result[2]!), "shutting_down");
+  assert.equal(pidAlive(pid), false, "both close callers return only after the child is reaped");
+  assert.equal(client.health().state, "closed");
+});
+
+test("P09.b: queued payload is snapshotted at submit and cannot be changed by caller reuse", async (t) => {
+  const python = await requirePython(t);
+  if (!python) return;
+  const queue = fakeClient(t, python, "slow_once", {
+    marker: true, client: { maxQueue: 2, taskTimeoutMs: 1_000 },
+  });
+  const first = queue.client.submit(requestOf("interest.reduce", interestInput(), { deadline: Date.now() + 3_000 }));
+  await waitFor(() => queue.client.health().inFlight && queue.client.health().queueDepth === 0,
+    "first task in flight");
+  const reused = interestInput();
+  const second = queue.client.submit(requestOf("interest.reduce", reused, { deadline: Date.now() + 3_000 }));
+  reused.topic_ref = "mutated-topic";
+  reused.stage = "active";
+  reused.signals.push({ root: "injected-root", kind: "practice", day: "d2" });
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.status, "ok");
+  assert.equal(secondResult.status, "ok", JSON.stringify(secondResult));
+  if (secondResult.status === "ok") {
+    assert.equal(secondResult.payload.topic_ref, "t1", "the validated submit-time topic is sent");
+    assert.equal(secondResult.payload.suggested_stage, "tentative");
+    assert.deepEqual(secondResult.payload.used_roots, ["e7"],
+      "caller mutations after queuing must not reach the worker");
+    assert.deepEqual(secondResult.usedRoots, ["e7"]);
+  }
+  await queue.client.close();
+});
+
 test("P09.a: verified controls stay effective while compute times out or exits", async (t) => {
   const python = await requirePython(t);
   if (!python) return;

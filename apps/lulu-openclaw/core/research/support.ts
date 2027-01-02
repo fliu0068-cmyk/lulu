@@ -200,6 +200,9 @@ export function planNarrowingError(parent: ResearchPlanShape, child: ResearchPla
   const parentOrigins = new Set(parent.origins);
   for (const origin of child.origins) if (!parentOrigins.has(origin)) return "scope_widening";
   if (parent.sourceIds.length > 0) {
+    // Empty sourceIds means unrestricted to SourcePolicy, so removing a parent
+    // allowlist by narrowing to [] would silently widen access.
+    if (child.sourceIds.length === 0) return "scope_widening";
     const parentIds = new Set(parent.sourceIds);
     for (const id of child.sourceIds) if (!parentIds.has(id)) return "scope_widening";
   }
@@ -262,7 +265,12 @@ export function mergeCompatiblePlans(
   const terms = termKeys.map((key) => termsByKey.get(key)!).filter(Boolean);
   const sourceTypes = intersectValues(plans, (plan) => plan.sourceTypes);
   const origins = intersectValues(plans, (plan) => plan.origins);
-  const sourceIds = intersectValues(plans, (plan) => plan.sourceIds, true);
+  // Empty sourceIds is unrestricted; intersect only restricted members. A
+  // restricted intersection that becomes empty must fail, never become [].
+  const restrictedSourcePlans = plans.filter((plan) => plan.sourceIds.length > 0);
+  const sourceIds = restrictedSourcePlans.length > 0
+    ? intersectValues(restrictedSourcePlans, (plan) => plan.sourceIds)
+    : [];
   const targetByUrl = new Map<string, ResearchPlanShape["targets"][number]>();
   for (const plan of plans) for (const target of plan.targets) {
     if (!targetByUrl.has(target.canonicalUrl)) targetByUrl.set(target.canonicalUrl, target);
@@ -274,6 +282,9 @@ export function mergeCompatiblePlans(
   if (!readWindow.ok || !applicableWindow.ok) return { ok: false, reason: "window_incompatible" };
   if (origins.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
   if (sourceTypes.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
+  if (restrictedSourcePlans.length > 0 && sourceIds.length === 0) {
+    return { ok: false, reason: "evidence_scope_incompatible" };
+  }
   if (terms.length === 0 && targets.length === 0) return { ok: false, reason: "evidence_scope_incompatible" };
   return {
     ok: true,

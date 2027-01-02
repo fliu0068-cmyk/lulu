@@ -104,8 +104,13 @@ CREATE TABLE IF NOT EXISTS publication_provenance (
   evidence_ref TEXT,
   recorded_at INTEGER NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS publication_provenance_key
-  ON publication_provenance(kind, value, COALESCE(segment_seq, -1));
+DROP INDEX IF EXISTS publication_provenance_key;
+CREATE UNIQUE INDEX IF NOT EXISTS publication_provenance_unique
+  ON publication_provenance(kind, value, COALESCE(segment_seq, -1))
+  WHERE kind NOT IN ('account_ref', 'peer_ref', 'route_ref');
+CREATE UNIQUE INDEX IF NOT EXISTS publication_provenance_shared_attempt
+  ON publication_provenance(attempt_id, kind, value, COALESCE(segment_seq, -1))
+  WHERE kind IN ('account_ref', 'peer_ref', 'route_ref');
 CREATE INDEX IF NOT EXISTS publication_provenance_by_attempt ON publication_provenance(attempt_id, id);
 CREATE TABLE IF NOT EXISTS publication_provenance_quarantine (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

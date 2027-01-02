@@ -24,7 +24,8 @@ const result = migrate({
   `lulu.layer10.v1`) is copied table by table for every W01–W11 owned record
   set (inbound/observation, evidence/derived/holds/drafts, controls
   grants/restrictions/logs/aliases, budget meta/days/entries/carry, interests,
-  research, reflection, openings, publication). Unknown versions, wrong
+  research, reflection, openings including `opening_invitation_evidence`,
+  publication). Unknown versions, wrong
   scope/binding, non-private files, pending journals, unknown source columns
   and any pre-existing target are refused before adoption.
 - **Plan/manifest.** The plan is private JSON next to the target. It records
@@ -32,7 +33,7 @@ const result = migrate({
   session, input high-water, pending/suppression keys, erased ranges, attempt
   keys, day totals, last attempt/unsettled steps, per-owner record counts,
   rejected/quarantined items, restore checkpoint, writer id, pointer
-  generation, cutover revision and recovery log position. The target keeps
+  generation, cutover ledger/budget revisions and recovery log position. The target keeps
   `w12_migration` with the plan/report/phase and a `w12_recovery` log.
 - **Interruptions.** `haltAt: "copy" | "frozen" | "cutover"` stops at a
   declared boundary without writing a new pointer. Re-running the same
@@ -51,10 +52,15 @@ const result = migrate({
   migration cannot adopt the same target or plan file.
 - **Rollback / forward fix.** `rollbackMigration` returns the pointer to the
   old source when there are no facts newer than the cutover. With newer input,
-  revocation or attempt facts it returns `denied/new_facts_after_cutover`
+  revocation, attempt or W04 budget facts it returns `denied/new_facts_after_cutover`
   unless the complete representable increment set is supplied and applied
-  first. Missing/incomplete increments are refused
-  (`incomplete_increments`, `not_representable_in_source`). `forwardFix: true`
+  first. A W04 budget ledger change is not representable as an input/attempt
+  increment: rollback is refused with `budget_changed_after_cutover`; use
+  forward-fix to keep the newer usage. Missing/incomplete increments are refused
+  (`incomplete_increments`, `not_representable_in_source`). Multiple late
+  inputs and their observations are copied with matched SQL bindings.
+  Preview day totals are compared by day key/value, independent of attempt-id
+  order. `forwardFix: true`
   keeps the target as the source of truth and records `forward_fix`.
 
 ## Cleanup, forget and expiry
@@ -64,7 +70,11 @@ const result = migrate({
   denial in one W01 transaction (W01 revoke/invalidations + cleanup tasks,
   W03 rows, W06 contributions/topics, W08 questions/documents, W09
   experience retirement, W10 candidate/proposal withdrawal, W11 references)
-  and creates a restartable `w12_cleanup_run`. It never removes unrelated
+  and creates a restartable `w12_cleanup_run`. A target-only forget removes
+  the target's W06 contributions (including quoted owner text) and feedback
+  without requiring evidence-root selectors. Expiry cleanup applies configured
+  `feedbackDays` and `interestExcerptDays`, even when shorter than the stored
+  expiry. It never removes unrelated
   roots, interests, notes, reminders or non-content replay/attempt marks.
   An optional safety journal receives one `deletion` increment.
 - `runCleanup(store, { now, retention, haltAfter })` processes cleanup steps
@@ -89,7 +99,10 @@ A backup is copied into a fresh isolated target only. Before taking a backup
 `markBackupCheckpoint(store, journalFile)` stores the safety-journal high-water
 inside the store; the journal is a separate private SQLite file. Restoring
 applies increments newer than that checkpoint (deletion, restriction, attempt,
-usage, input, hold). `requiredSeq` states the newest increment that must be
+usage, input, hold). Applying an `input` increment advances the restored
+`scope_state.input_seq` high-water, clamps `processed_seq`, invalidates open
+drafts as `new_input` and advances the ledger revision so the next normal
+inbound admission cannot collide. `requiredSeq` states the newest increment that must be
 present. Complete increments return `state: "complete", usable: true`;
 missing increments still apply the available increments (so a newer deletion
 is not revived) but return `partial/usable:false` and isolate observation,

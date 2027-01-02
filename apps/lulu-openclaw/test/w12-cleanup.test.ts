@@ -219,3 +219,61 @@ test("P12.b a request without any selector is rejected and no cleanup tables are
   assert.equal(cleanupStatus(store).state, "disabled");
   assert.ok(CLEANUP_COPY_CATEGORIES.includes("backup"));
 });
+
+test("W12 review: target-only forget removes contributions/quoted text and feedback without requiring evidence roots", (t) => {
+  const { store, now } = fixture(t);
+  insertSynthetic(store.db, "interest_feedback", {
+    id: "feedback-target-z", subject: "owner", target_id: "topic-z", axis: "content", value: "useful",
+    root_type: "inbound", root_id: "root-z-feedback", root_version: "1", purpose: "feedback.content",
+    occurred_at: now, local_date: "2027-01-04", evidence_expires_at: now + 7 * 86_400_000,
+    stat_expires_at: now + 30 * 86_400_000, rule_version: "c07@1.0", state: "current",
+    created_at: now, updated_at: now,
+  });
+  assert.equal(requestForget({ store, now, targetId: "topic-z" }).state, "clearing");
+  const counts = () => ({
+    contributions: Number((store.db.prepare("SELECT count(*) AS n FROM interest_contribution WHERE topic_id = ?").get("topic-z") as { n: number }).n),
+    feedback: Number((store.db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = ?").get("topic-z") as { n: number }).n),
+    topics: Number((store.db.prepare("SELECT count(*) AS n FROM interest_topic WHERE topic_id = ?").get("topic-z") as { n: number }).n),
+  });
+  assert.deepEqual(counts(), { contributions: 0, feedback: 0, topics: 0 }, "target-scoped learning is invalidated immediately");
+  const run = runCleanup(store, { now: () => now });
+  assert.equal(run.halted, false);
+  for (const category of CLEANUP_COPY_CATEGORIES) {
+    if (category === "host_chat" || category === "host_notes") continue;
+    markCleanupCopy(store, category, "cleared", "test verified", now);
+  }
+  assert.equal(cleanupStatus(store).state, "complete");
+  assert.deepEqual(counts(), { contributions: 0, feedback: 0, topics: 0 });
+  assert.equal(allText(store.db).includes(`${MARKER}-expired-quote`), false, "quoted owner text is removed from the main DB");
+});
+
+test("W12 review: configured feedbackDays and interestExcerptDays remove old W06 feedback and quoted excerpts", (t) => {
+  const { store, now } = fixture(t);
+  const old = now - 86_400_000;
+  insertSynthetic(store.db, "interest_feedback", {
+    id: "feedback-retention-old", subject: "owner", target_id: "topic-z", axis: "style", value: "concise",
+    root_type: "inbound", root_id: "root-retention-feedback", root_version: "1", purpose: "feedback.style",
+    occurred_at: old, local_date: "2027-01-03", evidence_expires_at: now + 6 * 86_400_000,
+    stat_expires_at: now + 29 * 86_400_000, rule_version: "c07@1.0", state: "current",
+    created_at: old, updated_at: old,
+  });
+  insertSynthetic(store.db, "interest_contribution", {
+    id: "contribution-retention-old", subject: "owner", topic_id: "topic-z", root_type: "inbound",
+    root_id: "root-retention-contribution", root_version: "1", purpose: "interest.observed", fact_id: "fact-retention",
+    signal: "explicit", attribution: "owner", counted: 1, quote_span: "synthetic retained quote",
+    occurred_at: old, local_date: "2027-01-03", evidence_expires_at: now + 6 * 86_400_000,
+    stat_expires_at: now + 29 * 86_400_000, rule_version: "c07@1.0", state: "current",
+    created_at: old, updated_at: old,
+  });
+  const expiry = runExpiryCleanup(store, {
+    now: () => now,
+    retention: { feedbackDays: 0, interestExcerptDays: 0, researchDays: 0, draftDays: 0, suggestionDays: 0 },
+  });
+  assert.ok(expiry.deleted > 0);
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE id = ?").get("feedback-retention-old") as { n: number }).n), 0);
+  const contribution = store.db.prepare("SELECT quote_span, state FROM interest_contribution WHERE id = ?").get("contribution-retention-old") as
+    { quote_span: string | null; state: string } | undefined;
+  assert.ok(contribution, "non-expired contribution survives");
+  assert.equal(contribution.quote_span, null, "configured excerpt retention removes quoted owner text");
+  assert.equal(contribution.state, "current");
+});

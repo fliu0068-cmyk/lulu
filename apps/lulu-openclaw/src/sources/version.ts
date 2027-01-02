@@ -264,9 +264,9 @@ function canonicalOptional(value: string | null | undefined): string | null {
 }
 
 /**
- * The source identity/role qualification attached to a record. The body
- * version deliberately covers only text; publisher, official duty, scope and
- * provenance are separate facts that can change while the text stays equal.
+ * Source identity/role qualification attached to a record. The body version
+ * covers only text; publisher, official duty, scope and provenance are
+ * separate facts that can change while the text stays equal.
  */
 export function sourceQualification(record: Pick<SourceRecord,
   "sourceId" | "publisher" | "role" | "roleScope" | "originFamily" | "lineage" | "originalUrl" | "sourceType">): {

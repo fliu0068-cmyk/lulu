@@ -284,6 +284,207 @@ test("P03.b: stop research, forget an item, an explicit reminder and a short res
   assert.equal(env2.book.grants().find((grant) => grant.targetId === "B")?.expiresAt, env2.clock.at - HOUR);
 });
 
+test("P03.b: forgetting H preserves a shared input root and revokes H's exclusive root", (t) => {
+  const env = setup(t);
+  env.seed("H", "research");
+  env.seed("Z", "research");
+  const shared = env.observe("shared-input", "关注 H 和 Z 的公开更新", [
+    { kind: "watch", target: "H", purpose: "research", quote: "关注 H 和 Z 的公开更新" },
+    { kind: "watch", target: "Z", purpose: "research", quote: "关注 H 和 Z 的公开更新" },
+  ]);
+  const solo = env.observe("h-only-input", "只关注 H 的公开更新", [
+    { kind: "watch", target: "H", purpose: "research", quote: "只关注 H 的公开更新" },
+  ]);
+  assert.equal(shared.outcome, "applied");
+  assert.equal(solo.outcome, "applied");
+  assert.ok(shared.eventId && solo.eventId);
+  const sharedEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: shared.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "H", factId: "shared", signal: "practice", quoteSpan: "关注 H 和 Z 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  const soloEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: solo.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "H", factId: "solo", signal: "practice", quoteSpan: "只关注 H 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  assert.ok(sharedEvidence.evidence && soloEvidence.evidence);
+  const sharedZEvidence = env.store.recordContribution({
+    rootType: "inbound", rootId: shared.eventId, rootVersion: "1", purpose: "learning",
+    subjectId: "Z", factId: "shared-z", signal: "practice", quoteSpan: "关注 H 和 Z 的公开更新",
+    occurredAt: env.clock.at,
+  });
+  assert.ok(sharedZEvidence.evidence);
+  const sharedDerived = env.store.addDerived({
+    type: "lulu.test.derived.v1", id: "shared-root-derived",
+    groups: [[{ kind: "evidence", id: sharedEvidence.evidence.id, revision: sharedEvidence.evidence.revision }]],
+  });
+  const soloDerived = env.store.addDerived({
+    type: "lulu.test.derived.v1", id: "solo-root-derived",
+    groups: [[{ kind: "evidence", id: soloEvidence.evidence.id, revision: soloEvidence.evidence.revision }]],
+  });
+  assert.equal(sharedDerived.outcome, "applied");
+  assert.equal(soloDerived.outcome, "applied");
+
+  const forgotten = env.observe("forget-h", "忘记 H 这项", [
+    { kind: "forget", target: "H", purpose: "all", quote: "忘记 H 这项" },
+  ]);
+  assert.equal(forgotten.results[0]!.result, "applied");
+  assert.equal(env.store.evidence().find((row) => row.id === sharedEvidence.evidence!.id)?.state, "invalid",
+    "H's own evidence on the shared root is revoked by its whole-item forget");
+  assert.equal(env.store.evidence().find((row) => row.id === sharedZEvidence.evidence!.id)?.state, "current",
+    "Z's evidence on the shared root survives");
+  assert.equal(env.store.evidence().find((row) => row.id === soloEvidence.evidence!.id)?.state, "invalid",
+    "H's exclusive root is still revoked");
+  assert.equal(env.store.currentDerived("solo-root-derived"), undefined);
+  assert.equal(env.store.currentDerived("shared-root-derived"), undefined,
+    "derived data built from H's invalidated evidence is unreadable");
+  assert.ok(env.store.tasks().some((task) =>
+    task.kind === "recompute" && task.targetType === "control_target" && task.targetId === "H"
+    && task.reason === "forget:H"),
+  "target-scoped forgetting queues recompute while preserving Z's shared root evidence");
+  assert.equal(env.open("H", "research").allowed, false);
+  assert.equal(env.open("Z", "research").allowed, true, "Z's independent permission and shared root survive");
+});
+
+test("P03.e: correcting research carries only research, keeps the deadline and does not copy opening", (t) => {
+  const env = setup(t);
+  env.seed("Old", "research", 10);
+  env.seed("Old", "opening", 20);
+  const oldResearch = env.book.grants().find((grant) => grant.targetId === "Old" && grant.purpose === "research")!;
+  const oldWatchResearch = env.observe("old-watch-research", "关注旧研究", [
+    { kind: "watch", target: "Old", purpose: "research", quote: "关注旧研究" },
+  ]);
+  const oldWatchOpening = env.observe("old-watch-opening", "关注旧开口", [
+    { kind: "watch", target: "Old", purpose: "opening", quote: "关注旧开口" },
+  ]);
+  assert.equal(oldWatchResearch.results[0]!.result, "applied");
+  assert.equal(oldWatchOpening.results[0]!.result, "applied");
+  const result = env.observe("m-correct-research", "改成查新乙", [
+    { kind: "correct", target: "New", previous: "Old", purpose: "research", quote: "改成查新乙" },
+  ]);
+  assert.equal(result.results[0]!.result, "applied");
+  const newResearch = env.book.grants().find((grant) => grant.targetId === "New" && grant.purpose === "research");
+  assert.ok(newResearch);
+  assert.equal(newResearch.state, "active");
+  assert.equal(newResearch.expiresAt, oldResearch.expiresAt, "research deadline is inherited, not extended");
+  assert.equal(env.open("New", "research").allowed, true);
+  assert.equal(env.book.grants().some((grant) => grant.targetId === "New" && grant.purpose === "opening"), false,
+    "a research correction does not create opening authority on the target");
+  assert.equal(env.open("New", "opening").reason, "grant_missing");
+  assert.equal(env.book.subscriptions().some((sub) => sub.targetId === "New" && sub.purpose === "opening"), false);
+  assert.ok(env.book.subscriptions().some((sub) =>
+    sub.targetId === "New" && sub.kind === "watch" && sub.purpose === "research" && sub.state === "active"));
+  assert.equal(env.book.grants().find((grant) => grant.targetId === "Old" && grant.purpose === "research")?.state, "revoked");
+  assert.equal(env.book.grants().find((grant) => grant.targetId === "Old" && grant.purpose === "opening")?.state, "revoked");
+  assert.equal(env.book.subscriptions().find((sub) =>
+    sub.targetId === "Old" && sub.kind === "watch" && sub.purpose === "research")?.state, "superseded");
+  assert.equal(env.book.subscriptions().find((sub) =>
+    sub.targetId === "Old" && sub.kind === "watch" && sub.purpose === "opening")?.state, "superseded");
+});
+
+test("P03.e: correcting research narrows an old all-purpose grant and never revives an expired grant", (t) => {
+  const allEnv = setup(t);
+  allEnv.seed("OldAll", "all", 20);
+  const oldAll = allEnv.book.grants().find((grant) => grant.targetId === "OldAll" && grant.purpose === "all")!;
+  let result = allEnv.observe("m-correct-all", "改成查新乙", [
+    { kind: "correct", target: "NewAll", previous: "OldAll", purpose: "research", quote: "改成查新乙" },
+  ]);
+  assert.equal(result.results[0]!.result, "applied");
+  const newAllResearch = allEnv.book.grants().find((grant) => grant.targetId === "NewAll" && grant.purpose === "research");
+  assert.ok(newAllResearch);
+  assert.equal(newAllResearch.expiresAt, oldAll.expiresAt);
+  assert.equal(allEnv.open("NewAll", "research").allowed, true);
+  assert.equal(allEnv.book.grants().some((grant) => grant.targetId === "NewAll" && grant.purpose === "all"), false);
+  assert.equal(allEnv.book.grants().some((grant) => grant.targetId === "NewAll" && grant.purpose === "opening"), false);
+  assert.equal(allEnv.open("NewAll", "opening").reason, "grant_missing");
+  assert.equal(allEnv.book.grants().find((grant) => grant.targetId === "OldAll" && grant.purpose === "all")?.state, "revoked");
+
+  const expiredEnv = setup(t);
+  expiredEnv.seed("OldExp", "research", 1);
+  expiredEnv.clock.at += 2 * DAY;
+  assert.equal(expiredEnv.open("OldExp", "research").allowed, false);
+  result = expiredEnv.observe("m-correct-expired", "改成查新乙", [
+    { kind: "correct", target: "NewExp", previous: "OldExp", purpose: "research", quote: "改成查新乙" },
+  ]);
+  assert.equal(result.results[0]!.result, "applied");
+  assert.equal(expiredEnv.book.grants().some((grant) => grant.targetId === "NewExp" && grant.state === "active"), false);
+  assert.equal(expiredEnv.open("NewExp", "research").allowed, false);
+  assert.equal(expiredEnv.book.grants().find((grant) =>
+    grant.targetId === "OldExp" && grant.purpose === "research")?.state, "revoked");
+});
+
+test("P03.e: correcting research preserves target independent grants and subscriptions", (t) => {
+  const env = setup(t);
+  env.seed("Old", "research", 10);
+  env.seed("New", "research", 3);
+  env.seed("New", "opening", 5);
+  const oldWatch = env.observe("old-watch-research", "关注旧研究", [
+    { kind: "watch", target: "Old", purpose: "research", quote: "关注旧研究" },
+  ]);
+  const newWatchResearch = env.observe("new-watch-research", "关注新研究", [
+    { kind: "watch", target: "New", purpose: "research", quote: "关注新研究" },
+  ]);
+  const newWatchOpening = env.observe("new-watch-opening", "关注新开口", [
+    { kind: "watch", target: "New", purpose: "opening", quote: "关注新开口" },
+  ]);
+  for (const observed of [oldWatch, newWatchResearch, newWatchOpening]) {
+    assert.equal(observed.results[0]!.result, "applied");
+  }
+  const beforeResearch = env.book.grants().find((grant) => grant.targetId === "New" && grant.purpose === "research")!;
+  const beforeOpening = env.book.grants().find((grant) => grant.targetId === "New" && grant.purpose === "opening")!;
+  const beforeSubs = JSON.stringify(env.book.subscriptions().filter((sub) => sub.targetId === "New"));
+  const result = env.observe("m-correct-existing", "改成查新乙", [
+    { kind: "correct", target: "New", previous: "Old", purpose: "research", quote: "改成查新乙" },
+  ]);
+  assert.equal(result.results[0]!.result, "applied");
+  assert.deepEqual(env.book.grants().find((grant) =>
+    grant.targetId === "New" && grant.purpose === "research"), beforeResearch,
+  "the target's independent research grant wins rather than being overwritten");
+  assert.deepEqual(env.book.grants().find((grant) =>
+    grant.targetId === "New" && grant.purpose === "opening"), beforeOpening);
+  assert.equal(JSON.stringify(env.book.subscriptions().filter((sub) => sub.targetId === "New")), beforeSubs,
+    "target subscriptions are not overwritten or extended by a correction");
+  assert.equal(env.open("New", "research").grant?.expiresAt, beforeResearch.expiresAt);
+  assert.equal(env.open("New", "opening").grant?.expiresAt, beforeOpening.expiresAt);
+
+  // An active all-purpose grant on the target already covers research and is
+  // also preserved unchanged; correction does not add a parallel research grant.
+  const allTarget = setup(t);
+  allTarget.seed("Old", "research", 10);
+  allTarget.seed("New", "all", 2);
+  const beforeAll = allTarget.book.grants().find((grant) => grant.targetId === "New" && grant.purpose === "all")!;
+  const resultAll = allTarget.observe("m-correct-target-all", "改成查新乙", [
+    { kind: "correct", target: "New", previous: "Old", purpose: "research", quote: "改成查新乙" },
+  ]);
+  assert.equal(resultAll.results[0]!.result, "applied");
+  assert.deepEqual(allTarget.book.grants().find((grant) =>
+    grant.targetId === "New" && grant.purpose === "all"), beforeAll);
+  assert.equal(allTarget.book.grants().some((grant) =>
+    grant.targetId === "New" && grant.purpose === "research"), false);
+  assert.equal(allTarget.open("New", "research").allowed, true);
+});
+
+test("P03.e: two corrections in one input stay within their own target and purpose", (t) => {
+  const env = setup(t);
+  env.seed("OldR", "research", 10);
+  env.seed("OldR", "opening", 20);
+  env.seed("OldO", "opening", 15);
+  env.seed("OldO", "research", 25);
+  const result = env.observe("m-two-correct", "把旧研究改成新研究，把旧开口改成新开口", [
+    { kind: "correct", target: "NewR", previous: "OldR", purpose: "research", quote: "把旧研究改成新研究" },
+    { kind: "correct", target: "NewO", previous: "OldO", purpose: "opening", quote: "把旧开口改成新开口" },
+  ]);
+  assert.equal(result.outcome, "applied");
+  assert.deepEqual(result.results.map((item) => item.result), ["applied", "applied"]);
+  assert.equal(env.open("NewR", "research").allowed, true);
+  assert.equal(env.open("NewR", "opening").allowed, false);
+  assert.equal(env.open("NewO", "opening").allowed, true);
+  assert.equal(env.open("NewO", "research").allowed, false);
+  assert.equal(env.book.grants().some((grant) =>
+    (grant.targetId === "OldR" || grant.targetId === "OldO") && grant.state === "active"), false);
+});
+
 test("P03.d: answers need trusted question context; ambiguous direction holds; only current unambiguous choices apply", (t) => {
   const env = setup(t);
   env.seed("A", "opening");

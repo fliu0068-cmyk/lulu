@@ -23,6 +23,7 @@ export const CONTROL_KINDS = [
 ] as const;
 export const PURPOSES = ["opening", "research", "learning", "all"] as const;
 export const INTEREST_SIGNALS = ["explicit", "practice", "question", "mention"] as const;
+export const INTEREST_EXPERIENCE_MODES = ["new", "continue", "merge", "split"] as const;
 export const FEEDBACK_AXES = ["content", "style", "timing", "frequency", "accuracy"] as const;
 export const FEEDBACK_VALUES = ["positive", "negative", "correction", "unclear"] as const;
 export const UNRESOLVED_REASONS = ["direction", "duration", "object", "scope"] as const;
@@ -78,6 +79,19 @@ export interface InterestProposal {
   label: string;
   signal: InterestSignal;
   quote: string;
+  experience?: {
+    mode: "new" | "continue" | "merge" | "split";
+    ref?: string;
+    corrects?: string;
+  };
+}
+
+export interface InterestExperienceCandidate {
+  id: string;
+  label: string;
+  date: string;
+  state: "current" | "merged";
+  merged_into: string | null;
 }
 
 export interface FeedbackProposal {
@@ -165,6 +179,8 @@ export interface ObservationEventInput {
 export interface ParseObservationOptions {
   expected: readonly ObservationEventInput[];
   catalog: ObservationCatalog;
+  /** Program-supplied owner experience candidates; model ids outside this list are dropped. */
+  interestCandidates?: readonly { readonly id: string }[];
   /** True only when `priorEventId` is an earlier event in the same scope. */
   earlierEvent: (priorEventId: string, eventId: string) => boolean;
 }
@@ -224,7 +240,8 @@ const OUTER_KEYS = ["format", "items"] as const;
 const ITEM_KEYS = ["event", "controls", "interests", "feedback", "amends", "unresolved"] as const;
 const ITEM_KEYS_V2 = ["event", "controls", "interests", "feedback", "amends", "unresolved", "requests"] as const;
 const CONTROL_KEYS = ["kind", "target", "purpose", "quote", "until", "previous", "new_label"] as const;
-const INTEREST_KEYS = ["label", "signal", "quote"] as const;
+const INTEREST_KEYS = ["label", "signal", "quote", "experience"] as const;
+const INTEREST_EXPERIENCE_KEYS = ["mode", "ref", "corrects"] as const;
 const FEEDBACK_KEYS = ["target", "axis", "value", "quote"] as const;
 const AMEND_KEYS = ["prior_event", "target", "quote"] as const;
 const UNRESOLVED_KEYS = ["targets", "purpose", "quote", "reason"] as const;
@@ -270,6 +287,10 @@ export function observationPromptV1(input: {
   priorEvents: readonly { id: string; seq: number }[];
   catalog: ObservationCatalog;
   now: number;
+  interestCandidates?: readonly {
+    readonly id: string; readonly label: string; readonly date: string;
+    readonly state: "current" | "merged"; readonly merged_into: string | null;
+  }[];
 }): string {
   const catalog = boundedCatalog(input.catalog);
   const instructions = [
@@ -286,6 +307,11 @@ export function observationPromptV1(input: {
       + PURPOSES.join(", ") + ". Use until only for a clear deadline.",
     "interests: {label, signal, quote}; label at most " + MAX_LABEL_CHARS + " characters; signal is one of "
       + INTEREST_SIGNALS.join(", ") + ".",
+    "An interest may include optional experience {mode, ref?, corrects?} where mode is one of "
+      + INTEREST_EXPERIENCE_MODES.join(", ") + ". mode=new is an independent practice or a separate learning goal; "
+      + "mode=continue needs ref from interestCandidates and is only a supplement/update/another endpoint to that same experience; "
+      + "mode=merge needs ref and corrects (merge the mistaken corrects candidate into ref); mode=split needs ref and corrects "
+      + "(restore corrects as a separate experience from ref). Never invent a candidate id. If the relationship is not clear, omit experience.",
     "feedback: {target, axis, value, quote}; target must be a supplied target id; axis is one of "
       + FEEDBACK_AXES.join(", ") + "; value is one of " + FEEDBACK_VALUES.join(", ") + ".",
     "amends: {prior_event, target, quote}; prior_event must be an earlier supplied event id in this scope.",
@@ -306,6 +332,9 @@ export function observationPromptV1(input: {
       newSlots: catalog.newSlots,
     },
     priorEvents: input.priorEvents.slice(-8),
+    interestCandidates: (input.interestCandidates ?? []).map((entry) => ({
+      id: entry.id, label: entry.label, date: entry.date, state: entry.state, merged_into: entry.merged_into,
+    })),
     events: input.events.map((event) => ({ event: event.id, seq: event.seq, text: event.text })),
   });
 }
@@ -322,6 +351,10 @@ export function observationPromptV2(input: {
   priorEvents: readonly { id: string; seq: number }[];
   catalog: ObservationCatalog;
   now: number;
+  interestCandidates?: readonly {
+    readonly id: string; readonly label: string; readonly date: string;
+    readonly state: "current" | "merged"; readonly merged_into: string | null;
+  }[];
 }): string {
   const catalog = boundedCatalog(input.catalog);
   const instructions = [
@@ -338,6 +371,11 @@ export function observationPromptV2(input: {
       + PURPOSES.join(", ") + ". Use until only for a clear deadline.",
     "interests: {label, signal, quote}; label at most " + MAX_LABEL_CHARS + " characters; signal is one of "
       + INTEREST_SIGNALS.join(", ") + ".",
+    "An interest may include optional experience {mode, ref?, corrects?} where mode is one of "
+      + INTEREST_EXPERIENCE_MODES.join(", ") + ". mode=new is an independent practice or a separate learning goal; "
+      + "mode=continue needs ref from interestCandidates and is only a supplement/update/another endpoint to that same experience; "
+      + "mode=merge needs ref and corrects (merge the mistaken corrects candidate into ref); mode=split needs ref and corrects "
+      + "(restore corrects as a separate experience from ref). Never invent a candidate id. If the relationship is not clear, omit experience.",
     "feedback: {target, axis, value, quote}; target must be a supplied target id; axis is one of "
       + FEEDBACK_AXES.join(", ") + "; value is one of " + FEEDBACK_VALUES.join(", ") + ".",
     "amends: {prior_event, target, quote}; prior_event must be an earlier supplied event id in this scope.",
@@ -371,6 +409,9 @@ export function observationPromptV2(input: {
       questions: catalog.questions ?? [],
     },
     priorEvents: input.priorEvents.slice(-8),
+    interestCandidates: (input.interestCandidates ?? []).map((entry) => ({
+      id: entry.id, label: entry.label, date: entry.date, state: entry.state, merged_into: entry.merged_into,
+    })),
     events: input.events.map((event) => ({ event: event.id, seq: event.seq, text: event.text })),
   });
 }
@@ -411,10 +452,35 @@ function controlError(
   return undefined;
 }
 
-function interestError(value: Record<string, unknown>): string | undefined {
+function interestExperienceError(
+  value: unknown, options: ParseObservationOptions,
+): string | undefined {
+  if (!record(value)) return "invalid_interest_experience";
+  if (!onlyKeys(value, INTEREST_EXPERIENCE_KEYS)) return "unknown_interest_experience_field";
+  if (!isOneOf(value.mode, INTEREST_EXPERIENCE_MODES)) return "invalid_interest_experience_mode";
+  const ref = typeof value.ref === "string" && value.ref.trim() ? value.ref : undefined;
+  const corrects = typeof value.corrects === "string" && value.corrects.trim() ? value.corrects : undefined;
+  const candidates = new Set((options.interestCandidates ?? []).map((entry) => entry.id));
+  if (value.mode === "new") {
+    return value.ref !== undefined || value.corrects !== undefined ? "unexpected_interest_experience_ref" : undefined;
+  }
+  if (value.mode === "continue") {
+    if (!ref || value.corrects !== undefined) return "invalid_interest_experience_ref";
+    return candidates.has(ref) ? undefined : "unknown_interest_experience_ref";
+  }
+  if (!ref || !corrects || ref === corrects) return "invalid_interest_experience_ref";
+  if (!candidates.has(ref) || !candidates.has(corrects)) return "unknown_interest_experience_ref";
+  return undefined;
+}
+
+function interestError(value: Record<string, unknown>, options: ParseObservationOptions): string | undefined {
   if (!onlyKeys(value, INTEREST_KEYS)) return "unknown_interest_field";
   if (!isLabel(value.label)) return "invalid_interest_label";
   if (!isOneOf(value.signal, INTEREST_SIGNALS)) return "invalid_interest_signal";
+  if (value.experience !== undefined) {
+    const error = interestExperienceError(value.experience, options);
+    if (error) return error;
+  }
   return undefined;
 }
 
@@ -596,11 +662,21 @@ export function parseObservationV1(value: unknown, options: ParseObservationOpti
     }
     for (const [index, raw] of (item.interests as unknown[]).entries()) {
       const entry = raw as Record<string, unknown>;
-      const error = interestError(entry);
+      const error = interestError(entry, options);
       if (error) parsed.dropped.push({ kind: "interest", index, reason: error });
-      else parsed.interests.push({
-        label: entry.label as string, signal: entry.signal as InterestSignal, quote: entry.quote as string,
-      });
+      else {
+        const experience = entry.experience as Record<string, unknown> | undefined;
+        parsed.interests.push({
+          label: entry.label as string, signal: entry.signal as InterestSignal, quote: entry.quote as string,
+          ...(experience !== undefined ? {
+            experience: {
+              mode: experience.mode as "new" | "continue" | "merge" | "split",
+              ...(experience.ref !== undefined ? { ref: experience.ref as string } : {}),
+              ...(experience.corrects !== undefined ? { corrects: experience.corrects as string } : {}),
+            },
+          } : {}),
+        });
+      }
     }
     for (const [index, raw] of (item.feedback as unknown[]).entries()) {
       const entry = raw as Record<string, unknown>;
@@ -706,11 +782,21 @@ export function parseObservationV2(value: unknown, options: ParseObservationOpti
     }
     for (const [index, raw] of (item.interests as unknown[]).entries()) {
       const entry = raw as Record<string, unknown>;
-      const error = interestError(entry);
+      const error = interestError(entry, options);
       if (error) parsed.dropped.push({ kind: "interest", index, reason: error });
-      else parsed.interests.push({
-        label: entry.label as string, signal: entry.signal as InterestSignal, quote: entry.quote as string,
-      });
+      else {
+        const experience = entry.experience as Record<string, unknown> | undefined;
+        parsed.interests.push({
+          label: entry.label as string, signal: entry.signal as InterestSignal, quote: entry.quote as string,
+          ...(experience !== undefined ? {
+            experience: {
+              mode: experience.mode as "new" | "continue" | "merge" | "split",
+              ...(experience.ref !== undefined ? { ref: experience.ref as string } : {}),
+              ...(experience.corrects !== undefined ? { corrects: experience.corrects as string } : {}),
+            },
+          } : {}),
+        });
+      }
     }
     for (const [index, raw] of (item.feedback as unknown[]).entries()) {
       const entry = raw as Record<string, unknown>;

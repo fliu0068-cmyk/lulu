@@ -4,11 +4,12 @@
 // in-process over one temporary store. The owner first delegates research on
 // alpha-release, then naturally corrects it to beta-release. The old grant,
 // subscription, registration, current evidence and derived question must not
-// be reused. The corrected target is re-authorized at W03, but on the locked
-// base its registration carries a synthetic decision id with no
-// control_decision row, so W08/W03 refuse it decision_missing (safe
-// degradation: no new question/read/evidence). An unrelated evidence root and
-// a host note survive. No real model/API/network/WeChat/personal data is used.
+// be reused. The corrected target is re-authorized at W03 and continues with
+// its own registration/question; current-main repairs the correction decision
+// so a fresh question, document and evidence are produced while the old
+// target's current evidence/findings are invalidated. An unrelated evidence
+// root and a host note survive. No real model/API/network/WeChat/personal data
+// is used.
 //
 // Opt-in: node --test apps/lulu-openclaw/integration/f-journeys/j2-correct.test.mjs
 import assert from "node:assert/strict";
@@ -44,7 +45,7 @@ const CATALOG = {
   })),
 };
 
-test("E2 J2 correction: a natural trusted correction revokes the old target's grant/registration/current evidence; the corrected registration is refused decision_missing on the locked base; independent z/note survive",
+test("E2 J2 correction: a natural trusted correction revokes the old target's grant/registration/current evidence; the corrected target continues with a fresh question and evidence; independent z/note survive",
   { timeout: 180_000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "lulu-f-j2-correct-"));
     let host;
@@ -169,12 +170,9 @@ test("E2 J2 correction: a natural trusted correction revokes the old target's gr
 
       // The next real research wakes must invalidate the old target's current
       // evidence and must never reuse its question/document for beta-release.
-      // Host gap observed on the locked base: W03 correct writes a synthetic
-      // decisionId ("correct.<eventId>") that has no control_decision row, so
-      // W08/W03 registration consumption refuses decision_missing and
-      // withdraws the new registration. The safe degradation is that the old
-      // target stops and the corrected target performs no search/read/question
-      // until that decision is repaired (core controls out of this lock).
+      // Current main fixes the earlier locked-base decision_missing gap, so
+      // the corrected target's registration is consumable and its planned
+      // research continues with a fresh question, document and evidence.
       for (let attempt = 0; attempt < 6; attempt += 1) {
         await host.runResearch();
         host.advance(31 * MINUTE);
@@ -192,22 +190,30 @@ test("E2 J2 correction: a natural trusted correction revokes the old target's gr
       assert.ok(!oldFinding || !String(oldFinding.summary).includes("c1 support:"),
         "the old target retains no affirmative current finding");
       assert.equal(String(latest.row("SELECT state FROM control_grant WHERE target_id = 'alpha-release' AND purpose = 'research'").state), "revoked");
-      assert.equal(latest.count("research_question", "WHERE grant_target = 'beta-release'"), 0,
-        "the corrected target does not fabricate/reuse a question before its registration is consumable");
       const betaRegistration = latest.row("SELECT state, reason, question_id FROM control_registration WHERE target_id = 'beta-release'");
-      assert.ok(["withdrawn", "blocked", "failed"].includes(String(betaRegistration.state)),
-        "the corrected target registration is refused/withdrawn: " + JSON.stringify(betaRegistration));
-      assert.equal(betaRegistration.question_id, null, "no question is attached to the refused corrected registration");
-      assert.ok(["decision_missing", "plan_unavailable", "decision_conflict"].includes(String(betaRegistration.reason)),
-        "the refusal reason is the missing synthetic correction decision: " + String(betaRegistration.reason));
-      assert.equal(latest.count("research_evidence_link", "WHERE state = 'current' AND canonical_url IN (?, ?)",
-        URLS.alpha, URLS.beta), 0, "no new current evidence is created for the unplanned corrected target");
+      assert.equal(String(betaRegistration.state), "registered",
+        "the corrected target registration is consumable on current main: " + JSON.stringify(betaRegistration));
+      assert.equal(betaRegistration.reason, null);
+      const betaQuestion = String(betaRegistration.question_id);
+      assert.ok(betaQuestion && betaQuestion !== oldQuestion,
+        "the corrected target continues with its own fresh question, never the old target's question");
+      assert.equal(latest.count("research_question", "WHERE grant_target = 'beta-release' AND question_id = ?", betaQuestion), 1);
+      assert.equal(latest.count("research_evidence_link", "WHERE question_id = ? AND state = 'current' AND canonical_url IN (?, ?)",
+        oldQuestion, URLS.alpha, URLS.beta), 0, "the old target's question retains no current evidence");
+      assert.ok(latest.count("research_evidence_link",
+        "WHERE question_id = ? AND state = 'current' AND verdict = 'supports' AND independent = 1", betaQuestion) >= 1,
+        "the corrected target has fresh current supporting evidence for its new question");
+      assert.ok(latest.count("research_document", "WHERE question_id = ? AND state = 'current'", betaQuestion) >= 1,
+        "the corrected target has its own current document");
+      const betaFinding = latest.row("SELECT summary FROM research_finding WHERE question_id = ? AND state = 'current'", betaQuestion);
+      assert.ok(betaFinding && String(betaFinding.summary).includes("c1 support:"),
+        "the corrected target's finding is current and derived from its own fresh evidence");
       // Independent z evidence and the host note survive the correction.
       assert.equal(latest.count("evidence_use", "WHERE root_id = 'j2-correct-z-root' AND state = 'current'"), 1,
         "unrelated independent evidence z stays current");
       assert.equal(await readFile(note, "utf8"), "J2-CORRECT-HOST-NOTE\n");
       latest.close();
-      t.diagnostic("E2 J2 correction: natural W03 correct revoked old grant/subscription/registration and old current evidence; beta-release registration is refused decision_missing (locked base gap); z/note survived");
+      t.diagnostic("E2 J2 correction: natural W03 correct revoked old grant/subscription/registration and old current evidence; beta-release continues with a fresh registered question/document/evidence; z/note survived");
     } finally {
       try { await host?.close(); } catch { /* closed */ }
       await rm(dir, { recursive: true, force: true });
