@@ -266,6 +266,54 @@ test("F/W12: restore replays expanded alias targets as one attribution scope for
     "restore resolves both alias targets together so the captured shared root stays revoked");
 });
 
+test("F/W12: reflection-only forget retires experiences backed only by target research evidence", (t) => {
+  const { store, now } = fixture(t);
+  const evidence = store.transaction((tx) => {
+    tx.db.exec(RESEARCH_SCHEMA);
+    insertSynthetic(tx.db, "research_subject", {
+      subject_id: "subj-reflection-research", kind: "owner_watch", ref: "watch_7",
+      label: "REFLECTION-RESEARCH-LABEL", created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_question", {
+      question_id: "q-reflection-research", subject_id: "subj-reflection-research",
+      hypothesis: "REFLECTION-RESEARCH-HYPOTHESIS", importance: 1, single_source_ok: 0,
+      status: "open", claims_json: JSON.stringify([{ claimRef: "c1", text: "REFLECTION-RESEARCH-CLAIM" }]),
+      excluded_json: "[]", next_due: now, priority_value: 1, grant_target: "watch_7",
+      grant_revision: "1", grant_state: "granted", created_at: now, updated_at: now, version: 1,
+    });
+    const recorded = tx.recordContribution({
+      rootType: "research_source", rootId: "research:q-reflection-research", rootVersion: "v1",
+      purpose: "research", subjectId: "q-reflection-research", factId: "c1", signal: "supports",
+      quoteSpan: "REFLECTION-RESEARCH-QUOTE", occurredAt: now, expiresAt: now + 7 * DAY,
+    });
+    assert.ok(recorded.evidence);
+    insertSynthetic(tx.db, "research_evidence_link", {
+      question_id: "q-reflection-research", claim_ref: "c1",
+      canonical_url: "https://alpha.example/updates/alpha", source_id: "source-reflection",
+      origin_family: "fam-reflection", lineage: "original", role: "official", role_applicable: 1,
+      independent: 1, version: "v1", quote: "REFLECTION-RESEARCH-QUOTE", verdict: "supports",
+      evidence_id: recorded.evidence.id, evidence_revision: recorded.evidence.revision,
+      state: "current", created_at: now, updated_at: now, row_version: 1,
+    });
+    return recorded.evidence;
+  });
+  const reflection = new ReflectionBook(store, { now: () => now });
+  const experience = reflection.declareExperience({
+    goal: "rank releases", baselineAction: "read_once", chosenAction: "read_three",
+    actualAction: "read_three", result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    experienceId: "exp-reflection-research", conditions: { domain: "release-notes" },
+    supportGroups: [[evidence.id]], stage: "trial",
+  });
+  assert.equal(experience.outcome, "applied");
+  assert.ok(reflection.experience("exp-reflection-research"));
+  const forget = requestForget({ store, now, targetId: "watch_7", purpose: "reflection" });
+  assert.equal(forget.state, "clearing");
+  assert.equal(reflection.experience("exp-reflection-research"), undefined,
+    "a reflection-only forget retires an experience backed only by the target's W08 research evidence");
+  assert.equal(store.evidence().find((row) => row.id === evidence.id)?.state, "current",
+    "the W08 evidence itself remains current for the reflection-only data purpose");
+});
+
 test("F/W12: research evidence for another subject on a control-linked root keeps the root shared", (t) => {
   const { store, now } = fixture(t);
   const ids = store.transaction((tx) => {

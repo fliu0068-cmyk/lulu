@@ -386,6 +386,30 @@ export function applyTargetForgetTx(tx: LayerTx, input: TargetForgetInput): Targ
   const targetEvidence = new Set<string>();
   for (const row of feedbackAll) if (targetSet.has(String(row.target_id)) && row.evidence_id) targetEvidence.add(String(row.evidence_id));
   for (const row of contribAll) if (targetSet.has(String(row.topic_id)) && row.evidence_id) targetEvidence.add(String(row.evidence_id));
+  // W08 research evidence subjectIds are question ids, not W06/control links.
+  // Resolve the target's questions so a reflection-only forget also retires
+  // experiences backed solely by that research evidence (the evidence itself
+  // stays current for this data purpose).
+  if (has(db, "research_question") && has(db, "research_evidence_link")) {
+    const ph = placeholders(targets);
+    const questionIds = new Set<string>();
+    for (const row of db.prepare(`SELECT question_id FROM research_question WHERE grant_target IN (${ph})`)
+      .all(...targets) as Row[]) questionIds.add(String(row.question_id));
+    const subjectIds: string[] = [];
+    if (has(db, "research_subject")) {
+      for (const row of db.prepare(`SELECT subject_id FROM research_subject WHERE ref IN (${ph}) OR subject_id IN (${ph})`)
+        .all(...targets, ...targets) as Row[]) subjectIds.push(String(row.subject_id));
+    }
+    for (const subjectId of subjectIds) {
+      for (const row of db.prepare("SELECT question_id FROM research_question WHERE subject_id = ?").all(subjectId) as Row[]) {
+        questionIds.add(String(row.question_id));
+      }
+    }
+    for (const questionId of questionIds) {
+      for (const row of db.prepare("SELECT evidence_id FROM research_evidence_link WHERE question_id = ? AND evidence_id IS NOT NULL")
+        .all(questionId) as Row[]) targetEvidence.add(String(row.evidence_id));
+    }
+  }
 
   // Candidate roots: W06 rows for the target, control links for the target,
   // and explicit caller roots. Whole-root revocation is only ever considered
