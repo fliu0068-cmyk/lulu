@@ -499,24 +499,35 @@ export class Service {
     const handle = this.#layer10?.storeHandle();
     if (!handle) return { targets: [], globalTargets: [], newSlots: [] };
     let subscriptions: ReturnType<ControlBook["subscriptions"]> = [];
+    let aliases: ReturnType<ControlBook["aliases"]> = [];
     try {
-      subscriptions = new ControlBook(handle.store, { now: this.#port.now }).subscriptions();
+      const book = new ControlBook(handle.store, { now: this.#port.now });
+      subscriptions = book.subscriptions();
+      aliases = book.aliases();
     } catch {
       return { targets: [], globalTargets: [], newSlots: [] };
     }
     const targets: { id: string; label?: string }[] = [];
     const seen = new Set<string>();
     for (const item of subscriptions) {
-      if (item.state !== "active" || item.targetId === "*" || seen.has(item.targetId)) continue;
+      // Stopped subscriptions remain retained and must stay addressable so the
+      // owner can forget them or explicitly resume a timed stop; authorization
+      // and restriction evaluation remains W03's job.
+      if ((item.state !== "active" && item.state !== "stopped") || item.targetId === "*" || seen.has(item.targetId)) continue;
       seen.add(item.targetId);
       targets.push({ id: item.targetId, ...(item.label ? { label: item.label } : {}) });
       if (targets.length >= 64) break;
     }
-    return {
-      targets,
-      globalTargets: ["*"],
-      newSlots: ["slot:1", "slot:2", "slot:3", "slot:4", "slot:5", "slot:6", "slot:7", "slot:8"],
-    };
+    // Never advertise slots that the persisted W03 slot mapping already uses.
+    const usedSlots = new Set(aliases
+      .filter((alias) => alias.kind === "slot" && alias.state === "active")
+      .map((alias) => alias.fromTarget));
+    const newSlots: string[] = [];
+    for (let index = 1; newSlots.length < 8; index += 1) {
+      const slot = "slot:" + index;
+      if (!usedSlots.has(slot)) newSlots.push(slot);
+    }
+    return { targets, globalTargets: ["*"], newSlots };
   }
 
   // W13: W10 invitation response. The W11 resolver proved the owner's reply
