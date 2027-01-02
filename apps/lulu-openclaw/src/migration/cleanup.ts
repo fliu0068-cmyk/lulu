@@ -664,17 +664,27 @@ function blockInvalidTx(tx: LayerTx, now: number): number {
     : [];
   for (const mark of targetMarks) {
     const key = String(mark.key);
-    const target = key.slice(key.lastIndexOf(":") + 1);
+    const feedbackPrefix = "forget:feedback:";
+    const interestPrefix = "forget:interest:";
+    const isFeedback = key.startsWith(feedbackPrefix);
+    const isInterest = key.startsWith(interestPrefix);
+    // Target labels are opaque ids and may contain colons. Strip the known
+    // marker prefix instead of splitting on the last delimiter, or forgetting
+    // "T:followup" would replay a mark against the independent target
+    // "followup".
+    const target = isFeedback ? key.slice(feedbackPrefix.length)
+      : isInterest ? key.slice(interestPrefix.length) : "";
+    if (!target) continue;
     const firstAt = Number(mark.first_at);
-    if (key.startsWith("forget:feedback:") && has(db, "interest_feedback")) {
+    if (isFeedback && has(db, "interest_feedback")) {
       db.prepare("UPDATE interest_feedback SET state = 'invalid', updated_at = ? WHERE target_id = ? AND state = 'current' AND occurred_at <= ?")
         .run(now, target, firstAt);
     }
-    if (key.startsWith("forget:interest:") && has(db, "interest_contribution")) {
+    if (isInterest && has(db, "interest_contribution")) {
       db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE topic_id = ? AND state = 'current' AND occurred_at <= ?")
         .run(now, target, firstAt);
     }
-    if (key.startsWith("forget:interest:") && has(db, "interest_topic")) {
+    if (isInterest && has(db, "interest_topic")) {
       const topic = db.prepare("SELECT created_at FROM interest_topic WHERE topic_id = ?").get(target) as Row | undefined;
       if (topic && Number(topic.created_at) <= firstAt) {
         db.prepare("DELETE FROM interest_state WHERE topic_id = ?").run(target);
@@ -787,8 +797,19 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
       }
     }
   }
+  const controlPurpose = selectors.purpose ?? "all";
+  const targetId = selectors.targetId;
+  const purposeScopedCount = (table: string): number => {
+    if (!targetId) return 0;
+    if (controlPurpose === "all") {
+      return Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`)
+        .get(targetId) as Row).n);
+    }
+    return Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ? AND (purpose = ? OR purpose = 'all')`)
+      .get(targetId, controlPurpose) as Row).n);
+  };
   if (selectors.targetId && has(db, "control_grant")) {
-    const n = Number((db.prepare("SELECT count(*) AS n FROM control_grant WHERE target_id = ?").get(selectors.targetId) as Row).n);
+    const n = purposeScopedCount("control_grant");
     if (n > 0) problems.push(`grant:${n}`);
   }
   if (has(db, "grant_term_v2") && has(db, "control_grant")) {
@@ -815,26 +836,29 @@ function verifyForgetRun(tx: LayerTx, selectors: ForgetSelectors): void {
   }
   if (selectors.targetId) {
     if (has(db, "control_decision")) {
-      const n = Number((db.prepare("SELECT count(*) AS n FROM control_decision WHERE target_id = ?")
-        .get(selectors.targetId) as Row).n);
+      const n = purposeScopedCount("control_decision");
       if (n > 0) problems.push(`control_decision:${n}`);
     }
     if (has(db, "control_registration")) {
-      const n = Number((db.prepare("SELECT count(*) AS n FROM control_registration WHERE target_id = ?")
-        .get(selectors.targetId) as Row).n);
+      const n = purposeScopedCount("control_registration");
       if (n > 0) problems.push(`control_registration:${n}`);
     }
-    if (has(db, "control_event_slot")) {
-      const n = Number((db.prepare("SELECT count(*) AS n FROM control_event_slot WHERE target_id = ?")
-        .get(selectors.targetId) as Row).n);
-      if (n > 0) problems.push(`control_event_slot:${n}`);
-    }
-    for (const table of OPTIONAL_TARGET_TABLES) {
-      if (!has(db, table)) continue;
-      const cols = tableColumns(db, table);
-      if (!cols.has("target_id")) continue;
-      const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`).get(selectors.targetId) as Row).n);
-      if (n > 0) problems.push(`${table}:${n}`);
+    // Event slots and the optional legacy target tables are removed only for
+    // a whole-target (all-purpose) forget. A purpose-scoped request retains
+    // them, so verification must not demand their absence.
+    if (controlPurpose === "all") {
+      if (has(db, "control_event_slot")) {
+        const n = Number((db.prepare("SELECT count(*) AS n FROM control_event_slot WHERE target_id = ?")
+          .get(selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`control_event_slot:${n}`);
+      }
+      for (const table of OPTIONAL_TARGET_TABLES) {
+        if (!has(db, table)) continue;
+        const cols = tableColumns(db, table);
+        if (!cols.has("target_id")) continue;
+        const n = Number((db.prepare(`SELECT count(*) AS n FROM ${table} WHERE target_id = ?`).get(selectors.targetId) as Row).n);
+        if (n > 0) problems.push(`${table}:${n}`);
+      }
     }
   }
   if (problems.length > 0) throw new StorageError("unavailable", "cleanup_incomplete:" + problems.join(","));

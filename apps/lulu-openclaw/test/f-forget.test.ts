@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { InterestBook, LayerStore } from "../core/index.ts";
+import { controlsSchema } from "../core/controls/schema.ts";
 import { interestsSchema } from "../core/interests/schema.ts";
 import {
   cleanupStatus, latestIncrementSeq, markBackupCheckpoint, requestForget, restoreBackup, runCleanup,
@@ -120,23 +121,82 @@ test("F/W12: interrupted cleanup resumes after restart and removes only甲's row
   assert.ok(allText.includes(`${MARK}-YI-QUOTE`), "乙's body copy remains in the shared root");
 });
 
-test("F/W12: purpose-scoped forget removes only that purpose; opening forget keeps learning feedback", (t) => {
+test("F/W12: purpose-scoped forget removes only that purpose; opening forget keeps learning feedback and research control rows", (t) => {
   const { store, now } = fixture(t);
+  store.transaction((tx) => {
+    tx.db.exec(controlsSchema);
+    tx.db.prepare(`INSERT INTO control_grant
+      (id, target_id, purpose, state, version, incident_id, event_id, fact_id, granted_at, expires_at, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "grant-watch7-research", "watch_7", "research", "active", 1, "inc-research", "evt-research",
+      "fact-research", now, now + 30 * DAY, now, now,
+    );
+    tx.db.prepare(`INSERT INTO control_decision
+      (decision_id, decision_key, scope_ref, binding_epoch, event_id, incident_id, target_id, purpose, action,
+       meaning_fingerprint, result, received_at, effective_version, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "decision-watch7-research", "decision-key-research", scopeRef, bindingEpoch, "evt-research", "inc-research",
+      "watch_7", "research", "grant", "fingerprint-research", "applied", now, 1, now, now,
+    );
+    tx.db.prepare(`INSERT INTO control_registration
+      (registration_id, registration_key, scope_ref, binding_epoch, decision_id, target_id, purpose,
+       grant_revision, policy_revision, state, next_due, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "registration-watch7-research", "registration-key-research", scopeRef, bindingEpoch,
+      "decision-watch7-research", "watch_7", "research", 1, 1, "pending", now, now, now,
+    );
+    tx.db.prepare(`INSERT INTO control_event_slot
+      (scope_ref, binding_epoch, event_id, slot, target_id, label, created_at) VALUES (?,?,?,?,?,?,?)`).run(
+      scopeRef, bindingEpoch, "evt-research", "slot:1", "watch_7", "Research label", now,
+    );
+  });
   const forget = requestForget({ store, now, targetId: "watch_7", purpose: "opening" });
   assert.equal(forget.state, "clearing");
   assert.equal(forget.invalidatedEvidence, 0);
   assert.equal(feedbackRows(store).find((row) => row.id === "fb-jia")?.state, "current");
   assert.equal(store.evidence().find((row) => row.rootId === "root-shared" && row.purpose === "feedback.style")?.state, "current");
   assert.equal(store.evidence().find((row) => row.rootId === "root-photo")?.state, "current");
+  const retained = () => ({
+    grant: Number((store.db.prepare("SELECT count(*) AS n FROM control_grant WHERE target_id = 'watch_7' AND purpose = 'research'").get() as { n: number }).n),
+    decision: Number((store.db.prepare("SELECT count(*) AS n FROM control_decision WHERE target_id = 'watch_7' AND purpose = 'research'").get() as { n: number }).n),
+    registration: Number((store.db.prepare("SELECT count(*) AS n FROM control_registration WHERE target_id = 'watch_7' AND purpose = 'research'").get() as { n: number }).n),
+    slot: Number((store.db.prepare("SELECT count(*) AS n FROM control_event_slot WHERE target_id = 'watch_7'").get() as { n: number }).n),
+  });
+  assert.deepEqual(retained(), { grant: 1, decision: 1, registration: 1, slot: 1 },
+    "opening-only forget retains research control rows and the whole-target event slot");
   runCleanup(store, { now: () => now });
   const status = cleanupStatus(store);
   const run = status.runs.find((entry) => entry.kind === "forget");
   assert.ok(run, "the opening-only forget run exists");
-  assert.equal(run.stepsDone, run.stepsTotal, "cleanup verification does not demand removal of intentionally retained learning rows");
+  assert.equal(run.stepsDone, run.stepsTotal, "cleanup verification does not demand removal of intentionally retained learning or research rows");
   assert.ok(!String(run.reason ?? "").startsWith("cleanup_incomplete"),
-    "opening-only cleanup is not blocked by retained learning rows");
+    "opening-only cleanup is not blocked by retained learning/research rows");
+  assert.deepEqual(retained(), { grant: 1, decision: 1, registration: 1, slot: 1 });
   const book = new InterestBook(store, { now: () => now, timeZone: "Asia/Shanghai" });
   assert.deepEqual(book.feedbackSummary().map((row) => row.targetId).sort(), ["watch_7", "watch_8"]);
+});
+
+test("F/W12: a colon-containing target id replays only its own forget marks", (t) => {
+  const { store, now } = fixture(t);
+  const insertFeedback = (id: string, target: string, root: string) => insertSynthetic(store.db, "interest_feedback", {
+    id, subject: "owner", target_id: target, axis: "style", value: "positive",
+    root_type: "inbound", root_id: root, root_version: "1", purpose: "feedback.style",
+    occurred_at: now, local_date: "2027-01-04", evidence_expires_at: now + 7 * DAY,
+    stat_expires_at: now + 30 * DAY, rule_version: "c07@1.0", state: "current", created_at: now, updated_at: now,
+  });
+  insertFeedback("fb-colon-target", "T:followup", "root-colon-target");
+  insertFeedback("fb-colon-independent", "followup", "root-colon-independent");
+  const targetState = (id: string) => (store.db.prepare("SELECT state FROM interest_feedback WHERE id = ?")
+    .get(id) as { state: string } | undefined)?.state;
+  const forget = requestForget({ store, now: now + 1_000, targetId: "T:followup", purpose: "all" });
+  assert.equal(forget.state, "clearing");
+  assert.equal(targetState("fb-colon-independent"), "current", "request-time scoping does not touch the independent target");
+  runCleanup(store, { now: () => now + 1_000 });
+  assert.equal(targetState("fb-colon-independent"), "current", "cleanup replay does not erase the independent followup target");
+  assert.equal(Number((store.db.prepare("SELECT count(*) AS n FROM interest_feedback WHERE target_id = 'T:followup'").get() as { n: number }).n), 0,
+    "the colon-containing target is physically cleaned");
+  const run = cleanupStatus(store).runs.find((entry) => entry.kind === "forget");
+  assert.ok(run && run.stepsDone === run.stepsTotal, "the colon-target cleanup completes");
 });
 
 test("F/W12: a restored backup replays the target-scoped deletion increment; the old shared-root backup cannot revive甲", (t) => {
