@@ -383,6 +383,8 @@ export class ComputeRuntime {
     if (!safeGuard(request.guard)) return this.#failure(base, "stale", "stale_generation", "none");
     if (this.#state === "starting" && this.#starting) {
       await this.#starting;
+      if (request.signal?.aborted) return this.#failure(base, "unavailable", "cancelled", "none");
+      if (this.#now() >= deadline) return this.#failure(base, "timed_out", "deadline_exceeded", "none");
       if (this.#isClosed()) return this.#failure(base, "unavailable", "closed", "none");
     }
     if (this.#state === "ready" && this.#client) {
@@ -411,7 +413,7 @@ export class ComputeRuntime {
         };
       }
       if (result.status === "unavailable") {
-        return this.#degrade(base, result.reason, result.requestId, request);
+        return this.#degrade(base, result.reason, result.requestId, request, deadline);
       }
       this.#noteFailure(result.status);
       this.#lastSource = "managed";
@@ -420,7 +422,7 @@ export class ComputeRuntime {
     }
     // No managed client: either bootstrap preflight failed or start() failed.
     const reason: ComputeReason = this.#state === "uninitialized" ? "worker_unavailable" : (this.#lastReason ?? "worker_unavailable");
-    return this.#degrade(base, reason, this.#nextRequestId(), request);
+    return this.#degrade(base, reason, this.#nextRequestId(), request, deadline);
   }
 
   /** Stop accepting work, reject pending requests and reap the managed child. Idempotent. */
@@ -590,7 +592,7 @@ export class ComputeRuntime {
   }
 
   /** Managed runtime unavailable: degrade only when the caller opted in and the reason allows it. */
-  #degrade(base: AdviceBase, reason: ComputeReason, requestId: string, request: HostComputeRequest): HostComputeAdvice {
+  #degrade(base: AdviceBase, reason: ComputeReason, requestId: string, request: HostComputeRequest, deadline: number): HostComputeAdvice {
     const requestWithId = { ...base, requestId };
     if (this.#fallback !== "unavailable" || !FALLBACK_REASON_SET.has(reason)
       || !this.#fallbackOperations.has(base.operation)) {
@@ -599,6 +601,10 @@ export class ComputeRuntime {
       this.#lastReason = reason;
       return { ...requestWithId, status: "unavailable", reason, source: "managed" };
     }
+    // Only the fallback branch is gated here: a managed cancellation keeps
+    // the "managed" result source returned by the runtime client above.
+    if (request.signal?.aborted) return this.#failure(base, "unavailable", "cancelled", "none");
+    if (this.#now() >= deadline) return this.#failure(base, "timed_out", "deadline_exceeded", "none");
     if (!safeGuard(request.guard)) {
       this.#stale++;
       this.#lastSource = "none";
