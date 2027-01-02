@@ -474,7 +474,8 @@ export interface OpeningAttemptOutcome {
 }
 
 export type OpeningInvitationState =
-  | "pending" | "unanswered" | "replied" | "refused" | "unknown" | "busy" | "invisible";
+  | "pending" | "visible" | "unanswered" | "replied" | "refused" | "unknown" | "busy" | "invisible"
+  | "withdrawn" | "expired" | "skipped";
 
 export interface OpeningInvitationRecord {
   readonly invitationId: string;
@@ -484,14 +485,151 @@ export interface OpeningInvitationRecord {
   readonly origin: OpeningOrigin;
   readonly contentKey: string;
   readonly invitedAt: number;
+  /** Base state at creation: pending, or unknown for an unknown receipt. */
+  readonly baseState: "pending" | "unknown";
   readonly visible: boolean;
+  readonly visibleAt: number | null;
   readonly windowEnded: boolean;
+  readonly windowEndedAt: number | null;
+  readonly windowStart: number | null;
+  readonly windowEnd: number | null;
   readonly missedAt: number | null;
   readonly responseState: OpeningInvitationState;
   readonly responseRootId: string | null;
   readonly attributed: boolean;
+  readonly busyAt: number | null;
+  readonly unknownAt: number | null;
+  readonly invisibleAt: number | null;
+  readonly lastEvidenceKind: OpeningVisibilityEvidenceSource | null;
+  readonly lastEvidenceId: string | null;
+  readonly evidenceRef: string | null;
+  readonly responseSource: OpeningVisibilityEvidenceSource | null;
+  readonly responseEvidenceRef: string | null;
+  readonly responseObservedAt: number | null;
+  readonly ineligibleReason: string | null;
+  readonly ineligibleAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export const OPENING_VISIBILITY_EVIDENCE_SOURCES = [
+  "host_confirmed_visible",
+  "host_confirmed_window_ended",
+  "attributed_reply",
+  "explicit_refusal",
+  "busy",
+  "unknown",
+  "invisible",
+] as const;
+export type OpeningVisibilityEvidenceSource = (typeof OPENING_VISIBILITY_EVIDENCE_SOURCES)[number];
+
+export const OPENING_VISIBILITY_EVIDENCE_TRUSTS = ["reliable", "unverified", "unknown"] as const;
+export type OpeningVisibilityEvidenceTrust = (typeof OPENING_VISIBILITY_EVIDENCE_TRUSTS)[number];
+
+export type OpeningInvitationEvidenceDisposition = "applied" | "duplicate" | "ignored" | "rejected";
+
+/**
+ * Explicit, host-supplied visibility / response evidence for one invitation.
+ *
+ * `evidenceId` is the opaque idempotency key of the evidence report itself.
+ * `attemptId` and `proposalId` must identify the invitation and its handoff
+ * proposal; a mismatch is rejected. `observedAt` is the host clock time the
+ * fact was observed (not the time it was reported). Complete visibility
+ * evidence carries the observed window `[windowStart, windowEnd]`; only a
+ * reliable `host_confirmed_visible` plus a reliable
+ * `host_confirmed_window_ended` for the same window can establish a valid
+ * unanswered invitation. `busy`, `unknown`, `invisible`, replies, refusals and
+ * unverified/unknown-trust reports never establish visibility or a miss.
+ */
+export interface OpeningVisibilityEvidenceInput {
+  readonly evidenceId: string;
+  readonly attemptId: string;
+  readonly proposalId: string;
+  readonly invitationId?: string;
+  readonly source: OpeningVisibilityEvidenceSource;
+  readonly trust: OpeningVisibilityEvidenceTrust;
+  readonly observedAt: number;
+  readonly windowStart?: number;
+  readonly windowEnd?: number;
+  readonly evidenceRef: string;
+  readonly rootId?: string;
+  readonly attributed?: boolean;
+  readonly detail?: string;
+  /** Recording time; defaults to the book clock. */
+  readonly at?: number;
+}
+
+export interface OpeningInvitationEvidenceRecord {
+  readonly evidenceId: string;
+  readonly attemptId: string;
+  readonly invitationId: string;
+  readonly proposalId: string | null;
+  readonly source: OpeningVisibilityEvidenceSource;
+  readonly trust: OpeningVisibilityEvidenceTrust;
+  readonly observedAt: number;
+  readonly windowStart: number | null;
+  readonly windowEnd: number | null;
+  readonly evidenceRef: string;
+  readonly rootId: string | null;
+  readonly attributed: boolean;
+  readonly disposition: OpeningInvitationEvidenceDisposition;
+  readonly reason: string | null;
+  readonly stateChanged: boolean;
+  readonly detail: string | null;
+  readonly recordedAt: number;
+  readonly updatedAt: number;
+}
+
+export interface OpeningInvitationEvidenceOutcome {
+  readonly outcome: Outcome;
+  readonly reason: string | null;
+  readonly invitation: OpeningInvitationRecord | null;
+  readonly evidence: OpeningInvitationEvidenceRecord | null;
+  /** True only when the invitation's derived response state changed. */
+  readonly stateChanged: boolean;
+}
+
+export type OpeningInvitationWithdrawalReason = "withdrawn" | "expired" | "skip_once";
+
+export interface OpeningInvitationWithdrawalInput {
+  readonly attemptId: string;
+  readonly invitationId?: string;
+  readonly reason?: OpeningInvitationWithdrawalReason;
+  readonly detail?: string;
+  readonly at?: number;
+}
+
+export interface OpeningInvitationWithdrawalOutcome {
+  readonly outcome: Outcome;
+  readonly reason: string | null;
+  readonly invitation: OpeningInvitationRecord | null;
+}
+
+export interface OpeningInvitationDiagnostic {
+  readonly invitation: OpeningInvitationRecord;
+  readonly eligible: boolean;
+  readonly ineligibleReason: string | null;
+  readonly countableUnanswered: boolean;
+  readonly evidence: readonly OpeningInvitationEvidenceRecord[];
+}
+
+export interface OpeningCooldownEntry {
+  readonly kind: string;
+  readonly key: string;
+  readonly until: number;
+  readonly reason: string;
+  readonly active: boolean;
+  readonly sourceAttemptId: string | null;
+  readonly revision: number;
+}
+
+export interface OpeningCooldownReport {
+  readonly now: number;
+  readonly globalUntil: number | null;
+  readonly classUntil: Readonly<Record<string, number>>;
+  readonly cooldowns: readonly OpeningCooldownEntry[];
+  readonly unanswered: readonly { readonly classId: string; readonly count: number }[];
+  readonly acceptance: readonly OpeningAcceptanceStat[];
 }
 
 export interface OpeningInvitationObservationInput {

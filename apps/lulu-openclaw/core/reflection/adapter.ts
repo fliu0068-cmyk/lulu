@@ -40,6 +40,7 @@ export class ResearchReflectionAdapter implements ResearchReflectionPort {
     };
     this.#book.recordTrajectory({
       taskId: `${input.questionId}:${roundKey}`, gapId: input.questionId, steps: [step],
+      provisional: input.outcome === "incomplete",
       ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
     });
   }

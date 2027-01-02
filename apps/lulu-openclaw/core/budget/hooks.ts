@@ -289,6 +289,11 @@ export function claimBudgetedAttempt(
         ...budget, attempt: null, budget, charged: false,
       };
     }
+    if (budget.outcome === "duplicate" && budget.entry?.attemptRef !== input.attemptId) {
+      return {
+        ...budget, outcome: "denied", reason: "budget_key_collision", attempt: null, budget, charged: false,
+      };
+    }
     if (budget.outcome === "duplicate" && budget.entry?.state === "released") {
       return { ...budget, attempt: null, budget, charged: false };
     }

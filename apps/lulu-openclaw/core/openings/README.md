@@ -35,7 +35,8 @@ Import from `core/openings/index.ts` (also re-exported by `core/index.ts`).
 | `opening_decision` | One comparison result per instant: skip/defer/say/blocked/silent outcome, reason, chosen candidate, `until`, text, proposal id, pool digest, ranking and result snapshot |
 | `opening_proposal` | Disposable expiring proposal for W11: snapshot of candidate, timing, route, experience mode, comparison budget step and verification plan; `proposed`/`consumed`/`expired`/`withdrawn` |
 | `opening_attempt_link` | W11's E-claim linkage (`attempt_id` → proposal/candidate/content), attempt time, budget day, `budget_ref`, route, state; W10 does not create the W01 attempt itself |
-| `opening_invitation` | One current response result per attempt: visibility/window flags, `pending`/`unanswered`/`replied`/`refused`/`unknown`/`busy`/`invisible`, attributed response root |
+| `opening_invitation` | One current response result per attempt: proven visibility and window facts (`visible`/`windowStart`/`windowEnd`/`windowEnded`), derived state (`pending`/`visible`/`unanswered`/`replied`/`refused`/`unknown`/`busy`/`invisible`/`withdrawn`/`expired`/`skipped`), response root, missed-at and ineligibility reason |
+| `opening_invitation_evidence` | Append-only evidence reports: opaque `evidence_id`, `attempt_id`/`invitation_id`/`proposal_id`, trusted source kind, explicit trust, `observed_at`, optional window, evidence reference, root/attribution, disposition (`applied`/`duplicate`/`ignored`/`rejected`), reason and `state_changed` |
 | `opening_feedback` | One row per `(invitation_id, axis)` for content/timing/acceptance; a later valid root replaces the value once instead of adding a second score |
 | `opening_activity` | Injected owner activity/busy observations (`at`, local day, hour); unique event dedupe; 30-day statistics only |
 | `opening_cooldown` | `global`/`class` unanswered cooldowns and per-content `defer` points |
@@ -72,7 +73,9 @@ Reads and ingestion:
   subscriptions into `unfinished_topic` candidates. `importAll()` runs all
   three. Neither import invents a grant: W03 `evaluate` is still required.
 - `candidates()`, `proposals()`, `proposal(id)`, `attempts()`, `invitations()`,
-  `feedback()`, `cooldowns()`, `status()`, `timing(now)`.
+  `feedback()`, `cooldowns()`, `status()`, `timing(now)`, `invitation(idOrAttemptId)`,
+  `invitationEvidence(attemptId?)`, `invitationDiagnostics(attemptId, at?)`,
+  `acceptance(now)`, `cooldownReport(now)`.
 
 Competition:
 
@@ -164,15 +167,64 @@ Timing learning and feedback:
 - `recordAttempt(input)` records W11's E claim. A `cancelled_before_call`
   attempt still counts as an attempt and blocks resending that content, but
   creates no invitation; unknown states start as `unknown`.
-- `observeInvitation({ attemptId, at?, observation, windowEnded? })` only
-  marks `unanswered` when the invitation is proven visible and its observation
-  window ended with no reply. Unknown receipt, busy, no reliable visibility
-  and explicit refusal never count as unanswered. A reply/refusal replaces the
-  original status once; `#recomputeCooldowns` rebuilds global (6h after two
-  consecutive valid unseen misses) and same-class (24h) cooldowns from the
-  current invitation rows, so a late valid reply removes the stale cooldown
-  and recomputes frequency once. Past opportunities are never flushed.
-  W10 never writes W06 interest scores.
+- `recordInvitationEvidence(input)` is the explicit, typed host evidence API:
+  `{ evidenceId, attemptId, proposalId, invitationId?, source, trust,
+  observedAt, windowStart?, windowEnd?, evidenceRef, rootId?, attributed?,
+  detail?, at? }`. `source` is one of `host_confirmed_visible`,
+  `host_confirmed_window_ended`, `attributed_reply`, `explicit_refusal`,
+  `busy`, `unknown`, `invisible`; `trust` is `reliable`, `unverified` or
+  `unknown`. Missing ids/refs/windows, mismatched attempt/proposal/invitation
+  ids, future/before-invitation observations, non-current or mismatched
+  windows and equal-time conflicting kinds are rejected/ignored, and the
+  invitation state does not move. A replayed `evidenceId` with the same
+  payload is `duplicate`; the same id with a different payload is
+  `evidence_conflict`.
+  - Only a reliable `host_confirmed_visible` sets visibility and only a
+    reliable `host_confirmed_window_ended` sets the ended window; both for the
+    same complete `[windowStart, windowEnd]` are required before an invitation
+    becomes `unanswered` (via the intermediate `visible` state). Window-ended
+    evidence never synthesizes visibility. `busy` and `invisible` are sticky
+    negative facts and never become a miss; `unknown` blocks a miss only while
+    newer than the newest visible/window-ended evidence. Unverified or
+    unknown-trust reports are recorded as ignored and never change state.
+  - Evidence is ordered by `observedAt` (event time), not report time, so
+    out-of-order reports still resolve safely; older same-kind evidence is
+    stale and a late corrective `busy`/`unknown`/`invisible` report demotes an
+    unanswered invitation and recomputes its cooldown once. A valid attributed
+    reply/refusal replaces the current response (also a late reply after
+    `unanswered`), and a later valid root/status corrects it once; replay and
+    older corrections are idempotent/stale. The reply alone never raises
+    acceptance; only explicit attributed acceptance feedback does.
+  - The miss time is the proven `windowEnd` (event time), so the 6h global and
+    24h same-class cooldown boundaries are exact and independent of when the
+    evidence was reported. Cooldowns are rebuilt from the current invitation
+    rows: two valid unanswered attempts (threshold configurable) create the
+    temporary global and same-class cooldowns, a late reply/refusal or a
+    corrective non-miss removes stale rows, and no past opportunity is
+    flushed. Recompute is skipped when nothing changed, so duplicate reports
+    do not bump cooldown revisions. W10 never writes W06 interest scores.
+- `withdrawInvitation({ attemptId, invitationId?, reason?: "withdrawn" |
+  "expired" | "skip_once", at? })` makes an invitation permanently ineligible
+  for unanswered counting (state `withdrawn`/`expired`/`skipped`); a previously
+  counted miss is recomputed away and later window evidence is rejected. W03
+  `skip_once`/content invalidation is also detected automatically from the
+  invitation's candidate target/content key: such an invitation is marked
+  `skipped` and never counts. `markInvitationEvidenceUnverified({ evidenceId,
+  trust?, at? })` is diagnostic only and never regresses the invitation state.
+- `observeInvitation({ attemptId, at?, observation, windowEnded? })` and
+  `recordInvitationResponse({ attemptId, status, rootId, attributed, at? })`
+  are legacy explicit host-assertion adapters over the same evidence state
+  machine: `observeInvitation` synthesizes a reliable window
+  `[invitedAt, at]` and maps `not_visible` to `invisible`; a response becomes
+  an attributed reply/refusal evidence item. They never guess visibility from
+  text or absence and remain compatible with existing W11 callers.
+- Diagnostics: `invitation(id)` returns the current row; `invitationEvidence`
+  returns the evidence trail; `invitationDiagnostics` reports `eligible`,
+  `ineligibleReason`, `countableUnanswered` and the trail; `cooldownReport`
+  returns active/inactive cooldown rows with source attempt and revision plus
+  unanswered counts and acceptance; `acceptance(now)` returns explicit
+  acceptance statistics. `timing(now).cooldowns/unanswered/acceptance` are
+  derived from the same current state.
 - `recordFeedback({ attemptId|invitationId, rootId, attributed, taskId?,
   content?, timing?, acceptance?, at? })` requires an attributed, current W01
   root and (when supplied with a W09 port) a non-empty
@@ -265,6 +317,16 @@ channel or personal data):
   budgets/attempts unchanged.
 - **Integration:** W06 own ideas, W03 followup subscriptions and a real W08
   research finding are read into candidates; W03 stop grants still gate.
+- **Visibility follow-up (`core/test/openings-visibility.test.ts`):** reliable
+  visible + window-ended only; unknown/busy/invisible/refusal/unverified never
+  count and busy/invisible do not regress; exact 6h global / 24h same-class
+  boundaries with unchanged W06 interest; late valid reply replaces once,
+  clears stale cooldown and is not double counted; acceptance updated once per
+  invitation; duplicate/out-of-order/conflicting/incomplete/mismatched
+  evidence is safe; skip_once/expired/withdrawn invitations no longer count;
+  explicit-reminder and W09 experience-disabled paths stay independent; legacy
+  adapters map to evidence and `cancelled_before_call` creates no invitation;
+  an existing v1 openings table lazily gains the new columns/table.
 
 ## Known boundaries
 
@@ -281,6 +343,15 @@ channel or personal data):
 - Reminders are outside this module by design; no reminder API is added or
   changed. The preview `Ledger`/`Initiative.cycle` selector remains the old
   path when no `openings` scheduler is injected.
+- The evidence API is transport-agnostic. W10 implements no host probe, no
+  message-id mapping and no WeChat/phone receipt assumption; W11/W13 must
+  supply reliable evidence from real host observations (see the 6.7 gaps in
+  W11's report). Until such a probe exists, non-skipped invitations stay
+  `pending`/`unknown` and never count as unanswered.
+- `opening_invitation_evidence` and the added `opening_invitation` columns are
+  created lazily by the openings schema; W12's static `OWNER_TABLES.w10` list
+  in `src/migration/tables.ts` is outside this package and must add
+  `opening_invitation_evidence` for full backup/migration coverage.
 - Ranking weights, cooldown lengths, thresholds and social limits are
   replaceable trial defaults in `DEFAULT_OPENING_RULES`; they are not claimed
   to be long-term calibrated values.

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StorageError, toStorageError } from "./errors.ts";
 import { openLayerDatabase, openPreviewReadOnly } from "./open.ts";
@@ -137,26 +140,41 @@ export function convertPreview(options: ConversionOptions): ConversionReport {
     throw new StorageError("identity", "Preview file belongs to a different profile or binding");
   }
   const report = buildReport(options, source.fingerprint, source.version, snap, at);
-  const target = openLayerDatabase({
-    file: options.targetFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch,
-    sessionEpoch: options.sessionEpoch, timeZone: options.timeZone, create: true, now: options.now,
-  });
-  const db = target.db;
-  try {
-    const existing = db.prepare("SELECT * FROM legacy_import WHERE migration_id = ?").get(options.migrationId) as Row | undefined;
-    if (existing) {
-      if (String(existing.source_fingerprint) !== source.fingerprint || Number(existing.source_version) !== source.version) {
-        throw new StorageError("conflict", "Migration batch already exists with a different source");
+
+  // Existing targets are only inspected for idempotent replay; they are never
+  // modified or adopted for a fresh migration. Keeping the write target in a
+  // sibling temporary file until the import commits means a crash cannot leave
+  // an empty schema file that looks like a valid store or blocks retries.
+  if (existsSync(options.targetFile)) {
+    const existingTarget = openLayerDatabase({
+      file: options.targetFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch,
+      sessionEpoch: options.sessionEpoch, timeZone: options.timeZone, create: false, readOnly: true, now: options.now,
+    });
+    try {
+      const db = existingTarget.db;
+      const existing = db.prepare("SELECT * FROM legacy_import WHERE migration_id = ?").get(options.migrationId) as Row | undefined;
+      if (existing) {
+        if (String(existing.source_fingerprint) !== source.fingerprint || Number(existing.source_version) !== source.version) {
+          throw new StorageError("conflict", "Migration batch already exists with a different source");
+        }
+        const stored = JSON.parse(String(existing.report)) as ConversionReport;
+        return { ...stored, outcome: "duplicate" };
       }
-      const stored = JSON.parse(String(existing.report)) as ConversionReport;
-      db.close();
-      return { ...stored, outcome: "duplicate" };
-    }
-    const otherImport = db.prepare("SELECT count(*) AS n FROM legacy_import").get() as Row;
-    if (!target.created) {
       throw new StorageError("conflict", "Conversion requires a fresh target file; an existing layer store is never adopted");
+    } finally {
+      existingTarget.db.close();
     }
-    void otherImport;
+  }
+
+  const tempFile = join(dirname(options.targetFile),
+    `.${basename(options.targetFile)}.incomplete-${process.pid}-${randomUUID()}`);
+  let db: DatabaseSync | undefined;
+  try {
+    const target = openLayerDatabase({
+      file: tempFile, scopeRef: options.scopeRef, bindingEpoch: options.bindingEpoch,
+      sessionEpoch: options.sessionEpoch, timeZone: options.timeZone, create: true, now: options.now,
+    });
+    db = target.db;
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO legacy_preview_profile(id, scope, persona, revision, socialDue) VALUES (1, ?, ?, ?, ?)")
@@ -219,9 +237,23 @@ export function convertPreview(options: ConversionOptions): ConversionReport {
       throw error;
     }
     db.close();
+    db = undefined;
+    if (existsSync(options.targetFile)) {
+      throw new StorageError("conflict", "Conversion target appeared during conversion; refusing to overwrite it");
+    }
+    try {
+      linkSync(tempFile, options.targetFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new StorageError("conflict", "Conversion target appeared during conversion; refusing to overwrite it");
+      }
+      throw error;
+    }
+    try { unlinkSync(tempFile); } catch { /* target is already published */ }
     return { ...report, outcome: "applied" };
   } catch (error) {
-    try { db.close(); } catch { /* already closed */ }
+    try { if (db) db.close(); } catch { /* already closed */ }
+    try { unlinkSync(tempFile); } catch { /* absent or already published */ }
     throw error instanceof StorageError ? error : toStorageError(error);
   }
 }
