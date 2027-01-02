@@ -11,6 +11,7 @@ import { ownerSpan } from "../owner-span.ts";
 import type { LayerStore, LayerTx } from "../store/index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { controlsSchema } from "./schema.ts";
+import { applyTargetForgetTx, rootHasCurrentW06Data } from "./forget-scope.ts";
 import {
   CONTROL_PURPOSES, REMINDER_PURPOSE,
   type ControlAliasRecord, type ControlCatalog, type ControlLogRecord,
@@ -107,6 +108,11 @@ function knownCatalogTarget(catalog: ControlCatalog | undefined, target: string)
   if (!catalog) return true;
   return catalog.targets.some((entry) => entry.id === target)
     || catalog.globalTargets.includes(target) || catalog.newSlots.includes(target);
+}
+
+/** Global catalog targets and the explicit wildcard share the same hold scope. */
+function scopeHoldTarget(raw: string, catalog: ControlCatalog | undefined): string {
+  return raw === "*" || (catalog !== undefined && catalog.globalTargets.includes(raw)) ? "*" : raw;
 }
 
 type ResolvedTarget = { ok: true; target: string } | { ok: false; reason: string };
@@ -429,8 +435,8 @@ function invalidateContent(
     const item = contentRow(row);
     if (contentKey !== undefined && item.contentKey !== contentKey) continue;
     if (contentKey === undefined) {
-      if (item.purpose !== purpose && item.purpose !== "all") continue;
-      if (!targets.includes(item.targetId) && item.targetId !== "*") continue;
+      if (purpose !== "all" && item.purpose !== purpose && item.purpose !== "all") continue;
+      if (target !== "*" && !targets.includes(item.targetId) && item.targetId !== "*") continue;
     }
     tx.db.prepare("UPDATE control_content SET state = 'invalidated', version = version + 1, updated_at = ? WHERE id = ?")
       .run(at, String(row.id));
@@ -470,6 +476,28 @@ function releaseHoldsFor(
     const reason = String(row.reason);
     if (reasonPrefix !== undefined && !reason.startsWith(reasonPrefix)) continue;
     tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?").run(at, String(row.id));
+  }
+}
+
+/**
+ * Release only the protective holds belonging to the answered question's own
+ * observation: its original target placeholder (for an observation-generated
+ * skip question W02 writes the ambiguity there), its exact hold target
+ * (content key for skip) and no other event's hold on the same target.
+ */
+function releaseQuestionHolds(tx: LayerTx, question: QuestionRecord, at: number): void {
+  const targets = new Set<string>([question.targetId]);
+  if (question.contentKey) targets.add(question.contentKey);
+  const rows = tx.db.prepare(
+    "SELECT * FROM hold WHERE state = 'active' AND incident_id = ?",
+  ).all(question.incidentId) as Row[];
+  for (const row of rows) {
+    if (!targets.has(String(row.target_id))) continue;
+    if (String(row.purpose) !== question.purpose && String(row.purpose) !== "all") continue;
+    const reason = String(row.reason);
+    if (reason !== "clarification_pending" && reason !== question.reason) continue;
+    tx.db.prepare("UPDATE hold SET state = 'released', updated_at = ? WHERE id = ?")
+      .run(at, String(row.id));
   }
 }
 
@@ -539,7 +567,7 @@ function revokeRootsForTargets(tx: LayerTx, targets: string[], reason: string): 
     const touches = linked.some((target) => target === "*" || targetSet.has(target));
     if (!touches) continue;
     const shared = linked.some((target) => target !== "*" && !targetSet.has(target));
-    if (shared) {
+    if (shared || rootHasCurrentW06Data(tx.db, root)) {
       tx.enqueueTask("recompute", "control_target", targets[0]!, 0, reason + "_shared_root");
       continue;
     }
@@ -555,7 +583,7 @@ function applySingleControl(
   if (!nonEmpty(control.quote) || !literalQuote(ctx.text, control.quote)) {
     // A control whose excerpt is not the owner's own unique literal text is
     // never authority. Keep the potentially affected scope protected.
-    const failTarget = nonEmpty(control.target) ? control.target : "*";
+    const failTarget = nonEmpty(control.target) ? scopeHoldTarget(control.target, ctx.catalog) : "*";
     tx.putHold({ incidentId: ctx.incidentId, targetId: failTarget, purpose: isManagedPurpose(purpose) ? purpose : "all", reason: "unverified_quote" });
     insertLog(tx, at, {
       incidentId: ctx.incidentId, eventId: ctx.eventId, inputSeq: ctx.inputSeq, ordinal: ctx.ordinal,
@@ -603,8 +631,9 @@ function applySingleControl(
     const id = existing ? String(existing.id)
       : digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, control.kind, purpose);
     const activeRestriction = tx.db.prepare(
-      "SELECT 1 AS ok FROM control_restriction WHERE state = 'active' AND target_id = ? AND (purpose = ? OR purpose = 'all') LIMIT 1",
-    ).get(target, purpose);
+      `SELECT 1 AS ok FROM control_restriction WHERE state = 'active' AND target_id = ?
+        AND (purpose = ? OR purpose = 'all') AND (expires_at IS NULL OR expires_at > ?) LIMIT 1`,
+    ).get(target, purpose, at);
     const state = activeRestriction ? "stopped" : "active";
     if (existing) {
       tx.db.prepare(`UPDATE control_subscription SET state = ?, label = COALESCE(?, label), slot = COALESCE(?, slot),
@@ -744,7 +773,25 @@ function applySingleControl(
   }
 
   if (control.kind === "forget") {
-    const targets = target === "*" ? ["*"] : expandTargets(tx, target);
+    if (target === "*") {
+      // Whole-store/global forget has no defined deletion rule in C03/P03.
+      // Never release the wildcard restriction or erase named-target data on
+      // an unbounded request; hold the scope until the owner names targets.
+      const reason = "forget_global_requires_explicit_targets";
+      tx.putHold({ incidentId: ctx.incidentId, targetId: "*", purpose, reason });
+      insertLog(tx, at, {
+        incidentId: ctx.incidentId, eventId: ctx.eventId, inputSeq: ctx.inputSeq, ordinal: ctx.ordinal,
+        action: control.kind, targetId: null, sourceTarget: sourceTargetRaw, purpose,
+        result: "held", reason,
+      });
+      return record(control.kind, null, purpose, "held", reason);
+    }
+    const targets = expandTargets(tx, target);
+    // W06 learning/feedback inside this same W01 transaction: revoke only
+    // this target's feedback/interest evidence (never a shared root) and
+    // leave a durable marker against old queued observations. purpose
+    // "opening"/"research" does not erase learning feedback.
+    applyTargetForgetTx(tx, { targets, purpose, now: at });
     revokeRootsForTargets(tx, targets, "forget:" + target);
     for (const item of targets) {
       const loggedEvents = targetEvents(tx, item);
@@ -783,6 +830,33 @@ function applySingleControl(
     const previousSubscriptions = tx.db.prepare(
       "SELECT * FROM control_subscription WHERE target_id = ? AND state = 'active'",
     ).all(previous) as Row[];
+    const copyPurposeFor = (itemPurpose: string): string | null =>
+      purpose === "all" ? itemPurpose
+        : itemPurpose === purpose || itemPurpose === "all" ? purpose : null;
+    const stillValid = (expiresAt: number | null): boolean =>
+      expiresAt === null || expiresAt > at;
+    const grantCopies = new Map<string, GrantRecord>();
+    for (const row of previousGrants) {
+      const item = grantRow(row);
+      const copyPurpose = copyPurposeFor(item.purpose);
+      if (!copyPurpose || !stillValid(item.expiresAt)) continue;
+      const selected = grantCopies.get(copyPurpose);
+      if (!selected || (item.expiresAt ?? Number.POSITIVE_INFINITY) > (selected.expiresAt ?? Number.POSITIVE_INFINITY)) {
+        grantCopies.set(copyPurpose, item);
+      }
+    }
+    const subscriptionCopies = new Map<string, { purpose: string; item: SubscriptionRecord }>();
+    for (const row of previousSubscriptions) {
+      const item = subscriptionRow(row);
+      const copyPurpose = copyPurposeFor(item.purpose);
+      if (!copyPurpose || !stillValid(item.expiresAt)) continue;
+      const key = item.kind + "\n" + copyPurpose;
+      const selected = subscriptionCopies.get(key);
+      if (!selected || (item.expiresAt ?? Number.POSITIVE_INFINITY)
+        > (selected.item.expiresAt ?? Number.POSITIVE_INFINITY)) {
+        subscriptionCopies.set(key, { purpose: copyPurpose, item });
+      }
+    }
     // Reversible explicit replacement mapping: old restrictions continue to
     // apply to the corrected target; old grants are re-issued only when the
     // owner explicitly corrected the target and they were still valid.
@@ -790,44 +864,44 @@ function applySingleControl(
       VALUES (?, ?, 'replace', 'active', ?, ?)
       ON CONFLICT(from_target, to_target, kind) DO UPDATE SET state = 'active', updated_at = excluded.updated_at`)
       .run(previous, target, at, at);
+    // A correction carries only its stated purpose (an old "all" grant is
+    // narrowed to that purpose), never an unrelated or already-expired
+    // authority. Existing independent target grants/subscriptions keep their
+    // own evidence, version and expiry instead of being overwritten.
+    for (const [copyPurpose, item] of grantCopies) {
+      const existing = tx.db.prepare("SELECT 1 AS ok FROM control_grant WHERE target_id = ? AND purpose = ? LIMIT 1")
+        .get(target, copyPurpose);
+      const coveringAll = tx.db.prepare(`SELECT 1 AS ok FROM control_grant
+        WHERE target_id = ? AND purpose = 'all' AND state = 'active'
+          AND (expires_at IS NULL OR expires_at > ?) LIMIT 1`).get(target, at);
+      if (existing || coveringAll) continue;
+      tx.db.prepare(`INSERT INTO control_grant
+        (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
+         granted_at, expires_at, created_at, updated_at)
+         VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, copyPurpose), target, copyPurpose,
+        ctx.incidentId, ctx.eventId, null, item.quoteSpan, at, item.expiresAt, at, at,
+      );
+    }
     for (const row of previousGrants) {
-      const item = grantRow(row);
-      const existing = tx.db.prepare("SELECT * FROM control_grant WHERE target_id = ? AND purpose = ?")
-        .get(target, item.purpose) as Row | undefined;
-      if (existing) {
-        tx.db.prepare(`UPDATE control_grant SET state = 'active', version = version + 1, event_id = ?, quote_span = ?,
-          granted_at = ?, expires_at = ?, revoked_at = NULL, revoked_reason = NULL, updated_at = ? WHERE id = ?`)
-          .run(ctx.eventId, item.quoteSpan, at, item.expiresAt, at, String(existing.id));
-      } else {
-        tx.db.prepare(`INSERT INTO control_grant
-          (id, target_id, purpose, state, version, incident_id, event_id, fact_id, quote_span,
-           granted_at, expires_at, created_at, updated_at)
-          VALUES (?,?,?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          digest("lulu-control-grant-v1", tx.scopeRef, tx.bindingEpoch, target, item.purpose), target, item.purpose,
-          ctx.incidentId, ctx.eventId, null, item.quoteSpan, at, item.expiresAt, at, at,
-        );
-      }
       tx.db.prepare("UPDATE control_grant SET state = 'revoked', version = version + 1, revoked_at = ?, revoked_reason = 'corrected', updated_at = ? WHERE id = ?")
         .run(at, at, String(row.id));
     }
-    for (const row of previousSubscriptions) {
-      const item = subscriptionRow(row);
+    for (const { purpose: copyPurpose, item } of subscriptionCopies.values()) {
       const existing = tx.db.prepare(
-        "SELECT * FROM control_subscription WHERE target_id = ? AND kind = ? AND purpose = ?",
-      ).get(target, item.kind, item.purpose) as Row | undefined;
-      if (existing) {
-        tx.db.prepare(`UPDATE control_subscription SET state = 'active', version = version + 1, event_id = ?, updated_at = ? WHERE id = ?`)
-          .run(ctx.eventId, at, String(existing.id));
-      } else {
-        tx.db.prepare(`INSERT INTO control_subscription
-          (id, target_id, purpose, kind, state, label, slot, event_id, incident_id, quote_span, version, expires_at, created_at, updated_at)
-          VALUES (?,?,?,?, 'active', ?, NULL, ?, ?, ?, 1, ?, ?, ?)`).run(
-          digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, item.kind, item.purpose),
-          target, item.purpose, item.kind, item.label, ctx.eventId, ctx.incidentId, control.quote, item.expiresAt, at, at,
-        );
-      }
+        "SELECT 1 AS ok FROM control_subscription WHERE target_id = ? AND kind = ? AND (purpose = ? OR purpose = 'all') LIMIT 1",
+      ).get(target, item.kind, copyPurpose);
+      if (existing) continue;
+      tx.db.prepare(`INSERT INTO control_subscription
+        (id, target_id, purpose, kind, state, label, slot, event_id, incident_id, quote_span, version, expires_at, created_at, updated_at)
+        VALUES (?,?,?,?, 'active', ?, NULL, ?, ?, ?, 1, ?, ?, ?)`).run(
+        digest("lulu-control-subscription-v1", tx.scopeRef, tx.bindingEpoch, target, item.kind, copyPurpose),
+        target, copyPurpose, item.kind, item.label, ctx.eventId, ctx.incidentId, control.quote, item.expiresAt, at, at,
+      );
+    }
+    for (const row of previousSubscriptions) {
       tx.db.prepare("UPDATE control_subscription SET state = 'superseded', version = version + 1, updated_at = ? WHERE target_id = ? AND kind = ? AND purpose = ?")
-        .run(at, previous, item.kind, item.purpose);
+        .run(at, previous, String(row.kind), String(row.purpose));
     }
     invalidateContent(tx, previous, purpose, at, "correct:" + ctx.incidentId);
     // Old derived results that depend exclusively on the old target's root
@@ -863,9 +937,12 @@ function ensureQuestion(
     question?: QuestionContext; at: number; contentKey?: string;
   },
 ): QuestionRecord {
-  const existing = tx.db.prepare(
-    "SELECT * FROM control_question WHERE target_id = ? AND purpose = ? AND state IN ('pending','asked') ORDER BY created_at LIMIT 1",
-  ).get(input.targetId, input.purpose) as Row | undefined;
+  const existing = (tx.db.prepare(
+    "SELECT * FROM control_question WHERE incident_id = ? AND target_id = ? AND purpose = ? ORDER BY created_at LIMIT 1",
+  ).get(input.incidentId, input.targetId, input.purpose) as Row | undefined)
+    ?? (tx.db.prepare(
+      "SELECT * FROM control_question WHERE target_id = ? AND purpose = ? AND state IN ('pending','asked') ORDER BY created_at LIMIT 1",
+    ).get(input.targetId, input.purpose) as Row | undefined);
   if (existing) return questionRow(existing);
   const question = input.question;
   const action = question?.action ?? "clarify";
@@ -889,12 +966,14 @@ function holdForAmbiguity(
   tx: LayerTx, ctx: { incidentId: string; eventId: string; inputSeq: number; ordinal: number; at: number;
     target: string; purpose: string; reason: string; question?: QuestionContext; contentKey?: string },
 ): AppliedControlRecord {
+  const holdTarget = ctx.question?.action === "skip"
+    ? (ctx.question.contentKey ?? ctx.contentKey ?? ctx.target) : ctx.target;
   const existing = tx.db.prepare(
     "SELECT * FROM hold WHERE state = 'active' AND target_id = ? AND purpose = ? AND reason LIKE 'unresolved:%' ORDER BY created_at LIMIT 1",
-  ).get(ctx.target, ctx.purpose) as Row | undefined;
+  ).get(holdTarget, ctx.purpose) as Row | undefined;
   const incidentId = existing ? String(existing.incident_id) : ctx.incidentId;
   if (!existing) {
-    tx.putHold({ incidentId, targetId: ctx.target, purpose: ctx.purpose, reason: ctx.reason });
+    tx.putHold({ incidentId, targetId: holdTarget, purpose: ctx.purpose, reason: ctx.reason });
   }
   ensureQuestion(tx, {
     incidentId, eventId: ctx.eventId, targetId: ctx.target, purpose: ctx.purpose,
@@ -936,7 +1015,7 @@ function applyObservationControlsTx(
   const controls = input.controls ?? [];
   const groups = new Map<string, ControlProposalInput[]>();
   for (const control of controls) {
-    const key = String(control.target) + "\n" + String(control.purpose);
+    const key = scopeHoldTarget(String(control.target), input.catalog) + "\n" + String(control.purpose);
     const list = groups.get(key) ?? [];
     list.push(control);
     groups.set(key, list);
@@ -944,24 +1023,26 @@ function applyObservationControlsTx(
   let ordinal = 0;
   for (const control of controls) {
     ordinal++;
-    const group = groups.get(String(control.target) + "\n" + String(control.purpose)) ?? [];
+    const groupTarget = scopeHoldTarget(String(control.target), input.catalog);
+    const group = groups.get(groupTarget + "\n" + String(control.purpose)) ?? [];
     const kinds = new Set(group.map((entry) => entry.kind));
     if (kinds.size > 1) {
       tx.putHold({
-        incidentId: input.incidentId, targetId: control.target, purpose: control.purpose,
+        incidentId: input.incidentId, targetId: groupTarget, purpose: control.purpose,
         reason: "conflicting_control_proposals",
       });
       insertLog(tx, at, {
         incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq, ordinal,
-        action: control.kind, targetId: control.target, sourceTarget: control.target, purpose: control.purpose,
+        action: control.kind, targetId: groupTarget, sourceTarget: control.target, purpose: control.purpose,
         result: "held", reason: "conflicting_control_proposals",
       });
-      results.push(record(control.kind, control.target, control.purpose, "held", "conflicting_control_proposals"));
+      results.push(record(control.kind, groupTarget, control.purpose, "held", "conflicting_control_proposals"));
       continue;
     }
     const outcome = applySingleControl(tx, { ...base, ordinal }, control, control.target);
     results.push(outcome);
   }
+  let contextualUnresolvedTarget = true;
   for (const unresolved of input.unresolved ?? []) {
     const targets = unresolved.targets.length ? unresolved.targets : ["*"];
     const purpose = isManagedPurpose(unresolved.purpose) ? unresolved.purpose : "all";
@@ -970,16 +1051,21 @@ function applyObservationControlsTx(
       if (rawTarget === "*" || (input.catalog && input.catalog.globalTargets.includes(rawTarget))) mapped = "*";
       else if (input.catalog && !input.catalog.targets.some((entry) => entry.id === rawTarget)) mapped = "*";
       const reason = "unresolved:" + String(unresolved.reason);
+      // The host's ambiguity question context is issued for the first
+      // unresolved target only. A skip content key or other question context
+      // must not be copied to another target/item in the same observation.
+      const question = contextualUnresolvedTarget ? input.question : undefined;
+      const contentKey = contextualUnresolvedTarget ? input.contentKey : undefined;
       results.push(holdForAmbiguity(tx, {
         incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq,
-        ordinal: ++ordinal, at, target: mapped, purpose, reason, question: input.question,
-        contentKey: input.contentKey,
+        ordinal: ++ordinal, at, target: mapped, purpose, reason, question, contentKey,
       }));
       linkTarget(tx, mapped, { ...base, ordinal });
+      contextualUnresolvedTarget = false;
     }
   }
   for (const amend of input.amends ?? []) {
-    const target = amend.target || "*";
+    const target = scopeHoldTarget(amend.target || "*", input.catalog);
     tx.putHold({ incidentId: input.incidentId, targetId: target, purpose: "all", reason: "verified_control:amend" });
     insertLog(tx, at, {
       incidentId: input.incidentId, eventId: input.eventId, inputSeq: input.inputSeq, ordinal: ++ordinal,
@@ -1222,11 +1308,10 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
     return record("answer", question.targetId, question.purpose, "held", "ambiguous_direction");
   }
   const meaning = input.choice === "yes" ? question.yesMeaning : question.noMeaning;
-  const holdTarget = question.action === "skip" ? (question.contentKey ?? question.targetId) : question.targetId;
   if (meaning === "keep") {
     tx.db.prepare(`UPDATE control_question SET state = 'answered', choice = ?, owner_event_id = ?, owner_quote = ?, updated_at = ? WHERE id = ?`)
       .run(input.choice, input.ownerEventId, input.quote, at, question.id);
-    releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
+    releaseQuestionHolds(tx, question, at);
     bumpRevision(tx);
     insertLog(tx, at, {
       incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
@@ -1251,7 +1336,9 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
       kind: "stop", target: question.targetId, purpose: question.purpose as ControlPurpose, quote: input.quote,
     }, question.targetId);
   } else if (question.action === "skip") {
-    const contentKey = input.contentKey ?? question.contentKey;
+    // The shown question is the authority for what is skipped. A reply-side
+    // content key cannot redirect the decision to another issue.
+    const contentKey = question.contentKey;
     if (!contentKey) {
       insertLog(tx, at, {
         incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
@@ -1275,8 +1362,7 @@ function answerQuestionTx(tx: LayerTx, input: QuestionAnswerInput, at: number): 
   }
   tx.db.prepare(`UPDATE control_question SET state = 'answered', choice = ?, owner_event_id = ?, owner_quote = ?, updated_at = ? WHERE id = ?`)
     .run(input.choice, input.ownerEventId, input.quote, at, question.id);
-  releaseHoldsFor(tx, holdTarget, question.purpose, at, "clarification_pending");
-  releaseHoldsFor(tx, question.targetId, question.purpose, at, "verified_control:");
+  releaseQuestionHolds(tx, question, at);
   insertLog(tx, at, {
     incidentId: question.incidentId, eventId: input.ownerEventId, action: "answer",
     targetId: question.targetId, purpose: question.purpose, result: result.result, reason: result.reason,
@@ -1611,6 +1697,15 @@ export class ControlBook {
       if (input.scopeShown !== true) return record("repair", null, null, "denied", "scope_not_shown");
       if (!nonEmpty(input.ownerEventId) || !literalQuote(input.ownerText, input.quote)) {
         return record("repair", null, null, "invalid", "owner_explicit_decision_required");
+      }
+      // Check input-order eligibility before any grant/hold/status mutation.
+      // The single-event commit below rejects an event that is not the oldest
+      // unresolved input; returning early keeps a rejected repair retryable.
+      const firstUnresolved = tx.db.prepare(
+        "SELECT min(input_seq) AS seq FROM inbound_event WHERE status != 'applied'",
+      ).get() as Row | undefined;
+      if (Number(firstUnresolved?.seq) !== num(event.input_seq)) {
+        return record("repair", null, null, "stale", "earlier_unprocessed");
       }
       // Invalidate old authority across the unprovable scope before closing
       // the gap; old instructions are never replayed.

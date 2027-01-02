@@ -58,10 +58,16 @@ Import from `core/reflection/index.ts` (also re-exported by `core/index.ts`).
   support group. Two independent applicable qualifying tasks promote to
   `stable` by default (`rules.stableThreshold`, default 2). A trial can only
   promote when its root is still current and present in the support groups.
+- Declaration deduplicates identical support groups and rejects overlapping
+  groups as independent support. `supportGroups: [[r],[r]]` and
+  `[[r],[r,r2]]` therefore count once, not twice. A requested
+  `stage: "stable"` is capped by the qualifying independent-group count.
 - `trial`/`stable` experience may influence only tone, detail, order,
   verification effort, tool preference and candidate ranking within its
-  applicability. `applyExperience` refuses out-of-scope conditions, tool
-  versions and influence kinds.
+  applicability. `applyExperience` and `currentExperiences` enforce the
+  declared `applicability.goal`, `applicability.conditions`,
+  `applicability.domain` and `applicability.toolVersion` (falling back to the
+  observation fields only when no applicability override was declared).
 - An explicit owner instruction (passed to apply/declare or recorded with
   `recordOwnerInstruction`) always wins: apply returns
   `{ applied: false, reason: "owner_instruction" }`.
@@ -82,24 +88,50 @@ for the same task is a duplicate and adds no sample.
 
 ## Withdrawal and recompute (IR-05.d, P07.c)
 
-Only current W01 derived revisions are readable/appliable. `reconcile`:
+Only current W01 derived revisions whose support chain is still valid are
+readable/appliable. `reconcile`:
 
 1. retires an experience when its derived object was explicitly revoked
    (`derived:<id>` replay mark, e.g. `forgetExperience`) - never rebuilds;
 2. validates each stored support group against current W01 evidence, root
-   independence metadata and the experience tool/conditions;
+   independence metadata and the experience tool/conditions (each member
+   evidence row must be `current`, unexpired at `now`, and at the stored
+   revision);
 3. when a complete, independent, comparable group remains, builds a new W01
    derived version from **only** the remaining valid roots (the old version is
    already invalid, and a stable experience with one group left downgrades to
    `trial`);
-4. when only summary/dependent roots remain, suspends (`summary_only`); when
+4. a suspension caused by verified counter-evidence is preserved across a
+   support-only rebuild: surviving historical positive groups may replace the
+   stored support revision, but the experience stays `suspended` with
+   `status_reason = 'counter_evidence'` and is not applicable;
+5. when only summary/dependent roots remain, suspends (`summary_only`); when
    remaining roots are tool-incomparable, suspends (`tool_incomparable`); when
    no group survives, retires (`basis_revoked`);
-5. leaves unrelated evidence/derived roots untouched.
+6. leaves unrelated evidence/derived roots untouched.
 
 `withdrawRoot` revokes an evidence root and reconciles; `forgetExperience`
 revokes the whole derived experience and retires it permanently. Expired
 experience retires during reconcile and is never returned by reads.
+
+Reads (`experience`, `currentExperiences`, `applyExperience`,
+`strategySuggestions`, `reduceExperience`) re-validate every stored support
+group on each call. A current derived row alone is not sufficient: evidence can
+expire or be marked superseded without propagating invalidation, and an
+independent root can be re-marked as a summary/tool-incomparable. While any
+required group is invalid the experience is unavailable
+(`experience`/`currentExperiences` omit it, `applyExperience` returns
+`applied: false, reason: "not_applicable"`); `reconcile` then deterministically
+rebuilds from a remaining independent complete group or suspends/retires it.
+`trials()` likewise omits trials whose support evidence is no longer
+current/unexpired (non-qualifying audit rows without support stay visible);
+pass `{ includeInvalidSupport: true }` for the raw audit list, and `{ now }` to
+evaluate expiry at a specific time. None of these reads grants authority.
+
+`reconcile` is not called anywhere in S7 production code. W12 owns driving it,
+including in response to W01 `pending_task` `recompute` rows
+(`target_type = 'derived'`) created when revocations invalidate a derived
+object that still has an independent complete group.
 
 ## W10 read/apply API and disabled mode
 
@@ -127,7 +159,10 @@ never grants permissions or touches W03/W04 state.
 returned in `rejected` with `not_strategy_suggestion` and never stored or
 executed. Suggestions are ordered by priority: owner request > correction >
 counter-evidence > repeated failure > periodic; W10/W08 filter to current
-`proposed` suggestions tied to still-current experience.
+`proposed` suggestions tied to still-current experience. Each suggestion tied
+to an experience stores that experience's revision; a rebuild/replacement
+revision hides the old suggestion from active reads (audit reads with
+`includeInactiveExperience: true` still see it).
 
 Review cadence:
 
@@ -148,7 +183,9 @@ drafts, grants or schedules.
 
 - **W05** `ReflectionComputePort` accepts `experience.reduce` and
   `evidence.review`. `reduceExperience` builds the C06 snake_case payload with
-  opaque safe ids, validates `used_roots` as a subset of supplied roots, and
+  opaque safe ids, applies the configured `trialWindowMs`, selects the newest
+  comparisons (most recent first) before the 16-row payload limit, validates
+  `used_roots` as a subset of supplied roots, and
   returns the advice without changing lifecycle: promotion/retirement remains
   local and evidence-based. `reviewEvidence` returns advice only and rejects
   unknown used roots. Compute uses no model/network budget.
@@ -194,8 +231,16 @@ actions, local synthetic source adapter, zero real network/model/channel):
 - `reflection_strategy_suggestion` keeps accepted proposals for audit and
   W08/W10 consumption; physical expiry/cleanup belongs to W12. Suggestions are
   filtered from reads when their experience is no longer current.
+- A resumed research round keeps the same task/round id. Its `incomplete`
+  notification is stored as `provisional`; a later final notification replaces
+  that attribution with the final status/progress (one row, at most one new
+  independent sample, never a second sample for the same round).
 - The deterministic attribution groups by explicit `gapId`/`dependsOn` provided
   by the host trajectory; semantic verification quality is E3/W14.
 - W05 compute advice is deliberately not authoritative; a host must still call
   `reconcile`/`reduce` and re-check current grants and versions.
+- W12 must consume W01 `pending_task` cleanup/recompute rows and call
+  `ReflectionBook.reconcile()`; W01 currently exposes task listing/enqueueing
+  (`LayerStore.tasks()` / `LayerTx.enqueueTask`) but no public claim/settle
+  API for pending tasks, so that interop is documented rather than wired.
 - No independent review has been performed for W09; this is a self-check.

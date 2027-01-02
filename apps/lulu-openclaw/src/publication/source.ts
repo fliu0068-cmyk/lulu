@@ -7,6 +7,7 @@
 // raw HTML so W07 can compare the complete normalized body (including a changed
 // tail). Search is not part of a re-read and is refused.
 
+import { createHash } from "node:crypto";
 import type { ControlBook } from "../../core/controls/index.ts";
 import type { LayerStore } from "../../core/store/index.ts";
 import type { OpeningReadRef } from "../../core/openings/index.ts";
@@ -14,7 +15,7 @@ import type { Source } from "../config.ts";
 import {
   SOURCE_PARSER_VERSION, SourcePolicy, SourceRuntime, budgetSourceMeter, controlBookGrant,
   isSelfConsistentRecord,
-  type SourceAdapter, type SourceRecord, type SourceRecheckResult,
+  type HostSourceMetadata, type SourceAdapter, type SourceRecord, type SourceRecheckResult,
 } from "../sources/index.ts";
 import type { PublicationRecheck, PublicationRecheckRequest } from "./types.ts";
 
@@ -67,6 +68,12 @@ export interface PublicationSourceOptions {
   readonly now: () => number;
   readonly sources: readonly Source[];
   readonly jobId?: string;
+  /**
+   * Optional host-verified metadata resolver for the re-read. Defaults to the
+   * same origin-derived identity as the host source registry (configured
+   * public sources only). It never admits a new publisher or expands access.
+   */
+  readonly metadata?: (canonicalUrl: string) => HostSourceMetadata | null;
 }
 
 /**
@@ -77,6 +84,31 @@ export interface PublicationSourceOptions {
 export function publicationRecheck(options: PublicationSourceOptions): PublicationRecheck {
   const origins = [...new Set(options.sources.map((source) => source.origin))];
   const terms = [...new Set(options.sources.map((source) => source.query ?? source.topic).filter((term) => term.trim()))];
+  const registry = new Map<string, HostSourceMetadata>();
+  for (const source of options.sources) {
+    let origin: string;
+    try {
+      origin = new URL(source.origin).origin;
+    } catch {
+      continue;
+    }
+    if (registry.has(origin)) continue;
+    registry.set(origin, {
+      sourceId: "pub-" + createHash("sha256").update(origin).digest("hex").slice(0, 16),
+      publisher: new URL(origin).hostname,
+      role: "publisher",
+      originFamily: origin,
+      sourceType: "page",
+      identityVerified: true,
+    });
+  }
+  const metadataFor = options.metadata ?? ((canonicalUrl: string): HostSourceMetadata | null => {
+    try {
+      return registry.get(new URL(canonicalUrl).origin) ?? null;
+    } catch {
+      return null;
+    }
+  });
   const adapter: SourceAdapter = {
     id: "lulu-openclaw-publication-read",
     async search() {
@@ -90,12 +122,23 @@ export function publicationRecheck(options: PublicationSourceOptions): Publicati
         return { ok: false, reason: signal.aborted ? "aborted" : "read_failed" };
       }
       if (!html) return { ok: false, reason: "not_readable" };
+      const metadata = metadataFor(request.canonicalUrl);
       return {
         ok: true,
         value: {
           canonicalUrl: request.canonicalUrl,
-          sourceId: request.sourceId ?? undefined,
-          sourceType: request.sourceType,
+          ...(metadata?.sourceId ?? request.sourceId
+            ? { sourceId: metadata?.sourceId ?? request.sourceId ?? undefined }
+            : {}),
+          ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),
+          ...(metadata?.role ? { role: metadata.role } : {}),
+          ...(metadata?.roleScope ? { roleScope: [...metadata.roleScope] } : {}),
+          ...(metadata && metadata.originFamily !== undefined ? { originFamily: metadata.originFamily } : {}),
+          ...(metadata?.lineage ? { lineage: metadata.lineage } : {}),
+          ...(metadata && metadata.originalUrl !== undefined ? { originalUrl: metadata.originalUrl } : {}),
+          ...(metadata && metadata.publishedAt !== undefined ? { publishedAt: metadata.publishedAt } : {}),
+          ...(metadata && metadata.applicableAt !== undefined ? { applicableAt: metadata.applicableAt } : {}),
+          sourceType: metadata?.sourceType ?? request.sourceType,
           parserVersion: SOURCE_PARSER_VERSION,
           html,
         },

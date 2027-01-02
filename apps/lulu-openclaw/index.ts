@@ -133,20 +133,6 @@ export function register(api: OpenClawPluginApi) {
           },
         } : {}),
       };
-      service = new Service(c, {
-        directory: stateDir, signal: scheduler.signal, now: () => scheduler.now(),
-        schedule: (job) => { scheduler.schedule(job); },
-        log: (event) => logger.info("lulu:" + event),
-        capture: (params) => system.captureSessionGeneration(params),
-        session: (params) => runtime.agent.session.getSessionEntryAsync(params),
-        post: (params) => system.postSessionNotice(params),
-        model: model((p) => runtime.llm.complete(p),
-          () => runtime.modelConfig.resolveDefaultModelForAgent({ cfg: api.config, agentId: main.agentId })),
-        ...(sources.length ? {
-          research: research(sources, (params) => runtime.webSearch.search({ ...params, config: api.config })),
-          recheck: guardedRead,
-        } : {}),
-      }, serviceOptions);
       mark("conversation", true);
       logger.info("lulu:ready:" + (c.proactive ? "initiative" : "chat"));
     },

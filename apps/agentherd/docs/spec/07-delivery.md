@@ -1895,3 +1895,21 @@ or its linked change. Keep synthetic, loopback and physical evidence separate.
 | OC-07 | Fail the model, disconnect after submission and restart | Count provider attempts. No silent fallback, duplicate or invented receipt. |
 | OC-08 | Detach the Mac, continue on the host and reconnect | Ordered history, no lost reference or second receiver. Record real Mac-off and phone checks separately. |
 | OC-09 | Start on a used path or a different identity, then disable the new entry | Refuse unsafe reuse. The original profile, data and receiver remain untouched. |
+
+## Lulu research and openings
+
+Future checks for [ADR 0183](../adr/0183-separate-research-from-openings.md) and the
+[profile contract](11-lulu-openclaw.md#research-and-reflection). These are
+pending scenarios. The OC-01 through OC-09 results above remain scoped to
+Plan 027. Use a controlled clock, synthetic identities and recorded public
+fixtures first. Count source reads, model requests, private writes, assistant
+messages and channel submissions separately.
+
+| ID | Exercise | Required observation |
+| --- | --- | --- |
+| IR-01 | Permit overnight research. Make a paper revision due during quiet hours, then restart. Repeat with the opening allowance exhausted. | The verified finding survives. No message, channel request or opening charge. Morning eligibility triggers a fresh decision. |
+| IR-02 | Repeat a quoted remark and a duplicate event. Later provide independent owner evidence across days. Give Lulu the same personal interest. | Evidence remains attributable and can decay. No inferred watch or persona label grants network access. Only a separately authorized subject can be checked. |
+| IR-03 | Present an already shared article A before new article B. Then change B between private review and publication. | Examine B within budget. Keep its evidence separate. No stale draft is published. A source error is distinguishable from no update. |
+| IR-04 | Leave one research question unresolved. Review it with a second source while an unrelated watch is due. | Preserve the gap and reason for the next check. The second watch advances. A reflection cannot create a reminder or post a message. |
+| IR-05 | Stop, correct or forget a watch during a read. Restart and replay the old result. Repeat with an ambiguous withdrawal. | Invalidated work cannot write or send. Forgotten evidence stays absent. Uncertain scope remains visibly held until reconciled. Chat and explicit reminders still work. |
+| IR-06 | Resume after a quiet period with several findings. Interrupt one submission before its receipt and reconnect from the other client. | No automatic backlog or replay. At most one native opening for that attempt. The next reply can refer to a recorded opening. Channel acceptance alone proves no phone receipt. |

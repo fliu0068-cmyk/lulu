@@ -652,9 +652,11 @@ export class Service {
     this.#review?.abort();
     const marker = weixin ? this.#stageWeixin(id, event.content) : undefined;
     if (!id || !event.content?.trim() || Buffer.byteLength(event.content) > 128 * 1024) return;
-    // Layer-10 only: a new, non-duplicate verified input invalidates open
-    // drafts. The staged body itself is not persisted in the layer store.
-    this.#obs()?.stage({ source: weixin ? "weixin" : "pet", messageId: id, text: event.content });
+    // The webchat dispatch carries no verified device identity. Its draft
+    // invalidation happens only after ownerSource() accepts the paired device
+    // in prepare()/registerInbound(). The trusted Weixin channel marker may
+    // still invalidate before admission; no staged body is persisted.
+    if (weixin) this.#obs()?.stage({ source: "weixin", messageId: id, text: event.content });
     const at = this.#port.now();
     for (const [key, item] of this.#staged) if (at - item.at > 120_000) this.#staged.delete(key);
     if (this.#staged.size >= 64) this.#staged.delete(this.#staged.keys().next().value!);
