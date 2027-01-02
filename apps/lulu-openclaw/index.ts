@@ -848,8 +848,11 @@ export function register(api: OpenClawPluginApi) {
       // the documented availability-only TS fallback. `invalid`, `stale`,
       // `timed_out`, `cancelled`, `closed`, `shutting_down` and `queue_full`
       // are never masked by the fallback.
-      await compute?.close().catch(() => {});
-      compute = undefined;
+      if (compute) {
+        const previousCompute = compute;
+        compute = undefined;
+        await previousCompute.close().catch(() => {});
+      }
       if (layer10) {
         try {
           compute = await createComputeRuntime({

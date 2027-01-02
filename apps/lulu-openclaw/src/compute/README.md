@@ -56,7 +56,7 @@ Other methods:
 | `start()` | Explicit spawn + handshake; returns `{ok:false, reason}` when unavailable; idempotent. |
 | `health()` | `{state, pid, capabilities, missing, queueDepth, inFlight, lastExit, lastFault}`; no input text. |
 | `diagnostics()` | Counters and last stable reason/exit/stderr category only; never payload, paths or environment values. |
-| `close(): Promise<void>` | Stop accepting, reject queued/in-flight with `shutting_down`, reap the child. Idempotent. |
+| `close(): Promise<void>` | Stop accepting, reject queued/in-flight with `shutting_down`, reap the child. Idempotent and shared: every concurrent/later caller awaits the same shutdown promise, so a second close cannot resolve before the child is reaped. |
 
 The client is safe for one host service and serialises work: at most one
 child and one in-flight task, with a bounded FIFO queue (`queue_full` when it
@@ -64,6 +64,11 @@ is full). `deadline` is enforced with the host clock; the effective timeout is
 `min(deadline - now, taskTimeoutMs)`. A task that misses the deadline is
 `timed_out` with `task_timeout` (host cap) or `deadline_exceeded` (deadline).
 None of these paths retry automatically.
+
+`submit` validates the request and then takes an owned snapshot of its payload
+before queueing. A caller that keeps/reuses the original payload object after
+submission cannot alter what is eventually sent to the worker; the queued task
+uses only the validated submit-time copy.
 
 ## What the host and caller must still check
 

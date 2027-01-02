@@ -59,6 +59,9 @@ export interface MigrationPlan {
   readonly baseGeneration: number;
   readonly phase: MigrationPhase;
   readonly cutoverRevision: number;
+  /** W04 budget_meta revision at the cutover; newer budget activity is new
+   * fact that must not be lost by a rollback of the W01 ledger alone. */
+  readonly cutoverBudgetRevision?: number;
   readonly cutoverGeneration: number | null;
   readonly recoveryLogPosition: number;
   readonly reasons: readonly string[];

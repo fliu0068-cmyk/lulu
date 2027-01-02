@@ -331,7 +331,10 @@ export function inspectGrantTerms(store: LayerStore, now = Date.now()): TermInsp
     for (const row of db.prepare("SELECT decision_id, term_kind, term_source FROM control_decision").all() as Row[]) {
       const kind = row.term_kind === null || row.term_kind === undefined ? null : String(row.term_kind);
       const source = row.term_source === null || row.term_source === undefined ? null : String(row.term_source);
-      if (kind !== null && kind !== "fixed" && kind !== "until_cancelled") {
+      // A held delegation with an unclear/unparseable duration is a legitimate
+      // non-authorizing decision, not an unknown grant lifetime. Only fixed and
+      // until_cancelled decisions can carry authority; all are migratable.
+      if (kind !== null && kind !== "fixed" && kind !== "until_cancelled" && kind !== "unclear") {
         unknown.push(`control_decision:${String(row.decision_id)}:unknown_term_kind`);
       }
       if (source !== null && !["explicit", "default_short", "until_cancelled"].includes(source)) {

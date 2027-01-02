@@ -149,6 +149,12 @@ export interface PublicationOptions {
   readonly recheck?: PublicationRecheck;
   /** Resolve the known W07 record for each candidate read reference. */
   readonly resolveSource?: (read: OpeningReadRef) => SourceRecord | null | undefined;
+  /**
+   * Optional W08 revalidation hook. Defaults to applying the fresh record to
+   * `research_document` rows in the same store (claim/finding/evidence
+   * recomputation). Never called for an unchanged recheck.
+   */
+  readonly revalidateSource?: (record: SourceRecord, previous: SourceRecord) => void;
   /** Optional quotes that must remain locatable in each re-read original. */
   readonly requiredQuotes?: (
     proposal: OpeningProposal, reads: readonly OpeningReadRef[],

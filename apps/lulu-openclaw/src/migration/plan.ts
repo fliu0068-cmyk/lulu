@@ -309,7 +309,7 @@ export function planMigration(options: MigrationOptions): MigrationPlan {
     dayTotals: snapshot.dayTotals, unsettledSteps: snapshot.unsettledSteps,
     recordCounts: snapshot.recordCounts, rejectedItems: [] as QuarantinedItem[],
     restoreCheckpoint: { at, ledgerRevision: snapshot.ledgerRevision, revocationSeq: snapshot.revocationSeq },
-    baseGeneration, phase: "prepared", cutoverRevision: 0, cutoverGeneration: null,
+    baseGeneration, phase: "prepared", cutoverRevision: 0, cutoverBudgetRevision: 0, cutoverGeneration: null,
     recoveryLogPosition: snapshot.lastInboundSeq, reasons: [], targetFingerprint: null,
   };
   writePlan(planFile, plan);
