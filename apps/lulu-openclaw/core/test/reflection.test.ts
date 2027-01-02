@@ -1115,3 +1115,212 @@ test("W09 trial reads hide trials whose support evidence expired or was revoked 
   assert.equal(lateTrial.trial!.qualifies, false);
   assert.equal(lateTrial.trial!.reason, "root_expired");
 });
+
+test("PR-OWNER W09 review: suggestions are invalidated when their experience revision is replaced", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const r1 = addRoot(store, "suggest-r1");
+  const r2 = addRoot(store, "suggest-r2");
+  const declared = book.declareExperience({
+    experienceId: "exp-suggest", goal: "weekly report", conditions: { domain: "weekly" },
+    baselineAction: "send_daily", chosenAction: "send_weekly", actualAction: "send_weekly",
+    result: { outcome: "improved", verified: true }, influence: ["tool_preference"],
+    supportGroups: [[r1.id], [r2.id]], stage: "stable",
+  });
+  const oldRevision = declared.revision;
+  assert.ok(oldRevision > 0);
+  const review = book.proposeStrategy({
+    target: "experience", experienceId: "exp-suggest", trigger: "owner_request", ownerRequested: true,
+    inputVersions: { experience: oldRevision }, proposals: [{ kind: "finish", reason: "old advice" }],
+  });
+  assert.equal(review.reviewed, true);
+  assert.equal(review.accepted[0]!.experienceRevision, oldRevision);
+  assert.equal(book.strategySuggestions({ target: "experience", experienceId: "exp-suggest" }).length, 1);
+
+  store.transaction((tx) => tx.revoke({
+    targetType: "evidence_root", targetId: "suggest-r1", reason: "owner_forget",
+  }));
+  const reconciled = book.reconcile();
+  assert.equal(reconciled.rebuilt, 1);
+  const next = book.experience("exp-suggest")!;
+  assert.notEqual(next.revision, oldRevision);
+  assert.equal(book.strategySuggestions({ target: "experience", experienceId: "exp-suggest" }).length, 0,
+    "a suggestion tied to the replaced revision is not reused");
+  assert.equal(book.strategySuggestions({
+    target: "experience", experienceId: "exp-suggest", includeInactiveExperience: true,
+  }).length, 1, "the old suggestion remains available for audit when explicitly requested");
+});
+
+test("PR-OWNER W09 review: duplicate/overlapping support groups and explicit stable stage cannot inflate independent support", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const r1 = addRoot(store, "group-r1");
+  const r2 = addRoot(store, "group-r2");
+  const duplicate = book.declareExperience({
+    experienceId: "exp-duplicate-group", goal: "verify", conditions: { domain: "group" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, supportGroups: [[r1.id], [r1.id]], stage: "stable",
+  });
+  assert.equal(duplicate.outcome, "applied");
+  assert.equal(duplicate.experience!.stage, "trial", "one root repeated twice is one independent group");
+  assert.equal(book.experience("exp-duplicate-group")!.supportGroups.length, 1);
+
+  const overlapping = book.declareExperience({
+    experienceId: "exp-overlap-group", goal: "verify", conditions: { domain: "group" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, supportGroups: [[r1.id], [r1.id, r2.id]], stage: "stable",
+  });
+  assert.equal(overlapping.experience!.stage, "trial", "overlapping groups are not independent");
+  assert.equal(book.experience("exp-overlap-group")!.supportGroups.length, 1);
+
+  const independent = book.declareExperience({
+    experienceId: "exp-independent-groups", goal: "verify", conditions: { domain: "group" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, supportGroups: [[r1.id], [r2.id]], stage: "stable",
+  });
+  assert.equal(independent.experience!.stage, "stable");
+  assert.equal(book.experience("exp-independent-groups")!.supportGroups.length, 2);
+});
+
+test("PR-OWNER W09 review: counter-evidence suspension survives a support-only rebuild", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const r1 = addRoot(store, "counter-r1");
+  const r2 = addRoot(store, "counter-r2");
+  const declared = book.declareExperience({
+    experienceId: "exp-counter-susp", goal: "verify", conditions: { domain: "counter" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, supportGroups: [[r1.id], [r2.id]], stage: "stable",
+  });
+  assert.equal(declared.experience!.stage, "stable");
+  const worse = book.recordTrial({
+    experienceId: "exp-counter-susp", taskId: "task-worse", baselineAction: "read_once",
+    chosenAction: "read_three", actualAction: "read_two", conditions: { domain: "counter" },
+    result: { outcome: "worse", verified: true }, strongCounterEvidence: true,
+  });
+  assert.equal(worse.trial!.qualifies, false);
+  assert.equal(latestExperienceRow(store, "exp-counter-susp")!.status, "suspended");
+  assert.equal(book.applyExperience({ experienceId: "exp-counter-susp" }).applied, false);
+
+  store.transaction((tx) => tx.revoke({
+    targetType: "evidence_root", targetId: "counter-r1", reason: "owner_forget",
+  }));
+  book.reconcile();
+  const row = latestExperienceRow(store, "exp-counter-susp")!;
+  assert.equal(row.stage, "suspended");
+  assert.equal(row.status, "suspended");
+  assert.equal(row.status_reason, "counter_evidence");
+  assert.equal(book.experience("exp-counter-susp"), undefined);
+  assert.equal(book.applyExperience({ experienceId: "exp-counter-susp" }).applied, false);
+});
+
+test("PR-OWNER W09 review: declared applicability goal/conditions/toolVersion is enforced by reads and apply", (t) => {
+  const rig = reflectionRig(t);
+  const { store, book } = rig;
+  const r = addRoot(store, "applicability-r1");
+  const declared = book.declareExperience({
+    experienceId: "exp-applicability", goal: "observed goal", conditions: { domain: "observed" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, toolVersion: "tool-1",
+    applicability: { goal: "applicable goal", conditions: { domain: "applicable" }, toolVersion: "tool-2" },
+    supportGroups: [[r.id]], stage: "trial",
+  });
+  assert.equal(declared.experience!.stage, "trial");
+  assert.equal(book.currentExperiences({ goal: "observed goal" }).length, 0);
+  assert.equal(book.currentExperiences({ goal: "applicable goal" }).length, 1);
+  assert.equal(book.currentExperiences({ conditions: { domain: "observed" } }).length, 0);
+  assert.equal(book.currentExperiences({ conditions: { domain: "applicable" } }).length, 1);
+  assert.equal(book.currentExperiences({ toolVersion: "tool-1" }).length, 0);
+  assert.equal(book.currentExperiences({ toolVersion: "tool-2" }).length, 1);
+
+  assert.equal(book.applyExperience({
+    experienceId: "exp-applicability", goal: "observed goal",
+    conditions: { domain: "observed" }, toolVersion: "tool-1",
+  }).applied, false);
+  const applied = book.applyExperience({
+    experienceId: "exp-applicability", goal: "applicable goal",
+    conditions: { domain: "applicable" }, toolVersion: "tool-2",
+  });
+  assert.equal(applied.applied, true);
+});
+
+test("PR-OWNER W09 review: a resumed research round replaces provisional attribution without a second sample", (t) => {
+  const rig = reflectionRig(t);
+  const { book } = rig;
+  const adapter = new ResearchReflectionAdapter(book);
+  const base = {
+    questionId: "Q", subjectRef: "Q", roundId: "round-resume", reason: "incomplete",
+    trigger: null, grantRevision: null,
+  };
+  adapter.afterRound({ ...base, outcome: "incomplete", progress: false });
+  let attribution = book.attribution("Q:round-resume");
+  assert.equal(attribution.attribution.length, 1);
+  assert.equal(attribution.attribution[0]!.status, "incomplete");
+  assert.equal(attribution.attribution[0]!.progress, false);
+  assert.equal(attribution.attribution[0]!.provisional, true);
+  assert.equal(attribution.attribution[0]!.independentSample, false);
+
+  adapter.afterRound({ ...base, outcome: "found", reason: null, progress: true });
+  attribution = book.attribution("Q:round-resume");
+  assert.equal(attribution.attribution.length, 1, "the resumed round still has one attribution row");
+  assert.equal(attribution.attribution[0]!.status, "complete");
+  assert.equal(attribution.attribution[0]!.progress, true);
+  assert.equal(attribution.attribution[0]!.independentSample, true);
+  assert.equal(attribution.attribution[0]!.provisional, false);
+  adapter.afterRound({ ...base, outcome: "found", reason: null, progress: true });
+  attribution = book.attribution("Q:round-resume");
+  assert.equal(attribution.attribution.length, 1);
+  assert.equal(attribution.attribution[0]!.independentSample, true);
+});
+
+test("PR-OWNER W09 review: reduction applies the trial window and picks the newest 16 comparisons", async (t) => {
+  const requests: { operation: string; payload: unknown }[] = [];
+  const compute: ReflectionComputePort = {
+    available: (operation) => operation === "experience.reduce",
+    submit: async (input) => {
+      requests.push({ operation: input.operation, payload: input.payload });
+      return {
+        status: "ok",
+        payload: { experience_ref: "x", suggested_stage: "trial", reason: "test", used_roots: [] },
+        usedRoots: [],
+      };
+    },
+  };
+  const rig = reflectionRig(t, { compute });
+  const { store, book } = rig;
+  const root = addRoot(store, "recent-base");
+  book.declareExperience({
+    experienceId: "exp-recent", goal: "ratio", conditions: { domain: "ratio" },
+    baselineAction: "read_once", chosenAction: "read_three", actualAction: "read_three",
+    result: { outcome: "improved", verified: true }, supportGroups: [[root.id]], stage: "trial",
+  });
+  // An old qualifying trial outside the 30-day window.
+  book.recordTrial({
+    experienceId: "exp-recent", taskId: "task-old-baseline", baselineAction: "read_once",
+    chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "ratio" },
+    result: { outcome: "improved", verified: true }, occurredAt: FI - 31 * DAY_MS,
+  });
+  for (let index = 0; index < 16; index += 1) {
+    book.recordTrial({
+      experienceId: "exp-recent", taskId: `task-no-baseline-${index}`, baselineAction: "",
+      chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "ratio" },
+      result: { outcome: "improved", verified: true },
+    });
+  }
+  for (let index = 0; index < 2; index += 1) {
+    book.recordTrial({
+      experienceId: "exp-recent", taskId: `task-recent-${index}`, baselineAction: "read_once",
+      chosenAction: "read_three", actualAction: "read_three", conditions: { domain: "ratio" },
+      result: { outcome: "improved", verified: true },
+    });
+  }
+  const outcome = await book.reduceExperience("exp-recent");
+  assert.equal(outcome.applied, false);
+  assert.equal(requests.length, 1);
+  const payload = requests[0]!.payload as {
+    comparisons: { baseline_ref: string | null; task_ref: string }[];
+  };
+  assert.equal(payload.comparisons.length, 16);
+  assert.equal(payload.comparisons.filter((comparison) => comparison.baseline_ref !== null).length, 2,
+    "both newest baseline trials are included and the out-of-window trial is not");
+});
