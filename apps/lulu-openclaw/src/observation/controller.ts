@@ -849,10 +849,14 @@ export class Layer10Observer {
               }
             }
             // Protective placeholders only. W03 owns concrete control semantics.
+            const scopeCatalog = this.#catalog();
+            const scopeTarget = (target: string): string =>
+              target === "*" || scopeCatalog.globalTargets.includes(target) ? "*" : target;
             const groups = new Map<string, { target: string; purpose: string; kinds: Set<string> }>();
             for (const control of recorded.controls) {
-              const key = control.target + "\n" + control.purpose;
-              const group = groups.get(key) ?? { target: control.target, purpose: control.purpose, kinds: new Set<string>() };
+              const target = scopeTarget(control.target);
+              const key = target + "\n" + control.purpose;
+              const group = groups.get(key) ?? { target, purpose: control.purpose, kinds: new Set<string>() };
               group.kinds.add(control.kind);
               groups.set(key, group);
             }
@@ -867,12 +871,12 @@ export class Layer10Observer {
               }
             }
             for (const amend of recorded.amends) {
-              tx.putHold({ incidentId, targetId: amend.target, purpose: "all", reason: "verified_control:amend" });
+              tx.putHold({ incidentId, targetId: scopeTarget(amend.target), purpose: "all", reason: "verified_control:amend" });
             }
             for (const unresolved of recorded.unresolved) {
               const targets = unresolved.targets.length ? unresolved.targets : [UNBOUNDED_TARGET];
               for (const target of targets) {
-                tx.putHold({ incidentId, targetId: target, purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
+                tx.putHold({ incidentId, targetId: scopeTarget(target), purpose: unresolved.purpose, reason: "unresolved:" + unresolved.reason });
               }
             }
             // W03: apply the verified controls, holds and clarification
@@ -888,7 +892,7 @@ export class Layer10Observer {
               : undefined;
             applyObservationControls(tx, {
               incidentId, eventId: event.id, inputSeq: event.inputSeq, receivedAt: event.receivedAt,
-              text: this.#texts.get(event.id), catalog: this.#catalog(),
+              text: this.#texts.get(event.id), catalog: scopeCatalog,
               controls: recorded.controls, unresolved: recorded.unresolved, amends: recorded.amends,
               contentInstance: this.#options.contentInstance,
               question: ambiguity?.question,
