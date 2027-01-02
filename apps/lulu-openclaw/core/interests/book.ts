@@ -398,6 +398,7 @@ function contributionEvidence(db: DatabaseSync, subject: InterestSubject, topicI
       CASE WHEN EXISTS (
         SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || c.root_id
           OR r.key = 'evidence:' || COALESCE(c.evidence_id, '')
+          OR (r.key = 'forget:interest:' || c.topic_id AND c.occurred_at <= r.first_at)
       ) THEN 1 ELSE 0 END AS evidence_revoked
     FROM interest_contribution c LEFT JOIN evidence_use e ON e.id = c.evidence_id
     WHERE c.subject = ? AND c.topic_id = ? AND c.state = 'current'
@@ -629,6 +630,17 @@ function recordObservedInterest(
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // A deterministic topic-id check blocks an old queued observation from
+  // recreating a forgotten interest topic even after a restart.
+  const topicIdCandidate = sha("lulu-interest-topic-v1", ctx.tx.scopeRef, ctx.tx.bindingEpoch,
+    "owner", normalizeLabel(label).toLowerCase());
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:interest:" + topicIdCandidate) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "interest", subject: "owner", outcome: "invalid", reason: "target_forgotten", label };
+    }
+  }
   const topic = ensureTopicTx(ctx, "owner", label, topicOriginForSignal(proposal.signal), ctx.tx.now());
   const attribution: Attribution = thirdPartyAttribution(proposal.quote) ? "clue" : "owner";
   const counted = attribution === "owner";
@@ -694,6 +706,16 @@ function recordObservedFeedback(ctx: Ctx, event: Row, textValue: string, proposa
   const at = num(event.received_at);
   const eventId = String(event.id);
   const revision = num(event.revision);
+  // A target-level forget marker blocks an old queued/backup observation
+  // whose received time predates the forget. A genuinely new explicit
+  // statement after the forget remains learnable.
+  if (hasTable(ctx.tx.db, "replay_mark")) {
+    const mark = ctx.tx.db.prepare("SELECT first_at FROM replay_mark WHERE key = ?")
+      .get("forget:feedback:" + target) as Row | undefined;
+    if (mark && at <= num(mark.first_at)) {
+      return { kind: "feedback", subject: "owner", outcome: "invalid", reason: "target_forgotten", targetId: target };
+    }
+  }
   const existing = ctx.tx.db.prepare(`SELECT * FROM interest_feedback
     WHERE root_type = 'inbound' AND root_id = ? AND subject = 'owner' AND target_id = ? AND axis = ?`)
     .get(eventId, target, proposal.axis) as Row | undefined;
@@ -1211,8 +1233,9 @@ export class InterestBook {
     const rows = this.store.db.prepare(`SELECT f.*, e.state AS evidence_state, e.expires_at AS evidence_expires,
         e.excerpt AS evidence_excerpt, e.quote_span AS evidence_quote,
         CASE WHEN EXISTS (
-          SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || f.root_id
-            OR r.key = 'evidence:' || COALESCE(f.evidence_id, '')
+        SELECT 1 FROM replay_mark r WHERE r.key = 'evidence_root:' || f.root_id
+          OR r.key = 'evidence:' || COALESCE(f.evidence_id, '')
+          OR (r.key = 'forget:feedback:' || f.target_id AND f.occurred_at <= r.first_at)
         ) THEN 1 ELSE 0 END AS evidence_revoked
       FROM interest_feedback f LEFT JOIN evidence_use e ON e.id = f.evidence_id
       WHERE f.subject = ? AND f.state = 'current' AND f.stat_expires_at > ?
@@ -1403,13 +1426,18 @@ export class InterestBook {
       }
       const topicRows = tx.db.prepare(`SELECT DISTINCT topic_id FROM interest_contribution
         WHERE delegation_id = ? AND state = 'current'`).all(delegationId) as Row[];
-      const evidenceRows = tx.db.prepare(`SELECT evidence_id FROM interest_contribution
-        WHERE delegation_id = ? AND state = 'current' AND evidence_id IS NOT NULL`).all(delegationId) as Row[];
+      const evidenceRows = tx.db.prepare(`SELECT DISTINCT c.evidence_id FROM interest_contribution AS c
+        JOIN evidence_use AS e ON e.id = c.evidence_id
+        WHERE c.delegation_id = ? AND c.state = 'current' AND c.evidence_id IS NOT NULL
+          AND e.state = 'current'`).all(delegationId) as Row[];
       let revokedEvidence = 0;
       for (const evidence of evidenceRows) {
-        const result = tx.db.prepare("UPDATE evidence_use SET state = 'invalid', invalidated_at = ? WHERE id = ? AND state = 'current'")
-          .run(at, String(evidence.evidence_id));
-        revokedEvidence += Number(result.changes);
+        // Invalidate through W01 so derived objects that depend on this
+        // delegated use follow the support graph and cleanup/recompute work is
+        // recorded. The independent inferred use of the same root has its own
+        // evidence row and is untouched.
+        const result = tx.revoke({ targetType: "evidence", targetId: String(evidence.evidence_id), reason: "delegation_revoked" });
+        revokedEvidence += result.invalidatedEvidence;
       }
       tx.db.prepare("UPDATE interest_contribution SET state = 'invalid', updated_at = ? WHERE delegation_id = ? AND state = 'current'")
         .run(at, delegationId);
@@ -1657,20 +1685,34 @@ function applySessionResetTx(tx: LayerTx, options: {
   const ownerUnconfirmedBefore = tx.db.prepare(`SELECT count(*) AS n FROM interest_state
     WHERE subject = 'owner' AND confirmed = 0 AND state != 'archived'`).get() as Row | undefined;
   const archivedTopics = num(ownerUnconfirmedBefore?.n ?? 0);
-  const scope = `subject = 'owner' AND state = 'current' AND (attribution = 'clue'
-    OR delegation_id IS NOT NULL
-    OR topic_id IN (SELECT topic_id FROM interest_state WHERE subject = 'owner' AND confirmed = 0))`;
+  const scopeFor = (alias: string): string => `${alias}subject = 'owner' AND ${alias}state = 'current' AND (${alias}attribution = 'clue'
+    OR ${alias}delegation_id IS NOT NULL
+    OR ${alias}topic_id IN (SELECT topic_id FROM interest_state WHERE subject = 'owner' AND confirmed = 0))`;
+  const scope = scopeFor("");
   const marks = INTEREST_EVIDENCE_PURPOSES.map(() => "?").join(",");
-  const evidenceUpdate = tx.db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = ?
-    WHERE state = 'current' AND purpose IN (${marks}) AND id IN (
-      SELECT evidence_id FROM interest_contribution WHERE ${scope} AND evidence_id IS NOT NULL
-    )`).run(at, ...INTEREST_EVIDENCE_PURPOSES);
+  // Select exactly the evidence rows the reset used to UPDATE directly, then
+  // revoke each one through W01 in this same transaction. Target "evidence"
+  // (not "evidence_root") is deliberate: one root can also carry a confirmed
+  // interest, another purpose, W02 evidence or feedback that must remain
+  // usable. W01 invalidates dependent derived objects and queues work.
+  const contributionEvidence = tx.db.prepare(`SELECT DISTINCT c.evidence_id FROM interest_contribution AS c
+    JOIN evidence_use AS e ON e.id = c.evidence_id
+    WHERE ${scopeFor("c.")} AND c.evidence_id IS NOT NULL
+      AND e.state = 'current' AND e.purpose IN (${marks})`).all(...INTEREST_EVIDENCE_PURPOSES) as Row[];
+  const feedbackEvidenceRows = tx.db.prepare(`SELECT DISTINCT f.evidence_id FROM interest_feedback AS f
+    JOIN evidence_use AS e ON e.id = f.evidence_id
+    WHERE f.subject = 'owner' AND f.state = 'current' AND f.evidence_id IS NOT NULL
+      AND e.state = 'current' AND e.purpose IN (${marks})`).all(...INTEREST_EVIDENCE_PURPOSES) as Row[];
+  const invalidatedEvidenceIds = uniqueSorted(
+    [...contributionEvidence, ...feedbackEvidenceRows].map((row) => String(row.evidence_id)),
+  );
+  let invalidatedEvidence = 0;
+  for (const evidenceId of invalidatedEvidenceIds) {
+    const revoked = tx.revoke({ targetType: "evidence", targetId: evidenceId, reason: "session_reset" });
+    invalidatedEvidence += revoked.invalidatedEvidence;
+  }
   const contributionUpdate = tx.db.prepare(`UPDATE interest_contribution SET state = 'invalid', updated_at = ?
     WHERE ${scope}`).run(at);
-  const feedbackEvidence = tx.db.prepare(`UPDATE evidence_use SET state = 'invalid', invalidated_at = ?
-    WHERE state = 'current' AND purpose IN (${marks}) AND id IN (
-      SELECT evidence_id FROM interest_feedback WHERE subject = 'owner' AND state = 'current' AND evidence_id IS NOT NULL
-    )`).run(at, ...INTEREST_EVIDENCE_PURPOSES);
   const feedbackUpdate = tx.db.prepare(`UPDATE interest_feedback SET state = 'invalid', updated_at = ?
     WHERE subject = 'owner' AND state = 'current'`).run(at);
   const delegationBefore = tx.db.prepare(`SELECT count(*) AS n FROM interest_delegation
@@ -1681,8 +1723,8 @@ function applySessionResetTx(tx: LayerTx, options: {
     support_count = 0, support_root_ids = '[]', support_dates = '[]', last_independent_at = NULL,
     review_at = NULL, version = version + 1, updated_at = ?
     WHERE subject = 'owner' AND confirmed = 0`).run(at);
-  anyW06Change = archivedTopics + Number(evidenceUpdate.changes) + Number(contributionUpdate.changes)
-    + Number(feedbackEvidence.changes) + Number(feedbackUpdate.changes) + Number(delegationUpdate.changes)
+  anyW06Change = archivedTopics + invalidatedEvidence + Number(contributionUpdate.changes)
+    + Number(feedbackUpdate.changes) + Number(delegationUpdate.changes)
     + Number(stateUpdate.changes) > 0;
   if (anyW06Change) revision = bumpMeta(tx, at, rules);
 

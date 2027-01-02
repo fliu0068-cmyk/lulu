@@ -107,6 +107,12 @@ runs `beginSession` and the reset in one W01 transaction. It:
 
 - archives unconfirmed owner topics and invalidates their contributions,
   clues, raw feedback and active delegations;
+- invalidates those interest/feedback `evidence_use` rows through W01
+  `tx.revoke({ targetType: "evidence", ... })` in the same transaction,
+  one evidence row at a time (not the whole `evidence_root`). The independent
+  inferred use of a shared root, a confirmed interest or unrelated feedback
+  with its own lifetime remains current; dependent derived objects become
+  immediately invalid and W01 records cleanup/recompute work;
 - keeps confirmed interests, Lulu growth/own ideas, and all non-personal
   W03 controls (stop/pause restrictions, holds, questions, skip/anti-repeat
   markers and replay marks);
@@ -175,6 +181,17 @@ unchanged.
   categories only; W08/W09 must expose their own still-valid conclusions and
   stable experience.
 - W06 does not physically delete rows. W12 owns cleanup and backup handling.
+- W06 reset and delegation revocation write W01 cleanup/recompute pending
+  tasks; W12 still owns the worker that claims/completes them and reconciles
+  future W09 state.
+- W03 whole-item `forget` in the `all` or `learning` scope invalidates only
+  that target's current W06 feedback/interest rows and their evidence through
+  W01; a shared root is not revoked while another target or independent W06
+  fact still uses it. Durable `forget:feedback:<target>` and
+  `forget:interest:<topicId>` replay marks stop an old queued observation
+  (received before the forget) from recreating that evidence after a restart;
+  a genuinely newer explicit statement remains learnable. Opening-only forget
+  leaves learning feedback, and stop-only controls never erase W06 learning.
 - W03 positive grants are revoked by the reset helper through its public
   table state because W03 currently has no reset API. The W03 files were not
   modified. If W03 later adds its own reset semantics, the two must stay
