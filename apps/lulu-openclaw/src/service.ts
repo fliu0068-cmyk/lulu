@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   ControlBook, Initiative, type LayerStore, type Opening, type OpeningBook, type OpeningCompareResult,
-  type OpeningProposal, type Receipt, type ResearchBook, type ResearchCycleResult, type Turn,
+  type OpeningProposal, type Receipt, type ReflectionRecomputeReport, type ResearchBook,
+  type ResearchCycleResult, type Turn, ReflectionBook, runReflectionRecompute,
 } from "../core/index.ts";
 import {
   layer10BudgetLimits, layer10Policy, main, sessionKey, ownerSource, weixinMessageId,
@@ -14,6 +15,7 @@ import { configureBudget, ensureBudget } from "../core/budget/index.ts";
 import { clearExpression, rememberDirection, separateFeedback } from "./expression.ts";
 import { type Anchor, type Model, decide, identity, observationPrompt, parseObservation, personaContext, verify } from "./model.ts";
 import { Layer10Observer, type Layer10Options } from "./observation/index.ts";
+import type { ObservationCatalog } from "./observation/protocol.ts";
 import { guardedRead, type research } from "./research.ts";
 import { reminderGuidance } from "./reminder.ts";
 import {
@@ -83,7 +85,20 @@ export interface ServiceResearchOptions {
    * Explicitly constructed layer-10 research scheduler (W08). The host owns
    * its W01 store, W03 grants, W04 budget, W05 compute and W07 source ports.
    */
-  scheduler: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  scheduler?: Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
+  /**
+   * W13: production assembly factory. The service owns the shared W01 store;
+   * the host builds W08 with W03/W06/W09 ports and the W07 source adapter.
+   * Used only when `scheduler` is absent.
+   */
+  create?: (env: {
+    readonly store: LayerStore;
+    readonly now: () => number;
+    readonly model: Model;
+    readonly controls: ControlBook;
+    readonly signal: AbortSignal;
+    readonly log: (event: string) => void;
+  }) => Pick<ResearchBook, "cycle" | "abort" | "sessionReset">;
   /** Optional research wake period; defaults to 30 minutes. */
   intervalMinutes?: number;
 }
@@ -132,7 +147,8 @@ export interface ServicePublicationOptions {
     readonly signal: AbortSignal;
     readonly log: (event: string) => void;
   }) => {
-    readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">;
+    readonly openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
+      & Partial<Pick<OpeningBook, "recordInvitationResponse" | "recordInvitationEvidence" | "attempts">>;
     readonly publisher: PublicationScheduler;
   };
   /** Optional scheduled unknown-attempt reconciliation period; defaults to 30 minutes. */
@@ -164,6 +180,14 @@ export interface ServiceOptions {
    * scheduler and the W11 publisher over the shared layer-10 store.
    */
   publication?: ServicePublicationOptions;
+  /**
+   * W13: period of the W01 pending_task consumer for W09 reflection recompute.
+   * Defaults to 30 minutes. It only drains W09-owned `recompute` tasks and
+   * never claims cleanup/foreign tasks.
+   */
+  recomputeIntervalMinutes?: number;
+  /** Optional W05 compute runtime health (stable enums/numbers only). */
+  computeHealth?: () => unknown;
 }
 
 function fingerprint(values: unknown[]) {
@@ -228,6 +252,9 @@ export class Service {
   readonly #readinessBoard = new CapabilityBoard();
   #cleanup?: CleanupStatus;
   #cleanupFailed = false;
+  #recomputing = false;
+  readonly #recomputeInterval: number;
+  readonly #computeHealth?: () => unknown;
   #latest?: string;
   #hold = false;
   #closed = false;
@@ -238,23 +265,46 @@ export class Service {
     this.#effective = layer10Policy(c);
     this.#formal = this.#effective.enabled;
     this.#capabilities = this.#effective.capabilities;
+    this.#recomputeInterval = options.recomputeIntervalMinutes ?? 30;
+    this.#computeHealth = options.computeHealth;
     if (options.layer10) {
       this.#layer10 = new Layer10Observer(c, {
         directory: port.directory, now: port.now, signal: port.signal, log: port.log,
         schedule: (job) => port.schedule(job), model: port.model,
       }, {
         ...options.layer10,
-        // The formal learning switch is independent from joint observation;
-        // when off, the observer must not ingest W06 learning.
+        // W13: formal switches. The `learning` capability is independent from
+        // joint observation; when it is off the B transaction must not ingest
+        // W06 learning. A test-injected catalog is never overridden.
         ...(this.#formal ? { learning: this.#capabilities.learning } : {}),
+        ...(this.#formal && options.layer10.catalog === undefined
+          ? { catalog: () => this.#controlCatalog() } : {}),
       });
       if (this.#formal) this.#startLayer10(port);
     }
     if (options.research) {
-      this.#research = options.research.scheduler;
-      const period = (options.research.intervalMinutes ?? 30) * 60_000;
-      // Research is scheduled even when preview openings are disabled.
-      port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+      let scheduler = options.research.scheduler;
+      if (!scheduler && options.research.create) {
+        const handle = this.#layer10?.storeHandle();
+        if (!handle) port.log("research-store-unavailable");
+        else {
+          try {
+            scheduler = options.research.create({
+              store: handle.store, now: port.now, model: port.model,
+              controls: new ControlBook(handle.store, { now: port.now }),
+              signal: port.signal, log: port.log,
+            });
+          } catch {
+            port.log("research-unavailable");
+          }
+        }
+      }
+      if (scheduler) {
+        this.#research = scheduler;
+        const period = (options.research.intervalMinutes ?? 30) * 60_000;
+        // Research is scheduled even when preview openings are disabled.
+        port.schedule({ id: "lulu-research", delayMs: period, everyMs: period, run: () => this.research() });
+      }
     }
     if (options.openings) {
       this.#openings = options.openings.scheduler;
@@ -282,12 +332,19 @@ export class Service {
           if (resolver) {
             this.#layer10?.setReference((input) => {
               if (!input.replyTo) return;
-              resolver({
+              const resolved = resolver({
                 ...input.replyTo, source: input.source,
                 ...(input.senderId !== undefined ? { senderId: input.senderId } : {}),
                 ...(input.channel !== undefined ? { channel: input.channel } : {}),
                 ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
               });
+              // W10: an exact, host-verified reference to a recorded opening is
+              // an attributed owner response. Record one W01 root from this
+              // inbound event and let W10 recompute invitation/cooldown state.
+              // Unmapped/short replies stay unattributed and never change it.
+              if (resolved && resolved.tier === "exact" && resolved.attemptId) {
+                this.#invitationReply(built.openings, resolved.attemptId, input.eventId);
+              }
             });
           }
           const period = (options.publication.intervalMinutes ?? 30) * 60_000;
@@ -365,6 +422,13 @@ export class Service {
     } catch {
       port.log("layer10-budget-unavailable");
     }
+    // W09 recompute runs BEFORE the W12 startup cleanup. W12's w01Invalidated
+    // deletes non-current derived rows (including an invalidated reflection
+    // experience version) and expired evidence; W09 can only rebuild from the
+    // remaining roots while those rows still describe the revoked state.
+    // Drain W09-owned tasks once here, then on a bounded periodic wake.
+    // Cleanup and foreign tasks are left for their own consumer.
+    this.#runReflectionRecompute(port);
     try {
       const retention = {
         interestExcerptDays: effective.retention.interestExcerptDays,
@@ -379,6 +443,140 @@ export class Service {
     } catch {
       this.#cleanupFailed = true;
       port.log("layer10-cleanup-unavailable");
+    }
+    const period = Math.max(1, this.#recomputeInterval) * 60_000;
+    port.schedule({
+      id: "lulu-recompute", delayMs: period, everyMs: period,
+      run: () => { this.recompute(); },
+    });
+  }
+
+  /**
+   * W01 pending_task consumer for W09 reflection recompute. Idempotent: a
+   * second run with no new tasks is a no-op, a blocked task is never retried
+   * automatically, and non-reflection/cleanup tasks stay untouched.
+   */
+  recompute(): ReflectionRecomputeReport | undefined {
+    const port = this.#port;
+    if (!this.#formal || this.#closed || this.#recomputing) return undefined;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return undefined;
+    this.#recomputing = true;
+    try {
+      const report = runReflectionRecompute(new ReflectionBook(handle.store, { now: port.now }));
+      if (!report.noop) {
+        port.log("reflection-recompute:" + report.done + "/" + report.blocked);
+      }
+      return report;
+    } catch {
+      port.log("reflection-recompute-unavailable");
+      return undefined;
+    } finally {
+      this.#recomputing = false;
+    }
+  }
+
+  #runReflectionRecompute(port: Port) {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    try {
+      const report = runReflectionRecompute(new ReflectionBook(handle.store, { now: port.now }));
+      if (!report.noop) port.log("reflection-recompute:" + report.done + "/" + report.blocked);
+    } catch {
+      port.log("reflection-recompute-unavailable");
+    }
+  }
+
+  /** W05 managed compute health (or undefined when no runtime is attached). */
+  computeHealth(): unknown {
+    return this.#computeHealth?.();
+  }
+
+  // W13: program-issued observation catalog derived from the W03 watch /
+  // followup subscriptions that already exist for this scope. No owner text
+  // is included; labels come from what the owner previously verified.
+  #controlCatalog(): ObservationCatalog {
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return { targets: [], globalTargets: [], newSlots: [] };
+    let subscriptions: ReturnType<ControlBook["subscriptions"]> = [];
+    try {
+      subscriptions = new ControlBook(handle.store, { now: this.#port.now }).subscriptions();
+    } catch {
+      return { targets: [], globalTargets: [], newSlots: [] };
+    }
+    const targets: { id: string; label?: string }[] = [];
+    const seen = new Set<string>();
+    for (const item of subscriptions) {
+      if (item.state !== "active" || item.targetId === "*" || seen.has(item.targetId)) continue;
+      seen.add(item.targetId);
+      targets.push({ id: item.targetId, ...(item.label ? { label: item.label } : {}) });
+      if (targets.length >= 64) break;
+    }
+    return {
+      targets,
+      globalTargets: ["*"],
+      newSlots: ["slot:1", "slot:2", "slot:3", "slot:4", "slot:5", "slot:6", "slot:7", "slot:8"],
+    };
+  }
+
+  // W13: W10 invitation response. The W11 resolver proved the owner's reply
+  // points at this exact attempt; a W01 evidence root keeps the later response
+  // revocable together with that owner input.
+  #invitationReply(
+    openings: Pick<OpeningBook, "cycle" | "abort" | "sessionReset">
+      & Partial<Pick<OpeningBook, "recordInvitationResponse" | "recordInvitationEvidence" | "attempts">>,
+    attemptId: string, eventId: string,
+  ) {
+    if (!openings.recordInvitationResponse && !openings.recordInvitationEvidence) return;
+    const handle = this.#layer10?.storeHandle();
+    if (!handle) return;
+    try {
+      const event = handle.store.inboundEvents().find((item) => item.id === eventId);
+      if (!event) return;
+      const at = this.#port.now();
+      const rootId = handle.store.transaction((tx) => {
+        const recorded = tx.recordContribution({
+          rootType: "inbound", rootId: event.id, rootVersion: String(event.revision),
+          purpose: "observation.reply", subjectId: "owner", factId: "invitation-reply:" + attemptId,
+          signal: "reference_exact", occurredAt: at,
+        });
+        return recorded.evidence?.id;
+      });
+      if (!rootId) return;
+      // W10 reliable evidence: an exact, host-verified W11 reference is a
+      // reliable `attributed_reply` observation (rootId = the W01 evidence
+      // root). Visibility/window evidence is never synthesized here.
+      let evidenceApplied = false;
+      if (openings.recordInvitationEvidence && openings.attempts) {
+        try {
+          const attempt = openings.attempts().find((item) => item.attemptId === attemptId);
+          if (attempt) {
+            const evidence = openings.recordInvitationEvidence({
+              evidenceId: "w11-exact-reference:" + attemptId + ":" + eventId,
+              attemptId, proposalId: attempt.proposalId, source: "attributed_reply", trust: "reliable",
+              observedAt: at, evidenceRef: "w01:" + rootId, rootId, attributed: true, at,
+            });
+            if (evidence.outcome === "applied") {
+              evidenceApplied = true;
+              this.#port.log("invitation-evidence-applied");
+            }
+          }
+        } catch {
+          this.#port.log("invitation-evidence-unavailable");
+        }
+      }
+      // Keep the legacy response write for compatibility/idempotence; after
+      // applied evidence it is a no-op duplicate of the same root/status.
+      if (openings.recordInvitationResponse) {
+        const outcome = openings.recordInvitationResponse({
+          attemptId, status: "replied", rootId, attributed: true, at,
+        });
+        if (outcome.outcome === "applied") this.#port.log("invitation-replied");
+      } else if (evidenceApplied) {
+        this.#port.log("invitation-replied");
+      }
+    } catch {
+      this.#port.log("invitation-reply-unavailable");
     }
   }
 
@@ -526,8 +724,8 @@ export class Service {
     this.#openingsRun = controller;
     try {
       const result = await scheduler.cycle(AbortSignal.any([port.signal, controller.signal]));
-      if (result.outcome === "say" || result.outcome === "defer" || result.outcome === "skip") {
-        port.log("openings-" + result.outcome);
+      if (["say", "defer", "skip", "blocked", "silent"].includes(result.outcome)) {
+        port.log("openings-" + result.outcome + (result.reason ? ":" + result.reason : ""));
       }
       if (result.outcome === "say" && result.proposal && this.#publication) {
         try {
@@ -787,6 +985,17 @@ export class Service {
         prompt.appendSystemContext += "\n先前的消息尚未核对，主动开场暂停。普通对话和显式提醒可继续。";
       }
       if (!active) {
+        // S7 F6 / W13: layer-10 observation is the single writer for this
+        // turn. Preview `apply` is never scheduled while #obs() is active, so
+        // a preview Ledger `turns` pending row here would have no consumer and
+        // would permanently block preview openings after a rollback. Do not
+        // write it. Historical preview rows (pending/stops/marks) are never
+        // touched: a pre-existing pending still blocks preview until it is
+        // explicitly reconciled (not deleted by this change).
+        if (this.#obs()) {
+          if (matched) this.#handoff(candidate);
+          return { ...prompt, prependContext: personaContext(core.persona(), core.lastOpening()) };
+        }
         const result = core.observe(turn);
         receipt.recorded = result === "pending" || result === "duplicate";
         if (receipt.recorded && matched) this.#handoff(candidate);

@@ -201,6 +201,8 @@ W03 control checks and never treat compute output as authority.
   private workdir and fixed spawn spec.
 - `fallback.ts` — TypeScript reference fallbacks.
 - `reasons.ts` — stable reason whitelist.
+- `factory.ts` — service-level `ComputeRuntime` / `createComputeRuntime`
+  assembly, preflight, opt-in fallback, host compute port and diagnostics.
 - `../compute/worker.py` and `../compute/manifest.json` — shipped worker and
   pins; see `../compute/README.md` for protocol, isolation, license/cut
   boundary and E1 versus E2/W13 limits.
@@ -209,3 +211,78 @@ W05 does not modify `src/service.ts`, `index.ts`, config, plugin JSON, the
 W01–W04 modules or any lockfile. Wiring a concrete W06/W08/W09 flow, config and
 scheduling belongs to those packages and W12; until then this client is an
 opt-in library and the preview/control/reminder paths are unchanged.
+
+## Runtime assembly factory (W13 wiring entry point)
+
+`createComputeRuntime(options)` in `factory.ts` is the service-level
+bootstrap for the pinned runtime. It first verifies the shipped manifest and
+worker checksum (`loadComputeBundle`) and resolves the pinned CPython 3.12.16
+interpreter (`resolveInterpreter`). Only when both checks pass does it
+construct and `start()` the existing `ComputeClient`; a failed preflight never
+spawns a child. The returned runtime is always a `ComputeRuntime` (the call
+does not reject for a missing/broken Python); inspect `health()` /
+`diagnostics()` or the returned `start()` result.
+
+```ts
+import { createComputeRuntime } from "./compute/index.ts";
+
+const compute = await createComputeRuntime({
+  directory: join(stateDir, "lulu", "compute"), // private 0700 child workdirs
+  idleMs: 300_000,
+  taskTimeoutMs: 2_000,
+  // python: "/pinned/python3.12",             // optional authoritative override
+  fallback: "unavailable",                     // opt-in clean-room TS degradation; default "never"
+  // fallbackOperations: ["research.plan", "evidence.review"],
+  // log: (event, fields) => logger.info("lulu:" + event),
+});
+
+// W08: `ResearchBook({ compute: compute.port, ... })`
+// W09: `ReflectionBook({ compute: compute.port, ... })`
+// W06/custom caller:
+const advice = await compute.port.submit({
+  operation: "interest.reduce", jobId: "job-1", generation: 3,
+  expectedVersions: { topic: 4, evidence: 7 },
+  deadline: Date.now() + 1_500, payload,
+  guard: () => claimStillCurrent(), signal,
+});
+// Host shutdown:
+await compute.close();
+```
+
+`ComputeRuntime.port` (`HostComputePort`) covers all five operations:
+`available(operation)` and `submit({ operation, jobId, generation,
+expectedVersions, deadline?, payload, guard?, signal? })`. It is structurally
+assignable to the core `ResearchComputePort` and `ReflectionComputePort`
+(type-checked in `test/compute.test.ts`). `deadline` defaults to
+`now() + taskTimeoutMs`; the client still applies the host cap, FIFO queue
+bound, cancellation and shutdown semantics. `result.source` is `"managed"`,
+`"fallback"` or `"none"`; `managedReason` records the managed failure that
+fallback replaced. `runtime.health()` and `runtime.diagnostics()` expose only
+stable enums/numbers/counters (no prompts, payloads, environment values,
+interpreter paths or secrets).
+
+Fallback policy:
+
+- It is opt-in per runtime (`fallback: "unavailable"`) and per operation
+  (`fallbackOperations`, default all five). `fallback: "never"` fails closed.
+- Only managed `unavailable` results with an availability reason in
+  `COMPUTE_FALLBACK_REASONS` (missing/mismatched interpreter, manifest/checksum
+  rejection, spawn/handshake failure, missing capability, worker/child exit,
+  ...) may use `fallbackCompute`. `invalid`, `stale` and `timed_out` are never
+  replaced. `cancelled`, `closed`, `shutting_down` and `queue_full` are not
+  replaced either.
+- Input validation happens before any fallback, so an invalid payload is
+  `invalid` even when Python is unavailable. A stale guard is `stale`.
+- The fallback is the pure clean-room TS function; it makes no model, network,
+  database or delivery call and does not retry anything. The factory never
+  automatically retries a failed Python request: the next explicit `submit`
+  may cause the existing client to start a fresh child, exactly as before.
+
+W13/service wiring steps (outside this package's write scope): construct the
+runtime once during service start with a private state directory; pass
+`compute.port` to `ResearchBook` and `ReflectionBook` instead of the
+prototype `fallbackResearchCompute`; log only stable diagnostics; call
+`compute.close()` in service shutdown before closing the store. The Python
+worker remains exactly the W05 pinned worker: fixed entry, `-I -S -B -u`,
+minimal allowlisted environment, private 0700 workdir, no DB/credentials/
+network/listener. No config/plugin JSON or lockfile change is made here.

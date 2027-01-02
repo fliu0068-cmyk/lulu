@@ -1,6 +1,10 @@
 // Layer-10 W09: reflection, attribution and retirement (C09).
 export { ReflectionBook } from "./book.ts";
 export type { ReflectionAttributionRow } from "./book.ts";
+export { ReflectionRecomputeDriver, isReflectionRecomputeTask, runReflectionRecompute } from "./recompute.ts";
+export type {
+  ReflectionRecomputeAction, ReflectionRecomputeOptions, ReflectionRecomputeOutcome, ReflectionRecomputeReport,
+} from "./recompute.ts";
 export { ResearchReflectionAdapter } from "./adapter.ts";
 export type { ResearchReflectionAdapterOptions } from "./adapter.ts";
 export * from "./types.ts";
