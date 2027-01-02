@@ -75,3 +75,110 @@ export function clearExpression(persona: Persona): Partial<Persona> {
     ...(known.some((v) => v.reflection === persona.reflection) ? { reflection: "" } : {}),
   };
 }
+
+// ---- Safe cross-session expression context (W06) ---------------------------
+//
+// The preview functions above remain unchanged. The helpers below are for
+// W08/W10 prompt construction: they accept only already-read, already-scoped
+// values. No raw owner statement, message, quote, URL, tool output or model
+// prose is accepted. Owner interests and Lulu's own growth stay separate, and
+// a new binding receives none of the profile's personal material.
+
+export type ExpressionMode = "live" | "reset" | "new_binding";
+
+export interface ExpressionInterestInput {
+  subject?: string;
+  label: string;
+  state: string;
+  confirmed: boolean;
+}
+
+export interface ExpressionGrowthInput {
+  subject?: string;
+  label: string;
+  state?: string;
+  expiresAt?: number;
+}
+
+export interface ExpressionFeedbackInput {
+  axis: string;
+  value: string;
+  count: number;
+}
+
+export interface SafeExpressionInput {
+  mode?: ExpressionMode;
+  persona?: Pick<Persona, "mood" | "reflection">;
+  interests?: readonly ExpressionInterestInput[];
+  growth?: readonly ExpressionGrowthInput[];
+  feedback?: readonly ExpressionFeedbackInput[];
+  now?: number;
+}
+
+export interface SafeExpressionContext {
+  mode: ExpressionMode;
+  voice: { mood: string; reflection: string };
+  ownerInterests: string[];
+  luluGrowth: string[];
+  feedback: { axis: string; value: string; count: number }[];
+}
+
+const expressionFeedbackAxes = ["content", "style", "timing", "frequency", "accuracy"] as const;
+
+function safeLine(value: unknown, max: number, fallback: string): string {
+  return safeText(value, max) && !/[\r\n]/u.test(value) ? value : fallback;
+}
+
+function uniqueLines(values: readonly string[], limit: number): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+/**
+ * Build the bounded expression input for prompts. Only confirmed, active owner
+ * interests are eligible; unconfirmed guesses and raw feedback never become
+ * owner facts. Live mode may include non-personal feedback counts separately.
+ * Reset mode keeps only confirmed learning and Lulu growth (D01). A new
+ * binding gets only the fixed Lulu voice and no profile-specific values.
+ */
+export function safeExpressionContext(input: SafeExpressionInput = {}): SafeExpressionContext {
+  const mode = input.mode ?? "live";
+  const now = input.now ?? Date.now();
+  const voice = {
+    mood: safeLine(input.persona?.mood, 80, "平静"),
+    // The preview persona's manual `interests` are deliberately not copied.
+    reflection: safeLine(input.persona?.reflection, 240, ""),
+  };
+  if (mode === "new_binding") {
+    return { mode, voice, ownerInterests: [], luluGrowth: [], feedback: [] };
+  }
+  const ownerInterests = uniqueLines(
+    (input.interests ?? [])
+      .filter((item) => item.subject === "owner" && item.state === "active" && item.confirmed === true)
+      .map((item) => item.label)
+      .filter((label) => safeText(label, 80)),
+    12,
+  );
+  const luluGrowth = uniqueLines(
+    (input.growth ?? [])
+      .filter((item) => item.subject === "lulu")
+      .filter((item) => item.state === undefined || item.state === "active")
+      .filter((item) => item.expiresAt === undefined || item.expiresAt > now)
+      .map((item) => item.label)
+      .filter((label) => safeText(label, 80)),
+    12,
+  );
+  const feedback = mode !== "live" ? [] : (input.feedback ?? [])
+    .filter((item) => (expressionFeedbackAxes as readonly string[]).includes(item.axis))
+    .filter((item) => ["positive", "negative", "correction", "unclear"].includes(item.value))
+    .filter((item) => Number.isSafeInteger(item.count) && item.count > 0)
+    .map((item) => ({ axis: item.axis, value: item.value, count: Math.min(item.count, 1_000_000) }));
+  return { mode, voice, ownerInterests, luluGrowth, feedback };
+}
