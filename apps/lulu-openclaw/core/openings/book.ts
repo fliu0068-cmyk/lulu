@@ -18,24 +18,34 @@ import {
   type BudgetUsage, type StepKey,
 } from "../budget/index.ts";
 import { digest, safeText, time } from "../policy.ts";
-import { OPENINGS_SCHEMA, OPENINGS_RULE_VERSION, OPENINGS_SCHEMA_VERSION } from "./schema.ts";
 import {
-  DEFAULT_CANDIDATE_VALUE, DEFAULT_OPENING_RULES, OPENING_ORIGINS, openingRules,
+  OPENINGS_SCHEMA, OPENINGS_RULE_VERSION, OPENINGS_SCHEMA_VERSION, OPENING_INVITATION_COLUMN_MIGRATIONS,
+} from "./schema.ts";
+import {
+  DEFAULT_CANDIDATE_VALUE, DEFAULT_OPENING_RULES, OPENING_ORIGINS,
+  OPENING_VISIBILITY_EVIDENCE_SOURCES, OPENING_VISIBILITY_EVIDENCE_TRUSTS, openingRules,
+  type OpeningAcceptanceStat,
   type OpeningActivityInput, type OpeningActivityOutcome, type OpeningActivityRecord,
   type OpeningAppliedExperience, type OpeningAttemptInput, type OpeningAttemptOutcome,
   type OpeningAttemptRecord, type OpeningBudgetRef, type OpeningCandidateInput,
   type OpeningCandidateRecord, type OpeningCandidateState, type OpeningCandidateValue,
+  type OpeningCooldownReport,
   type OpeningCompareInput, type OpeningCompareResult, type OpeningComparisonView,
   type OpeningDeferResult, type OpeningEligibilityExclusion, type OpeningExperienceMode,
   type OpeningFeedbackInput, type OpeningFeedbackOutcome, type OpeningFeedbackRecord,
   type OpeningHostPorts, type OpeningImportOutcome, type OpeningImportResult,
+  type OpeningInvitationDiagnostic, type OpeningInvitationEvidenceDisposition,
+  type OpeningInvitationEvidenceOutcome, type OpeningInvitationEvidenceRecord,
   type OpeningInvitationObservationInput, type OpeningInvitationOutcome,
   type OpeningInvitationRecord, type OpeningInvitationResponseInput, type OpeningInvitationState,
+  type OpeningInvitationWithdrawalInput, type OpeningInvitationWithdrawalOutcome,
   type OpeningModelDecision, type OpeningModelPort, type OpeningModelReply, type OpeningOrigin,
   type OpeningProposal, type OpeningProposalSnapshot, type OpeningRankedCandidate,
   type OpeningReadRef, type OpeningRequiredGrant, type OpeningRouteSnapshot, type OpeningRules,
   type OpeningStatus, type OpeningSupportRef, type OpeningTimingInput, type OpeningTimingSnapshot,
   type OpeningVerificationCheck, type OpeningVerificationPlan,
+  type OpeningVisibilityEvidenceInput, type OpeningVisibilityEvidenceSource,
+  type OpeningVisibilityEvidenceTrust,
 } from "./types.ts";
 
 export const OPENING_EXPERIENCE_GOAL = "opening.competition";
@@ -51,6 +61,8 @@ type Row = Record<string, unknown>;
 const num = (value: unknown): number => (typeof value === "number" ? value : Number(value ?? 0));
 const str = (value: unknown): string => (value === null || value === undefined ? "" : String(value));
 const nstr = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+const nnum = (value: unknown): number | null =>
+  (value === null || value === undefined ? null : Number(value));
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string") return fallback;
@@ -112,6 +124,53 @@ function nextQuietEnd(zone: string, at: number, quietStart: number, quietEnd: nu
   const nextDate = quietStart > quietEnd && hour >= quietStart ? addLocalDays(date, 1)
     : quietStart <= quietEnd && hour >= quietStart ? addLocalDays(date, 1) : date;
   return startOfLocalDate(zone, nextDate) + quietEnd * HOUR_MS;
+}
+
+interface InvitationDerivation {
+  readonly baseState: "pending" | "unknown";
+  readonly respondedState: "replied" | "refused" | null;
+  readonly ineligibleReason: string | null;
+  readonly visible: boolean;
+  readonly windowEnded: boolean;
+  readonly visibleAt: number | null;
+  readonly windowEndedAt: number | null;
+  readonly busyAt: number | null;
+  readonly unknownAt: number | null;
+  readonly invisibleAt: number | null;
+  readonly windowStart: number | null;
+  readonly windowEnd: number | null;
+}
+
+/**
+ * Derive the one current invitation state from reliable evidence facts.
+ *
+ * - A reply/refusal is the current response; a later valid response may
+ *   correct the outcome once, and visibility evidence never regresses it.
+ * - `busy` and `invisible` are sticky negative facts: they can never be
+ *   promoted into an unanswered miss.
+ * - `unknown` blocks a miss only while it is newer than the newest visible /
+ *   window-ended evidence.
+ * - Only a valid window with both host-confirmed visibility and a
+ *   host-confirmed ended window is a valid unanswered miss.
+ */
+function deriveInvitationState(input: InvitationDerivation): OpeningInvitationState {
+  if (input.respondedState !== null) return input.respondedState;
+  if (input.ineligibleReason === "withdrawn") return "withdrawn";
+  if (input.ineligibleReason === "expired") return "expired";
+  if (input.ineligibleReason === "skip_once") return "skipped";
+  if (input.busyAt !== null || input.invisibleAt !== null) {
+    if (input.busyAt !== null && input.invisibleAt !== null) {
+      return input.busyAt >= input.invisibleAt ? "busy" : "invisible";
+    }
+    return input.busyAt !== null ? "busy" : "invisible";
+  }
+  const confirmAt = Math.max(input.visibleAt ?? -Infinity, input.windowEndedAt ?? -Infinity);
+  const unknownBlocks = input.unknownAt !== null && input.unknownAt > confirmAt;
+  const windowValid = input.windowStart !== null && input.windowEnd !== null && input.windowEnd > input.windowStart;
+  if (windowValid && input.visible && input.windowEnded && !unknownBlocks) return "unanswered";
+  if (unknownBlocks) return "unknown";
+  if (input.visible && windowValid) return "visible";
+  return input.baseState === "unknown" ? "unknown" : "pending";
 }
 
 function nextHourStart(zone: string, at: number): number {
@@ -302,6 +361,20 @@ export class OpeningBook {
 
   #ensure(tx: LayerTx): void {
     tx.db.exec(OPENINGS_SCHEMA);
+    const columns = new Set(
+      (tx.db.prepare("PRAGMA table_info(opening_invitation)").all() as Row[]).map((row) => str(row.name)),
+    );
+    let addedBaseState = false;
+    for (const [name, ddl] of Object.entries(OPENING_INVITATION_COLUMN_MIGRATIONS)) {
+      if (!columns.has(name)) {
+        tx.db.exec(`ALTER TABLE opening_invitation ADD COLUMN ${name} ${ddl}`);
+        if (name === "base_state") addedBaseState = true;
+      }
+    }
+    if (addedBaseState) {
+      // Old rows created from an unknown receipt keep their base state.
+      tx.db.prepare("UPDATE opening_invitation SET base_state = 'unknown' WHERE response_state = 'unknown'").run();
+    }
   }
 
   #ensureMeta(tx: LayerTx, at: number): void {
@@ -317,6 +390,14 @@ export class OpeningBook {
   #hasSchema(): boolean {
     try {
       return !!this.#store.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'opening_meta'").get();
+    } catch {
+      return false;
+    }
+  }
+
+  #hasTable(name: string): boolean {
+    try {
+      return !!this.#store.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
     } catch {
       return false;
     }
@@ -417,13 +498,52 @@ export class OpeningBook {
       origin: str(row.origin) as OpeningOrigin,
       contentKey: str(row.content_key),
       invitedAt: num(row.invited_at),
+      baseState: str(row.base_state) === "unknown" ? "unknown" : "pending",
       visible: num(row.visible) === 1,
+      visibleAt: nnum(row.visible_at),
       windowEnded: num(row.window_ended) === 1,
+      windowEndedAt: nnum(row.window_ended_at),
+      windowStart: nnum(row.window_start),
+      windowEnd: nnum(row.window_end),
       missedAt: row.missed_at === null || row.missed_at === undefined ? null : num(row.missed_at),
       responseState: str(row.response_state) as OpeningInvitationState,
       responseRootId: nstr(row.response_root_id),
       attributed: num(row.attributed) === 1,
+      busyAt: nnum(row.busy_at),
+      unknownAt: nnum(row.unknown_at),
+      invisibleAt: nnum(row.invisible_at),
+      lastEvidenceKind: nstr(row.last_evidence_kind) as OpeningVisibilityEvidenceSource | null,
+      lastEvidenceId: nstr(row.last_evidence_id),
+      evidenceRef: nstr(row.last_evidence_ref),
+      responseSource: nstr(row.response_source) as OpeningVisibilityEvidenceSource | null,
+      responseEvidenceRef: nstr(row.response_evidence_ref),
+      responseObservedAt: nnum(row.response_observed_at),
+      ineligibleReason: nstr(row.ineligible_reason),
+      ineligibleAt: nnum(row.ineligible_at),
       createdAt: num(row.created_at),
+      updatedAt: num(row.updated_at),
+    };
+  }
+
+  #evidenceFromRow(row: Row): OpeningInvitationEvidenceRecord {
+    return {
+      evidenceId: str(row.evidence_id),
+      attemptId: str(row.attempt_id),
+      invitationId: str(row.invitation_id),
+      proposalId: nstr(row.proposal_id),
+      source: str(row.source) as OpeningVisibilityEvidenceSource,
+      trust: str(row.trust) as OpeningVisibilityEvidenceTrust,
+      observedAt: num(row.observed_at),
+      windowStart: nnum(row.window_start),
+      windowEnd: nnum(row.window_end),
+      evidenceRef: str(row.evidence_ref),
+      rootId: nstr(row.root_id),
+      attributed: num(row.attributed) === 1,
+      disposition: str(row.disposition) as OpeningInvitationEvidenceDisposition,
+      reason: nstr(row.reason),
+      stateChanged: num(row.state_changed) === 1,
+      detail: nstr(row.detail),
+      recordedAt: num(row.recorded_at),
       updatedAt: num(row.updated_at),
     };
   }
@@ -1006,6 +1126,9 @@ export class OpeningBook {
       classFeedback.set(cls, clamp(0.05 * delta, -0.15, 0.15));
     }
 
+    // Keep unanswered-streak cooldowns synchronized with current evidence,
+    // late replies/refutations and W03 skip_once before reading them.
+    this.#recomputeCooldowns(tx, now);
     const cooldownRows = tx.db.prepare("SELECT * FROM opening_cooldown WHERE kind IN ('global', 'class')").all() as Row[];
     let globalCooldownUntil: number | null = null;
     const classCooldowns = new Map<string, number>();
@@ -1068,9 +1191,11 @@ export class OpeningBook {
       acceptanceMap.set(cls, entry);
     }
     for (const row of ctx.tx.db.prepare(
-      "SELECT class_id, count(*) AS n FROM opening_invitation WHERE response_state = 'unanswered' GROUP BY class_id ORDER BY class_id",
+      "SELECT * FROM opening_invitation WHERE response_state = 'unanswered'",
     ).all() as Row[]) {
-      unansweredMap.set(str(row.class_id), num(row.n));
+      if (this.#invitationIneligible(ctx.tx, row, ctx.now).ineligible) continue;
+      const cls = str(row.class_id);
+      unansweredMap.set(cls, (unansweredMap.get(cls) ?? 0) + 1);
     }
     const classUntil: Record<string, number> = {};
     for (const [key, until] of [...ctx.classCooldowns.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -1994,10 +2119,10 @@ export class OpeningBook {
         const responseState = state === "unknown" ? "unknown" : "pending";
         tx.db.prepare(`INSERT INTO opening_invitation
           (invitation_id, attempt_id, proposal_id, class_id, origin, content_key, invited_at, visible, window_ended,
-           missed_at, response_state, response_root_id, attributed, created_at, updated_at)
-          VALUES (?,?,?,?,?,?,?,0,0,NULL,?,NULL,0,?,?) ON CONFLICT(attempt_id) DO NOTHING`).run(
+           missed_at, response_state, response_root_id, attributed, base_state, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,0,0,NULL,?,NULL,0,?,?,?) ON CONFLICT(attempt_id) DO NOTHING`).run(
           invitationId, input.attemptId, input.proposalId, proposal.classId, proposal.origin,
-          proposal.contentKey, at, responseState, at, at,
+          proposal.contentKey, at, responseState, responseState, at, at,
         );
       }
       this.#bump(tx, at);
@@ -2006,80 +2131,519 @@ export class OpeningBook {
     });
   }
 
-  observeInvitation(input: OpeningInvitationObservationInput): OpeningInvitationOutcome {
-    const at = input.at ?? this.#now();
+  // ------------------------- invitation evidence -----------------------------
+
+  /**
+   * Record one explicit, host-supplied visibility / response evidence item.
+   * This is the only path that can advance an invitation to `visible` or
+   * `unanswered`; no text, absence, receipt or unverified report is guessed.
+   */
+  recordInvitationEvidence(input: OpeningVisibilityEvidenceInput): OpeningInvitationEvidenceOutcome {
+    const at = input?.at ?? this.#now();
     return this.#store.transaction((tx) => {
       this.#ensure(tx);
       this.#ensureMeta(tx, at);
-      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?").get(input.attemptId) as Row | undefined;
-      if (!row) return { outcome: "invalid" as Outcome, reason: "invitation_not_found", invitation: null };
-      let invitation = this.#invitationFromRow(row);
-      if (invitation.responseState === "replied" || invitation.responseState === "refused") {
-        return { outcome: "duplicate" as Outcome, reason: "already_answered", invitation };
-      }
-      let visible = invitation.visible;
-      let windowEnded = invitation.windowEnded;
-      let nextState: OpeningInvitationState = invitation.responseState;
-      let missedAt = invitation.missedAt;
-      if (input.observation === "visible") {
-        visible = true;
-        if (input.windowEnded) windowEnded = true;
-        if (windowEnded) nextState = "unanswered";
-      } else if (invitation.responseState === "pending" || invitation.responseState === "unknown" ||
-          invitation.responseState === "busy" || invitation.responseState === "invisible") {
-        nextState = input.observation === "not_visible" ? "invisible" : input.observation;
-      }
-      if (nextState === "unanswered" && missedAt === null) missedAt = at;
-      const changed = visible !== invitation.visible || windowEnded !== invitation.windowEnded ||
-        nextState !== invitation.responseState || missedAt !== invitation.missedAt;
-      if (!changed) {
-        return { outcome: "duplicate" as Outcome, reason: "no_change", invitation };
-      }
-      tx.db.prepare(`UPDATE opening_invitation SET visible = ?, window_ended = ?, missed_at = ?,
-        response_state = ?, updated_at = ? WHERE invitation_id = ?`).run(
-        visible ? 1 : 0, windowEnded ? 1 : 0, missedAt, nextState, at, invitation.invitationId,
-      );
-      if (nextState === "unanswered" && invitation.responseState !== "unanswered") {
-        this.#recomputeCooldowns(tx, at);
-      }
-      this.#bump(tx, at);
-      const next = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?").get(invitation.invitationId) as Row;
-      invitation = this.#invitationFromRow(next);
-      return { outcome: "applied" as Outcome, reason: null, invitation };
+      return this.#recordEvidenceTx(tx, input, at);
     });
   }
 
-  recordInvitationResponse(input: OpeningInvitationResponseInput): OpeningInvitationOutcome {
-    const at = input.at ?? this.#now();
+  #recordEvidenceTx(
+    tx: LayerTx, input: OpeningVisibilityEvidenceInput, at: number,
+  ): OpeningInvitationEvidenceOutcome {
+    const staticReject = (
+      outcome: Outcome, reason: string,
+    ): OpeningInvitationEvidenceOutcome => ({
+      outcome, reason, invitation: null, evidence: null, stateChanged: false,
+    });
+    if (!input || typeof input !== "object") return staticReject("invalid", "invalid_evidence");
+    if (!nonEmpty(input.evidenceId, 512)) return staticReject("invalid", "invalid_evidence_id");
+    if (!nonEmpty(input.attemptId, 512)) return staticReject("invalid", "invalid_attempt_id");
+    if (!nonEmpty(input.proposalId, 512)) return staticReject("invalid", "invalid_proposal_id");
+    if (!(OPENING_VISIBILITY_EVIDENCE_SOURCES as readonly string[]).includes(input.source)) {
+      return staticReject("invalid", "invalid_evidence_source");
+    }
+    if (!(OPENING_VISIBILITY_EVIDENCE_TRUSTS as readonly string[]).includes(input.trust)) {
+      return staticReject("invalid", "invalid_evidence_trust");
+    }
+    if (!time(input.observedAt)) return staticReject("invalid", "invalid_observed_at");
+    if (!nonEmpty(input.evidenceRef, 1024)) return staticReject("invalid", "invalid_evidence_ref");
+    if (!time(at)) return staticReject("invalid", "invalid_at");
+    if (input.invitationId !== undefined && !nonEmpty(input.invitationId, 512)) {
+      return staticReject("invalid", "invalid_invitation_id");
+    }
+    if (input.rootId !== undefined && !nonEmpty(input.rootId, 512)) {
+      return staticReject("invalid", "invalid_root_id");
+    }
+    if (input.detail !== undefined && (typeof input.detail !== "string" || input.detail.length > 512)) {
+      return staticReject("invalid", "invalid_detail");
+    }
+    const wantsWindow = input.source === "host_confirmed_visible"
+      || input.source === "host_confirmed_window_ended";
+    const windowStart = input.windowStart ?? null;
+    const windowEnd = input.windowEnd ?? null;
+    if (windowStart !== null || windowEnd !== null) {
+      if (windowStart === null || windowEnd === null) return staticReject("invalid", "incomplete_window");
+      if (!time(windowStart) || !time(windowEnd)) return staticReject("invalid", "invalid_window");
+      if (windowEnd <= windowStart) return staticReject("invalid", "invalid_window");
+    } else if (wantsWindow) {
+      return staticReject("invalid", "incomplete_window");
+    }
+
+    const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?")
+      .get(input.attemptId) as Row | undefined;
+    if (!row) return staticReject("invalid", "invitation_not_found");
+    let invitation = this.#invitationFromRow(row);
+    const same = (value: unknown, expected: number | null): boolean =>
+      value === null || value === undefined ? expected === null : expected !== null && num(value) === expected;
+    const existing = tx.db.prepare("SELECT * FROM opening_invitation_evidence WHERE evidence_id = ?")
+      .get(input.evidenceId) as Row | undefined;
+    if (existing) {
+      const identical = str(existing.attempt_id) === input.attemptId
+        && str(existing.invitation_id) === invitation.invitationId
+        && nstr(existing.proposal_id) === input.proposalId
+        && str(existing.source) === input.source
+        && str(existing.trust) === input.trust
+        && num(existing.observed_at) === input.observedAt
+        && same(existing.window_start, windowStart)
+        && same(existing.window_end, windowEnd)
+        && str(existing.evidence_ref) === input.evidenceRef
+        && nstr(existing.root_id) === (input.rootId ?? null)
+        && (num(existing.attributed) === 1) === (input.attributed === true)
+        && nstr(existing.detail) === (input.detail ?? null);
+      const evidence = this.#evidenceFromRow(existing);
+      if (identical) {
+        return { outcome: "duplicate", reason: "evidence_replay", invitation, evidence, stateChanged: false };
+      }
+      return { outcome: "invalid", reason: "evidence_conflict", invitation, evidence, stateChanged: false };
+    }
+    if (input.invitationId !== undefined && input.invitationId !== invitation.invitationId) {
+      return { outcome: "denied", reason: "invitation_mismatch", invitation, evidence: null, stateChanged: false };
+    }
+    if (input.proposalId !== invitation.proposalId) {
+      return { outcome: "denied", reason: "proposal_mismatch", invitation, evidence: null, stateChanged: false };
+    }
+
+    const persist = (
+      disposition: OpeningInvitationEvidenceDisposition, reason: string | null, stateChanged: boolean,
+    ): OpeningInvitationEvidenceRecord => {
+      tx.db.prepare(`INSERT INTO opening_invitation_evidence
+        (evidence_id, attempt_id, invitation_id, proposal_id, source, trust, observed_at, window_start, window_end,
+         evidence_ref, root_id, attributed, disposition, reason, state_changed, detail, recorded_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        input.evidenceId, input.attemptId, invitation.invitationId, input.proposalId, input.source, input.trust,
+        input.observedAt, windowStart, windowEnd, input.evidenceRef, input.rootId ?? null,
+        input.attributed === true ? 1 : 0, disposition, reason, stateChanged ? 1 : 0,
+        input.detail ?? null, at, at,
+      );
+      const saved = tx.db.prepare("SELECT * FROM opening_invitation_evidence WHERE evidence_id = ?")
+        .get(input.evidenceId) as Row;
+      return this.#evidenceFromRow(saved);
+    };
+    const finish = (
+      outcome: Outcome, reason: string | null, disposition: OpeningInvitationEvidenceDisposition,
+      stateChanged: boolean,
+    ): OpeningInvitationEvidenceOutcome => ({
+      outcome, reason, invitation, evidence: persist(disposition, reason, stateChanged), stateChanged,
+    });
+
+    if (input.observedAt < invitation.invitedAt) {
+      return finish("denied", "evidence_before_invitation", "rejected", false);
+    }
+    if (input.observedAt > at) {
+      return finish("invalid", "evidence_from_future", "rejected", false);
+    }
+    if (windowStart !== null) {
+      if (windowStart < invitation.invitedAt) return finish("denied", "window_not_current", "rejected", false);
+      if (invitation.windowStart !== null && invitation.windowEnd !== null
+        && (invitation.windowStart !== windowStart || invitation.windowEnd !== windowEnd)) {
+        return finish("denied", "window_mismatch", "rejected", false);
+      }
+    }
+    if (windowStart !== null && input.observedAt < windowStart) {
+      return finish("denied", "window_not_started", "rejected", false);
+    }
+    if (input.source === "host_confirmed_window_ended" && input.observedAt < windowEnd!) {
+      return finish("denied", "window_not_ended", "rejected", false);
+    }
+    if (input.trust !== "reliable") {
+      return finish(
+        "denied", input.trust === "unverified" ? "evidence_unverified" : "evidence_trust_unknown",
+        "ignored", false,
+      );
+    }
+
+    const priorState = invitation.responseState;
+    const responseSource = input.source === "attributed_reply" || input.source === "explicit_refusal";
+    if (responseSource) {
+      if (input.rootId === undefined || !nonEmpty(input.rootId, 512)) {
+        return finish("invalid", "invalid_root_id", "rejected", false);
+      }
+      if (input.attributed !== true) return finish("denied", "unattributed_response", "rejected", false);
+      if (!this.#rootCurrent(tx, input.rootId, at)) return finish("denied", "root_invalid", "rejected", false);
+      const nextState: OpeningInvitationState = input.source === "attributed_reply" ? "replied" : "refused";
+      if (priorState === nextState && invitation.responseRootId === input.rootId) {
+        return finish("duplicate", "no_change", "duplicate", false);
+      }
+      if ((priorState === "replied" || priorState === "refused")
+        && invitation.responseObservedAt !== null && input.observedAt < invitation.responseObservedAt) {
+        return finish("stale", "evidence_stale", "rejected", false);
+      }
+      tx.db.prepare(`UPDATE opening_invitation SET response_state = ?, response_root_id = ?, attributed = 1,
+        response_source = ?, response_evidence_ref = ?, response_observed_at = ?, updated_at = ?
+        WHERE invitation_id = ?`).run(
+        nextState, input.rootId, input.source, input.evidenceRef, input.observedAt, at, invitation.invitationId,
+      );
+      if (priorState === "unanswered") this.#recomputeCooldowns(tx, at);
+      this.#bump(tx, at);
+      const updated = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?")
+        .get(invitation.invitationId) as Row;
+      invitation = this.#invitationFromRow(updated);
+      return finish("applied", null, "applied", true);
+    }
+
+    // Visibility-class evidence.
+    if (priorState === "replied" || priorState === "refused") {
+      return finish("duplicate", "already_answered", "ignored", false);
+    }
+    if (invitation.ineligibleReason !== null) {
+      return finish("denied", "invitation_" + invitation.ineligibleReason, "ignored", false);
+    }
+    const controlSkip = this.#invitationControlReason(tx, input.attemptId, invitation.contentKey, at);
+    if (controlSkip !== null) {
+      this.#markSkipped(tx, invitation.invitationId, at);
+      if (priorState === "unanswered") this.#recomputeCooldowns(tx, at);
+      this.#bump(tx, at);
+      const updated = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?")
+        .get(invitation.invitationId) as Row;
+      invitation = this.#invitationFromRow(updated);
+      return finish("denied", "invitation_skipped_once", "ignored", priorState !== "skipped");
+    }
+
+    const kind = input.source;
+    const timestamps: Record<string, number | null> = {
+      host_confirmed_visible: invitation.visibleAt,
+      host_confirmed_window_ended: invitation.windowEndedAt,
+      busy: invitation.busyAt,
+      unknown: invitation.unknownAt,
+      invisible: invitation.invisibleAt,
+    };
+    const complementary = (a: string, b: string): boolean =>
+      (a === "host_confirmed_visible" && b === "host_confirmed_window_ended")
+      || (a === "host_confirmed_window_ended" && b === "host_confirmed_visible");
+    for (const [other, atOther] of Object.entries(timestamps)) {
+      if (other === kind || atOther === null) continue;
+      if (atOther === input.observedAt && !complementary(kind, other)) {
+        return finish("denied", "evidence_conflict", "rejected", false);
+      }
+    }
+    const sameAt = timestamps[kind] ?? null;
+    if (sameAt !== null && input.observedAt <= sameAt) {
+      const equal = input.observedAt === sameAt;
+      return finish(
+        equal ? "duplicate" : "stale", equal ? "no_change" : "evidence_stale",
+        equal ? "duplicate" : "ignored", false,
+      );
+    }
+
+    const nextVisible = kind === "host_confirmed_visible" ? true : invitation.visible;
+    const nextWindowEnded = kind === "host_confirmed_window_ended" ? true : invitation.windowEnded;
+    const nextVisibleAt = kind === "host_confirmed_visible" ? input.observedAt : invitation.visibleAt;
+    const nextWindowEndedAt = kind === "host_confirmed_window_ended" ? input.observedAt : invitation.windowEndedAt;
+    const nextBusyAt = kind === "busy" ? input.observedAt : invitation.busyAt;
+    const nextUnknownAt = kind === "unknown" ? input.observedAt : invitation.unknownAt;
+    const nextInvisibleAt = kind === "invisible" ? input.observedAt : invitation.invisibleAt;
+    const nextWindowStart = windowStart ?? invitation.windowStart;
+    const nextWindowEnd = windowEnd ?? invitation.windowEnd;
+    const nextState = deriveInvitationState({
+      baseState: invitation.baseState,
+      respondedState: null,
+      ineligibleReason: invitation.ineligibleReason,
+      visible: nextVisible,
+      windowEnded: nextWindowEnded,
+      visibleAt: nextVisibleAt,
+      windowEndedAt: nextWindowEndedAt,
+      busyAt: nextBusyAt,
+      unknownAt: nextUnknownAt,
+      invisibleAt: nextInvisibleAt,
+      windowStart: nextWindowStart,
+      windowEnd: nextWindowEnd,
+    });
+    const nextMissedAt = nextState === "unanswered" ? nextWindowEnd : invitation.missedAt;
+    const latestAt = Math.max(
+      nextVisibleAt ?? -Infinity, nextWindowEndedAt ?? -Infinity,
+      nextBusyAt ?? -Infinity, nextUnknownAt ?? -Infinity, nextInvisibleAt ?? -Infinity,
+    );
+    const isLatest = input.observedAt >= latestAt;
+    tx.db.prepare(`UPDATE opening_invitation SET visible = ?, window_ended = ?, visible_at = ?, window_ended_at = ?,
+      busy_at = ?, unknown_at = ?, invisible_at = ?, window_start = ?, window_end = ?,
+      last_evidence_kind = ?, last_evidence_id = ?, last_evidence_ref = ?,
+      response_state = ?, missed_at = ?, updated_at = ? WHERE invitation_id = ?`).run(
+      nextVisible ? 1 : 0, nextWindowEnded ? 1 : 0, nextVisibleAt, nextWindowEndedAt,
+      nextBusyAt, nextUnknownAt, nextInvisibleAt, nextWindowStart, nextWindowEnd,
+      isLatest ? kind : invitation.lastEvidenceKind,
+      isLatest ? input.evidenceId : invitation.lastEvidenceId,
+      isLatest ? input.evidenceRef : invitation.evidenceRef,
+      nextState, nextMissedAt, at, invitation.invitationId,
+    );
+    const stateChanged = nextState !== priorState;
+    if ((priorState === "unanswered" || nextState === "unanswered") && priorState !== nextState) {
+      this.#recomputeCooldowns(tx, at);
+    }
+    this.#bump(tx, at);
+    const updated = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?")
+      .get(invitation.invitationId) as Row;
+    invitation = this.#invitationFromRow(updated);
+    return finish("applied", null, "applied", stateChanged);
+  }
+
+  /**
+   * Mark an already recorded evidence item unverified/unknown. Diagnostics
+   * only: the invitation state never regresses, and no cooldown is recomputed.
+   */
+  markInvitationEvidenceUnverified(input: {
+    readonly evidenceId: string;
+    readonly trust?: "unverified" | "unknown";
+    readonly at?: number;
+  }): OpeningInvitationEvidenceOutcome {
+    const at = input?.at ?? this.#now();
     return this.#store.transaction((tx) => {
       this.#ensure(tx);
       this.#ensureMeta(tx, at);
-      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?").get(input.attemptId) as Row | undefined;
-      if (!row) return { outcome: "invalid" as Outcome, reason: "invitation_not_found", invitation: null };
+      const reject = (
+        outcome: Outcome, reason: string, invitation: OpeningInvitationRecord | null = null,
+      ): OpeningInvitationEvidenceOutcome => ({
+        outcome, reason, invitation, evidence: null, stateChanged: false,
+      });
+      if (!input || typeof input !== "object" || !nonEmpty(input.evidenceId, 512)) {
+        return reject("invalid", "invalid_evidence_id");
+      }
+      const trust = input.trust ?? "unverified";
+      if (trust !== "unverified" && trust !== "unknown") return reject("invalid", "invalid_evidence_trust");
+      const row = tx.db.prepare("SELECT * FROM opening_invitation_evidence WHERE evidence_id = ?")
+        .get(input.evidenceId) as Row | undefined;
+      if (!row) return reject("invalid", "evidence_not_found");
+      const invitationRow = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?")
+        .get(str(row.invitation_id)) as Row | undefined;
+      const invitation = invitationRow ? this.#invitationFromRow(invitationRow) : null;
+      if (str(row.trust) === trust) {
+        return {
+          outcome: "duplicate", reason: "no_change", invitation,
+          evidence: this.#evidenceFromRow(row), stateChanged: false,
+        };
+      }
+      const reason = trust === "unverified" ? "marked_unverified" : "marked_unknown";
+      tx.db.prepare(`UPDATE opening_invitation_evidence SET trust = ?, disposition = 'ignored', reason = ?,
+        updated_at = ? WHERE evidence_id = ?`).run(trust, reason, at, input.evidenceId);
+      const updated = tx.db.prepare("SELECT * FROM opening_invitation_evidence WHERE evidence_id = ?")
+        .get(input.evidenceId) as Row;
+      return { outcome: "applied", reason, invitation, evidence: this.#evidenceFromRow(updated), stateChanged: false };
+    });
+  }
+
+  /**
+   * Make an invitation permanently ineligible for unanswered counting.
+   * A stale unanswered state is recomputed away; answered invitations keep
+   * their response. Windows/evidence for an ineligible invitation never count.
+   */
+  withdrawInvitation(input: OpeningInvitationWithdrawalInput): OpeningInvitationWithdrawalOutcome {
+    const at = input?.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      this.#ensureMeta(tx, at);
+      const invalid = (reason: string): OpeningInvitationWithdrawalOutcome =>
+        ({ outcome: "invalid", reason, invitation: null });
+      if (!input || typeof input !== "object" || !nonEmpty(input.attemptId, 512)) {
+        return invalid("invalid_attempt");
+      }
+      const reason = input.reason ?? "withdrawn";
+      if (reason !== "withdrawn" && reason !== "expired" && reason !== "skip_once") {
+        return invalid("invalid_withdrawal_reason");
+      }
+      if (input.invitationId !== undefined && !nonEmpty(input.invitationId, 512)) {
+        return invalid("invalid_invitation_id");
+      }
+      if (!time(at)) return invalid("invalid_at");
+      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?")
+        .get(input.attemptId) as Row | undefined;
+      if (!row) return { outcome: "invalid", reason: "invitation_not_found", invitation: null };
+      let invitation = this.#invitationFromRow(row);
+      if (input.invitationId !== undefined && input.invitationId !== invitation.invitationId) {
+        return { outcome: "denied", reason: "invitation_mismatch", invitation };
+      }
+      if (invitation.responseState === "replied" || invitation.responseState === "refused") {
+        return { outcome: "denied", reason: "already_answered", invitation };
+      }
+      if (invitation.ineligibleReason === reason) {
+        return { outcome: "duplicate", reason: "no_change", invitation };
+      }
+      const priorState = invitation.responseState;
+      const nextState: OpeningInvitationState = reason === "withdrawn" ? "withdrawn"
+        : reason === "expired" ? "expired" : "skipped";
+      tx.db.prepare(`UPDATE opening_invitation SET response_state = ?, ineligible_reason = ?,
+        ineligible_at = ?, updated_at = ? WHERE invitation_id = ?`).run(
+        nextState, reason, at, at, invitation.invitationId,
+      );
+      if (priorState === "unanswered") this.#recomputeCooldowns(tx, at);
+      this.#bump(tx, at);
+      const updated = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?")
+        .get(invitation.invitationId) as Row;
+      invitation = this.#invitationFromRow(updated);
+      return { outcome: "applied", reason: null, invitation };
+    });
+  }
+
+  #markSkipped(tx: LayerTx, invitationId: string, at: number): void {
+    tx.db.prepare(`UPDATE opening_invitation SET response_state = 'skipped', ineligible_reason = 'skip_once',
+      ineligible_at = ?, updated_at = ? WHERE invitation_id = ?`).run(at, at, invitationId);
+  }
+
+  /**
+   * Automatic W03 skip_once / content invalidation: the person ended this
+   * content instance, so the invitation can no longer count as a miss.
+   */
+  #invitationControlReason(tx: LayerTx, attemptId: string, contentKey: string, at: number): string | null {
+    const row = tx.db.prepare(`SELECT p.snapshot_json AS snapshot_json FROM opening_attempt_link l
+      JOIN opening_proposal p ON p.proposal_id = l.proposal_id WHERE l.attempt_id = ?`)
+      .get(attemptId) as Row | undefined;
+    if (!row) return null;
+    const snapshot = parseJson<OpeningProposalSnapshot | null>(row.snapshot_json, null);
+    const target = snapshot?.candidate?.target;
+    if (typeof target !== "string" || target.length === 0) return null;
+    try {
+      const decision = this.#controls.evaluate({ target, purpose: "opening", contentKey, now: at });
+      if (!decision.allowed && (decision.reason === "skipped_once" || decision.reason === "content_invalidated")) {
+        return decision.reason;
+      }
+    } catch {
+      /* Controls unavailable: not ineligible, never guess a skip. */
+    }
+    return null;
+  }
+
+  #invitationIneligible(
+    tx: LayerTx, row: Row, at: number,
+  ): { readonly ineligible: boolean; readonly reason: string | null } {
+    const state = str(row.response_state);
+    if (state === "replied" || state === "refused") return { ineligible: false, reason: null };
+    const explicit = nstr(row.ineligible_reason);
+    if (explicit !== null) return { ineligible: true, reason: explicit };
+    if (state === "withdrawn" || state === "expired" || state === "skipped") {
+      return { ineligible: true, reason: state === "skipped" ? "skip_once" : state };
+    }
+    if (state !== "unanswered") return { ineligible: false, reason: null };
+    if (this.#invitationControlReason(tx, str(row.attempt_id), str(row.content_key), at) !== null) {
+      return { ineligible: true, reason: "skip_once" };
+    }
+    return { ineligible: false, reason: null };
+  }
+
+  /**
+   * Legacy explicit host assertion adapter. It constructs reliable evidence
+   * with a synthetic window `[invitedAt, at]` and uses the same state machine;
+   * it never guesses visibility from text or absence.
+   */
+  observeInvitation(input: OpeningInvitationObservationInput): OpeningInvitationOutcome {
+    const at = input?.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      this.#ensureMeta(tx, at);
+      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?")
+        .get(input?.attemptId) as Row | undefined;
+      if (!row) return { outcome: "invalid", reason: "invitation_not_found", invitation: null };
+      let invitation = this.#invitationFromRow(row);
+      if (invitation.responseState === "replied" || invitation.responseState === "refused") {
+        return { outcome: "duplicate", reason: "already_answered", invitation };
+      }
+      if (input?.observation !== "visible" && input?.observation !== "not_visible"
+        && input?.observation !== "unknown" && input?.observation !== "busy") {
+        return { outcome: "invalid", reason: "invalid_observation", invitation };
+      }
+      if (invitation.ineligibleReason !== null) {
+        return { outcome: "denied", reason: "invitation_" + invitation.ineligibleReason, invitation };
+      }
+      if (!nonEmpty(invitation.proposalId ?? "", 512)) {
+        return { outcome: "invalid", reason: "proposal_missing", invitation };
+      }
+      const proposalId = invitation.proposalId!;
+      const baseId = `legacy:observe:${input.attemptId}:${at}`;
+      if (input.observation === "visible") {
+        if (input.windowEnded === true && invitation.visible && invitation.windowEnded) {
+          return { outcome: "duplicate", reason: "no_change", invitation };
+        }
+        if (input.windowEnded !== true && invitation.visible) {
+          return { outcome: "duplicate", reason: "no_change", invitation };
+        }
+        const windowStart = invitation.windowStart ?? invitation.invitedAt;
+        const windowEnd = invitation.windowEnd ?? Math.max(at, windowStart + 1);
+        const visible = this.#recordEvidenceTx(tx, {
+          evidenceId: baseId + ":visible", attemptId: input.attemptId, proposalId,
+          source: "host_confirmed_visible", trust: "reliable", observedAt: at,
+          windowStart, windowEnd, evidenceRef: "host:visible:" + input.attemptId, at,
+        }, at);
+        if (visible.outcome === "applied" && input.windowEnded === true) {
+          const ended = this.#recordEvidenceTx(tx, {
+            evidenceId: baseId + ":window_ended", attemptId: input.attemptId, proposalId,
+            source: "host_confirmed_window_ended", trust: "reliable", observedAt: at,
+            windowStart, windowEnd, evidenceRef: "host:window-ended:" + input.attemptId, at,
+          }, at);
+          return { outcome: ended.outcome, reason: ended.reason, invitation: ended.invitation };
+        }
+        return { outcome: visible.outcome, reason: visible.reason, invitation: visible.invitation };
+      }
+      const source: OpeningVisibilityEvidenceSource = input.observation === "not_visible"
+        ? "invisible" : input.observation;
+      const result = this.#recordEvidenceTx(tx, {
+        evidenceId: baseId + ":" + source, attemptId: input.attemptId, proposalId,
+        source, trust: "reliable", observedAt: at,
+        evidenceRef: `host:${source}:${input.attemptId}`, at,
+      }, at);
+      return { outcome: result.outcome, reason: result.reason, invitation: result.invitation ?? invitation };
+    });
+  }
+
+  /**
+   * Legacy attributed response adapter. It is an explicit trusted assertion
+   * and delegates to the same evidence state machine; replay is duplicate and
+   * a later valid root/status is a one-time correction.
+   */
+  recordInvitationResponse(input: OpeningInvitationResponseInput): OpeningInvitationOutcome {
+    const at = input?.at ?? this.#now();
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      this.#ensureMeta(tx, at);
+      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?")
+        .get(input?.attemptId) as Row | undefined;
+      if (!row) return { outcome: "invalid", reason: "invitation_not_found", invitation: null };
       const invitation = this.#invitationFromRow(row);
       if (input.status !== "replied" && input.status !== "refused") {
-        return { outcome: "invalid" as Outcome, reason: "invalid_response_status", invitation };
+        return { outcome: "invalid", reason: "invalid_response_status", invitation };
       }
       if (input.attributed !== true) {
-        return { outcome: "denied" as Outcome, reason: "unattributed_response", invitation };
+        return { outcome: "denied", reason: "unattributed_response", invitation };
       }
       if (!this.#rootCurrent(tx, input.rootId, at)) {
-        return { outcome: "denied" as Outcome, reason: "root_invalid", invitation };
+        return { outcome: "denied", reason: "root_invalid", invitation };
       }
       if (invitation.responseState === input.status && invitation.responseRootId === input.rootId) {
-        return { outcome: "duplicate" as Outcome, reason: null, invitation };
+        return { outcome: "duplicate", reason: null, invitation };
       }
-      tx.db.prepare(`UPDATE opening_invitation SET response_state = ?, response_root_id = ?, attributed = 1,
-        updated_at = ? WHERE invitation_id = ?`).run(input.status, input.rootId, at, invitation.invitationId);
-      this.#recomputeCooldowns(tx, at);
-      this.#bump(tx, at);
-      const next = tx.db.prepare("SELECT * FROM opening_invitation WHERE invitation_id = ?").get(invitation.invitationId) as Row;
-      return { outcome: "applied" as Outcome, reason: null, invitation: this.#invitationFromRow(next) };
+      if (!nonEmpty(invitation.proposalId ?? "", 512)) {
+        return { outcome: "invalid", reason: "proposal_missing", invitation };
+      }
+      const source: OpeningVisibilityEvidenceSource = input.status === "replied"
+        ? "attributed_reply" : "explicit_refusal";
+      const result = this.#recordEvidenceTx(tx, {
+        evidenceId: `legacy:response:${input.attemptId}:${input.status}:${input.rootId}:${at}`,
+        attemptId: input.attemptId, proposalId: invitation.proposalId!, source, trust: "reliable",
+        observedAt: at, evidenceRef: "root:" + input.rootId, rootId: input.rootId, attributed: true, at,
+      }, at);
+      return { outcome: result.outcome, reason: result.reason, invitation: result.invitation ?? invitation };
     });
   }
 
   #recomputeCooldowns(tx: LayerTx, at: number): void {
     const rows = tx.db.prepare("SELECT * FROM opening_invitation ORDER BY invited_at, invitation_id").all() as Row[];
+    let mutated = false;
     let globalConsecutive = 0;
     const classConsecutive = new Map<string, number>();
     const triggers = new Map<string, { kind: string; key: string; until: number; source: string }>();
@@ -2101,7 +2665,15 @@ export class OpeningBook {
         continue;
       }
       if (state !== "unanswered") continue;
-      const missedAt = num(row.missed_at ?? row.updated_at);
+      if (this.#invitationIneligible(tx, row, at).ineligible) {
+        if (nstr(row.ineligible_reason) === null) {
+          this.#markSkipped(tx, str(row.invitation_id), at);
+          mutated = true;
+        }
+        continue;
+      }
+      const missedRaw = row.missed_at === null || row.missed_at === undefined ? row.window_end : row.missed_at;
+      const missedAt = missedRaw === null || missedRaw === undefined ? num(row.updated_at) : num(missedRaw);
       globalConsecutive++;
       if (globalConsecutive >= this.#rules.unansweredThreshold) {
         addTrigger("global", "*", missedAt + this.#rules.unansweredGlobalCooldownMs, str(row.attempt_id));
@@ -2115,13 +2687,36 @@ export class OpeningBook {
         classConsecutive.set(cls, classCount);
       }
     }
+    if (mutated) this.#bump(tx, at);
+    const existingRows = tx.db.prepare(
+      "SELECT * FROM opening_cooldown WHERE reason = 'unanswered_streak' ORDER BY kind, key",
+    ).all() as Row[];
+    const existing = new Map<string, { until: number; source: string }>();
+    for (const row of existingRows) {
+      const source = parseJson<{ attemptId?: unknown }>(row.source_json, {});
+      existing.set(str(row.kind) + "\n" + str(row.key), {
+        until: num(row.until), source: typeof source.attemptId === "string" ? source.attemptId : "",
+      });
+    }
+    let changed = existingRows.length !== triggers.size;
+    if (!changed) {
+      for (const [id, trigger] of triggers) {
+        const current = existing.get(id);
+        if (!current || current.until !== trigger.until || current.source !== trigger.source) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
     tx.db.prepare("DELETE FROM opening_cooldown WHERE reason = 'unanswered_streak'").run();
     for (const trigger of triggers.values()) {
       tx.db.prepare(`INSERT INTO opening_cooldown (kind, key, until, reason, source_json, revision, updated_at)
         VALUES (?,?,?,'unanswered_streak',?,1,?) ON CONFLICT(kind, key) DO UPDATE SET
         until = excluded.until, reason = 'unanswered_streak', source_json = excluded.source_json,
         revision = opening_cooldown.revision + 1, updated_at = excluded.updated_at`).run(
-        trigger.kind, trigger.key, trigger.until, json({ attemptId: trigger.source, recomputedAt: at }), at,
+        trigger.kind, trigger.key, trigger.until,
+        json({ attemptId: trigger.source, recomputedAt: at }), at,
       );
     }
   }
@@ -2283,6 +2878,86 @@ export class OpeningBook {
     return this.#store.transaction((tx) =>
       (tx.db.prepare("SELECT kind, key, until, reason FROM opening_cooldown ORDER BY kind, key").all() as Row[])
         .map((row) => ({ kind: str(row.kind), key: str(row.key), until: num(row.until), reason: str(row.reason) })));
+  }
+
+  /** Current invitation row by invitation id or attempt id (null when absent). */
+  invitation(id: string): OpeningInvitationRecord | null {
+    if (!this.#hasSchema() || typeof id !== "string" || id.length === 0 || id.length > 512) return null;
+    return this.#store.transaction((tx) => {
+      const row = tx.db.prepare(`SELECT * FROM opening_invitation WHERE invitation_id = ? OR attempt_id = ?
+        ORDER BY CASE WHEN invitation_id = ? THEN 0 ELSE 1 END LIMIT 1`).get(id, id, id) as Row | undefined;
+      return row ? this.#invitationFromRow(row) : null;
+    });
+  }
+
+  /** Recorded evidence reports, oldest first; optionally for one attempt. */
+  invitationEvidence(attemptId?: string): OpeningInvitationEvidenceRecord[] {
+    if (!this.#hasTable("opening_invitation_evidence")) return [];
+    return this.#store.transaction((tx) => {
+      const rows = attemptId === undefined
+        ? tx.db.prepare("SELECT * FROM opening_invitation_evidence ORDER BY recorded_at, evidence_id").all() as Row[]
+        : tx.db.prepare(
+          "SELECT * FROM opening_invitation_evidence WHERE attempt_id = ? ORDER BY recorded_at, evidence_id",
+        ).all(attemptId) as Row[];
+      return rows.map((row) => this.#evidenceFromRow(row));
+    });
+  }
+
+  /**
+   * Read-only invitation diagnosis: current state, whether it currently
+   * counts as a valid unanswered miss, why not, and its evidence trail.
+   */
+  invitationDiagnostics(attemptId: string, at = this.#now()): OpeningInvitationDiagnostic | null {
+    if (!this.#hasSchema()) return null;
+    return this.#store.transaction((tx) => {
+      this.#ensure(tx);
+      this.#ensureMeta(tx, at);
+      const row = tx.db.prepare("SELECT * FROM opening_invitation WHERE attempt_id = ?")
+        .get(attemptId) as Row | undefined;
+      if (!row) return null;
+      const invitation = this.#invitationFromRow(row);
+      const eligibility = this.#invitationIneligible(tx, row, at);
+      const responded = invitation.responseState === "replied" || invitation.responseState === "refused";
+      const evidenceRows = tx.db.prepare(
+        "SELECT * FROM opening_invitation_evidence WHERE attempt_id = ? ORDER BY recorded_at, evidence_id",
+      ).all(attemptId) as Row[];
+      return {
+        invitation,
+        eligible: !responded && !eligibility.ineligible,
+        ineligibleReason: eligibility.ineligible ? eligibility.reason : null,
+        countableUnanswered: invitation.responseState === "unanswered" && !eligibility.ineligible,
+        evidence: evidenceRows.map((evidence) => this.#evidenceFromRow(evidence)),
+      };
+    });
+  }
+
+  /** Current acceptance statistics (explicit attributed acceptance feedback only). */
+  acceptance(now = this.#now()): readonly OpeningAcceptanceStat[] {
+    return this.timing(now).acceptance;
+  }
+
+  /** Read-only cooldown / unanswered / acceptance diagnostic snapshot. */
+  cooldownReport(now = this.#now()): OpeningCooldownReport {
+    const snapshot = this.timing(now);
+    const rows = !this.#hasSchema() ? [] : this.#store.transaction((tx) =>
+      tx.db.prepare("SELECT * FROM opening_cooldown ORDER BY kind, key").all() as Row[]);
+    const cooldowns = rows.map((row) => {
+      const source = parseJson<{ attemptId?: unknown }>(row.source_json, {});
+      return {
+        kind: str(row.kind), key: str(row.key), until: num(row.until), reason: str(row.reason),
+        active: num(row.until) > now,
+        sourceAttemptId: typeof source.attemptId === "string" ? source.attemptId : null,
+        revision: num(row.revision),
+      };
+    });
+    return {
+      now,
+      globalUntil: snapshot.cooldowns.globalUntil,
+      classUntil: snapshot.cooldowns.classUntil,
+      cooldowns,
+      unanswered: snapshot.unanswered,
+      acceptance: snapshot.acceptance,
+    };
   }
 
   status(): OpeningStatus {
