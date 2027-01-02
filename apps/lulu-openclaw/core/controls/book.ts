@@ -876,7 +876,16 @@ function applySingleControl(
       tx.db.prepare("DELETE FROM control_question WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_content WHERE target_id = ?").run(item);
       tx.db.prepare("DELETE FROM control_registration WHERE target_id = ?").run(item);
-      tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      // Decisions also carry the quote attribution for delegation-request
+      // evidence. On a scoped forget retain out-of-scope decisions as
+      // tombstones until their purpose is forgotten; active authority (grants,
+      // subscriptions, registrations) is still removed for the whole target.
+      if (purpose === "all") {
+        tx.db.prepare("DELETE FROM control_decision WHERE target_id = ?").run(item);
+      } else {
+        tx.db.prepare("DELETE FROM control_decision WHERE target_id = ? AND (purpose = ? OR purpose = 'all')")
+          .run(item, purpose);
+      }
       // Event-local slots may contain the owner's plaintext label. A target
       // forget removes those rows too, not only the subscription/decision.
       tx.db.prepare("DELETE FROM control_event_slot WHERE target_id = ?").run(item);

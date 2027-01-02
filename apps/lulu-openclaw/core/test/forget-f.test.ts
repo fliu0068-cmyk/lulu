@@ -288,6 +288,57 @@ test("F/W03 scoped forgets: out-of-scope control evidence keeps tombstone attrib
   assert.notEqual(stopEvidence()?.state, "current", "the later opening forget rediscovers and revokes opening-control evidence");
 });
 
+test("F/W03 scoped delegation: opening forget retains research request attribution until a later all forget", (t) => {
+  const env = newStore(t);
+  const store = env.store;
+  const controls = new ControlBook(store, { now: env.now });
+  const delegateText = "帮我查摄影器材周报的公开更新";
+  const delegated = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "m-delegate-scoped",
+    contentFingerprint: sha(delegateText), receivedAt: env.clock.at, text: delegateText,
+    incidentId: "incident.delegate-scoped", catalog: CATALOG,
+    delegations: [{ target: "watch_7", purpose: "research", quote: delegateText, term: "short" }],
+  });
+  assert.equal(delegated.outcome, "applied");
+  const log = store.db.prepare("SELECT event_id FROM control_log WHERE action = 'delegate' ORDER BY id DESC LIMIT 1")
+    .get() as { event_id: string | null } | undefined;
+  assert.ok(log?.event_id);
+  const requestRoot = log.event_id;
+  const recorded = store.transaction((tx) => tx.recordContribution({
+    rootType: "inbound", rootId: requestRoot, rootVersion: "1", purpose: "observation.request",
+    subjectId: "owner", factId: "w02:scoped-delegate", signal: "delegate", quoteSpan: delegateText,
+    occurredAt: env.clock.at,
+  }));
+  assert.equal(recorded.outcome, "applied");
+  assert.ok(recorded.evidence);
+  const requestEvidence = () => store.evidence().find((row) => row.id === recorded.evidence!.id);
+  assert.equal(requestEvidence()?.state, "current");
+
+  const forgetOpening = "忘记 watch_7 的开场资料";
+  const opening = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "m-forget-opening-scoped",
+    contentFingerprint: sha(forgetOpening), receivedAt: env.clock.at, text: forgetOpening,
+    incidentId: "incident.forget-opening-scoped", catalog: CATALOG,
+    controls: [{ kind: "forget", target: "watch_7", purpose: "opening", quote: forgetOpening }],
+  });
+  assert.equal(opening.results?.[0]?.result, "applied");
+  assert.equal(requestEvidence()?.state, "current", "opening-only forget preserves research request evidence");
+  assert.equal(Number((store.db.prepare(
+    "SELECT count(*) AS n FROM control_decision WHERE target_id = 'watch_7' AND purpose = 'research'"
+  ).get() as { n: number }).n), 1, "out-of-scope delegation decision remains as attribution tombstone");
+
+  const forgetAll = "忘记 watch_7 的全部资料";
+  const all = controls.observe({
+    sourceNamespace: "pet", sourceMessageId: "m-forget-all-scoped",
+    contentFingerprint: sha(forgetAll), receivedAt: env.clock.at, text: forgetAll,
+    incidentId: "incident.forget-all-scoped", catalog: CATALOG,
+    controls: [{ kind: "forget", target: "watch_7", purpose: "all", quote: forgetAll }],
+  });
+  assert.equal(all.results?.[0]?.result, "applied");
+  assert.notEqual(requestEvidence()?.state, "current",
+    "a later all-purpose forget rediscovers and revokes the retained delegation request quote");
+});
+
 test("F/W03 stop-only: stopping opening keeps the target's W06 learning (contrast with forget)", (t) => {
   const env = newStore(t);
   const book = new InterestBook(env.store, { now: env.now, timeZone: "Asia/Shanghai" });

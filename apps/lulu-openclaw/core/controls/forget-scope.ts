@@ -299,14 +299,45 @@ function researchScope(tx: LayerTx, targetSet: ReadonlySet<string>, purpose: str
       } catch { /* already invalid or raced by another row-level invalidation */ }
     }
   }
-  for (const questionId of questionIds) clearResearchQuestion(db, questionId, now);
-  if (has(db, "research_subject") && subjectIds.length > 0) {
-    // Subject label/ref are owner-derived. Replace them with an opaque marker;
-    // keep the subject row so independent questions can still join if they
-    // happen to share it (their own question fields remain untouched).
-    for (const subjectId of [...new Set(subjectIds)]) {
-      db.prepare(`UPDATE research_subject SET label = '', ref = ?, updated_at = ?, version = version + 1
-        WHERE subject_id = ?`).run("forgotten:" + subjectId, now, subjectId);
+  const forgottenQuestionIds = [...questionIds];
+  for (const questionId of forgottenQuestionIds) clearResearchQuestion(db, questionId, now);
+  // Subject label/ref are owner-derived. Resolve subjects from the actual
+  // question set (including grant-selected questions whose subjectRef differs
+  // from grantTarget), and keep unrelated questions on a shared subject intact.
+  const subjectCandidates = new Set<string>(subjectIds);
+  if (has(db, "research_subject") && forgottenQuestionIds.length > 0) {
+    const ph = placeholders(forgottenQuestionIds);
+    const rows = db.prepare(`SELECT DISTINCT subject_id FROM research_question WHERE question_id IN (${ph})`)
+      .all(...forgottenQuestionIds) as Row[];
+    for (const row of rows) subjectCandidates.add(String(row.subject_id));
+  }
+  if (has(db, "research_subject") && subjectCandidates.size > 0) {
+    for (const subjectId of subjectCandidates) {
+      const unrelated = forgottenQuestionIds.length > 0
+        ? Number((db.prepare(`SELECT count(*) AS n FROM research_question WHERE subject_id = ?
+            AND question_id NOT IN (${placeholders(forgottenQuestionIds)})`).get(subjectId, ...forgottenQuestionIds) as Row).n)
+        : 0;
+      const usesForgotten = forgottenQuestionIds.length > 0
+        ? !!db.prepare(`SELECT 1 AS ok FROM research_question WHERE subject_id = ?
+            AND question_id IN (${placeholders(forgottenQuestionIds)}) LIMIT 1`).get(subjectId, ...forgottenQuestionIds)
+        : false;
+      if (unrelated === 0) {
+        db.prepare(`UPDATE research_subject SET label = '', ref = ?, updated_at = ?, version = version + 1
+          WHERE subject_id = ?`).run("forgotten:" + subjectId, now, subjectId);
+      } else if (usesForgotten) {
+        // Move only forgotten questions to an opaque sanitized subject; the
+        // original label/ref remains available to unrelated questions.
+        const original = db.prepare("SELECT kind FROM research_subject WHERE subject_id = ?").get(subjectId) as Row | undefined;
+        if (!original) continue;
+        const sanitizedId = "forgotten-subject:" + subjectId;
+        const sanitizedRef = "forgotten:" + subjectId;
+        db.prepare(`INSERT INTO research_subject(subject_id, kind, ref, label, created_at, updated_at, version)
+          VALUES (?, ?, ?, '', ?, ?, 1)
+          ON CONFLICT(subject_id) DO UPDATE SET label = '', ref = excluded.ref, updated_at = excluded.updated_at`)
+          .run(sanitizedId, String(original.kind), sanitizedRef, now, now);
+        db.prepare(`UPDATE research_question SET subject_id = ? WHERE subject_id = ?
+          AND question_id IN (${placeholders(forgottenQuestionIds)})`).run(sanitizedId, subjectId, ...forgottenQuestionIds);
+      }
     }
   }
   return questionIds.size;

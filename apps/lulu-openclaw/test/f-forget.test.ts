@@ -280,6 +280,14 @@ test("F/W12: target forget resolves question research evidence and invalidates d
       subject_id: "q-forget-research", kind: "topic", ref: "watch_7",
       label: "PRIVATE-RESEARCH-LABEL", created_at: now, updated_at: now, version: 1,
     });
+    insertSynthetic(tx.db, "research_subject", {
+      subject_id: "subj-separate", kind: "owner_watch", ref: "subject-separate",
+      label: "PRIVATE-SEPARATE-LABEL", created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_subject", {
+      subject_id: "subj-shared", kind: "owner_watch", ref: "shared-ref",
+      label: "PRIVATE-SHARED-LABEL", created_at: now, updated_at: now, version: 1,
+    });
     insertSynthetic(tx.db, "research_question", {
       question_id: "q-forget-research", subject_id: "q-forget-research",
       hypothesis: "PRIVATE-RESEARCH-HYPOTHESIS", domain: "PRIVATE-RESEARCH-DOMAIN",
@@ -291,6 +299,27 @@ test("F/W12: target forget resolves question research evidence and invalidates d
       saved_reason: "PRIVATE-RESEARCH-SAVED", change_reason: "PRIVATE-RESEARCH-CHANGE",
       gap_ref: "PRIVATE-RESEARCH-GAPREF", next_due: now,
       priority_value: 1, grant_target: "watch_7", grant_revision: "1", grant_state: "granted",
+      created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_question", {
+      question_id: "q-forget-grant-separate", subject_id: "subj-separate",
+      hypothesis: "PRIVATE-SEPARATE-HYPOTHESIS", importance: 1, single_source_ok: 0,
+      status: "open", claims_json: "[]", excluded_json: "[]", next_due: now,
+      priority_value: 1, grant_target: "watch_7", grant_revision: "1", grant_state: "granted",
+      created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_question", {
+      question_id: "q-forget-shared", subject_id: "subj-shared",
+      hypothesis: "PRIVATE-SHARED-HYPOTHESIS", importance: 1, single_source_ok: 0,
+      status: "open", claims_json: "[]", excluded_json: "[]", next_due: now,
+      priority_value: 1, grant_target: "watch_7", grant_revision: "1", grant_state: "granted",
+      created_at: now, updated_at: now, version: 1,
+    });
+    insertSynthetic(tx.db, "research_question", {
+      question_id: "q-keep-shared", subject_id: "subj-shared",
+      hypothesis: "UNRELATED-QUESTION-HYPOTHESIS", importance: 1, single_source_ok: 0,
+      status: "open", claims_json: "[]", excluded_json: "[]", next_due: now,
+      priority_value: 1, grant_target: "other_target", grant_revision: "1", grant_state: "granted",
       created_at: now, updated_at: now, version: 1,
     });
     insertSynthetic(tx.db, "research_round", {
@@ -369,6 +398,21 @@ test("F/W12: target forget resolves question research evidence and invalidates d
   assert.ok(subject);
   assert.equal(subject.label, "");
   assert.equal(subject.ref, "forgotten:q-forget-research");
+  const grantSelected = research.question("q-forget-grant-separate");
+  assert.ok(grantSelected);
+  assert.equal(grantSelected.label, "",
+    "a grant-selected question's subject is redacted even when subjectRef differs from grantTarget");
+  assert.equal(JSON.stringify(grantSelected).includes("PRIVATE"), false);
+  assert.equal(research.subjects().find((row) => row.subjectId === "subj-separate")?.ref, "forgotten:subj-separate");
+  const sharedForgotten = research.question("q-forget-shared");
+  assert.ok(sharedForgotten);
+  assert.equal(sharedForgotten.label, "", "a forgotten question moves to an opaque subject when the subject is shared");
+  const unrelatedQuestion = research.question("q-keep-shared");
+  assert.ok(unrelatedQuestion);
+  assert.equal(unrelatedQuestion.label, "PRIVATE-SHARED-LABEL", "an unrelated question sharing the subject keeps its label");
+  assert.equal(unrelatedQuestion.hypothesis, "UNRELATED-QUESTION-HYPOTHESIS");
+  assert.equal(research.subjects().find((row) => row.subjectId === "subj-shared")?.label, "PRIVATE-SHARED-LABEL");
+  assert.equal(research.subjects().find((row) => row.subjectId === "forgotten-subject:subj-shared")?.ref, "forgotten:subj-shared");
   const savedRound = research.rounds("q-forget-research")[0]!;
   assert.equal(JSON.stringify(savedRound).includes("PRIVATE-RESEARCH"), false,
     "W08 round reads expose no owner-derived subject, cursor, plan, items or candidates");
